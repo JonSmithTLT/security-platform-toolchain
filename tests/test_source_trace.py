@@ -12,8 +12,9 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import source_c, source_index, source_mcp, source_read, source_trace
+from commands import source_answer, source_c, source_index, source_mcp, source_read, source_trace
 from containers import source_sample as sample
+from tests import answers
 from tests.test_source_graph_fixture import KEY, builder, compile_db, evaluate
 
 
@@ -430,6 +431,24 @@ def test_an_address_kept_in_a_table_is_a_gap_and_a_symbolic_link_elsewhere_is_no
     reply = trace(where, name="g.hits")
     assert reply["status"] == "unknown" and reply["result"]["gaps"][-1]["at"] == ["a.c:3"]
     assert trace(where, name="g.idle")["status"] == "empty"
+    # A link whose file was read hides nothing. One that leads out of the project can.
+    (where[0] / "here").symlink_to(".")
+    for name, target, status, complete in (("o.c", "a.c", "empty", True), ("o.c", "here/a.c", "empty", True), ("o.c", "../../out/o.c", "unknown", False),
+                                           ("notes.txt", "../notes.txt", "empty", True), ("text", "gone", "empty", True),
+                                           ("lib-1.1", "../../out", "unknown", False)):
+        for old in ("o.c", "notes.txt"):
+            (where[0] / old).unlink(missing_ok=True)
+        (where[0] / name).symlink_to(target)
+        sample.git(where[0], "add", "-A")
+        sample.git(where[0], "commit", "-qm", "another link")
+        where = where[0], sample.git(where[0], "rev-parse", "HEAD")
+        assert trace(where, name="g.idle")["status"] == status
+        assert trace(where, function="zero")["result"]["paths"][0]["complete"] is complete
+    # Nor does a folder that nobody could look at count as harmless.
+    blob = sample.git(where[0], "rev-parse", "HEAD:lib-1.1")
+    (where[0] / ".git/objects" / blob[:2] / blob[2:]).unlink()
+    source_trace._projects.clear()
+    assert trace(where, name="g.idle")["status"] == "unknown"
 
 
 def test_a_failed_read_is_an_error_and_does_not_stick(port, monkeypatch):
@@ -1546,9 +1565,10 @@ def test_the_command_line_prints_one_answer(port):
                "--repository", "app", "--commit", commit]
     done = subprocess.run([*command, "--name", "drops"], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and done.stderr == ""
-    assert json.loads(done.stdout) == source_trace.trace_source(root, commit, repository="app", name="drops")
+    asked = {"repository": "app", "commit": commit, "name": "drops"}
+    assert answers.check(json.loads(done.stdout)) == source_answer.traced(source_trace.trace_source(root, **asked), asked)
     done = subprocess.run([*command, "--name", "a", "--name", "b"], cwd=ROOT, capture_output=True, text=True, timeout=60)
-    assert done.returncode == 1 and json.loads(done.stdout) == source_trace._error("INVALID_REQUEST")
+    assert done.returncode == 1 and json.loads(done.stdout) == source_answer.traced(source_trace._error("INVALID_REQUEST"), {})
 
 
 # ---------------------------------------------------------------- what a build says about #if

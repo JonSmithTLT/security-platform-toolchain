@@ -90,14 +90,10 @@ def export(work):
     expect(any(number in text for text in code for number in ADLER), "the C code of adler32_z lacks its number 65521")
 
 
-def rows(reply):
-    return [row for record in reply["records"] for row in record.get("rows", [record])]
-
-
 def names(key, *wanted):
     """The rows of an answer must have all these values."""
     def check(reply):
-        found = {row.get(key) for row in rows(reply)}
+        found = {row.get(key) for row in reply["data"]["rows"]}
         for value in wanted:
             expect(value in found, f"{value} is not in the answer")
     return check
@@ -106,7 +102,7 @@ def names(key, *wanted):
 def says(*wanted):
     """The rows of an answer must have one of these texts."""
     def check(reply):
-        text = json.dumps(rows(reply))
+        text = json.dumps(reply["data"]["rows"])
         expect(any(value in text for value in wanted), f"{wanted[0]} is not in the answer")
     return check
 
@@ -144,9 +140,9 @@ async def ask(work, found):
                 arguments = json.loads(json.dumps(arguments).replace("HANDLE", handle))
                 reply = (await client.call_tool(tool, arguments=arguments)).structuredContent or {}
                 try:
-                    expect(reply.get("status") == "ok", (reply.get("error") or {}).get("code", "no answer"))
+                    expect(reply.get("status") in ("ok", "partial"), (reply.get("error") or {}).get("code", "no answer"))
                     if tool == "open_program":
-                        handle = reply["records"][0]["program_id"]
+                        handle = reply["data"]["rows"][0]["program_id"]
                     if check:
                         check(reply)
                     found[tool] = None

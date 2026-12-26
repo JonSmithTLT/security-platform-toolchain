@@ -176,6 +176,24 @@ async def answer(state, server, tool, function):
     return await state.answer(tool, lambda: _unless_gone(function), tell)
 
 
+def route(call, statuses, stays=False):
+    """The HTTP path of one tool, for programs that do not speak MCP. `call` is an async function from the arguments to an answer,
+    and `statuses` has the HTTP status of each error code that is not a wrong question. `stays` is for work that is done also if the client leaves
+    before its turn, because somebody wanted it and not only its answer."""
+    async def asked(body):
+        try:
+            arguments = json.loads(body or b"{}")
+        except (ValueError, RecursionError):
+            arguments = None
+        reply = await call(arguments)
+        # The error of something that failed, such as an import, is a good answer to the question how it is. It has data.
+        if reply["error"] is None or reply["data"] is not None:
+            return 200, reply
+        return statuses.get(reply["error"]["code"], 400), reply
+    asked.stays = stays
+    return asked
+
+
 def _named(scope, send, client):
     """Set `client` to the name that this client repeats, or send it one. MCP calls this name a session.
 
@@ -290,7 +308,10 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
         elif path == DETAILS and method == "GET":
             await reply(send, 200, server_state.shown(await state.health()), (b"cache-control", b"no-store"))
         elif routes and path in routes:
-            server_state.CLIENT.set(server_state.client_label(_agent(scope)))
+            if client is None:
+                server_state.CLIENT.set(server_state.client_label(_agent(scope)))
+            else:
+                send = _named(scope, send, client)
             # A browser page on this machine cannot send this type without asking first, which is refused.
             kinds = [value.split(b";")[0].strip().lower() for name, value in scope["headers"] if name == b"content-type"]
             if method != "POST":
@@ -299,8 +320,14 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
                 await refuse(send, 415, "NOT_JSON", "Send JSON, with Content-Type: application/json.")
             elif (body := await _body(receive)) is None:
                 await refuse(send, 413, "TOO_LONG", "The request is too long.")
-            elif body is not False:
+            elif body is not False and getattr(routes[path], "stays", False):
                 await reply(send, *await state.answer(path, lambda: routes[path](body)))
+            elif body is not False:
+                async def handle(scope, receive, send):
+                    # A client that has gone gets no answer.
+                    with contextlib.suppress(server_state.Left):
+                        await reply(send, *await state.answer(path, lambda: _unless_gone(lambda: routes[path](body))))
+                await _until_gone(handle, body, scope, receive, send)
         elif path != PATH:
             await refuse(send, 404, "PATH_UNKNOWN", f"This server has nothing at this address for {method}. The MCP endpoint is {PATH}.")
         elif method != "POST":

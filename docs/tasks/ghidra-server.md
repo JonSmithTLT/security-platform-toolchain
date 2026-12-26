@@ -62,7 +62,7 @@ Keep the group `60999` in `--user`. Only that group may read the login.
 Your own user still owns what an export writes. With rootless Docker, use
 `--user 0:60999`.
 
-Expect `status` equal to `ok` with repository names under `records`,
+Expect `status` equal to `ok` with repository names under `data.rows`,
 or `empty` for an empty listing. The image starts a private Java backend,
 discovers and checks the pinned MCP bridge and authenticates once per
 invocation. The bridge receives a local session token. The remote
@@ -173,11 +173,11 @@ reported by your server. Quote paths that include spaces.
 
 Choose an entry with `kind` equal to `program` and use its `path`.
 Upstream 7.1.0 returns `//name` for a file at the repository root, and
-the reader rewrites it to `/name`. Check `source.server`,
-`repository`, `program_path` and `revision` on the returned function
-page. Compare a known saved `plate_comment`, name and address. If the
-annotation is later in the listing, repeat the read using `page.next_offset`.
-Stop at JSON null. Confirm `page.total` rows in strictly increasing numeric
+the reader rewrites it to `/name`. Check `server`,
+`repository`, `program_path` and `revision` in `data.source` of the
+function page. Compare a known saved `plate_comment`, name and address. If the
+annotation is later in the listing, repeat the read with the `offset` in `next`.
+Stop when `next` is null. Confirm `data.total` rows in strictly increasing numeric
 address order before using a whole listing. Reopen in a fresh session
 and compare again. A CLI read starts and closes a fresh client each time.
 
@@ -196,8 +196,8 @@ For a client that takes a command and an argument list, use the engine
 in `${reader[0]}` (`docker` or `podman`) as the command. Expand shell
 variables and pass each argument from `run` through `mcp` individually,
 including the same `--user` and the mount of the login. Each tool advertises
-its input schema and one short output schema that all replies satisfy. The
-reader checks every reply against a full schema before it sends it.
+its input schema. Every answer has [the same seven keys](answers.md), and the
+reader checks what it found against a full schema before it sends it.
 
 These six tools open programs and list functions. The server also has
 tools that [find functions](ghidra-research.md), also from a crash trace,
@@ -209,7 +209,7 @@ and that read [saved data and structure layouts](ghidra-data.md).
 | `browse` | `{"repository":"Weather","path":"/products/v1"}` | Folders, programs and other files. Start at `/`. Use the full path and revision from the program row. |
 | `open_program` | `{"repository":"Weather","program_path":"/products/v1/temperature","revision":4}` | Returns one opaque `program_id` after checking the working copy, read-only state, name, metadata and saved revision. |
 | `programs` | `{}` | Inspect open handles and counts. Keep a separate handle for each program. |
-| `functions` | `{"program_id":"HANDLE","offset":0,"limit":10}` | Substitute the returned handle. Use limits 1–20. Follow `page.next_offset` while holding the source and totals fixed. |
+| `functions` | `{"program_id":"HANDLE","offset":0,"limit":10}` | Substitute the returned handle. Use limits 1–20. Go on with `next` until it is null. |
 | `close_program` | `{"program_id":"HANDLE"}` | Discard without saving. A closed handle cannot be reused. |
 
 For linked programs, open up to four in **one repository** with distinct
@@ -228,6 +228,37 @@ It sends `save=false` on every close and `auto_analyze=false` on every
 open. It also requires the opened program to report read-only, with no
 automatic analysis run during the open.
 
+## Ask from a program
+
+The [always-running server](mcp-servers.md#add-your-ghidra-server) has each tool also as an address without MCP. Send a
+`POST` with the arguments of the tool as JSON and the token of the setup, from the same machine:
+
+```bash
+header="Authorization: $(jq -r .Authorization ~/.config/spt-mcp/headers.json)"
+client=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
+curl --noproxy '*' -H "$header" -H "Mcp-Session-Id: $client" -H 'Content-Type: application/json' \
+    -d '{"repository": "Weather", "path": "/products/v1"}' http://127.0.0.1:8802/v1/browse
+```
+
+The answer is the same as that of the tool, in [the one form of all answers](answers.md). Its `data` has `rows`, and `source` or
+`programs` say which saved programs they are from.
+
+- **Open programs belong to a client.** Choose one name of 32 hexadecimal digits for `Mcp-Session-Id` and send it with every
+  call. A site with several users takes one name for each. All who send no name share four programs.
+- **A `program_id` stays the same** for the same program and revision until the server starts again. `UNKNOWN_PROGRAM` has
+  `retry` `restart`: call `open_program` again.
+- **After 100 seconds a call that is not done answers `STILL_WORKING`,** with `retry` `same`. The work goes on. Send the same call
+  again to wait for it.
+
+| HTTP status | When |
+|---|---|
+| 200 | An answer |
+| 400 | The question is wrong, such as an argument or a revision that is not the current one |
+| 404 | No such repository, path, revision or open program |
+| 500 | Ghidra reported a failure, or its answer failed a check |
+| 503 | Ghidra starts, is busy or cannot sign in. `error.code` says which |
+| 504 | Ghidra did not answer in time |
+
 ## Follow a function listing without repeating a page
 
 Use [the export command](ghidra-export.md) for a whole saved listing.
@@ -235,28 +266,23 @@ For interactive reads, start SPT `functions` at offset zero. Keep one
 position per open program. The limit is **1–20**. A request for 5,000
 rows returns `INVALID_ARGUMENT` and no page.
 
-| Request for 41 listed functions | Rows received | `page.offset` | `page.next_offset` |
-|---|---:|---:|---:|
-| First, limit 20 | 20 | 0 | 20 |
-| Second, limit 20 | 20 | 20 | 40 |
-| Last, limit 20 | 1 | 40 | `null` |
+| Request for 41 listed functions | Rows received | `next` |
+|---|---:|---|
+| `offset` 0, `limit` 20 | 20 | The same arguments with `offset` 20 |
+| `offset` 20, `limit` 20 | 20 | The same arguments with `offset` 40 |
+| `offset` 40, `limit` 20 | 1 | `null` |
 
-`page.offset` echoes the current request. Sending that value again
-replays the same page on an unchanged program. Use `page.next_offset`
-to advance. An exact multiple can end on a full page with a null continuation.
-A client once read the echoed offset as a row count. It requested the
-same page again and again until the backend failed. This is why SPT adds
-`next_offset` and checks every continuation.
+An exact multiple can end on a full page with `next` null.
 
-1. Check the [result status](../contributing/ghidra-results.md), selected
-   source and revision. Require the requested offset and limit, a stable
-   listing total and the expected number of records.
+1. Check the [status](answers.md), the selected
+   source and revision. Require a stable
+   `data.total` and the expected number of rows.
 2. Stage a page once. A retry for the same source and offset must agree
    with the first result. Never append a replay. Check strictly increasing
    numeric addresses across the entire listing.
-3. If a continuation exists, require it to equal the requested offset plus
-   the number of returned records and to move forward. Stop on a mismatch.
-   At JSON null, require exactly `page.total` unique records. Keep the prior
+3. If there is a `next`, require its `offset` to equal the requested offset plus
+   the number of returned rows. Stop on a mismatch.
+   When it is null, require exactly `data.total` unique rows. Keep the prior
    complete result if any check fails.
 
 ### Use an existing Python MCP session
@@ -290,7 +316,7 @@ With 41 rows, expect requests at 0, 20 and 40. A lost response to the
 second call can produce 0, 20, 20, 40 with exactly 41 rows exposed. The
 client retries only unanswered `functions` calls that raise `TimeoutError`,
 at most twice across the whole walk. A tool error, conflicting content,
-missing `next_offset`, repeated address or unexpected total aborts the walk.
+missing `next`, repeated address or unexpected total aborts the walk.
 Opening and closing are never retried. Discard the session on failure.
 
 Catch `commands.listing_client.ListingError` for a failed walk. Its
@@ -311,7 +337,7 @@ result available while handling a failed attempt.
 ### For clients migrating from Bethington 7.1.0
 
 The underlying `find_functions` returns the requested `offset`, `limit`,
-`count` and `total`. SPT adds the continuation. For example, the first
+`count` and `total`. SPT adds `next`. For example, the first
 5,000 inventory rows from an upstream request at zero still say
 `offset=0`. After validating the count against the actual rows and
 checking that more remain, the next request starts at 5,000. An
@@ -340,13 +366,10 @@ page through a program.
 
 ## Interpret failures and coverage
 
-Check the [structured result contract](../contributing/ghidra-results.md)
-before storing anything. One object is available in `structuredContent`
-and as equivalent JSON text. `partial` and `error` set MCP `isError`
-and withhold all rows. CLI reads exit 1 on those results. A `truncated`
-list keeps its rows without `isError`, and the CLI exits 1 on it too.
-Older readers failed such a list with an error, so a caller that checks
-only `isError` must now also check `status`. Invalid CLI
+Read `status`, `gaps` and `error` as [the guide to all answers](answers.md) says,
+before you store anything. One object is available in `structuredContent`
+and as equivalent JSON text. `error` sets MCP `isError`, and then there are no
+rows. The commands exit 1 on it, and also when a list is `partial`. Invalid CLI
 syntax is handled by the argument parser. A failed MCP startup returns a
 short diagnostic on stderr and exits before exposing tools.
 
@@ -396,11 +419,11 @@ in any other answered reply, the reader checks every open program
 against its pinned saved revision. If they all match, the session stays
 open (`error.session` is `open`).
 `repositories` and `browse` cannot page. When upstream cuts their list
-short, they return the rows with status `truncated` and an unknown
-total. Never treat such a list as complete.
+short, they return the rows with status `partial` and the gap
+`UPSTREAM_CAP`. Never treat such a list as complete.
 
-A `functions` page covers the address-sorted function listing only. `page.total` can
-differ from `page.function_count`. `page.import_count` is measured
+A `functions` page covers the address-sorted function listing only. `data.total` can
+differ from `data.function_count`. `data.import_count` is measured
 separately. Comparing counts cannot establish which imports are functions.
 This interface does not describe all globals, structures, call edges,
 overlays, external locations or dynamic binding. No desktop, local copy

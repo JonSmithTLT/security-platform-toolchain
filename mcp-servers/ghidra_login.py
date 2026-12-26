@@ -181,8 +181,8 @@ def sign_in(image, volume, user, network):
         docker("rm", "--force", name)
     try:
         reply = json.loads(done.stdout)
-        if reply["status"] in ("ok", "empty", "truncated"):
-            return [row["repository"] for row in reply["records"]]
+        if reply["error"] is None:
+            return [row["repository"] for row in reply["data"]["rows"]]
         code = reply["error"]["code"]
     except (ValueError, KeyError, TypeError):
         raise Failure(f"The reader did not start: {done.stderr.strip()[-400:]}") from None

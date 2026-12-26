@@ -225,7 +225,8 @@ def test_only_the_token_opens_the_server():
 
 
 
-def test_a_waiting_call_of_a_client_that_left_never_runs(port):
+@pytest.mark.parametrize("path, stays", [("/mcp", False), ("/v1/work", False), ("/v1/work", True)])
+def test_a_waiting_call_of_a_client_that_left_runs_only_if_it_is_wanted_for_itself(port, path, stays):
     pytest.importorskip("mcp")
     import httpx
     import uvicorn
@@ -245,12 +246,16 @@ def test_a_waiting_call_of_a_client_that_left_never_runs(port):
         await queue.run(work, arguments["number"])
         return [types.TextContent(type="text", text="done")]
 
+    async def asked(arguments):
+        await queue.run(work, arguments["number"])
+        return {"error": None, "data": {}}
+
     @server.list_tools()
     async def tools():
         return [types.Tool(name="work", inputSchema={"type": "object"})]
 
     async def main():
-        app = mcp_http.application(server, TOKEN, queue.healthy, ("127.0.0.1",))
+        app = mcp_http.application(server, TOKEN, queue.healthy, ("127.0.0.1",), {"/v1/work": mcp_http.route(asked, {}, stays)})
         web = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
         serving = asyncio.create_task(web.serve())
         while not web.started:
@@ -258,8 +263,8 @@ def test_a_waiting_call_of_a_client_that_left_never_runs(port):
 
         async def send(number, timeout):
             async with httpx.AsyncClient(timeout=timeout) as client:
-                return await client.post(f"http://127.0.0.1:{port}/mcp", headers={
-                    "Authorization": f"Bearer {TOKEN}", "Accept": "application/json, text/event-stream"}, json={
+                return await client.post(f"http://127.0.0.1:{port}{path}", headers={
+                    "Authorization": f"Bearer {TOKEN}", "Accept": "application/json, text/event-stream"}, json={"number": number} if path != "/mcp" else {
                     "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                     "params": {"name": "work", "arguments": {"number": number}}})
 
@@ -277,7 +282,7 @@ def test_a_waiting_call_of_a_client_that_left_never_runs(port):
         await serving
 
     asyncio.run(asyncio.wait_for(main(), 15))
-    assert ran == [1, 3]
+    assert ran == ([1, 2, 3] if stays else [1, 3])
 
 
 def test_a_client_keeps_the_name_that_it_got():

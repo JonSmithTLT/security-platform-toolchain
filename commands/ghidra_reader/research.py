@@ -143,18 +143,6 @@ def refusal(name, arguments, exc):
     return wrong(name, arguments) if str(exc) == "INVALID_ARGUMENT" else {}
 
 
-def output_schema():
-    """Return the one small schema advertised for every tool. Each strict reply satisfies it.
-
-    A client gets a copy with every tool, so it holds only what a reader needs first. strict_schema() also
-    says which keys are always there.
-    """
-    record = {"type": "object", "properties": {"answer": _ANSWER}}
-    return deepcopy({"type": "object", "required": ["status", "records"], "properties": {
-        "schema": {"const": "spt.tool-result/2"}, "status": {"type": "string"},
-        "records": {"type": "array", "items": record}}})
-
-
 def strict_schema(name, local=False):
     """Return the complete schema that the server checks each reply of one tool against."""
     tool, arguments, source = TOOLS[name], input_schema(name), source_schema(local)

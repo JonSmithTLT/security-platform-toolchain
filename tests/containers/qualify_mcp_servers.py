@@ -159,7 +159,7 @@ def main():
         address = f"http://127.0.0.1:{args.port + 2}"
         end = time.monotonic() + 60
 
-        async def http(path, body):
+        async def http(path, body, address=address):
             reply = answers.check(httpx.post(address + path, json=body, headers={"Authorization": f"Bearer {token}"}, trust_env=False).json())
             assert reply["status"] != "error", (path, reply)
             return reply["data"] if path != "/v1/status" else {**reply["data"], "gaps": [gap["code"] for gap in reply["gaps"]]}
@@ -171,7 +171,7 @@ def main():
         print("PASS index: a new export, a repository and a document are searchable without a command")
         for service, port, ask, everything in (
                 ("source", args.port, lambda client: search(client, commits[1]), lambda client: every_tool.source(
-                    client, commits, f"http://127.0.0.1:{args.port}/v1/health", token)),
+                    client, lambda path, body: http(path, body, f"http://127.0.0.1:{args.port}"), commits, f"http://127.0.0.1:{args.port}/v1/health", token)),
                 ("search", args.port + 2, look_up, lambda client: every_tool.search(client, http, address + "/v1/health", token))):
             print(f"{service}:")
             name = run(*compose, "ps", "--quiet", service)

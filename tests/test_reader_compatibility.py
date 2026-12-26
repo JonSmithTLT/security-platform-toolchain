@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from commands import answer
 from commands.ghidra_reader import __main__ as cli
 from commands.ghidra_reader import (build, checkpoint, definitions, diagnostics, research, responses, routes,
                                     runtime, service, snapshot, transport)
@@ -23,8 +24,8 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
     assert DECLARATION.relative_to(ROOT).as_posix() in build.SOURCES
     assert expected["schema"] == "spt.reader-compatibility/1" and expected["component"] == "ghidra-reader"
     # A 0.x preview candidate takes a minor step, also for a breaking change.
-    assert expected["previous"] == "0.11.0-dev.1" and expected["change"] == "minor"
-    assert expected["candidate"] == "0.12.0-dev.1"
+    assert expected["previous"] == "0.12.0-dev.1" and expected["change"] == "minor"
+    assert expected["candidate"] == "0.13.0-dev.1"
     assert expected["backend_log"] == {
         "stability": "experimental", "default": False, "enable": "--backend-log",
         "commands": ["mcp", "repositories", "browse", "read", "export"],
@@ -33,10 +34,9 @@ def test_declaration_and_offline_discovery(monkeypatch, capsys):
     assert expected["legacy_impact"] == "breaking"
     # The reason must say what a caller can meet that it did not meet before.
     assert all(text in expected["reason"] for text in (
-        "always offers every tool", "--research and --with-data are gone", "one short output schema",
-        "stays spt.tool-result/2",
-        "all tools keep their arguments and replies"))
-    assert expected["contracts"]["tool_result"] == "spt.tool-result/2"
+        "spt.answer/1 in place of spt.tool-result/2", "data.rows", "next has the arguments of the next page", "/v1/TOOL",
+        "All tools keep their arguments"))
+    assert expected["contracts"]["answer"] == answer.SCHEMA
     assert expected["platform"] == "linux/amd64"
     assert expected["base_os"] == "rockylinux-8.10"
     assert expected["local_batch"] == {
@@ -68,14 +68,12 @@ def test_old_tools_and_export_keep_their_contracts(tmp_path, monkeypatch):
         "repositories", "browse", "open_program", "programs", "functions", "close_program"]
     assert info["mcp_server_version"] == runtime.VERSION == info["producer_version"] == "1.0.0"
     assert info["functions"] == {"max_limit": 20, "offset": "requested_start",
-                                 "continue_with": "next_offset", "stop_on": None}
+                                 "continue_with": "next", "stop_on": None}
     assert info["functions"]["max_limit"] == snapshot.LIMIT == routes.TOOLS["functions"][1]["limit"]["maximum"]
-    assert info["tool_result"] == responses.response("repositories")["schema"] == "spt.tool-result/2"
-    # Why the result schema stepped to /2: an error may carry a fixed reason and a
-    # session marker, and two routes that cannot page may say "truncated".
-    assert info["errors"] == {"fields": ["code", "reason", "session"], "reasons": list(responses.REASONS),
+    # An error can have a fixed reason and a session marker, and two lists that cannot page may be partial.
+    assert info["errors"] == {"fields": ["code", "message", "retry", "reason", "session"], "reasons": list(responses.REASONS),
                               "session": ["open", "ended"]}
-    assert info["truncated_status"] == [tool for tool in routes.TOOLS
+    assert info["partial_lists"] == [tool for tool in routes.TOOLS
                                         if "truncated" in responses.output_schema(tool)["properties"]["status"]["enum"]]
     for tool in routes.available(True):
         assert {"ok", "empty", "partial", "error"} <= set(responses.output_schema(tool)["properties"]["status"]["enum"])
@@ -98,7 +96,7 @@ def test_data_tools_declaration_matches_the_routes():
     assert info["tools"] == list(routes.DATA_TOOLS)
     layout = info["struct_layout"]
     assert layout["max_fields"] == responses.FIELD_PAGE == 256
-    assert layout["continue_with"] == "next_cursor" and layout["stop_on"] is None
+    assert layout["continue_with"] == "next" and layout["stop_on"] is None
     # Every layout record must carry the declared keys.
     record = responses.output_schema("struct_layout")["properties"]["records"]["items"]
     assert layout["record_keys"] == list(responses.LAYOUT_KEYS)

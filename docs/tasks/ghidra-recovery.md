@@ -30,7 +30,7 @@ umask 077
 "${local_run[@]}" "$image" version |
   jq -e '.status == "ok" and .result.recovery.default == false and
          .result.recovery.store == "spt.reader-checkpoint/1" and
-         .result.contracts.functions.continue_with == "next_offset"'
+         .result.contracts.functions.continue_with == "next"'
 ```
 
 Follow [configure a source](ghidra-server.md#configure-a-source)
@@ -80,7 +80,7 @@ result. An engine failure or hard kill can leave it empty.
 | Field or stage | How to interpret it |
 |---|---|
 | `schema`, `stage`, `elapsed_ms` | `spt.capture-progress/1` with elapsed time for this attempt. `connecting` includes startup. `closing` precedes confirmation of close and disconnect. |
-| `offset` | The start of a page. **Never use this as a returned count or an instruction to repeat a request.** For manual paging, [follow `next_offset` until null](ghidra-server.md#follow-a-function-listing-without-repeating-a-page). |
+| `offset` | The start of a page. **Never use this as a returned count or an instruction to repeat a request.** For manual paging, [follow `next` until null](ghidra-server.md#follow-a-function-listing-without-repeating-a-page). |
 | `verified`, `total` | Verified function count and opening count when known. The reader requests 20 at a time and validates every count, address and continuation. An empty listing gets one check. A short final page is valid. |
 | `checkpoint`, `resume_sha256` | A complete page is durable and its digest covers the earlier pages. Retain that receipt independently. Even `verified == total` still requires successful close, disconnect, publication and verification. |
 | `checking_boundary` | Re-reading the last accepted page from the server. Earlier pages stay provisional until this check passes. |

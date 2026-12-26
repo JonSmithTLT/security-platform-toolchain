@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from commands.ghidra_reader import config, local_project, service, transport
+import answers
+from commands.ghidra_reader import config, local_project, responses, service, transport
 
 
 def settings(path, **overrides):
@@ -260,7 +261,8 @@ def test_diagnostic_output(capsys):
     assert not log.out and json.loads(log.err)["error"]["code"] == "CONFIG_INVALID"
     assert service.report_failure("read", "SESSION_FAILED") == 1
     failure = json.loads(capsys.readouterr().out)
-    assert failure["tool"] == "functions" and failure["records"] == [] and failure["page"] is None
+    assert answers.check(failure)["data_schema"] == "spt.ghidra-functions/1" and failure["data"] is None
+    assert failure["error"] == {"code": "SESSION_FAILED", "message": responses.MESSAGES["SESSION_FAILED"], "retry": "same"}
 
 
 def test_a_killed_upstream_asks_nothing_more():
