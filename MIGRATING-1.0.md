@@ -239,7 +239,7 @@ work. `make qa-native` builds it on a connected host, and the
 commands below use a shorter name for it:
 
 ```bash
-docker build -t spt-qa-native -f images/qa-native/Dockerfile .
+docker tag registry.internal/security-platform/spt-qa-native:latest spt-qa-native
 ```
 
 | v0.1.2 command | 1.0 command |
@@ -383,7 +383,7 @@ does its work. `make qa-protocol` builds it on a connected host, and the
 commands below use a shorter name for it:
 
 ```bash
-docker build -t spt-qa-protocol -f images/qa-protocol/Dockerfile .
+docker tag registry.internal/security-platform/spt-qa-protocol:latest spt-qa-protocol
 ```
 
 | v0.1.2 command in `spt-protocol-fuzzing` | 1.0 command |
@@ -434,7 +434,7 @@ and tests your project. `make native-rocky8` builds it on a connected host, and 
 commands below use a shorter name for it:
 
 ```bash
-docker build -t spt-native-rocky8 -f images/native-rocky8/Dockerfile .
+docker tag registry.internal/security-platform/spt-native-rocky8:latest spt-native-rocky8
 ```
 
 | v0.1.2 command | 1.0 command |
@@ -680,10 +680,8 @@ and `source_prepared`, and the `--smoke gitnexus` option of
 
 ## Python 3.12
 
-Two things still need CPython 3.11: building the Ghidra reader from source,
-and the separate MCP SDK environment of the
-[source search session](docs/tasks/source-agent.md). The host checks of the
-native images still call `python3.11`.
+Nothing needs CPython 3.11 any more. Commands that run on your machine without
+an image still accept it.
 
 ### Wheelhouse and `python-runtime`
 
@@ -872,3 +870,19 @@ fuzzing, builds and scans are as before.
 | File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 5, `report-directory` 12. `spt update` offers both |
 
 HTTP status codes and exit codes are as before.
+
+## From 1.0.0-rc.1 to rc.2: building images
+
+This is only for people who build SPT's images themselves. The finished images are used as before.
+All of them now start from one updated Rocky Linux 8, [`tools-base`](images/tools-base/README.md).
+
+| What | rc.1 | rc.2 |
+|---|---|---|
+| Build one image from its recipe | `docker build -f images/native-rocky8/Dockerfile .` | `make native-rocky8`. It first builds the images that this one starts from |
+| Another Rocky base for `native-rocky8` or `qa-native` | `--build-arg ROCKY_IMAGE=...` | `--build-arg COMPILERS_IMAGE=...`, with [the image `spt-compilers`](docs/tasks/offline-image-maintenance.md#put-the-compilers-in-the-local-registry) |
+| Image in the pack for rebuilding those two | `rockylinux` | `compilers` |
+| Python that builds the Ghidra reader | `python3.11` | `python3.12` |
+| Python inside `ghidra-reader` and `qa-protocol` | 3.11 | 3.12 |
+| Base of the Ghidra reader | `images/ghidra-reader/Dockerfile.base` | `images/tools-base/Dockerfile`. `make ghidra-reader` builds it |
+| Lists in the Ghidra reader | `/opt/spt/rocky8-base-rpms.txt` and `rocky8-base-repos.txt` | `/opt/spt/tools-base-rpms.txt` and `tools-base-repos.txt` |
+| `VOLUME /artifacts` in `spt-tools-base` | Yes | No. Add the line to your own image if you rely on it. `search` and `scanners` still have it |

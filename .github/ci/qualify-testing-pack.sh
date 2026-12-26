@@ -14,7 +14,7 @@ if [[ ${1:-} != inside ]]; then
         exit 1
     fi
     here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-    rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' "$here/../../images/native-rocky8/Dockerfile")
+    rocky=$(sed -n 's/^FROM \(docker\.io\S*\) AS updated$/\1/p' "$here/../../images/tools-base/Dockerfile")
     store=$(docker volume create)
     home=$(docker volume create)
     trap 'docker volume rm "$store" "$home" > /dev/null' EXIT
@@ -69,8 +69,8 @@ while read -r name _; do
     [[ $counted -gt 0 && $(wc -l < "$pack/reports/$name.vulnerabilities.tsv") == $((counted + 1)) ]]
 done < "$pack/images.tsv"
 gzip -cd "$pack/reports/native-rocky8.packages.json.gz" | grep -F 'pkg:rpm/rocky/gcc@8.5.0' > /dev/null
-# The pinned base never changes, and this vulnerability of its pam has a fix.
-grep -P 'CVE-2024-10963\tpam\t1\.3\.1-33\.el8\t0:1\.3\.1-36\.el8_10$' "$pack/reports/rockylinux.vulnerabilities.tsv"
+# The pinned Gitleaks has this library built in, and this vulnerability of it has a fix. A newer Gitleaks can change that.
+grep -P 'GHSA-f5wc-c3c7-36mc\tgolang\.org/x/crypto\tv0\.35\.0\t0\.52\.0$' "$pack/reports/scanners.vulnerabilities.tsv"
 cat "$pack/reports/README.md"
 
 step "Install Docker, Python 3.12, Git and jq"

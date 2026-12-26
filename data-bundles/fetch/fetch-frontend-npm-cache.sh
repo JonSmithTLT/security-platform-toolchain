@@ -81,16 +81,12 @@ userns=()
 if [[ ${engine##*/} == podman || "$( "$engine" version 2>/dev/null || true )" == *"Podman Engine"* ]]; then
     userns+=(--userns=keep-id)
 fi
-# npm runs in the same Node stage that the image is built on. The stage copies no files, so its context is empty.
-mkdir "$stage/context"
-printf '==> Building the Node stage of images/frontend-node-toolchain/Dockerfile\n'
-build_args=()
-if [[ -n "${SITE_REPOS:-}" ]]; then
-    build_args+=(--build-context "site-repos=$SITE_REPOS")
-fi
-if ! image=$("$engine" build --quiet --target node "${build_args[@]}" \
-        -f "$ROOT_DIR/images/frontend-node-toolchain/Dockerfile" "$stage/context") || [[ -z "$image" ]]; then
-    printf 'ERROR: could not build the Node stage of the frontend Dockerfile\n' >&2
+# npm runs in the image that the frontend images start from. NO_CACHE=0: a second build of the base from nothing would
+# share no layer with the images that already start from the first.
+image="${NODE_IMAGE:-registry.internal/security-platform/spt-node:latest}"
+printf '==> Building %s\n' "$image"
+if ! make --no-print-directory -C "$ROOT_DIR" node NODE_IMAGE="$image" NO_CACHE=0; then
+    printf 'ERROR: could not build %s\n' "$image" >&2
     exit 1
 fi
 printf '==> Fetching locked frontend dependencies (%s)\n' "$image"

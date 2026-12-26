@@ -2,8 +2,8 @@
 # Build with the repository root as context. Needs BuildKit (Docker 23 or later) or podman build.
 # Without internet: docs/tasks/offline-image-maintenance.md.
 
-# The Rocky base. A copy in another registry has a digest of its own: pin that one.
-ARG ROCKY_IMAGE=docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732
+# The image with Clang and GCC that qa-native starts from too: images/tools-base/Dockerfile.compilers.
+ARG COMPILERS_IMAGE=registry.internal/security-platform/spt-compilers:latest
 
 # The site's dnf repository files, given with --build-context site-repos=DIR. Empty by default: dnf then uses the
 # repository files of the base. They are mounted only while dnf runs, so they never become part of the image.
@@ -15,8 +15,9 @@ FROM scratch AS aflpp-source
 
 # Application files. Build contexts can carry private file modes. A mapped caller can have any UID.
 # Copying and normalizing them in their own stage leaves one small layer, and one commit, in the image.
-FROM ${ROCKY_IMAGE} AS app
-ARG ROCKY_IMAGE
+FROM ${COMPILERS_IMAGE} AS app
+ARG COMPILERS_IMAGE
+USER root
 COPY common/emit-artifact-manifest.py common/result_screen.py common/terminal_ui.py /opt/spt/common/
 COPY commands/compile_db.py commands/cores.py commands/fuzz_package.py commands/native_ci.py commands/native_screen.py commands/native_tools.py commands/replay_command.py commands/spt_settings.py /opt/spt/commands/
 COPY images/native-rocky8/templates/ /opt/spt/harness-templates/
@@ -24,42 +25,22 @@ RUN chmod 0755 /opt/spt /opt/spt/common /opt/spt/commands /opt/spt/harness-templ
     && chmod 0644 /opt/spt/common/*.py /opt/spt/commands/*.py \
     && chmod 0755 /opt/spt/commands/compile_db.py /opt/spt/commands/fuzz_package.py \
     && /usr/libexec/platform-python -c 'import os, pathlib; r = pathlib.Path("/opt/spt/harness-templates"); [os.chmod(p, 0o755 if (p.is_dir() or p.suffix == ".sh") else 0o644) for p in r.rglob("*") if not p.is_symlink()]' \
-    && printf '%s\n' "$ROCKY_IMAGE" > /opt/spt/native-base.txt \
+    && printf '%s\n' "$COMPILERS_IMAGE" > /opt/spt/native-base.txt \
     && chmod 0644 /opt/spt/native-base.txt
 
-FROM ${ROCKY_IMAGE} AS native
+FROM ${COMPILERS_IMAGE} AS native
+USER root
 
-# The connected builder selects signed Rocky RPMs (BaseOS, AppStream, PowerTools).
-# Keep the resolved inventory with the image so recipients can compare two builds offline.
+# Signed Rocky RPMs (BaseOS, AppStream, PowerTools), beside those of the compilers image.
 # gcc-toolset-16 installs beside the default GCC 8.5 and stays off PATH: a project opts in from its CMake
 # preset. Clang's sanitizers need llvm-symbolizer to name source lines. Only that tool is kept from llvm: with
 # the whole package, CMake switches existing Clang projects to llvm-ar and reports LTO support.
-# clang brings gcc-toolset-15 and keeps using its headers, whatever other toolsets are installed.
-# The pinned base carries the packages of its release. Upgrade them first, in this layer, so that the image gets
-# Rocky's current fixes and native-rpms.txt lists what is really installed.
-# With site repository files, dnf reads only those, keeps its cache and logs in memory, and checks every signature.
-# An error in listing them stops the build. native-repos.txt names the repositories enabled for dnf, with their URLs
-# but without user names, passwords, queries or fragments. The URL paths stay.
-RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
-    --mount=type=tmpfs,target=/run/site-dnf \
-    set -- --enablerepo=powertools \
-    && found=$(ls -A /run/site-repos) \
-    && if [ -n "$found" ]; then \
-        ls /run/site-repos/*.repo > /dev/null \
-        && set -- --setopt=reposdir=/run/site-repos '--setopt=*.gpgcheck=1' \
-            --setopt=cachedir=/run/site-dnf/cache --setopt=logdir=/run/site-dnf/log; \
-    fi \
-    && dnf -y "$@" --setopt=install_weak_deps=False upgrade \
-    && dnf -y "$@" --setopt=install_weak_deps=False install \
-        clang \
+# native-rpms.txt lists what is really installed, so recipients can compare two builds offline.
+RUN --mount=type=bind,from=site-repos,target=/run/site-repos --mount=type=tmpfs,target=/run/site-dnf \
+    spt-packages install native --enablerepo=powertools \
         clang-tools-extra \
         cmake \
-        compiler-rt \
         cppcheck \
-        file \
-        findutils \
-        gcc \
-        gcc-c++ \
         gcc-toolset-16-binutils \
         gcc-toolset-16-gcc \
         gcc-toolset-16-gcc-c++ \
@@ -67,36 +48,14 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
         gcc-toolset-16-liblsan-devel \
         gcc-toolset-16-libtsan-devel \
         gcc-toolset-16-libubsan-devel \
-        gzip \
-        libasan \
         liblsan \
         libtsan \
-        libubsan \
-        lld \
         llvm \
         ninja-build \
-        python3.12 \
-        shadow-utils \
-        tar \
-        valgrind \
         which \
     && cp -L /usr/bin/llvm-symbolizer /usr/local/bin/llvm-symbolizer \
     && rpm -e llvm \
-    && mkdir -p /opt/spt \
-    && dnf -q "$@" repolist --enabled -v \
-        | awk '$1 == "Repo-id" { id = $3 } $1 ~ /^Repo-(metalink|mirrors|baseurl)$/ && !(id in url) { url[id] = $3 } \
-            END { for (id in url) { u = url[id]; sub(/,$/, "", u); sub(/[?#].*/, "", u); i = index(u, "://"); \
-                if (i) { rest = substr(u, i + 3); sub(/^[^\/]*@/, "", rest); u = substr(u, 1, i + 2) rest } \
-                print id, u } }' \
-        | LC_ALL=C sort > /opt/spt/native-repos.txt \
-    && test -s /opt/spt/native-repos.txt \
-    && dnf clean all \
-    && groupadd --gid 1001 spt \
-    && useradd --uid 1001 --gid spt --no-create-home --home-dir /tmp/spt spt \
-    && rpm -qa > /opt/spt/native-rpms.txt \
-    && LC_ALL=C sort -o /opt/spt/native-rpms.txt /opt/spt/native-rpms.txt \
-    && chmod 0755 /opt/spt \
-    && chmod 0644 /opt/spt/native-rpms.txt /opt/spt/native-repos.txt
+    && spt-packages list native
 
 # AFL++'s GCC plugin, its runtime and its compiler wrapper, once for each GCC of this image. No fuzzer is installed:
 # campaigns run in qa-native. A GCC plugin works only with the exact GCC that it was built for, so this stage starts
@@ -106,17 +65,9 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
 FROM native AS afl
 ARG AFLPP_COMMIT=dbaf11913c1b2702dee5b4d3dcfffd52f1defe50
 ARG AFLPP_SHA256=d5f4f72c830526654bebbc637f6164a93c22d7309ce8ba73979abadc42ce5974
-RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
-    --mount=type=tmpfs,target=/run/site-dnf \
+RUN --mount=type=bind,from=site-repos,target=/run/site-repos --mount=type=tmpfs,target=/run/site-dnf \
     --mount=type=bind,from=aflpp-source,target=/run/aflpp-source \
-    set -- --enablerepo=powertools \
-    && found=$(ls -A /run/site-repos) \
-    && if [ -n "$found" ]; then \
-        ls /run/site-repos/*.repo > /dev/null \
-        && set -- --setopt=reposdir=/run/site-repos '--setopt=*.gpgcheck=1' \
-            --setopt=cachedir=/run/site-dnf/cache --setopt=logdir=/run/site-dnf/log; \
-    fi \
-    && dnf -y "$@" --setopt=install_weak_deps=False install \
+    spt-packages install afl --enablerepo=powertools \
         gcc-plugin-devel \
         gcc-toolset-16-gcc-plugin-devel \
         make \

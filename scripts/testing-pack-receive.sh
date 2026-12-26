@@ -174,7 +174,6 @@ host() {
     [[ $(files_of other/host-setup) ]] || fail "other/host-setup is not here."
     local work wanted=()
     command -v python3.12 > /dev/null || wanted+=(python3.12 python3.12-pip)
-    command -v python3.11 > /dev/null || wanted+=(python3.11)
     command -v make > /dev/null || wanted+=(make)
     command -v git > /dev/null || wanted+=(git-core)
     command -v jq > /dev/null || wanted+=(jq)
@@ -359,7 +358,7 @@ test_image() {
                 "$1" --headless --no-sandbox --disable-gpu --dump-dom "data:text/html,<p>drawn</p>" | grep drawn &&
                 /ms-playwright/firefox-*/firefox/firefox --version'
             ;;
-        tools-base | rockylinux) try "$tag" bash -c '. /etc/os-release && echo "$PRETTY_NAME"' ;;
+        tools-base | compilers) try "$tag" bash -c '. /etc/os-release && echo "$PRETTY_NAME"' ;;
         *) echo "There is no test for $name." >&2; return 1 ;;
     esac
 }

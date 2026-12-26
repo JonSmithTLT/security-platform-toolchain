@@ -14,4 +14,4 @@ needs. To use an image, start with [its page](../docs/images/README.md) instead.
 | [`scanners`](scanners/README.md) | Find secrets and known vulnerabilities, and list packages |
 | [`frontend-node-toolchain`](frontend-node-toolchain/README.md) | Build web apps offline |
 | [`frontend-browser`](frontend-browser/README.md) | Test web apps in Chromium and Firefox |
-| [`tools-base`](tools-base/README.md) | The base of `search` and `scanners` |
+| [`tools-base`](tools-base/README.md) | The base of every image here, and the compilers and Node that two of them share |

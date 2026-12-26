@@ -212,7 +212,7 @@ The [qualification script](../../tests/containers/qualify_native_build.py) runs 
 IDs that the image does not know, and builds and uses the example project image:
 
 ```bash
-python3.11 tests/containers/qualify_native_build.py --engine docker "$image"  # or podman
+python3.12 tests/containers/qualify_native_build.py --engine docker "$image"  # or podman
 ```
 
 CI also runs it with `--offline-rebuild`, which rebuilds the image and the example project image from a local
