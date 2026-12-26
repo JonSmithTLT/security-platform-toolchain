@@ -39,6 +39,7 @@ on:
       - commands/qa_result.py
       - commands/qa_tools.py
       - commands/spt_settings.py
+      - commands/watch_lines_gdb.py
       - commands/replay_command.py
       - common/emit-artifact-manifest.py
       - common/result_screen.py

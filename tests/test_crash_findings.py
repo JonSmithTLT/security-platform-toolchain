@@ -730,10 +730,10 @@ def test_a_replay_says_whether_the_changed_lines_ran(tmp_path, job, monkeypatch)
     (tmp_path / "fix.diff").write_text(DIFF, encoding="utf-8")
     asked = []
 
-    def run(_target, case, lines, exit_code, **_given):
-        asked.append((case.name, exit_code, lines[0]["line"]))
+    def run(_target, case, change, exit_code, **_given):
+        asked.append((case.name, exit_code, change["lines"][0]["line"]))
         answer = {"one-a": "ran", "two": "did_not_run", "three": "did_not_run", "four": "not_known"}.get(case.name, "did_not_run")
-        return {"answer": answer, "why": "no reason" if answer == "not_known" else "", "ran": ["x.c:1"] if answer == "ran" else [], "places": {1: "code"}}
+        return {"answer": answer, "why": "no reason" if answer == "not_known" else "", "ran": ["/src/x.c:1"] if answer == "ran" else [], "in_build": ["x.c"]}
 
     monkeypatch.setattr(qa_tools, "find_gdb", lambda: "gdb")
     monkeypatch.setattr(qa_tools, "_watch_run", run)
@@ -747,7 +747,7 @@ def test_a_replay_says_whether_the_changed_lines_ran(tmp_path, job, monkeypatch)
     assert "| ran with some inputs " in summary and "Changed lines, not known: no reason." in summary
 
     # A bug that stopped without the change.
-    monkeypatch.setattr(qa_tools, "_watch_run", lambda *_a, **_k: {"answer": "did_not_run", "why": "", "ran": [], "places": {1: "code"}})
+    monkeypatch.setattr(qa_tools, "_watch_run", lambda *_a, **_k: {"answer": "did_not_run", "why": "", "ran": [], "in_build": ["x.c"]})
     for limit, second in ((5, "did_not_run"), (4, "not_known")):
         monkeypatch.setattr(qa_tools, "MAX_CHANGE_INPUTS", limit)
         (tmp_path / "again").unlink()
@@ -810,9 +810,49 @@ def test_bugs_that_stop_together_are_probably_one_cause():
     # "send" has the most inputs. One of them was not replayed, which its row says.
     assert [(bug["number"], bug["crash_key"], bug["verdict"], bug["not_run"]) for bug in check["bugs"]] == [
         (1, "send", "stopped", 1), (2, "load", "stopped", 0), (3, "save", "unclear", 0), (4, "show", "stopped", 0)]
-    assert check["probably_one_cause"] == [1, 2, 4]
+    assert check["probably_one_cause"] == [2, 4]
     assert "every input that no longer crashes ended with exit code 1" in check["warnings"][0]
-    assert qa_tools.fix_answer(check) == "Bugs 1, 2 and 4 no longer crash with these inputs. Bug 3 is not clear."
+    assert qa_tools.fix_answer(check) == (
+        "Bugs 2 and 4 no longer crash with these inputs. Bug 1 no longer crashes with the inputs that were replayed, which are not all. Bug 3 is not clear.")
+
+
+def test_a_bug_that_moved_with_some_inputs_has_not_stopped():
+    other = _old("show")[0]["crash_key"]
+    check = qa_tools.fix_check({name: _old("load") for name in "abc"} | {"d": _old("save")},
+                               [_run("a", "not_reproduced"), _run("b", "changed", key=other), _run("c", "changed", key=other), _run("d", "not_reproduced")], None)
+    assert [(bug["verdict"], bug["no_longer_crash"], bug["crash_elsewhere"]) for bug in check["bugs"]] == [("elsewhere", 1, 2), ("stopped", 1, 0)]
+    assert check["probably_one_cause"] == []
+    assert qa_tools.fix_answer(check) == (
+        "Bug 2 no longer crashes with these inputs. Bug 1 crashes in another place now with some inputs, and no longer with others.")
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_of_two_files_with_one_content_the_worst_counts(order):
+    runs = [_run("a", "not_reproduced"), _run("a", "same", key=_old("load")[0]["crash_key"])]
+    (bug,) = qa_tools.fix_check({"a": _old("load")}, runs[::order], None)["bugs"]
+    assert (bug["verdict"], bug["still_crash"], bug["no_longer_crash"]) == ("still", 1, 0)
+
+
+def test_a_baseline_without_a_crash_says_so():
+    check = qa_tools.fix_check({}, [], "good")
+    assert qa_tools.fix_answer(check) == "The baseline has no crash to compare with." and not any(line.startswith("|") for line in qa_tools._fix_section(check))
+
+
+def test_ctrl_c_during_the_good_input_does_not_blame_it(tmp_path):
+    def waiting() -> None:
+        raise qa_tools.RunStopped
+
+    with pytest.raises(qa_tools.RunStopped):
+        qa_tools._check_control(["/bin/sh", "-c", "kill -INT $$"], tmp_path / "good", cwd=tmp_path, env={}, timeout=5, raw_dir=tmp_path, waiting=waiting)
+
+
+@pytest.mark.parametrize("said, went_on, ended", [
+    ({}, 0, 1), ({"after_another_error": True}, 1, 0), ({"also_writes": True}, 1, 0), ({"occurrences": 2}, 0, 0),
+])
+def test_what_counts_as_past_the_first_error(said, went_on, ended):
+    report = {"after_another_error": False, "also_writes": False, "occurrences": 1, "kind": "out-of-bounds"} | said
+    told = qa_tools._past_first_error([{"reports": [report], "stderr": "==7==ABORTING\n"}])
+    assert (told["went_on_count"], told["ended_at_first_count"]) == (went_on, ended if not went_on else told["ended_at_first_count"])
 
 
 def test_an_old_error_that_is_still_among_the_reports_is_not_gone():

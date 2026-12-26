@@ -52,7 +52,7 @@
               "verdict": {
                 "type": "string",
                 "enum": ["stopped", "partly", "elsewhere", "still", "unclear", "not_run"],
-                "description": "stopped: no replayed input crashes this way, and at least one does not crash at all. This is no proof that the bug is fixed. partly: some inputs still crash this way. elsewhere: all crash, but in another way. unclear: a run did not finish or can't be compared, and none crashes this way for sure."
+                "description": "stopped: none of the replayed inputs crashes any more; not_run counts those that were not replayed. This is no proof that the bug is fixed. partly: some inputs still crash this way. elsewhere: none crashes this way, but at least one crashes in another way. unclear: a run did not finish or can't be compared, and none crashes this way for sure."
               },
               "input_count": { "type": "integer", "minimum": 0 },
               "no_longer_crash": { "type": "integer", "minimum": 0 },
@@ -95,7 +95,7 @@
           "properties": {
             "file": { "type": "string" },
             "sha256": { "type": "string" },
-            "line_count": { "type": "integer", "minimum": 0, "description": "Changed lines of C and C++ files that are not empty and no comment." },
+            "line_count": { "type": "integer", "minimum": 0, "description": "Changed lines of C and C++ files that are not empty and no comment. Lines that were only taken away together count once." },
             "watched_count": { "type": "integer", "minimum": 0 },
             "files_not_in_build": { "type": "array", "items": { "type": "string" }, "description": "Changed files that the program has no debug information of: they are not in it, or were built without -g." },
             "other_files": { "type": "array", "maxItems": 20, "items": { "type": "string" }, "description": "Changed files that are not C or C++, which were not watched." }

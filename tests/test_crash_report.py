@@ -1770,6 +1770,43 @@ def test_each_error_names_its_test_and_process():
         "fill": [("Shelf.Fills", 7)], "show": [("Shelf.Shows", 7)], "clean": [("", 7)]}
 
 
+TWO_ERRORS = ("==7==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x1 bp 0x2 sp 0x3\n"
+              "{} of size 1 at 0x602000000018 thread T0\n    #0 0x401233 in {} /src/shop.c:{}\n    #1 0x401300 in main /src/shop.c:99\n\n"
+              "0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)\n\n")
+
+
+@pytest.mark.parametrize("before, lane", [
+    ("2026-12-26T22:24:14.123456789Z ", ""), ("2026-12-26T22:24:14+01:00 ", ""), ("2026-12-26 22:24:14 ", ""), ("2026-12-26 22:24:14,123 INFO ", ""),
+    ("shop-1  | ", "shop-1"), ("shop-1  | 2026-12-26T22:24:14.123456789Z ", "shop-1"), ("2026-12-26T22:24:14.1Z 4: ", "4"), ("#12 3.456 ", "#12"),
+    ("build\tRun tests\t2026-12-26T22:24:14.123Z ", "build\tRun tests"),
+])
+def test_what_other_programs_put_in_front_of_a_line(before, lane):
+    text = TWO_ERRORS.format("READ", "peek", 10) + TWO_ERRORS.format("WRITE", "poke", 20)
+    record = crash_report.parse_log("".join(f"{before}{line}\n" for line in text.splitlines()).encode())
+    assert [(event["access"], event["crash_key"]["stacks"], event["seen"][0]["test"]) for event in record["events"]] == [
+        ("read", [["peek"]], lane), ("write", [["poke"]], lane)]
+    assert record["events"][1]["probably_follows"]["why"] == "same_block"
+
+
+def test_reports_behind_something_unknown_stay_apart():
+    text = TWO_ERRORS.format("READ", "peek", 10) + TWO_ERRORS.format("WRITE", "poke", 20)
+    record = crash_report.parse_log("".join(f"shop ~ web {line}\n" for line in text.splitlines()).encode())
+    assert [(event["occurrences"], event["probably_follows"]) for event in record["events"]] == [(1, None), (1, None)]
+    assert any(line.startswith("2 reports have something in front of each line") for line in record["limitations"])
+
+
+def test_a_report_at_the_end_of_an_open_line_is_read():
+    record = crash_report.parse_log(("loading shop" + TWO_ERRORS.format("READ", "peek", 10)).encode())
+    assert record["events"][0]["crash_key"]["stacks"] == [["peek"]] and not any("in front of each line" in line for line in record["limitations"])
+
+
+def test_writes_beyond_the_limit_are_counted():
+    text = "".join(TWO_ERRORS.format("READ", f"peek{number}", number) for number in range(1, crash_report.MAX_EVENTS + 1))
+    assert not any("are writes" in line for line in crash_report.parse_log(text.encode())["limitations"])
+    record = crash_report.parse_log((text + TWO_ERRORS.format("WRITE", "poke", 500) + TWO_ERRORS.format("WRITE", "push", 501)).encode())
+    assert any(line.startswith("2 errors that are writes are not listed") for line in record["limitations"])
+
+
 def test_ctest_and_pytest_name_the_test_too():
     ctest = "    Start 4: shelves\n4/9 Test #4: shelves ..........***Failed    0.01 sec\n" + _error(7, "fill", 10)
     assert _by_function(ctest)["fill"]["seen"][0]["test"] == "shelves"

@@ -1906,6 +1906,8 @@ int main(int argc, char **argv) {
     if (line[0] == 'r' && SPARE) read_past_end(row);
     if (line[0] == 'r' && !SPARE) { peek_row(row); poke_row(row); }
     if (line[0] == 'n') use_old_row(row);
+    if (line[0] == 'z')
+        sink = 5;
     return 0;
 }
 """
@@ -1924,17 +1926,19 @@ def qualify_change(engine: str, image: str, ws: Path, bin_dir: Path, out_root: P
     changed = CHANGE_SOURCE.replace("row[8] = 1; }", "row[0] = 1; }").replace("sink = row[9]; }", "sink = row[1]; }")
     (ws / "change2.c").write_text(changed, encoding="utf-8")
     diffs = {"lines": changed, "elsewhere": CHANGE_SOURCE.replace("free((void *)row); sink", "free((void *)row);  sink"),
-             "constant": CHANGE_SOURCE.replace("SPARE = 8 }", "SPARE = 8  }")}
+             "constant": CHANGE_SOURCE.replace("SPARE = 8 }", "SPARE = 8  }"), "branch": CHANGE_SOURCE.replace("sink = 5;", "sink =  5;")}
     for name, text in diffs.items():
-        lines = difflib.unified_diff(CHANGE_SOURCE.splitlines(True), text.splitlines(True), "a/change2.c" if name == "lines" else "a/change.c",
-                                     "b/change2.c" if name == "lines" else "b/change.c")
-        (ws / f"change-{name}.diff").write_text("".join(lines) + (
-            "--- a/src/not_built.c\n+++ b/src/not_built.c\n@@ -4 +4 @@\n-old();\n+new();\n--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-old\n+new\n"
-            if name == "lines" else ""), encoding="utf-8")
+        file = "change2.c" if name == "lines" else "change.c"
+        diffs[name] = "".join(difflib.unified_diff(CHANGE_SOURCE.splitlines(True), text.splitlines(True), f"a/{file}", f"b/{file}"))
+    diffs["lines"] += "--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-old\n+new\n"
+    diffs["not-built"] = diffs["lines"] + "--- a/src/not_built.c\n+++ b/src/not_built.c\n@@ -4 +4 @@\n-old();\n+new();\n"
+    for name, text in diffs.items():
+        (ws / f"change-{name}.diff").write_text(text, encoding="utf-8")
     flags = ["-g", "-O1", "-fno-omit-frame-pointer", "-fsanitize=address", "/workspace/change.c"]
     goes_on = [*flags, "-fsanitize-recover=address"]
     for compiler in ("gcc", "clang"):
-        for output, args in (("old", goes_on), ("stops", flags), ("new", [*goes_on, "-DFIXED"]), ("refuses", [*goes_on, "-DREFUSES"])):
+        for output, args in (("old", goes_on), ("stops", flags), ("new", [*goes_on, "-DFIXED"]), ("refuses", [*goes_on, "-DREFUSES"]),
+                             ("plain", [*goes_on, "-DFIXED", "-O0"])):
             _compile_in_image(engine, image, ws, bin_dir, compiler, args, f"change_{output}_{compiler}")
         _compile_in_image(engine, image, ws, bin_dir, compiler, [*goes_on[:-2], "/workspace/change2.c", goes_on[-1]], f"change_lines_{compiler}")
 
@@ -1981,20 +1985,26 @@ def qualify_change(engine: str, image: str, ws: Path, bin_dir: Path, out_root: P
         require({row["input"]: row["runs"] for row in new["results"]} == {"f1": 3, "f2": 3, "n1": 1, "r1": 1}, f"{compiler}: runs of each input")
 
         # Whether the changed lines ran. This change touches two functions that only the first bug calls.
-        _out, _report, new = replay(f"change-{compiler}-lines", f"change_lines_{compiler}", *given, "--change", "change-lines.diff")
-        said = {bug["name"].split(" in ")[1].split(",")[0]: (bug["verdict"], bug["changed_lines"]["answer"], [item["ran_count"] for item in bug["changed_lines"]["inputs"]])
-                for bug in new["fix_check"]["bugs"]}
-        require(said == {"fill_row": ("stopped", "ran", [2, 2]), "peek_row": ("still", "did_not_run", [0]), "use_old_row": ("still", "did_not_run", [0])},
-                f"{compiler}: whether the changed lines ran: {said}")
-        change = new["fix_check"]["change"]
-        require((change["line_count"], change["files_not_in_build"], change["other_files"]) == (3, ["src/not_built.c"], ["notes.md"]), f"{compiler}: the change: {change}")
-        require(any("Bugs 2 and 3 still crash, and the changed lines did not run" in text for text in new["fix_check"]["warnings"]), f"{compiler}: {new['fix_check']['warnings']}")
+        first = CHANGE_SOURCE.splitlines().index("ALONE void fill_row(volatile char *row) { row[8] = 1; }") + 1
+        both = [f"/workspace/change2.c:{first}", f"/workspace/change2.c:{first + 1}"]
+        for name, others, count, missing in (("lines", "did_not_run", 2, []), ("not-built", "not_known", 3, ["src/not_built.c"])):
+            _out, _report, new = replay(f"change-{compiler}-{name}", f"change_lines_{compiler}", *given, "--change", f"change-{name}.diff")
+            said = {bug["name"].split(" in ")[1].split(",")[0]: (bug["verdict"], bug["changed_lines"]["answer"], [sorted(item["ran"]) for item in bug["changed_lines"]["inputs"]])
+                    for bug in new["fix_check"]["bugs"]}
+            require(said == {"fill_row": ("stopped", "ran", [both, both]), "peek_row": ("still", others, [[]]), "use_old_row": ("still", others, [[]])},
+                    f"{compiler}: {name}: whether the changed lines ran: {said}")
+            change = new["fix_check"]["change"]
+            require((change["line_count"], change["files_not_in_build"], change["other_files"]) == (count, missing, ["notes.md"]), f"{compiler}: the change: {change}")
+            require(any("Bugs 2 and 3 still crash, and the changed lines did not run" in text for text in new["fix_check"]["warnings"]) == (name == "lines"),
+                    f"{compiler}: {new['fix_check']['warnings']}")
         # The build differs by a compiler option. A diff that does not show it is not what stopped the bug, and a constant has no code of its own.
-        for name, expected in (("elsewhere", "did_not_run"), ("constant", "not_known")):
-            _out, _report, new = replay(f"change-{compiler}-{name}", f"change_new_{compiler}", *given, "--change", f"change-{name}.diff")
+        # The last change is on a branch that is not taken, in a function that runs. Only a build that GCC did not optimize can prove that.
+        for name, build, expected in (("elsewhere", "new", "did_not_run"), ("constant", "new", "not_known"), ("branch", "new", "not_known"),
+                                      ("branch", "plain", "did_not_run" if compiler == "gcc" else "not_known")):
+            _out, _report, new = replay(f"change-{compiler}-{name}-{build}", f"change_{build}_{compiler}", *given, "--change", f"change-{name}.diff")
             bug = new["fix_check"]["bugs"][0]
             require((bug["verdict"], bug["changed_lines"]["answer"]) == ("stopped", expected), f"{compiler}: {name}: {bug}")
-            require(any("Something else stopped it" in text for text in new["fix_check"]["warnings"]) == (name == "elsewhere"), f"{compiler}: {new['fix_check']['warnings']}")
+            require(any("Something else stopped it" in text for text in new["fix_check"]["warnings"]) == (expected == "did_not_run"), f"{compiler}: {new['fix_check']['warnings']}")
         _out, report, _new = replay(f"change-{compiler}-refuses", f"change_refuses_{compiler}", *given)
         require(report["error_code"] == "CONTROL_FAILED", f"{compiler}: a program that refuses every file: {report}")
     summary["change"] = {"compilers": ["gcc", "clang"], "bugs": 3}

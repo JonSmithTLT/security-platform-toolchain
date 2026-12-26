@@ -84,10 +84,11 @@ is fixed. A later write is never less bad because it came later.
 What the log cannot show:
 
 - **One test that breaks another through a file, a server or a database.** Only errors of one process are connected.
-- **Which process a line is from, if several wrote at once.** `ctest -V` and `docker compose` put a number or a name in
-  front of each line, and SPT uses it to put the reports together again. Without it, reports that are mixed get cut
-  stacks, and `limitations` says so. Then run the tests one at a time, or give each process a file of its own with
-  `log_path=` in the options of the sanitizer.
+- **Which process a line is from, if several wrote at once.** `ctest -V`, `docker compose`, `docker build` and
+  `gh run view --log` put a number or a name in front of each line, and SPT uses it to put the reports together again. It
+  also takes off a date and time. With something else in front, the stacks are not read, and `limitations` says so.
+  Without anything in front, reports that are mixed get cut stacks, and `limitations` says so. Then run the tests one at
+  a time, or give each process a file of its own with `log_path=` in the options of the sanitizer.
 - **An error at the same place again.** AddressSanitizer reports each place only once in a process, so a later test
   that fails there too shows nothing. `ASAN_OPTIONS=suppress_equal_pcs=0` reports it each time.
 - **UBSan's process.** It does not print a number, so with several processes in one log its errors can be connected with
@@ -297,9 +298,9 @@ to 10 no longer crash with these inputs. Bugs 1 and 2 still crash." A bug here i
 
 | `verdict` | Meaning |
 | --- | --- |
-| `stopped` | No replayed input crashes this way any more, and at least one does not crash at all |
+| `stopped` | None of its replayed inputs crashes any more. `not_run` counts those that were not replayed |
 | `partly` | Some inputs still crash this way |
-| `elsewhere` | Every input still crashes, but in another way. `elsewhere` names the new ones |
+| `elsewhere` | None crashes this way any more, but at least one crashes in another way. `elsewhere` names the new ones |
 | `still` | Every input that says something still crashes this way |
 | `unclear` | A run did not finish or can't be compared, and none crashes this way for sure |
 | `not_run` | None of its inputs is in `--cases` |
@@ -320,30 +321,37 @@ to 10 no longer crash with these inputs. Bugs 1 and 2 still crash." A bug here i
 A crash can stop for another reason than your change, such as another compiler option. Add the change as a diff:
 
 ```bash
-git diff OLD NEW > fix.diff
+git diff OLD NEW -- src > fix.diff
 qa-native replay --target ./app-new --cases results/fuzzing/evidence/crashes \
   --baseline results/fuzzing/normalized/crashes.json --control good-file --change fix.diff
 ```
+
+Give only the files of your program, as with `-- src` above. A changed `Makefile`, for example, can change what the
+program does without a line that runs, so SPT can't say "did not run" then.
 
 SPT runs up to three inputs of each bug once more under gdb, on the same new build, and the table says for each bug:
 
 | `changed_lines.answer` | Meaning |
 | --- | --- |
-| `ran` | At least one changed line ran with each of these inputs. `ran` lists the first ones |
-| `ran_with_some` | A changed line ran with some of these inputs only |
-| `did_not_run` | The changed lines are in the program, and none of them ran |
+| `ran` | At least one changed line ran with each of these inputs. `ran` lists the first ones, with their path in the build |
+| `ran_with_some` | A changed line ran with some of these inputs. With the others none ran, or it is not known |
+| `did_not_run` | Every changed line is in the program and was watched, and none of them ran |
 | `not_known` | SPT can't tell. `why` has the reason |
 
 - **`did_not_run` with a bug that stopped** means that something else stopped it. With a bug that still crashes, the
   change is in another place than the crash. The summary says so for both.
 - **`ran` is not "fixed" either.** It only says that the change took part.
-- It is `not_known` if the program has no debug information (`-g`), starts another process, ends in another way under gdb,
-  or if a changed line acts somewhere else, such as a `#define`, a constant or a line in a header.
+- **`not_known` is common.** SPT says `did_not_run` only if nothing speaks against it. One changed line without code of
+  its own is enough for `not_known`, such as a declaration, a `#define` or a constant. So is a changed file that is not
+  in this build, a program that starts another process, or one that ends in another way under gdb.
+- **An optimized build hides lines.** If the function around a changed line ran, but the line was not seen, the answer is
+  `not_known`. Build with GCC, `-g` and `-O0` for the most answers. Clang does not record how it optimized, so with Clang
+  `did_not_run` needs a function that never ran.
+- Where lines were only taken away, SPT watches a line beside them that runs exactly when they would have. If there is
+  none, the answer is `not_known`.
 - `files_not_in_build` names changed files that this program does not contain, or that were built without `-g`.
-- Only C and C++ files are watched, and the first 1,000 changed lines. Where lines were only taken away, SPT watches the
-  next line that stayed. An optimised build has no code of its own for some lines: `-O0` or `-O1` gives better answers.
-- Give the diff between the two versions that you built. SPT does not see the source, so it notices a wrong diff only if
-  a line is past the end of its file.
+- Only C and C++ files are watched, and the first 1,000 changed lines.
+- Give the diff between the two versions that you built. SPT does not see the source, so it can't notice a wrong diff.
 
 ## Where the crash came from
 

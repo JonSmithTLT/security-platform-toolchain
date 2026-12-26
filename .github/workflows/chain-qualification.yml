@@ -28,6 +28,7 @@ on:
       - commands/native_screen.py
       - commands/native_tools.py
       - commands/spt_settings.py
+      - commands/watch_lines_gdb.py
       - commands/qa_native.py
       - commands/qa_protocol.py
       - commands/qa_protocol_boundary.py
