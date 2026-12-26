@@ -96,6 +96,11 @@ def message(code):
     return OTHER.get(code) or search_index.MESSAGES[code]
 
 
+HTTP = {**dict.fromkeys(("SEARCH_BUSY", "INDEX_UNAVAILABLE", "INDEX_FULL", "JOBS_UNAVAILABLE", "INDEX_UPGRADING", "INDEX_BUSY"), 503),
+        **dict.fromkeys(("COLLECTION_UNKNOWN", "EVIDENCE_UNKNOWN", "EXPORT_UNKNOWN", "JOB_UNKNOWN"), 404),
+        "SEARCH_FAILED": 500, "SEARCH_TIMEOUT": 504}
+
+
 class Service:
     """The functions behind the tools and the HTTP paths, with one queue for all of them."""
 
@@ -231,18 +236,7 @@ class Service:
     def routes(self):
         """The same calls for programs that do not speak MCP."""
         def route(name):
-            async def answer(body):
-                try:
-                    arguments = json.loads(body or b"{}")
-                except (ValueError, RecursionError):
-                    arguments = None
-                reply = await self.call(name, arguments)
-                # An import that failed is a good answer to the question how it is. It has data.
-                code = reply["error"]["code"] if reply["error"] and reply["data"] is None else None
-                status = {None: 200, "SEARCH_BUSY": 503, "INDEX_UNAVAILABLE": 503, "INDEX_FULL": 503, "JOBS_UNAVAILABLE": 503, "INDEX_UPGRADING": 503, "INDEX_BUSY": 503, "SEARCH_FAILED": 500, "SEARCH_TIMEOUT": 504,
-                          "COLLECTION_UNKNOWN": 404, "EVIDENCE_UNKNOWN": 404, "EXPORT_UNKNOWN": 404, "JOB_UNKNOWN": 404}
-                return status.get(code, 400), reply
-            return answer
+            return mcp_http.route(lambda arguments: self.call(name, arguments), HTTP, stays=name == "import")
 
         return {"/v1/import": route("import"), "/v1/job": route("job"), "/v1/status": route(STATUS),
                 "/v1/search": route(SEARCH), "/v1/evidence": route(EVIDENCE)}

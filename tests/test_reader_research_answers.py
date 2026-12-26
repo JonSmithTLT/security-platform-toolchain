@@ -5,13 +5,13 @@ import time
 
 import pytest
 
-from commands.ghidra_reader import research_data, research_fields, research_read, research_routes
+from commands.ghidra_reader import answers, research_data, research_fields, research_read, research_routes
 from commands.ghidra_reader.wire import ProtocolError
 from test_reader_research import refused
 from test_reader_research_data import Typed, gaps, pair, session
 from test_reader_research_find import block, code, function
 from test_reader_research_read import app as calling
-from test_reader_research_read import listing, program
+from test_reader_research_read import library, listing, program
 from test_reader_research_read import session as reading
 
 
@@ -567,6 +567,16 @@ def test_reach_goes_deep_enough_and_finds_an_import(monkeypatch):
     reading(monkeypatch, work, app=calling())
 
 
+def test_a_goal_that_no_open_program_has_is_a_gap_of_the_answer(monkeypatch):
+    async def work(go, lab, _):
+        for direction in ("callees", "callers"):
+            record = await go("calls", function="main", direction=direction, reach="no_such_name")
+            # The row of the other program says nothing about the name, and must not hide this.
+            assert record["rows"] == [] and answers._researched(record)[1][0]["code"] == "NOT_FOUND"
+        assert len(record["searched"]) == 2
+    reading(monkeypatch, work, app=calling(), liba_so=library())
+
+
 def test_reach_finds_an_import_that_is_called_without_a_stub(monkeypatch):
     app = program([("main", 0x2000, 0x40, "2000 CALL qword ptr [0x00004000] -> 6000 COMPUTED_CALL\n2008 RET"),
                    ("receive", 0x6000, 1, "")], imports=["receive"], segments=[
@@ -575,6 +585,9 @@ def test_reach_finds_an_import_that_is_called_without_a_stub(monkeypatch):
     async def work(go, lab, _):
         record = await go("calls", function="main", direction="callees", reach="receive")
         assert seen(record, "caller", "callee", "is_import") == {("main", "receive", True)}
+        # Its code is elsewhere. That is not the same as a name that is not there.
+        record = await go("field_accesses", function="receive")
+        assert ("function", "external_library") in gaps(record) and "not_found" not in record["searched"][0]
     reading(monkeypatch, work, app=app)
 
 

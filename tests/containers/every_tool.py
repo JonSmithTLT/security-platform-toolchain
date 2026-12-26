@@ -6,7 +6,6 @@ are compared with what the samples below really hold: a good status alone proves
 """
 
 import asyncio
-import json
 
 import httpx
 
@@ -130,10 +129,11 @@ class Asked:
         # The samples are not whole exports, and the repositories have files that nobody reads. Nothing else may be missing.
         assert body["status"] != "error" and (self.answer or body["status"] == "ok"), (tool, arguments, body)
         missing = {gap["code"] for gap in self.answer["gaps"]} if self.answer else set()
-        assert missing <= {"COLLECTION_NOT_WHOLE", "COLLECTION_IN_DOUBT"}, (tool, arguments, body)
+        known = {"COLLECTION_NOT_WHOLE", "COLLECTION_IN_DOUBT"} | ({"NOT_FOLLOWED", "PATHS_NOT_COMPLETE"} if tool == "trace_source" and "path" in arguments else set())
+        assert missing <= known, (tool, arguments, body)
         self.count += 1
         self.used.setdefault(tool, set()).update(_used(arguments))
-        return self.answer["data"] if self.answer else body.get("result", body)
+        return self.answer["data"] if self.answer else body["result"]
 
     async def refuses(self, tool, code, /, **arguments):
         """A wrong question must get an error that says what is wrong, and not an empty answer."""
@@ -180,13 +180,11 @@ async def check_health(ask, name, url, token, details):
 
 async def large_trace(ask, commit):
     """More C code than one core reads for a trace: every file changes the field on another condition."""
-    found, page = [], None
-    while page is None or page["next_cursor"]:
-        cursor = {"cursor": page["next_cursor"]} if page else {}
-        told = await ask("trace_source", repository="meter", commit=commit, name="struct tally.seen", limit=20, **cursor)
-        assert not told["gaps"], told["gaps"]
+    found, asked = [], {"repository": "meter", "commit": commit, "name": "struct tally.seen", "limit": 20}
+    while asked:
+        told = await ask("trace_source", **asked)
         found += [(row["at"], row["function"], row["code"], [when["text"] for when in row["when"]]) for row in told["sites"]]
-        page = told["page"]
+        asked = ask.answer["next"]
     assert found == [(f"code/part{number:02}.c:29007", f"part{number}", "tally.seen++;", [f"on > {number}"])
                      for number in range(source_sample.LARGE_CODE)], found
 
@@ -214,7 +212,8 @@ async def large(find, commit):
         assert [row[:2] for row in rows] == notes[-10:] and note == f"meter at {commit}. 10 lines.", note
 
 
-async def source(client, commits, url, token):
+async def source(client, http, commits, url, token):
+    """`http` sends a JSON body to a path of the server and returns the answer."""
     ask = Asked(client)
     await check_health(ask, "spt-source", url, token, {"repositories": 2})
     listed = await ask("list_repositories")
@@ -264,7 +263,7 @@ async def source(client, commits, url, token):
     for name in ("g_stats.lost", "struct stats.lost"):
         for kinds in ("changes", "all"):
             found = await trace(name=name, kinds=kinds)
-            assert [told(site) for site in found["sites"]] == [more, none] and not found["gaps"], found
+            assert [told(site) for site in found["sites"]] == [more, none], found
             assert found["counts"] == {"changes": 2, "reads": 0, "not_sure": 0}, found
             assert found["paths"][0]["chains"] == [leads], found
     write, read, reset = "src/gauge.c:15", "src/gauge.c:21", "tools/reset.c:4"
@@ -289,7 +288,9 @@ async def source(client, commits, url, token):
         assert [(told(site), site.get("may_exit")) for site in found] == [
             (("tools/reset.c:13", "count_reset", "rmw", "resets++;", []), leaves)], found
     page = await trace(name="g_stats.lost", limit=1)
-    after = await trace(name="g_stats.lost", limit=1, commit=page["source"]["commit"], cursor=page["page"]["next_cursor"])
+    following = ask.answer["next"]
+    assert following["commit"] == page["source"]["commit"], following
+    after = await ask("trace_source", **following)
     assert [told(site) for site in page["sites"] + after["sites"]] == [more, none], after
 
     await ask.refuses("list_repositories", "INVALID_REQUEST", folder="gauge")
@@ -298,7 +299,18 @@ async def source(client, commits, url, token):
     await ask.refuses("search_source", "COMMIT_UNAVAILABLE", **gauge, query="lost", commit="0" * 40)
     await ask.refuses("trace_source", "INVALID_REQUEST", **gauge)
     await ask.refuses("trace_source", "INVALID_REQUEST", **gauge, name="g_stats.lost", at="src/gauge.c:14")
-    return await ask.complete()
+    done = await ask.complete()
+
+    # The same questions without MCP, as a site sends them.
+    assert await http("/v1/list_repositories", {}) == listed
+    assert await http("/v1/trace_source", following) == after
+    rows, where = [], {**gauge, "query": "lost", "limit": 4}
+    for offset in (0, 4):
+        page = await http("/v1/search_source", {**where, "offset": offset})
+        assert page["total"] == 6 and page["source"] == after["source"] and page["coverage"]["skipped"]["binary"] == 1, page
+        rows += [(row["path"], row["line"], row["text"]) for row in page["records"]]
+    assert rows == (await find(**gauge, query="lost"))[0], rows
+    return done + ", and the three HTTP paths"
 
 
 async def search(client, http, url, token):

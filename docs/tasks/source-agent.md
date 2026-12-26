@@ -26,7 +26,7 @@ specifies the two Linux wheel platforms below.
 
 ```bash
 set -euo pipefail
-git archive HEAD -- commands/source_mcp.py commands/source_c.py commands/source_index.py \
+git archive HEAD -- commands/server_state.py commands/source_mcp.py commands/source_c.py commands/source_index.py \
     commands/source_read.py commands/source_trace.py docs/tasks/source-agent.md docs/tasks/source-trace.md |
     tar -x -C "$delivery"
 lock=$(python3.11 -B -S - <<'PY'
@@ -175,8 +175,38 @@ claiming that the test passed.
    pointers and macros that a name search misses. Search the test directory too.
    Keep suggested tests distinct from tests found and tests run.
 
-The [command line and the Python function](source-search.md#read-a-page) still
-return JSON, with the blob of each file and exact pages, for programs.
+## Ask from a program
+
+The [always-running server](mcp-servers.md) answers its three tools also without MCP, as JSON in
+[the one form of all answers](answers.md). Send a `POST` with the token of the setup, from the same machine:
+
+```bash
+header="Authorization: $(jq -r .Authorization ~/.config/spt-mcp/headers.json)"
+curl --noproxy '*' -H "$header" -H 'Content-Type: application/json' \
+    -d '{"repository": "meter", "query": "meter_report", "limit": 1}' http://127.0.0.1:8801/v1/search_source
+```
+
+| Path | Body | `data` |
+|---|---|---|
+| `/v1/list_repositories` | `{}` | `repositories`, each with its commit and branch, and `skipped` |
+| `/v1/search_source` | The arguments of `search_source` | `records` with the path, line, text and blob of each line, their `total`, and `coverage`: [what each field means](source-search.md#read-a-page) |
+| `/v1/trace_source` | The arguments of `trace_source` | The same as for an agent: [what it has](source-trace.md) |
+
+`next` has the arguments of the next page, with the commit, so that all pages are about the same code. A page has as many
+lines as you ask for with `limit`, or fewer if the answer would get larger than 256 KiB. `gaps` says what was not read:
+
+| Code in `gaps` | Meaning |
+|---|---|
+| `NOT_REACHED` | The time ran out. `next` goes on where the search stopped |
+| `FILES_NOT_READ` | Binary files, and files that are not UTF-8 |
+| `FILES_TOO_LARGE` | Files over 32 MiB. `at` names up to 8 |
+| `LINKS_NOT_FOLLOWED` | Symbolic links to files that are not in the commit, or not in the `path` that you gave |
+| `BEFORE_START` | Files before the `start` that you gave, or that `next` gave after `NOT_REACHED` |
+| `SUBMODULES_NOT_READ` | Submodules that are not checked out |
+| `LINES_CUT` | Lines over 1,024 bytes, of which `text` has only the start |
+| `REPOSITORY_NOT_READABLE` | Folders that cannot be searched, in the list of repositories |
+
+The [command line](source-search.md#read-a-page) gives the same form without a server.
 
 For a repeatable check, give the operator the repository ID, exact commit,
 caller and callee names and paths, and a test path if present. The operator

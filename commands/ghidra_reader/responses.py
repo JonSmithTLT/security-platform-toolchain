@@ -209,14 +209,6 @@ def output_schema(tool, local=False):
     return deepcopy(schema)
 
 
-def explained(result):
-    """Add to the error of a result what it means and what to do, unless it has a message already."""
-    error = result["error"]
-    if error is not None and "message" not in error and error["code"] in MESSAGES:
-        error["message"] = MESSAGES[error["code"]]
-    return result
-
-
 def response(tool, records=None, *, source=None, page=None, error=None, partial=False,
              reason=None, session=None, truncated=False, local=False):
     """Build a validated result. Failed and incomplete calls must withhold all rows.

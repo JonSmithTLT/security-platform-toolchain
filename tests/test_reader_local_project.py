@@ -772,7 +772,6 @@ def test_a_research_answer_names_the_local_source(monkeypatch):
         assert [row["program_path"] for row in two["records"][0]["programs"]] == ["/a", "/d/main"]
         for result in (one, two):
             research.validate_result("find_sample", result, True)
-            assert responses._Validator(research.output_schema()).is_valid(result)
             with pytest.raises(ValueError):
                 research.validate_result("find_sample", result)
         upstream.tokens["/a"] = "b2"

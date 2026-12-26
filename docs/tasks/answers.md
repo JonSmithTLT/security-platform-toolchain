@@ -8,12 +8,13 @@ These answer in this form now:
 | What | Where |
 |---|---|
 | `spt-search` | Its tools, its [HTTP paths](program-search.md#use-it-from-a-dashboard) and `program_search` on the command line |
+| `spt-source` | Its tools and its [HTTP paths](source-agent.md#ask-from-a-program), and `source_search` and `source_trace` on the command line. Only `search_source` gives an agent plain text, because JSON around it costs tokens |
+| `spt-ghidra` | Its [tools](ghidra-research.md) and [HTTP paths](ghidra-server.md#ask-from-a-program), and the commands `repositories`, `browse` and `read` of the reader image |
 | [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
 | The health of every server | `/v1/health`, the tool `server_status` and [`spt servers --json`](server-status.md) |
 | A request that a server refuses | Every address, such as one without the right token |
 
-The other tools of `spt-source` and `spt-ghidra` and the jobs, such as exports, fuzzing and
-scans, still have forms of their own. Their guides show them.
+The jobs, such as exports, fuzzing and scans, still have forms of their own. Their guides show them.
 
 ## The seven keys
 
@@ -35,7 +36,7 @@ scans, still have forms of their own. Their guides show them.
 | `data_schema` | What `data` holds. Null if the request was refused before that was known |
 | `status` | One of the six words below |
 | `gaps` | What the answer lacks. Each has a `code` and a `message`, and where they are known `count`, `percent` and `at`, which names the first 20 places. Without `count`, there can be more than `at` names |
-| `next` | All arguments of the call that reads the next page, or null. Send them as they are. For a command they are its options, beside those that name a file, such as `--index` |
+| `next` | All arguments of the call that reads the next page, or null. Send them as they are. For a command they are its options, beside those that name a file, such as `--index`: `true` is the option alone, and a list is the option once for each item |
 | `data` | The answer |
 | `error` | Null, or a `code`, a `message` and `retry` |
 
@@ -50,12 +51,17 @@ scans, still have forms of their own. Their guides show them.
 
 `ok` is about the answer, not about the thing that you asked for. The health of a
 server that is failing is an `ok` answer, and `data.state` says `failing`.
-`ok` can also have a `next`: this page is whole, and there are more.
+`ok` can also have a `next`: this page is whole, and there are more. The gaps of a page
+are about that page. Keep those of every page, not only of the last one.
+
+If `data.unfinished` is true and `next` has no `cursor`, `next` goes on with the work and gives
+**all** rows again, from the first one. Put them in place of those that you have. Only the
+[Ghidra tools](ghidra-research.md) do this.
 
 | `error.retry` | What helps |
 |---|---|
 | `same` | The same question again, a little later |
-| `restart` | The question from its start: without the cursor, or a new search |
+| `restart` | The question from its start: without the cursor, with a new search, or after you opened the program again |
 | `no` | Change the question, or do what `message` says |
 
 ## A reader
@@ -92,6 +98,10 @@ the seven keys. The tests check the real answers against them.
 | `spt.collections/1` | `collection_status`, `/v1/status`, `program_search status` |
 | `spt.import-job/1` | `/v1/import`, `/v1/job` |
 | `spt.index-change/1` | `program_search import`, `import-files` and `remove` |
+| `spt.source-search/1` | `/v1/search_source`, `source_search` |
+| `spt.source-trace/1` | `trace_source`, `/v1/trace_source`, `source_trace` |
+| `spt.repositories/1` | `list_repositories`, `/v1/list_repositories` |
+| `spt.ghidra-TOOL/1`, such as `spt.ghidra-find-function/1` | Each tool of `spt-ghidra` and `/v1/TOOL` |
 | `spt.server-health/2` | `/v1/health`, `server_status` |
 | `spt.servers/1` | `spt servers --json` |
 | `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |

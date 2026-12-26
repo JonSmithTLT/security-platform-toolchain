@@ -10,7 +10,7 @@ bytes. It makes no claim about runtime behavior.
 
 Use Linux, Bash, CPython 3.12, Git under `/usr/bin` or `/bin` and a writable
 `/tmp` outside the repository. The reader uses only the standard library.
-From a clean trusted SPT source checkout, prepare the two Python files,
+From a clean trusted SPT source checkout, prepare the four Python files,
 this guide and a small [sample history](../../tests/containers/source_sample.py).
 Generating that history needs only Git.
 
@@ -18,7 +18,7 @@ Generating that history needs only Git.
 set -euo pipefail
 umask 077
 delivery=$(mktemp -d)
-git archive HEAD -- commands/source_git.py commands/source_search.py docs/tasks/source-search.md |
+git archive HEAD -- commands/answer.py commands/source_answer.py commands/source_git.py commands/source_search.py docs/tasks/source-search.md |
     tar -x -C "$delivery"
 python3.12 -B -S - "$delivery" <<'PY'
 import shutil, sys, tempfile
@@ -142,15 +142,15 @@ commit, blob and line from this answer.
 
 ## Read a page
 
-The Python function and CLI use the same object. The CLI prints a single
-JSON envelope on stdout. Parse it once. An `ok`, `empty` or `unknown` answer
-has `error=null`. `unknown` means that nothing was found in the files that one call had time for. An error has `result=null` and `error.code` and
-`error.message`, with exit 1 from the CLI.
+The command prints one answer in [the form of all answers](answers.md) on
+standard output, with the lines in `data`, what was not read in `gaps` and the
+options of the next page in `next`. An error ends with exit 1. `unknown` means that no line
+matched, and that `gaps` names files that were not read.
 
-- `result.source` contains `repository` and `commit`. The selection also
+- `data.source` contains `repository` and `commit`. The selection also
   returns `mode`, `query` and `path`, plus `ignore_case` and `word` when
   they are set.
-- Each item in `result.records` contains `repository`, `commit`, `path`,
+- Each item in `data.records` contains `repository`, `commit`, `path`,
   `blob`, one-based `line` and the exact matching line in `text`. LF or
   CRLF terminators are excluded. Repeated occurrences on one line count
   once. Order is Git tree order, then increasing line number. A query list
@@ -159,12 +159,10 @@ has `error=null`. `unknown` means that nothing was found in the files that one c
   `path` is still from the root of the project. Reopen the blob with
   `git -C SUBMODULE cat-file blob BLOB`. Of a line over 1,024 bytes, `text` has
   only the start. Such an item has `cut`, true, and `bytes`, the size of the whole line.
-- `result.page` separates the requested `offset` and `limit` from
-  `returned` and `total`. Pass the opaque `next_cursor` with the identical
-  request. Both `next_cursor` and `next_offset` are null on the last page,
-  even if the last page was full. The cursor checks selection consistency.
-  It grants no access.
-- Check `result.coverage` before claiming absence. `entries` counts
+- `data.total` counts all matching lines. `next` has the options of the next
+  page, with an opaque `cursor`, or is null on the last page, even if that page
+  was full. The cursor checks selection consistency. It grants no access.
+- Check `data.coverage` before claiming absence. `entries` counts
   in-scope files and links. `searched` counts regular UTF-8 text files.
   `bytes` counts regular bytes read, including binary and undecodable
   content. The `skipped` counters disclose symlinks, submodules that
@@ -179,40 +177,42 @@ has `error=null`. `unknown` means that nothing was found in the files that one c
   search, and the first one, `start`. Send the same request with that `start` and
   without a cursor to search the rest. Then `skipped.before_start` counts the files
   before it. `too_large` names up to 8 files over 32 MiB, which are not
-  searched. These keys are there only when they are needed.
+  searched. `links_elsewhere` counts the symbolic links to files that are not in
+  the part that was searched. These keys are there only when they are needed.
   `graph=not_used` says nothing about index freshness.
+
+The Python function `search_source` returns the same in an older form, with `result` for `data` and
+`result.page` for `total` and `next`. It is for code inside SPT and can change.
 
 Try two one-row pages from the same receiver shell. This example checks the
 known sample count and positions and cannot repeat a page indefinitely.
 
 ```bash
 python3.12 -B -S - "$repo" "$a" <<'PY'
-import sys
-from commands.source_search import search_source
+import json, subprocess, sys
 
-cursor = None
-for start, expected in enumerate([("src/decoy.c", 2), ("src/meter.c", 10)]):
-    reply = search_source(sys.argv[1], sys.argv[2], "meter_report",
-                          repository="spt-meter", path="src", limit=1, cursor=cursor)
-    if reply["status"] != "ok":
-        raise SystemExit(reply)
-    result = reply["result"]
-    page = result["page"]
-    row, = result["records"]
-    if (not result["coverage"]["complete"] or (row["path"], row["line"]) != expected
-            or (page["offset"], page["returned"], page["total"]) != (start, 1, 2)
-            or page["next_offset"] != (1 if start == 0 else None)):
+asked = {"repository": "spt-meter", "commit": sys.argv[2], "query": "meter_report", "path": "src", "limit": 1}
+for expected in [("src/decoy.c", 2), ("src/meter.c", 10)]:
+    options = []
+    for key, value in asked.items():
+        for one in value if type(value) is list else [value]:
+            options.append(f"--{key.replace('_', '-')}" + ("" if one is True else f"={one}"))
+    answer = json.loads(subprocess.run([sys.executable, "-B", "-S", "-m", "commands.source_search", "--repo", sys.argv[1], *options],
+                                       stdout=subprocess.PIPE).stdout)
+    if answer["status"] != "ok":
+        raise SystemExit(answer)
+    row, = answer["data"]["records"]
+    if (row["path"], row["line"]) != expected or answer["data"]["total"] != 2:
         raise SystemExit("Unexpected selection or page")
-    cursor = page["next_cursor"]
-    if (start == 0 and not cursor) or (start == 1 and cursor is not None):
-        raise SystemExit("Bad continuation")
     print(row)
+    asked = answer["next"]
+if asked is not None:
+    raise SystemExit("Bad continuation")
 PY
 ```
 
 For a general caller, validate the selection and stable total on every page.
-Require `returned == len(records)` and `next_offset == offset + returned`
-until exact coverage, then require both terminal nulls. Set a total request
+Go on until `next` is null, and check that you then have `total` lines. Set a total request
 budget, stop on a repeated cursor or no progress, and count retries separately.
 Each call rescans the selected commit. Narrow the scope before a long walk. If
 `not_reached` is there, the total can differ from call to call, and a later page can

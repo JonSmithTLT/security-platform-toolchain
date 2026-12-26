@@ -1,0 +1,2096 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of a trace in C code",
+  "type": "object",
+  "properties": {
+    "source": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})(?![\\s\\S])"
+        }
+      },
+      "required": [
+        "repository",
+        "commit"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "at": {
+      "type": "string"
+    },
+    "function": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "file": {
+              "type": "string"
+            },
+            "line": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "end": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "static": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "name",
+            "file",
+            "line",
+            "end",
+            "static"
+          ]
+        }
+      ]
+    },
+    "kinds": {
+      "enum": [
+        "changes",
+        "reads",
+        "all"
+      ]
+    },
+    "note": {
+      "type": "string"
+    },
+    "counts": {
+      "type": "object",
+      "properties": {
+        "changes": {
+          "type": "integer"
+        },
+        "reads": {
+          "type": "integer"
+        },
+        "not_sure": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "changes",
+        "reads",
+        "not_sure"
+      ]
+    },
+    "sites": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "function": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "op": {
+            "type": "string"
+          },
+          "step": {
+            "type": "integer"
+          },
+          "value": {
+            "type": "string"
+          },
+          "passed_to": {
+            "type": "string"
+          },
+          "effect": {
+            "type": "string"
+          },
+          "index": {
+            "type": "string"
+          },
+          "through": {
+            "type": "string"
+          },
+          "macro": {
+            "type": "string"
+          },
+          "sure": {
+            "const": false
+          },
+          "why": {
+            "type": "string"
+          },
+          "built": {
+            "type": "boolean"
+          },
+          "submodule": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "arguments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "fields_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "when": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "bypassed": {
+                  "const": true
+                },
+                "reads": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "note": {
+                        "type": "string"
+                      },
+                      "sure": {
+                        "const": false
+                      },
+                      "parameter": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "returns": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "at": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "at",
+                            "text"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "returns_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "set_by": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "at": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "at",
+                            "text"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "set_by_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "passed_by": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "at": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "at",
+                            "text"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "passed_by_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "fields": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "fields_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "reads_total": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "if": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                },
+                "if_total": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "kind",
+                "text",
+                "line"
+              ]
+            },
+            "minItems": 1
+          },
+          "when_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "may_exit": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "exits": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "line": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "when": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "when_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "if": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "if_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "required": [
+                      "line"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "exits_total": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "text",
+                "line",
+                "exits"
+              ]
+            },
+            "minItems": 1
+          },
+          "may_exit_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "from_goto": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "when": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "line": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "bypassed": {
+                        "const": true
+                      },
+                      "reads": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string"
+                            },
+                            "note": {
+                              "type": "string"
+                            },
+                            "sure": {
+                              "const": false
+                            },
+                            "parameter": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "returns": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "at": {
+                                    "type": "string"
+                                  },
+                                  "text": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "at",
+                                  "text"
+                                ]
+                              },
+                              "minItems": 1
+                            },
+                            "returns_total": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "set_by": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "at": {
+                                    "type": "string"
+                                  },
+                                  "text": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "at",
+                                  "text"
+                                ]
+                              },
+                              "minItems": 1
+                            },
+                            "set_by_total": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "passed_by": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "at": {
+                                    "type": "string"
+                                  },
+                                  "text": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "at",
+                                  "text"
+                                ]
+                              },
+                              "minItems": 1
+                            },
+                            "passed_by_total": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "fields": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1
+                            },
+                            "fields_total": {
+                              "type": "integer",
+                              "minimum": 1
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "reads_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "if": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "if_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "text",
+                      "line"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "when_total": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "also_changes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                },
+                "also_changes_total": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "line"
+              ]
+            },
+            "minItems": 1
+          },
+          "from_goto_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "also_changes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "also_changes_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                },
+                "sure": {
+                  "const": false
+                },
+                "parameter": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "returns": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "at": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "text"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "returns_total": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "set_by": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "at": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "text"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "set_by_total": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "passed_by": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "at": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "text"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "passed_by_total": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                },
+                "fields_total": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "name"
+              ]
+            },
+            "minItems": 1
+          },
+          "reads_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "if": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "if_total": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      }
+    },
+    "line": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "function": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "code"
+      ]
+    },
+    "paths": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "function": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "only_from_tests": {
+            "const": true
+          },
+          "chains": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "function": {
+                    "type": "string"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "calls_at": {
+                    "type": "string"
+                  },
+                  "through_pointer": {
+                    "const": true
+                  },
+                  "if": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1
+                  },
+                  "if_total": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "function",
+                  "file"
+                ]
+              }
+            }
+          }
+        },
+        "required": [
+          "function",
+          "file",
+          "complete",
+          "chains"
+        ]
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "integer"
+        },
+        "lines": {
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "build": {
+          "enum": [
+            "used",
+            "not used"
+          ]
+        },
+        "build_problem": {
+          "type": "string"
+        },
+        "submodules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "commit": {
+                "type": "string",
+                "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})(?![\\s\\S])"
+              },
+              "searched": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "commit",
+              "searched"
+            ]
+          }
+        }
+      },
+      "required": [
+        "files",
+        "lines",
+        "build"
+      ]
+    },
+    "initializers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "initializers_total": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "changes": {
+            "type": "integer"
+          },
+          "reads": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "minItems": 1
+    },
+    "candidates_total": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "similar": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "similar_total": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "fields": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "declared": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "printed_as": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "at"
+              ]
+            },
+            "minItems": 1
+          },
+          "printed_as_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "members_total": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "minItems": 1
+    },
+    "fields_total": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "callers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "arguments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "function": {
+            "type": "string"
+          },
+          "through_pointer": {
+            "const": true
+          },
+          "when": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "bypassed": {
+                  "const": true
+                },
+                "reads": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "note": {
+                        "type": "string"
+                      },
+                      "sure": {
+                        "const": false
+                      },
+                      "parameter": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "returns": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "at": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "at",
+                            "text"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "returns_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "set_by": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "at": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "at",
+                            "text"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "set_by_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "passed_by": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "at": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "at",
+                            "text"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "passed_by_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "fields": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "fields_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "reads_total": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "if": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                },
+                "if_total": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "kind",
+                "text",
+                "line"
+              ]
+            },
+            "minItems": 1
+          },
+          "when_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "may_exit": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "exits": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "line": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "when": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "when_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "if": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "if_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "required": [
+                      "line"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "exits_total": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "text",
+                "line",
+                "exits"
+              ]
+            },
+            "minItems": 1
+          },
+          "may_exit_total": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "at",
+          "arguments"
+        ]
+      },
+      "minItems": 1
+    },
+    "callers_total": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "calls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "function": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "macro": {
+            "type": "string"
+          },
+          "when": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "bypassed": {
+                  "const": true
+                },
+                "reads": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "note": {
+                        "type": "string"
+                      },
+                      "sure": {
+                        "const": false
+                      },
+                      "parameter": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "returns": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "at": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "at",
+                            "text"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "returns_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "set_by": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "at": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "at",
+                            "text"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "set_by_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "passed_by": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "at": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "at",
+                            "text"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "passed_by_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "fields": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "fields_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "reads_total": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "if": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                },
+                "if_total": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "kind",
+                "text",
+                "line"
+              ]
+            },
+            "minItems": 1
+          },
+          "when_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "may_exit": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "exits": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "line": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "when": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "when_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "if": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "if_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "required": [
+                      "line"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "exits_total": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "text",
+                "line",
+                "exits"
+              ]
+            },
+            "minItems": 1
+          },
+          "may_exit_total": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "function",
+          "line"
+        ]
+      },
+      "minItems": 1
+    },
+    "calls_total": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "returns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "text"
+        ]
+      },
+      "minItems": 1
+    },
+    "returns_total": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "points": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "function": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "op": {
+            "type": "string"
+          },
+          "step": {
+            "type": "integer"
+          },
+          "value": {
+            "type": "string"
+          },
+          "passed_to": {
+            "type": "string"
+          },
+          "effect": {
+            "type": "string"
+          },
+          "index": {
+            "type": "string"
+          },
+          "through": {
+            "type": "string"
+          },
+          "macro": {
+            "type": "string"
+          },
+          "sure": {
+            "const": false
+          },
+          "why": {
+            "type": "string"
+          },
+          "built": {
+            "type": "boolean"
+          },
+          "submodule": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "arguments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "fields_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "when": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "bypassed": {
+                  "const": true
+                },
+                "reads": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "note": {
+                        "type": "string"
+                      },
+                      "sure": {
+                        "const": false
+                      },
+                      "parameter": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "returns": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "at": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "at",
+                            "text"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "returns_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "set_by": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "at": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "at",
+                            "text"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "set_by_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "passed_by": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "at": {
+                              "type": "string"
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "at",
+                            "text"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "passed_by_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "fields": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "fields_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "reads_total": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "if": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                },
+                "if_total": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "kind",
+                "text",
+                "line"
+              ]
+            },
+            "minItems": 1
+          },
+          "when_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "may_exit": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "exits": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "line": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "when": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "when_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "if": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "if_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "required": [
+                      "line"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "exits_total": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "text",
+                "line",
+                "exits"
+              ]
+            },
+            "minItems": 1
+          },
+          "may_exit_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "from_goto": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "when": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "line": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "bypassed": {
+                        "const": true
+                      },
+                      "reads": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string"
+                            },
+                            "note": {
+                              "type": "string"
+                            },
+                            "sure": {
+                              "const": false
+                            },
+                            "parameter": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "returns": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "at": {
+                                    "type": "string"
+                                  },
+                                  "text": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "at",
+                                  "text"
+                                ]
+                              },
+                              "minItems": 1
+                            },
+                            "returns_total": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "set_by": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "at": {
+                                    "type": "string"
+                                  },
+                                  "text": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "at",
+                                  "text"
+                                ]
+                              },
+                              "minItems": 1
+                            },
+                            "set_by_total": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "passed_by": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "at": {
+                                    "type": "string"
+                                  },
+                                  "text": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "at",
+                                  "text"
+                                ]
+                              },
+                              "minItems": 1
+                            },
+                            "passed_by_total": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "fields": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              },
+                              "minItems": 1
+                            },
+                            "fields_total": {
+                              "type": "integer",
+                              "minimum": 1
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ]
+                        },
+                        "minItems": 1
+                      },
+                      "reads_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "if": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      },
+                      "if_total": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "text",
+                      "line"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "when_total": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "also_changes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                },
+                "also_changes_total": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "line"
+              ]
+            },
+            "minItems": 1
+          },
+          "from_goto_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "also_changes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "also_changes_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                },
+                "sure": {
+                  "const": false
+                },
+                "parameter": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "returns": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "at": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "text"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "returns_total": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "set_by": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "at": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "text"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "set_by_total": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "passed_by": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "at": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "text"
+                    ]
+                  },
+                  "minItems": 1
+                },
+                "passed_by_total": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                },
+                "fields_total": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "name"
+              ]
+            },
+            "minItems": 1
+          },
+          "reads_total": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "if": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "if_total": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "minItems": 1
+    },
+    "points_total": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "source",
+    "coverage"
+  ]
+}

@@ -1,15 +1,32 @@
-# Structured results for the saved-program reader
+# Results inside the saved-program reader
 
-This contract covers the operations that list programs and functions and two
-that [read saved data](../tasks/ghidra-data.md).
+A caller gets [the one form of all SPT answers](../tasks/answers.md). This page is
+about the step before it: the result that a tool of the reader builds and checks.
+[`answers.py`](../../commands/ghidra_reader/answers.py) makes the answer from it as the
+last step, for the MCP tools, for the HTTP paths of the always-running server and for
+the commands `repositories`, `browse` and `read`. The exports, which use the reader
+themselves, take the result as it is.
 Local image diagnostics use a [separate command interface](../tasks/ghidra-reader.md).
 
-## Consume one object
+| In the result | In the answer |
+|---|---|
+| `tool` | `data_schema`, such as `spt.ghidra-find-function/1` |
+| `records` of `functions`, `browse` and the like, `source` | `data.rows`, `data.source` |
+| `rows`, `programs`, `searched` and the lists of a research tool | The same names in `data`. `query` and `basis` are left out |
+| `page.total`, `more.total`, `more.returned` | `data.total`, `data.returned` |
+| `page.next_offset`, `page.next_cursor`, `more.next` | `next`: all arguments of the next call |
+| `unknown`, and `unknown` in the row of a union | One entry of `gaps` for each reason and fact. The `code` is the reason in capitals. `at` has the program, the address and the subject |
+| `answer` `none`, or `unknown` | `status` `empty`, or `unknown` |
+| `status` `truncated` | `status` `partial` with the gap `UPSTREAM_CAP` |
+| `status` `partial`, `error` | `status` `error`. `error` also has a `message` and `retry` |
 
-Use the MCP `structuredContent` object. A text-only client can decode
-the matching JSON text block **once**. If both representations exist,
-they must agree. An MCP tool error or an inconsistent response invalidates
-the result. Do not attempt to extract rows from diagnostic text.
+The files in [`schemas/answers`](../../schemas/answers/) say what `data` has.
+A test compares them with the schemas in the code, so change both:
+`json.dumps(answers.schema(tool), indent=2)` and a line feed is the file of one
+tool. Every other test of the reader also turns its results into answers and
+checks their form.
+
+## The result of the default tools
 
 ```json
 {
@@ -58,20 +75,9 @@ program together with that server ID and repository. A folder name like
 | `struct_layout` | `structure` | Name, type path, size, alignment, fields with names, byte offsets, sizes and types, the whole layout's field count (`field_total`) and whether this row holds every field (`fields_complete`). Shared bytes, unnamed members, unions and nested members are marked as the [data guide](../tasks/ghidra-data.md#struct_layout) describes. |
 
 The [schema factory](../../commands/ghidra_reader/responses.py) defines
-the exact keys and types per operation. Reader candidate `0.5.0-dev.1`
-steps the `schema` value from `spt.tool-result/1` to
-`spt.tool-result/2`. It added `reason` and `session` to `error`, the
-`truncated` status for `repositories` and `browse` with MCP `isError`
-false, and errors that keep the session. A caller written for `/1` can
-misread these results, so it must accept `/2` on purpose. Check `status`
-as well as `isError`, and read `session` to know whether to reopen.
-Take each tool's `outputSchema` from `tools/list` in every session
-instead of keeping a copy. Candidate `0.6.0-dev.1` keeps `/2`, but it
-adds the required keys `field_total` and `fields_complete` to every
-`struct_layout` row, so a strict validator from an earlier candidate
-rejects the new rows. The
+the exact keys and types per operation. The
 [migration guide](../../MIGRATING-1.0.md#ghidra-reader-results) lists
-what changed. Successful `open_program`,
+what changed for a caller. Successful `open_program`,
 `functions`, `defined_data` and `struct_layout` results include `source`.
 `functions` and `defined_data` have a non-null `page` on success,
 including an empty page. `struct_layout` has a non-null `page` only for
@@ -98,9 +104,9 @@ count or a shortfall larger than the entire import count. It never
 fabricates the missing records. The [route guide](../tasks/ghidra-server.md)
 describes the limits of this selection.
 
-## Decide whether the data can be used
+## What each status means
 
-| Status | Consumer action |
+| Status | What the code that reads the result does |
 |---|---|
 | `ok` | Accept the validated rows. Follow `next_offset` on either paged route, and `next_cursor` on a paged `struct_layout`. |
 | `empty` | Accept a complete zero-row result. An offset past the end says nothing about earlier pages. |
@@ -208,8 +214,7 @@ results have the same shape, but another `source`:
 There is no `server`, no `repository` and no `revision`, and no key takes
 their place under the same name. So a local answer about a program never
 passes the strict schema of a server answer. An answer about no program,
-such as an error or an empty list, looks the same in both modes. The short
-schema that `tools/list` shows for a research tool is the same too. The
+such as an error or an empty list, looks the same in both modes. The
 records that name a program differ in the same way as `source`.
 `open_program` and `programs` also have `analyzed`, and no `read_only`,
 because Ghidra opens its copy for writing. A row of `browse` has only
@@ -333,9 +338,9 @@ function, with an error for the whole call. For a few fixed texts the
 decoder returns no value and the reason. The tool then keeps its other
 rows. Any other upstream error fails the call.
 
-`tools/list` advertises one small output schema for all research tools.
-The server checks each reply against the full schema of its tool before
-it sends the reply. A test keeps the research tools in the list under
+`tools/list` advertises one small output schema for all tools.
+The reader checks each result against the full schema of its tool before
+it makes an answer from it. A test keeps the research tools in the list under
 6,000 tokens together, at three characters per token. `struct_layout`
 has a fixed schema and is counted apart, under 2,000 tokens.
 

@@ -12,8 +12,9 @@ from types import SimpleNamespace
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import source_git, source_mcp, source_search, source_trace
+from commands import source_answer, source_git, source_mcp, source_search, source_trace
 from containers import source_sample as sample
+from tests import answers
 
 
 class Registry:
@@ -141,16 +142,17 @@ def test_trace_through_the_handler(session):
         assert inputs.is_valid(request)
         reply = call(server, request, "trace_source")
         output.validate(reply)
-        assert reply == source_trace.trace_source(target.repo, target.commit, repository=target.repository, **request)
-    assert reply["status"] == "ambiguous"
-    called, = call(server, dict(function="meter_report@src/meter.c"), "trace_source")["result"]["calls"]
+        assert answers.check(reply) == source_answer.traced(
+            source_trace.trace_source(target.repo, target.commit, repository=target.repository, **request), request)
+    assert reply["error"]["code"] == "NAME_AMBIGUOUS"
+    called, = call(server, dict(function="meter_report@src/meter.c"), "trace_source")["data"]["calls"]
     assert called["function"] == "scale_reading" and called["line"] == 11
     for bad in ({}, None, [], dict(name="a", at="b.c:1"), dict(name="a", kinds="none"), dict(name="a", limit=21),
                 dict(name="a", cursor=None), dict(name="a", commit=second), dict(name="a", repo="/tmp"),
                 dict(name="a", compile_commands="/etc/passwd"), dict(at="a.c"), dict(name="a", path="../b")):
         assert not inputs.is_valid(bad)
-        assert call(server, bad, "trace_source") == source_trace._error("INVALID_REQUEST")
-    assert not output.is_valid(dict(reply, status="error"))
+        assert call(server, bad, "trace_source") == source_answer.traced(source_trace._error("INVALID_REQUEST"), {})
+    assert not output.is_valid(dict(reply, status="ambiguous"))
 
 
 def test_pinned_fields_and_bad_arguments_cannot_read_git(session, monkeypatch):
@@ -198,7 +200,7 @@ def test_unexpected_reader_failures_withhold_private_data(session, monkeypatch):
 
     for worker in (fail, lambda *args: {"status": "ok", "result": str(target.repo), "error": None}):
         monkeypatch.setattr(source_mcp, "dispatch", worker)
-        assert call(server, {"name": "x"}, "trace_source") == source_trace._error("SOURCE_READ_FAILED")
+        assert call(server, {"name": "x"}, "trace_source") == source_answer.traced(source_trace._error("SOURCE_READ_FAILED"), {})
     monkeypatch.setattr(source_mcp, "dispatch", fail)
     assert search(server, {"query": "x"}) == problem("SOURCE_READ_FAILED")
 
