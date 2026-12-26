@@ -483,8 +483,12 @@ def _has_doubts(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name = 'doubt'").fetchone() is not None
 
 
+# The record lacks what the check looks at, for example because an older version exported it.
+NOT_JUDGED = {"not_judged": "Whether the C of this function can be relied on could not be checked, because its record lacks what the check looks at."}
+
+
 def _told(db, program, record, details):
-    """What to tell whoever gets this record about its C, or None if nothing speaks against it."""
+    """What to tell whoever gets this record about its C, None if nothing speaks against it, or NOT_JUDGED."""
     if record["kind"] != "function":
         return None
     row = None
@@ -493,7 +497,7 @@ def _told(db, program, record, details):
     try:
         return trust.told(record, json.loads(row[0]) if row else None, notes=_unchecked(details))
     except (KeyError, TypeError, ValueError, AttributeError):
-        return None
+        return NOT_JUDGED
 
 
 def add(path, folder, progress=lambda done: None):
@@ -840,6 +844,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
             record = load(zlib.decompress(body))
             found, details = None, json.loads(details)
             doubt = _told(db, program, record, details)
+            doubt = None if doubt is NOT_JUDGED else doubt   # The evidence says it.
             if doubt and doubt["reasons"] in (["after_no_return"], ["after_exception"]):
                 doubt = None  # So common, and so often without a meaning, that only the evidence has it.
             if _unchecked(details):
@@ -956,7 +961,7 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
         details = json.loads(row[0])
         doubt = _told(db, row[4], record, details)
     # It stands before the record, so that nobody reads the C without it.
-    doubt = {"trust": doubt} if doubt else {}
+    doubt = dict(doubt) if doubt is NOT_JUDGED else {"trust": doubt} if doubt else {}
     if record["kind"] == "function" and _unchecked(details):
         doubt["not_checked"] = NOT_CHECKED["headline"]
     source = {key: details[key] for key in ("collection", "type", "revision", "commit", "source", "file", "sha256", "exported", "ghidra")

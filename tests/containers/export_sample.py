@@ -21,7 +21,7 @@ def function(name, address, code="", **changes):
         "body": [{"start": address, "end": end}], "parameters": [dict(VARIABLE, name="channel")], "locals": [], "tags": [],
         "external": None, "comments": {"function": None, "repeatable": None, "listing": []},
         "disassembly": [{"address": address, "bytes": "c3", "text": "RET"}], "callees": [], "callers": [], "strings": [],
-        "constants": [], "decompiled": {"c": code, "signature": None, "error": None}}, **changes)
+        "constants": [], "is_external": False, "thunk_target": None, "data_references": [], "decompiled": {"c": code, "signature": None, "error": None}}, **changes)
 
 
 def text(value, address):

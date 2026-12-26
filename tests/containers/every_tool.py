@@ -59,7 +59,7 @@ GLOBAL = {"format": export_sample.STATION[0]["format"], "kind": "global", "id": 
 # The repository meter defines this one twice.
 CALLERS = [{"call_site": site, "function": "00101100", "name": "station_report"} for site in ("00101104", "00101110")]
 CALLEES = [{"call_site": "00101008", "is_external": False, "is_thunk": False, "name": "read_register", "target": "00101500"}]
-RECORDS = [dict(export_sample.STATION[0], callers=CALLERS, callees=CALLEES), *export_sample.STATION[1:], export_sample.function("meter_report", "00101300"), GLOBAL]
+RECORDS = [dict(export_sample.STATION[0], callers=CALLERS, callees=CALLEES), *export_sample.STATION[1:], export_sample.function("meter_report", "00101300", "int meter_report(int channel)\n{\n  return channel;\n}"), GLOBAL]
 NOTES = "# Notes\n\n`station_report()` prints the last value.\n"
 
 
@@ -127,9 +127,10 @@ class Asked:
                 break
             await asyncio.sleep(0.5)
         self.answer = answers.check(body) if "data_schema" in body else None
-        # A search that found nothing must have looked at everything. The samples are not whole exports, and the status says so.
-        good = ("partial",) if tool == "collection_status" else ("ok", "empty") if self.answer else ("ok",)
-        assert body["status"] in good, (tool, arguments, body)
+        # The samples are not whole exports, and the repositories have files that nobody reads. Nothing else may be missing.
+        assert body["status"] != "error" and (self.answer or body["status"] == "ok"), (tool, arguments, body)
+        missing = {gap["code"] for gap in self.answer["gaps"]} if self.answer else set()
+        assert missing <= {"COLLECTION_NOT_WHOLE", "COLLECTION_IN_DOUBT"}, (tool, arguments, body)
         self.count += 1
         self.used.setdefault(tool, set()).update(_used(arguments))
         return self.answer["data"] if self.answer else body.get("result", body)
@@ -307,7 +308,8 @@ async def search(client, http, url, token):
     status = await ask("collection_status")
     names = {row["type"]: row["collection"] for row in status["collections"]}
     assert len(status["collections"]) == 4 and not status["jobs"], status
-    assert [(gap["code"], gap["at"]) for gap in ask.answer["gaps"]] == [("COLLECTION_NOT_WHOLE", [names["program"]])], ask.answer
+    lacks = {gap["code"]: set(gap["at"]) for gap in ask.answer["gaps"]}
+    assert lacks == {"COLLECTION_NOT_WHOLE": {names["program"]}, "COLLECTION_IN_DOUBT": {"gauge", "meter"}}, ask.answer
 
     async def hits(query, **arguments):
         return (await ask("search", query=query, **arguments))["hits"]
@@ -348,11 +350,12 @@ async def search(client, http, url, token):
         found = await hits("report", collection=collection)
         assert found and {hit["collection"] for hit in found} == {collection}, found
     page = await ask("search", query="sensor", limit=1)
-    assert ask.answer["status"] == "ok" and ask.answer["next"].keys() == {"query", "limit", "cursor"}, ask.answer
+    assert ask.answer["status"] == "partial" and ask.answer["next"].keys() == {"query", "limit", "cursor"}, ask.answer
     after = await ask("search", **ask.answer["next"])
     assert after["hits"][0]["evidence"] != page["hits"][0]["evidence"], after
 
-    assert not await hits("nowhereatall") and ask.answer["status"] == "empty", ask.answer
+    assert not await hits("nowhereatall") and ask.answer["status"] == "unknown", ask.answer
+    assert not await hits("nowhereatall", collection="documents/") and ask.answer["status"] == "empty", ask.answer
 
     async def links(query, kind):
         """The links of a record, first as search shows them and then in full."""

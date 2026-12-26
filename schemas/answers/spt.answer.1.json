@@ -54,7 +54,7 @@
           "count": {
             "type": "integer",
             "minimum": 1,
-            "description": "How many places, also when at names fewer."
+            "description": "How many places, also when at names fewer. Without it there can be more than at names."
           },
           "percent": {
             "type": "number"

@@ -33,8 +33,8 @@ scans, still have forms of their own. Their guides show them.
 | `schema` | `spt.answer/1`, the form itself |
 | `data_schema` | What `data` holds. Null if the request was refused before that was known |
 | `status` | One of the six words below |
-| `gaps` | What the answer lacks. Each has a `code` and a `message`, and where they are known `count`, `percent` and `at`, which names the first 20 places |
-| `next` | All arguments of the call that reads the next page, or null. Send them as they are |
+| `gaps` | What the answer lacks. Each has a `code` and a `message`, and where they are known `count`, `percent` and `at`, which names the first 20 places. Without `count`, there can be more than `at` names |
+| `next` | All arguments of the call that reads the next page, or null. Send them as they are. For a command they are its options, beside those that name a file, such as `--index` |
 | `data` | The answer |
 | `error` | Null, or a `code`, a `message` and `retry` |
 
@@ -42,7 +42,7 @@ scans, still have forms of their own. Their guides show them.
 |---|---|---|
 | `ok` | An answer, and SPT knows of nothing that it lacks | Empty |
 | `partial` | An answer that lacks something | At least one |
-| `empty` | SPT looked at everything that you asked for, and there is nothing | Empty |
+| `empty` | There is nothing, and SPT knows of nothing in the way that it could not look at | Empty |
 | `unknown` | Nothing was found, but not everything could be looked at. Do not read it as "there is none" | At least one |
 | `running` | Work that goes on. `data.progress` has the step, `done`, `total` and `percent`. Ask again | Empty |
 | `error` | No answer. `data` can still have what was done before | Any |

@@ -30,6 +30,8 @@ RESTART_SECONDS = 5
 FROZEN_SECONDS, LOOK_SECONDS = 120, 10
 # A folder that does not answer for this long is a problem of its own.
 SILENT_SECONDS = 30
+# How long a search waits for a look at what cannot be indexed, and how long it uses that look again.
+FOLDERS_WAIT, FOLDERS_KEEP, FOLDERS_OLD = 2, 15, 60
 STATUS, SEARCH, EVIDENCE = "collection_status", "search", "get_evidence"
 OTHER = {
     "SEARCH_BUSY": "The server is busy. Try again.",
@@ -45,7 +47,7 @@ DESCRIPTIONS = {
         "belongs together: links lead from a decompiled function to its source and to documents that name it, and back. "
         "Use it for programs without source, and to get from one side to the other. For plain text in a checkout, rg or "
         "search_source is quicker. Every word must match; matched is any_word when no record has them all. "
-        "Status empty means that nothing matches in all that is indexed, and unknown that something could not be searched: gaps says what. "
+        "Status unknown means that nothing was found but something could not be searched: gaps says what, so do not report that it is not there. "
         "For more hits, call it again with exactly the arguments in next. trust stands at a function whose C is blank, cut or missing. Open the evidence before you rely on a hit."),
     EVIDENCE: (
         "Open one hit or link: the decompiled code with strings, callers and callees as \"name address\" and how often, or the lines "
@@ -103,6 +105,7 @@ class Service:
         self.queue = mcp_http.Queue(WORKERS, WAIT, STUCK_SECONDS)
         self._index, self._exports, self._indexing, self._projects, self._documents = index, exports, indexing, projects, documents
         self._frozen, self._look = frozen, server_state.Look(self._away)
+        self._folders = server_state.Look(self._in_folders)
         self._calls = {
             STATUS: (self._status, INPUTS[STATUS]),
             SEARCH: (self._search, INPUTS[SEARCH]),
@@ -116,21 +119,24 @@ class Service:
         return program_search.opened(search_index.evidence(self._index, evidence, brief=brief, **options),
                                      {"evidence": evidence, **options})
 
-    def _search(self, query, brief=False, **options):
-        # Before the search: what is imported while it runs can be missing from it.
-        missing = program_search.missing(self._index, options.get("collection"))
-        result = search_index.search(self._index, query, **options)
-        if brief:
-            result = search_index.brief_hits(result)
-        return program_search.found(result, {"query": query, **options}, **missing)
+    def _search(self, brief=False, **asked):
+        found = self._folders.result
+        if not isinstance(found, dict) or time.monotonic() - self._folders.ended > FOLDERS_OLD:
+            found = {"folders_unknown": True}
+        return program_search.search(self._index, asked, brief=brief, folders=found, indexing=self._indexing(),
+                                     looked=search_jobs.looked(self._index) is not None)
 
     def _status(self):
         result = program_search.status(self._index, self._exports, self._projects)
         # Finished work is what collections already says.
         result["jobs"] = [job for job in result["jobs"] if job["state"] in ("queued", "running", "failed")
                           or job["error"] and job["error"]["code"] in search_jobs.REFUSED]
-        return program_search.listed(dict(result, indexing=self._indexing(), first_look=search_jobs.looked(self._index) is None,
-                                          missing_folders=search_jobs.missing(self._index)))
+        return program_search.listed(self._index, dict(result, indexing=self._indexing()), indexing=self._indexing(),
+                                     looked=search_jobs.looked(self._index) is not None)
+
+    def _in_folders(self):
+        """What is in the folders and cannot be indexed."""
+        return program_search.in_folders(program_search.folders(self._exports, self._projects))
 
     def _away(self):
         """The folders that cannot be read now."""
@@ -194,6 +200,9 @@ class Service:
             arguments = {key: int(value) if isinstance(value, float) else value for key, value in arguments.items()}
             if agent and name in (SEARCH, EVIDENCE):
                 arguments["brief"] = True
+            if name == SEARCH and "collection" not in arguments:
+                # A search does not wait for a slow drive. Its answer says that this is not known then.
+                await self._folders.ask(FOLDERS_WAIT, keep=FOLDERS_KEEP)
             return await self.queue.run(lambda: function(**arguments))
         except Problem as exc:
             return error(exc.code, **exc.details)
@@ -331,6 +340,8 @@ def main(argv=None):
         if not args.index.exists():
             with search_index.opened(args.index, write=True):
                 pass
+        # It was true for the server before. The indexing process also takes it away, but only once it runs.
+        args.index.with_name("looked").unlink(missing_ok=True)
         indexer = Indexer(args.index, exports, args.projects, args.documents)
         service = Service(args.index, exports, indexer.running, args.projects, args.documents, indexer.frozen)
         state = server_state.State("spt-search", details=service.details)

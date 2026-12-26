@@ -63,7 +63,7 @@ async def search(client, commit, query="meter_report"):
 async def look_up(client):
     """Ask spt-search for the function that the sample export holds, and open it."""
     reply = (await client.call_tool("search", {"query": "readSensorValue"})).structuredContent
-    assert reply["status"] == "ok" and reply["data"]["hits"], reply
+    assert reply["status"] in ("ok", "partial") and reply["data"]["hits"], reply
     hit = reply["data"]["hits"][0]
     assert (hit["name"], hit["address"]) == ("readSensorValue", "00101000"), hit
     record = (await client.call_tool("get_evidence", {"evidence": hit["evidence"]})).structuredContent
@@ -165,7 +165,7 @@ def main():
             return reply["data"] if path != "/v1/status" else {**reply["data"], "gaps": [gap["code"] for gap in reply["gaps"]]}
 
         # Until then the server says itself that something is missing.
-        while len((found := asyncio.run(http("/v1/status", {})))["collections"]) < 4 or found["gaps"] != ["COLLECTION_NOT_WHOLE"]:
+        while len((found := asyncio.run(http("/v1/status", {})))["collections"]) < 4 or set(found["gaps"]) - {"COLLECTION_NOT_WHOLE", "COLLECTION_IN_DOUBT"}:
             assert time.monotonic() < end, f"the export, a repository or the document was not indexed: {found}"
             time.sleep(1)
         print("PASS index: a new export, a repository and a document are searchable without a command")

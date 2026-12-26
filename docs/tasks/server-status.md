@@ -110,6 +110,7 @@ Every server has this address, on its own port. It gives [an answer](answers.md)
 | `calls` | Good and failed calls since the start, how often each error code came, and the last one. `refused_requests` counts requests that were no call, but not the first question of a client that knows a newer version of MCP, and `library_messages` what libraries reported, such as a request that nothing could read |
 | `resources` | Memory with its limit, open files and threads |
 | `details` | What only this server knows, see below. With `seconds_old`, the server was too busy to say it again, and this is what it said before |
+| `details_problem` | Null, or why `details` are old or missing. Then the answer is `partial` |
 
 | Server | `details` |
 |---|---|

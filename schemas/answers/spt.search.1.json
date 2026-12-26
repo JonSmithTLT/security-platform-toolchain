@@ -80,7 +80,7 @@
           },
           "match": {
             "type": "string",
-            "description": "name, or words if the text of the record matches"
+            "description": "name, address, or words if the text of the record matches"
           },
           "links": {
             "type": "array",

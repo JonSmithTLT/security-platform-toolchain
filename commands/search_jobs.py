@@ -225,12 +225,21 @@ def jobs(index):
 
 
 def pending(index, collection=None):
-    """How many exports, repositories and folders still wait for the index, and how many could not be read. `collection` is a
-    part of a name and leaves out the others."""
+    """The exports, repositories and folders that a search does not cover: those that wait for the index, those that could not
+    be read, and those of which the index kept something else. `collection` is a part of a name and leaves out the others."""
+    found = {"waiting": [], "broken": [], "refused": []}
     with _opened(index) as db:
-        # No FILTER, which the SQLite of Rocky Linux 8 does not have.
-        return db.execute("SELECT ifnull(sum(state IN ('queued', 'running')), 0), ifnull(sum(state = 'failed'), 0) "
-                          "FROM job WHERE ? IS NULL OR collection IS NULL OR instr(lower(collection), lower(?))", (collection, collection)).fetchone()
+        rows = db.execute("SELECT source, collection, state, error FROM job WHERE state != 'done' ORDER BY updated DESC, id").fetchall()
+    for source, name, state, code in rows:
+        if collection is not None and name is not None and collection.lower() not in name.lower():
+            continue
+        if state in ("queued", "running"):
+            found["waiting"].append(source)
+        elif state == "failed":
+            found["broken"].append(source)
+        elif code in REFUSED:
+            found["refused"].append(source)
+    return found
 
 
 def scan(index, root):

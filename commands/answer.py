@@ -21,7 +21,7 @@ SCHEMA = "spt.answer/1"
 STATUSES = OK, PARTIAL, EMPTY, UNKNOWN, RUNNING, ERROR = "ok", "partial", "empty", "unknown", "running", "error"
 # Ask the same again, ask again from the first page or a new search, or change something first.
 RETRIES = SAME, RESTART, NO = "same", "restart", "no"
-# The places of a gap that are named. Its count has all of them.
+# The places of a gap that are named. Its count has all of them, or is left out where nobody counted to the end.
 MAX_PLACES = 20
 # For the clients of an MCP server, which check each answer against it. schemas/answers/spt.answer.1.json has every rule.
 OUTPUT = {

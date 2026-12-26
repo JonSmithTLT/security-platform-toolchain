@@ -71,38 +71,127 @@ def test_an_unexpected_failure_stays_in_the_log(service, monkeypatch, capsys):
     assert "ZeroDivisionError" in capsys.readouterr().err
 
 
-def test_an_answer_says_what_it_could_not_look_at(service, tmp_path, monkeypatch, capsys):
-    def gaps(reply):
-        return {gap["code"]: (gap.get("count"), gap.get("at")) for gap in reply["gaps"]}
+def gaps(reply):
+    return {gap["code"]: (gap.get("count"), gap.get("at")) for gap in reply["gaps"]}
 
-    assert call(service, "search", {"query": "sensor"})["status"] == "ok"
-    assert call(service, "search", {"query": "nothing"})["status"] == "empty"
+
+# The samples are not whole exports, and the check of an export says so.
+CUT = {"COLLECTION_NOT_WHOLE": (1, [PROGRAM])}
+
+
+def test_only_a_search_that_looked_at_everything_says_empty(tmp_path):
+    index, exports, documents = tmp_path / "index.sqlite", tmp_path / "exports", tmp_path / "documents"
+    exports.mkdir()
+    documents.mkdir()
+    (documents / "notes.md").write_text("# Notes\n\nThe sensor is old.\n")
+    running = [True]
+    service = search_http.Service(index, exports, lambda: running[0], documents=documents)
+
+    def index_all():
+        search_jobs.look(index, documents=documents)
+        search_jobs.scan(index, exports)
+        search_jobs.work(index, exports, documents=documents)
+        (tmp_path / "looked").touch()
+        service._folders.ended = None
+
+    def ask(query="nothing", **more):
+        reply = call(service, "search", {"query": query, **more})
+        return reply["status"], gaps(reply).keys()
+
+    with search_index.opened(index, write=True):
+        pass
+    index_all()
+    assert (ask("sensor"), ask(), ask(collection="documents/")) == (("ok", set()), ("empty", set()), ("empty", set()))
+    (documents / "scan.pdf").write_bytes(b"%PDF")
+    index_all()
+    assert (ask("sensor"), ask()) == (("partial", {"COLLECTION_IN_DOUBT"}), ("unknown", {"COLLECTION_IN_DOUBT"}))
+    # No program is in question here.
+    assert ask(kind="function") == ("empty", set())
+    (documents / "scan.pdf").unlink()
+    (documents / "large.txt").write_text("zebraword\n" * 500_000)
+    index_all()
+    assert ask("zebraword") == ask("zebraword", collection="documents/") == ("unknown", {"COLLECTION_NOT_WHOLE"})
+    (documents / "large.txt").unlink()
+    index_all()
+    assert ask() == ("empty", set())
+    (tmp_path / "missing").write_text('["documents"]')
+    running[0] = False
+    assert ask() == ("unknown", {"FOLDER_MISSING", "INDEXER_DOWN"})
+    (tmp_path / "missing").write_text("[]")
+    running[0] = True
+    # Exports that nobody can index.
+    (exports / "half/records").mkdir(parents=True)
+    (exports / "half/checkpoint.json").write_text("{}")
+    export(exports / "a/b/c/d/deep")
+    manifest = export(exports / "memory", []) / "manifest.json"
+    manifest.write_text(json.dumps(json.loads(manifest.read_text()) | {"kinds": [], "counts": {}, "parts": []}))
+    index_all()
+    assert ask() == ("unknown", {"EXPORT_UNFINISHED", "EXPORT_TOO_DEEP", "EXPORT_REFUSED"})
+    status = call(service, "collection_status", {})
+    assert gaps(status) == {"EXPORT_UNFINISHED": (1, ["half"]), "EXPORT_TOO_DEEP": (1, ["a/b/c/d/deep"]), "EXPORT_REFUSED": (1, ["memory"])}
+    # They are not in the collection that was asked for.
+    assert ask(collection="documents/") == ("empty", set())
+    service._folders.ended -= 1000
+    service._folders._function = lambda: time.sleep(1)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(search_http, "FOLDERS_WAIT", 0.01)
+        assert ask() == ("unknown", {"FOLDERS_NOT_CHECKED", "EXPORT_REFUSED"})
+
+
+def test_an_answer_says_what_it_could_not_look_at(service, tmp_path, monkeypatch, capsys):
+    assert gaps(call(service, "search", {"query": "sensor"})) == CUT
     export(tmp_path / "exports/next", sha="b" * 64)
     damage(export(tmp_path / "exports/bad", sha="c" * 64), "part")
     search_jobs.scan(tmp_path / "index.sqlite", tmp_path / "exports")
+    waits = {"NOT_INDEXED_YET": 2, "COLLECTION_NOT_WHOLE": 1}
+
+    def counts(reply):
+        return {code: count for code, (count, _) in gaps(reply).items()}
+
     reply = call(service, "search", {"query": "sensor"})
-    assert (reply["status"], gaps(reply)) == ("partial", {"NOT_INDEXED_YET": (2, None)}) and reply["data"]["hits"]
+    assert (reply["status"], counts(reply)) == ("partial", waits) and reply["data"]["hits"]
     # Nothing found is not the same as nothing there.
     assert call(service, "search", {"query": "nothing"})["status"] == "unknown"
     # What the command finds in the index of a server lacks the same.
     assert program_search.main(["--index", str(tmp_path / "index.sqlite"), "search", "nothing"]) == 0
-    assert gaps(answers.check(json.loads(capsys.readouterr().out))) == {"NOT_INDEXED_YET": (2, None)}
+    assert counts(answers.check(json.loads(capsys.readouterr().out))) == waits
     # What waits is another program than the one that was asked for.
-    assert call(service, "search", {"query": "nothing", "collection": "a" * 12})["status"] == "empty"
+    assert gaps(call(service, "search", {"query": "nothing", "collection": "A" * 12})) == CUT
+    # A program that waits is not unknown for ever.
+    reply = call(service, "search", {"query": "nothing", "collection": "b" * 12})
+    assert (reply["error"]["code"], reply["error"]["retry"], counts(reply)) == ("COLLECTION_UNKNOWN", "same", {"NOT_INDEXED_YET": 1})
     # An import that ends right after the search was not in it.
     find = search_index.search
     monkeypatch.setattr(search_index, "search", lambda *args, **options: (
         find(*args, **options), search_jobs.work(tmp_path / "index.sqlite", tmp_path / "exports"))[0])
-    assert gaps(call(service, "search", {"query": "nothing"})) == {"NOT_INDEXED_YET": (2, None)}
-    assert gaps(call(service, "search", {"query": "nothing"})) == {"IMPORT_FAILED": (1, None)}
+    assert counts(call(service, "search", {"query": "nothing"})) == waits
+    whole = {"IMPORT_FAILED": (1, ["bad"]), "COLLECTION_NOT_WHOLE": (2, [PROGRAM, "station@" + "b" * 12])}
+    assert gaps(call(service, "search", {"query": "nothing"})) == whole
     reply = call(service, "collection_status", {})
     assert [row["collection"] for row in reply["data"]["collections"]] == [PROGRAM, "station@" + "b" * 12]
     assert [(job["source"], job["error"]["code"]) for job in reply["data"]["jobs"]] == [("bad", "EXPORT_INVALID")]
-    # The samples are not whole exports, and the check of an export says so.
-    assert reply["status"] == "partial" and gaps(reply) == {
-        "IMPORT_FAILED": (1, ["bad"]), "COLLECTION_NOT_WHOLE": (2, [PROGRAM, "station@" + "b" * 12])}
+    assert reply["status"] == "partial" and gaps(reply) == whole
     (tmp_path / "looked").unlink()
     assert "FIRST_LOOK_RUNNING" in gaps(call(service, "search", {"query": "nothing"})).keys() & gaps(call(service, "collection_status", {})).keys()
+    monkeypatch.undo()
+    # A damaged list of imports does not take the hits away.
+    (tmp_path / "jobs.sqlite").write_bytes(b"no database" * 1000)
+    reply = call(service, "search", {"query": "sensor"})
+    assert "JOBS_UNAVAILABLE" in gaps(reply) and reply["data"]["hits"]
+
+
+def test_a_count_covers_more_than_the_names(service, tmp_path):
+    with search_jobs._opened(tmp_path / "index.sqlite") as db:
+        db.executemany(f"INSERT INTO job VALUES ({', '.join('?' * len(search_jobs.COLUMNS))})", [
+            (f"{number:064x}", "program", f"e{number}", "\u00dcber@1", None, "2026-01-01T00:00:00Z", "queued", 0, 1, None, None,
+             "2026-01-01T00:00:00Z", 0) for number in range(230)])
+    count, names = gaps(call(service, "collection_status", {}))["NOT_INDEXED_YET"]
+    assert (count, len(names)) == (230, 20)
+    # Names are compared as search compares them, also outside ASCII.
+    assert len(search_jobs.pending(tmp_path / "index.sqlite", "\u00fcber")["waiting"]) == 230
+    known = {"unfinished": [f"e{number}" for number in range(100)]}
+    gap, = program_search.lacks(known, ())
+    assert "count" not in gap and "can be more" in gap["message"]
 
 
 def test_next_has_all_arguments_of_the_next_page(service, tmp_path):
@@ -128,19 +217,37 @@ def test_next_has_all_arguments_of_the_next_page(service, tmp_path):
 
 def test_code_that_cannot_be_trusted_is_a_gap_of_its_evidence(service, tmp_path):
     code = [{"address": f"{0x100000 + number:08x}", "bytes": "90", "text": "MOV EAX,EBX"} for number in range(50)]
-    export(tmp_path / "exports/blank", [function("blank", "00100000", "void blank(void)\n{\n  return;\n}", disassembly=code,
-                                                         is_external=False, thunk_target=None, data_references=[])],
+    export(tmp_path / "exports/blank", [function("blank", "00100000", "void blank(void)\n{\n  return;\n}", disassembly=code)],
            name="blank", sha="d" * 64)
     search_jobs.scan(tmp_path / "index.sqlite", tmp_path / "exports")
     search_jobs.work(tmp_path / "index.sqlite", tmp_path / "exports")
     reply = call(service, "search", {"query": "blank", "collection": "blank"})
     hit, = reply["data"]["hits"]
-    # The search found everything, and the hit says that its C is of no use.
-    assert reply["status"] == "ok" and hit["trust"]["grade"] == "unusable"
+    assert hit["trust"]["grade"] == "unusable"
     reply = call(service, "get_evidence", {"evidence": hit["evidence"]})
     assert (reply["status"], [gap["code"] for gap in reply["gaps"]]) == ("partial", ["C_UNUSABLE"]) and reply["data"]["trust"]["reasons"] == ["blank"]
     # The instructions are all there.
     assert call(service, "get_evidence", {"evidence": hit["evidence"], "field": "disassembly"})["status"] == "ok"
+
+
+@pytest.mark.parametrize("trust, code", [
+    ({"grade": "good", "reasons": ["listing_cut"]}, "RECORD_CUT"), ({"grade": "partial", "reasons": ["cut_short"]}, "RECORD_CUT"),
+    ({"grade": "timed_out", "reasons": ["timed_out"]}, "FUNCTION_NOT_EXPORTED"), ({"grade": "partial", "reasons": ["lost_calls"]}, None)])
+def test_a_field_that_stops_early_is_a_gap_too(trust, code):
+    reply = program_search.opened({"source": {}, "trust": trust, "record": {"strings": []}, "omitted": {}, "offset": 0, "next_offset": None},
+                                  {"evidence": "x", "field": "strings"})
+    assert [gap["code"] for gap in reply["gaps"]] == ([code] if code else []) and reply["status"] == ("partial" if code else "ok")
+
+
+def test_code_that_nobody_could_judge_is_not_called_good(service, tmp_path):
+    record = function("odd", "00100000", "void odd(void)\n{\n  step();\n}")
+    del record["is_external"]
+    export(tmp_path / "exports/odd", [record], name="odd", sha="d" * 64)
+    search_jobs.scan(tmp_path / "index.sqlite", tmp_path / "exports")
+    search_jobs.work(tmp_path / "index.sqlite", tmp_path / "exports")
+    hit, = call(service, "search", {"query": "odd", "collection": "odd"})["data"]["hits"]
+    reply = call(service, "get_evidence", {"evidence": hit["evidence"]})
+    assert reply["status"] == "partial" and "NOT_JUDGED" in gaps(reply) and "trust" not in reply["data"]
 
 
 def test_an_import_says_how_far_it_is_and_why_it_failed(service, tmp_path):

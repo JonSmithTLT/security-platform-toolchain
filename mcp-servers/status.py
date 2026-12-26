@@ -24,7 +24,7 @@ STARTING = "NO_ANSWER", "The server took no question. It can still be starting: 
 GOOD = ("ready", "starting")
 HEALTH, SERVERS_TOLD = "spt.server-health/2", "spt.servers/1"
 OLDER = "This server is of an older version, which this command cannot read. Run setup.py again with a new image."
-NEEDED = {"state", "problem", "resources", "calls", "work", "details", "running", "waiting", "uptime_seconds"}
+NEEDED = {"state", "problem", "resources", "calls", "work", "details", "running", "waiting", "uptime_seconds", "details_problem"}
 ROLES = {"ready": "good", "starting": "warn"}
 
 
@@ -90,7 +90,11 @@ def told(found):
     """The answer for a program: the health of each server, or why it has none."""
     down = [name for name, health in found.items() if health["state"] == "down"]
     gaps = [answer.gap("SERVER_DOWN", "These servers gave no usable answer. The problem of each one says why.", count=len(down), at=down)]
-    return answer.found(SERVERS_TOLD, {"servers": found}, gaps=gaps if down else (), anything=len(down) < len(found))
+    gaps = gaps if down else []
+    for name, health in found.items():
+        if unsure := health.get("details_problem"):
+            gaps.append(answer.gap(unsure["code"], unsure["message"], at=[name]))
+    return answer.found(SERVERS_TOLD, {"servers": found}, gaps=gaps, anything=len(down) < len(found))
 
 
 # For a person

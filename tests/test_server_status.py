@@ -27,7 +27,7 @@ def health(server, **more):
             "work": [], "calls": {"ok": 1200, "failed": 3, "codes": {"BUSY": 3}, "refused_requests": 0, "library_messages": 0,
                                   "last": "2026-12-25T00:00:00Z", "last_error": None},
             "resources": {"memory_bytes": 1_288_490_189, "memory_limit_bytes": 8_589_934_592, "open_files": 9, "threads": 3},
-            "details": {}, **more}})
+            "details": {}, "details_problem": None, **more}})
 
 
 @pytest.fixture
@@ -109,6 +109,9 @@ def test_a_wrong_token_and_a_missing_setup_say_what_to_do(servers, tmp_path):
     assert (reply["status"], reply["gaps"][0]["at"], reply["data"]["servers"]["spt-search"]["state"]) == ("partial", ["spt-search"], "down")
     reply = answers.check(json.loads(servers({"SOURCE": 500, "SEARCH": 500}, "--json").stdout))
     assert reply["status"] == "unknown" and reply["gaps"][0]["count"] == 2
+    late = health("spt-source", details_problem={"code": "DETAILS_LATE", "message": "Too late."})
+    reply = answers.check(json.loads(servers({"SOURCE": late, "SEARCH": health("spt-search")}, "--json").stdout))
+    assert reply["status"] == "partial" and reply["gaps"] == [{"code": "DETAILS_LATE", "message": "Too late.", "at": ["spt-source"]}]
     reply = answers.check(json.loads(servers({}, "--json", "--wtch").stdout))
     assert reply["error"]["code"] == "INVALID_ARGUMENTS"
 

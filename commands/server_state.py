@@ -261,11 +261,8 @@ def tool(types):
 
 def shown(health):
     """The answer that has this health. It is a good one also when the server is not well: look at data.state."""
-    gaps = []
-    if (health["problem"] or {}).get("code") in UNSURE:
-        gaps = [answer.gap(health["problem"]["code"], health["problem"]["message"])]
-    elif "seconds_old" in health["details"]:
-        gaps = [answer.gap("DETAILS_OLD", f"The server is busy, so details are {health['details']['seconds_old']} seconds old.")]
+    unsure = health["details_problem"]
+    gaps = [answer.gap(unsure["code"], unsure["message"])] if unsure else []
     return answer.found(HEALTH, health, gaps=gaps)
 
 
@@ -466,6 +463,9 @@ class State:
         """Everything about this server that a person or a site needs to see how it is."""
         more = dict(await self._detailed())
         state, problem = more.pop("state"), more.pop("problem")
+        unsure = problem if (problem or {}).get("code") in UNSURE else None
+        if "seconds_old" in more:
+            unsure = {"code": "DETAILS_OLD", "message": f"The server is busy, so its details are {more['seconds_old']} seconds old."}
         if not self.healthy():
             state, problem = "stuck", {"code": "STUCK", "message": (
                 "A call never ended. Docker starts the server again within a minute.")}
@@ -480,7 +480,7 @@ class State:
             "calls": {"ok": self.good, "failed": self.failed, "codes": dict(sorted(self.codes.items())),
                       "refused_requests": self.refusals, "library_messages": self.libraries.total,
                       "last": self.last_call, "last_error": self.last_error},
-            "resources": resources(), "details": more}
+            "resources": resources(), "details": more, "details_problem": unsure}
 
 
 # The container

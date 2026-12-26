@@ -831,8 +831,9 @@ ones return `/1`.
 
 ## From 1.0.0-rc.1 to rc.2: one form for all answers
 
-A site or a script that reads answers of SPT has to change its reader once. rc.2 gives every answer
-[the same seven keys](docs/tasks/answers.md), and no longer the old form.
+A site or a script that reads these answers has to change its reader once. rc.2 gives them in
+[one form with seven keys](docs/tasks/answers.md), and no longer in the old one. Other answers of SPT, such as
+those of the source and Ghidra tools and of the jobs, are as before.
 
 | What | rc.1 | rc.2 |
 |---|---|---|
@@ -842,7 +843,7 @@ A site or a script that reads answers of SPT has to change its reader once. rc.2
 | `incomplete`, `links_incomplete`, `not_indexed_yet`, `not_checked` | In `result` | Gone. `gaps` has `TOO_MANY_HITS`, `LINKS_LEFT_OUT`, `NOT_INDEXED_YET` and `NOT_CHECKED` |
 | `done`, `total` and `error` of `/v1/import` and `/v1/job` | In `result` | `data.progress` while the import waits or runs, and `error` of the answer |
 | Result of `program_search import` and `remove` | One collection | `data.collections`, a list with one, as with `import-files` |
-| `/v1/health` and `server_status` | `spt.server-health/1`, the fields at the top | `spt.server-health/2`, the same fields in `data` |
+| `/v1/health` and `server_status` | `spt.server-health/1`, the fields at the top | `spt.server-health/2`, the same fields in `data`, and `details_problem` |
 | `spt servers --json` | The servers by name | The servers by name in `data.servers` |
 | A request that a server refuses, such as one without the token | `{"error": "text"}` | The seven keys, with a code such as `WRONG_TOKEN` |
 

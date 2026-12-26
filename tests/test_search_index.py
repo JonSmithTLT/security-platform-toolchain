@@ -282,7 +282,7 @@ def test_jobs_run_once_and_take_the_latest_revision(tmp_path):
     damage(export(root / "bad"), "json")
     damage(export(root / "changed", name="other"), "part")
     search_jobs.scan(index, root)
-    assert search_jobs.pending(index) == (3, 0) and len(search_jobs.work(index, root)) == 3
+    assert len(search_jobs.pending(index)["waiting"]) == 3 and len(search_jobs.work(index, root)) == 3
     states = {job["source"]: (job["state"], (job["error"] or {}).get("code")) for job in search_jobs.jobs(index)}
     assert states == {"old": ("skipped", "EXPORT_OLDER"), "team/new": ("done", None), "changed": ("failed", "EXPORT_INVALID")}
     assert search_jobs.problems(root) == (["running"], ["bad"])
@@ -643,7 +643,7 @@ def test_a_damaged_list_of_imports_is_made_again_and_the_index_stays(tmp_path):
     for path in tmp_path.glob("jobs.sqlite*"):
         path.unlink()
     search_jobs.settle(index)
-    assert search_jobs.pending(index) == (0, 0) and names(index, "station_report") == ["station_report"]
+    assert not any(search_jobs.pending(index).values()) and names(index, "station_report") == ["station_report"]
 
 
 def test_an_export_made_again_or_closed_takes_its_failure_away(tmp_path):
@@ -934,12 +934,12 @@ def test_what_arrives_during_a_long_import_is_listed(tmp_path, monkeypatch):
 
     def slow(path, folder, progress):
         progress(0)
-        seen.append(search_jobs.pending(index))
+        seen.append(len(search_jobs.pending(index)["waiting"]))
         return add(path, folder, progress)
 
     monkeypatch.setattr(search_index, "add", slow)
     search_jobs.work(index, root)
-    assert seen == [(2, 0), (1, 0)]
+    assert seen == [2, 1]
 
 
 def test_a_job_that_was_cut_off_runs_again(tmp_path, monkeypatch):
@@ -964,7 +964,8 @@ def test_the_command_covers_the_whole_way(tmp_path, capsys):
     assert (code, reply["status"], reply["data"]["collections"]) == (0, "empty", [])
     assert run("search", "sensor")[1]["error"]["code"] == "INDEX_UNAVAILABLE"
     code, reply = run("import", export(tmp_path / "e"))
-    assert (code, reply["status"], reply["data"]["collections"][0]["added"]) == (0, "ok", 5)
+    # This sample is not a whole export, and the import says so.
+    assert (code, reply["data"]["collections"][0]["added"], [gap["code"] for gap in reply["gaps"]]) == (0, 5, ["COLLECTION_NOT_WHOLE"])
     code, reply = run("search", "readSensorValue", "--limit", 1)
     assert code == 0 and run("evidence", reply["data"]["hits"][0]["evidence"])[1]["data"]["record"]["address"] == "00101000"
     after = run("search", "readSensorValue", "--limit", 1, "--cursor", reply["next"]["cursor"])[1]
@@ -975,6 +976,8 @@ def test_the_command_covers_the_whole_way(tmp_path, capsys):
     (tmp_path / "notes/a.md").write_text("# Sensor\n\nIt is old.\n")
     code, reply = run("import-files", "--documents", tmp_path / "notes", "--projects", tmp_path / "none")
     assert (code, reply["status"], reply["gaps"][0]["code"]) == (0, "partial", "PROJECTS_UNAVAILABLE")
+    code, reply = run("import-files", "--documents", tmp_path / "typo")
+    assert (reply["status"], reply["gaps"][0]["code"], reply["gaps"][0]["at"]) == ("unknown", "FOLDER_MISSING", ["documents"])
     with pytest.raises(SystemExit, match="2"):
         program_search.main(["search"])
     assert answers.check(json.loads(capsys.readouterr().out))["error"]["code"] == "INVALID_ARGUMENTS"
@@ -1002,7 +1005,7 @@ def test_the_short_answer_for_agents_names_what_it_leaves_out(tmp_path):
     assert short["omitted"]["constants"] and "constants" not in record
     # Nothing that says something goes missing without a name, and each name can be read.
     gone = whole["record"].keys() - record.keys() - short["omitted"].keys()
-    assert gone == {"id", "status", "entry", "qualified_name", "namespace", "external", "is_inline", "locals", "strings", "tags",
+    assert gone == {"id", "status", "is_external", "thunk_target", "data_references", "entry", "qualified_name", "namespace", "external", "is_inline", "locals", "strings", "tags",
                     "decompiled.error", "decompiled.signature"}
     assert short["omitted"]["body_size"] == 1 and short["omitted"]["memory"] > 1_000
     for key in short["omitted"]:

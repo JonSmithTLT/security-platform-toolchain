@@ -16,7 +16,8 @@
     "work",
     "calls",
     "resources",
-    "details"
+    "details",
+    "details_problem"
   ],
   "properties": {
     "server": {
@@ -249,6 +250,30 @@
     "details": {
       "type": "object",
       "description": "What only this server has. docs/tasks/server-status.md names it."
+    },
+    "details_problem": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "message"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]*$"
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Why details are old or missing, or null"
     }
   }
 }

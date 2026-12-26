@@ -293,6 +293,17 @@ def test_a_client_that_leaves_before_its_turn_is_gone_at_once(capsys):
     asyncio.run(main())
 
 
+def test_a_stuck_server_still_says_that_its_details_are_missing(monkeypatch):
+    monkeypatch.setattr(server_state, "DETAIL_SECONDS", 0.01)
+
+    async def main():
+        state = server_state.State("spt-test", "1", lambda: asyncio.sleep(0.1))
+        state.healthy = lambda: False
+        return server_state.shown(await state.health())
+    reply = answers.check(asyncio.run(main()))
+    assert (reply["data"]["state"], reply["status"], reply["gaps"][0]["code"]) == ("stuck", "partial", "DETAILS_LATE")
+
+
 def test_a_late_word_of_the_server_is_used_the_next_time(monkeypatch):
     monkeypatch.setattr(server_state, "DETAIL_SECONDS", 0.05)
     monkeypatch.setattr(server_state, "KEEP_SECONDS", 0)
