@@ -991,26 +991,51 @@ def test_what_runs_after_an_exception_is_no_cut(tmp_path):
     good = report["code"]["by_grade"]["good"]
     assert good["functions"] == 2 and good["percent_of_code"] == export_check.percent(76, 136) and report["verdict"] == "doubts"
     told = trust.told(record(), export_check.for_search(folder)[1]["function:00101000"])
-    assert "60 bytes that run after an exception" in told["text"] and "0010103c" in told["try_again"]
+    assert "60 bytes that seem to run only after an exception" in told["text"] and "0010103c" in told["try_again"]
 
 
 def test_code_before_an_exception_is_still_missed(tmp_path):
     entries = [(0x101000, 200, False), WHOLE[1]]
-    # 60 to 139 is code that Ghidra lost. Only what follows runs after an exception.
+    # 60 to 139 is code that Ghidra lost, so nobody can say what of the rest it leads to.
     work = record(calls=())
     work["disassembly"][-1]["text"] = "CALL 0x00102000"
     work["callees"] = [{"call_site": work["disassembly"][-1]["address"], "target": "00102000", "name": "helper", "external": False}]
     report = export_check.check(write(tmp_path / "a", [work, dict(HELPER, no_return=True)], entries, pads={0x101000: [140]}))
     worst = report["code"]["largest_with_problems"][0]
-    assert (worst["name"], worst["missing_bytes"], worst["caught_bytes"]) == ("work", 80, 60) and worst["grade"] != "good"
+    assert (worst["name"], worst["missing_bytes"], worst["grade"]) == ("work", 140, "unusable") and "caught_bytes" not in worst
 
 
-def test_a_part_that_only_an_exception_enters_is_no_missing_function(tmp_path):
-    entries = [WHOLE[0], (0x101800, 50, True), WHOLE[1]]
-    folder = write(tmp_path / "a", [record(), HELPER], entries, pads={0x101000: [0x800]})
+@pytest.mark.parametrize("change, second", [
+    ({}, True),
+    # Each of these can be the way into the second piece of code that Ghidra did not read.
+    ({"disassembly": "JMP RAX"}, False), ({"warning": "Could not recover jumptable at 0x00101020. Too many branches"}, False),
+    ({"warning": "Bad instruction - Truncating control flow here"}, False), ({"call": "helper"}, False), ({"call": "panic"}, False),
+    ({"call": "__stack_chk_fail"}, True)])
+def test_lost_code_is_never_taken_for_what_an_exception_runs(tmp_path, change, second):
+    # Ghidra read 0 to 59 and 80 to 99. An exception enters at 100. What is from 60 to 79?
+    work = dict(record(count=60, calls=()), body=[{"start": "00101000", "end": "0010103b"}, {"start": "00101050", "end": "00101063"}])
+    if text := change.get("disassembly"):
+        work["disassembly"][30]["text"] = text
+    if text := change.get("warning"):
+        work["decompiled"] = dict(work["decompiled"], c=f"/* WARNING: {text} */\n" + work["decompiled"]["c"])
+    if name := change.get("call"):
+        target = "00102000" if name == "helper" else "00105000"
+        work["disassembly"][59]["text"] = f"CALL 0x{target}"
+        work["callees"] = [{"call_site": work["disassembly"][59]["address"], "target": target, "name": name, "external": name != "helper"}]
+        work["decompiled"] = dict(work["decompiled"], c=work["decompiled"]["c"].replace("{\n", f"{{\n  {name}();\n", 1))
+    folder = write(tmp_path / "a", [work, dict(HELPER, no_return=True)], [(0x101000, 150, False), WHOLE[1]], pads={0x101000: [100]})
     report = export_check.check(folder)
-    assert report["code"]["found_by_table"]["no_record"]["count"] == 0 and report["code"]["found_by_table"]["part_of_another"] == 1
-    assert report["code"]["found_by_table"]["after_exceptions"]["first"][0]["name"] == "work"
+    assert report["code"]["found_by_table"]["after_exceptions"]["bytes"] == (70 if second else 0)
+    assert report["code"]["by_grade"]["good"]["functions"] == (2 if second else 1)
+
+
+def test_a_switch_beside_exception_code_is_named_as_unknown(tmp_path):
+    work = record()
+    for text, told in (("JMP 0x00101000", False), ("JMP RAX", True)):
+        work["disassembly"][30]["text"] = text
+        report = export_check.check(write(tmp_path / text[4:7], [work, HELPER], [(0x101000, 100, False), WHOLE[1]], pads={0x101000: [60]}))
+        assert any("cases of a switch" in line for line in report["cannot_know"]) == told
+        assert report["code"]["found_by_table"]["after_exceptions"]["bytes"] == 40
 
 
 @pytest.mark.parametrize("jump, missing", [(b"\xe9", 0), (b"\x90", 1)])

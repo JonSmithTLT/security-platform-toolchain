@@ -342,7 +342,7 @@ def told(record: dict, found: dict | None = None, *, notes: bool = False) -> dic
                   + (f", the first at {found['behind_from']}" if found.get("behind_from") else "") + ". "
                   "They probably never run, but nobody can prove it.")
     if found.get("caught_bytes"):
-        share += (f" Ghidra did not read {found['caught_bytes']:,} bytes that run after an exception, such as a catch, the first at "
+        share += (f" Ghidra did not read {found['caught_bytes']:,} bytes that seem to run only after an exception, such as a catch, the first at "
                   f"{found['caught_from']}.")
     usable = [name for name in OTHERS if record.get(name)]
     return {"grade": found["grade"], "reasons": list(found["reasons"]), "text": f"{start}: {said}.{share}", "still_usable": usable,

@@ -50,6 +50,12 @@ FILLING = re.compile(rb"(?:[\x66\x2e]{0,14}(?:\x90|\x0f\x1f(?:[\x00\x03]|[\x40\x
                      re.DOTALL)
 # JMP and the conditional jumps of x86 with a distance of 32 bits.
 LONG_JUMP = re.compile(rb"\xe9|\x0f[\x80-\x8f]")
+# A jump to a place that only the program knows, as a switch has.
+COMPUTED_JUMP = re.compile(r"(?:NOTRACK )?(?:JMP|BR|JR|BX|BCTR)\b(?!\s+(?:0x)?[0-9a-fA-F]+$)", re.IGNORECASE)
+# What leaves open where the code goes on.
+STOPS = frozenset({"lost_jump", "lost_switch", "bad_instructions", "unimplemented_instructions", "flow_cut", "overlapping_code", "no_c"})
+# Functions of other libraries that never return, as the compiler knows too.
+NO_WAY_BACK = re.compile(r"__stack_chk_fail|__cxa_(?:re)?throw|__cxa_bad_\w+|_Unwind_Resume|abort|_?exit|__assert_fail|terminate|std::terminate|(?:std::)?__throw_\w+")
 # Names that Ghidra makes up when it knows none.
 MADE_UP = re.compile(r"(?:FUN|SUB|LAB|DAT|thunk_FUN|caseD)_[0-9a-fA-F]+")
 PART = re.compile(r"(?:records|derived)/[a-z_]+-[0-9]+\.jsonl")
@@ -456,6 +462,7 @@ class Check:
         beyond = {place for place in followed if place is not None and not body.holds(place)}
         entry = {"id": record["id"], "name": record["name"], "grade": judged.grade, "bytes": size,
                  "reasons": list(judged.reasons), "beyond": sorted(beyond),
+                 "computed_jump": any(COMPUTED_JUMP.match(line["text"]) for line in record["disassembly"]),
                  "never_returns": record["no_return"], "returns": trust.returns(record),
                  "made_up": bool(MADE_UP.fullmatch(record["name"]))}
         if judged.lost:
@@ -553,14 +560,10 @@ class Check:
             # Nobody knows its body, so take what the table says. Its code is not loose code.
             self.bodies.add(start, start + max(1, extents.get(start, (1, ""))[0]))
         failed = bool(failed)
-        thrown_to = self.parts_after_exceptions()
+        self.find_caught()
         for start, (length, source) in sorted(extents.items()):
             entry = self.functions.get(start)
             gaps = self.gaps(start, length)
-            if entry is None and gaps and start in thrown_to and not self.bodies.holds(start):
-                for gap in gaps:
-                    self.catch(self.functions.get(thrown_to[start]), *gap)
-                gaps = []
             missing = sum(end - begin for begin, end in gaps)
             if entry is not None and entry["grade"] in FAILED:
                 entry["bytes"], entry["bytes_from"] = length, source
@@ -641,7 +644,7 @@ class Check:
 
     def gaps(self, start: int, length: int) -> list[tuple[int, int]]:
         """The code of this function that Ghidra has in no function. Code that seems never to run is counted apart."""
-        gaps = self.without_caught([gap for gap in self.bodies.outside(start, start + length) if not self.only_filling(*gap)])
+        gaps = [gap for part in self.bodies.outside(start, start + length) for gap in self.caught.outside(*part) if not self.only_filling(*gap)]
         idle = [gap for gap in gaps if self.never_runs(*gap)]
         # A part that was moved away belongs to the function that has its start. Other code without a record has no such call.
         entry = self.functions.get(start) or self.owner(start) or {}
@@ -655,50 +658,54 @@ class Check:
             entry["behind_calls"] = entry.get("behind_calls", 0) + sum(end - begin for begin, end in idle)
         return []
 
-    def without_caught(self, gaps: list) -> list:
-        """These gaps without what only runs after an exception. Ghidra reads none of that, so it is not where Ghidra went wrong."""
-        left, owner = [], None
-        for begin, end in gaps:
-            at = bisect_left(self.pad_places, begin)
-            if at < len(self.pad_places) and self.pad_places[at] < end:
-                pad = self.pad_places[at]
-                owner = self.functions.get(self.pads[pad])
-                self.catch(owner, pad, end)
-                if pad > begin and not self.only_filling(begin, pad):
-                    left.append((begin, pad))
-            else:
-                left.append((begin, end))
-        if owner is None or "lost_jump" in owner.get("reasons", ("lost_jump",)):
-            return left
-        # No code that Ghidra read leads to the others, or it would have read them. A call that never returns could be wrong.
-        for gap in left:
-            if gap[0] not in self.after_calls and gap[0] not in self.pads:
-                self.catch(owner, *gap)
-        return [gap for gap in left if gap[0] in self.after_calls]
+    def find_caught(self) -> None:
+        """Find the code that only runs after an exception. Ghidra reads none of that, so it is not where Ghidra went wrong.
 
-    def parts_after_exceptions(self) -> dict[int, int]:
-        """The parts that the compiler moved away and that only code after an exception jumps to, with the function of that code."""
-        found, starts = {}, sorted(self.listed)
-        if not self.language.startswith("x86:") or not self.moved:
-            return found
-        seen: set[int] = set()
-        for pad in self.pad_places:
-            at = bisect_right(starts, pad) - 1
-            if at < 0 or starts[at] in seen or pad >= starts[at] + self.listed[starts[at]][0]:
+        Code that Ghidra lost must never be taken for it. So a function counts only if all of its unread code begins where an
+        exception enters, or where no code can lead to it but what runs after an exception."""
+        found = []
+        for start in sorted({self.pads[pad] for pad in self.pads}):
+            # The compiler can list the part of a function that throws like a function of its own.
+            entry, length = self.functions.get(start) or self.owner(start), self.listed.get(start, (0, ""))[0]
+            if entry is None or entry["grade"] not in (trust.GOOD, trust.PARTIAL, trust.UNUSABLE) or not STOPS.isdisjoint(entry["reasons"]):
                 continue
-            seen.add(starts[at])
-            data = self.bytes_at(pad, starts[at] + self.listed[starts[at]][0])
+            gaps = [gap for gap in self.bodies.outside(start, start + length) if not self.only_filling(*gap)]
+            entered = [self.enters(*gap) for gap in gaps]
+            if any(entered) and all(pad or not entry["computed_jump"] and self.ends_before(begin) for (begin, _), pad in zip(gaps, entered)) \
+                    and all(len(self.bytes_at(*gap)) == gap[1] - gap[0] for gap in gaps):
+                found += [(begin, end, entry) for begin, end in gaps]
+        # A part that the compiler moved away belongs to it too, if only this code jumps there.
+        parts = {start for start in self.moved if start not in self.functions and not self.wanted(start) and start not in self.jumps_out
+                 and not self.bodies.holds(start)} if self.language.startswith("x86:") else set()
+        while found:
+            begin, end, entry = found.pop()
+            self.caught.add(begin, end)
+            entry["caught_bytes"] = entry.get("caught_bytes", 0) + end - begin
+            entry["caught_from"] = min(entry.get("caught_from", f"{begin:08x}"), f"{begin:08x}")
+            data = self.bytes_at(begin, end) if parts else b""
             for jump in LONG_JUMP.finditer(data):
-                target = pad + jump.end() + 4 + int.from_bytes(data[jump.end():jump.end() + 4], "little", signed=True)
-                if target in self.moved and not self.wanted(target) and target not in self.jumps_out:
-                    found.setdefault(target, self.pads[pad])
-        return found
+                target = begin + jump.end() + 4 + int.from_bytes(data[jump.end():jump.end() + 4], "little", signed=True)
+                if target in parts:
+                    parts.remove(target)
+                    stop = target + self.listed.get(target, (0, ""))[0]
+                    if len(self.bytes_at(target, stop)) == stop - target:
+                        found += [(*gap, entry) for gap in self.bodies.outside(target, stop) if not self.only_filling(*gap)]
 
-    def catch(self, owner: dict | None, start: int, end: int) -> None:
-        self.caught.add(start, end)
-        if owner is not None:
-            owner["caught_bytes"] = owner.get("caught_bytes", 0) + end - start
-            owner["caught_from"] = min(owner.get("caught_from", f"{start:08x}"), f"{start:08x}")
+    def enters(self, begin: int, end: int) -> bool:
+        """Whether this code begins where an exception enters."""
+        at = bisect_left(self.pad_places, begin)
+        return at < len(self.pad_places) and self.pad_places[at] < end and (
+            self.pad_places[at] == begin or self.only_filling(begin, self.pad_places[at]))
+
+    def ends_before(self, begin: int) -> bool:
+        """Whether nothing leads from the code before this place to it: no call, or one that surely never returns."""
+        if begin not in self.after_calls:
+            return True
+        name, target = self.after_calls[begin]
+        called = self.functions.get(target)
+        if called is None or called["grade"] is None:
+            return bool(NO_WAY_BACK.fullmatch(name or ""))  # In another library.
+        return bool(called.get("never_returns") and called.get("returns") is False and called["grade"] == trust.GOOD and self.is_whole(target))
 
     def is_all(self, entry: dict, start: int, length: int) -> bool:
         """Whether the function itself has all the code that the table gives it, and no other."""
@@ -1049,6 +1056,9 @@ class Check:
                            "one, could not be read. Functions there were not compared.")
         if elsewhere := sum("elsewhere" in entry for entry in self.outside_functions):
             unknown.append(f"Whether {elsewhere:,} functions in address spaces of their own, such as overlays, are whole.")
+        if switch := sum(entry["caught_bytes"] for entry in self.functions.values() if "caught_bytes" in entry and entry["computed_jump"]):
+            unknown.append(f"Whether {switch:,} bytes that seem to run only after an exception hold cases of a switch too. Ghidra did not read "
+                           "them, and their functions have a switch or another jump to a place that only the program knows.")
         if listed is not None and (idle := listed["after_calls_that_never_return"])["count"]:
             unknown.append(f"Whether {idle['bytes']:,} bytes after {idle['count']:,} calls that seem never to return really never run. "
                            "Ghidra did not read them.")

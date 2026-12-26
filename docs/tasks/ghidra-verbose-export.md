@@ -729,9 +729,10 @@ without C shows:
   nothing is known to lead there, it counts as code that never runs, and `cannot_know` says
   how much of it there is.
 - In C++ and Rust, Ghidra's C mostly leaves out what runs after an exception, such as a
-  `catch`. The program's own table (`.gcc_except_table`) says where that code begins, so
-  it doesn't make a function `partial`. `after_exceptions` names these functions with
-  the number of bytes, and whoever asks about one of them is told.
+  `catch`. The program's own table (`.gcc_except_table`) says where that code begins. If
+  all that Ghidra did not read of a function is such code, the function is not `partial`.
+  `after_exceptions` names it with the number of bytes, and whoever asks about it is told.
+  If anything else can lead to the unread code, the function counts as cut.
 - There is no share of the code in the answer if the size of a failed function is unknown.
 - `fields` counts for every field how many records have it `filled`, `empty`,
   `does_not_apply`, `failed`, `not_exported`, or `null_without_reason`.
