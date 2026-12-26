@@ -828,7 +828,7 @@ def _target_gone(connection: Any, stopped_after: float | None, budget: float) ->
     """Whether a UDP target ended, for the end of a session: no later connection tells whether the last case did it.
 
     stopped_after: when the session was told to stop. Before its budget was used up that was a person, whose Ctrl-C can have
-    ended the target too. Then only a refused message counts.
+    ended a target of their own too. Then only a refused message counts.
     """
     if not isinstance(connection, qa_protocol_transport.UDPConnection):
         return False
@@ -1880,6 +1880,11 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                         stdout=target_fh,
                         stderr=subprocess.STDOUT,
                         env=target_env,
+                        # Ctrl+C in a terminal goes to all programs there. The fuzzer ends its test case first, and a
+                        # target that is gone by then would look like one that a test case ended. A closed terminal then
+                        # does not reach it either, so it watches this process.
+                        start_new_session=True,
+                        preexec_fn=lambda parent=os.getpid(): qa_protocol_record.stop_with_parent(parent),
                     )
                 problem = _wait_for_port(args.host, port, 10.0, transport)
                 if problem:
