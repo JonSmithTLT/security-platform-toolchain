@@ -455,11 +455,19 @@ class _Builder:
             kind, stride = (self.types.get(array[1]), 1) if array else (self.bases.get(kind), stride)
         return (kind, stride and self.sizes.get(kind)) if kind in self.structs else (None, None)
 
+    def meant(self, kind):
+        """The path of a type, or of what a typedef stands for."""
+        seen = set()
+        while kind in self.bases and kind not in seen:
+            seen.add(kind)
+            kind = self.bases[kind]
+        return self.paths.get(kind, "")
+
     def inside(self, struct, offset, steps, stride=None):
         """The offset in a struct, with every place in an array of structs moved into its first element, whose members `layout` has."""
         size = self.sizes.get(struct)
         # What comes after a struct with an array of no fixed length is that array, not the next struct.
-        placed = [(at, length or 0, self.paths.get(kind, "")) for at, length, _, kind in self.structs.get(struct, ()) if at is not None]
+        placed = [(at, length or 0, self.meant(kind)) for at, length, _, kind in self.structs.get(struct, ()) if at is not None]
         end = max((at + length for at, length, _ in placed if length), default=0)  # The size of the struct can have unused bytes after that.
         open_end = any(at >= end and not length and path.endswith("]") for at, length, path in placed)
         if size and (stride or not open_end and any(step and step % size == 0 for step in steps)):
