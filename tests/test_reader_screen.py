@@ -45,7 +45,7 @@ def made(tmp_path, monkeypatch, capsys):
         signal.signal(number, handler)
 
 
-WRITTEN = {"state": "done", "file": "export.sqlite", "message": None, "old_file": False}
+WRITTEN = {"state": "done", "file": "export.sqlite", "message": None, "old_file": False, "moved": None}
 CHECKED = {"state": "done", "verdict": "nothing_found", "headline": "No gap found in what this check can see.", "findings": [], "worst": [],
            "functions": {"good": 9, "partial": 0, "unusable": 0, "none": 0, "timed_out": 0, "error": 0}, "report": "check.json"}
 
@@ -617,9 +617,9 @@ def test_the_sqlite_file_is_a_step_with_a_count_and_the_end_says_what_came_of_it
     assert shown.progress.below == ["Reading the records", "The export is complete. Ctrl+C skips the SQLite file"]
     counts = {"function": {"total": 9, "timed_out": 0, "error": 0}}
     for made_, says in ((WRITTEN, "export.sqlite has all of the export in one file"),
-                        ({"state": "failed", "file": None, "message": "The disk is full.", "old_file": True},
+                        ({"state": "failed", "file": None, "message": "The disk is full.", "old_file": True, "moved": None},
                          "export.sqlite was not written: The disk is full. The export is complete without it. The export.sqlite that is there is older"),
-                        ({"state": "stopped", "file": None, "message": None, "old_file": False}, "export.sqlite was not written: you stopped it.")):
+                        ({"state": "stopped", "file": None, "message": None, "old_file": False, "moved": None}, "export.sqlite was not written: you stopped it.")):
         made("export-verbose").succeeded(export(output=str(tmp_path), counts=counts, sqlite=made_))
         assert says in " ".join(made.read().split())
     shown = made("export-verbose", no_sqlite=True)

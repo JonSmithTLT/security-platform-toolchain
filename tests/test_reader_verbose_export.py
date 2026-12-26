@@ -3499,7 +3499,7 @@ def test_an_export_ends_with_a_sqlite_file_that_has_all_of_it(env, capfd):
     result = ve.run(args(env))
     root = env.tmp / "export"
     file = root / "export.sqlite"
-    assert result["sqlite"] == {"state": "done", "file": "export.sqlite", "message": None, "old_file": False}
+    assert result["sqlite"] == {"state": "done", "file": "export.sqlite", "message": None, "old_file": False, "moved": None}
     ghidra_sqlite.write_json(file, env.tmp / "back")
     for part in json.loads((root / "manifest.json").read_bytes())["parts"]:
         assert (env.tmp / "back" / part["path"]).read_bytes() == (root / part["path"]).read_bytes()
@@ -3622,7 +3622,7 @@ def test_a_stop_after_the_sqlite_file_is_whole_does_not_call_it_missing(env):
 
     env.script.save = late
     result = ve.run(args(env))
-    assert result["sqlite"] == {"state": "done", "file": "export.sqlite", "message": None, "old_file": False}
+    assert result["sqlite"] == {"state": "done", "file": "export.sqlite", "message": None, "old_file": False, "moved": None}
 
 
 def test_a_sqlite_file_of_another_version_makes_room_for_a_new_one(env):
@@ -3698,7 +3698,7 @@ def test_a_damaged_sqlite_file_makes_room_too(env, harm):
             db.commit()
     result = refill(env)
     assert result["sqlite"]["state"] == "done" and ghidra_sqlite.holds(file, root), result["sqlite"]
-    assert (root / "export-old-1.sqlite").exists() and "export-old-1.sqlite" in result["sqlite"]["message"]
+    assert (root / "export-old-1.sqlite").exists() and result["sqlite"]["moved"] == "export-old-1.sqlite"
 
 
 def test_a_stop_between_the_check_and_the_sqlite_file_is_not_lost(env, monkeypatch):
@@ -3714,3 +3714,38 @@ def test_a_stop_between_the_check_and_the_sqlite_file_is_not_lost(env, monkeypat
     result = ve.run(args(env))
     assert (result["state"], result["check"]["state"], result["sqlite"]["state"], env.script.saves) == ("complete", "done", "stopped", 0)
     assert signal.getsignal(signal.SIGTERM) is before and beat(env.tmp / "export")["phase"] == "finished"
+
+
+def test_a_stop_still_says_where_the_old_sqlite_file_went(env):
+    env.script.slow = {3}
+    ve.run(args(env))
+    root, env.script.slow = env.tmp / "export", set()
+    (root / "export.sqlite").write_bytes(b"no database" * 1000)
+
+    def stopped(child):
+        child.options["stdout"].write(b'{"moved":"export-old-1.sqlite"}\n')
+        child.options["stdout"].flush()
+        os.rename(root / "export.sqlite", root / "export-old-1.sqlite")
+        signal.raise_signal(signal.SIGINT)
+        return -9
+
+    env.script.save = stopped
+    page = ve.summary(refill(env))
+    assert "you stopped it." in page and "is now export-old-1.sqlite." in page
+
+
+def test_what_a_kill_during_the_sqlite_file_left_goes_away_and_the_next_run_says_what_to_do(env):
+    def dead(child):
+        (child.output / "export.sqlite.new").write_bytes(b"half")
+        raise KeyboardInterrupt  # As SIGKILL, this passes everything that handles a failure.
+
+    env.script.save = dead
+    for name, how in (("a", {"resume": True}), ("b", {"fill_gaps": True, "file": None})):
+        with pytest.raises(KeyboardInterrupt):
+            ve.run(args(env, name))
+        with pytest.raises(ve.ExportError, match="ghidra_sqlite save EXPORT") as exc:
+            ve.run(args(env, name, **how))
+        assert exc.value.code == "ALREADY_COMPLETE" and not (env.tmp / name / "export.sqlite.new").exists()
+        with pytest.raises(ve.ExportError) as exc:
+            ve.run(args(env, name, **how))
+        assert "sqlite" not in exc.value.message

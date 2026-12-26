@@ -1419,9 +1419,9 @@ def _check_output(output: Path, resume: bool) -> None:
             "the parent of --output must be an existing directory")
     if resume:
         require(output.is_dir(), "INVALID_CHECKPOINT", "--resume needs an existing export directory")
-        require(not (output / "manifest.json").exists(), "ALREADY_COMPLETE",
-                "this export is already complete; if it lists items that failed, --fill-gaps exports them again. "
-                + last_headline(output))
+        if (output / "manifest.json").exists():
+            raise ExportError("ALREADY_COMPLETE", "this export is already complete; if it lists items that failed, --fill-gaps exports them "
+                                                  f"again. {last_headline(output)}{half_sqlite(output)}")
         require(not (output / "gaps/ready.json").exists(), "INVALID_CHECKPOINT",
                 "a run with --fill-gaps was stopped at its end; run it again to finish it")
     else:
@@ -2249,12 +2249,12 @@ def _page(report: dict) -> bytes:
     return json.dumps(report, indent=2).encode("ascii") + b"\n"
 
 
-def _aside(output: Path, args, watch: Watch, command: list, *, step, records: int, env: dict | None = None) -> tuple[int | None, bytes, bytes]:
+def _aside(output: Path, args, watch: Watch, command: list, *, step, records: int, env: dict | None = None,
+           skip: bool = False) -> tuple[int | None, bytes, bytes]:
     """Run a step on the finished export. Return its exit code, or None after a stop, and what it wrote to stdout and stderr.
 
     A process of its own: if it needs more memory than there is, only that one ends. step() gets the file with its stdout."""
-    # A stop that came since the export was complete ends the run before the other try, so it skips this step too.
-    stopped, child = watch.pending and watch.stopped, None
+    stopped, child = skip, None
 
     def stop(_signum, _frame):
         nonlocal stopped
@@ -2294,7 +2294,9 @@ def _verdict(output: Path, args, watch: Watch, records: int) -> dict:
     try:
         (output / REPORT).unlink(missing_ok=True)
         code, answer, _ = _aside(output, args, watch, ["commands.ghidra_reader.check_page", str(output.resolve())],
-                                 step=lambda _: {"step": "verdict"}, records=records)
+                                 step=lambda _: {"step": "verdict"}, records=records,
+                                 # A stop that came since the export was complete ends the run before the other try, so it skips this too.
+                                 skip=watch.pending and watch.stopped)
         if code is None:
             why = "the check was stopped"
         elif report := json.loads(answer)["result"]:
@@ -2323,67 +2325,64 @@ def _write_sqlite(output: Path, args, watch: Watch, records: int) -> dict:
     """Write the SQLite file, or bring the one of an earlier run up to date. The JSON export is whole without it."""
     from commands import ghidra_sqlite  # Only this step needs it.
 
-    file, state, why = output / SQLITE, "off" if args.no_sqlite else "stopped" if watch.stopped else "failed", None
+    file = output.resolve() / SQLITE
+    state, why, moved = "off" if args.no_sqlite else "stopped" if watch.stopped else "failed", None, None
     if state == "failed":
         try:
-            moved = _set_aside(file)
             # What SQLite sorts can be larger than /tmp.
-            env = {**os.environ, "SQLITE_TMPDIR": str(output.resolve())}
-            command = ["commands.ghidra_sqlite", "save", "--progress", str(output.resolve()), str(file.resolve())]
-            while True:
-                code, _, errors = _aside(output, args, watch, command, step=_sqlite_step, records=records, env=env)
-                state = "stopped" if code is None else "failed" if code else "done"
-                # The first look at the old file reads only its first page.
-                if state != "failed" or moved or not file.exists() or not ghidra_sqlite.damaged(file):
-                    break
-                moved = _set_aside(file, damaged=True)
+            env = {**os.environ, "SQLITE_TMPDIR": str(file.parent)}
+            code, answer, errors = _aside(output, args, watch, ["commands.ghidra_sqlite", "save", "--progress", str(file.parent), str(file)],
+                                          step=_sqlite_step, records=records, env=env, skip=watch.stopped)
+            state = "stopped" if code is None else "failed" if code else "done"
+            for line in answer.splitlines():
+                if line.startswith(b'{"moved":'):
+                    with suppress(ValueError):
+                        moved = json.loads(line)["moved"]
             if state == "failed":
                 said = errors.decode("utf-8", "replace").strip().splitlines()
                 why = ("it was ended from outside, perhaps because the memory ran out" if code < 0 else shown_text(said[-1])[:500] if said else None)
             if state != "done":
                 # A process that was killed leaves half a file.
-                with ghidra_sqlite._locked(file.resolve()):
+                with ghidra_sqlite._locked(file):
                     pass
                 if ghidra_sqlite.holds(file, output):
                     state, why = "done", None   # Only what came after the file did not end.
-            if moved:
-                why = f"{why or ''} The {SQLITE} that was there can't be used, and is now {moved}.".strip()
         except Exception as exc:  # noqa: BLE001 # An export of days must not end on this.
             state, why = "failed", why or (shown_text(str(exc))[:500] if isinstance(exc, ghidra_sqlite.Problem) else type(exc).__name__)
     return {"state": state, "file": SQLITE if state == "done" else None, "message": why,
             # One of this export before --fill-gaps or --retry-slow changed it.
-            "old_file": state != "done" and file.exists() and not ghidra_sqlite.holds(file, output)}
+            "old_file": state != "done" and file.exists() and not ghidra_sqlite.holds(file, output),
+            # The new name of a file that could not be used.
+            "moved": moved}
 
 
-def _set_aside(file: Path, damaged: bool = False) -> str | None:
-    """Give a SQLite file that this version can't read another name, so that a new one can be made. It can have a history."""
+def half_sqlite(output: Path) -> str:
+    """Delete what a kill during the SQLite step left in a complete export, and say how to make the file."""
     from commands import ghidra_sqlite
 
-    if not os.path.lexists(file):
-        return None
-    # Writing through a link would change a file outside of the export.
-    if not file.is_symlink() and not damaged:
-        try:
-            with ghidra_sqlite.opened(file):
-                return None
-        except ghidra_sqlite.NotOurs:
+    file = output.resolve() / SQLITE
+    if not os.path.lexists(f"{file}.new"):
+        return ""
+    try:
+        with ghidra_sqlite._locked(file):
             pass
-    name = next(name for number in range(1, 10_000) if not os.path.lexists(file.with_name(name := f"export-old-{number}.sqlite")))
-    os.rename(file, file.with_name(name))
-    return name
+    except (ghidra_sqlite.Problem, OSError):
+        return ""   # Another run is writing it.
+    return (f" The last run was ended while it wrote {SQLITE}. To make that file, run python3.12 -m commands.ghidra_sqlite save "
+            f"EXPORT EXPORT/{SQLITE} in a checkout of SPT, with the folder of this export in place of EXPORT.")
 
 
 def sqlite_note(result: dict) -> str | None:
     """What a person must know about the SQLite file."""
     made = result["sqlite"]
+    moved = f" The {SQLITE} that was there can't be used, and is now {shown(made['moved'])}." if made["moved"] else ""
     if made["state"] == "done":
-        return f"{SQLITE} has all of the export in one file that you can search and ask in SQL. It is experimental." + (
-            f" {made['message']}" if made["message"] else "")
+        return f"{SQLITE} has all of the export in one file that you can search and ask in SQL. It is experimental.{moved}"
     old = f" The {SQLITE} that is there is older than the export." if made["old_file"] else ""
     if made["state"] == "off":
         return old.strip() or None
     why = "you stopped it" if made["state"] == "stopped" else made["message"] or "that step failed"
-    return f"{SQLITE} was not written: {why}{'' if why[-1:] in '.?!' else '.'} The export is complete without it.{old}"
+    return f"{SQLITE} was not written: {why}{'' if why[-1:] in '.?!' else '.'} The export is complete without it.{old}{moved}"
 
 
 def _told(report: dict) -> dict:

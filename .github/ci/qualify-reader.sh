@@ -184,7 +184,7 @@ jq -e '.status == "ok" and .result.state == "complete" and .result.errors == 0
     && $(stat -c %a "$work/verbose/functions/export.sqlite") == 600
     && ! -e "$work/verbose/functions/project" ]]
 # The SQLite file gives the same export back, and answers from its tables as the records do.
-jq -e '.result.sqlite == {state: "done", file: "export.sqlite", message: null, old_file: false}' "$work/verbose.json"
+jq -e '.result.sqlite == {state: "done", file: "export.sqlite", message: null, old_file: false, moved: null}' "$work/verbose.json"
 sqlite_same() {
     rm -rf "$work/back"
     PYTHONPATH=$root python3.12 -B -m commands.ghidra_sqlite json "$work/verbose/$1/export.sqlite" "$work/back"

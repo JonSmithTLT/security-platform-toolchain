@@ -83,6 +83,11 @@ class Progress:
                 self.stream.write(f"\r\x1b[K{part}" + (f": {done:,} of {total:,} records ({100 * done // total}%)" if total else ""))
             self.stream.flush()
 
+    def moved(self, name):
+        """Tell the exporter the new name of a file that made room."""
+        self.stream.write(canonical({"moved": name}) + "\n")
+        self.stream.flush()
+
     def end(self):
         """Clear the line of a terminal."""
         if not self.lines and self.part:
@@ -996,6 +1001,8 @@ def _replace(file, new, lock, build, tell):
     except sqlite3.IntegrityError as exc:
         raise Problem(f"The export has two records with the same id, or a record without a name. SQLite says: {exc}") from None
     except sqlite3.Error as exc:
+        if _broken(exc):    # The old one, because the new one has just been made.
+            raise NotOurs(f"{file} cannot be read: {exc}") from None
         raise Problem(f"The new file {new} could not be written, so {file} was not changed. Is the disk full? SQLite says: {exc}") from None
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise Problem(f"The export has a record that this version cannot read: {type(exc).__name__} {exc}") from exc
@@ -1007,6 +1014,17 @@ def _replace(file, new, lock, build, tell):
     finally:
         os.close(folder)
     return changes
+
+
+def _broken(exc):
+    return getattr(exc, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
+def _make_room(file):
+    """Give a file that can't be used another name, because it can have a history. Return that name."""
+    name = next(name for number in range(1, 10_000) if not os.path.lexists(file.with_name(name := f"export-old-{number}.sqlite")))
+    os.rename(file, file.with_name(name))
+    return name
 
 
 # --- Reading ---
@@ -1022,8 +1040,7 @@ def opened(file):
         require(found == [APPLICATION, VERSION], f"{file} is not a Ghidra export in SQLite, or was made by another version of SPT. Save to a new file.", NotOurs)
         yield db
     except sqlite3.DatabaseError as exc:
-        broken = getattr(exc, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
-        raise (NotOurs if broken else Problem)(f"{file} cannot be read: {exc}") from None
+        raise (NotOurs if _broken(exc) else Problem)(f"{file} cannot be read: {exc}") from None
     finally:
         if db:
             db.close()
@@ -1036,17 +1053,6 @@ def holds(file, folder):
             return db.execute("SELECT manifest FROM program").fetchone()[0] == (Path(folder) / "manifest.json").read_text()
     except (Problem, OSError, ValueError, TypeError):
         return False
-
-
-def damaged(file):
-    """Whether the file can never be read again. This reads all of it."""
-    try:
-        with opened(file) as db:
-            return db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",) or db.execute("SELECT count(*) FROM program").fetchone() != (1,)
-    except NotOurs:
-        return True
-    except (Problem, OSError):
-        return False    # In use, or not for this user.
 
 
 def write_json(file, folder):
@@ -1113,7 +1119,7 @@ def main(argv=None):
     command.add_argument("file", type=Path)
     command.add_argument("--label", help="a name for what was done in Ghidra since the last export, such as 'agent pass 1'")
     command.add_argument("--moved", action="store_true", help="the program has another path in its Ghidra project than at the last export")
-    command.add_argument("--progress", action="store_true", help=argparse.SUPPRESS)     # JSON lines for the exporter.
+    command.add_argument("--progress", action="store_true", help=argparse.SUPPRESS)     # For the exporter: JSON lines, and room for a new file.
     command = commands.add_parser("json", help="write the JSON export back into a new folder", allow_abbrev=False)
     command.add_argument("file", type=Path)
     command.add_argument("folder", type=Path)
@@ -1132,7 +1138,16 @@ def main(argv=None):
         if args.command == "save":
             tell = Progress(sys.stdout, lines=True) if args.progress else Progress(sys.stderr, lines=False) if sys.stderr.isatty() else None
             try:
-                changes = save(args.file, args.export, args.label, args.moved, tell or _silent)
+                # The exporter must not write through a link that somebody put into the export.
+                if args.progress and args.file.is_symlink():
+                    tell.moved(_make_room(args.file))
+                try:
+                    changes = save(args.file, args.export, args.label, args.moved, tell or _silent)
+                except NotOurs:
+                    if not args.progress:
+                        raise
+                    tell.moved(_make_room(args.file))
+                    changes = save(args.file, args.export, args.label, args.moved, tell)
             finally:
                 if tell:
                     tell.end()
