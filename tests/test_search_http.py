@@ -221,9 +221,9 @@ def test_a_gap_is_about_what_was_asked(service, tmp_path):
 
     assert codes(kind="function") == {"EXPORT_UNFINISHED", "IMPORT_FAILED", "COLLECTION_NOT_WHOLE"}
     assert codes(kind="document") == set()
-    # A program that is not there because its import failed.
+    # A program that is not there because its import failed. Nobody knows the program of the other one.
     reply = call(service, "search", {"query": "nothing", "collection": "other"})
-    assert (reply["error"]["code"], reply["error"]["retry"], gaps(reply)) == ("COLLECTION_UNKNOWN", "no", {"IMPORT_FAILED": (1, ["bad"])})
+    assert (reply["error"]["code"], reply["error"]["retry"], gaps(reply)) == ("COLLECTION_UNKNOWN", "no", {"IMPORT_FAILED": (1, ["bad"]), "EXPORT_UNFINISHED": (1, ["half"])})
 
 
 def test_an_export_that_was_imported_by_name_does_not_lie_too_deep(service, tmp_path):
@@ -326,6 +326,42 @@ def test_a_new_export_that_lies_too_deep_is_named_again(clean, tmp_path):
     assert ask("brand_new") == ("unknown", "EXPORT_TOO_DEEP")
 
 
+def test_a_part_of_a_name_looks_at_the_program_in_an_export(clean, tmp_path):
+    service, update, ask = clean
+    exports = tmp_path / "exports"
+    update()
+    export(exports / "a/b/c/d/station-old", name="firmware", sha="c" * 64)
+    call(service, "import", {"export": "a/b/c/d/station-old"})
+    export(exports / "fw")
+    (tmp_path / "documents/a.md").write_text("# Notes\n")
+    update()
+    # What the index has is not too deep, also after the list of imports was made again.
+    assert ask() == ask(collection="station") == ("empty",)
+    (tmp_path / "jobs.sqlite").unlink()
+    asyncio.run(service.details())
+    assert ask(collection=PROGRAM) == ("unknown", "FIRST_LOOK_RUNNING")
+    update()
+    assert ask() == ("empty",)
+    # No part of the name of a program can mean the documents.
+    (tmp_path / "documents/a.md").unlink()
+    update()
+    assert ask(collection="station") == ("empty",) and ask(collection="docu") == ("unknown", "FOLDER_MISSING")
+    export(exports / "a/b/c/d/x", sha="b" * 64)
+    (export(exports / "y", sha="b" * 64) / "records").rename(tmp_path / "records")
+    for asked in ("station", "station@bbb"):
+        reply = call(service, "search", {"query": "nothing", "collection": asked})
+        assert gaps(reply) == {"EXPORT_TOO_DEEP": (1, ["a/b/c/d/x"]), "EXPORT_UNFINISHED": (1, ["y"])}
+    assert ask(collection=PROGRAM) == ("empty",) and ask(collection="firmware@cccccccccccc") == ("empty",)
+    # A longer list of failures stands before the format.
+    manifest = json.loads((exports / "y/manifest.json").read_text())
+    (exports / "y/manifest.json").write_text(json.dumps({"decompile_errors": ["x" * 100] * 2000, **manifest}))
+    for number in range(120):
+        (exports / f"half{number}").mkdir()
+        (exports / f"half{number}/checkpoint.json").write_text("{}")
+    count, _ = gaps(call(service, "search", {"query": "nothing", "collection": "station"}))["EXPORT_UNFINISHED"]
+    assert count == 121 and len(call(service, "collection_status", {})["data"]["unfinished"]) == 100
+
+
 def test_a_record_that_ghidra_did_not_finish_is_a_gap(clean, tmp_path):
     service, update, _ = clean
     export(tmp_path / "exports/fw", [{"format": search_index.FORMAT, "kind": "data_type", "id": "data_type:/late", "name": "late_type",
@@ -392,8 +428,8 @@ def test_a_count_covers_more_than_the_names(service, tmp_path):
     assert (count, len(names)) == (230, 20)
     # Names are compared as search compares them, also outside ASCII.
     assert len(search_jobs.pending(tmp_path / "index.sqlite", "\u00fcber")["waiting"]) == 230
-    known = {"unfinished": [f"e{number}" for number in range(100)]}
-    gap, = program_search.lacks(known, ())
+    known = {"cut": True, "unfinished": [f"e{number}" for number in range(100)]}
+    _, gap = program_search.lacks(known, ())
     assert "count" not in gap and "can be more" in gap["message"]
 
 

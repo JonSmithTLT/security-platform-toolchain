@@ -49,6 +49,9 @@ def _opened(index):
     path = Path(index).with_name("jobs.sqlite")
     db = None
     try:
+        if not path.exists():
+            # A new list says nothing until somebody looked at the folders.
+            path.with_name("looked").unlink(missing_ok=True)
         db = sqlite3.connect(path, timeout=10, isolation_level=None)
         path.chmod(0o600)
         if (version := db.execute("PRAGMA user_version").fetchone()[0]) != VERSION:
@@ -103,7 +106,7 @@ def _is_export(folder, names, files):
         return False
     try:
         with open(Path(folder) / "manifest.json", "rb") as file:
-            return b'"spt.ghidra-verbose/' in file.read(65536)
+            return b'"spt.ghidra-verbose/' in file.read()   # The list of failures can stand before it.
     except OSError:
         return True   # Nobody can say that it is something else.
 
@@ -170,8 +173,14 @@ def problems(root, cut=None):
                 waiting.append(folder)
         except Exception:   # Whatever is wrong with one export, the others count.
             broken.append(folder)
-    return tuple([os.path.relpath(folder, root).encode("utf-8", "replace").decode() for folder in folders[:100]]
+    return tuple([os.path.relpath(folder, root).encode("utf-8", "replace").decode() for folder in folders]
                  for folders in (waiting, broken))
+
+
+def program_of(root, export):
+    """The name that the program of this export has in the index, or None if nobody can read it."""
+    with contextlib.suppress(Exception):
+        return _describe(Path(root) / export)[2]["collection"]
 
 
 def submit(index, root, export, *, again=True):
@@ -259,7 +268,8 @@ def jobs(index):
 
 def pending(index, collection=None, types=None):
     """The exports, repositories and folders that a search does not cover: those that wait for the index, those that could not
-    be read, and those of which the index kept something older. `imported` has the numbers of the exports that went in.
+    be read, and those of which the index kept something older. `imported` has the numbers of all exports that the index took
+    or did not need.
 
     `collection` is a name or a part of one, and `types` are those of the collections in question. Others are left out."""
     rows = search_index.collections(index) if Path(index).exists() else []
@@ -268,8 +278,13 @@ def pending(index, collection=None, types=None):
     held = {row["collection"]: row["revision"] or 0 for row in rows if row["type"] == "program"}
     found = {"waiting": [], "broken": [], "refused": [], "imported": []}
     with _opened(index) as db:
-        rows = db.execute("SELECT id, source, type, collection, revision, state, error FROM job ORDER BY updated DESC, id").fetchall()
-    for number, source, type_, name, revision, state, code in rows:
+        jobs_ = db.execute("SELECT id, source, type, collection, revision, state, error FROM job ORDER BY updated DESC, id").fetchall()
+    # The list of jobs can be younger than the index.
+    if Path(index).exists():
+        with search_index.opened(index) as db:
+            found["imported"] += [number for number, in db.execute("SELECT manifest FROM program WHERE type = 'program'")]
+    found["imported"] += [number for number, _, type_, _, _, state, _ in jobs_ if type_ == "program" and state in ("done", "skipped")]
+    for number, source, type_, name, revision, state, code in jobs_:
         if types is not None and type_ not in types:
             continue
         if collection is not None and name is not None and (name != collection if exact else collection.lower() not in name.lower()):
@@ -278,8 +293,6 @@ def pending(index, collection=None, types=None):
             found["waiting"].append(source)
         elif state == "failed":
             found["broken"].append(source)
-        elif state == "done" and type_ == "program":
-            found["imported"].append(number)
         # The index lacks nothing if it has more of the same revision.
         elif code == "EXPORT_NOTHING" or code in REFUSED and (revision or 0) > held.get(name, -1):
             found["refused"].append(source)
@@ -400,10 +413,9 @@ def settle(index):
         before = jobs_.execute("SELECT identity, generation FROM belongs").fetchone()
         if before == (identity, generation):
             return
-        # The list says nothing until the next look.
-        Path(index).with_name("looked").unlink(missing_ok=True)
         with search_index.transaction(jobs_):
             if not before or before[0] != identity or before[1] > generation:
+                Path(index).with_name("looked").unlink(missing_ok=True)
                 jobs_.execute("DELETE FROM job")
             jobs_.execute("DELETE FROM belongs")
             jobs_.execute("INSERT INTO belongs VALUES (?, ?)", (identity, generation))

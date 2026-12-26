@@ -21,7 +21,7 @@ RESTART = {"INVALID_CURSOR", "INDEX_CHANGED", "EVIDENCE_UNKNOWN"}
 CUT = {"after_exception", "after_no_return", "lost_jump", "cut_short", "cut_after_call", "listing_cut", "part_cut",
        "goes_on_elsewhere", "slightly_short", "no_instructions", "bad_instructions",
        "unimplemented_instructions", "flow_cut", "lost_switch"}
-# Lists of folders end here, so a longer one has no count.
+# The lists of folders in data end here.
 MOST_FOLDERS = 100
 # The indexing process looks every few seconds. After so long without a look, new files are not found, unless it is busy.
 OLD_SECONDS = 120
@@ -43,8 +43,8 @@ def lacks(known, collections):
 
     def add(code, message, names, listed=False):
         if names:
-            # A look at too many folders stops, and so does a list of them.
-            more = listed and (len(names) >= MOST_FOLDERS or bool(known.get("cut")))
+            # A look at too many folders stops.
+            more = listed and bool(known.get("cut"))
             gaps.append(answer.gap(code, message + (" There can be more of them." if more else ""), count=None if more else len(names), at=names))
 
     add("FOLDER_MISSING", "These folders are missing, empty or not readable. The index keeps what it had from there, which can be old.",
@@ -106,14 +106,14 @@ def is_known(index, collection=None, types=None):
 def in_folders(result):
     """What status() found in the folders themselves, for lacks()."""
     skipped = result.get("not_readable_repositories", ())
-    return {"unfinished": result["unfinished"], "unreadable": result["unreadable"], "too_deep": result["deep"],
+    return {**result["found"],
             "no_projects": skipped is None, "skipped": [row["folder"] for row in skipped or ()], "cut": result["cut"]}
 
 
 def _about(known, types, collection=None, exact=False):
     """What of this is about collections of these types, and about the one that was asked for by its name or a part of it.
 
-    An export is known only by its folder until it is read, so with a full name no export in the folders counts."""
+    The name of its program is in an export that can be read. With a part of a name, every other export can be the one."""
     kept = dict(known)
     if "program" not in types:
         kept |= {"unfinished": [], "unreadable": [], "too_deep": {}, "cut": False}
@@ -122,10 +122,15 @@ def _about(known, types, collection=None, exact=False):
         if "documents" not in types:
             kept["look_failed"] = False
     if collection is not None:
-        for key in ("unfinished", "unreadable", "skipped"):
-            kept[key] = [name for name in kept.get(key, ()) if (name == collection if exact else collection.lower() in name.lower())]
-        kept["too_deep"] = {} if exact else {
-            name: number for name, number in kept.get("too_deep", {}).items() if collection.lower() in name.lower()}
+        part, programs = collection.lower(), known.get("programs", {})
+
+        def meant(export):
+            program = programs.get(export)
+            return program == collection if exact else program is None or part in program.lower() or part in export.lower()
+        kept["skipped"] = [name for name in kept.get("skipped", ()) if (name == collection if exact else part in name.lower())]
+        for key in ("unfinished", "unreadable"):
+            kept[key] = [name for name in kept.get(key, ()) if meant(name)]
+        kept["too_deep"] = {name: number for name, number in kept.get("too_deep", {}).items() if meant(name)}
         if exact and "repository" not in types:
             kept |= {"folders_unknown": False, "cut": False}
     return kept | {"missing_folders": [name for name in known.get("missing_folders", ()) if name in {FROM[type_] for type_ in types}]}
@@ -139,6 +144,8 @@ def _asked_for(index, collection, kind):
         rows, exact = named or [row for row in rows if collection.lower() in row["collection"].lower()], bool(named)
     # A document can also lie in a repository, and a piece of source in the folder with documents.
     types = set(FROM) if kind is None else {"program"} if kind in ("program", *search_index.GROUPS["program"]) else {"repository", "documents"}
+    if collection is not None and not exact and collection.lower() not in search_files.DOCUMENTS_NAME:
+        types -= {"documents"}
     rows = [row for row in rows if row["type"] in types]
     # With a part of a name, a collection of another type can be the one that is meant.
     return rows, {row["type"] for row in rows} if exact and rows else types, exact
@@ -211,7 +218,7 @@ def listed(result, known):
 
     `known` comes from is_known() before status(), or else an import that ends in between is nowhere."""
     gaps = lacks(known | in_folders(result), result["collections"])
-    result = {key: value for key, value in result.items() if key not in ("cut", "deep")}
+    result = {key: value for key, value in result.items() if key not in ("cut", "found")}
     if "not_readable_repositories" in result:
         result = dict(result, not_readable_repositories=result["not_readable_repositories"] or [])
     return answer.found(COLLECTIONS, result, gaps=gaps, anything=bool(result["collections"]))
@@ -241,12 +248,14 @@ def changed(index, rows, skipped=(), folders=()):
 
 def folders(root=None, projects=None):
     """What lies in the folders and cannot be indexed."""
-    result, cut, deep = {"unfinished": [], "unreadable": []}, [], {}
+    unfinished, unreadable, deep, cut = [], [], {}, []
     if root is not None:
-        result["unfinished"], result["unreadable"] = search_jobs.problems(root, cut)
+        unfinished, unreadable = search_jobs.problems(root, cut)
         deep = search_jobs.too_deep(root, cut)
-    # The last two are for lacks(), and not in an answer.
-    result |= {"too_deep": list(deep), "deep": deep, "cut": bool(cut)}
+    result = {"unfinished": unfinished[:MOST_FOLDERS], "unreadable": unreadable[:MOST_FOLDERS], "too_deep": list(deep), "cut": bool(cut),
+              # This and cut are for lacks(), and not in an answer.
+              "found": {"unfinished": unfinished, "unreadable": unreadable, "too_deep": deep,
+                        "programs": {name: search_jobs.program_of(root, name) for name in (*unfinished, *unreadable, *deep)}}}
     if projects is not None:
         reply = source_http.list_repositories(projects)
         # None: the folder itself cannot be read.

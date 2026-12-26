@@ -643,7 +643,7 @@ def test_a_damaged_list_of_imports_is_made_again_and_the_index_stays(tmp_path):
     for path in tmp_path.glob("jobs.sqlite*"):
         path.unlink()
     search_jobs.settle(index)
-    assert not any(search_jobs.pending(index).values()) and names(index, "station_report") == ["station_report"]
+    assert not any(found for key, found in search_jobs.pending(index).items() if key != "imported") and names(index, "station_report") == ["station_report"]
 
 
 def test_an_export_made_again_or_closed_takes_its_failure_away(tmp_path):
