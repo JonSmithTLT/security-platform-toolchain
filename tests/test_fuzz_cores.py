@@ -543,6 +543,191 @@ def test_other_builds_get_the_other_cores(campaign, tmp_path):
     assert error.value.code == "RESUME_MISMATCH" and "its plain build" in str(error.value)
 
 
+PLACES_TARGET = """#!/bin/bash
+fail() {
+    printf '==1==ERROR: AddressSanitizer: SEGV on unknown address 0x0\\n    #0 0x1 in %s /src/a.c:%s:1\\n    #1 0x2 in main /src/a.c:20:1\\nSUMMARY: AddressSanitizer: SEGV\\n' "$@" >&2
+    kill -ABRT $$
+}
+case "$(cat "$1")" in common|bug-default) fail read_name 5;; bug-core-02) fail read_size 7;; bug-core-03) fail read_more 9;; esac
+"""
+
+
+def test_each_crash_of_afl_has_its_cause_and_none_in_another_place_is_left_out(campaign, tmp_path):
+    (tmp_path / "bin/target").write_text(PLACES_TARGET)
+    findings = []
+    found, crashes, out = campaign("job", "3", findings=findings)
+    # core-03's reaches no code that is new, so AFL++'s rule leaves it out. But it crashes in a place of its own.
+    assert crashes == ["bug-core-02", "bug-core-03", "bug-default", "common"]
+    assert (found["crash_count"], found["duplicate_count"], found["limitations"]) == (4, 2, [])
+    assert sorted(path.read_text() for path in (out / "raw/afl-out").glob("*/left-out-crashes/id*")) == ["common", "common"]
+    assert sorted((item["rule_id"], item["location"]["line_start"]) for item in findings) == [("crash-bad-access", line) for line in (5, 5, 7, 9)]
+    listed = json.loads((out / "normalized/crashes.json").read_text())["crashes"]
+    assert [item["run_again"] for item in listed] == ["crash"] * 4 and len({item["crash_key"]["value"] for item in listed}) == 3
+    summary = (out / "report/fuzz-summary.md").read_text()
+    assert "## Different bugs: 3\n" in summary and "Not listed here" not in summary and "| 2     | bad-access | a.c:5 " in summary
+    logs = sorted(path.name for path in (out / "raw").glob("crash-*.log"))
+    assert logs == sorted(f"crash-{item['sha256'][:16]}.log" for item in listed)  # none of the repeats
+    assert {item["evidence"]["file"] for item in findings} == {f"raw/{name}" for name in logs}
+
+
+def test_the_crashes_of_one_process_have_their_cause_too(campaign, tmp_path):
+    (tmp_path / "bin/target").write_text(PLACES_TARGET.replace("common|", ""))  # that one does not come back
+    found, crashes, out = campaign("job", "1", findings=[])
+    assert crashes == ["bug-default", "common"] and found["crash_count"] == 2
+    summary = (out / "report/fuzz-summary.md").read_text()
+    assert "## Different bugs: 1, maybe more\n" in summary and "Not listed here: 1 of the saved crashes" in summary
+
+
+def test_a_crash_that_there_was_no_time_to_look_at_is_said(campaign, tmp_path, monkeypatch):
+    (tmp_path / "bin/target").write_text(PLACES_TARGET.replace("fail() {", "fail() {\n    sleep 30"))
+    monkeypatch.setattr(fuzz_cores, "CAUSE_SECONDS", 0.5)
+    began = time.monotonic()
+    found, crashes, out = campaign("job", "3", findings=[])
+    assert time.monotonic() - began < 15 and crashes == ["bug-core-02", "bug-default", "common"]
+    # "common" is there three times, but it is one input, and it is kept.
+    assert [text.partition(" of the crashes")[0] for text in found["limitations"]] == ["SPT could not run 1"]
+    assert "Different bugs" not in (out / "report/fuzz-summary.md").read_text() and not list((out / "raw").glob("crash-*.log"))
+
+
+def test_one_bug_saved_as_a_crash_and_as_a_hang_says_both(campaign, tmp_path):
+    # The first one listed is the crash. Its finding would not say that AFL++ also saw a hang.
+    (tmp_path / "bin/target").write_text(HUGE_TARGET.replace("huge*)", "common|huge*)"))
+    (tmp_path / "bin/afl-fuzz").write_text(FAKE_AFL.replace(
+        "end\ncase", '[ "$name" = core-02 ] && printf huge-1 > "$d/hangs/id:000000,src:1"\nend\ncase', 1))
+    findings = []
+    campaign("job", "3", findings=findings)
+    huge = [item for item in crash_report.job_findings(findings) if item["rule_id"] == "crash-huge-allocation"]
+    assert [item["occurrences"] for item in huge] == [2] and "saved it as a hang" in huge[0]["message"]
+
+
+def test_causes_are_looked_for_while_the_campaign_runs(tmp_path):
+    (tmp_path / "quick").write_text("quick"), (tmp_path / "slow").write_text("slow"), (tmp_path / "later").write_text("later")
+    ran = []
+
+    def run(item, digest, waiting):
+        ran.append(item.name)
+        while item.name == "slow" and ran.count("slow") == 1:
+            time.sleep(0.05)
+            waiting()
+        return {"crash_key": {"value": item.name}}
+
+    causes = fuzz_cores.Causes(run, lambda digest: None)
+    later = qa_tools.hash_regular_file(tmp_path / "later")
+    # An input that was not compared yet has to wait, and a hang is not looked at.
+    causes.watch(lambda: [(tmp_path / "later", "crash"), (tmp_path / "quick", "hang"), (tmp_path / "quick", "crash"), (tmp_path / "slow", "crash")],
+                 lambda digest: None if digest == later else True)
+    wait_until = time.monotonic() + 20
+    while len(ran) < 2 and time.monotonic() < wait_until:
+        time.sleep(0.05)
+    assert ran == ["quick", "slow"]
+    began = time.monotonic()
+    causes.end_watch()
+    assert time.monotonic() - began < 1 and len(causes.reports) == 1
+    # What was stopped runs again at the end, and the rest too.
+    assert causes.look_at_rest([(tmp_path / name, True) for name in ("quick", "slow", "later")], 2, lambda: False, lambda: None) == 0
+    assert sorted(ran) == ["later", "quick", "slow", "slow"] and len(causes.reports) == 3
+
+
+def test_an_input_is_put_back_only_for_a_place_that_no_kept_one_has(tmp_path):
+    causes = fuzz_cores.Causes(lambda item, digest, waiting: {"crash_key": {"value": item.read_text()[:1]}}, lambda digest: None)
+    items = {name: tmp_path / name for name in ("a1", "a2", "b1", "b2", "c1", "")}
+    items.pop("")
+    for name, item in items.items():
+        item.write_text(name)
+        causes.look_at(item, kept=name == "a1")
+    digests = {name: qa_tools.hash_regular_file(item) for name, item in items.items()}
+    assert causes.new_places({digests["a1"]}, ()) == [digests["b1"], digests["c1"]]
+    assert causes.new_places({digests["a1"]}, {"c"}) == [digests["b1"]]  # a hang crashes there
+
+
+def test_a_stop_at_the_end_of_a_job_ends_the_search_soon(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_cores, "CAUSE_SECONDS_STOPPED", 0.3)
+    (tmp_path / "a").write_text("a")
+
+    def run(item, digest, waiting):
+        while True:
+            time.sleep(0.05)
+            waiting()
+
+    began, ticks = time.monotonic(), []
+    causes = fuzz_cores.Causes(run, lambda digest: None)
+    assert causes.look_at_rest([(tmp_path / "a", False)], 1, lambda: time.monotonic() - began > 0.5, lambda: ticks.append(1)) == 1
+    assert 0.5 < time.monotonic() - began < 3 and ticks
+
+
+def test_a_crash_that_took_too_long_runs_again_at_the_end(campaign, tmp_path, monkeypatch):
+    # The first run of each input finds a busy machine. The one of core-03 is left out as a repeat, and has a place of its own.
+    monkeypatch.setattr(qa_tools, "HANG_CAUSE_SECONDS", 1)
+    target = tmp_path / "bin/target"
+    target.write_text(PLACES_TARGET.replace(
+        "fail() {", f'fail() {{\n    seen={tmp_path}/seen-$(md5sum < "$input" | cut -c1-32)\n    [ -e "$seen" ] || {{ touch "$seen"; sleep 5; }}'
+    ).replace("#!/bin/bash\n", '#!/bin/bash\ninput=$1\n', 1))
+    found, crashes, _ = campaign("job", "3", seconds=14, findings=(findings := []))
+    assert crashes == ["bug-core-02", "bug-core-03", "bug-default", "common"] and found["limitations"] == []
+    assert not [item for item in findings if item["rule_id"] == "afl-crash"]
+
+
+def test_a_repeat_at_the_place_of_a_hang_stays_out(campaign, tmp_path):
+    (tmp_path / "bin/target").write_text(PLACES_TARGET.replace("bug-core-03)", "bug-core-03|huge*)"))
+    (tmp_path / "bin/afl-fuzz").write_text(FAKE_AFL.replace(
+        "end\ncase", '[ "$name" = core-02 ] && printf huge-1 > "$d/hangs/id:000000,src:1"\nend\ncase', 1))
+    _, crashes, _ = campaign("job", "3", findings=[])
+    assert crashes == ["bug-core-02", "bug-default", "common", "huge-1"]
+
+
+def test_a_large_report_of_a_repeat_leaves_no_log(campaign, tmp_path):
+    # Its report is so large that the reader writes a second file.
+    (tmp_path / "bin/target").write_text(PLACES_TARGET.replace("bug-core-02)", "bug-core-02|bug-core-03)").replace("fail() {", "fail() {\n    head -c 19000000 /dev/zero | tr '\\0' x | fold -w 100 >&2"))
+    findings = []
+    _, _, out = campaign("job", "3", findings=findings)
+    needed = {item["evidence"]["file"] for item in findings}
+    assert needed and {f"raw/{log.name}".replace("-read.log", ".log") for log in (out / "raw").glob("crash-*.log")} == {name.replace("-read.log", ".log") for name in needed}
+
+
+def test_a_slow_target_makes_no_count_wrong(campaign, tmp_path):
+    # The comparison is quick, and the search for causes is not. 20 of the crashes of each process are the same.
+    (tmp_path / "bin/target").write_text(PLACES_TARGET.replace("fail() {", "fail() {\n    sleep 2").replace("common|", "common|many*|"))
+    (tmp_path / "bin/afl-showmap").write_text(FAKE_SHOWMAP.replace("    huge*)", "    many*) printf '2:1\\n' > \"$map\";;\n    huge*)"))
+    (tmp_path / "bin/afl-fuzz").write_text(FAKE_AFL.replace(
+        "echo '[*] Entering", 'for i in $(seq 20); do printf "many-$name-$i" > "$d/crashes/id:$((i+100)),sig:06"; done\necho \'[*] Entering', 1))
+    stop = threading.Event()
+    threading.Timer(9, stop.set).start()
+    found, crashes, out = campaign("job", "3", seconds=60, findings=[], cancel_event=stop)
+    assert crashes == ["bug-core-02", "bug-default", "common"] and (found["crash_count"], found["duplicate_count"]) == (3, 63)
+    assert found["duration_seconds"] - 9 < 10  # with a stop, that must fit into 15 seconds
+    assert ["compared" in text for text in found["limitations"]] == [False] and "left out as repeats" in found["limitations"][0]
+
+
+def test_a_huge_request_that_crashes_is_said_while_the_campaign_runs(campaign, tmp_path):
+    target = tmp_path / "bin/target"
+    target.write_text(HUGE_TARGET.replace("huge*)", "common) ask 1600000000 read_size 5; ;; huge*)").replace("ask() {", "ask() {\n    sleep 98.76 &"))
+    _, _, out = campaign("job", "3", seconds=6, findings=[])
+    beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    asked = [(beat["elapsed_seconds"], beat["huge_requests"]) for beat in beats if beat.get("huge_requests")]
+    assert asked and asked[0][0] < 5.5 and [(one["saved_as"], one["requested_bytes"]) for one in asked[-1][1]] == [("crash", 1600000000)]
+    assert subprocess.run(["pgrep", "-x", "-f", "sleep 98.76"], stdout=subprocess.PIPE, check=False).stdout == b""  # none is left running
+
+
+def test_a_stopped_job_looks_for_causes_only_for_a_moment(tmp_path, monkeypatch):
+    monkeypatch.setattr(fuzz_cores, "CAUSE_SECONDS_STOPPED", 0.3)
+    items, ran, forgotten = [tmp_path / name for name in "abcdef"], [], []
+    for item in items:
+        item.write_text(item.name)
+
+    def run(item, digest, waiting):
+        ran.append(item.name)
+        if item.name in "ab":
+            return {"crash_key": {"value": "one place"}}
+        while True:
+            time.sleep(0.05)
+            waiting()
+
+    causes = fuzz_cores.Causes(run, forgotten.append)
+    assert causes.look_at_rest([(item, item.name == "b") for item in items], 1, lambda: True, lambda: None) == 4
+    assert ran == ["b", "a", "c"] and set(causes.reports) == {qa_tools.hash_regular_file(items[1])}  # the kept one first, and its report
+    assert len(forgotten) == 2 and causes.new_places(set(causes.reports), ()) == []
+
+
 HUGE_TARGET = """#!/bin/bash
 ask() {
     printf '==1==SPT: huge allocation of %s bytes, the limit is 1073741824 bytes\\n    #0 0x1 in %s /src/a.c:%s:1\\n    #1 0x2 in main /src/a.c:20:1\\n' "$@" >&2
