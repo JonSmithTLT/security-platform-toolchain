@@ -387,6 +387,9 @@ def test_an_export_counts_by_its_program_and_only_if_it_is_later(clean, tmp_path
     assert ask() == ("empty",)
     begin("run", None, {"source": source | {"revision": 3}})
     assert ask() == ask(collection="weather") == ("unknown", "EXPORT_UNFINISHED")
+    for wrong in ("3", None, -1):
+        begin("run", None, {"source": source | {"revision": wrong}})
+        assert ask() == ("unknown", "EXPORT_UNFINISHED")
     begin("run", {"name": "other", "sha256": "e" * 64}, {"sha256": "e" * 64})
     assert ask() == ("unknown", "EXPORT_UNFINISHED") and ask(collection="weather") == ("empty",)
     # At its start, a run knows no name.

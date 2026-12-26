@@ -182,6 +182,7 @@ def _begun(path, changed):
     """The program of an export that is not finished, from its checkpoint."""
     data = json.loads(Path(path).read_bytes())
     if source := data["identity"]["program"].get("source"):
+        require(type(source["revision"]) is int and source["revision"] >= 0, "EXPORT_INVALID")
         return {"collection": search_index.server_name(source), "revision": source["revision"]}
     # Before the first record, only the digest of a local file is known.
     return {"collection": search_index.local_name(data["program"]), "revision": None} if data["program"] else None
