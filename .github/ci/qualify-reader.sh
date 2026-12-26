@@ -60,7 +60,7 @@ runner=(docker run --rm --pull=never --read-only --network=none
 operator="$(id -u):$(id -g)"
 "${runner[@]}" --user "$operator" "$image" doctor > "$work/doctor.json"
 "${runner[@]}" --user "$operator" "$image" version > "$work/version.json"
-jq -es '.[0] == {"status":"ok","result":.[1],"error":null}
+jq -es '.[0].status == "ok" and .[0].data_schema == "spt.reader-version/1" and .[0].data == .[1]
     and .[1].diagnostics.default == false and .[1].diagnostics.report == "spt.capture-diagnostic/1"
     and .[1].recovery.default == false and .[1].contracts.functions.continue_with == "next"' \
     "$work/version.json" "$root/commands/ghidra_reader/compatibility.json"
@@ -73,8 +73,8 @@ rc=0
     --checkpoint /artifacts/pages --diagnostics /artifacts/attempt.json \
     > "$work/failure.json" 2> "$work/progress.jsonl" || rc=$?
 [[ $rc == 1 && ! -e "$work/check/reading" && $(stat -c %a "$work/check/attempt.json") == 600 ]]
-jq -es '. == [{"status":"error","result":null,"error":{"code":"CONFIG_INVALID"}}]' "$work/failure.json"
-jq -es '.[0].schema == "spt.capture-diagnostic/1" and .[0].build_sha256 == .[1].result.build_sha256
+jq -es 'length == 1 and .[0].schema == "spt.answer/1" and .[0].status == "error" and .[0].data == null and .[0].error.code == "CONFIG_INVALID"' "$work/failure.json"
+jq -es '.[0].schema == "spt.capture-diagnostic/1" and .[0].build_sha256 == .[1].data.build_sha256
     and .[0].publication == "not_attempted" and .[0].events[0].kind == "configuration_invalid"
     and .[0].asked_again == 0 and .[0].cut_lists == 0' \
     "$work/check/attempt.json" "$work/doctor.json"
@@ -108,8 +108,8 @@ JAVA
 probe_sha=$(sha256sum "$work/scripts/BenignProbe.java" | awk '{print $1}')
 "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/analyze:/artifacts:rw,Z" \
     "$image" analyze /sample/temperature --output /artifacts > "$work/analyze.json"
-jq -e '.status == "ok" and .result.export_mode == "analyze" and .result.program.analysis == "enabled"
-    and .result.program.analysis_timed_out == false' \
+jq -e '.status == "ok" and .data.export_mode == "analyze" and .data.program.analysis == "enabled"
+    and .data.program.analysis_timed_out == false' \
     "$work/analyze.json"
 for artifact in raw/analyzeHeadless.log normalized/ghidra-export.json reports/ghidra-export-summary.md \
     tool-result.json job-report.json artifact-manifest.json; do
@@ -125,7 +125,7 @@ if ! "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/scripts:/scripts:
     exit 1
 fi
 jq -e --arg sha "$probe_sha" \
-    '.status == "ok" and .result.export_mode == "run-script" and .result.post_script == "BenignProbe.java" and .result.script_sha256 == $sha' \
+    '.status == "ok" and .data.export_mode == "run-script" and .data.post_script == "BenignProbe.java" and .data.script_sha256 == $sha' \
     "$work/scripted.json"
 grep -q 'spt-benign-probe:temperature' "$work/scripted/raw/analyzeHeadless.log"
 sed 's/BenignProbe/Fails/; s/println(.*/throw new IllegalStateException("on purpose");/' \
@@ -136,7 +136,7 @@ rc=0
     -v "$work/fails:/artifacts:rw,Z" "$image" run-script /sample/temperature --output /artifacts \
     --script-dir /scripts --post-script Fails.java > "$work/fails.json" || rc=$?
 [[ $rc == 1 ]]
-jq -e '.error.code == "batch_failed" and (.error.message | contains("script failed") and contains("kept-project"))' "$work/fails.json"
+jq -e '.error.code == "BATCH_FAILED" and (.error.message | contains("script failed") and contains("kept-project"))' "$work/fails.json"
 # The guide's command: the other script on the kept program, without a new analysis.
 "${runner[@]}" --user "$operator" -e HOME=/tmp -e JAVA_TOOL_OPTIONS=-Duser.home=/tmp -v "$work/scripts:/scripts:ro,Z" \
     -v "$work/fails:/artifacts:rw,Z" --entrypoint /opt/ghidra/support/analyzeHeadless "$image" \
@@ -149,7 +149,7 @@ echo "Checking what a person sees in a terminal"
 . "$root/.github/ci/see.sh"
 mkdir -m 700 "$work/seen"
 seen=("${mount[@]}" -v "$work/scripts:/scripts:ro,Z" -v "$work/seen:/artifacts:rw,Z" --tmpfs '/tmp:rw,exec,nosuid,nodev,size=512m' "$image")
-functions=$(jq .result.program.function_count "$work/analyze.json")
+functions=$(jq .data.program.function_count "$work/analyze.json")
 see analyze 0 "GHIDRA ANALYSIS" "Read the file" "Analyze the program" ANALYZED "$functions functions" "for the processor x86" Results \
     -- "${seen[@]}" analyze /sample/temperature --output /artifacts
 see script 0 "GHIDRA SCRIPT" "Run BenignProbe.java" "SCRIPT RAN" "What the script printed" "spt-benign-probe:temperature" \
@@ -174,17 +174,17 @@ if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/functions --heartbe
     > "$work/verbose.json" 2> "$work/verbose.err"; then
     verbose_failed verbose functions
 fi
-grep '^{' "$work/verbose.err" | jq -es '[.[].step | select(. != null)]
+grep '^{' "$work/verbose.err" | jq -es '[.[].data.progress | select(. != null)]
     | (map(.part) | unique) == [1, 2, 3] and any(.[]; .name == "check" and .percent == 100) and all(.[]; .text | length > 0)'
-jq -e '.status == "ok" and .result.state == "complete" and .result.errors == 0
-    and .result.decompile_errors == 0 and .result.counts.function.total > 0
-    and .result.counts.function.complete == .result.counts.function.total' "$work/verbose.json"
+jq -e '.error == null and .data.state == "complete" and .data.errors == 0
+    and .data.decompile_errors == 0 and .data.counts.function.total > 0
+    and .data.counts.function.complete == .data.counts.function.total' "$work/verbose.json"
 [[ $(stat -c %a "$work/verbose/functions/records") == 700
     && $(stat -c %a "$work/verbose/functions/records/function-00001.jsonl") == 600
     && $(stat -c %a "$work/verbose/functions/export.sqlite") == 600
     && ! -e "$work/verbose/functions/project" ]]
 # The SQLite file gives the same export back, and answers from its tables as the records do.
-jq -e '.result.sqlite == {state: "done", file: "export.sqlite", message: null, old_file: false, moved: null}' "$work/verbose.json"
+jq -e '.data.sqlite == {state: "done", file: "export.sqlite", message: null, old_file: false, moved: null}' "$work/verbose.json"
 sqlite_same() {
     rm -rf "$work/back"
     PYTHONPATH=$root python3.12 -B -m commands.ghidra_sqlite json "$work/verbose/$1/export.sqlite" "$work/back"
@@ -205,16 +205,17 @@ if ! "${verbose_run[@]}" "$image" export-verbose /sample/larger --kinds memory -
     --heartbeat-seconds 1 --analysis-seconds 15 > "$work/larger.json" 2> "$work/larger.err"; then
     verbose_failed larger larger
 fi
-grep '^{' "$work/larger.err" | jq -es '[.[].step | select(. != null and .name == "analyze")]
+grep '^{' "$work/larger.err" | jq -es '[.[].data.progress | select(. != null and .name == "analyze")]
     | any(.[]; .detail != null and .step_seconds >= 0 and .part_limit_seconds == 15)
     and any(.[]; .percent != null and .percent <= 100) and any(.[]; .functions_found > 0)'
-jq -e '.result.state == "complete" and .result.analysis_timed_out' "$work/larger.json"
+jq -e '.data.state == "complete" and .data.analysis_timed_out' "$work/larger.json"
 # analyze says the same while it works, and its result says why the analysis is not whole.
 mkdir -m 700 "$work/larger-out"
 "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/larger-out:/artifacts:rw,Z" "$image" analyze /sample/larger \
     --output /artifacts --timeout 15 > "$work/larger-analyze.json" 2> "$work/larger-analyze.err"
-grep '^{' "$work/larger-analyze.err" | jq -es '[.[].step] | all(.[]; .part == 1 and .parts == 1 and .part_limit_seconds == 15)'
-jq -e '.result.program | .analysis_timed_out and .analysis_cut_by == "time" and .function_count > 0' "$work/larger-analyze.json"
+grep '^{' "$work/larger-analyze.err" | jq -es '[.[].data.progress] | all(.[]; .part == 1 and .parts == 1 and .part_limit_seconds == 15)'
+jq -e '.status == "partial" and .gaps[0].code == "ANALYSIS_CUT"
+    and (.data.program | .analysis_timed_out and .analysis_cut_by == "time" and .function_count > 0)' "$work/larger-analyze.json"
 # The export must not depend on the number of cores. This program has a few hundred functions.
 cp /bin/ls "$work/input/several"
 for cores in 1 4; do
@@ -223,7 +224,7 @@ for cores in 1 4; do
 done
 wait
 for cores in 1 4; do
-    jq -e '.result.state == "complete" and .result.errors == 0 and .result.counts.function.total > 100' "$work/cores-$cores.json" \
+    jq -e '.data.state == "complete" and .data.errors == 0 and .data.counts.function.total > 100' "$work/cores-$cores.json" \
         || verbose_failed "cores-$cores" "cores-$cores"
 done
 [[ $(jq .options.cores "$work/verbose/cores-1/manifest.json") == 1 && $(jq .options.cores "$work/verbose/cores-4/manifest.json") -gt 1 ]]
@@ -263,25 +264,25 @@ jq -es 'map(select(.name == "shifted") | .decompiled) | length == 1 and (.[0].c 
     and (.[0] | has("tried") | not)' "$work/verbose/blank/records/function-00001.jsonl"
 jq -e '.untrusted_c | map([.name, .grade, .reasons]) | sort == [["broken", "partial", ["bad_instructions"]],
     ["hidden", "partial", ["kept_code"]], ["marked", "partial", ["kept_code"]]]' "$work/verbose/blank/manifest.json"
-jq -e '.result.unusable_c == 0 and .result.partial_c == 3' "$work/blank.json"
+jq -e '.data.unusable_c == 0 and .data.partial_c == 3' "$work/blank.json"
 # The same when `hidden` is the first and only function of a run. It must get its own time limit.
 if ! "${verbose_run[@]}" "$image" export-verbose /sample/blank --output /artifacts/late --function-seconds 2 --stall-function hidden \
     > "$work/late.json" 2> /dev/null; then
     verbose_failed late late
 fi
-jq -e '.result.timeouts == 1' "$work/late.json"
+jq -e '.data.timeouts == 1' "$work/late.json"
 "${verbose_run[@]}" "$image" export-verbose --output /artifacts/late --fill-gaps > "$work/late-filled.json" 2> /dev/null \
     || verbose_failed late-filled late
 diff -r "$work/verbose/blank/records" "$work/verbose/late/records"
 # The same in one run, which tries the slow function again by itself. The stall holds it only the first time.
 "${verbose_run[@]}" "$image" export-verbose /sample/blank --output /artifacts/retried --function-seconds 4 --stall-function hidden \
     --retry-slow > "$work/retried.json" 2> "$work/retried.err" || verbose_failed retried retried
-jq -e '.result | .timeouts == 0 and .retry_error == null and .fill_gaps == null' "$work/retried.json"
+jq -e '.data | .timeouts == 0 and .retry_error == null and .fill_gaps == null' "$work/retried.json"
 jq -e '.runs[-1].gaps | .items >= 1 and .filled == .items and .limit_seconds == 20' "$work/verbose/retried/manifest.json"
 # The check that stays is the one from after the retry.
-jq -e --slurpfile kept "$work/verbose/retried/check.json" '.result.check | .state == "done" and .functions.timed_out == 0
+jq -e --slurpfile kept "$work/verbose/retried/check.json" '.data.check | .state == "done" and .functions.timed_out == 0
     and .headline == $kept[0].headline' "$work/retried.json"
-jq -es 'map(select(.phase == "finished")) | length == 1' <(grep '^{' "$work/retried.err")
+jq -es 'map(select(.data.phase == "finished")) | length == 1' <(grep '^{' "$work/retried.err")
 diff -r "$work/verbose/blank/records" "$work/verbose/retried/records"
 # The same with a /tmp that is too small, so that Ghidra's temporary files go beside the export. None may stay there.
 small_tmp=("${verbose_run[@]/size=[0-9]*[mg]/size=64m}")
@@ -309,12 +310,12 @@ docker logs "$waiting" > "$work/room.json" 2> "$work/room.err"
 docker rm -f "$waiting" > /dev/null
 docker volume rm "$small" > /dev/null
 if [[ $room != 1 || $code != 0 ]]; then tail -n 5 "$work/room.err" "$work/room.json" >&2; exit 1; fi
-jq -e '.result.state == "complete" and .result.errors == 0' "$work/room.json"
+jq -e '.data.state == "complete" and .data.errors == 0' "$work/room.json"
 if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/slow --function-seconds 2 --stall-function main \
     > "$work/verbose-slow.json" 2> /dev/null; then
     verbose_failed verbose-slow slow
 fi
-jq -e '.status == "ok" and .result.timeouts == 1 and .result.counts.function.timed_out == 1' \
+jq -e '.status == "partial" and .data.timeouts == 1 and .data.counts.function.timed_out == 1' \
     "$work/verbose-slow.json"
 jq -e '[.timeouts[] | [.name, .stage]] == [["main", "stall"]]' "$work/verbose/slow/manifest.json"
 # Only that function again. The other records may not change, and the export must be the one without a gap.
@@ -322,7 +323,7 @@ jq -e '[.timeouts[] | [.name, .stage]] == [["main", "stall"]]' "$work/verbose/sl
 if ! "${verbose_run[@]}" "$image" export-verbose --output /artifacts/slow --fill-gaps > "$work/verbose-filled.json" 2> /dev/null; then
     verbose_failed verbose-filled slow
 fi
-jq -e '.result.timeouts == 0 and .result.fill_gaps == null' "$work/verbose-filled.json"
+jq -e '.data.timeouts == 0 and .data.fill_gaps == null' "$work/verbose-filled.json"
 jq -e '.runs[-1].gaps == {items: 1, filled: 1, timed_out: 0, out_of_memory: 0, limit_seconds: 120}' "$work/verbose/slow/manifest.json"
 [[ ! -e $work/verbose/slow/project && ! -e $work/verbose/slow/gaps ]]
 # The SQLite file has what was filled, and that it was missing before.
@@ -335,17 +336,18 @@ gcc -O2 -w -o "$work/input/misread" "$root/tests/containers/misread.c"
 if ! "${verbose_run[@]}" "$image" export-verbose /sample/misread --output /artifacts/misread > "$work/verbose-misread.json" 2> /dev/null; then
     verbose_failed verbose-misread misread
 fi
-jq -e '.result.errors == 0 and .result.timeouts == 0 and .result.decompile_errors == 0' "$work/verbose-misread.json"
+jq -e '.data.errors == 0 and .data.timeouts == 0 and .data.decompile_errors == 0' "$work/verbose-misread.json"
 "${verbose_run[@]}" "$image" check-export /artifacts/misread --program /sample/misread > "$work/check-misread.json" 2> "$work/check-misread.txt"
-jq -e '.status == "ok" and .result.verdict == "gaps" and .result.damage.count == 0
-    and ([.result.code.largest_with_problems[].name] | sort) == ["bad_at_end", "bad_at_start", "cut_by_name", "lost_jump", "patched_off"]' \
+jq -e '.status == "partial" and .data.verdict == "gaps" and .data.damage.count == 0
+    and ([.data.code.largest_with_problems[].name] | sort) == ["bad_at_end", "bad_at_start", "cut_by_name", "lost_jump", "patched_off"]' \
     "$work/check-misread.json"
 grep -q 'HAS GAPS' "$work/check-misread.txt"
 # The export says it by itself too, in its result and in check.json. Without --program both checks see the same.
 "${verbose_run[@]}" "$image" check-export /artifacts/misread > "$work/check-alone.json" 2> /dev/null
 jq -e --slurpfile alone "$work/check-alone.json" --slurpfile kept "$work/verbose/misread/check.json" \
-    '.result.check | .state == "done" and .verdict == "gaps" and .headline == $alone[0].result.headline and .report == "check.json"
-     and .functions.unusable == $alone[0].result.code.by_grade.unusable.functions and $kept[0] == $alone[0].result' "$work/verbose-misread.json"
+    '(.data.check | .state == "done" and .verdict == "gaps" and .headline == $alone[0].data.headline and .report == "check.json"
+     and .functions.unusable == $alone[0].data.code.by_grade.unusable.functions and ($kept[0] | del(.findings)) == $alone[0].data)
+    and (.gaps == $alone[0].gaps) and ([.gaps[].message] == [$kept[0].findings[].text])' "$work/verbose-misread.json"
 
 echo "Checking that check-export tells what runs after an exception from a function that was cut"
 g++ -O1 -o "$work/input/caught" "$root/tests/containers/caught.cc"
@@ -353,8 +355,8 @@ if ! "${verbose_run[@]}" "$image" export-verbose /sample/caught --output /artifa
     verbose_failed verbose-caught caught
 fi
 "${verbose_run[@]}" "$image" check-export /artifacts/caught > "$work/check-caught.json" 2> /dev/null
-jq -e '.status == "ok" and .result.code.by_grade.good.functions == .result.code.functions
-    and ([.result.code.found_by_table.after_exceptions.first[].name] | contains(["catches", "check", "cleans"]))' "$work/check-caught.json"
+jq -e '.error == null and .data.code.by_grade.good.functions == .data.code.functions
+    and ([.data.code.found_by_table.after_exceptions.first[].name] | contains(["catches", "check", "cleans"]))' "$work/check-caught.json"
 
 echo "Checking that functions that Ghidra ends at a switch are exported whole"
 unlisted=(-fno-asynchronous-unwind-tables -fno-unwind-tables)
@@ -403,7 +405,7 @@ killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed)
 verbose_wait test -f "$work/verbose/killed/project/spt-verbose.gpr"
 docker stop "$killed" > /dev/null
 docker wait "$killed" > /dev/null 2>&1 || true
-jq -e '.phase == "stopped"' "$work/verbose/killed/heartbeat.json"
+jq -e '.data.phase == "stopped" and .status == "error" and .error.code == "STOPPED"' "$work/verbose/killed/heartbeat.json"
 jq -e '.state == "analysis" and .parts == [] and .analysis == null' "$work/verbose/killed/checkpoint.json"
 killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed --resume \
     --checkpoint-every 1 --stall-function main)
@@ -416,7 +418,7 @@ if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/killed --resume \
     > "$work/verbose-resumed.json" 2> /dev/null; then
     verbose_failed verbose-resumed killed
 fi
-jq -e '.status == "ok" and .result.runs == 3 and .result.timeouts == 0' "$work/verbose-resumed.json"
+jq -e '.error == null and .data.runs == 3 and .data.timeouts == 0' "$work/verbose-resumed.json"
 jq -e '[.runs[].analysis != null] == [false, true, false]' "$work/verbose/killed/manifest.json"
 cmp <(cat "$work"/verbose/functions/records/function-*.jsonl) <(cat "$work"/verbose/killed/records/function-*.jsonl)
 
@@ -425,7 +427,7 @@ mkdir -m 700 "$work/local" "$work/local-out"
 "${runner[@]}" --user "$operator" "${mount[@]}" -v "$work/local:/project:rw,Z" \
     -v "$work/local-out:/artifacts:rw,Z" "$image" analyze /sample/temperature --output /artifacts \
     --project-dir /project --project-name sample > "$work/local-made.json"
-jq -e '.status == "ok" and .result.program.analysis_timed_out == false' "$work/local-made.json"
+jq -e '.status == "ok" and .data.program.analysis_timed_out == false' "$work/local-made.json"
 project_state() (
     cd "$work/local"
     find . -printf '%P %y %m %s %T@\n' | LC_ALL=C sort
@@ -576,7 +578,7 @@ cc -g -O0 -fPIE -pie -o "$work/settings/settings" "$work/settings.c"
     -v "$work/settings/project:/project:rw,Z" -v "$work/settings/out:/artifacts:rw,Z" \
     "$image" analyze /sample/settings --output /artifacts --project-dir /project \
     --project-name sample > "$work/settings/made.json"
-jq -e '.status == "ok" and .result.program.analysis_timed_out == false' "$work/settings/made.json"
+jq -e '.status == "ok" and .data.program.analysis_timed_out == false' "$work/settings/made.json"
 nm "$work/settings/settings" > "$work/settings/nm.txt"
 # 61937 is not in the program: the log line has it in the place of the %u.
 calls=$(jq -nc '[
@@ -670,7 +672,7 @@ rc=0
     "$image" run-script /sample/temperature --output /artifacts \
     --script-dir /scripts --post-script ../escape.java > "$work/escape.json" || rc=$?
 [[ $rc == 1 ]]
-jq -e '.status == "error" and .error.code == "batch_failed"' "$work/escape.json"
+jq -e '.status == "error" and .error.code == "BATCH_FAILED"' "$work/escape.json"
 
 rc=0
 "${runner[@]}" --user "$operator" -v "$work/project:/project:rw,Z" \
@@ -723,7 +725,7 @@ result = read("result")
 actual_id = (work / "actual-id").read_text().strip().removeprefix("sha256:")
 require(reader["image_id"].removeprefix("sha256:") == actual_id, "image ID")
 require(doctor["status"] == "ok" and result["status"] == "ok", "doctor and sample status")
-identity = doctor["result"]
+identity = doctor["data"]
 require(doctor == read("sent-doctor"), "transferred doctor")
 for stage in ("plan", "fetch", "checked", "reader"):
     require(read(stage)["profile_sha256"] == identity["profile_sha256"], f"{stage} profile")
@@ -731,8 +733,8 @@ require(reader["tag"].endswith(":" + identity["build_sha256"][:24]), "build fing
 require((identity["uid"], identity["gid"]) == (os.getuid(), os.getgid()), "operator identity")
 alternate = read("other")
 require(alternate["status"] == "ok", "alternate numeric user")
-require((alternate["result"]["uid"], alternate["result"]["gid"]) == (int(sys.argv[2]),) * 2, "alternate IDs")
-sample = result["result"]
+require((alternate["data"]["uid"], alternate["data"]["gid"]) == (int(sys.argv[2]),) * 2, "alternate IDs")
+sample = result["data"]
 require(sample["name"] == "temperature" and sample["processor"] == "x86", "sample name and processor")
 require(sample["analysis"] == "disabled", "import mode")
 require(sample["sha256"] == hashlib.sha256((work / "input/temperature").read_bytes()).hexdigest(), "sample digest")

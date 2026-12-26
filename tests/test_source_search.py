@@ -595,8 +595,10 @@ def test_git_ends_with_a_call_that_ran_out_of_time(tmp_path, monkeypatch):
         source_git._run(tmp_path, dict(PATH=f"{tmp_path}:{os.defpath}"), ["grep"], 1, time.monotonic() + 2, limits=source_git._limits())
     pid = int((tmp_path / "pid").read_text())
     for _ in range(100):
-        status = Path(f"/proc/{pid}/stat")
-        if not status.exists() or status.read_text().split()[2] == "Z":
+        try:
+            if Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z":
+                return
+        except (FileNotFoundError, ProcessLookupError):  # gone, maybe while it was read
             return
         time.sleep(0.05)
     pytest.fail("Git still runs")

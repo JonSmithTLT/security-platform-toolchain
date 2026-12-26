@@ -16,7 +16,7 @@ from pathlib import Path
 from commands import mcp_http, server_state
 from common.spt_export import MAX_BYTES, MAX_RECORDS, InvalidExport, verify
 
-from . import answers, config, cores, diagnostics, local_project, research, routes, runtime, snapshot, transport
+from . import answers, config, cores, diagnostics, job_answers, local_project, research, routes, runtime, snapshot, transport
 from .responses import response
 from .session import Reader
 
@@ -261,18 +261,14 @@ def error_code(exc):
     return "SESSION_FAILED"
 
 
-ADVICE = {
-    "EXPORT_LIMIT": f"This export takes fewer than {MAX_RECORDS:,} functions and {MAX_BYTES >> 20} MiB. "
-                    "export-verbose exports the same saved program in full, without these limits.",
-}
+EXPORT_LIMIT = (f"This export takes fewer than {MAX_RECORDS:,} functions and {MAX_BYTES >> 20} MiB. "
+                    "export-verbose exports the same saved program in full, without these limits.")
 
 
 def report_failure(task, code):
-    if task == "mcp":
-        print(json.dumps({"status": "error", "error": {"code": code}}), file=sys.stderr)
-    elif task in ("export", "verify-export"):
-        advice = {"message": ADVICE[code]} if code in ADVICE else {}
-        print(json.dumps({"status": "error", "result": None, "error": {"code": code, **advice}}))
+    if task in ("mcp", "serve", "export", "verify-export"):
+        told = job_answers.failed(task, code, EXPORT_LIMIT if code == "EXPORT_LIMIT" else None)
+        print(json.dumps(told), file=sys.stderr if task in job_answers.SERVERS else sys.stdout)
     else:
         print(json.dumps(answers.failed("functions" if task == "read" else task, {"code": code})))
     return 1
@@ -282,7 +278,10 @@ def execute(home, args):
     # The SDK and its child transports can include source content in log messages.
     logging.disable(logging.CRITICAL)
     if args.task == "verify-export":
-        return verify(snapshot.destination(args.directory, new=False), args.manifest_sha256)
+        try:
+            return verify(snapshot.destination(args.directory, new=False), args.manifest_sha256)
+        except OSError:
+            raise config.ReaderError("EXPORT_UNREADABLE") from None
     log_path = getattr(args, "backend_log", None)
     if log_path is not None:
         snapshot.destination(log_path, new=True)
