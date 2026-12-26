@@ -157,6 +157,8 @@ def write(folder, functions, entries=(), *, state=None, others=(), pads=None):
             row["callers"] = [{"call_site": call["call_site"], "function": other["entry"], "name": other["name"]}
                               for other in functions if other["status"] == "complete" for call in other["callees"] if call["target"] == row["entry"]]
     for start, length, _ in entries:
+        if start >= 0x101000 + len(code):
+            continue
         code[start - 0x101000:start - 0x101000 + length] = b"\x55" * length
     frame = table(0x200000, entries)
     blocks = [(".text", 0x101000, bytes(code), True), (".eh_frame", 0x200000, frame, False)]
@@ -867,8 +869,8 @@ def test_loose_code_is_counted_without_the_filling_behind_it(tmp_path):
 
 def test_constants_in_the_segment_of_the_code_are_no_missing_code(tmp_path):
     """As the linker of Rocky 8 makes them. Only names of sections that are not meant for code count."""
-    def loose(name, function=HELPER, kind="ELF", memory=True, language="x86:LE:64:default"):
-        folder = write(tmp_path / f"{kind}{memory}{language[:3]}{name}{function['name']}", [record(), function], WHOLE)
+    def loose(name, function=HELPER, kind="ELF", memory=True, language="x86:LE:64:default", more=(), entries=()):
+        folder = write(tmp_path / f"{kind}{memory}{language[:3]}{name}{function['name']}{len(entries)}", [record(), function, *more], [*WHOLE, *entries])
         manifest = json.loads((folder / "manifest.json").read_text())
         program, parts, counts = manifest["program"], manifest["parts"], manifest["counts"]
         program["memory_blocks"].append(dict(program["memory_blocks"][0], name=name, start="00300000", end="00300fff"))
@@ -901,6 +903,8 @@ def test_constants_in_the_segment_of_the_code_are_no_missing_code(tmp_path):
     jumps = dict(HELPER, name="jumps", disassembly=[*HELPER["disassembly"][:-1], dict(HELPER["disassembly"][-1], text="JMP 0x00300100")])
     for function, kind in ((calls, "ELF"), (jumps, "ELF"), (HELPER, "PE")):
         assert loose(".rodata", function, kind) == [0x4000, 0x1000, 0, 0], function["name"]
+    # The program's own table lists a function there, and another function failed, so nobody can say whether it was found.
+    assert loose(".rodata", more=[LATE], entries=[(0x300100, 64, False)])[2] == 0
     assert loose(".rodata", language="AARCH64:LE:64:v8A") == [0x4000, 0x1000, 0, 0]
     assert loose(".rodata", memory=False) == [0x4000, 0, 0, 0x1000]
 
