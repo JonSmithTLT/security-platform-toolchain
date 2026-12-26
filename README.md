@@ -21,13 +21,15 @@ has one command that you can paste and the output that you should see.
 
 ## Get it
 
-`main` is the coming version 1.0 and has no release yet. The newest release on
-GitHub, v0.1.2, holds [other, older images](MIGRATING-1.0.md).
+Version 1.0 starts with the release candidate
+[v1.0.0-rc.1](docs/releases/v1.0.0-rc.1.md). Its files are on the
+[releases page](https://github.com/JonSmithTLT/security-platform-toolchain/releases).
+The 0.1 versions there hold [other, older images](MIGRATING-1.0.md).
 
 You need Docker on Linux x86-64, or in WSL on Windows
 ([what was tested](docs/images/README.md)).
 
-**You got a testing pack.** Run `bash spt-pack.sh init` in its folder. It asks what
+**You got an SPT pack.** Run `bash spt-pack.sh init` in its folder. It asks what
 you want to do, sets up only that and shows you how to start, all without
 internet. [Its guide](docs/tasks/testing-pack.md#start-here) has the details.
 
@@ -36,8 +38,8 @@ internet. [Its guide](docs/tasks/testing-pack.md#start-here) has the details.
 command to build its image. `registry.internal` in the names is only a local
 name: there is nothing to pull from.
 
-**You need to move SPT to a machine without internet.**
-[Make a testing pack](docs/tasks/testing-pack.md#make-a-pack), which has all the
+**You need to move SPT to a machine without internet.** Download the files of a
+release, or [make an SPT pack](docs/tasks/testing-pack.md#make-a-pack) yourself. Both have all the
 images.
 
 **You got something else.**

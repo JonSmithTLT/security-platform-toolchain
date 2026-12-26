@@ -3,6 +3,10 @@ name: Testing pack
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: A release, such as 1.0.0-rc.1. Makes a draft that only people who can write here see. Empty for a testing build
+        type: string
+        default: ""
       keep:
         description: Keep the pack for 5 days, for everyone who can read this repository
         type: boolean
@@ -16,7 +20,9 @@ on:
       - docs/tasks/testing-pack.md
       - scripts/file_job_pack.py
       - scripts/file_jobs.py
+      - docs/releases/**
       - scripts/first_run.py
+      - scripts/release_files.py
       - common/terminal_ui.py
       - scripts/spt
       - scripts/testing-pack-receive.sh
@@ -48,6 +54,17 @@ jobs:
           python-version: |
             3.11
             3.12
+      - name: Check the version
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]
+          test -f "docs/releases/v$VERSION.md"
+          if git ls-remote --exit-code --tags origin "v$VERSION"; then
+              echo "v$VERSION is published already." >&2
+              exit 1
+          fi
       - name: Make room for two sets of images
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/share/swift
@@ -59,12 +76,21 @@ jobs:
       - name: Build and pack
         id: pack
         env:
-          PACK_ARGS: --output ${{ runner.temp }}/pack
+          # A release has no vulnerability data in it, but its images are scanned with it.
+          PACK_ARGS: --output ${{ runner.temp }}/pack ${{ inputs.version && format('--version {0} --data', inputs.version) || '' }}
         run: |
           make testing-pack
-          cat "$RUNNER_TEMP"/pack/spt-testing-*/CONTENTS.md >> "$GITHUB_STEP_SUMMARY"
-          sum=$(cat "$RUNNER_TEMP"/pack/spt-testing-*/SHA256SUMS | sha256sum | cut -d' ' -f1)
+          cat "$RUNNER_TEMP"/pack/spt-*/CONTENTS.md >> "$GITHUB_STEP_SUMMARY"
+          sum=$(cat "$RUNNER_TEMP"/pack/spt-*/SHA256SUMS | sha256sum | cut -d' ' -f1)
           echo "SHA-256 of SHA256SUMS: $sum" >> "$GITHUB_STEP_SUMMARY"
+      - name: Make the files of the release page
+        id: files
+        if: inputs.version != ''
+        run: |
+          python3.12 -I scripts/release_files.py "$RUNNER_TEMP"/pack/spt-* "$RUNNER_TEMP/release"
+          # From here on, only what people download.
+          rm -r "$RUNNER_TEMP/pack"
+          mv "$RUNNER_TEMP/release" "$RUNNER_TEMP/pack"
       - name: Make room to install it
         run: |
           docker system prune --all --force > /dev/null
@@ -73,10 +99,17 @@ jobs:
         id: install
         # Less than the job has, so that a check that hangs leaves time to keep the pack.
         timeout-minutes: 30
-        run: bash .github/ci/qualify-testing-pack.sh "$RUNNER_TEMP"/pack/spt-testing-*
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ $VERSION ]]; then
+              bash .github/ci/qualify-testing-pack.sh "$RUNNER_TEMP/pack" data-bundles/sources
+          else
+              bash .github/ci/qualify-testing-pack.sh "$RUNNER_TEMP"/pack/spt-*
+          fi
       # Also when the install failed, so that a fault in the check does not cost the pack. The name then says it.
       - name: Keep the pack
-        if: ${{ !cancelled() && inputs.keep && steps.pack.outcome == 'success' }}
+        if: ${{ !cancelled() && (inputs.keep || inputs.version != '') && steps.pack.outcome == 'success' && steps.files.outcome != 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.install.outcome == 'success' && 'spt-testing-pack' || 'spt-testing-pack-INSTALL-FAILED' }}
@@ -84,3 +117,33 @@ jobs:
           # The archives are compressed already.
           compression-level: 0
           retention-days: 5
+
+  # Its own job, so that nothing that builds or runs the images can write to the repository.
+  draft:
+    name: Draft the release page
+    if: inputs.version != ''
+    needs: pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Get the files that the check installed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh run download "$GITHUB_RUN_ID" --name spt-testing-pack --dir release
+      # A person reads the draft and publishes it. That also makes the tag.
+      - name: Make a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          title="SPT $VERSION"
+          if [[ $GITHUB_REF != refs/heads/main ]]; then title="Rehearsal from ${GITHUB_REF#refs/heads/}, do not publish"; fi
+          options=(--draft --latest=false --target "$GITHUB_SHA" --title "$title" --notes-file release/RELEASE-NOTES.md)
+          if [[ $VERSION == *-rc.* ]]; then options+=(--prerelease); fi
+          (cd release && sha256sum -c "spt-$VERSION.sha256")
+          gh release create "v$VERSION" "${options[@]}" release/spt-*

@@ -100,4 +100,4 @@ install fails: add the package here first.
 `make frontend-npm-smoke` installs everything that is in the image's cache, and
 loads the main packages.
 
-To move the image, [make a testing pack](testing-pack.md#make-a-pack).
+To move the image, [make an SPT pack](testing-pack.md#make-a-pack).

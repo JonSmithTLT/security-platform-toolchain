@@ -33,7 +33,7 @@ A fault that shows up in real use comes before everything here.
 
 **Next**
 
-5. **Smaller updates:** a [testing pack](docs/tasks/testing-pack.md#move-to-a-newer-pack)
+5. **Smaller updates:** an [SPT pack](docs/tasks/testing-pack.md#move-to-a-newer-pack)
    with only what changed, shared image layers stored once, and a setup that
    upgrades in place.
 6. **A skill that finds a project's own build and test commands,** for projects
@@ -59,7 +59,7 @@ A fault that shows up in real use comes before everything here.
 
 11. **Search by meaning,** and search in PDF files and Confluence.
 12. **Windows without WSL.**
-13. **Upkeep:** sign the testing pack (see [below](#commands-that-need-a-fix)),
+13. **Upkeep:** sign the SPT pack (see [below](#commands-that-need-a-fix)),
     make the GitHub checks faster, and let `replay` and `fixtures --mode minimise`
     use several cores.
 
@@ -71,7 +71,7 @@ A fault that shows up in real use comes before everything here.
   runs as root. It does not check files or their permissions.
 
 Never shown to work: a build that gives the same image twice, and signing. The
-[testing pack](docs/tasks/testing-pack.md) has checksums and a scan report for each
+[SPT pack](docs/tasks/testing-pack.md) has checksums and a scan report for each
 image, but no signature. Before anyone signs with `cosign`, check whether it
 would write to its public log.
 

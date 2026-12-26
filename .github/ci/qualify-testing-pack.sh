@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
-# Install a testing pack on a clean Rocky Linux 8 machine without a network, as its guide says.
+# Install an SPT pack on a clean Rocky Linux 8 machine without a network, as its guide says.
+# Usage: qualify-testing-pack.sh FOLDER [DATA]. FOLDER is a pack, or the files of a release page. One without
+# vulnerability data needs DATA, the folder that the two fetch commands wrote.
 # The machine is a privileged container with no Docker, no Python 3.12 and only a loopback interface.
 set -euo pipefail
 
 if [[ ${1:-} != inside ]]; then
     pack=$(cd "${1:?Give the pack folder}" && pwd)
+    data=()
+    if [[ ${2:-} ]]; then data=(-v "$(cd "$2" && pwd):/media/data:ro"); fi
+    if [[ ! -d $pack/data && ! ( -d ${2:-}/grype-db && -d ${2:-}/osv ) ]]; then
+        echo "This pack has no vulnerability data. Give the folder with grype-db and osv after it." >&2
+        exit 1
+    fi
     here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
     rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' "$here/../../images/native-rocky8/Dockerfile")
     store=$(docker volume create)
     home=$(docker volume create)
     trap 'docker volume rm "$store" "$home" > /dev/null' EXIT
-    docker run --rm --privileged --network=none --ulimit core=-1 -v "$pack:/media/pack:ro" -v "$here:/ci:ro" \
+    docker run --rm --privileged --network=none --ulimit core=-1 -v "$pack:/media/whole:ro" -v "$here:/ci:ro" "${data[@]}" \
         -v "$store:/var/lib/docker" -v "$home:/home" "$rocky" bash /ci/qualify-testing-pack.sh inside
     exit
 fi
@@ -27,13 +35,31 @@ useradd --create-home --uid 1234 tester
 useradd --create-home --uid 1235 newcomer
 as_newcomer() { runuser -u newcomer -- env -C /home/newcomer HOME=/home/newcomer bash -euo pipefail -c "$1"; }
 
+if [[ -f /media/whole/RELEASE-NOTES.md ]]; then
+    step "Check and unpack the downloaded files, with the commands of the release page"
+    mkdir /home/downloads
+    ln -s /media/whole/* /home/downloads/
+    chown newcomer /home/downloads
+    # The first block of commands. The second one starts the setup.
+    sed -n '/^ *```bash$/,/^ *```$/{/```$/q;/```/!p}' /media/whole/RELEASE-NOTES.md | tee /home/unpack.sh
+    [[ -s /home/unpack.sh ]]
+    runuser -u newcomer -- env -C /home/downloads bash -euo pipefail -c '. /home/unpack.sh; pwd > ~newcomer/unpacked'
+    ln -s "$(< /home/newcomer/unpacked)" "$pack"
+else
+    # The vulnerability data can stay behind and come later. So the machine first gets a pack without it.
+    mkdir "$pack"
+    for item in /media/whole/*; do [[ $item == */data ]] || ln -s "$item" "$pack/"; done
+fi
+
 step "The guided setup says what is missing"
 if said=$(as_newcomer "bash $pack/spt-pack.sh init --for build" 2>&1); then exit 1; fi
 grep -F 'Missing on this machine: docker git python3.12' <<< "$said"
 grep -F "bash $pack/spt-pack.sh host" <<< "$said"
 
 step "Check"
-as_user "bash $pack/spt-pack.sh check"
+said=$(as_user "bash $pack/spt-pack.sh check")
+echo "$said"
+if [[ -e /media/whole/data ]]; then grep -F 'not here data/vulnerability-data' <<< "$said"; fi
 
 step "Each image has a package list and a list of known vulnerabilities"
 while read -r name _; do
@@ -71,6 +97,7 @@ as_newcomer "bash $pack/spt-pack.sh init --for build"
 
 step "Load"
 as_user "bash $pack/spt-pack.sh load"
+du -sh /var/lib/docker
 step "Test"
 as_user "bash $pack/spt-pack.sh test" || { tail -n 30 /home/tester/spt-pack-test.*/*.log; exit 1; }
 
@@ -78,6 +105,26 @@ step "Unpack, and get the repository"
 as_user "bash $pack/spt-pack.sh unpack ~/spt-pack
     git clone --quiet --branch spt-testing-pack ~/spt-pack/tools/spt.bundle ~/spt
     git -C ~/spt log --oneline -1"
+
+step "The guided setup finds secrets and lists packages without the vulnerability data"
+said=$(as_newcomer "bash $pack/spt-pack.sh init --for scan" 2>&1) || { echo "$said"; exit 1; }
+echo "$said"
+grep -F 'known vulnerabilities do not' <<< "$said"
+
+step "The vulnerability data comes later"
+[[ ! -e /home/tester/spt-pack/vulnerability-data ]]
+if [[ -e /media/whole/data ]]; then
+    ln -s /media/whole/data "$pack/"
+    as_user "bash $pack/spt-pack.sh check
+        bash $pack/spt-pack.sh unpack ~/spt-pack
+        ls ~/spt-pack/vulnerability-data/grype-db/grype-db-manifest.json"
+else
+    # Fetched later, as "Add the data later" in the guide says.
+    as_newcomer 'mkdir ~/spt-pack/vulnerability-data
+        cp -r /media/data/grype-db /media/data/osv ~/spt-pack/vulnerability-data/
+        ~/spt/scripts/spt init --for scan
+        ls ~/grype-db/grype-db-manifest.json'
+fi
 
 step "Install the file jobs from the pack, as their guide says"
 as_user 'export media=~/spt-pack/tools/file-jobs receipt=~/spt-pack/tools/file-jobs-receipt.json
