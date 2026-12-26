@@ -315,9 +315,9 @@ def choose(states):
         return [names[place] for place in picked]
     for number, name in enumerate(names, 1):
         say(f"  {number}. {JOBS[name][0]}{'   [ready]' if states[name] else ''}")
-    enter = "Enter alone opens your workspace" if any(states.values()) else "For example 1 2"
+    enter = "Enter alone opens your workspace" if any(states.values()) else "for example 1 2"
     while True:
-        answer = ask(f"Choose numbers or all. {enter}: ").lower()
+        answer = ask(f"Choose numbers or all ({enter}): ").lower()
         if answer == "all":
             return names
         if not answer and any(states.values()):
