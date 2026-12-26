@@ -51,11 +51,12 @@ FILLING = re.compile(rb"(?:[\x66\x2e]{0,14}(?:\x90|\x0f\x1f(?:[\x00\x03]|[\x40\x
 # JMP and the conditional jumps of x86 with a distance of 32 bits.
 LONG_JUMP = re.compile(rb"\xe9|\x0f[\x80-\x8f]")
 # A jump to a place that only the program knows, as a switch has.
-COMPUTED_JUMP = re.compile(r"(?:NOTRACK )?(?:JMP|BR|JR|BX|BCTR)\b(?!\s+(?:0x)?[0-9a-fA-F]+$)", re.IGNORECASE)
+COMPUTED_JUMP = re.compile(r"(?:NOTRACK )?(?:JMP|BR|JR|BX|BCTR)\b(?!\s+(?:0x)?[0-9a-fA-F]+$)|(?:LDR|ADD|MOV)\w*\s+PC\b|TB[BH]\b", re.IGNORECASE)
 # What leaves open where the code goes on.
 STOPS = frozenset({"lost_jump", "lost_switch", "bad_instructions", "unimplemented_instructions", "flow_cut", "overlapping_code", "no_c"})
 # Functions of other libraries that never return, as the compiler knows too.
-NO_WAY_BACK = re.compile(r"__stack_chk_fail|__cxa_(?:re)?throw|__cxa_bad_\w+|_Unwind_Resume|abort|_?exit|__assert_fail|terminate|std::terminate|(?:std::)?__throw_\w+")
+NO_WAY_BACK = re.compile(r"__stack_chk_fail(?:_local)?|__(?:fortify|chk)_fail|__cxa_(?:re)?throw|__cxa_bad_\w+|__cxa_call_unexpected|_Unwind_Resume|abort|_?_?exit|"
+                         r"_Exit|quick_exit|pthread_exit|__assert(?:_perror)?(?:_fail)?|(?:_|__|sig|__sig)?longjmp(?:_chk)?|v?errx?|terminate|__throw_\w+")
 # Names that Ghidra makes up when it knows none.
 MADE_UP = re.compile(r"(?:FUN|SUB|LAB|DAT|thunk_FUN|caseD)_[0-9a-fA-F]+")
 PART = re.compile(r"(?:records|derived)/[a-z_]+-[0-9]+\.jsonl")
@@ -635,7 +636,7 @@ class Check:
         behind = Listed()
         for start, size in sorted(self.no_way_in.items()):
             behind.add({"address": f"{start:08x}", "bytes": size})
-        return {"sources": sources, "functions_listed": len(extents), "no_record": absent.report(), "no_record_bytes": unfound,
+        return {"sources": sources, "functions_listed": len(extents), "no_record": absent.report(), "no_record_bytes": unfound, "no_record_parts": sum(int(item["address"], 16) in self.moved for item in self.absent),
                 "swallowed": swallowed.report(), "part_of_another": inside, "parts_cut": parts.report(), "unclear": unclear.report(), "cut_short": len(cut),
                 # So few bytes that the function is not called cut.
                 "slightly_short": short.report(),
@@ -699,13 +700,13 @@ class Check:
 
     def ends_before(self, begin: int) -> bool:
         """Whether nothing leads from the code before this place to it: no call, or one that surely never returns."""
-        if begin not in self.after_calls:
-            return True
-        name, target = self.after_calls[begin]
+        return begin not in self.after_calls or self.surely_ends(*self.after_calls[begin])
+
+    def surely_ends(self, name: str | None, target: int | None) -> bool:
+        """Whether this is a function of another library that never returns. For others, Ghidra can have gone by the name alone, as
+        for a panic() that does return. A function of the program that calls such a one looks as if it never returns either."""
         called = self.functions.get(target)
-        if called is None or called["grade"] is None:
-            return bool(NO_WAY_BACK.fullmatch(name or ""))  # In another library.
-        return bool(called.get("never_returns") and called.get("returns") is False and called["grade"] == trust.GOOD and self.is_whole(target))
+        return (called is None or called["grade"] is None or self.stub(target)) and bool(NO_WAY_BACK.fullmatch((name or "").rsplit("::", 1)[-1]))
 
     def is_all(self, entry: dict, start: int, length: int) -> bool:
         """Whether the function itself has all the code that the table gives it, and no other."""
@@ -745,8 +746,10 @@ class Check:
         not know that. If it knew, what follows is other code, which begins at a round address or is longer."""
         if end - start > NEVER_RUNS or FILLING.match(self.bytes_at(start, min(end, start + 64))):
             return False
-        target = self.after_calls.get(start, (None, None))[1]
+        name, target = self.after_calls.get(start, (None, None))
         called = self.functions.get(target)
+        if called and target is not None and self.stub(target) and not self.surely_ends(name, target):
+            return False
         # C that is cut has no way back either. So this counts only where nothing of the called function is missing.
         return bool(called and called.get("never_returns") and called.get("returns") is False and called["grade"] == trust.GOOD
                     and self.is_whole(target))
@@ -1145,8 +1148,10 @@ def findings(report: dict, absent: int) -> list[dict]:
                             ("unusable", "with C that is blank or leaves out most of the code")):
             count = grades[grade]["functions"]
             add("gaps", "functions_" + grade, count, f"{many(count, 'function')} {text}.")
+        moved = code["found_by_table"]["no_record_parts"]
         add("gaps", "functions_without_record", absent,
-            f"{many(absent, 'function')} in the program's own table that Ghidra did not find.")
+            f"{many(absent, 'function')} in the program's own table that Ghidra did not find."
+            + (f" Parts of another function, which the compiler moved away: {moved:,}." if moved else ""))
         count = code["found_by_table"]["swallowed"]["count"]
         add("gaps", "functions_swallowed", count, f"{many(count, 'function')} that Ghidra has only as a part of another one, so "
             f"{'it has' if count == 1 else 'they have'} no record of {'its' if count == 1 else 'their'} own.")
