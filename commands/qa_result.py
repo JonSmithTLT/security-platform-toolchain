@@ -44,7 +44,7 @@ FACTS = {
 COMPARED = {"same": "the same", "changed": "changed", "not_comparable": "that can't be compared", "not_reproduced": "that did not crash now",
             "no_baseline": "not in it"}
 # How a campaign can end that the outcome or a note says already.
-SAID_OF_BUGS = ("Crashes without a report", "Rows with the same place", "Each one is a lead")  # what the tables of a summary note
+SAID_OF_BUGS = ("Not listed here", "Crashes without a report", "Rows with the same place", "Each one is a lead")  # what the tables of a summary note
 SAID = ("crash_found", "hang_found", "cancelled", "completed", "timeout_reached")
 
 
@@ -260,7 +260,9 @@ def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], r
         ran = f"{many(runs, 'run')} in {took(campaign['duration_seconds'])}"
         bad = len([row for row in rows if row.role == "bad"])
         if crashes:
-            said("bad", f"{many(different, 'DIFFERENT BUG', 'DIFFERENT BUGS')} FOUND" if different else f"{many(crashes, 'CRASH', 'CRASHES')} FOUND", ran)
+            # With a crash of unknown cause, the bugs that are known are not all.
+            known = different and not any(item["rule_id"] in qa_tools.UNEXPLAINED_CRASHES for item in findings)
+            said("bad", f"{many(different, 'DIFFERENT BUG', 'DIFFERENT BUGS')} FOUND" if known else f"{many(crashes, 'CRASH', 'CRASHES')} FOUND", ran)
         elif bad:
             said("bad", f"{many(bad, 'PROBLEM', 'PROBLEMS')} FOUND", ran)
         elif hangs:

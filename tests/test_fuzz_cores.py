@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import resource
+import subprocess
 import sys
 import threading
 import time
@@ -642,7 +643,7 @@ def test_the_cause_of_a_hang_is_known_whatever_is_looked_at_first(tmp_path, monk
     assert [distinct.look_at(*items[0]), distinct.look_at(*items[1], compare=False)] == [("crash", True), ("crash", False)]
 
     # A process took it for a crash after another one had saved a hang, which it is here. The crash keeps its own answer.
-    distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {NEVER} 5"), ("crash", f"{NEVER} 0 5")], explain=pytest.fail)
+    distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {NEVER} 5"), ("crash", f"{NEVER} 0 5")], explain=lambda item, digest: None)
     assert [distinct.look_at(*item) for item in items] == [("hang", True), ("crash", True)]
 
     def full(item, digest):
@@ -666,6 +667,53 @@ def test_a_hang_is_left_out_only_after_it_had_time_to_crash(tmp_path, monkeypatc
     hurried, _ = looked_at(tmp_path, monkeypatch, [])
     assert hurried.look_at(items[1][0], "hang", hurry=True) == ("hang", True) and hurried.hangs_not_run == 1
     assert hurried.look_at(items[4][0], "hang", hurry=True) == ("crash", True) and hurried.hangs_not_run == 1
+
+
+def test_a_crash_that_waits_for_its_core_dump_is_no_hang(tmp_path, monkeypatch):
+    # The target is still there when the time is over, but its report is written. Two of them crash in one place.
+    asked = []
+
+    def explain(item, digest):
+        asked.append(item.name)
+        return {"crash_key": {"value": "place"}} if item.name in "01" else None
+
+    monkeypatch.setattr(fuzz_cores, "collects_core_dumps", lambda: True)
+    distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {NEVER} {edge}") for edge in (5, 6, 7)], explain=explain)
+    monkeypatch.setitem(distinct.limit_ms, "crash", 1500)
+    kept, left_out = distinct.split(items)
+    assert ([(item.name, kind) for item, kind in kept], left_out, distinct.hangs_not_run) == ([("0", "crash"), ("2", "hang")], 1, 0)
+    assert list(distinct.run_again.values()) == ["crash", "crash", "hang"] and asked == ["0", "1", "2"]  # each once
+
+    # No time for it at the end of a job. No need for it if the host collects no core dumps.
+    for ending, collects in ((True, True), (False, False)):
+        monkeypatch.setattr(fuzz_cores, "collects_core_dumps", lambda: collects)
+        distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {NEVER} 5")], explain=lambda item, digest: 1 / 0)
+        monkeypatch.setitem(distinct.limit_ms, "crash", 1500)
+        if ending:
+            distinct.end_watch()
+        assert distinct.look_at(*items[0]) == ("hang", True)
+
+
+@pytest.mark.parametrize("pattern, env, waits", [
+    ("|/usr/lib/systemd/systemd-coredump %P", {}, True), ("core", {}, False), (None, {}, False),
+    ("|/usr/lib/systemd/systemd-coredump %P", {"AFL_ALLOW_CORES": "1"}, False),
+])
+def test_a_crash_waits_only_where_the_host_collects_its_core_dump(tmp_path, monkeypatch, pattern, env, waits):
+    monkeypatch.setattr(fuzz_cores, "CORE_PATTERN", tmp_path / "core_pattern")
+    if pattern is not None:
+        (tmp_path / "core_pattern").write_text(pattern + "\n")
+    assert fuzz_cores.Distinct(lambda name: [name], env, tmp_path / "work").waits_for_dumps == waits
+
+
+@pytest.mark.parametrize("env, given", [({}, []), ({"AFL_ALLOW_CORES": "1"}, ["-c"])])
+def test_afl_showmap_leaves_the_core_limit_alone_if_afl_fuzz_does(tmp_path, monkeypatch, env, given):
+    # With its own limit of 0, a host that collects core dumps still gets one, and the crash takes as long as that.
+    distinct, items = looked_at(tmp_path, monkeypatch, [("crash", f"100 {NEVER} 5")])
+    distinct.env |= env
+    real, commands = subprocess.run, []
+    monkeypatch.setattr(subprocess, "run", lambda command, **more: commands.append(command) or real(command, **more))
+    assert distinct.look_at(*items[0]) == ("crash", True)
+    assert [word for word in commands[0][:commands[0].index("--")] if word == "-c"] == given
 
 
 def test_a_hang_that_could_not_be_run_again_is_said(tmp_path, monkeypatch):

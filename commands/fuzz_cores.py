@@ -39,6 +39,7 @@ SAMPLES = 5  # inputs that the target runs on to see how much memory it takes
 SYNC_MINUTES = "1"  # how often AFL++ looks at what the others found. Its default of 20 is for campaigns of days
 DISTINCT_SECONDS = 20.0  # how long the end of a job may take to compare crashes
 SHOWMAP_MS = {"crash": 5000, "hang": 1000}
+CORE_PATTERN = Path("/proc/sys/kernel/core_pattern")
 
 
 # --- How many cores ---
@@ -895,6 +896,13 @@ def count_kinds(found: Iterable[tuple[Any, str]]) -> dict[str, int]:
     return {"crash_count": kinds.count("crash"), "hang_count": kinds.count("hang")}
 
 
+def collects_core_dumps() -> bool:
+    """Whether this host hands core dumps to a program. It then does so with a core limit of 0 too."""
+    with contextlib.suppress(OSError):
+        return CORE_PATTERN.read_bytes().startswith(b"|")
+    return False
+
+
 class Distinct:
     """Which crashes and hangs of several processes are different, by AFL++'s own rule.
 
@@ -912,6 +920,8 @@ class Distinct:
         """explain runs an input of this hash on the target once more and gives the report of the crash, if there is one."""
         self.command, self.env, self.work_dir, self.explain = command, env, work_dir, explain
         self.limit_ms = {kind: max(limit, input_ms) for kind, limit in SHOWMAP_MS.items()}
+        # Without AFL_ALLOW_CORES, as for root, a target that crashed is still there until its core dump is read.
+        self.waits_for_dumps = "AFL_ALLOW_CORES" not in env and collects_core_dumps()
         self.edges: dict[str, set[int]] = {"crash": set(), "hang": set(), "hang that crashes": set()}
         # What each input is and whether to keep it, by its hash and the kind that AFL++ saved it as.
         self.verdicts: dict[tuple[str, str], tuple[str, bool]] = {}
@@ -932,11 +942,14 @@ class Distinct:
         """Whether this input crashes or hangs now, or neither (""), and the edges that it reaches if they are known.
         "failed" if it could not be run."""
         copy, result = self.work_dir / "input", self.work_dir / "map"
+        # Without -c, afl-showmap sets the core limit of the target to 0. The kernel then still hands a core dump to a
+        # program that collects them, and a crash that waits for it looks like a hang.
+        cores = ["-c"] if "AFL_ALLOW_CORES" in self.env else []
         shutil.copyfile(item, copy)
         result.unlink(missing_ok=True)
         try:
             done = subprocess.run(
-                ["afl-showmap", "-q", "-m", "none", "-t", str(limit_ms), "-o", str(result), "--", *self.command(str(copy))],
+                ["afl-showmap", "-q", *cores, "-m", "none", "-t", str(limit_ms), "-o", str(result), "--", *self.command(str(copy))],
                 cwd=self.work_dir, env={**self.env, MARK: str(self.work_dir)}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 timeout=limit_ms / 1000 + 10, check=False, start_new_session=True,
             )
@@ -979,6 +992,12 @@ class Distinct:
             ended, reached = self._run(item, limit_ms) if compare else ("", None)
             if kind == "hang" and not ended and time.monotonic() - began >= hang_ms / 1000:
                 ended = "hang"  # it ended, but too late
+            place = ""
+            if kind == "hang" and ended == "hang" and self.waits_for_dumps and not self.ending.is_set():
+                # The report of a crash is written before its core dump. This takes too long for the end of a job,
+                # which someone may have stopped.
+                place = self._explain(item, digest)
+                ended = "crash" if digest in self.reports else ended
             self.not_compared += not compare
             self.hangs_not_run += kind == "hang" and (not compare or ended == "failed" or ended == "hang" and limit_ms <= hang_ms)
             real = "crash" if ended == "crash" else kind
@@ -988,7 +1007,9 @@ class Distinct:
             if ended != real:
                 reached = None
             new = reached is None or not reached <= edges
-            if real != kind and (place := self._explain(item, digest)):  # better than the way: two ways can lead to one place
+            if real != kind and digest not in self.reports:
+                place = self._explain(item, digest)
+            if place:  # better than the way: two ways can lead to one place
                 new = place not in self.places
                 self.places.add(place)
             edges |= reached or set()
