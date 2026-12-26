@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import array
 import contextlib
+import errno
 import fcntl
 import hashlib
 import math
@@ -17,6 +18,7 @@ import os
 import random
 import shutil
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -953,6 +955,100 @@ def clear_main_mark(folder: Path) -> None:
 
 
 REPORTED = "reported"  # in the name of a folder with findings that an earlier job reported
+
+
+SPARE = ".spt-spare"  # an input on its way to its name in the queue
+
+
+def _queue_files(folder: Path) -> Iterable[tuple[Path, os.stat_result]]:
+    """The inputs in the queue of one process."""
+    queue = folder / "queue"
+    if queue.is_symlink() or not queue.is_dir():
+        return
+    for name in sorted(os.listdir(queue)):
+        if name.startswith("id:"):
+            info = os.lstat(queue / name)
+            if stat.S_ISREG(info.st_mode) and info.st_size:
+                yield queue / name, info
+
+
+def share_inputs(out: Path, stop: Callable[[], bool] = lambda: False) -> int:
+    """Store inputs once that several processes have, as one file with several names. Returns the bytes that this freed.
+
+    Only between two jobs, so it holds the locks of all processes. AFL++ keeps the links when it goes on, and replaces a
+    file that it shortens instead of writing into it (own_inputs is for the exceptions). It can be killed at any moment.
+    Where a file system has no locks or no links, the copies stay."""
+    freed = 0
+    locks: list[int] = []
+    spare: Path | None = None
+    try:
+        same: dict[tuple[int, ...], list[tuple[Path, int]]] = {}  # the names and the file of each, by what must be equal
+        names: dict[tuple[int, int], int] = {}  # how many each file has
+        for folder in folders(out):
+            locks.append(os.open(folder, os.O_RDONLY))
+            fcntl.flock(locks[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)  # as AFL++ does
+            for item, info in _queue_files(folder):
+                if stop():
+                    return freed
+                same.setdefault((info.st_dev, info.st_size, info.st_mode, info.st_uid, info.st_gid), []).append((item, info.st_ino))
+                names[info.st_dev, info.st_ino] = info.st_nlink
+        for (device, size, *_), items in same.items():
+            if len({file for _, file in items}) < 2:
+                continue
+            digests: dict[int, bytes] = {}  # by file, so that one with several names is read once
+            kept: dict[bytes, tuple[Path, int]] = {}
+            for item, file in items:
+                if stop():
+                    return freed
+                if file not in digests:
+                    digests[file] = hashlib.sha256(item.read_bytes()).digest()
+                source, first = kept.setdefault(digests[file], (item, file))
+                if first == file:
+                    continue
+                spare = item.parent.parent / SPARE  # not in the queue, where AFL++ would read it after a kill
+                spare.unlink(missing_ok=True)
+                try:
+                    os.link(source, spare)
+                except OSError as exc:
+                    if exc.errno != errno.EMLINK:
+                        raise
+                    kept[digests[file]] = item, file  # the first one has all the names it can have
+                    continue
+                spare.replace(item)
+                names[device, file] -= 1
+                if not names[device, file]:
+                    freed += size
+    except OSError:
+        pass  # another job uses the campaign, or the file system can't do it: nothing is lost
+    finally:
+        if spare is not None:
+            with contextlib.suppress(OSError):
+                spare.unlink(missing_ok=True)
+        for lock in locks:
+            os.close(lock)
+    return freed
+
+
+def own_inputs(folder: Path) -> None:
+    """Give a process its own copy of each input that it shares, for a job that can write into the files that are there."""
+    lock = os.open(folder, os.O_RDONLY)
+    spare = folder / SPARE
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise qa_tools.QAToolError("STATE_BUSY", f"Another job uses {folder}. Start this one when that has ended") from exc
+        except OSError:
+            pass  # AFL++ goes on too where files can't be locked
+        for item, info in _queue_files(folder):
+            if info.st_nlink > 1:
+                spare.unlink(missing_ok=True)
+                shutil.copy2(item, spare)
+                spare.replace(item)
+    finally:
+        with contextlib.suppress(OSError):
+            spare.unlink(missing_ok=True)
+        os.close(lock)
 
 
 def set_reported_aside(out: Path, *, current: bool) -> None:

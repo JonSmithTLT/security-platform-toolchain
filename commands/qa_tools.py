@@ -2706,6 +2706,8 @@ def run_fuzz_native(
                             f"AFL++ has not finished moving its inputs, and SPT could not do it: {exc}. "
                             f"They are in {folder / '_resume'} and {folder / 'queue'}. Nothing was started. Run the job again when "
                             "no other job uses this --state-dir and its files can be written") from exc
+                    if options.writes_in_place:
+                        fuzz_cores.own_inputs(folder)
                     known = known or _afl_queue(folder)
                 if resume and known:
                     resumed = True

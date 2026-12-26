@@ -92,6 +92,13 @@ One case needs care: each input is compared in the build with the sanitizer. If 
 - Each process and its targets have a working directory of their own. A target that writes to a fixed path or listens on a fixed port is started several times at once, so use `--cores 1` for it.
 - `replay`, `triage-log` and `fixtures` use one core.
 
+**The state directory stays smaller.** Each process keeps nearly all inputs of the others too. When an AFL++ job on several cores ends, it stores equal inputs once, as hard links: one file with a name in the queue of each process. AFL++ keeps the links when it goes on. It replaces an input that it shortens, so the other processes keep theirs.
+
+- Copy the directory with `cp -a`, `rsync -aH` or `tar`. Other ways can write each link as a file of its own, which is right too but larger.
+- With `--engine-arg=-N`, AFL++ writes into its files instead of replacing them, and a custom mutator (`AFL_CUSTOM_MUTATOR_LIBRARY`, `AFL_PYTHON_MODULE`) can do the same. SPT then gives each process its own copies again before it starts. If you use the directory with your own `afl-fuzz` and one of these, make a copy with `cp -r` first, which has no links.
+- This takes a minute at most, or 5 seconds after Ctrl+C or `docker stop`, and the next job does the rest. Start the next job when this one has ended: AFL++ refuses a folder that is in use.
+- Where the file system has no hard links or no locks, the copies stay. A job that was killed leaves them too, and the next one that ends stores them once.
+
 ### Go on after a crash
 
 A campaign goes on until its time is over or you stop it, whatever it finds. `--stop-at-crash` ends it with the first crash instead, and with libFuzzer also with the first hang.
