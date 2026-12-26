@@ -83,7 +83,9 @@ class GhidraScreen(Live):
         if not self.analyzed:
             self.names["open"] = "Open the program"
         self.step, self.functions, self.whole = "", None, ""
+        self.retries, self.each = 0, ""  # how many items --retry-slow tries, and for how long
         self.progress.plan = list(dict.fromkeys(self.names[step] for step in steps))
+        self.had = set(self.progress.plan)
 
     @staticmethod
     def add(text: str) -> None:
@@ -94,6 +96,25 @@ class GhidraScreen(Live):
     def fill(self, what: str) -> None:
         """What a run with --fill-gaps exports."""
         self.add(f"Exports {what}")
+
+    def retry(self, count: int, seconds: float) -> None:
+        """The steps of --retry-slow, after all others."""
+        with self.lock:
+            self.retries = count
+            slow = f"Try {many(count, 'slow item')} again"
+            self.each = f"Each gets up to {verbose_export.span(int(seconds))} (--retry-slow)"
+            self.names |= {"open": "Open the saved analysis", "list": slow, "records": slow}
+            last = [step for step in EXPORT[EXPORT.index("check"):] if self.names[step] in self.had]
+            self.names |= {step: f"{self.names[step]} again" for step in last}
+            self.progress.plan = [self.names["open"], slow, *(self.names[step] for step in last)]
+
+    def retry_failed(self) -> None:
+        """The rest of these steps does not come."""
+        with self.lock:
+            if self.step not in (self.names["open"], self.names["records"], *(self.names[step] for step in EXPORT)):
+                self._begin(self.names["open"])
+            self.progress.plan = []
+            self.progress.wrong, self.whole = True, "failed"
 
     def show(self, beat: dict) -> None:
         phase, step = beat["phase"], beat["step"]
@@ -110,7 +131,7 @@ class GhidraScreen(Live):
             self.progress.text = self._text(step)
             if name == "records" and isinstance(beat["progress"], dict):
                 # With --fill-gaps a time limit can end the step early, and the run goes on with what it has.
-                self.whole = "" if self.fills else many(sum(beat["progress"]["totals"].values()), "record")
+                self.whole = "" if self.fills or self.retries else many(sum(beat["progress"]["totals"].values()), "record")
             elif step["total"] and name in ("copy", "check"):
                 self.whole = f"{step['total']:,} {'blocks' if name == 'copy' else 'records'}"
             # Not a list comprehension with an `if`: in Python 3.13 a stop inside of one would leave the lock taken.
@@ -158,6 +179,13 @@ class GhidraScreen(Live):
         args, export = self.args, self.task == "export-verbose"
         if phase in ("export", "checking"):
             limit = args.total_seconds if phase == "export" else 0
+            if self.retries:
+                if phase == "checking":
+                    # For a moment the manifest is not there.
+                    return ["Ctrl+C is safe now: --fill-gaps goes on from here"]
+                return [self.each,
+                        "Ctrl+C is safe now: the export is complete without this, and --fill-gaps can go on with it",
+                        f"It stops by itself when the {verbose_export.span(limit)} of --timeout are over" if limit else ""]
             return [f"Ctrl+C is safe now: the same command{'' if self.fills else ' with --resume'} goes on from here",
                     f"It stops by itself after {verbose_export.span(limit)} (--timeout)" if limit else ""]
         limit = args.analysis_seconds if export else args.timeout_seconds
@@ -354,6 +382,14 @@ class GhidraScreen(Live):
             if items := manifest[key]:
                 fact("Missing", f"{many(len(items), 'record')} {text}: " + ", ".join(verbose_export.shown(item["name"] or item["id"]) for item in items[:5])
                      + (f" and {len(items) - 5:,} more" if len(items) > 5 else "") + ".")
+        if self.retries:
+            again = None  # That is of the retry now, and not of a run with --fill-gaps.
+            if not result["retry_error"]:
+                last = manifest["runs"][-1]["gaps"]
+                fact("Retry", f"{many(self.retries, 'item')} ran out of time and got {verbose_export.span(int(last['limit_seconds']))} each. "
+                              f"{last['filled']:,} came out better" + (f", {last['timed_out']:,} ran out of time again" if last["timed_out"] else "") + ".")
+        if result["retry_error"]:
+            fact("Note", f"The other try of --retry-slow did not end: {verbose_export.shown_text(result['retry_error']['message'])}.")
         if again and before > again["items"]:
             fact("Note", f"{many(before - again['items'], 'item was', 'items were')} not tried, because the run came to its --timeout first.")
         if again and again["filled"] < again["items"]:
