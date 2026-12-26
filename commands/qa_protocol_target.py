@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
-import io
 import json
 import os
 import re
@@ -88,9 +87,11 @@ def say(text: str, stream: Any = None) -> None:
     if qa_tools.dashboard is not None and stream is None:
         qa_tools.dashboard.tell(text)
         return
-    stream = stream or sys.stderr
+    stream = stream or qa_tools.screen or sys.stderr
+    if stream is None:  # started without stderr
+        return
     try:
-        print(text, file=stream, flush=True)
+        print(text + "\n", end="", file=stream, flush=True)  # in one piece: others write there too
     except (OSError, ValueError):
         os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())  # else Python tries again when it exits, and fails
 
@@ -384,7 +385,8 @@ class Runner:
         self.killed = self.cancelled = False
         self.follower: subprocess.Popen[bytes] | None = None
         self.follower_broke = False
-        self.reader: threading.Thread | None = None  # of the follower, when there is a dashboard
+        self.reader: threading.Thread | None = None  # of the follower, when there is a dashboard or a drawn result
+        self.draws, self.summary = qa_tools.drawn(), ""  # the summary, when a drawn result takes its place
         self.progress = qa_tools.campaign_progress(fuzzer.heartbeat_interval) if fuzzer.command == "run" else qa_tools.Progress()
         self.news_lock, self.news_at, self.news = threading.Lock(), 0.0, {}
         self.state: dict[str, Any] = {"version": handshake.VERSION, "state": "waiting", "answered": 0, "start": 0, "end": None,
@@ -490,20 +492,26 @@ class Runner:
         """What the fuzzer says while it works goes to stderr here too. Its result comes last, in finish()."""
         self.follower = subprocess.Popen(["docker", "logs", "--follow", *options, self.ids["fuzzer"]], stdin=subprocess.DEVNULL,
                                          stdout=subprocess.DEVNULL, start_new_session=True,
-                                         stderr=subprocess.PIPE if self.progress.live else None)
-        if self.progress.live:
+                                         stderr=subprocess.PIPE if self.progress.live or self.draws else None)
+        if self.progress.live or self.draws:
             self.reader = threading.Thread(target=self._read_follower, args=(self.follower,), daemon=True)
             self.reader.start()
 
     def _read_follower(self, follower: subprocess.Popen[bytes]) -> None:
-        """The same for a terminal with a dashboard, which has the numbers from heartbeat.json."""
+        """The same for a terminal with a dashboard, which has the numbers from heartbeat.json, or with a drawn result."""
         assert follower.stderr is not None
         with follower.stderr:
             for data in follower.stderr:
                 text = qa_tools.shown_text(data.decode("utf-8", "replace").rstrip("\r\n"))
                 # The last heartbeat comes before the summary. So the dashboard is gone when that is printed.
-                self._show_news()
-                shown = TABLE_LINE.match(text) or (qa_tools.dashboard is not None and text in ("", qa_tools.STOPPING.strip()))
+                if self.progress.live:
+                    self._show_news()
+                if self.draws and (self.summary or text.startswith("# Protocol ")):
+                    self.summary += text + "\n"
+                    continue
+                if self.draws and text.startswith("[INFO] Artifact manifest"):
+                    continue
+                shown = self.progress.live and TABLE_LINE.match(text) or (qa_tools.dashboard is not None and text in ("", qa_tools.STOPPING.strip()))
                 if not shown:
                     say(text)
 
@@ -803,7 +811,7 @@ class Runner:
             self.cancelled = True
             if qa_tools.dashboard is not None:
                 qa_tools.dashboard.stopping()
-            if "fuzzer" in self.waits:
+            if "fuzzer" in self.waits and "fuzzer" in self.ids:
                 self._pass_stop()
 
     def _pass_stop(self) -> None:
@@ -895,18 +903,30 @@ class Runner:
         said = self.private / FUZZER_RESULT
         if not said.is_file():
             said = self.private / FUZZER_OUTPUT
-        elif sys.stdout.isatty() and sys.stderr.isatty():
+        elif sys.stdout is None or sys.stdout.isatty() and sys.stderr is not None and sys.stderr.isatty():
             said = None
         text = said.read_text(encoding="utf-8", errors="replace") if said is not None and said.is_file() else ""
         if not keep:
             shutil.rmtree(self.private)
+        qa_tools.give_screen()
         if text:
             say(text.removesuffix("\n"), sys.stdout)
+        elif self.summary and not self._draw_result():
+            say(self.summary.removesuffix("\n"))
         for note in notes:
             say(f"qa-protocol: {note}")
         if error is None and not left and self.fuzzer.command == "run":
             self._say_replay()
         return 1 if left or error is not None else code
+
+    def _draw_result(self) -> bool:
+        try:
+            report = handshake._load(self.artifacts / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES)
+        except (OSError, ValueError):
+            return False
+        log = "logs/protocol-fuzzing.log"
+        return qa_tools.drawn_result(report, self.artifacts / "results/protocol-fuzzing/reports/protocol-summary.md",
+                                     log if (self.artifacts / log).is_file() else "", on_host=True)
 
     def _say_replay(self) -> None:
         """End with the command that replays the findings of this job, if it has some."""
@@ -914,10 +934,16 @@ class Runner:
             found = handshake._load(self.artifacts / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES)["campaign"]["finding_count"]
         except (OSError, ValueError, KeyError, TypeError):
             return
-        if found:
+        command = replay_text(self.args, self.fuzzer.job_id, self.line_words) if found else ""
+        if found and self.draws:
+            import qa_result
+
+            qa_result.command("Replay the findings", "This sends them again to a new target, and says which ones come back. "
+                              f"Run it in {Path.cwd()}:", command)
+        elif found:
             say("## Replay the findings\n\nThis sends them again to a new target, and says which ones come back. "
                 f"Run it in {shlex.quote(str(Path.cwd()))}:\n\n"
-                + replay_text(self.args, self.fuzzer.job_id, self.line_words))
+                + command)
 
     def report(self, error: qa_tools.QAToolError) -> None:
         """The report of a job whose fuzzer did not write one."""
@@ -948,8 +974,7 @@ class Runner:
             **common, "job_id": self.fuzzer.job_id, "timestamp": qa_tools.utc_now(), "exit_code": 1, "error_code": error.code,
             "message": message,
             **({"target_container": {**self.facts, "stop": "not_confirmed" if "target" in self.ids else "confirmed"}} if self.facts else {})})
-        with contextlib.redirect_stderr(io.StringIO()):  # it prints, and nobody may read that
-            qa_tools.emit_manifest(self.artifacts, self.fuzzer.job_id)
+        qa_tools.emit_manifest(self.artifacts, self.fuzzer.job_id, quiet=True)
 
 
 def without_values(line_words: list[str]) -> tuple[list[str], bool]:
@@ -1165,11 +1190,14 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(wrong)
         if args.fuzzer_image.startswith("-"):
             parser.error("--fuzzer-image needs the name of an image")
+        qa_tools.take_screen()
         return run(args, rest, line_words)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         code = f"{exc.code}: " if isinstance(exc, qa_tools.QAToolError) else ""
         say(f"qa-protocol: {code}{exc}")
         return 1
+    finally:
+        qa_tools.give_screen()
 
 
 if __name__ == "__main__":

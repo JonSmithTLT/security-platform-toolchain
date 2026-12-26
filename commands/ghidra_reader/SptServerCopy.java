@@ -188,6 +188,9 @@ public class SptServerCopy extends HeadlessScript {
             if (cause instanceof UnknownHostException || cause instanceof java.rmi.UnknownHostException) {
                 return "SERVER_NOT_FOUND";
             }
+            if (String.valueOf(cause.getMessage()).startsWith("Incompatible Ghidra Server")) {
+                return "SERVER_VERSION_UNSUPPORTED";
+            }
         }
         return "CONNECTION_FAILED";
     }

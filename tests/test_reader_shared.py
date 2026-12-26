@@ -350,6 +350,44 @@ def test_it_answers_while_ghidra_starts_and_when_it_is_busy(monkeypatch):
     running(work)
 
 
+def test_work_that_nobody_asks_for_any_more_ends_when_another_client_waits(monkeypatch):
+    monkeypatch.setattr(shared, "WAIT_SECONDS", 0.02)
+    monkeypatch.setattr(shared, "ANSWER_SECONDS", 0.05)
+
+    async def work(room):
+        mine, yours = await room.open("a", "/v1/a"), await room.open("b", "/v1/b")
+        lab = room.labs[0]
+        lab.killed = False
+        endless = lab.slow["search_strings"] = asyncio.Event()
+
+        def kill():
+            lab.lost.add("search_strings")
+            lab.killed = True
+            endless.set()
+
+        lab.kill = kill
+        # As long as its client comes back for it, or came back lately, the others wait.
+        assert code(await room.find("a", mine)) == "STILL_WORKING"
+        assert code(await room.find("b", yours)) == "BUSY"
+        assert not lab.killed
+        monkeypatch.setattr(shared, "ABANDONED_SECONDS", -1)
+        again = asyncio.create_task(room.find("a", mine))
+        await asyncio.sleep(0.01)
+        assert code(await room.find("b", yours)) == "BUSY"
+        assert not lab.killed and code(await again) == "STILL_WORKING"
+        # Now nobody waits for it. A client that waits only for a moment is enough.
+        monkeypatch.setattr(shared, "WAIT_SECONDS", 5)
+        assert (await room.find("b", yours))["status"] == "ok"
+        assert lab.killed
+        ended = await room.find("a", mine)
+        assert code(ended) == "TIMEOUT" and "Nobody asked for this call" in ended["error"]["message"]
+        await asyncio.sleep(0.05)
+        assert (await room.find("b", yours))["status"] == "ok" and len(room.labs) == 2
+        # The endless work was not started again in the new session.
+        assert ("search_strings", "/v1/a") not in room.labs[1].events
+    running(work)
+
+
 def test_clients_without_a_name_share_four_programs():
     async def work(room):
         handles = [await room.open(None, f"/v1/{letter}") for letter in "abcdef"]

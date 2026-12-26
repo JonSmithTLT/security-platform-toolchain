@@ -143,7 +143,7 @@ long.
   within 3 seconds. The command line waits by itself, but it reads the project again on every run.
 - `TRACE_LIMIT` means that one commit has too much C code, as the Linux kernel does, or that the
   memory ran out. One hundredth of the server's memory can be C code, so 82 MiB with the usual 8 GiB.
-  [Give it more memory](mcp-servers.md#give-a-server-more-memory), or
+  [Give it more memory](mcp-servers.md#give-a-server-more-memory-or-cores), or
   send the call with one of the directories that the message names as `path`. Uses outside that
   directory are then missing, and `gaps` says so. Without this error, do not set `path`.
 - The server keeps up to two projects, if they fit in that limit together. Another one takes the

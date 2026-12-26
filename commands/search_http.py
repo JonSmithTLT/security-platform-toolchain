@@ -38,17 +38,19 @@ OTHER = {
 DESCRIPTIONS = {
     STATUS: (
         "List what search covers: Ghidra programs with their saved revision or build, Git repositories with their commit, "
-        "and the documents folder. It says what each one is missing, and which imports still run or failed. Call it first, "
+        "and the documents folder. It says what each one is missing, for a program in check: which functions Ghidra did not find or gave no usable C, and which imports still run or failed. Call it first, "
         "and when a search finds nothing."),
     SEARCH: (
         "Find a function, type, string, number, address or topic in Ghidra programs, source and documents at once, and see what "
         "belongs together: links lead from a decompiled function to its source and to documents that name it, and back. "
         "Use it for programs without source, and to get from one side to the other. For plain text in a checkout, rg or "
         "search_source is quicker. Every word must match; matched is any_word when no record has them all, and incomplete "
-        "means that not all matches can be listed. Open the evidence before you rely on a hit."),
+        "means that not all matches can be listed. trust stands at a function whose C is blank, cut or missing. Open the evidence before you rely on a hit."),
     EVIDENCE: (
         "Open one hit or link: the decompiled code with strings, callers and callees as \"name address\" and how often, or the lines "
         "of a file, the first of which is line first, with its links. "
+        "trust says why the C of a function can't be relied on, what of it is still usable and how to try again: tell the person, and "
+        "don't take blank C for a function that does nothing. "
         "certainty is strong when two independent things agree, likely when one does and nothing else fits as well, and possible "
         "when others fit too or something speaks against it: compare both sides before you use that one. links_total counts all links. Nothing proves that a program was built "
         "from the commit that is indexed. omitted names the other fields with their size, such as disassembly and constants. "

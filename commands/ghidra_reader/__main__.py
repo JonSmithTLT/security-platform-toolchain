@@ -11,11 +11,14 @@ from pathlib import Path
 
 from commands import spt_settings
 
-from . import batch, config, local_batch, local_mcp, runtime, service, shared, verbose_export
+from . import batch, check_page, config, local_batch, local_mcp, runtime, service, shared, verbose_export
 
 
 def report(args, error, stream=None):
     """Print why a command failed, as JSON. A full export says it to a person too."""
+    if drawn():
+        verbose_export.SCREEN.failed(error)
+        return
     export = args.task == "export-verbose"
     if not export or not sys.stdout.isatty():
         print(json.dumps({"status": "error", "result": None, "error": error}), file=stream)
@@ -24,6 +27,11 @@ def report(args, error, stream=None):
         if args.settings_note and not sys.stdout.isatty():
             tell(args.settings_note)
         tell(f"The export did not finish. {error['code']}: {error['message']}")
+
+
+def drawn():
+    """Whether a person watches this command on a screen of its own."""
+    return hasattr(verbose_export.SCREEN, "succeeded")
 
 
 def tell(text):
@@ -46,6 +54,7 @@ def main():
     local.add_argument("file", type=Path)
     local_batch.arguments(commands)
     settings = verbose_export.arguments(commands)
+    check_page.arguments(commands)
     local_mcp.arguments(commands)
     service.arguments(commands)
     shared.arguments(commands)
@@ -75,6 +84,8 @@ def main():
                 result = local_batch.execute(args)
             elif args.task == "export-verbose":
                 result = verbose_export.execute(args)
+            elif args.task == "check-export":
+                return check_page.run(args)
             elif args.task in ("headless", "bridge"):
                 return local_mcp.execute(Path(home), args)
             elif args.task == "serve":
@@ -100,9 +111,11 @@ def main():
             error = {"code": "runtime_failed", "message": "Check the selected image and writable scratch space."}
             report(args, error, sys.stderr)
             return 1
-        if args.task not in ("version", "doctor", "describe", "analyze", "run-script", "export-verbose"):
+        if args.task not in ("version", "doctor", "describe", "analyze", "run-script", "export-verbose", "check-export"):
             return service.report_failure(args.task, service.error_code(exc))
         error = {"code": "runtime_failed", "message": "Check the selected image and writable scratch space."}
+        if drawn() and isinstance(exc, KeyboardInterrupt):
+            error = {"code": "STOPPED", "message": "stopped by a signal"}
         report(args, error)
         return 1
     if args.task == "mcp":
@@ -111,6 +124,9 @@ def main():
                          "verify-export"):
         print(json.dumps(result, allow_nan=False))
         return 0 if result["status"] in ("ok", "empty") else 1
+    if drawn():
+        verbose_export.SCREEN.succeeded(result)
+        return 0
     if args.task != "export-verbose" or not sys.stdout.isatty():
         print(json.dumps({"status": "ok", "result": result, "error": None}))
     if args.task == "export-verbose":

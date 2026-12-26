@@ -2,7 +2,7 @@
 
 A host without internet can build [`spt-search`](../../images/search/README.md)
 itself. It needs the base image `spt-tools-base` and the approved
-`core-python` wheels. The [testing pack](testing-pack.md#rebuild-or-extend-an-image-without-internet)
+`core-python` wheels. The [SPT pack](testing-pack.md#rebuild-or-extend-an-image-without-internet)
 has both, with the command. Use this page to move only these two. If you can
 move a finished image instead, load that and skip this page.
 

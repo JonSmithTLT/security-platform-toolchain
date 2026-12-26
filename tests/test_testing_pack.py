@@ -1,10 +1,14 @@
+import contextlib
 import gzip
 import hashlib
 import json
 import os
+import pty
+import re
 import shutil
 import subprocess
 import sys
+import termios
 import zipfile
 from pathlib import Path
 
@@ -53,6 +57,56 @@ def test_an_intact_pack_passes_and_unpacks_to_the_same_bytes(pack, tmp_path):
     assert receive(pack, "unpack", target).returncode == 0
     assert (target / "tools/file").read_bytes() == (tmp_path / "tools/file").read_bytes()
     assert sorted(path.name for path in target.iterdir()) == ["tools", "vulnerability-data"]
+
+
+def shown(pack, *arguments):
+    """What a terminal gets, and the lines that stay on it."""
+    home = pack.parent / "home"
+    home.mkdir(exist_ok=True)
+    main, side = pty.openpty()
+    termios.tcsetwinsize(side, (40, 100))
+    process = subprocess.Popen(["bash", str(pack / "spt-pack.sh"), *arguments], stdin=side, stdout=side, stderr=side, start_new_session=True,
+                               env={name: value for name, value in os.environ.items() if name != "NO_COLOR"} | {"HOME": str(home), "TERM": "xterm"})
+    os.close(side)
+    said = b""
+    with contextlib.suppress(OSError):  # Linux says so when the other side is closed
+        while part := os.read(main, 65536):
+            said += part
+    os.close(main)
+    text = said.decode().replace("\r\n", "\n")
+    return process.wait(timeout=30), text, [re.sub(r"\x1b\[\d*m", "", line.split("\x1b[K")[-1]) for line in text.rstrip("\n").split("\n")]
+
+
+def test_a_person_sees_how_far_a_check_is_and_only_the_files_with_a_problem(pack):
+    code, text, lines = shown(pack, "check")
+    assert code == 0 and "Checking, 0% done: " in text and re.search(r"Checking, [1-9]\d?% done: other/tools", text)
+    assert re.fullmatch(r"ok  Every file that is here is intact: \d+ files", lines[-1]) and len(lines) == 3
+    first = sorted(pack.glob("other/tools.tar.gz.part-*"))[0]
+    first.write_bytes(b"x" + first.read_bytes()[1:])
+    code, text, lines = shown(pack, "check")
+    assert code == 1 and f"DAMAGED  other/{first.name}" in lines and "\x1b[31mDAMAGED" in text and lines[-1] == "ERROR: Copy the files above again."
+
+
+def test_a_load_that_fails_says_why_on_a_line_of_its_own(pack):
+    (pack / "images.tsv").write_text("one\ttag\tlayers\n")
+    folder = pack.parent / "bin"
+    folder.mkdir()
+    (folder / "docker").write_text("#!/bin/sh\n[ $1 = info ] || { echo no space left >&2; exit 1; }\n")
+    (folder / "docker").chmod(0o755)
+    before = os.environ["PATH"]
+    os.environ["PATH"] = f"{folder}:{before}"
+    try:
+        code, _, lines = shown(pack, "load", "two")
+        (pack / "images").mkdir()
+        (pack / "images/one.tar.gz").write_bytes(b"x")
+        failed = shown(pack, "load")
+        (folder / "docker").write_text("#!/bin/sh\n[ \"$2\" != load ] || { cat > /dev/null; echo a warning >&2; }\n")
+        warned = receive(pack, "load").stderr
+    finally:
+        os.environ["PATH"] = before
+    assert code == 1 and lines[-1] == "ERROR: There is no image two. CONTENTS.md lists them."
+    assert failed[0] == 1 and failed[2] == ["ERROR: Docker did not load images/one. no space left"]
+    assert warned.startswith("a warning\n")
 
 
 def test_an_archive_can_stay_behind(pack, tmp_path):
@@ -226,10 +280,260 @@ def test_a_grype_database_that_cannot_scan_is_refused_before_the_slow_steps(tmp_
     if manifest:
         (folder / "grype-db-manifest.json").write_text(manifest)
     with pytest.raises(testing_pack.Problem, match=message):
-        testing_pack.data_part(tmp_path, tmp_path, tmp_path, ["grype-db"], 1000)
+        testing_pack.check_data(tmp_path, ["grype-db"])
 
 
 def test_a_severity_that_is_not_known_comes_last():
     found = [{"vulnerability": {"id": "CVE-1", "severity": severity, "fix": {"versions": []}},
               "artifact": {"name": "a", "version": "1"}} for severity in ("", "New", "Unknown", "High")]
     assert [row[0] for row in testing_pack.findings(found)] == ["High", "Unknown", "", "New"]
+
+
+@pytest.fixture
+def maker(tmp_path, monkeypatch):
+    """The whole of make(), with small stand-ins for what needs Docker or the internet. `calls` has the slow steps."""
+    calls, images, broken = [], {}, set()
+
+    def slow(name):
+        calls.append(name)
+        if name in broken:
+            raise testing_pack.Problem(f"{name} failed")
+
+    def fake_run(*command, **_):
+        words = [str(word) for word in command]
+        if words[0] == "make":
+            slow("make")
+            images.update({name: f"id-{name}-{len(calls)}" for name, (how, _) in testing_pack.IMAGES.items() if how.startswith("make ")})
+        elif words[:2] == ["docker", "build"]:
+            name = words[words.index("-t") + 1].split("/spt-")[1].split(":")[0]
+            slow(name)
+            images[name] = f"id-{name}-{len(calls)}"
+        elif words[:2] == ["docker", "tag"] and words[2] == testing_pack.argument(testing_pack.IMAGES["native-rocky8"][0], "ROCKY_IMAGE"):
+            images["rockylinux"] = "id-rockylinux"
+
+    def fake_output(*command):
+        if command[:2] == ("git", "status"):
+            return ""
+        if command[0] == "git":
+            return "false" if "--is-shallow-repository" in command else "a" * 40
+        name = command[-1].split("/spt-")[1].split(":")[0]
+        if name not in images:
+            raise testing_pack.Problem("no such image")
+        return images[name] if "--format" in command else json.dumps([{"Id": images[name], "RootFS": {"Layers": [images[name]]}}])
+
+    def reader(version, work, *_):
+        (work / "reader-assets").mkdir()
+        slow("ghidra-reader")
+        images["ghidra-reader"] = f"id-reader-{len(calls)}"
+        shutil.rmtree(work / "reader-assets")
+
+    def prepared(name, scratch=None):
+        def prepare(*given):
+            folder, work = next(p for p in given if isinstance(p, Path)), tmp_path / f"out/.spt-pack-{version}"
+            folder.mkdir()
+            if scratch:
+                (work / scratch).mkdir()  # it refuses a folder that a failed run left
+            slow(name)
+            (folder / "file").write_text(name)
+        return prepare
+
+    def save(command, target, split):
+        slow(f"save-{target.name.split('.')[0]}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        assert not list(target.parent.glob(f"{target.name}*")), "an old part would get into the pack"
+        (target.parent / f"{target.name}.part-000").write_text(" ".join(map(str, command)))
+
+    def reports(version, pack, work, database):
+        (pack / "reports").mkdir()
+        slow("reports")
+        return "2026-12-24"
+
+    version = "one"
+    monkeypatch.setattr(testing_pack, "run", fake_run)
+    monkeypatch.setattr(testing_pack, "output", fake_output)
+    monkeypatch.setattr(testing_pack, "build_reader", reader)
+    monkeypatch.setattr(testing_pack, "fetch_aflpp", lambda folder: folder.mkdir())
+    monkeypatch.setattr(testing_pack, "tools", prepared("tools", "wheels"))
+    monkeypatch.setattr(testing_pack, "rebuild_inputs", prepared("rebuild", "rebuild-in"))
+    monkeypatch.setattr(testing_pack, "fetch_rpms", lambda kind, folder, work, names: prepared("host-setup", "host-in")(folder))
+    monkeypatch.setattr(testing_pack, "save", save)
+    monkeypatch.setattr(testing_pack, "reports", reports)
+    monkeypatch.setattr(testing_pack.shutil, "which", lambda name: name)
+
+    def make(*more, given=("--version", "one")):
+        calls.clear()
+        monkeypatch.setattr(sys, "argv", ["testing_pack.py", "--output", str(tmp_path / "out"), "--data", *given, *more])
+        return testing_pack.main()
+
+    make.calls, make.images, make.broken, make.out = calls, images, broken, tmp_path / "out"
+    return make
+
+
+def whole(folder):
+    return {str(path.relative_to(folder)) for path in folder.rglob("*") if path.is_file()}
+
+
+def test_a_pack_goes_on_after_a_failure_at_any_step(maker, capsys):
+    assert maker() == 0
+    steps, files = list(maker.calls), whole(maker.out / "spt-one")
+    assert len(steps) == len(set(steps)) and {"make", "ghidra-reader", "save-search", "reports"} <= set(steps)
+    assert [path.name for path in maker.out.iterdir()] == ["spt-one"]
+    for position, step in enumerate(steps):
+        shutil.rmtree(maker.out)
+        maker.images.clear()
+        maker.broken.add(step)
+        assert maker() == 1 and maker.calls == steps[:position + 1]
+        assert "The same command goes on from there" in capsys.readouterr().err
+        assert [path.name for path in maker.out.iterdir()] == [".spt-pack-one"], "nothing may look like a whole pack"
+        maker.broken.clear()
+        # Preparing an archive and writing it are one step.
+        again = position - 1 if step in ("save-tools", "save-rebuild", "save-host-setup") else position
+        assert maker() == 0 and maker.calls == steps[again:], step
+        assert whole(maker.out / "spt-one") == files and [path.name for path in maker.out.iterdir()] == ["spt-one"]
+        listed = (maker.out / "spt-one/SHA256SUMS").read_text().splitlines()
+        assert {line.split("  ", 1)[1] for line in listed} == files - {"SHA256SUMS"}
+
+
+def test_an_image_that_is_gone_is_built_again_with_all_that_is_made_from_it(maker):
+    maker.broken.add("reports")
+    assert maker() == 1
+    maker.broken.clear()
+    del maker.images["qa-native"]
+    assert maker() == 0
+    assert maker.calls == ["qa-native", "tools", "save-tools", "rebuild", "save-rebuild", "host-setup", "save-host-setup", "save-qa-native", "reports"]
+
+
+def test_a_stop_while_the_pack_gets_its_name_never_gives_an_empty_one(maker, monkeypatch):
+    assert maker() == 0
+    files = whole(maker.out / "spt-one")
+    shutil.rmtree(maker.out)
+    real = shutil.rmtree
+
+    def stopped(path, *more, **options):
+        if Path(path).name == ".spt-pack-one":
+            raise KeyboardInterrupt
+        real(path, *more, **options)
+
+    monkeypatch.setattr(testing_pack.shutil, "rmtree", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        maker()
+    monkeypatch.setattr(testing_pack.shutil, "rmtree", real)
+    (maker.out / "spt-one").rename(maker.out / "moved")
+    assert maker() == 0 and whole(maker.out / "spt-one") == whole(maker.out / "moved") == files
+
+
+def test_data_that_was_forgotten_can_be_fetched_and_the_run_repeated(maker, tmp_path, capsys):
+    given = ("--version", "one", "--data-dir", str(tmp_path / "sources"))
+    data = tmp_path / "sources/grype-db"
+    assert maker("--data", "grype-db", given=given) == 1 and "Fetch it first" in capsys.readouterr().err
+    data.mkdir(parents=True)
+    (data / "grype-db-manifest.json").write_text(json.dumps({"built": testing_pack.datetime.now(testing_pack.timezone.utc).isoformat()}))
+    maker.broken.add("reports")
+    assert maker("--data", "grype-db", given=given) == 1 and maker.calls[0] == "save-vulnerability-data"
+    maker.broken.clear()
+    assert maker("--data", "grype-db", given=given) == 0 and maker.calls == ["reports"]
+    # Newer data does not join the finished parts.
+    shutil.rmtree(maker.out)
+    maker.broken.add("reports")
+    assert maker("--data", "grype-db", given=given) == 1
+    (data / "more").write_text("new")
+    assert maker("--data", "grype-db", given=given) == 1 and "(data)" in capsys.readouterr().err and maker.calls == []
+
+
+def test_a_run_without_the_data_has_nothing_of_an_archive_that_failed(maker):
+    assert maker() == 0
+    files = whole(maker.out / "spt-one")
+    shutil.rmtree(maker.out)
+    broken = maker.out / ".spt-pack-one/pack/data/vulnerability-data.tar.gz.part-000"
+    broken.parent.mkdir(parents=True)
+    broken.write_text("half")
+    assert maker() == 0 and whole(maker.out / "spt-one") == files
+
+
+def test_parts_of_different_packs_do_not_come_together(maker, capsys):
+    maker.broken.add("reports")
+    assert maker() == 1
+    maker.broken.clear()
+    assert maker("--split", "5M") == 1 and maker.calls == []
+    assert "begun with other values (split)" in capsys.readouterr().err
+    assert maker("--extra-rpm", "zsh") == 1 and maker() == 0
+
+
+def test_a_pack_that_was_begun_yesterday_keeps_its_version(tmp_path):
+    assert testing_pack.unfinished(tmp_path, "a" * 40) is None
+    for name in ("testing-20261226-aaaaaaa", "testing-20261227-bbbbbbb", "mine"):
+        (tmp_path / f".spt-pack-{name}").mkdir()
+    assert testing_pack.unfinished(tmp_path, "a" * 40) == "testing-20261226-aaaaaaa"
+
+
+def test_two_runs_do_not_make_one_pack_together(maker, capsys):
+    import fcntl
+    work = maker.out / ".spt-pack-one"
+    work.mkdir(parents=True)
+    with (work / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert maker() == 1 and "Another run is making this pack" in capsys.readouterr().err
+
+
+def test_the_images_are_scanned_with_a_database_that_stays_out_of_the_pack(maker, tmp_path, monkeypatch, capsys):
+    used, fake = [], testing_pack.reports
+    monkeypatch.setattr(testing_pack, "reports", lambda *given: used.append(given[-1]) or fake(*given))
+    given = ("--version", "one", "--data-dir", str(tmp_path / "sources"))
+    data = tmp_path / "sources/grype-db"
+    data.mkdir(parents=True)
+    assert maker(given=given) == 1 and "no manifest" in capsys.readouterr().err and maker.calls == []
+    now = testing_pack.datetime.now(testing_pack.timezone.utc).isoformat()
+    (data / "grype-db-manifest.json").write_text(json.dumps({"built": now}))
+    assert maker(given=given) == 0 and used == [data]
+    assert not (maker.out / "spt-one/data").exists()
+
+
+@pytest.mark.parametrize("version, text", [("testing-20261227-abcdef0", "Testing build. This is not a release"),
+                                           ("1.0.0-rc.1", "Release candidate 1.0.0-rc.1"), ("1.0.0", "Release 1.0.0")])
+def test_a_pack_says_whether_it_is_a_release(version, text):
+    assert testing_pack.kind(version) == text
+
+
+@pytest.fixture
+def release(tmp_path):
+    pack = tmp_path / "spt-1.0.0-rc.1"
+    for name, text in (("CONTENTS.md", "# Contents\n\nRelease candidate.\n\n## Images\n"), ("spt-pack.sh", "echo started\n"),
+                       ("reports/README.md", "# What is in\n\n| one | 1 |\n"), ("images/one.tar.gz", "x" * 30000)):
+        (pack / name).parent.mkdir(parents=True, exist_ok=True)
+        (pack / name).write_text(text)
+    return pack
+
+
+def release_files(pack, output):
+    return subprocess.run([sys.executable, "-I", ROOT / "scripts/release_files.py", pack, output, "--split", "20000"],
+                          capture_output=True, text=True)
+
+
+def test_the_files_of_a_release_unpack_with_the_commands_of_its_notes(release, tmp_path):
+    made = release_files(release, tmp_path / "out")
+    assert made.returncode == 0, made.stderr
+    output = tmp_path / "out"
+    names = sorted(path.name for path in output.iterdir())
+    assert names[0] == "RELEASE-NOTES.md" and names[1] == "spt-1.0.0-rc.1.sha256" and len(names) >= 4
+    assert all((output / name).stat().st_size <= 20000 for name in names[1:])
+    notes = (output / "RELEASE-NOTES.md").read_text()
+    for name in names[1:]:
+        assert f"`{name}`" in notes and testing_pack.digest(output / name) in notes
+    assert "](.." not in notes and "blob/v1.0.0-rc.1/KNOWN_LIMITATIONS.md" in notes and "### Images" in notes
+    assert "docs/tasks/testing-pack.md#add-the-data-later" in notes
+    block = notes.split("```bash\n", 1)[1].split("```", 1)[0]
+    unpacked = subprocess.run(["bash", "-c", block + "bash spt-pack.sh"], cwd=output, capture_output=True, text=True)
+    assert unpacked.stdout.endswith("started\n"), unpacked.stderr
+    assert whole(output / release.name) == whole(release)
+    (output / "spt-1.0.0-rc.1.tar.part-001").write_text("cut")
+    assert subprocess.run(["bash", "-c", block], cwd=output, capture_output=True).returncode != 0
+
+
+def test_a_release_has_no_vulnerability_data_and_needs_notes(release, tmp_path):
+    (release / "data").mkdir()
+    assert "vulnerability data" in release_files(release, tmp_path / "out").stderr
+    (release / "data").rmdir()
+    other = release.rename(tmp_path / "spt-9.9.9")
+    assert "Write the notes" in release_files(other, tmp_path / "out").stderr
+    assert "not the folder of a release" in release_files(other.rename(tmp_path / "spt-testing-1"), tmp_path / "out").stderr
+    assert not (tmp_path / "out").exists()

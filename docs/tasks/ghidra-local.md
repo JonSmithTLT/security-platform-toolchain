@@ -59,18 +59,19 @@ docker run --rm --pull=never --network=none --read-only \
 Options: `--max-file-mib` (default `128`, max `1024`), `--timeout`
 (up to `14d`, default `0`: no limit), `--heap-mb`,
 [`--cores`](ghidra-verbose-export.md#cpu-cores) (default `half`),
-`--no-analysis`, `--project-dir` (omit for disposable `-deleteProject`),
+`--no-analysis`, `--project-dir` (without it, the project is deleted at the end),
 `--project-name`, `--scratch-dir`, and `--job-id`.
 
 Without `--heap-mb`, Ghidra gets half of the memory that the container can
 use, at least 2048 MiB and at most 31744 MiB.
 See [memory](ghidra-verbose-export.md#memory).
 
-With `docker run -t` you see the step that Ghidra is at, with its percentage
-where Ghidra has one, how long it has taken, and the functions found so far.
+With `docker run -t` you see the steps, how long each has taken, the functions
+found so far, and at the end the outcome with what to do about it. `run-script` also shows
+the last lines that your script printed, or why it failed.
 Without `-t`, stderr has the same as JSON lines, in the form of the
 [heartbeat](ghidra-verbose-export.md#heartbeat) of an export, and stdout has
-only the result. `run-script` shows the step without a percentage.
+only the result.
 
 With a `--timeout`, the scripts and saving get an hour more, and then the job
 stops with an error. A wait for room on a full disk does not count.
@@ -116,10 +117,44 @@ Pass each argument of the script with `--script-arg`.
 - **A script that fails ends the command with exit status 1** and
   `batch_failed`: one that throws, does not compile or cannot be loaded.
   The reason is in `raw/analyzeHeadless.log`.
+  If the message says that the analyzed program is kept in `kept-project` of
+  the output folder, you don't have to
+  [analyze it again](#run-a-script-on-a-saved-program).
 - **Use Java.** A `.py` script always fails that way, because the image
   does not have PyGhidra.
 - Only the named file is copied. For helper classes or several scripts,
   [run Ghidra directly](../../MIGRATING-1.0.md#run-your-own-ghidra-script).
+
+### Run a script on a saved program
+
+`run-script` analyzes the program each time. To try a corrected script on the
+program that a failed run kept, start Ghidra directly:
+
+```bash
+docker run --rm --pull=never --network=none --read-only \
+  --user "$(id -u):$(id -g)" --cap-drop=ALL \
+  --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \
+  -e HOME=/tmp -e JAVA_TOOL_OPTIONS=-Duser.home=/tmp \
+  -v "$PWD/scripts:/scripts:ro,Z" \
+  -v "$PWD/out:/artifacts:rw,Z" \
+  --entrypoint /opt/ghidra/support/analyzeHeadless \
+  "$image" /artifacts/kept-project spt-local -process program \
+  -noanalysis -readOnly -scriptPath /scripts -postScript MyScript.java
+```
+
+`spt-local` is the `--project-name` of the failed run, and `program` is the
+file name of the program. Arguments of the script go after its name. Run it as
+the same user. The output is on the terminal, and Ghidra writes no SPT
+results. It also exits 0 when the script fails, so look for `SCRIPT ERROR`.
+
+- **`-readOnly`** saves no change that the script makes. A change that the
+  failed script made before it stopped is already in the kept project.
+- **The next run that keeps its program replaces `kept-project`.** Copy it
+  first if you still need it. No other run changes it, and
+  `artifact-manifest.json` does not list it. Delete it when you are done.
+- **With `--project-dir`** the program is in that folder instead, also after a
+  failure. A second `analyze` or `run-script` of the same program into the same
+  project is refused, but the command above works with that folder.
 
 ## Local-only `headless` and `bridge`
 
@@ -181,8 +216,10 @@ let Ghidra analyze it, save it and close the project.
 - **A full disk:** when the disk has no room for the finished project,
   `analyze` says how much it needs and waits. Make room, and it goes on. With
   `run-script` or `--no-analysis` it fails instead, and says so.
-- **A project of an older Ghidra:** open each program in Ghidra 12.2, let
-  Ghidra convert it, and save it. Or make the project again with `analyze`.
+- **A project of an older Ghidra:** the reader opens it, and says
+  `converted: true`. Ghidra 12.2 converts each program in memory every time,
+  which can take minutes for a large one. To do it only once, open the program
+  in Ghidra 12.2 and save it.
 
 ### Start the session
 
@@ -296,7 +333,6 @@ a server. After you change the project in Ghidra, start a new session.
 |---|---|
 | `PATH_NOT_FOUND` | The project has no such folder or program. Use the paths from `browse`. |
 | `NOT_A_PROGRAM` | The path is a folder, a link or another kind of file. |
-| `PROGRAM_NEEDS_UPGRADE` | An older Ghidra saved this program, and Ghidra 12.2 converts it when it opens it. Open it in Ghidra 12.2, save it and close the project. The other programs stay open. |
 | `PROGRAM_RENAMED` | The file has another name than the program in it. This comes from **Rename**, **Save As** or a copy in the same folder. Right-click the file in Ghidra, choose **About Program**, and rename the file to the **Program Name** you see there. If that name is taken, move the file to a folder of its own first. Or import the program again under the new name. The other programs stay open. |
 | `UNSAFE_WORKING_COPY` | The program is no longer as it was saved. The session has ended. Start a new one, and do not use the last answer. Your project is not changed. |
 | `INCONSISTENT_RESULT` from `browse` | A name in this folder can have a character that the reader refuses, such as a no-break space. No program of the folder opens then. Move that file to a folder of its own. |

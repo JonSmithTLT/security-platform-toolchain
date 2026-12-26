@@ -13,16 +13,20 @@ on:
       - .github/ci/qualify-reader.sh
       - .github/ci/qualify-reader-globals.sh
       - .github/ci/qualify-reader-server.sh
+      - .github/ci/see.sh
       - catalog/versions/ghidra-reader.json
       - commands/cores.py
       - commands/ghidra_reader/**
       - commands/listing_client.py
       - commands/mcp_http.py
+      - commands/replay_command.py
       - commands/server_state.py
       - commands/spt_settings.py
       - common/emit-artifact-manifest.py
       - common/emit-job-report.py
+      - common/result_screen.py
       - common/spt_export.py
+      - common/terminal_ui.py
       - common/write_export.py
       - docs/contributing/evidence-export.md
       - docs/contributing/ghidra-results.md
@@ -30,6 +34,8 @@ on:
       - docs/tasks/ghidra-*.md
       - docs/tasks/linux-container-access.md
       - tests/containers/local_session.py
+      - tests/containers/caught.cc
+      - tests/containers/misread.c
       - examples/ghidra-reader/settings.c
       - examples/ghidra-reader/temperature.c
       - tests/fixtures/global-struct/**
@@ -39,6 +45,7 @@ on:
       - common/terminal_ui.py
       - mcp-servers/compose.yml
       - mcp-servers/ghidra_login.py
+      - mcp-servers/person.py
       - mcp-servers/setup.py
       - tests/containers/change_ghidra_package.py
       - tests/containers/check_ghidra_login.py

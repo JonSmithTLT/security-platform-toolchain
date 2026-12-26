@@ -37,7 +37,7 @@ A fault that shows up in real use comes before everything here.
 
 **Next**
 
-5. **Smaller updates:** a [testing pack](docs/tasks/testing-pack.md#move-to-a-newer-pack)
+5. **Smaller updates:** an [SPT pack](docs/tasks/testing-pack.md#move-to-a-newer-pack)
    with only what changed, shared image layers stored once, and a setup that
    upgrades in place.
 6. **A skill that finds a project's own build and test commands,** for projects
@@ -46,15 +46,24 @@ A fault that shows up in real use comes before everything here.
    `qa-native` gives only a count of edges, and `qa-protocol` measures no coverage.
 8. **Ghidra:** open two programs with the same file name at once, export C++
    virtual tables, and analyze raw firmware, for which `analyze` can't be told
-   the processor or the load address.
+   the processor or the load address. An option for `export-verbose` to try the
+   functions that ran out of time once more by itself, at the end and with a
+   longer limit. Today that takes a second command,
+   [`--fill-gaps`](docs/tasks/ghidra-verbose-export.md#fill-the-gaps-of-an-export).
 9. **C and C++ libraries copied into a project:** the dependency scan does not see
    them. For C and C++ it reads only `conan.lock`.
+10. **Keep results that did not change.** A proposal, not decided. An export of
+    a new build or server revision decompiles every function again, a protocol
+    campaign starts at its first case after any edit of its script, source
+    tracing reads the whole project again for each commit, and `cppcheck` and
+    `clang-tidy` check every file again. A stop during a Ghidra analysis loses
+    the analysis, and `run-script` can't use a project that has one.
 
 **Later**
 
-10. **Search by meaning,** and search in PDF files and Confluence.
-11. **Windows without WSL.**
-12. **Upkeep:** sign the testing pack (see [below](#commands-that-need-a-fix)),
+11. **Search by meaning,** and search in PDF files and Confluence.
+12. **Windows without WSL.**
+13. **Upkeep:** sign the SPT pack (see [below](#commands-that-need-a-fix)),
     make the GitHub checks faster, and let `replay` and `fixtures --mode minimise`
     use several cores.
 
@@ -66,7 +75,7 @@ A fault that shows up in real use comes before everything here.
   runs as root. It does not check files or their permissions.
 
 Never shown to work: a build that gives the same image twice, and signing. The
-[testing pack](docs/tasks/testing-pack.md) has checksums and a scan report for each
+[SPT pack](docs/tasks/testing-pack.md) has checksums and a scan report for each
 image, but no signature. Before anyone signs with `cosign`, check whether it
 would write to its public log.
 

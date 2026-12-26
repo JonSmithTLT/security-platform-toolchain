@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import re
+import select
+import subprocess
 import sys
+import termios
+import time
 from pathlib import Path
 
 import pytest
@@ -20,6 +26,7 @@ for folder in (ROOT / "commands", ROOT / "tests/containers"):
 import live_screen  # noqa: E402
 import qa_tools  # noqa: E402
 from qualify_qa import screen  # noqa: E402
+from test_native_screen import full_terminal  # noqa: E402
 from test_terminal_ui import in_terminal  # noqa: E402
 
 AFL = {"state": "running", "elapsed_seconds": 100.0, "exec_count": 1234567, "execs_per_second": 9400.4, "crash_count": 0, "hang_count": 0,
@@ -494,6 +501,53 @@ beats.emit(state="completed", elapsed_seconds=2.0)
 '''
     shown, same = in_terminal(script, str(tmp_path), typed=b"\x1a", after="ready")
     assert same and shown.endswith("ended\r\n")
+
+
+@pytest.mark.parametrize("term", ["xterm-256color", "dumb"])
+def test_a_terminal_that_nobody_reads_costs_no_results(tmp_path, term):
+    """As on a computer that sleeps for hours: the campaign goes on, ends, and has its results in the files."""
+    script = re.sub("print.*", "", RUN).replace("import qa_tools\n", "import qa_tools\nqa_tools.take_screen()\n") + '''
+signal.signal(signal.SIGTERM, lambda *_: qa_tools.say_stopping())
+began = time.monotonic()
+for step in range(1, 40):
+    beats.emit(state="running", elapsed_seconds=step * 300.0, exec_count=step * 1000)
+    qa_tools.say(f"line {step} " + "x" * 200)
+    time.sleep(0.05)
+os.kill(os.getpid(), signal.SIGTERM)
+# Pictures wait for the terminal, so they do not pile up in the memory.
+waiting = sum(map(len, qa_tools.screen.lines))
+beats.emit(state="cancelled", elapsed_seconds=12000.0)
+progress.close()
+(Path(sys.argv[1]) / "result.txt").write_text(f"{time.monotonic() - began < 10} {waiting < 20000}")
+qa_tools.give_screen()
+qa_tools.say("THE SUMMARY")
+'''
+    ours, theirs = full_terminal()
+    process = subprocess.Popen([sys.executable, "-c", script, str(tmp_path)], stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True,
+                               preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0), env=os.environ | {"TERM": term, "LC_ALL": "C.UTF-8"})
+    os.close(theirs)
+    try:
+        end = time.monotonic() + 15
+        while not (tmp_path / "result.txt").is_file() and process.poll() is None and time.monotonic() < end:
+            time.sleep(0.05)
+        assert (tmp_path / "result.txt").read_text() == "True True"
+        assert json.loads((tmp_path / "heartbeat.json").read_text())["finished"] is True
+        time.sleep(0.3)
+        assert process.poll() is None  # the rest waits for a reader
+        shown = b""
+        while select.select([ours], [], [], 10)[0]:
+            try:
+                shown += os.read(ours, 65536)
+            except OSError:
+                break
+        assert process.wait(10) == 0
+    finally:
+        process.kill()
+        process.wait()
+        os.close(ours)
+    after = shown.decode().rpartition("\x1b[?1049l")[2]
+    assert after.index("line 1 ") < after.index("line 39 ") < after.index("THE SUMMARY")
+    assert ("Stopping, and saving" in after) == (term == "dumb") and ("\x1b[?1049h" in shown.decode()) == (term != "dumb")
 
 
 def test_a_fault_of_the_dashboard_leaves_the_table(tmp_path):

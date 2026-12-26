@@ -329,7 +329,7 @@ builder (`DOCKER_BUILDKIT=0`) cannot read its `RUN --mount` lines.
 make native-rocky8
 ```
 
-To move the image, [make a testing pack](testing-pack.md#make-a-pack). Keep the
+To move the image, [make an SPT pack](testing-pack.md#make-a-pack). Keep the
 previous one to roll back. After each change to the image or the project's
 presets, run [its checks](#check-the-image).
 

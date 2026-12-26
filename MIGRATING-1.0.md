@@ -235,7 +235,7 @@ fields your scripts read, because the file jobs write their own reports.
 `fuzzing`, `crash-triage`, `replay-runner` and `corpus-tools` are no longer
 built. One Rocky Linux 8 image, `qa-native`, does their
 work. `make qa-native` builds it on a connected host, and the
-[testing pack](docs/tasks/testing-pack.md) carries it to an offline one. The
+[SPT pack](docs/tasks/testing-pack.md) carries it to an offline one. The
 commands below use a shorter name for it:
 
 ```bash
@@ -379,7 +379,7 @@ not have it. A harness for libFuzzer runs under AFL++ or libFuzzer instead.
 
 `protocol-fuzzing` is no longer built. The Rocky Linux 8 image `qa-protocol`
 does its work. `make qa-protocol` builds it on a connected host, and the
-[testing pack](docs/tasks/testing-pack.md) carries it to an offline one. The
+[SPT pack](docs/tasks/testing-pack.md) carries it to an offline one. The
 commands below use a shorter name for it:
 
 ```bash
@@ -430,7 +430,7 @@ Linux 8.10, which has the same shared scripts, user and entrypoint:
 `c-cpp-analysis`, `coverage-tools` and `harness-builder` are no longer built.
 One Rocky Linux 8 image, `native-rocky8`, does their work, and also builds
 and tests your project. `make native-rocky8` builds it on a connected host, and the
-[testing pack](docs/tasks/testing-pack.md) carries it to an offline one. The
+[SPT pack](docs/tasks/testing-pack.md) carries it to an offline one. The
 commands below use a shorter name for it:
 
 ```bash
@@ -482,7 +482,7 @@ What changes:
 `ghidra-base`, `ghidra-exporter` and `ghidra-mcp` are no longer built. One
 Rocky Linux 8 image, `ghidra-reader`, does their work with Ghidra 12.2 and
 Java 25. The old images had Ghidra 12.0.4 and Java 21. The
-[testing pack](docs/tasks/testing-pack.md) carries it, and
+[SPT pack](docs/tasks/testing-pack.md) carries it, and
 `make ghidra-reader` [builds it](docs/tasks/ghidra-reader.md#build-it).
 A copy of an old image that you changed at your site keeps working. SPT no
 longer builds the images that it starts from, so keep those too.
@@ -644,7 +644,7 @@ because they no longer worked. Keep the v0.1.2 media if you need one.
 | Image `spt-dependency-review`, and the CVE index: `make cve-index`, `make cve-index-smoke`, `make cve-api` | [`run-osv-scanner` and `run-image-scanner`](docs/images/scanners.md), which compare versions and not only names |
 | `make bundle`, `make load-bundle`, `make verify-offline` and every `make release-…` command | [`make testing-pack`](docs/tasks/testing-pack.md) |
 | The checks `scripts/qualify…py`, the smoke scripts and the test programs in `examples/` | [`tests/containers/`](tests/containers/README.md) and `tests/fixtures/`. `make functional-smoke`, `make frontend-npm-smoke` and `make test-normalizers` work as before |
-| `make data-bundle`, `data-bundle-sanitized`, `data-delta-bundle` and `data-bundle-sign` | The testing pack carries the Grype and OSV databases in a folder of their own |
+| `make data-bundle`, `data-bundle-sanitized`, `data-delta-bundle` and `data-bundle-sign` | The SPT pack carries the Grype and OSV databases in a folder of their own |
 | Data from NVD, CWE, CAPEC, ATT&CK, CISA KEV, EPSS, the GitHub advisories and vendors | None. Only the CVE index and the old data bundle read it. OSV has the GitHub advisories |
 | `make pipeline-…` and the examples in `examples/{pipelines,jenkins,cron,docker-compose,mcp}` | Start an image from your own CI as [its page](docs/images/README.md) shows. For agents, use the [always-running servers](docs/tasks/mcp-servers.md) |
 | Python wheel groups other than `core-python` | Download the packages with pip on a connected machine |
@@ -752,7 +752,7 @@ finish running exports with the old image first.
 | glibc on the receiving machine | 2.17 or newer | 2.28 or newer, such as Rocky Linux 8 |
 | `reporting` | Revision 1 or 2 | Revision 3, with wheels for 3.12 |
 | File job components | Need `reporting` 1 or 2 | Each has a higher revision (`report-directory` 11, the others 4) and needs `reporting` 3 |
-| `documents`, `qa-checks`, `candidate-lookup`, `saved-jobs`, `source-search`, `ghidra-reader`, `frontend-build`, `frontend-browser`, `runtime-wheels`, `research-wheels`, `rag-wheels` | Components of their own | Gone. The images travel in the [testing pack](docs/tasks/testing-pack.md) |
+| `documents`, `qa-checks`, `candidate-lookup`, `saved-jobs`, `source-search`, `ghidra-reader`, `frontend-build`, `frontend-browser`, `runtime-wheels`, `research-wheels`, `rag-wheels` | Components of their own | Gone. The images travel in the [SPT pack](docs/tasks/testing-pack.md) |
 | Type of `.md`, `.rst` and `.js` files in a `manifest.json` | Depended on the Python version and the machine | Always `text/markdown`, `text/x-rst` and `text/javascript` |
 
 - **Install Python 3.12 first.** On Rocky Linux 8, install the `python3.12`

@@ -170,7 +170,7 @@ you remove them. Give the name of the server and not `localhost`, because that
 means the container itself.
 
 `spt-ghidra` takes up to 7 GB of memory, 3 GB of it for Java.
-[Give it more](#give-a-server-more-memory) for large programs.
+[Give it more](#give-a-server-more-memory-or-cores) for large programs.
 
 - **Each client has its own programs**, up to four from one repository, and
   sees and closes only those. The agents of one session share them. A
@@ -178,9 +178,11 @@ means the container itself.
   shares its programs with all other clients that do not.
 - **Calls run one after the other**, and clients take turns. A call that
   waits longer than 45 seconds gets `BUSY`. If an agent stops a call that
-  waits, it is dropped. One that already runs ends as usual.
+  waits, it is dropped. One that already runs goes on.
 - **`STILL_WORKING`** comes after 100 seconds, with what the call does now. The
-  work goes on. The agent makes the same call again and gets the result.
+  work goes on, for hours if needed. The agent makes the same call again and
+  gets the result. If nobody asks for it for 10 minutes and another call
+  waits, the server ends it and starts Ghidra again.
 - **Ghidra has six programs open at a time.** The one that nobody used for
   the longest time makes room and comes back when it is needed. Two
   programs with the same file name, such as two versions, also take turns.
@@ -205,7 +207,7 @@ to do. The server tries again by itself, after a refused login only every 5
 minutes so that the account is not locked. To give it a new
 password, run `python3.12 mcp-servers/ghidra_login.py`.
 
-## Give a server more memory
+## Give a server more memory or cores
 
 Run the setup again with the same options as before and one of these. The value
 is kept for later setups.
@@ -215,6 +217,10 @@ is kept for later setups.
 | `--source-memory-mb` | 8192 | `trace_source` answers `TRACE_LIMIT`. It reads up to one hundredth of this in C code |
 | `--search-memory-mb` | 3072 | `spt-search` ends while it indexes a very large export |
 | `--ghidra-heap-mb` | 3072 | `spt-ghidra` runs out of memory with large programs. This is Java's part, at most 32768. The container gets 4096 more |
+
+`spt-ghidra` uses half of the machine's cores. `--ghidra-cores` takes a number,
+`half` or `all`. Several cores help with searches of a whole program for its
+decompiled code or numbers, not with opening a program: Ghidra does that with one.
 
 An export that failed three times is not tried again by itself, also with more
 memory. Send its folder to `/v1/import`, as in

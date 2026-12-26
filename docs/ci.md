@@ -253,11 +253,32 @@ check, install Docker, load, test, start the MCP servers, add a package to the
 build image, and rebuild three images. The summary of the run lists the sizes.
 
 With `keep`, a run by request keeps the pack for 5 days. The repository is
-public, so anyone with a GitHub account can then download it.
+public, so anyone with a GitHub account can then download it. If the install
+fails, the run is red and keeps the pack as `spt-testing-pack-INSTALL-FAILED`:
+do not use that one before you know why.
 
 Run the same check on a pack of your own with
 `bash .github/ci/qualify-testing-pack.sh FOLDER`, as a user with access to
 Docker, on a machine that allows privileged containers.
+A pack without the vulnerability data also needs the folder with the fetched data, as a second argument.
+
+### Make a release
+
+1. Write its notes in `docs/releases/vVERSION.md`, and merge them. In
+   [the first ones](releases/v1.0.0-rc.1.md), the first block of commands checks and unpacks the
+   files, because the check below runs it.
+2. Run all [qualification workflows](#nightly-qualification) on `main`. They must be green.
+3. Run the Testing pack workflow on `main` with `version`, such as `1.0.0-rc.1`. It
+   packs without the vulnerability data and splits the pack into files below
+   GitHub's limit of 2 GiB, with `scripts/release_files.py`. Then it unpacks and installs those files, as
+   the notes say. Last, it makes a draft of the release with the notes, the checksums and
+   the contents of the pack.
+4. Read the draft on the releases page. Only people who can write to the repository see it.
+   **Publish release** makes the tag and shows it to everyone. A version that people downloaded never
+   changes: a fix gets the next number.
+
+On another branch the draft is called a rehearsal. Delete it when you are done. As with
+`keep`, anyone with a GitHub account can download the files of the run for 5 days.
 
 ## Nightly qualification
 

@@ -9,6 +9,7 @@ import contextlib
 import os
 import re
 import select
+import signal
 import sys
 import textwrap
 import threading
@@ -18,7 +19,7 @@ from pathlib import Path
 import replay_command as mounts
 import terminal_ui as ui
 
-AMOUNT = re.compile(r"([\d,]+) of (?:about )?([\d,]+)\b")
+AMOUNT = re.compile(r"(\d[\d,]*) of (about )?(\d[\d,]*)\b")
 ROWS = 8  # of one list. The files have all of it.
 
 
@@ -36,12 +37,16 @@ class Terminal:
         self.lock = threading.Lock()
         self.change = threading.Condition(self.lock)
         self.lines, self.newest, self.thread, self.ending = [], "", None, False
+        self.asked = ""  # what a signal handler wants to say
+        self.writing_now = False
 
     def __getattr__(self, name):
         # isatty, fileno and encoding, for terminal_ui
         return getattr(sys.stderr, name)
 
     def start(self):
+        if self.thread is not None:  # The job has done it already.
+            return
         try:
             place = sys.stderr.fileno()
         except (OSError, ValueError, AttributeError):  # the last one: there is no stderr
@@ -76,7 +81,7 @@ class Terminal:
             with self.writing:
                 self.thread = None
             # What came after a stop during an earlier finish(), when the thread had already ended.
-            left, self.lines = "".join(self.lines), []
+            left, self.lines, self.asked = "".join(self.lines) + self.asked, [], ""
             if left:
                 with contextlib.suppress(OSError):
                     print(left, end="", file=sys.stderr, flush=True)
@@ -106,6 +111,18 @@ class Terminal:
             self.newest = text
             self.change.notify()
 
+    def ask(self, text):
+        """write() for a signal handler, which must not take the lock: the code that it interrupts can have it."""
+        if self.thread is None:
+            with contextlib.suppress(OSError):
+                os.write(2, text.encode())
+        else:
+            self.asked = text
+
+    def busy(self):
+        """Whether the terminal has not yet taken all of it. A picture that comes often can then wait."""
+        return self.thread is not None and bool(self.lines or self.newest or self.asked or self.writing_now)
+
     def _write(self, writing, place, encoding, errors):
         try:
             self._write_all(place, encoding, errors)
@@ -116,10 +133,12 @@ class Terminal:
         gone = False
         while True:
             with self.lock:
-                while not (self.lines or self.newest or self.ending):
+                self.writing_now = False
+                while not (self.lines or self.newest or self.asked or self.ending):
                     self.change.wait(1)  # A stop during notify() can lose it, so look again now and then.
-                text = "".join(self.lines) + self.newest
-                self.lines, self.newest = [], ""
+                asked, self.asked = self.asked, ""
+                text = "".join(self.lines) + asked + self.newest
+                self.lines, self.newest, self.writing_now = [], "", True
                 if not text:
                     return
             data = text.encode(encoding, errors)
@@ -154,6 +173,29 @@ def cut(text, room):
     return ui.cut(str(text), room, sys.stderr)
 
 
+def fit(text, room, gap=0):
+    """The text in a column of this many cells, with at least so many of them empty at its end."""
+    text = cut(text, room - gap)
+    return text + " " * (room - ui.cells(text))
+
+
+def whole_numbers(text, room):
+    """The text, shortened if it must be, without a part of a number at its end: that would be a wrong one."""
+    text = cut(text[:4 * room + 200], 2000)
+    if ui.cells(text) <= room:
+        return text
+    kept = cut(text, room)[:-1]
+    if re.fullmatch(r"[\d.,]+", kept) and text[len(kept)] == " ":
+        return kept
+    if re.search(r"\d[.,]?$", kept) and re.match(r"[.,]?\d", text[len(kept):]):
+        kept = kept.rstrip("0123456789.,")
+    kept = kept.rstrip()
+    if kept:
+        return kept + sign("more")
+    number = re.match(r"(\d+([.,]\d+)*)?", text)[0]
+    return number if len(number) <= room else ""
+
+
 def sign(name):
     return ui.sign(name, sys.stderr)
 
@@ -177,7 +219,7 @@ def took(seconds):
 # The pieces of a screen
 
 def title(text, about=""):
-    out(f"  {paint(cut(text, width() - 4), 'bold')}" + (f"  {paint(cut(about, width() - len(text) - 6), 'dim')}" if about else ""))
+    out(f"  {paint(cut(text, width() - 4), 'bold')}" + (f"  {paint(cut(about, width() - ui.cells(text) - 6), 'dim')}" if about else ""))
 
 
 def band(role, text, beside=""):
@@ -186,7 +228,7 @@ def band(role, text, beside=""):
     text = cut(f" {text} ", room)
     beside = f"{beside} " if beside and len(text) + len(beside) + 2 <= room else ""
     out()
-    out("  " + paint(text + " " * (room - len(text) - len(beside)) + beside, role, "bold", "reverse"))
+    out("  " + paint(text + " " * (room - ui.cells(text) - ui.cells(beside)) + beside, role, "bold", "reverse"))
     out()
 
 
@@ -223,30 +265,46 @@ class Progress:
         self.name, self.text, self.started, self.turn, self.drawn = "", "", 0.0, 0, False
         self.next = 0.0  # when to say again how far it is, where a line can't change in place
         self.wrong, self.failed = False, False  # An error in this step, and an error at all.
+        self.stopped = False  # Someone ended it, so the step at work did not fail.
         self.plan = []  # The steps to come, by the names that they will have.
         self.due = 0.0  # when to draw the step again
+        self.below = []  # What else to know while the step works. It goes away with the step.
 
     def begin(self, name):
         self.end()
-        self.name, self.text, self.started, self.next, self.due = name, "", time.monotonic(), 2.0, 0.0
+        self.name, self.text, self.below = name, "", []
+        self.started, self.next, self.due = time.monotonic(), 2.0, 0.0
         self.plan = self.plan[self.plan.index(name) + 1:] if name in self.plan else self.plan
 
     def line(self, mark, role, name_role=()):
         """One step: mark is "spin" for the one at work, or how it ended."""
         first = min(36, width() // 2)
-        seconds = took(time.monotonic() - self.started)
-        room = width() - first - 14
+        # Two cells before the time, also after ten hours.
+        seconds = f"{'  ' + took(time.monotonic() - self.started):>8}"
+        room = width() - first - 6 - len(seconds)
         found, text = AMOUNT.search(self.text) if mark == "spin" else None, self.text
         bar = ""
-        if found and room >= 40:
-            done, total = (int(number.replace(",", "")) for number in found.groups())
+        # The count matters most, then its share, then the bar.
+        # A text that goes on after the count needs one more cell, for the sign that it was cut.
+        whole = found.end() + (found.end() < len(text)) if found else 0
+        if found and room >= whole + 7:
+            done, total = (int(number.replace(",", "")) for number in found.group(1, 3))
             if total:
-                share, line = min(done / total, 1), sign("line")
-                bar = paint(line * round(share * 14), "accent") + paint(line * (14 - round(share * 14)), "dim") + " "
-        room -= 15 if bar else 0
+                # Rounded down, so that 100 is all of it. What is only about the total never says that.
+                percent, line = min(100 * done // total, 99 if found[2] else 100), sign("line")
+                bar = paint(f"{percent:>3} %", "bold") + "  "
+                room -= 7
+                if room >= max(whole + 15, 33):
+                    full = 14 * percent // 100
+                    rest = line * (14 - full)
+                    # Without colors, what is still to do would look like what is done.
+                    rest = " " * len(rest) if paint(rest, "dim") == rest else paint(rest, "dim")
+                    bar = paint(line * full, "accent") + rest + " " + bar
+                    room -= 15
+        text = whole_numbers(text, max(room, 1))
         shape = sign("spin")[self.turn % len(sign("spin"))] if mark == "spin" else sign(mark)
-        name, text = f"{cut(self.name, first - 2):<{first}}", f"{cut(text, max(room, 1)):<{max(room, 1)}}"
-        return f"  {paint(shape, role)} {paint(name, *name_role) if name_role else name}{bar}{paint(f'{text}{seconds:>8}', 'dim')}"
+        name, text = fit(self.name, first, 2), fit(text, max(room, 1))
+        return f"  {paint(shape, role)} {paint(name, *name_role) if name_role else name}{bar}{paint(f'{text}{seconds}', 'dim')}"
 
     def draw(self):
         if not self.name:
@@ -263,7 +321,10 @@ class Progress:
             age = time.monotonic() - self.started
             self.due = time.monotonic() + (0 if age < 60 else 1 if age < 3600 else 5)
             self.turn, self.drawn = self.turn + 1, True
-            coming = [paint(f"  {sign('dot')} {cut(name, width() - 5)}", "dim") for name in self.plan]
+            # What belongs to the step hangs below it. It is neither in the column nor in the color of the steps to come.
+            coming = [f"    {paint(sign('last' if text is self.below[-1] else 'branch') + sign('line'), 'accent')} {cut(text, width() - 8)}"
+                      for text in self.below]
+            coming += [paint(f"  {sign('next')} {cut(name, width() - 5)}", "dim") for name in self.plan]
             if len(coming) + 2 > ui.size(sys.stderr).lines:
                 coming = []
             # The cursor goes back up to the line of this step, so that the next one is drawn over all of it.
@@ -274,5 +335,77 @@ class Progress:
         """good says whether the command went on or ended well. An error in this step or an earlier one says more."""
         if self.name:
             mark = "bad" if self.wrong or not good and not self.failed else "good"
+            mark = "warn" if self.stopped and not self.wrong else mark
             out(("\r\x1b[J" if self.drawn else "") + self.line(mark, mark))
             self.name, self.drawn, self.wrong = "", False, False
+
+
+@contextlib.contextmanager
+def held():
+    """A signal waits until the end of this."""
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM))
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+class Live:
+    """The screen of a command while it works: its name, what it works on, and its steps, drawn by a thread of its own."""
+
+    DRAW_SECONDS = 0.1
+
+    def __init__(self, name, about=""):
+        self.name, self.about = name, about
+        self.progress, self.window = Progress(), ui.window(name, SCREEN)
+        self.lock, self.ended, self.thread, self.open = threading.Lock(), threading.Event(), None, False
+
+    def look(self):
+        """Find out how far the step is. It is called now and then, with the lock."""
+
+    def start(self, place=""):
+        # Half a screen can't be closed.
+        with held():
+            self.open = True
+            SCREEN.start()
+            with contextlib.suppress(OSError):
+                self.window.__enter__()
+            with contextlib.suppress(OSError):
+                ui.heading(self.name.upper() + (f"  {place}" if place else ""), stream=SCREEN)
+            if self.about:
+                out("  " + paint(cut(self.about, width() - 3), "dim"))
+            out("\x1b[?25l", end="")
+            thread = threading.Thread(target=self._draw, daemon=True)
+            with contextlib.suppress(RuntimeError):  # Without room for a thread, the steps come when they end.
+                thread.start()
+                self.thread = thread
+            # Whatever ends the command, the terminal gets its cursor back.
+            atexit.register(self.leave)
+
+    def _draw(self):
+        turn = 0
+        while not self.ended.wait(self.DRAW_SECONDS):
+            with self.lock:
+                if turn % 5 == 0:
+                    self.look()
+                self.progress.draw()
+            turn += 1
+
+    def close(self, good):
+        """The last step has ended."""
+        self.ended.set()
+        if self.thread is not None:
+            self.thread.join()
+            self.thread = None
+        with self.lock:
+            self.look()
+            self.progress.end(good)
+
+    def leave(self):
+        """Give the terminal back."""
+        self.close(False)
+        if self.open:
+            self.open = False
+            out("\x1b[?25h", end="")
+            with contextlib.suppress(OSError):
+                self.window.__exit__(None, None, None)

@@ -23,7 +23,7 @@ To fuzz a function or a program that reads a file, take
 
 ## Get it
 
-From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
+From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 
 ```bash
 bash spt-pack.sh load qa-protocol

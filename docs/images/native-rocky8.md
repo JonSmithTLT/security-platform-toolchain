@@ -21,7 +21,7 @@ To run the fuzzing itself, take [qa-native](qa-native.md).
 
 ## Get it
 
-From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
+From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 
 ```bash
 bash spt-pack.sh load native-rocky8
@@ -41,7 +41,7 @@ docker build -f images/native-rocky8/Dockerfile \
 
 This builds a small sample project and runs its two tests, in a few seconds.
 Paste it in the repository folder, which is
-`~/spt` if you used the [testing pack](../tasks/testing-pack.md#load-it).
+`~/spt` if you used the [SPT pack](../tasks/testing-pack.md#load-it).
 
 ```bash
 try=~/spt-try/native-rocky8

@@ -25,7 +25,7 @@ To search many exported programs at once, add them to
 
 ## Get it
 
-From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
+From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 
 ```bash
 bash spt-pack.sh load ghidra-reader
@@ -99,7 +99,7 @@ docker run -t --rm --network none --user "$(id -u):$(id -g)" \
 
 ## Read the result
 
-With `-t`, the end is a table of what was exported. Without it, the last line
+With `-t`, the end shows what was exported and what is missing. Without it, the last line
 is the outcome as JSON. Exit code 0 comes with `"status": "ok"`, and any
 other with `"status": "error"` and a `code` and `message`.
 
@@ -109,6 +109,9 @@ other with `"status": "error"` and a `code` and `message`.
 | `records/function-*.jsonl` | One line for each function: its C, instructions, callers, callees and strings |
 | `records/data_type-*`, `global-*`, `string-*`, `memory-*` | The same for types, globals, strings and the program's bytes |
 | `logs/` | What Ghidra said |
+
+Before you rely on it, run `check-export /artifacts/MY_PROGRAM`: it says which functions have
+[no C that can be trusted](../tasks/ghidra-verbose-export.md#see-what-an-export-really-contains).
 
 [All fields](../tasks/ghidra-verbose-export.md#what-the-export-contains) are in the guide.
 

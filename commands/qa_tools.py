@@ -173,7 +173,7 @@ MAX_RUNTIME_ERRORS = 50
 SHELL_CHARACTER = re.compile(r"""^[~#]|[\s'"`$&|;<>()*?\[\]{}\\]""")
 HANG_REPORT_SECONDS = 8  # to print the stack of a program that hangs. A stop has to wait for it
 LONE_CHECK_SECONDS, LONE_HANG_SECONDS = 4, 10  # a stop has to wait for it
-LIBFUZZER_CRASHING = "libfuzzer-crashing"  # in a state directory: inputs that this build crashes with
+LIBFUZZER_CRASHING = "libfuzzer-crashing"  # in a state directory or raw/: inputs that this build crashes with
 SEED_CHECK_SECONDS = {"afl": 1, "libfuzzer": 10}
 # How many of the inputs that fail this check get a finding of their own. fuzz-campaign.json lists them all.
 MAX_REJECTED_FINDINGS = 50
@@ -579,22 +579,61 @@ def say_stopping() -> None:
     if board is not None:
         board.stopping()
         return
+    if screen is not None:
+        screen.ask(STOPPING)
+        return
     with contextlib.suppress(OSError):
         os.write(2, STOPPING.encode())
 
 
 # The live_screen.LiveProgress that has the terminal now, if one has.
 dashboard: Any = None
+# result_screen.SCREEN while a job works: what it writes to stderr never waits for whoever should read it.
+screen: Any = None
+
+
+def take_screen() -> None:
+    """From here on, a terminal that nobody reads can't hold up the job: say() leaves the writing to a thread."""
+    global screen
+    if screen is not None or sys.stderr is None:
+        return
+    common = str(Path(__file__).resolve().parents[1] / "common")
+    if common not in sys.path:
+        sys.path.append(common)
+    import result_screen
+
+    result_screen.SCREEN.start()
+    screen = result_screen.SCREEN
+    show = sys.excepthook
+
+    def after(*error: Any) -> None:
+        if dashboard is not None:
+            dashboard.close()  # or the error would go away with it
+        show(*error)
+
+    sys.excepthook = after
+
+
+def give_screen() -> None:
+    """Wait until all of it is written. Everything that the job must leave behind has to be in its files before."""
+    global screen
+    if screen is not None:
+        screen.finish()
+        screen = None
 
 
 def say(text: str, stream: Any = None) -> None:
     """Print to stderr, or to this stream. Whoever started the job may have stopped reading: that changes nothing."""
     board = dashboard
-    if board is not None and stream in (None, sys.stderr):
-        board.tell(text)
+    if stream is None or stream is sys.stderr:
+        if board is not None:
+            board.tell(text)
+            return
+        stream = screen or sys.stderr
+    if stream is None:  # started without stderr
         return
     try:
-        print(text, file=stream or sys.stderr, flush=True)
+        print(text + "\n", end="", file=stream, flush=True)  # in one piece: others write there too
     except (OSError, ValueError):
         pass
 
@@ -660,6 +699,17 @@ class Progress:
         self.planned = planned
         say(text)
 
+    def replaying(self, target: str, total: int, limit: float) -> None:
+        self.start(f"Replaying {total} input{'s' if total != 1 else ''} on {target}, "
+                   f"each for at most {limit} s. Ctrl+C ends it early and keeps the results.")
+
+    def replayed(self, elapsed: float, done: int, total: int, crashed: int, hung: int, now: str) -> None:
+        """How far a replay is. now is the input that runs."""
+        self.line(elapsed, f"{done} of {total} inputs, {crashed} crashed again")
+
+    def replay_ended(self, done: int, total: int) -> None:
+        """The last input has run. The summary says what came of them."""
+
     def _time(self, elapsed: float) -> str:
         return clock_text(elapsed) + (f" of {clock_text(self.planned)}" if self.planned else "")
 
@@ -712,11 +762,29 @@ class Progress:
 
 def campaign_progress(every: float = 0.0) -> Progress:
     """The dashboard if a person can see one, or else the table. every is for heartbeats that come no more often."""
-    if sys.stderr.isatty():
+    if sys.stderr is not None and sys.stderr.isatty():
         import live_screen  # only here, because it needs a terminal
 
         if live_screen.usable():
             return live_screen.LiveProgress(every)
+    return Progress()
+
+
+def drawn() -> bool:
+    """Whether a person sees a drawn result instead of the text of the summary."""
+    if sys.stdout is None or not sys.stdout.isatty():
+        return False
+    import qa_result  # only here, because it needs a terminal
+
+    return qa_result.wanted()
+
+
+def replay_progress() -> Progress:
+    """The same for the replay of saved inputs."""
+    if drawn():
+        import qa_result
+
+        return qa_result.ReplayProgress()
     return Progress()
 
 
@@ -1012,7 +1080,7 @@ def run_managed(
     return rc, False, sig, cancelled
 
 
-def emit_manifest(artifacts_dir: Path, job_id: str) -> None:
+def emit_manifest(artifacts_dir: Path, job_id: str, *, quiet: bool = False) -> None:
     proc = subprocess.run(
         [
             sys.executable,
@@ -1028,10 +1096,10 @@ def emit_manifest(artifacts_dir: Path, job_id: str) -> None:
         stderr=subprocess.PIPE,
         text=True,
     )
-    if proc.stdout:
-        sys.stderr.write(proc.stdout)
-    if proc.stderr:
-        sys.stderr.write(proc.stderr)
+    said = (proc.stdout + proc.stderr).rstrip("\n")
+    # A drawn result says where the files are.
+    if said and not quiet and not (said.startswith("[INFO]") and drawn()):
+        say(said)
 
 
 def has_crash_marker(text: str) -> bool:
@@ -1309,10 +1377,18 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
     """End a job. A person gets the summary, the file that the job wrote. A program that reads stdout gets
     job-report.json there, as one line. If stdout is no terminal, nobody knows who reads it: then the summary goes to
     stderr, after the line, so that it is the last thing on a screen that shows both."""
-    if sys.stdout.isatty():
+    if sys.stdout is not None and sys.stdout.isatty():
+        give_screen()
+        if drawn_result(report, summary, log):
+            return
         stream = sys.stdout
     else:
-        print(json.dumps(report), flush=True)
+        # What was said before comes first, as long as someone reads it.
+        end = time.monotonic() + 1
+        while screen is not None and screen.busy() and time.monotonic() < end:
+            time.sleep(0.01)
+        print(json.dumps(report) + "\n", end="", flush=True)  # in one piece: stderr can go to the same place
+        give_screen()
         stream = sys.stderr
         time.sleep(STREAM_ORDER_SECONDS)
     if summary.is_file():
@@ -1325,6 +1401,20 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
     elif report["status"] == "failure":
         because = f", because {report['failure_means']}" if report.get("failure_means") else f": {report.get('message', '')}"
         say(f"The job did all its work. Its exit code is {report['exit_code']}{because}.", stream)
+
+
+def drawn_result(report: dict[str, Any], summary: Path, log: str, *, on_host: bool = False) -> bool:
+    """Show the result to a person, if the terminal can draw it. A fault in that must not cost the summary."""
+    try:
+        if not drawn():
+            return False
+        import qa_result
+
+        qa_result.show(report, summary, log, on_host=on_host)
+    except Exception as exc:  # noqa: BLE001 - whatever it is, the summary follows
+        say(f"This screen could not show the result ({type(exc).__name__}). The job itself says:")
+        return False
+    return True
 
 
 def _runtime_errors(report: dict[str, Any]) -> tuple[int | None, list[dict[str, Any]]]:
@@ -2193,7 +2283,15 @@ def run_fuzz_native(
 
             crashes_found = fuzz_cores.Crashes(out_dir, raw_dir, read_log, _add_survived_errors)
             live_corpus, crashing_dir = work_corpus, work_dir / LIBFUZZER_CRASHING
-            if state_dir is not None:
+            if state_dir is None:
+                # In the results from the start, so that a killed container leaves what the campaign learned.
+                # A folder that already holds the inputs of another job must not become this one's corpus.
+                if not seeds_ev.is_symlink() and not any(seeds_ev.iterdir()):
+                    for src in collect_regular_files(work_corpus, reject_symlinks=True):
+                        shutil.copyfile(src, seeds_ev / src.name)
+                    # Beside them: an input is set aside by a rename, which can't go to another file system.
+                    live_corpus, crashing_dir = seeds_ev, raw_dir / LIBFUZZER_CRASHING
+            else:
                 crashing_dir = state_dir / LIBFUZZER_CRASHING
                 if crashing_dir.is_symlink():
                     raise QAToolError("SYMLINK_REJECTED", f"Refusing symlink: {crashing_dir}")
@@ -2470,7 +2568,8 @@ def run_fuzz_native(
                 job_status = "error"
             corpus_out_count = 0
             for item in collect_regular_files(live_corpus):
-                shutil.copyfile(item, seeds_ev / item.name)
+                if live_corpus != seeds_ev:
+                    shutil.copyfile(item, seeds_ev / item.name)
                 corpus_out_count += 1
         elif spec.name == "afl":
             afl_fuzz = shutil.which("afl-fuzz")
@@ -2710,7 +2809,7 @@ def run_fuzz_native(
         f"The process {worker.name} " + ("did not end when it was asked to, and was killed" if worker.killed else
         f"could not start ({worker.failure})" if worker.failure else
         f"ended by itself after {clock_text(worker.seconds)} ({worker.signal or f'exit code {worker.exit_code}'})"
-        ", and the others went on") + f". raw/{worker.log.name} is its log." for worker in lost
+        + (", and the others went on" if len(lost) < len(workers) else "")) + f". raw/{worker.log.name} is its log." for worker in lost
     ]
     core_limits += [
         f"The process {worker.name} ended by itself {_times(len(worker.ends))} ({', '.join(sorted(set(worker.ends)))}) and was started "
@@ -3572,10 +3671,7 @@ def replay_cases(
     says_where = not use_valgrind and has_asan(target_path)
     limit_env = {} if use_valgrind else allocation_limit_env(target_path, max_allocation_mb)
     if progress is not None:
-        progress.start(
-            f"Replaying {len(cases)} input{'s' if len(cases) != 1 else ''} on {target_path.name}, "
-            f"each for at most {timeout_seconds} s. Ctrl+C ends it early and keeps the results."
-        )
+        progress.replaying(target_path.name, len(cases), timeout_seconds)
     started = time.monotonic()
     last_beat = float("-inf")
     results: list[dict[str, Any]] = []
@@ -3585,7 +3681,8 @@ def replay_cases(
         nonlocal last_beat
         elapsed, crashed = time.monotonic() - started, sum(item["status"] == "still_repro" for item in results)
         if progress is not None:
-            progress.line(elapsed, f"{len(results)} of {len(cases)} inputs, {crashed} crashed again")
+            now = cases[min(len(results), len(cases) - 1)].relative_to(cases_dir).as_posix()
+            progress.replayed(elapsed, len(results), len(cases), crashed, sum(item["timeout"] for item in results), now)
         if heartbeat is not None and elapsed - last_beat >= 5:
             last_beat = elapsed
             heartbeat.emit(state="running", elapsed_seconds=round(elapsed, 2), inputs_done=len(results),
@@ -3747,6 +3844,8 @@ def replay_cases(
                 }
             )
 
+    if progress is not None:
+        progress.replay_ended(len(results), len(cases))
     cancelled = len(results) < len(cases)
     if cancelled:
         print(f"replay: stopped after {len(results)} of {len(cases)} cases", file=log_stream, flush=True)

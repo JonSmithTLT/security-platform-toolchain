@@ -21,7 +21,7 @@ instead. This base has no compiler.
 
 ## Get it
 
-From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
+From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 
 ```bash
 bash spt-pack.sh load tools-base

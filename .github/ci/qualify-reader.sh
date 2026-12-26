@@ -136,7 +136,30 @@ rc=0
     -v "$work/fails:/artifacts:rw,Z" "$image" run-script /sample/temperature --output /artifacts \
     --script-dir /scripts --post-script Fails.java > "$work/fails.json" || rc=$?
 [[ $rc == 1 ]]
-jq -e '.error.code == "batch_failed" and (.error.message | contains("script failed"))' "$work/fails.json"
+jq -e '.error.code == "batch_failed" and (.error.message | contains("script failed") and contains("kept-project"))' "$work/fails.json"
+# The guide's command: the other script on the kept program, without a new analysis.
+"${runner[@]}" --user "$operator" -e HOME=/tmp -e JAVA_TOOL_OPTIONS=-Duser.home=/tmp -v "$work/scripts:/scripts:ro,Z" \
+    -v "$work/fails:/artifacts:rw,Z" --entrypoint /opt/ghidra/support/analyzeHeadless "$image" \
+    /artifacts/kept-project spt-local -process temperature -noanalysis -readOnly \
+    -scriptPath /scripts -postScript BenignProbe.java > "$work/again.log" 2>&1 || { tail -n 40 "$work/again.log" >&2; exit 1; }
+grep -q 'spt-benign-probe:temperature' "$work/again.log"
+
+# Not the folders of the host: a container can't know them when Docker keeps its files on another disk, as here.
+echo "Checking what a person sees in a terminal"
+. "$root/.github/ci/see.sh"
+mkdir -m 700 "$work/seen"
+seen=("${mount[@]}" -v "$work/scripts:/scripts:ro,Z" -v "$work/seen:/artifacts:rw,Z" --tmpfs '/tmp:rw,exec,nosuid,nodev,size=512m' "$image")
+functions=$(jq .result.program.function_count "$work/analyze.json")
+see analyze 0 "GHIDRA ANALYSIS" "Read the file" "Analyze the program" ANALYZED "$functions functions" "for the processor x86" Results \
+    -- "${seen[@]}" analyze /sample/temperature --output /artifacts
+see script 0 "GHIDRA SCRIPT" "Run BenignProbe.java" "SCRIPT RAN" "What the script printed" "spt-benign-probe:temperature" \
+    -- "${seen[@]}" run-script /sample/temperature --output /artifacts --script-dir /scripts --post-script BenignProbe.java
+see script-fails 1 "Run Fails.java" "SCRIPT FAILED" "IllegalStateException: on purpose" "at Fails.run(Fails.java:" \
+    -- "${seen[@]}" run-script /sample/temperature --output /artifacts --script-dir /scripts --post-script Fails.java
+see export 0 "GHIDRA EXPORT" "Write the records" "Check the records" EXPORTED records Functions Results /x \
+    -- "${seen[@]}" export-verbose /sample/temperature --kinds functions --output /artifacts/x
+see export-exists 1 "EXPORT NOT FINISHED" TARGET_EXISTS "already exists" \
+    -- "${seen[@]}" export-verbose /sample/temperature --kinds functions --output /artifacts/x
 
 echo "Checking the experimental verbose export, its per-function time limit, and kill and resume"
 mkdir -m 700 "$work/verbose"
@@ -190,6 +213,56 @@ done
 [[ $(jq .options.cores "$work/verbose/cores-1/manifest.json") == 1 && $(jq .options.cores "$work/verbose/cores-4/manifest.json") -gt 1 ]]
 diff -r "$work/verbose/cores-1/records" "$work/verbose/cores-4/records"
 diff -r "$work/verbose/cores-1/derived" "$work/verbose/cores-4/derived"
+# Ghidra takes nearly all of `hidden` for code that never runs, and calls the blank rest a success. The export must bring
+# the code back by itself. `broken` has bytes that are no instruction. No way helps there, so the export must say it.
+{
+    echo 'const int enabled = 0; int g[8]; __attribute__((noinline)) void use(int a) { g[a & 7] ^= a; }'
+    echo '__attribute__((noinline)) int hidden(int x) { if (*(volatile const int *)&enabled) {'
+    for n in $(seq 40); do echo "g[$((n % 8))] += x * $((n + 2)); use(g[$((n % 8))]);"; done
+    echo '} return 0; }'
+    echo '__attribute__((noinline)) int broken(int x) { g[1] = x; if (x > 3) { __asm__(".byte 0x06,0x07,0x0e"); } return g[2]; }'
+    # As `hidden`, but the code starts with instructions that do nothing, so Ghidra names the address behind them. In
+    # `shifted` Ghidra removes only a part of what an instruction does. Nothing is missing there, so it is not listed.
+    echo '__asm__(".text\n.type marked,@function\nmarked: xor %eax,%eax\n test %eax,%eax\n jnz 1f\n movl $7,(%rdi)\n ret\n"'
+    echo '"1: endbr64\n nop\n"'
+    for n in $(seq 12); do echo "\"movl \$$n,$((n * 4))(%rdi)\\n\""; done
+    echo '"ret\n.size marked,.-marked\n.type shifted,@function\nshifted: movdqu (%rdi),%xmm0\n pslldq $4,%xmm0\n movdqu %xmm0,(%rdi)\n"'
+    echo '"xor %eax,%eax\n test %eax,%eax\n cmovne %edi,%eax\n"'
+    for n in $(seq 4 15); do echo "\"movl \$$n,$((n * 4))(%rdi)\\n\""; done
+    echo '"ret\n.size shifted,.-shifted\n"); void marked(int *); void shifted(int *);'
+    # A name as GCC makes them. The C has split_part_0 for it, so main's call of it is not missing.
+    echo '__attribute__((noinline)) int split(int) __asm__("split.part.0"); int split(int x) { g[3] += x; return g[4]; }'
+    echo 'int main(int c, char **v) {'
+    echo '    int a[16] = {c}; marked(a); shifted(a); return hidden(c) + broken(c) + split(c) + a[c & 15]; }'
+} > "$work/blank.c"
+cc -O1 -o "$work/input/blank" "$work/blank.c"
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/blank --output /artifacts/blank > "$work/blank.json" 2> "$work/blank.err"; then
+    verbose_failed blank blank
+fi
+jq -es 'map(select(.name == "hidden") | .decompiled) | length == 1 and .[0].way == "keep_unreachable"
+    and (.[0].c | [scan("use\\(")] | length == 40)' "$work/verbose/blank/records/function-00001.jsonl"
+jq -es 'map(select(.name == "marked") | .decompiled) | length == 1 and .[0].way == "keep_unreachable"
+    and (.[0].c | contains("= 0xc;"))' "$work/verbose/blank/records/function-00001.jsonl"
+jq -es 'map(select(.name == "shifted") | .decompiled) | length == 1 and (.[0].c | contains("Removing unreachable block"))
+    and (.[0] | has("tried") | not)' "$work/verbose/blank/records/function-00001.jsonl"
+jq -e '.untrusted_c | map([.name, .grade, .reasons]) | sort == [["broken", "partial", ["bad_instructions"]],
+    ["hidden", "partial", ["kept_code"]], ["marked", "partial", ["kept_code"]]]' "$work/verbose/blank/manifest.json"
+jq -e '.result.unusable_c == 0 and .result.partial_c == 3' "$work/blank.json"
+# The same when `hidden` is the first and only function of a run. It must get its own time limit.
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/blank --output /artifacts/late --function-seconds 2 --stall-function hidden \
+    > "$work/late.json" 2> /dev/null; then
+    verbose_failed late late
+fi
+jq -e '.result.timeouts == 1' "$work/late.json"
+"${verbose_run[@]}" "$image" export-verbose --output /artifacts/late --fill-gaps > "$work/late-filled.json" 2> /dev/null \
+    || verbose_failed late-filled late
+diff -r "$work/verbose/blank/records" "$work/verbose/late/records"
+# The same with a /tmp that is too small, so that Ghidra's temporary files go beside the export. None may stay there.
+small_tmp=("${verbose_run[@]/size=[0-9]*[mg]/size=64m}")
+"${small_tmp[@]}" "$image" export-verbose /sample/blank --output "/artifacts/small tmp" > "$work/small.json" 2> /dev/null \
+    || verbose_failed small "small tmp"
+diff -r "$work/verbose/blank/records" "$work/verbose/small tmp/records"
+[[ -z $(find "$work/verbose" -maxdepth 1 -name 'spt-scratch-*') ]]
 # A disk without room for the finished analysis. The export says so and waits. Then the file that fills the disk goes away.
 small=$(docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=size=40m,mode=1777)
 waiting=spt-verbose-room-$$
@@ -218,6 +291,36 @@ fi
 jq -e '.status == "ok" and .result.timeouts == 1 and .result.counts.function.timed_out == 1' \
     "$work/verbose-slow.json"
 jq -e '[.timeouts[] | [.name, .stage]] == [["main", "stall"]]' "$work/verbose/slow/manifest.json"
+# Only that function again. The other records may not change, and the export must be the one without a gap.
+[[ -f $work/verbose/slow/project/spt-verbose.gpr ]]
+if ! "${verbose_run[@]}" "$image" export-verbose --output /artifacts/slow --fill-gaps > "$work/verbose-filled.json" 2> /dev/null; then
+    verbose_failed verbose-filled slow
+fi
+jq -e '.result.timeouts == 0 and .result.fill_gaps == null' "$work/verbose-filled.json"
+jq -e '.runs[-1].gaps == {items: 1, filled: 1, timed_out: 0, out_of_memory: 0, limit_seconds: 120}' "$work/verbose/slow/manifest.json"
+[[ ! -e $work/verbose/slow/project && ! -e $work/verbose/slow/gaps ]]
+diff -r "$work/verbose/functions/records" "$work/verbose/slow/records"
+
+echo "Checking that check-export names the functions that Ghidra misread without an error, and no other"
+gcc -O2 -w -o "$work/input/misread" "$root/tests/containers/misread.c"
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/misread --output /artifacts/misread > "$work/verbose-misread.json" 2> /dev/null; then
+    verbose_failed verbose-misread misread
+fi
+jq -e '.result.errors == 0 and .result.timeouts == 0 and .result.decompile_errors == 0' "$work/verbose-misread.json"
+"${verbose_run[@]}" "$image" check-export /artifacts/misread --program /sample/misread > "$work/check-misread.json" 2> "$work/check-misread.txt"
+jq -e '.status == "ok" and .result.verdict == "gaps" and .result.damage.count == 0
+    and ([.result.code.largest_with_problems[].name] | sort) == ["bad_at_end", "bad_at_start", "cut_by_name", "lost_jump", "patched_off"]' \
+    "$work/check-misread.json"
+grep -q 'HAS GAPS' "$work/check-misread.txt"
+
+echo "Checking that check-export tells what runs after an exception from a function that was cut"
+g++ -O1 -o "$work/input/caught" "$root/tests/containers/caught.cc"
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/caught --output /artifacts/caught > "$work/verbose-caught.json" 2> /dev/null; then
+    verbose_failed verbose-caught caught
+fi
+"${verbose_run[@]}" "$image" check-export /artifacts/caught > "$work/check-caught.json" 2> /dev/null
+jq -e '.status == "ok" and .result.code.by_grade.good.functions == .result.code.functions
+    and ([.result.code.found_by_table.after_exceptions.first[].name] | contains(["catches", "check", "cleans"]))' "$work/check-caught.json"
 
 # Stop once during analysis, then kill while main is held after some checkpointed records. The
 # last resume must give the same records as the clean export and must not analyze again.

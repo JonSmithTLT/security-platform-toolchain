@@ -36,6 +36,7 @@ class Lab(Station):
         self.events = []
         self.tokens = {}
         self.unsaved = False
+        self.converted = set()
         self.version = {}
         self.strings = ["north", "south", "north"]
         self.short = False
@@ -52,7 +53,8 @@ class Lab(Station):
     async def read(self, route, /, **kw):
         assert research_routes.allowed(route, kw) and kw["program"] in self.opened
         self.events.append((route, kw["program"]))
-        return research_routes.decode(route, kw, block(route, getattr(self, "answer_" + route)(**kw)))
+        return research_routes.decode(route, kw, block(route, getattr(self, "answer_" + route)(**kw)),
+                                      kw["program"] in self.converted)
 
     def answer_get_change_token(self, program):
         epoch = self.tokens.get(program, "a1")
@@ -174,7 +176,7 @@ def test_only_the_server_turns_the_research_tools_on(monkeypatch, tmp_path):
     for request in (["mcp"], ["repositories"]):
         with pytest.raises(Stop):
             asyncio.run(service.run(tmp_path, parser.parse_args(request)))
-    assert asked == [{"research": True, "heap_mb": 2048}, {}]
+    assert asked == [{"research": True, "heap_mb": 2048, "asked_cores": "half"}, {}]
 
 
 def test_a_research_tool_is_unknown_to_the_other_commands(sample):
@@ -274,14 +276,26 @@ def test_a_call_that_is_refused_after_a_read_is_checked_too(sample):
     running(work)
 
 
-@pytest.mark.parametrize("change,code", [
-    (dict(unsaved=True), "UNSAFE_WORKING_COPY"), (dict(version={"file_version": 5}), "REVISION_MISMATCH"),
-])
-def test_open_refuses_unsaved_changes_and_another_version(change, code):
+def test_open_refuses_another_version():
     async def work(reader, lab):
-        vars(lab).update(change)
+        lab.version = {"file_version": 5}
         result = await reader.dispatch("open_program", selector())
-        assert result["error"] == {"code": code, "session": "ended"} and reader.stopped
+        assert result["error"] == {"code": "REVISION_MISMATCH", "session": "ended"} and reader.stopped
+    running(work)
+
+
+def test_a_program_of_an_older_ghidra_is_read_as_this_one_converted_it(sample):
+    async def work(reader, lab):
+        lab.unsaved = True
+        result = await reader.dispatch("open_program", selector())
+        row, = result["records"]
+        assert result["status"] == "ok" and row["converted"] is True
+        path, handle = row["program_path"], row["program_id"]
+        assert lab.converted == {path}
+        assert (await ask(reader, [handle]))["status"] == "ok"
+        # A change after the open still ends the session.
+        lab.tokens[path] = "b2"
+        assert (await ask(reader, [handle]))["error"] == {"code": "UNSAFE_WORKING_COPY", "session": "ended"}
     running(work)
 
 

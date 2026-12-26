@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check, load and try an SPT testing pack. START-HERE.md, next to this file, is the guide.
+# Check, load and try an SPT pack. START-HERE.md, next to this file, is the guide.
 # It needs Bash, coreutils, tar and gzip. "load" and "test" also need Docker. Nothing here uses a network.
 set -euo pipefail
 
@@ -20,8 +20,43 @@ Usage: ./spt-pack.sh COMMAND
 TEXT
 }
 
+# In a terminal a person sees colors and one line with what runs now. Everywhere else it is plain text.
+live=
+if [[ -t 1 && ${TERM:-dumb} != dumb ]]; then live=1; fi
+
+# paint FD CODE TEXT: the text, in this color when this output is a terminal.
+paint() {
+    if [[ -t $1 && ${TERM:-dumb} != dumb && ! ${NO_COLOR:-} ]]; then printf '\e[%sm%s\e[0m' "$2" "$3"; else printf '%s' "$3"; fi
+}
+
+# The line with what runs now. The next output replaces it.
+now() {
+    # In $(...) the terminal is not the output.
+    [[ $live && -t 1 ]] || return 0
+    local columns
+    columns=$(stty size 2> /dev/null < /dev/tty) || columns=
+    columns=${columns#* }
+    if [[ ! $columns || $columns == 0 ]]; then columns=80; fi
+    printf '\r\e[K%s' "${1:0:columns-1}"
+}
+
+# say STATE TEXT: one line about one file or image. The state has a color.
+say() {
+    local color=31
+    case $1 in ok) color=32 ;; [Nn]ot*) color=2 ;; esac
+    now ""
+    paint 1 "$color" "$1"
+    printf '%s\n' "$2"
+}
+
+# "3 of 12 (25%)", with how much is done before number 3.
+count() {
+    printf '%s of %s (%s%%)' "$1" "$2" "$((100 * ($1 - 1) / $2))"
+}
+
 fail() {
-    printf 'ERROR: %s\n' "$*" >&2
+    now ""
+    { paint 2 31 "ERROR:"; printf ' %s\n' "$*"; } >&2
     exit 1
 }
 
@@ -55,11 +90,16 @@ check_once() {
 
 # An archive can stay behind as a whole. One that is here in part is an error.
 check() {
-    local sum file archive problems=0 strays=0
+    local sum file archive problems=0 strays=0 size=0 done=0 total=0 good=0
     local -A here=() missing=() known=()
     [[ -f $pack/SHA256SUMS ]] || fail "SHA256SUMS is missing."
     printf 'SHA-256 of SHA256SUMS, to compare with the one that the sender gave you:\n  %s\n' \
         "$(sha256sum < "$pack/SHA256SUMS" | cut -d' ' -f1)"
+    if [[ $live ]]; then
+        while read -r sum file; do
+            if [[ -f $pack/$file ]]; then total=$((total + $(stat -c %s "$pack/$file"))); fi
+        done < "$pack/SHA256SUMS"
+    fi
     while read -r sum file; do
         [[ $sum =~ ^[0-9a-f]{64}$ && $file != /* && $file != *..* ]] || fail "SHA256SUMS has a line that is not valid."
         known[$file]=1
@@ -70,15 +110,29 @@ check() {
             if [[ $archive != "$file" ]]; then
                 missing[$archive]+=" $file"
             else
-                echo "MISSING  $file"
+                say MISSING "  $file"
                 problems=1
             fi
-        elif [[ $(sha256sum < "$pack/$file") == "$sum  -" ]]; then
-            echo "ok       $file"
+            continue
+        fi
+        if [[ ! -r $pack/$file ]]; then
+            say "CANNOT READ" "  $file"
+            problems=1
+            continue
+        fi
+        if [[ $live ]]; then
+            now "Checking, $((total ? 100 * done / total : 0))% done: $file"
+            size=$(stat -c %s "$pack/$file")
+            done=$((done + size))
+        fi
+        if [[ $(sha256sum < "$pack/$file") == "$sum  -" ]]; then
+            good=$((good + 1))
+            # A person needs only the files with a problem, and the total.
+            [[ $live ]] || say ok "       $file"
             # That list can also be here alone, to show what the archive would bring.
             if [[ $file == *.tar.gz* ]]; then here[$archive]=1; fi
         else
-            echo "DAMAGED  $file"
+            say DAMAGED "  $file"
             problems=1
         fi
     done < "$pack/SHA256SUMS"
@@ -86,23 +140,27 @@ check() {
     for file in "$pack"/*/*.tar.gz*; do
         file=${file#"$pack/"}
         if [[ -f $pack/$file && ! ${known[$file]:-} ]]; then
-            echo "NOT OF THIS PACK  $file"
+            say "NOT OF THIS PACK" "  $file"
             strays=1
         fi
     done
     for archive in "${!missing[@]}"; do
         if [[ ${here[$archive]:-} ]]; then
-            echo "MISSING ${missing[$archive]}"
+            say MISSING " ${missing[$archive]}"
             problems=1
         else
-            echo "not here $archive"
+            say "not here" " $archive"
         fi
     done
     [[ $strays == 0 ]] || fail "Remove the files that are not of this pack. Then run this again."
     [[ $problems == 0 ]] || fail "Copy the files above again."
     mkdir -p "$HOME/.config/spt"
     identity >> "$HOME/.config/spt/checked-packs"
-    echo "Every file that is here is intact."
+    if [[ $live ]]; then
+        say ok "  Every file that is here is intact: $good files"
+    else
+        echo "Every file that is here is intact."
+    fi
 }
 
 host() {
@@ -127,7 +185,7 @@ host() {
     trap "rm -rf -- '$work'" EXIT
     stream other/host-setup | tar -xz -C "$work"
     mkdir "$work/repos"
-    printf '[spt-pack]\nname=SPT testing pack\nbaseurl=file://%s\ngpgcheck=1\ngpgkey=%s file://%s\n' \
+    printf '[spt-pack]\nname=SPT pack\nbaseurl=file://%s\ngpgcheck=1\ngpgkey=%s file://%s\n' \
         "$work/host-setup/packages" file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rockyofficial "$work/host-setup/docker.asc" \
         > "$work/repos/spt.repo"
     dnf -y --setopt=reposdir="$work/repos" --setopt=cachedir="$work/cache" --setopt=install_weak_deps=False \
@@ -213,26 +271,34 @@ need_docker() {
 }
 
 load() {
-    local names=("$@") all=0 name tag layers actual loaded=0
+    local names=("$@") all=0 name tag layers actual problem loaded=0 number=0
     need_docker
     if [[ $# == 0 ]]; then
         all=1
         mapfile -t names < <(cut -f1 "$pack/images.tsv")
     fi
     for name in "${names[@]}"; do
+        number=$((number + 1))
         read -r tag layers <<< "$(row "$name")"
         [[ $tag ]] || exit 1
         if [[ ! $(files_of "images/$name") ]]; then
             [[ $all == 1 ]] || fail "images/$name is not here."
-            echo "Not here: images/$name"
+            say "Not here:" " images/$name"
             continue
         fi
-        echo "Loading $name"
-        stream "images/$name" | docker image load --quiet > /dev/null
+        if [[ $live ]]; then
+            now "Loading $(count "$number" "${#names[@]}"): $name, up to a minute"
+        else
+            echo "Loading $name"
+        fi
+        if ! problem=$({ stream "images/$name" | docker image load --quiet > /dev/null; } 2>&1); then
+            fail "Docker did not load images/$name. ${problem:-It gave no reason.}"
+        fi
+        if [[ $problem ]]; then now ""; printf '%s\n' "$problem" >&2; fi
         actual=$(docker image inspect --format '{{range .RootFS.Layers}}{{println .}}{{end}}' "$tag" |
             sed '/^$/d' | sha256sum | cut -d' ' -f1)
         [[ $actual == "$layers" ]] || fail "$tag is not the image that the sender packed."
-        echo "ok       $tag"
+        say ok "       $tag"
         loaded=$((loaded + 1))
     done
     [[ $loaded -gt 0 ]] || fail "No image is here."
@@ -288,24 +354,26 @@ test_image() {
 }
 
 run_tests() {
-    local names=("$@") name tag layers work tested=0 failed=()
+    local names=("$@") name tag layers work tested=0 failed=() number=0
     need_docker
     [[ $(id -u) != 0 ]] || fail "Run the tests as yourself, not as root."
     if [[ $# == 0 ]]; then mapfile -t names < <(cut -f1 "$pack/images.tsv"); fi
     work=$(mktemp -d "$HOME/spt-pack-test.XXXXXX")
     for name in "${names[@]}"; do
+        number=$((number + 1))
         read -r tag layers <<< "$(row "$name")"
         [[ $tag ]] || exit 1
         if ! docker image inspect "$tag" > /dev/null 2>&1; then
             [[ $# == 0 ]] || fail "$tag is not loaded."
-            echo "not loaded  $name"
+            say "not loaded" "  $name"
             continue
         fi
         tested=$((tested + 1))
+        now "Trying $(count "$number" "${#names[@]}"): $name"
         if (test_image "$name" "$tag" "$work/$name") > "$work/$name.log" 2>&1; then
-            echo "ok          $name"
+            say ok "          $name"
         else
-            echo "FAILED      $name, see $work/$name.log"
+            say FAILED "      $name, see $work/$name.log"
             failed+=("$name")
         fi
     done

@@ -126,7 +126,7 @@ def test_a_saved_pack_that_is_away_for_one_visit_is_not_forgotten(machine, pack,
     assert first_run.main(["--for", "build", "--pack", str(pack)]) == 0
     pack.rename(pack.with_name("away"))
     assert first_run.main(["--for", "build"]) == 0
-    assert f"The testing pack is not at {pack} now" in capfd.readouterr().out
+    assert f"The SPT pack is not at {pack} now" in capfd.readouterr().out
     pack.with_name("away").rename(pack)
     first_run.main(["--for", "fuzz"])
     assert "pack load qa-native" in calls(machine)
@@ -291,7 +291,7 @@ def test_a_pack_that_is_gone_does_not_make_an_unattended_setup_build(machine, pa
     assert first_run.main(["--for", "protocol", "--pack", str(pack)]) == 1
     pack.rename(pack.with_name("away"))
     assert first_run.main(["--for", "protocol"]) == 1
-    assert "because the testing pack is not at" in capfd.readouterr().out
+    assert "because the SPT pack is not at" in capfd.readouterr().out
     assert not [call for call in calls(machine) if call.startswith("build")]
 
 
@@ -344,8 +344,12 @@ def test_an_example_stops_at_a_command_that_fails(machine, monkeypatch, tmp_path
     page.write_text(f"# x\n\n## First run\n\n```bash\n{command}\n```\n\n```text\ngood\n```\n")
     monkeypatch.setattr(first_run, "page", lambda name: page.read_text())
     assert not first_run.example("x")
+    log = first_run.Path.home() / "spt-try/x.log"
+    assert "This example failed. It ended with exit code 1." in log.read_text()
     page.write_text(page.read_text().replace(command, "echo good"))
-    assert first_run.example("x")
+    assert first_run.example("x") and log.read_text() == "good\n"
+    page.write_text(page.read_text().replace("echo good", "echo fine"))
+    assert not first_run.example("x") and log.read_text().endswith("these lines, and they did not come, or not in this order:\n  good\n")
 
 
 @pytest.mark.parametrize("mode", ["set -eo pipefail\n", ""])

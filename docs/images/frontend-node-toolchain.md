@@ -20,7 +20,7 @@ To test the app in Chromium and Firefox, take [frontend-browser](frontend-browse
 
 ## Get it
 
-From the [testing pack](../tasks/testing-pack.md), in the pack's folder:
+From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 
 ```bash
 bash spt-pack.sh load frontend-node-toolchain
@@ -39,7 +39,7 @@ make frontend-node-toolchain
 
 This copies a small React app, installs its packages, runs its two tests and
 builds it, all without a network. It takes about 20 seconds. Paste it in the repository folder, which is
-`~/spt` if you used the [testing pack](../tasks/testing-pack.md#load-it).
+`~/spt` if you used the [SPT pack](../tasks/testing-pack.md#load-it).
 
 ```bash
 try=~/spt-try/frontend-node-toolchain
