@@ -231,6 +231,14 @@ exit 1
     **{name: f"#include <mark.h>\nstatic int MARK(2, 3)\n{function}(int a);\nstatic int MARK(2, 3)\n{function}(int a) {{ int *p = 0; if (a > 9) return *p; return 0; }}\n"
              f"int main(int argc, char **argv) {{ (void)argv; return {function}(argc); }}\n"
        for name, function in (("known.c", "known"), ("other.c", "other"))},
+    # Clang cannot read it, and the build leaves it out.
+    "mips.c": "#include <asm/sgidefs.h>\nint port;\n",
+}
+# Here the build has a file that Clang cannot read, too.
+UNREADABLE = {
+    "compile_commands.json": json.dumps([{"directory": "/workspace", "file": "own.c", "command": "gcc -c own.c"}]),
+    "own.c": "int twice(int a) {\n    int inner(int b) { return a + b; }\n    return inner(a);\n}\n",
+    "mips.c": FLAGS["mips.c"],
 }
 
 # ThreadSanitizer and MemorySanitizer need a fixed memory layout. A host with more address
@@ -450,7 +458,8 @@ def qualify(engine, image, source, output):
         ("coverage-precompiled-header", PRECOMPILED, ["default", "--expect-tests", "1", "--with-coverage"],
          "success", "build and tests passed"),
         ("analysis-compile-flags", FLAGS, ["flags", "--expect-tests", "1", "--with-analysis"],
-         "success", "cppcheck gave up in 1 file: other.c"),
+         "success", "cppcheck gave up in 1 file: other.c; clang-tidy could not read 1 file outside compile_commands.json: mips.c"),
+        ("analysis-unreadable-file", UNREADABLE, ["analyze-source"], "error", "clang-tidy failed with exit code 1 in 1 file: own.c"),
         # Only the headers matter: magic, then the version stamp that Clang 22 writes.
         ("coverage-foreign-compiler", {"sum.gcno": "oncg*11B", "sum.gcda": "adcg*11B"}, ["collect-coverage"],
          "error", "no matching gcov"),
@@ -497,6 +506,11 @@ def qualify(engine, image, source, output):
             require([item["file"] for item in stopped] == ["other.c"] and report["completeness"] == "partial",
                     f"the report names the file that cppcheck gave up on: {stopped}")
             require(report["build_jobs"] == 3, "the build uses the number of jobs of the preset")
+            require(report["analysis"]["clang_tidy_not_in_full"] == [{"file": "mips.c", "reason": "'asm/sgidefs.h' file not found"}],
+                    f"the report says why Clang could not read a file: {report['analysis']['clang_tidy_not_in_full']}")
+        elif name == "analysis-unreadable-file":
+            require([[item["file"] for item in report["analysis"][f"clang_tidy_{which}"]] for which in ("failed", "not_in_full")]
+                    == [["own.c"], ["mips.c"]], f"only a file of the build fails the job: {report['analysis']}")
         elif name == "analysis-time-limit":
             analysis = report["analysis"]
             result = json.loads((out / "results/native-ci/tool-result.json").read_bytes())
@@ -647,7 +661,7 @@ def qualify(engine, image, source, output):
 
     verify_planted_bugs(command, image, output)
 
-    print("All forty-six Native qualification cases passed.")
+    print("All forty-seven Native qualification cases passed.")
 
 
 def main():
