@@ -902,51 +902,66 @@ class Distinct:
     other about their crashes, so each saves its own set. This applies the rule to all of them together: it runs each
     saved input once more and looks at the code that it reaches. An input that does not crash this time is kept, unless
     the same bytes are there already.
+
+    The runs here are those of the target itself, with its sanitizer and its memory limit. A faster build has neither, so
+    a huge memory request can look like a hang there. A hang that crashes the target here is a crash.
     """
 
     def __init__(self, command: Callable[[str], list[str]], env: dict[str, str], work_dir: Path, input_ms: int = 0) -> None:
         self.command, self.env, self.work_dir = command, env, work_dir
         self.limit_ms = {kind: max(limit, input_ms) for kind, limit in SHOWMAP_MS.items()}
         self.edges: dict[str, set[int]] = {"crash": set(), "hang": set()}
-        self.verdicts: dict[tuple[str, str], bool] = {}  # by the hash of an input and its kind
+        # What each input is and whether to keep it, by its hash and the kind that AFL++ saved it as.
+        self.verdicts: dict[tuple[str, str], tuple[str, bool]] = {}
         self.not_compared = 0
+        self.hangs_not_run = 0
         self.lock = threading.Lock()
         self.ending = threading.Event()
         self.thread: threading.Thread | None = None
         work_dir.mkdir(parents=True, exist_ok=True)
 
     def counts(self) -> dict[str, int]:
-        return count_kinds([key for key, new in list(self.verdicts.items()) if new])
+        return count_kinds([("", kind) for kind, new in list(self.verdicts.values()) if new])
 
-    def _reached(self, item: Path, kind: str) -> set[int] | None:
-        """The edges that this input reaches, or None if it does not crash or hang this time."""
+    def _run(self, item: Path, limit_ms: int) -> tuple[str, set[int] | None]:
+        """Whether this input crashes or hangs now, or neither (""), and the edges that it reaches if they are known.
+        "failed" if it could not be run."""
         copy, result = self.work_dir / "input", self.work_dir / "map"
         shutil.copyfile(item, copy)
         result.unlink(missing_ok=True)
         try:
             done = subprocess.run(
-                ["afl-showmap", "-q", "-m", "none", "-t", str(self.limit_ms[kind]), "-o", str(result), "--", *self.command(str(copy))],
+                ["afl-showmap", "-q", "-m", "none", "-t", str(limit_ms), "-o", str(result), "--", *self.command(str(copy))],
                 cwd=self.work_dir, env={**self.env, MARK: str(self.work_dir)}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=self.limit_ms[kind] / 1000 + 10, check=False, start_new_session=True,
+                timeout=limit_ms / 1000 + 10, check=False, start_new_session=True,
             )
             # afl-showmap ends with 1 after a timeout and 2 after a crash. It also ends with 1 when it fails, without a map.
-            if done.returncode != {"crash": 2, "hang": 1}[kind]:
-                return None
-            return {int(line.partition(":")[0]) for line in result.read_text(encoding="ascii").splitlines()} or None
+            ended = {2: "crash", 1: "hang"}.get(done.returncode, "")
+            edges = {int(line.partition(":")[0]) for line in result.read_text(encoding="ascii").splitlines()} if result.exists() else set()
+            return "failed" if done.returncode not in (0, 1, 2) or ended == "hang" and not edges else ended, edges or None
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             if isinstance(exc, subprocess.TimeoutExpired):
                 kill_left_over([str(self.work_dir)])
-            return None
+            return "failed", None
 
-    def is_new(self, item: Path, kind: str, *, compare: bool = True) -> bool:
-        """Whether to keep this input. The answer for the same bytes stays the same."""
+    def look_at(self, item: Path, kind: str, *, compare: bool = True) -> tuple[str, bool]:
+        """What this input is, and whether to keep it. The answer for the same bytes stays the same."""
         key = qa_tools.hash_regular_file(item), kind
         with self.lock:
             if key not in self.verdicts:
-                reached = self._reached(item, kind) if compare else None
+                ended, reached = self._run(item, self.limit_ms[kind]) if compare else ("", None)
                 self.not_compared += not compare
-                self.verdicts[key] = reached is None or not reached <= self.edges[kind]
-                self.edges[kind] |= reached or set()
+                self.hangs_not_run += kind == "hang" and (not compare or ended == "failed")
+                if kind == ended == "hang" and not reached <= self.edges["hang"] and self.limit_ms["crash"] > self.limit_ms["hang"]:
+                    # The sanitizer makes the target slower, so a crash can come after the time of a hang.
+                    later, further = self._run(item, self.limit_ms["crash"])
+                    if later == "crash":
+                        ended, reached = later, further
+                real = "crash" if ended == "crash" else kind
+                if ended != real:
+                    reached = None
+                self.verdicts[key] = real, reached is None or not reached <= self.edges[real]
+                self.edges[real] |= reached or set()
             return self.verdicts[key]
 
     def watch(self, found: Callable[[], Iterable[tuple[Path, str]]]) -> None:
@@ -960,7 +975,7 @@ class Distinct:
                         if self.ending.is_set():
                             return
                         if item not in done and time.time() - item.stat().st_mtime > 1:
-                            self.is_new(item, kind)
+                            self.look_at(item, kind)
                             done.add(item)
 
         self.thread = threading.Thread(target=look, daemon=True)
@@ -972,15 +987,16 @@ class Distinct:
             self.thread.join()
 
     def split(self, items: Sequence[tuple[Path, str]]) -> tuple[list[tuple[Path, str]], int]:
-        """The inputs to keep of these, the earliest first, and how many took the way of one of them."""
+        """The inputs to keep of these with what they are, the earliest first, and how many took the way of one of them."""
         until = time.monotonic() + DISTINCT_SECONDS
         kept, seen = [], set()
         for item, kind in sorted(items, key=lambda entry: (entry[1], entry[0].stat().st_mtime_ns, str(entry[0]))):
             digest = qa_tools.hash_regular_file(item)
-            if self.is_new(item, kind, compare=time.monotonic() < until) and (kind, digest) not in seen:
-                kept.append((item, kind))
-            seen.add((kind, digest))
-        return kept, len(items) - len(kept)
+            real, new = self.look_at(item, kind, compare=time.monotonic() < until)
+            if new and (real, digest) not in seen:
+                kept.append((item, real))
+            seen.add((real, digest))
+        return sorted(kept, key=lambda entry: entry[1]), len(items) - len(kept)
 
 
 def worker_fields(workers: Sequence[Worker]) -> list[dict[str, Any]]:

@@ -2693,7 +2693,8 @@ def run_fuzz_native(
                     grace_seconds=AFL_STOP_GRACE_SECONDS,
                     main_ready=main_mark.exists,
                     # AFL++'s own AFL_BENCH_UNTIL_CRASH also stops at a crash that an earlier job reported.
-                    enough=lambda: stop_at_crash and any(kind == "crash" for _, kind in _new_findings()),
+                    enough=lambda: stop_at_crash and (
+                        any(kind == "crash" for _, kind in _new_findings()) or distinct is not None and distinct.counts()["crash_count"] > 0),
                     # Days without the process that runs the sanitizer build would miss what only that one finds.
                     start_again=lambda worker: fuzz_cores.go_on_afl(
                         worker, afl_run_out / worker.name, fuzzing_started=many and max_runs is None and afl_started_fuzzing(worker.log)),
@@ -2758,6 +2759,12 @@ def run_fuzz_native(
                     aside = item.parent.with_name(f"left-out-{item.parent.name}")
                     aside.mkdir(exist_ok=True)
                     item.rename(aside / item.name)
+                for number, (item, kind) in enumerate(saved):
+                    if kind == "crash" and item.parent.name == "hangs":
+                        # A build without the sanitizer took it for a hang. The target itself crashes.
+                        folder = item.parent.with_name("crashes")
+                        folder.mkdir(exist_ok=True)
+                        saved[number] = item.rename(folder / f"{item.name},from-hangs"), kind
             crash_count, hang_count, replay_commands = _collect_crashes(
                 spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", build_source is not None,
                 target_args=replay_args, saved=saved,
@@ -2836,6 +2843,9 @@ def run_fuzz_native(
             "that for a crash of the target: such an input has sig:09 in its name. Use fewer --cores or give it more memory.")
     if distinct is not None and distinct.not_compared:
         core_limits.append(f"{distinct.not_compared} saved inputs were not compared with the others, so some can be the same crash.")
+    if distinct is not None and distinct.hangs_not_run and variants:
+        core_limits.append(f"{distinct.hangs_not_run} hangs could not be run again in the target's own build. Each can also be a crash that a faster "
+                           "build does not see, such as a huge memory request. Replay the hangs to find out.")
     for text in core_limits:
         print(f"WARNING: {text}", file=log_stream, flush=True)
     end_text = "it was told to" if timeout_seconds == NO_LIMIT else f"the end of its {timeout_seconds}s"

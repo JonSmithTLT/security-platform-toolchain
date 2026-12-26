@@ -364,6 +364,9 @@ case "$(cat "$prev")" in
     common) printf '1:1\\n2:1\\n' > "$map";;
     bug-core-03) printf '2:7\\n' > "$map";;
     bug-default) printf '1:1\\n3:1\\n' > "$map";;
+    huge*) printf '5:1\\n' > "$map";;
+    late*) [ "$*" != "${*/-t 1000 /}" ] && { printf '6:1\\n' > "$map"; exit 1; }; printf '6:1\\n7:1\\n' > "$map";;
+    slow*) printf '8:1\\n' > "$map"; exit 1;;
     *) printf '4:1\\n' > "$map"; exit 0;;
 esac
 exit 2
@@ -517,6 +520,52 @@ def test_other_builds_get_the_other_cores(campaign, tmp_path):
     with pytest.raises(qa_tools.QAToolError) as error:
         campaign("b", "3", variants=builds, state_dir=state, resume=True)
     assert error.value.code == "RESUME_MISMATCH" and "its plain build" in str(error.value)
+
+
+HANGS = {"id:000000,src:1": "huge-1", "id:000001,src:1": "late-1", "id:000002,src:1": "slow-1", "id:000003,src:1": "huge-2", "id:000004,src:1": "slow-2"}
+
+
+@pytest.mark.parametrize("keeps_state", [False, True])
+def test_a_hang_that_crashes_the_target_itself_is_a_crash(campaign, tmp_path, monkeypatch, keeps_state):
+    # A build without the sanitizer has no memory limit, so a huge request took as long as a hang there.
+    saves = "".join(f"printf '{text}' > \"$d/hangs/{name}\"\n" for name, text in HANGS.items())
+    (tmp_path / "bin/afl-fuzz").write_text(FAKE_AFL.replace("end\ncase", f'[ "$name" = core-02 ] && {{ {saves} }}\nend\ncase', 1))
+    state = tmp_path / "state"
+    state.mkdir()
+    found, crashes, out = campaign("job", "2", seconds=6, **({"state_dir": state, "resume": True} if keeps_state else {}))
+    hangs = sorted(path.read_text() for path in (out / "evidence/hangs").iterdir())
+    # One of the two huge ones, because they reach the same, and the one that crashes only after the time of a hang.
+    assert [text for text in crashes if "-1" in text or "-2" in text] == ["huge-1", "late-1"] and hangs == ["slow-1"]
+    assert (found["crash_count"], found["hang_count"]) == (len(crashes), 1)
+    listed = json.loads((out / "normalized/crashes.json").read_text())["crashes"]
+    assert sorted(Path(item["path"]).name.split("-")[0] for item in listed) == ["crash"] * len(crashes) + ["hang"]
+    assert {item["found_by"] for item in listed if "from-hangs" in item["path"]} == {"core-02"}
+    raw = out / "raw/afl-out/core-02"
+    assert {"huge-1", "late-1"} <= {path.read_text() for path in (raw / "crashes").iterdir()}
+    assert [path.read_text() for path in (raw / "hangs").iterdir()] == ["slow-1"]
+    # The count was right while it ran, too.
+    beats = [json.loads(line) for line in (out / "heartbeats.jsonl").read_text().splitlines()]
+    assert {beat["hang_count"] for beat in beats if "hang_count" in beat} <= {0, 1}
+
+
+def test_a_hang_that_is_a_crash_ends_the_campaign_if_asked(campaign, tmp_path):
+    (tmp_path / "bin/afl-fuzz").write_text(
+        FAKE_AFL.replace('printf common > "$d/crashes', 'printf common > "$d/x').replace('printf "bug-$name" > "$d/crashes', 'printf huge > "$d/hangs')
+        .replace('"$d/xes/', '"$d/'))
+    found, crashes, _ = campaign("job", "2", seconds=30, stop_at_crash=True)
+    assert crashes == ["huge"] and found["engine_seconds"] < 20 and found["stop_reason"] == "crash_found"
+
+
+def test_a_hang_that_could_not_be_run_again_is_said(tmp_path, monkeypatch):
+    (tmp_path / "afl-showmap").write_text("#!/bin/sh\nexit 1\n")  # it fails, without a map
+    (tmp_path / "afl-showmap").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    (tmp_path / "input").write_text("x")
+    for limit in (20.0, -1.0):
+        monkeypatch.setattr(fuzz_cores, "DISTINCT_SECONDS", limit)
+        distinct = fuzz_cores.Distinct(lambda name: [name], {"PATH": os.environ["PATH"]}, tmp_path / "work")
+        assert distinct.split([(tmp_path / "input", "hang")]) == ([(tmp_path / "input", "hang")], 0)
+        assert distinct.hangs_not_run == 1
 
 
 FAKE_LIBFUZZER = """#!/bin/bash
