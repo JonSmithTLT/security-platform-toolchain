@@ -678,7 +678,7 @@ def huge_request_fields(found: Iterable[tuple[dict[str, Any], str]], most: int =
             different.setdefault(report["crash_key"]["value"] or number, {**asked, "saved_as": saved_as})
     return {
         "huge_request_count": len(different),
-        "huge_request_max_bytes": most,
+        "huge_request_max_bytes": most if different else 0,
         "huge_requests": list(different.values())[-MAX_HUGE_REQUESTS:],
     }
 
