@@ -292,7 +292,7 @@ def _only_files(output: Path) -> None:
         for name in folders + files:
             info = os.lstat(os.path.join(folder, name))
             # Of the files with a second name elsewhere, only the ones that a run writes into can do harm there.
-            shared = info.st_nlink > 1 and (name.endswith(".tmp") or Path(folder).name == "logs")
+            shared = info.st_nlink > 1 and (name.endswith(".tmp") or name == f"{ve.SQLITE}.new" or Path(folder).name == "logs")
             ve.require(stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and not shared, "INVALID_CHECKPOINT",
                        f"{ve.shown(name)} in the export directory is a link, has a second name elsewhere or is no ordinary file. "
                        "Copy the export without links (cp -r), and fill that copy")

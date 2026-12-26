@@ -19,6 +19,7 @@ first lines.
 | `qa_protocol_target.py`, `qa_protocol_target_line.py`, `qa_protocol_signals.py` | none | Run on your machine: start the server under test, and tell the fuzzer how it does |
 | `ghidra_reader/` | `ghidra-reader` | Open a program in Ghidra, answer an agent, export what Ghidra knows. `build.py` builds the image |
 | `source_*.py` | `search` | Search source at a commit, and trace where C code reads and changes a field |
+| `search_index.py`, `search_links.py`, `search_text.py` | `search`, `ghidra-reader` | The parts of the search that the SQLite file uses too |
 | `search_*.py`, `program_search.py` | `search` | Search Ghidra exports, source and documents together |
 | `ghidra_sqlite.py`, `ghidra_sqlite.sql` | `ghidra-reader` | Experimental. Keeps a full Ghidra export in [one SQLite file](../docs/tasks/ghidra-sqlite.md) |
 | `answer.py` | `search`, `ghidra-reader` | The [one form of every answer](../docs/tasks/answers.md) to a program |

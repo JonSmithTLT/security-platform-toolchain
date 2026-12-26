@@ -1016,6 +1016,15 @@ def opened(file):
         db.close()
 
 
+def holds(file, folder):
+    """Whether the file has exactly this export."""
+    try:
+        with opened(file) as db:
+            return db.execute("SELECT manifest FROM program").fetchone()[0] == (Path(folder) / "manifest.json").read_text()
+    except (Problem, OSError, ValueError):
+        return False
+
+
 def write_json(file, folder):
     """Write the JSON export back: the manifest, the records and the derived rows, byte for byte."""
     folder = Path(folder)

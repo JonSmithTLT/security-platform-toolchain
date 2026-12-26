@@ -2321,6 +2321,7 @@ def _write_sqlite(output: Path, args, watch: Watch, records: int) -> dict:
     file, state, why = output / SQLITE, "off" if args.no_sqlite else "stopped" if watch.stopped else "failed", None
     if state == "failed":
         try:
+            moved = _set_aside(file)
             # What SQLite sorts can be larger than /tmp.
             env = {**os.environ, "SQLITE_TMPDIR": str(output.resolve())}
             code, _, errors = _aside(output, args, watch, ["commands.ghidra_sqlite", "save", "--progress", str(output.resolve()), str(file.resolve())],
@@ -2333,18 +2334,38 @@ def _write_sqlite(output: Path, args, watch: Watch, records: int) -> dict:
                 # A process that was killed leaves half a file.
                 with ghidra_sqlite._locked(file.resolve()):
                     pass
+                if ghidra_sqlite.holds(file, output):
+                    state, why = "done", None   # Only what came after the file did not end.
+            if moved:
+                why = f"{why or ''} The {SQLITE} that was there can't be used by this version, and is now {moved}.".strip()
         except Exception as exc:  # noqa: BLE001 # An export of days must not end on this.
             state, why = "failed", why or type(exc).__name__
     return {"state": state, "file": SQLITE if state == "done" else None, "message": why,
             # One of this export before --fill-gaps or --retry-slow changed it.
-            "old_file": state != "done" and file.exists()}
+            "old_file": state != "done" and file.exists() and not ghidra_sqlite.holds(file, output)}
+
+
+def _set_aside(file: Path) -> str | None:
+    """Give a SQLite file that this version can't read another name, so that a new one can be made. It can have a history."""
+    from commands import ghidra_sqlite
+
+    if not os.path.lexists(file):
+        return None
+    try:
+        with ghidra_sqlite.opened(file):
+            return None
+    except ghidra_sqlite.Problem:
+        name = next(name for number in range(1, 10_000) if not os.path.lexists(file.with_name(name := f"export-old-{number}.sqlite")))
+        os.rename(file, file.with_name(name))
+        return name
 
 
 def sqlite_note(result: dict) -> str | None:
     """What a person must know about the SQLite file."""
     made = result["sqlite"]
     if made["state"] == "done":
-        return f"{SQLITE} has all of the export in one file that you can search and ask in SQL. It is experimental."
+        return f"{SQLITE} has all of the export in one file that you can search and ask in SQL. It is experimental." + (
+            f" {made['message']}" if made["message"] else "")
     old = f" The {SQLITE} that is there is older than the export." if made["old_file"] else ""
     if made["state"] == "off":
         return old.strip() or None

@@ -18,6 +18,7 @@ import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import sys
 import time
 from contextlib import suppress
@@ -3611,3 +3612,39 @@ def test_how_far_the_sqlite_file_is_comes_from_the_last_whole_line(tmp_path):
     watch = ve.Watch(None)
     assert watch.beat("checking", step={"step": "sqlite", "detail": "reading the records", "done": 5, "total": 20})["step"]["text"] == \
         "writing export.sqlite: reading the records, 5 of 20 (25%)"
+
+
+def test_a_stop_after_the_sqlite_file_is_whole_does_not_call_it_missing(env):
+    def late(child):
+        child.answer()
+        signal.raise_signal(signal.SIGTERM)
+        return -9
+
+    env.script.save = late
+    result = ve.run(args(env))
+    assert result["sqlite"] == {"state": "done", "file": "export.sqlite", "message": None, "old_file": False}
+
+
+def test_a_sqlite_file_of_another_version_makes_room_for_a_new_one(env):
+    env.script.slow = {3}
+    ve.run(args(env))
+    root, env.script.slow = env.tmp / "export", set()
+    (root / "export-old-1.sqlite").write_bytes(b"older still")
+    with contextlib.closing(sqlite3.connect(root / "export.sqlite")) as db:
+        db.execute("PRAGMA user_version = 1")
+    old = (root / "export.sqlite").read_bytes()
+    result = refill(env)
+    assert result["sqlite"]["state"] == "done" and ghidra_sqlite.holds(root / "export.sqlite", root)
+    assert (root / "export-old-2.sqlite").read_bytes() == old and (root / "export-old-1.sqlite").read_bytes() == b"older still"
+    assert "is now export-old-2.sqlite." in ve.summary(result)
+
+
+def test_a_refill_does_not_write_through_a_second_name_of_the_new_sqlite_file(env):
+    env.script.slow = {3}
+    ve.run(args(env))
+    mine = env.tmp / "mine"
+    mine.write_text("precious")
+    os.link(mine, env.tmp / "export/export.sqlite.new")
+    with pytest.raises(ve.ExportError, match="second name"):
+        refill(env)
+    assert mine.read_text() == "precious"
