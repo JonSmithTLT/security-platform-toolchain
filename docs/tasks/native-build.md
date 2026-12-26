@@ -209,10 +209,11 @@ them from the PowerTools repository, which the example's `dnf` line enables.
 ## What is tested
 
 The [qualification script](../../tests/containers/qualify_native_build.py) runs build mode on the image, with two user
-IDs that the image does not know, and builds and uses the example project image:
+IDs that the image does not know, and builds and uses the example project image. It needs Python with the packages in
+`.github/ci/requirements.txt`, as [Check the image](native-ci.md#check-the-image) installs them:
 
 ```bash
-python3.12 tests/containers/qualify_native_build.py --engine docker "$image"  # or podman
+"$work/python/bin/python" tests/containers/qualify_native_build.py --engine docker "$image"  # or podman
 ```
 
 CI also runs it with `--offline-rebuild`, which rebuilds the image and the example project image from a local

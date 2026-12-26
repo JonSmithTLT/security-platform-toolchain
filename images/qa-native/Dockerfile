@@ -20,7 +20,7 @@ FROM scratch AS aflpp-source
 FROM ${COMPILERS_IMAGE} AS app
 USER root
 COPY common/emit-artifact-manifest.py common/result_screen.py common/terminal_ui.py /opt/spt/common/
-COPY commands/cores.py commands/crash_report.py commands/engine_options.py commands/fuzz_cores.py commands/fuzz_package.py commands/live_screen.py commands/qa_native.py commands/qa_result.py commands/qa_tools.py commands/replay_command.py commands/spt_settings.py /opt/spt/commands/
+COPY commands/answer.py commands/cores.py commands/crash_report.py commands/engine_options.py commands/fuzz_cores.py commands/fuzz_package.py commands/job_answers.py commands/live_screen.py commands/qa_native.py commands/qa_result.py commands/qa_tools.py commands/replay_command.py commands/spt_settings.py /opt/spt/commands/
 COPY commands/file_jobs/workers/result-normalizers.py /opt/spt/commands/file_jobs/workers/
 COPY examples/qa/native/ /opt/spt/examples/qa/native/
 RUN /usr/libexec/platform-python -c 'import os, pathlib; r = pathlib.Path("/opt/spt"); os.chmod(r, 0o755); [os.chmod(p, 0o755 if p.is_dir() else 0o644) for p in r.rglob("*") if not p.is_symlink()]'

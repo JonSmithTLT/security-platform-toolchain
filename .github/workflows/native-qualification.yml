@@ -8,10 +8,13 @@ on:
   pull_request:
     paths:
       - .github/workflows/native-qualification.yml
+      - .github/ci/requirements.txt
       - .dockerignore
+      - commands/answer.py
       - commands/compile_db.py
       - commands/cores.py
       - commands/fuzz_package.py
+      - commands/job_answers.py
       - commands/native_ci.py
       - commands/native_screen.py
       - commands/native_tools.py
@@ -34,8 +37,10 @@ on:
       - common/emit-job-report.py
       - schemas/**
       - scripts/check_docs.py
+      - tests/answers.py
       - tests/containers/qualify_native.py
       - tests/containers/qualify_native_build.py
+      - tests/jobs.py
       - scripts/check_runtime_mounts.py
       - tests/test_native_ci.py
       - tests/test_native_screen.py
@@ -61,6 +66,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
+      - name: Install pinned check dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/ci"
+          "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
+            --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
+          "$RUNNER_TEMP/ci/bin/python" -m pip check
       - name: Build and restore the candidate on the disposable runner
         shell: bash
         run: |
@@ -87,12 +98,15 @@ jobs:
       - name: Verify access to transferred files as the receiving user
         run: python scripts/check_runtime_mounts.py --engine docker --mode host --parent "$RUNNER_TEMP" "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Exercise the presets and failure controls without network access
-        run: python tests/containers/qualify_native.py --engine docker "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+        run: |
+          "$RUNNER_TEMP/ci/bin/python" tests/containers/qualify_native.py --engine docker "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Run the first run of the image page as it is written
         run: |
           docker tag "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" registry.internal/security-platform/spt-native-rocky8:latest
           python scripts/check_docs.py --run native-rocky8
       - name: Run a project's own build as other users, and build the example project image
-        run: python tests/containers/qualify_native_build.py --engine docker "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+        run: |
+          "$RUNNER_TEMP/ci/bin/python" tests/containers/qualify_native_build.py --engine docker "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Rebuild the image and the example project image from a local repository without network access
-        run: python tests/containers/qualify_native_build.py --engine docker --offline-rebuild "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+        run: |
+          "$RUNNER_TEMP/ci/bin/python" tests/containers/qualify_native_build.py --engine docker --offline-rebuild "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"

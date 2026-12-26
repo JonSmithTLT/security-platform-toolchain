@@ -8,12 +8,16 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import jobs as job_files  # noqa: E402  (checks each report and heartbeat against the promised form)
 
 
 SAMPLE = Path(__file__).resolve().parents[2] / "examples/native-ci"
@@ -324,7 +328,7 @@ def check_screens(command, image, output):
         for text in (*words, "Results"):
             require(text in shown[at:], f"{out.name}: {text!r} is not on the screen, or not in this order:\n{shown}")
             at = shown.index(text, at) + len(text)
-        require(run.returncode == code and '"schema_version"' not in shown, f"{out.name}: exit {run.returncode}")
+        require(run.returncode == code and '"data_schema"' not in shown, f"{out.name}: exit {run.returncode}")
 
 
 def qualify(engine, image, source, output):
@@ -337,17 +341,17 @@ def qualify(engine, image, source, output):
     ]
     # The debug case that expects three tests has two passing tests.
     # wrong-compiler asks for GCC 16 but keeps the default GCC 8.5.
-    for preset, expected, status, stage in [
-        ("debug", 2, "success", "test"),
-        ("sanitized", 2, "success", "test"),
-        ("failing", 2, "failure", "test"),
-        ("empty", 2, "error", "test"),
-        ("missing", 2, "failure", "configure"),
-        ("debug", 3, "error", "test"),
-        ("debug-gcc16", 3, "success", "test"),
-        ("sanitized-gcc16", 5, "success", "test"),
-        ("lld-gcc16", 4, "success", "test"),
-        ("wrong-compiler", 3, "failure", "test"),
+    for preset, expected, status, stage, code in [
+        ("debug", 2, "success", "test", None),
+        ("sanitized", 2, "success", "test", None),
+        ("failing", 2, "failure", "test", "TESTS_FAILED"),
+        ("empty", 2, "error", "test", "NO_TESTS_RAN"),
+        ("missing", 2, "failure", "configure", "CONFIGURE_FAILED"),
+        ("debug", 3, "error", "test", "TEST_COUNT_WRONG"),
+        ("debug-gcc16", 3, "success", "test", None),
+        ("sanitized-gcc16", 5, "success", "test", None),
+        ("lld-gcc16", 4, "success", "test", None),
+        ("wrong-compiler", 3, "failure", "test", "TESTS_FAILED"),
     ]:
         job = f"native-{preset}-{uuid.uuid4().hex[:12]}"
         out = output / f"{preset}-{expected}"
@@ -358,11 +362,11 @@ def qualify(engine, image, source, output):
              image, preset, "--expect-tests", str(expected)],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=120,
         )
-        report = json.loads((out / "job-report.json").read_bytes())
-        require(report == json.loads(run.stdout) and report["job_id"] == job, "job identity")
+        report = job_files.report(out / "job-report.json")
+        require(report == job_files.report(run.stdout.decode()) and report["job_id"] == job, "job identity")
         require(run.returncode == report["exit_code"] and (run.returncode == 0) == (status == "success"),
                 "process status")
-        require((report["status"], report["stage"]) == (status, stage), "job outcome")
+        require((report.get("error_code"), report["stage"]) == (code, stage), "job outcome")
         meta = report["metadata"]
         require(meta["os"].startswith("Rocky Linux 8.") and meta["configure_preset"] == preset,
                 "platform or preset")
@@ -421,7 +425,7 @@ def qualify(engine, image, source, output):
              image, preset, "--expect-tests", expected, "--with-coverage", "--with-analysis"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=180,
         )
-        report = json.loads((cov_out / "job-report.json").read_bytes())
+        report = job_files.report(cov_out / "job-report.json")
         require(run.returncode == 0 and report["status"] == "success", f"{preset} preset failed")
         verify_compilers(report, major)
         verify_artifacts(cov_out, cov_job)
@@ -482,7 +486,7 @@ def qualify(engine, image, source, output):
                  "-v", f"{out}:/artifacts:rw,Z", "-e", f"JOB_ID={job}", image, *arguments],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=180,
             )
-        report = json.loads((out / "job-report.json").read_bytes())
+        report = job_files.report(out / "job-report.json")
         require((run.returncode == 0) == (status == "success") and report["status"] == status
                 and reason in report["message"], f"{name}: {report['message']}")
         verify_artifacts(out, job)
@@ -533,7 +537,7 @@ def qualify(engine, image, source, output):
          image, "debug", "--expect-tests", "2", "--with-coverage"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=120,
     )
-    report = json.loads((nocov_out / "job-report.json").read_bytes())
+    report = job_files.report(nocov_out / "job-report.json")
     require(run.returncode != 0 and report["status"] == "error" and report["stage"] == "coverage",
             "expected missing coverage to fail with error at coverage stage")
     verify_artifacts(nocov_out, nocov_job)
@@ -548,7 +552,7 @@ def qualify(engine, image, source, output):
          image, "analyze-source"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=120,
     )
-    report = json.loads((inc_out / "job-report.json").read_bytes())
+    report = job_files.report(inc_out / "job-report.json")
     require(run.returncode != 0 and report["status"] == "error" and report.get("completeness") == "incomplete",
             "expected analyze-source without compile_commands.json to report incomplete")
     verify_artifacts(inc_out, inc_job)
@@ -563,7 +567,7 @@ def qualify(engine, image, source, output):
          image, "analyze-source", "--allow-missing-compile-commands"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=120,
     )
-    report = json.loads((part_out / "job-report.json").read_bytes())
+    report = job_files.report(part_out / "job-report.json")
     require(run.returncode == 0 and report["status"] == "success" and report.get("completeness") == "partial",
             "expected analyze-source --allow-missing-compile-commands to succeed as partial")
     require((part_out / "results/native-ci/raw/cppcheck.xml").is_file(), "missing partial cppcheck.xml")
@@ -579,7 +583,7 @@ def qualify(engine, image, source, output):
          image, "package-fixture", "--template", "../escape"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=60,
     )
-    report = json.loads((bad_out / "job-report.json").read_bytes())
+    report = job_files.report(bad_out / "job-report.json")
     require(run.returncode != 0 and report["status"] == "error",
             "expected traversal template to fail")
     verify_artifacts(bad_out, bad_job)
@@ -594,7 +598,7 @@ def qualify(engine, image, source, output):
          image, "package-fixture", "--template", "unit-derived", "--name", "spt_unit_fixture", "--smoke"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=120,
     )
-    report = json.loads((fix_out / "job-report.json").read_bytes())
+    report = job_files.report(fix_out / "job-report.json")
     require(run.returncode == 0 and report["status"] == "success", "package-fixture failed")
     verify_artifacts(fix_out, fix_job)
     fix_results = fix_out / "results/native-ci"
@@ -630,7 +634,7 @@ def qualify(engine, image, source, output):
          image, "package-fixture", "--template", "unit-sanitized", "--name", "spt_san_fixture", "--smoke"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=120,
     )
-    report = json.loads((san_out / "job-report.json").read_bytes())
+    report = job_files.report(san_out / "job-report.json")
     require(run.returncode == 0 and report["status"] == "success", "sanitized package-fixture failed")
     verify_artifacts(san_out, san_job)
     manifest = json.loads((san_out / "results/native-ci/normalized/harness-manifest.json").read_bytes())
