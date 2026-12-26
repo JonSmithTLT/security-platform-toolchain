@@ -683,6 +683,11 @@ def test_an_older_export_that_left_code_out_can_be_made_again():
     assert trust.check(older).grade == "unusable" and "Export the program again" in trust.told(older)["try_again"]
 
 
+def of_another_library(name):
+    """What the record of a function of another library says."""
+    return {"qualified_name": f"<EXTERNAL>::{name}", "external": {"address": None, "label": name, "library": "<EXTERNAL>", "original_name": None}}
+
+
 DIES = dict(HELPER, no_return=True, decompiled={"c": "\nvoid helper(void)\n\n{\n  abort();\n}\n\n", "signature": "", "error": None})
 
 
@@ -1010,8 +1015,9 @@ def test_code_before_an_exception_is_still_missed(tmp_path):
     # Each of these can be the way into the second piece of code that Ghidra did not read.
     ({"disassembly": "JMP RAX"}, False), ({"warning": "Could not recover jumptable at 0x00101020. Too many branches"}, False),
     ({"warning": "Bad instruction - Truncating control flow here"}, False), ({"call": "helper"}, False), ({"call": "panic"}, False),
-    ({"call": "__stack_chk_fail"}, True), ({"call": "die"}, False), ({"stub": "panic"}, False), ({"stub": "abort"}, True), ({"stub": "Worker::exit"}, False), ({"stub": "std::terminate"}, True),
-    ({"stub": "abort", "own": True}, False)])
+    ({"call": "__stack_chk_fail"}, True), ({"call": "die"}, False), ({"stub": "panic"}, False), ({"stub": "abort"}, True),
+    ({"stub": "Worker::exit"}, False), ({"stub": "std::terminate"}, True), ({"stub": "abort", "own": True}, False),
+    ({"call": "abort", "unread": True}, False)])
 def test_lost_code_is_never_taken_for_what_an_exception_runs(tmp_path, monkeypatch, change, second):
     # Ghidra read 0 to 59 and 80 to 99. An exception enters at 100. What is from 60 to 79?
     work = dict(record(count=60, calls=()), body=[{"start": "00101000", "end": "0010103b"}, {"start": "00101050", "end": "00101063"}])
@@ -1023,19 +1029,22 @@ def test_lost_code_is_never_taken_for_what_an_exception_runs(tmp_path, monkeypat
     if name := change.get("stub"):
         # Ghidra makes a record for the way to a function of another library, whose C is a call of itself.
         monkeypatch.setattr(export_check.Check, "stub", lambda self, address: address == 0x102000)
-        helper = dict(helper, name=name, decompiled=DIES["decompiled"])
+        # A library calls its own functions in the same way. Their records say nothing of another library.
+        helper = dict(helper, name=name.split("::")[-1], decompiled=DIES["decompiled"], **({"qualified_name": name} if "own" in change else of_another_library(name)))
     elif change.get("call") == "die":
         helper = dict(DIES)  # Its C has no way back, but only because Ghidra took what it calls for one that never returns.
+    outside = []
     if name := change.get("call") or name:
-        target = "00105000" if name in ("panic", "__stack_chk_fail") and "call" in change else "00102000"
+        target = "00102000" if name in ("helper", "die") or "stub" in change else "00105000"
+        if target == "00105000" and "unread" not in change:
+            outside = [dict(record(name=name, at=0x105000, count=0, calls=(), is_external=True), body=[], **of_another_library(name))]
         work["disassembly"][59]["text"] = f"CALL 0x{target}"
         work["callees"] = [{"call_site": work["disassembly"][59]["address"], "target": target, "name": name, "external": target == "00105000"}]
         work["decompiled"] = dict(work["decompiled"], c=work["decompiled"]["c"].replace("{\n", f"{{\n  {name}();\n", 1))
-    own = [record(HELPER["decompiled"]["c"], name=name, at=0x103000, count=16, calls=())] if change.get("own") else []
-    folder = write(tmp_path / "a", [work, helper, *own], [(0x101000, 150, False), WHOLE[1]], pads={0x101000: [100]})
+    folder = write(tmp_path / "a", [work, helper, *outside], [(0x101000, 150, False), WHOLE[1]], pads={0x101000: [100]})
     report = export_check.check(folder)
     assert report["code"]["found_by_table"]["after_exceptions"]["bytes"] == (70 if second else 0)
-    assert report["code"]["by_grade"]["good"]["functions"] == (2 if second else 1) + len(own)
+    assert report["code"]["by_grade"]["good"]["functions"] == (2 if second else 1)
 
 
 def test_a_switch_beside_exception_code_is_named_as_unknown(tmp_path):

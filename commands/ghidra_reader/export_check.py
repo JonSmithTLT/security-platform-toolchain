@@ -55,7 +55,8 @@ COMPUTED_JUMP = re.compile(r"(?:NOTRACK )?(?:JMP|BR|JR|BX|BCTR)\b(?!\s+(?:0x)?[0
 # What leaves open where the code goes on.
 STOPS = frozenset({"lost_jump", "lost_switch", "bad_instructions", "unimplemented_instructions", "flow_cut", "overlapping_code", "no_c"})
 # Functions of other libraries that never return, as the compiler knows too.
-NO_WAY_BACK = re.compile(r"(?:std::|__cxxabiv1::)?(?:__stack_chk_fail(?:_local)?|__(?:fortify|chk)_fail|__cxa_(?:re)?throw|__cxa_bad_\w+|__cxa_call_unexpected|_Unwind_Resume|abort|_?_?exit|"
+NO_WAY_BACK = re.compile(r"(?:std::|__cxxabiv1::)?(?:__stack_chk_fail(?:_local)?|__(?:fortify|chk)_fail|__cxa_(?:re)?throw|__cxa_bad_\w+|"
+                         r"__cxa_call_unexpected|_Unwind_Resume|abort|_?_?exit|"
                          r"_Exit|quick_exit|pthread_exit|__assert(?:_perror)?(?:_fail)?|(?:_|__|sig|__sig)?longjmp(?:_chk)?|v?errx?|terminate|__throw_\w+)")
 # Names that Ghidra makes up when it knows none.
 MADE_UP = re.compile(r"(?:FUN|SUB|LAB|DAT|thunk_FUN|caseD)_[0-9a-fA-F]+")
@@ -250,7 +251,8 @@ class Check:
         # What stands right after each call: the name and the address of the called function.
         self.after_calls: dict[int, tuple] = {}
         self.call_targets: set | None = None
-        self.own_names: set[str] | None = None
+        # The names of what comes from other libraries, by the address of its record.
+        self.imported: dict[int | str, str] = {}
         self.untyped = Listed()
         self.pieces: list | None = None
         self.piece_starts: list[int] = []
@@ -442,6 +444,8 @@ class Check:
                                            "bytes": record.get("body_size") or 0, "reasons": list(judged.reasons),
                                            "elsewhere": True, **({"lost": judged.lost} if judged.lost else {})})
             return
+        if outside := record["external"]:
+            self.imported[record["entry"] if at is None else at] = record["qualified_name"].removeprefix(f"{outside['library']}::")
         if judged is None:
             self.external += 1
             if at is not None:
@@ -454,7 +458,7 @@ class Check:
                 self.bodies.add(start, end + 1)
                 self.spans.append((start, end, at))
                 size += end + 1 - start
-        sites = {call["call_site"]: (call["name"], number(call["target"])) for call in record["callees"]}
+        sites = {call["call_site"]: (call["name"], call["target"] if (to := number(call["target"])) is None else to) for call in record["callees"]}
         for line in record["disassembly"]:
             if line["address"] in sites:
                 self.after_calls[number(line["address"]) + len(line["bytes"]) // 2] = sites[line["address"]]
@@ -701,18 +705,13 @@ class Check:
 
     def ends_before(self, begin: int) -> bool:
         """Whether nothing leads from the code before this place to it: no call, or one that surely never returns."""
-        return begin not in self.after_calls or self.surely_ends(*self.after_calls[begin])
+        return begin not in self.after_calls or self.surely_ends(self.after_calls[begin][1])
 
-    def surely_ends(self, name: str | None, target: int | None) -> bool:
+    def surely_ends(self, target: int | str | None) -> bool:
         """Whether this is a function of another library that never returns. For others, Ghidra can have gone by the name alone, as
         for a panic() that does return. A function of the program that calls such a one looks as if it never returns either. A library
-        also calls its own functions as if they were of another one, and its own abort() can return."""
-        if self.own_names is None:
-            self.own_names = {entry["name"] for start, entry in self.functions.items() if entry["grade"] is not None and not self.stub(start)}
-        if name in self.own_names:
-            return False
-        called = self.functions.get(target)
-        return (called is None or called["grade"] is None or self.stub(target)) and bool(NO_WAY_BACK.fullmatch(name or ""))
+        also calls its own functions as if they were of another one, but their records don't say so, and its own abort() can return."""
+        return bool(NO_WAY_BACK.fullmatch(self.imported.get(target, "")))
 
     def is_all(self, entry: dict, start: int, length: int) -> bool:
         """Whether the function itself has all the code that the table gives it, and no other."""
@@ -752,9 +751,9 @@ class Check:
         not know that. If it knew, what follows is other code, which begins at a round address or is longer."""
         if end - start > NEVER_RUNS or FILLING.match(self.bytes_at(start, min(end, start + 64))):
             return False
-        name, target = self.after_calls.get(start, (None, None))
+        target = self.after_calls.get(start, (None, None))[1]
         called = self.functions.get(target)
-        if called and target is not None and self.stub(target) and not self.surely_ends(name, target):
+        if called and (target in self.imported or self.stub(target)) and not self.surely_ends(target):
             return False
         # C that is cut has no way back either. So this counts only where nothing of the called function is missing.
         return bool(called and called.get("never_returns") and called.get("returns") is False and called["grade"] == trust.GOOD
