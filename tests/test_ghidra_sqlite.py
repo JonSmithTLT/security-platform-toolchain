@@ -573,6 +573,17 @@ def test_addresses_of_a_kernel_and_of_other_spaces_do_not_mix(tmp_path):
 
 # --- History ---
 
+def test_programs_of_a_project_without_a_digest_do_not_replace_each_other(tmp_path, capsys):
+    for name in ("a", "b"):
+        path = export(tmp_path / name) / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["project"] = {"name": "work", "program_path": f"/{name}", "sha256": "b" * 64}
+        manifest["program"]["sha256"] = None
+        path.write_bytes(line(manifest))
+    assert [ghidra_sqlite.main(["save", str(tmp_path / name), str(tmp_path / "file")]) for name in ("a", "a", "b")] == [0, 0, 1]
+    assert "another program" in capsys.readouterr().err
+
+
 def test_the_history_knows_who_named_a_function(tmp_path, capsys):
     def step(n, **fields):
         assert ghidra_sqlite.main(["save", str(export(tmp_path / str(n), [{**STATION[0], **fields}, STATION[1]], ())), str(tmp_path / "file")]) == 0

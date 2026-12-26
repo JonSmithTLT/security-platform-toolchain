@@ -813,9 +813,11 @@ def _manifest(folder):
 
 
 def _identity(manifest):
-    """What makes two exports ones of the same program. A Ghidra Server may not know the digest of the binary."""
-    source = manifest.get("source")
-    return tuple(source[name] for name in ("server", "repository", "program_path")) if source else manifest["program"]["sha256"]
+    """What makes two exports ones of the same program. A Ghidra Server or project may not know the digest of the binary."""
+    source, project = manifest.get("source"), manifest.get("project")
+    if source:
+        return tuple(source[name] for name in ("server", "repository", "program_path"))
+    return manifest["program"]["sha256"] or project and (project["name"], project["program_path"])
 
 
 def _allowed(file, old, new):

@@ -1281,6 +1281,44 @@ def test_a_resume_after_a_failed_copy_takes_the_project_as_it_is_now(local):
     assert records(local.tmp / "export")[0]["project"]["sha256"] == local_project_digest(local.project)
 
 
+def test_a_wrong_path_does_not_stick_to_an_export_that_has_nothing_yet(local):
+    local.script.programs = ["/a", "/b"]
+    local.script.copy_outcome = "failed java.io.IOException"
+    with pytest.raises(ve.ExportError):
+        ve.run(marked(local, path="/a"))
+    for path, code in (("/typo", "PATH_NOT_FOUND"), (None, "INVALID_ARGUMENT")):
+        with pytest.raises(ve.ExportError) as exc:
+            ve.run(marked(local, resume=True, path=path))
+        assert exc.value.code == code and (local.tmp / "export").is_dir()
+    local.script.copy_outcome = "copied"
+    ve.run(marked(local, resume=True, path="/b"))
+    assert records(local.tmp / "export")[0]["project"]["program_path"] == "/b"
+
+
+def test_a_copy_that_ghidra_refuses_is_no_wrong_path(local):
+    local.script.copy_outcome = "refused CONNECTION_FAILED"
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(marked(local, path="/firmware/sample"))
+    assert exc.value.code == "EXPORT_FAILED" and (local.tmp / "export/logs/analyzeHeadless.log").exists()
+
+
+def test_the_copy_of_a_killed_run_goes_before_there_is_a_new_one(local, monkeypatch):
+    local.script.copy_outcome = "failed java.io.IOException"
+    with pytest.raises(ve.ExportError):
+        ve.run(marked(local))
+    left = local.tmp / f"{ve._beside(local.tmp / 'export')}abcdefgh"
+    (left / "local").mkdir(parents=True)
+    real = local_project.prepare
+
+    def prepare(*a):
+        assert not left.exists()
+        return real(*a)
+
+    monkeypatch.setattr(local_project, "prepare", prepare)
+    local.script.copy_outcome = "copied"
+    assert ve.run(marked(local, resume=True))["state"] == "complete"
+
+
 def test_the_gaps_of_a_local_project_are_filled_without_it(local):
     local.script.slow = {2}
     assert ve.run(marked(local))["timeouts"] == 1

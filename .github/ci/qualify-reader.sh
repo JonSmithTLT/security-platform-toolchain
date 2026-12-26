@@ -499,7 +499,7 @@ print(f"Verified {len(functions)} function ids, {len(sections)} sections and two
 PY
 
 echo "Exporting a local project that a script marked up, without changing it"
-cp -r "$work/local" "$work/marked"
+cp -R "$work/local" "$work/marked"
 cat > "$work/scripts/MarkUp.java" <<'JAVA'
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.listing.Function;

@@ -392,12 +392,10 @@ def _project_saved(output: Path) -> bool:
 
 
 def _same_program(kept: dict, made: dict) -> bool:
-    """Whether a run that starts again reads the program of the first run. A project can have changed: it is copied anew."""
+    """Whether a run that starts again reads the program of the first run. A project is copied anew, so it can have changed. Its
+    path does not count: nobody has looked for it yet, and it can have been the wrong one."""
     old, new = kept.get("project"), made.get("project")
-    if old and new:
-        paths = old["program_path"], new["program_path"]
-        return old["name"] == new["name"] and (None in paths or paths[0] == paths[1])
-    return kept == made
+    return old["name"] == new["name"] if old and new else kept == made
 
 
 def prepare_resume(output: Path, expected: dict) -> dict:
@@ -1524,6 +1522,10 @@ def run(args) -> dict:
         if local:
             if kept is None:
                 watch.tell("copy", {"step": "take"})
+                if args.resume:
+                    # A killed run can have left its copy of the project, and there may be no room for a second one.
+                    with _locked(output):
+                        remove_old_scratch(output, root)
                 taken = take_project(args, root)
             kept = kept or {"name": taken.project, "program_path": args.path, "sha256": taken.sha256}
             program = {"name": (kept["program_path"] or "/").rsplit("/", 1)[1], "sha256": None, "size": None, "project": kept}
@@ -1926,7 +1928,7 @@ def _copy_from_project(args, taken: local_project.Project, *, env: dict, root: P
     offset = _size(log)
     code = _run_ghidra(command, env, root, log, watch=watch, phase="copy", heartbeat_seconds=beat_seconds(args))
     outcome, programs = _outcome(status), _read_json(found, 1 << 24) or {}
-    if outcome[:1] == ["refused"] and programs:
+    if outcome in (["refused", "NO_PATH"], ["refused", "PATH_NOT_FOUND"]) and programs:
         names = [shown(name) for name in programs["first"]]
         more = programs["count"] - len(names)
         has = f"it has {', '.join(names)}{f' and {more:,} more' if more else ''}" if names else "it has none"
