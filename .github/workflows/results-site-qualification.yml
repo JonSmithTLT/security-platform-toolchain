@@ -1,0 +1,90 @@
+name: Results site qualification
+
+# Take a program with planted bugs through SPT, and check that a web site shows what was found.
+# The pull request paths are those of the six images: the site reads what each of them writes.
+on:
+  schedule:
+    - cron: '8 4 * * *' # 04:08
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .dockerignore
+      - .gitattributes
+      - .github/ci/requirements.txt
+      - .github/workflows/results-site-qualification.yml
+      - Makefile
+      - catalog/versions/ghidra-reader.json
+      - commands/**
+      - common/**
+      - data-bundles/fetch/fetch-frontend-npm-cache.sh
+      - examples/qa/native/**
+      - examples/results-site/**
+      - images/frontend-browser/**
+      - images/frontend-node-toolchain/**
+      - images/ghidra-reader/**
+      - images/native-rocky8/**
+      - images/qa-native/**
+      - images/search/**
+      - images/tools-base/**
+      - mcp-servers/**
+      - requirements/frontend/**
+      - requirements/ghidra/**
+      - requirements/py312-wheels.sha256
+      - requirements/py312/**
+      - schemas/**
+      - scripts/fetch_wheelhouse.py
+      - tests/answers.py
+      - tests/containers/__init__.py
+      - tests/containers/every_tool.py
+      - tests/containers/export_sample.py
+      - tests/containers/local_session.py
+      - tests/containers/qualify_research_chain.py
+      - tests/containers/qualify_results_site.py
+      - tests/containers/source_sample.py
+      - tests/fixtures/research-chain/**
+      - tests/fixtures/results-site/**
+
+permissions: {}
+
+concurrency:
+  group: results-site-qualification-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  results-site:
+    name: What SPT found, on a web site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.11
+            3.12
+      - name: Install the pinned MCP client
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/ci"
+          "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
+            --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
+      - name: Build the six images
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --pull --file images/native-rocky8/Dockerfile --tag spt-ci/native:check .
+          docker build --pull --file images/qa-native/Dockerfile --tag spt-ci/qa-native:check .
+          make search REGISTRY=spt-ci TAG=check
+          make ghidra-reader REGISTRY=spt-ci TAG=check
+          FRONTEND_ENGINE=docker bash data-bundles/fetch/fetch-frontend-npm-cache.sh
+          docker build --pull --file images/frontend-node-toolchain/Dockerfile --tag spt-ci/node:check .
+          docker build --pull --file images/frontend-browser/Dockerfile --tag spt-ci/browser:check .
+      - name: Fill the site and compare what it shows
+        run: |
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_results_site.py \
+            --native-image spt-ci/native:check --qa-image spt-ci/qa-native:check \
+            --reader-image spt-ci/spt-ghidra-reader:check --search-image spt-ci/spt-search:check \
+            --node-image spt-ci/node:check --browser-image spt-ci/browser:check

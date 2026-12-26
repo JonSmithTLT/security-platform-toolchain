@@ -81,6 +81,22 @@ taken afterwards.
 To run it, build the four images and call `tests/containers/qualify_research_chain.py` as a normal user who may use Docker.
 It takes about a minute. It does not cover a Ghidra Server, which the reader qualification has, or protocol fuzzing.
 
+## Results site qualification
+
+The [results site workflow](../.github/workflows/results-site-qualification.yml) checks that a web site can show what SPT
+found, and that it shows the right thing. It takes a [program with five planted bugs](../tests/fixtures/results-site/Makefile)
+through a build, a replay, the bug store, a Ghidra export and the search. Then the frontend image builds the
+[sample site](../examples/results-site/README.md), and Chromium writes down what a person sees there.
+
+What is right comes from `nm`, `objdump`, the source text and the table of planted bugs. The check compares four things
+with it: the export's SQLite file, the bug store, the answers of the site, and the page. A bug's title, how soon to act and
+how easy it is are only compared between the store and the page. Then the check measures one bug, merges two and gives one
+another verdict, and the site has to get those changes and nothing else. Last, it stops the search
+server, and the page has to say so instead of showing nothing.
+
+The inputs are written by hand and replayed, so fuzzing itself is not part of it, and neither is a Ghidra Server.
+[Run it yourself](../examples/results-site/README.md#see-it) takes about two minutes once the six images are there.
+
 ## Sample project comparison
 
 The [sample project workflow](../.github/workflows/sample-project-comparison.yml)
@@ -284,7 +300,7 @@ On another branch the draft is called a rehearsal. Delete it when you are done. 
 
 ## Nightly qualification
 
-The nine qualification workflows also run every night on `main`. This catches
+The ten qualification workflows also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
 times are UTC and spread out, so only one or two jobs normally run at once:
@@ -299,6 +315,7 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Image qualification](../.github/workflows/image-qualification.yml) | 03:26 |
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
 | [Research chain qualification](../.github/workflows/research-chain-qualification.yml) | 03:54 |
+| [Results site qualification](../.github/workflows/results-site-qualification.yml) | 04:08 |
 | [MCP server qualification](../.github/workflows/mcp-server-qualification.yml) | 04:21 |
 
 The nightly image run covers **Offline parents and file jobs**. A failed QA or chain run keeps its evidence

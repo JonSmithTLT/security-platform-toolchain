@@ -121,6 +121,9 @@ BUILDS = {
     "reader": ["ghidra-reader/Dockerfile.base"],
     "research-chain": ["ghidra-reader/Dockerfile.base", "native-rocky8/Dockerfile", "qa-native/Dockerfile",
                        "tools-base/Dockerfile", "search/Dockerfile"],
+    "results-site": ["ghidra-reader/Dockerfile.base", "native-rocky8/Dockerfile", "qa-native/Dockerfile",
+                     "tools-base/Dockerfile", "search/Dockerfile", "frontend-node-toolchain/Dockerfile",
+                     "frontend-browser/Dockerfile"],
     "scanners": ["tools-base/Dockerfile", "scanners/Dockerfile"],
     "frontend": ["frontend-node-toolchain/Dockerfile", "frontend-browser/Dockerfile"],
 }
