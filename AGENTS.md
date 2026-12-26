@@ -21,5 +21,8 @@ For people and agents who change SPT. To use SPT, start at the
   checksum. Rocky packages are not. [How to update one](docs/dependencies.md).
 - A folder in `images/` is an image. What no image, guide or test uses does not
   stay. A command that goes away gets a line in [MIGRATING-1.0.md](MIGRATING-1.0.md).
+- A fix for the release being finished goes to `main`. Work for the one after it
+  goes to its branch, such as `rc.2`, if there is one.
+  [Which branch a change goes to](docs/architecture/repository.md#which-branch-a-change-goes-to).
 - Fill in the pull request template, and say what you ran and what you did not.
   Merge with a merge commit.

@@ -140,6 +140,8 @@ def arguments(commands) -> spt_settings.Section:
     export.add_argument("--fill-gaps", action="store_true",
                         help="export only the items that a finished export in --output lists as failed or timed out, from its "
                              "saved analysis, and put them in; give more --function-timeout or --heap-mb, and no file")
+    export.add_argument("--retry-slow", action="store_true",
+                        help="at the end, try the items that ran out of time once more, with five times the time limit")
     export.add_argument("--kinds", default="all",
                         help="comma list of functions, data-types, strings, globals, memory, or all (default)")
     export.add_argument("--function-timeout", "--function-seconds", dest="function_seconds", metavar="TIME",
@@ -175,7 +177,7 @@ def arguments(commands) -> spt_settings.Section:
     spt_settings.add_option(export)
     return spt_settings.Section("ghidra-export", export, (
         "analysis-timeout", "timeout", "function-timeout", "heap-mb", "cores", "max-file-mib", "checkpoint-every",
-        "heartbeat-interval", "part-mib"), {"heap-mb": "8192"})
+        "heartbeat-interval", "part-mib", "retry-slow"), {"heap-mb": "8192"})
 
 
 def settings_folder(args) -> Path:
@@ -600,6 +602,15 @@ class Screen:
         """Say what a run with --fill-gaps exports."""
         self.starts["export"] = f"Exporting {what} You can stop with Ctrl+C and go on later with the same command."
 
+    def retry(self, count: int, seconds: float) -> None:
+        """Say what --retry-slow does at the end."""
+        self.starts["export"] = (f"The export is complete. {count:,} item{' that' if count == 1 else 's that'} ran out of time get"
+                                 f"{'s' if count == 1 else ''} another try, for up to {span(int(seconds))} each (--retry-slow). You can "
+                                 "stop with Ctrl+C. The export stays complete.")
+
+    def retry_failed(self) -> None:
+        """The end says why."""
+
     def show(self, beat: dict) -> None:
         phase, elapsed = beat["phase"], beat["elapsed_seconds"]
         if phase not in self.starts:
@@ -666,6 +677,10 @@ class Watch:
         self.output, self.run_started, self.started, self.parts = output, run_started, started, parts
         # Where the script writes its counts.
         self.counts = output
+        # How many seconds of --timeout are used.
+        self.exported = 0.0
+        # The handlers for a stop that hold() has put aside, and whether a stop came at a moment that could not end the run.
+        self.held, self.stopped = None, False
         # The time limit of each phase that has one.
         self.limits = {phase: seconds or None for phase, seconds in (limits or {}).items()}
         # Where the script of the launch at hand says which step it is at.
@@ -676,6 +691,29 @@ class Watch:
         self.doubts = {"unusable": 0, "partial": 0}
         # When a count last changed, to notice a copy that stands still.
         self.moved, self.last = started, None
+
+    def retry(self, limit: int) -> None:
+        """The run goes on with --retry-slow, which has two parts more."""
+        self.parts += 2
+        self.limits["export"] = limit or None
+        self.judged, self.doubts = {}, dict.fromkeys(self.doubts, 0)
+
+    def hold(self, before=None) -> None:
+        """Only note a stop from here on, until release() brings back `before` or what is there now. What runs then takes a
+        moment, or looks at `stopped`."""
+        def note(_signum, _frame):
+            self.stopped = True
+
+        if self.held is None:
+            self.held = before or (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+        for number in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(number, note)
+
+    def release(self) -> None:
+        if self.held is not None:
+            signal.signal(signal.SIGTERM, self.held[0])
+            signal.signal(signal.SIGINT, self.held[1])
+            self.held = None
 
     def launch(self, live: Path) -> None:
         self.live = live
@@ -748,7 +786,7 @@ class Watch:
         functions = _count(seen.get("functions"))
         seconds = int(now - self.step_began)
         return {
-            # A run with --fill-gaps has no analysis, so its first part is the export.
+            # A run with --fill-gaps has no analysis, so its first part is the export. --retry-slow comes after all others.
             "part": max(1, PARTS[phase] - 3 + self.parts), "parts": self.parts, "name": name, "detail": detail,
             "done": done, "total": total, "percent": percent, "functions_found": functions,
             "step_seconds": seconds, "part_seconds": int(now - self.phase_began),
@@ -835,6 +873,8 @@ def summary(result: dict) -> str:
         late = f". Out of time: {again['timed_out']:,}" if again["timed_out"] else ""
         late += f". Out of memory: {again['out_of_memory']:,}" if again["out_of_memory"] else ""
         lines.append(f"Exported again: {again['items']:,}. Better now: {again['filled']:,}{late}.")
+    if result["retry_error"]:
+        lines.append(f"The other try of --retry-slow did not end: {shown_text(result['retry_error']['message'])}.")
     if result["decompile_errors"]:
         lines.append(f"Functions without decompiled C: {result['decompile_errors']:,}. Their instructions are in the export.")
     # Ghidra calls these a success, so nothing else tells about them.
@@ -1220,6 +1260,8 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "analysis_timed_out": data["analysis"]["timed_out"],
         # What to give the reader to export only the missing items again, or null.
         "fill_gaps": gaps.arguments(output, manifest),
+        # Why --retry-slow did not end, if it did not.
+        "retry_error": None,
         "parts": len(data["parts"]),
         "runs": len(data["runs"]),
         "format": FORMAT,
@@ -1359,7 +1401,7 @@ def run(args) -> dict:
         "cores": args.plan.cores,
         "stall_function": args.stall_function,
     }
-    size = _size(args.file) if args.file is not None else None
+    size, scratch_dir = _size(args.file) if args.file is not None else None, args.scratch_dir
     with scratch_folder(args, output, size) as root:
         if selection:
             target = None
@@ -1396,15 +1438,20 @@ def run(args) -> dict:
             # A refused resume leaves every file as it was, the heartbeat included.
             context = {"started": fresh}
             try:
-                return _run_locked(args, root=root, target=target, settings=settings, output=output, kinds=kinds,
-                                   expected=expected, options=options, program=program, watch=watch, fresh=fresh,
-                                   context=context)
+                result = _run_locked(args, root=root, target=target, settings=settings, output=output, kinds=kinds,
+                                     expected=expected, options=options, program=program, watch=watch, fresh=fresh,
+                                     context=context)
             except Exception as exc:
                 if context["started"]:
                     stopped = isinstance(exc, ExportError) and exc.code in ("STOPPED", "TIME_LIMIT")
                     with suppress(OSError):
                         watch.beat("stopped" if stopped else "failed")
                 raise
+    # This run's temporary files are gone by now, and the other try may need the room.
+    args.scratch_dir = scratch_dir
+    from . import gaps
+
+    return gaps.retry(args, result, watch)
 
 
 TEMPORARY = Path("/tmp")
@@ -1669,6 +1716,7 @@ def launch_export(args, *, root: Path, env: dict, output: Path, watch: Watch, pr
                        late=ExportError("TIME_LIMIT", "the run passed --timeout and did not stop by itself; what "
                                                       "it wrote up to the last checkpoint is kept; rerun with --resume "
                                                       "to continue"))
+    watch.exported += time.monotonic() - began
     outcome = _outcome(status)
     return code, offset, outcome[0] if outcome else None
 
@@ -1758,7 +1806,7 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
     def beat(progress, step=None):
         watch.beat("checking", progress=progress, step=step or {"step": "check"})
 
-    stopping = False
+    stopping = pending = False
 
     def stop(_signum, _frame):
         nonlocal stopping
@@ -1766,19 +1814,29 @@ def _finish(output: Path, args, *, expected: dict, options: dict, program: dict,
         if not stopping and not (output / "manifest.json").exists():
             stopping = True
             raise _Stop
+        # Only --retry-slow goes on for longer after this, and it looks here.
+        watch.stopped = True
 
     previous = signal.signal(signal.SIGTERM, stop), signal.signal(signal.SIGINT, stop)
     try:
         beat({"checked": 0, "records": None})
         result = finalize(output, expected=expected, options=options, program=program, beat=beat,
                           beat_seconds=beat_seconds(args), cores=args.plan.cores, tidy=tidy)
-        watch.beat("finished")
+        from . import gaps  # It uses this module.
+
+        # Whoever waits for the end must not take this for it.
+        pending = args.retry_slow and bool(gaps.slow(json.loads((output / "manifest.json").read_bytes()))[0])
+        if not pending:
+            watch.beat("finished")
         return result
     except _Stop:
         raise ExportError("STOPPED", "stopped by a signal; rerun with --resume to continue") from None
     finally:
-        signal.signal(signal.SIGTERM, previous[0])
-        signal.signal(signal.SIGINT, previous[1])
+        if pending:
+            watch.hold(previous)
+        else:
+            signal.signal(signal.SIGTERM, previous[0])
+            signal.signal(signal.SIGINT, previous[1])
 
 
 def execute(args) -> dict:

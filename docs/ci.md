@@ -1,6 +1,6 @@
 # Pull request checks
 
-[SPT CI](../.github/workflows/ci.yml) runs on pull requests, pushes to `main`, merge groups and manual dispatches. The proposed merge is checked on a GitHub-hosted Ubuntu runner. The jobs have read-only access to the repository. They do not use registry credentials, build images, publish artifacts or contact a running SPT service.
+[SPT CI](../.github/workflows/ci.yml) runs on pull requests, pushes to `main` and to `rc.*` branches, merge groups and manual dispatches. The proposed merge is checked on a GitHub-hosted Ubuntu runner. The jobs have read-only access to the repository. They do not use registry credentials, build images, publish artifacts or contact a running SPT service.
 
 | Check | What makes it fail |
 |---|---|
@@ -276,6 +276,8 @@ A pack without the vulnerability data also needs the folder with the fetched dat
 4. Read the draft on the releases page. Only people who can write to the repository see it.
    **Publish release** makes the tag and shows it to everyone. A version that people downloaded never
    changes: a fix gets the next number.
+5. If work for the next release waited on a branch, such as `rc.2`, merge that branch into `main`. See
+   [which branch a change goes to](architecture/repository.md#which-branch-a-change-goes-to).
 
 On another branch the draft is called a rehearsal. Delete it when you are done. As with
 `keep`, anyone with a GitHub account can download the files of the run for 5 days.

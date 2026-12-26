@@ -196,3 +196,6 @@
 
 # Start a new part file after this many MiB, 1-4096 (default 64)
 # part-mib = 64
+
+# At the end, try the items that ran out of time once more, with five times the time limit
+# retry-slow = false

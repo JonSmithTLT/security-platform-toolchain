@@ -257,6 +257,13 @@ jq -e '.result.timeouts == 1' "$work/late.json"
 "${verbose_run[@]}" "$image" export-verbose --output /artifacts/late --fill-gaps > "$work/late-filled.json" 2> /dev/null \
     || verbose_failed late-filled late
 diff -r "$work/verbose/blank/records" "$work/verbose/late/records"
+# The same in one run, which tries the slow function again by itself. The stall holds it only the first time.
+"${verbose_run[@]}" "$image" export-verbose /sample/blank --output /artifacts/retried --function-seconds 4 --stall-function hidden \
+    --retry-slow > "$work/retried.json" 2> "$work/retried.err" || verbose_failed retried retried
+jq -e '.result | .timeouts == 0 and .retry_error == null and .fill_gaps == null' "$work/retried.json"
+jq -e '.runs[-1].gaps | .items >= 1 and .filled == .items and .limit_seconds == 20' "$work/verbose/retried/manifest.json"
+jq -es 'map(select(.phase == "finished")) | length == 1' <(grep '^{' "$work/retried.err")
+diff -r "$work/verbose/blank/records" "$work/verbose/retried/records"
 # The same with a /tmp that is too small, so that Ghidra's temporary files go beside the export. None may stay there.
 small_tmp=("${verbose_run[@]/size=[0-9]*[mg]/size=64m}")
 "${small_tmp[@]}" "$image" export-verbose /sample/blank --output "/artifacts/small tmp" > "$work/small.json" 2> /dev/null \
