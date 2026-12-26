@@ -124,6 +124,12 @@ class EngineOptions:
         return [*(["-x", str(self.dictionary)] if self.dictionary else []), *(["-t", str(self.input_ms)] if self.input_seconds else []), *self.args]
 
     @property
+    def writes_in_place(self) -> bool:
+        """Whether something can write into a file of AFL++'s queue instead of replacing it: AFL++ with -N, or a custom mutator."""
+        return bool({"AFL_CUSTOM_MUTATOR_LIBRARY", "AFL_PYTHON_MODULE"} & self.checked_env.keys()) or any(
+            name == "-N" for name, _ in getopt.getopt(list(self.args), AFL_OPTIONS)[0])
+
+    @property
     def longest(self) -> int:
         """How much of an input libFuzzer reads. Without -max_len it is never more than 1 MiB."""
         lengths = [arg.partition("=")[2] for arg in self.args if arg.startswith("-max_len=")]

@@ -1682,7 +1682,7 @@ def test_target_arguments_reach_the_engine_and_the_state(tmp_path, monkeypatch):
 
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    _exe(bindir / "afl-fuzz", FAKE_AFL_RESUME.replace("exit 0\n", f'printf "%s\\n" "$@" > "{seen}"\nexit 0\n'))
+    _exe(bindir / "afl-fuzz", FAKE_AFL_RESUME.replace("exit 0\n", f'printf "%s\\n" "$@" > "{seen}-afl"\nexit 0\n'))
     monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
     out = tmp_path / "afl"
     with (tmp_path / "afl.log").open("w", encoding="utf-8") as log_stream:
@@ -1692,7 +1692,10 @@ def test_target_arguments_reach_the_engine_and_the_state(tmp_path, monkeypatch):
             normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log_stream,
             target_args=["decode", "--in=@@"],
         )
-    assert seen.read_text(encoding="utf-8").splitlines()[-4:] == ["--", str(target), "decode", "--in=@@"]
+    assert Path(f"{seen}-afl").read_text(encoding="utf-8").splitlines()[-4:] == ["--", str(target), "decode", "--in=@@"]
+    # SPT ran the crash once more on the target, with the same arguments.
+    first, second = seen.read_text(encoding="utf-8").splitlines()
+    assert first == "decode" and second.startswith("--in=/") and "@@" not in second
     (command,) = camp["replay_commands"]
     assert command.startswith("target-G decode --in=crash-1-id_000000")
 
@@ -2035,6 +2038,50 @@ def test_a_log_that_grows_too_large_keeps_its_end(tmp_path, monkeypatch):
     assert log.read_bytes() == qa_tools.LOG_TRIMMED + b"\n123456789blater"
     assert qa_tools.log_was_trimmed(log)
     qa_tools.trim_log(tmp_path / "none", 1)
+
+
+def afl_status(number: int, second: int) -> bytes:
+    """A status line as AFL++ prints it, with its colors."""
+    days, minutes = second // 86400, second // 60
+    return (b"\x1b[1;94m[*] \x1b[0mFuzzing test case #%d (9 total, \x1b[0;31m2 crashes saved\x1b[0m, state: in progress, mode=explore, "
+            b"map=5, ascii=0, run_time=%d:%02d:%02d:%02d, cvg=1.00%%)...\x1b[0m\n"
+            % (number, days, minutes // 60 % 24, minutes % 60, second % 60))
+
+
+def test_an_afl_log_keeps_one_status_line_a_minute_and_all_others(tmp_path):
+    log = tmp_path / "afl.log"
+    begin, cycle, warning = b"[+] Loaded a total of 8 seeds.\n", b"[*] Entering queue cycle 2\n", b"[!] WARNING: a slow input\n"
+    head = qa_tools.AFL_LOG_THINNED + b"\n"
+    with log.open("ab", buffering=0) as writer:
+        writer.write(begin + afl_status(1, 0) + afl_status(2, 5))
+        qa_tools.thin_afl_log(log)  # the first of the minute and the last one of all
+        assert log.read_bytes() == begin + afl_status(1, 0) + afl_status(2, 5)
+        # Other lines stay where they are, also between lines that go.
+        writer.write(cycle + afl_status(3, 59) + warning + afl_status(4, 60) + afl_status(5, 61) + afl_status(6, 62) + b"[*] Fuz")
+        qa_tools.thin_afl_log(log)
+        kept = head + begin + afl_status(1, 0) + cycle + warning + afl_status(4, 60) + afl_status(6, 62)
+        assert log.read_bytes() == kept + b"[*] Fuz"
+        # AFL++ goes on in the same file, and a day later the same minute of the hour is another one.
+        writer.write(b"zing on\n" + afl_status(7, 63) + afl_status(8, 86460))
+        qa_tools.thin_afl_log(log)
+    after = log.read_bytes()
+    assert after == kept.replace(afl_status(6, 62), b"") + b"[*] Fuzzing on\n" + afl_status(8, 86460)
+    qa_tools.thin_afl_log(log)
+    assert log.read_bytes() == after and qa_tools.afl_started_fuzzing(log) and not qa_tools.log_was_trimmed(log)
+    qa_tools.thin_afl_log(tmp_path / "none")
+
+
+def test_an_afl_log_keeps_what_the_target_printed_and_how_each_start_ended(tmp_path):
+    log = tmp_path / "afl.log"
+    import fuzz_cores
+
+    again = f"{fuzz_cores.AGAIN}\n".encode()
+    # With AFL_DEBUG_CHILD the target's output is in the log, and can end without a new line.
+    mixed = afl_status(1, 1) + b"n=5" + afl_status(2, 2) + b"n=6" + afl_status(3, 3)
+    log.write_bytes(mixed + afl_status(4, 4) + afl_status(5, 5) + again + afl_status(6, 6) + afl_status(7, 7) + afl_status(8, 8))
+    qa_tools.thin_afl_log(log)
+    assert log.read_bytes() == (
+        qa_tools.AFL_LOG_THINNED + b"\n" + mixed + afl_status(5, 5) + again + afl_status(6, 6) + afl_status(8, 8))
 
 
 def test_a_stopped_minimise_ends(tmp_path, monkeypatch):

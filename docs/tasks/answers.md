@@ -12,6 +12,7 @@ These answer in this form now:
 | `spt-ghidra` | Its [tools](ghidra-research.md) and [HTTP paths](ghidra-server.md#ask-from-a-program), and every command of the reader image, such as [`export-verbose`](ghidra-verbose-export.md) |
 | The progress of an export or analysis | The [heartbeat](ghidra-verbose-export.md#heartbeat): `heartbeat.json`, and the lines on standard error |
 | [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
+| [`spt reachability --json`](reachability.md) | Whether a saved crash can be reached in a real program |
 | The health of every server | `/v1/health`, the tool `server_status` and [`spt servers --json`](server-status.md) |
 | A request that a server refuses | Every address, such as one without the right token |
 
@@ -118,6 +119,7 @@ the seven keys. The tests check the real answers against them.
 | `spt.finding-list/1` | `finding-store list` |
 | `spt.finding-history/1` | `finding-store history` |
 | `spt.finding-match/1` | `finding-store match` |
+| `spt.reachability/1` | `spt reachability --json` |
 
 ## What stays the same
 
