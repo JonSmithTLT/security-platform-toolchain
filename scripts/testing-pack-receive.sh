@@ -68,10 +68,14 @@ files_of() {
     done
 }
 
+# The bytes of these archives, one after the other. For an image, the shared ones come first: together they are one file.
 stream() {
-    local files
-    mapfile -t files < <(files_of "$1")
-    cat -- "${files[@]}"
+    local files archive
+    for archive in "$@"; do
+        mapfile -t files < <(files_of "$archive")
+        # Docker can call an image loaded that lacks a layer, so an archive that can't be read must stop this.
+        cat -- "${files[@]}" || return
+    done
 }
 
 # What a check was about: the checksums, and the files that were here. An archive can be added later.
@@ -262,7 +266,7 @@ init() {
 }
 
 row() {
-    awk -F'\t' -v name="$1" '$1 == name { print $2, $3; found = 1 } END { exit !found }' "$pack/images.tsv" ||
+    awk -F'\t' -v name="$1" '$1 == name { print $2, $3, $4; found = 1 } END { exit !found }' "$pack/images.tsv" ||
         fail "There is no image $1. CONTENTS.md lists them."
 }
 
@@ -271,7 +275,7 @@ need_docker() {
 }
 
 load() {
-    local names=("$@") all=0 name tag layers actual problem loaded=0 number=0
+    local names=("$@") all=0 name tag layers shared actual problem loaded=0 number=0 archive archives absent
     need_docker
     if [[ $# == 0 ]]; then
         all=1
@@ -279,11 +283,18 @@ load() {
     fi
     for name in "${names[@]}"; do
         number=$((number + 1))
-        read -r tag layers <<< "$(row "$name")"
+        read -r tag layers shared <<< "$(row "$name")"
         [[ $tag ]] || exit 1
-        if [[ ! $(files_of "images/$name") ]]; then
-            [[ $all == 1 ]] || fail "images/$name is not here."
-            say "Not here:" " images/$name"
+        archives=() absent=
+        for archive in $shared "$name"; do
+            archives+=("images/$archive")
+            [[ $(files_of "images/$archive") ]] || absent+=" images/$archive"
+        done
+        if [[ $absent ]]; then
+            absent=${absent# }
+            absent="${absent// /, }$([[ $absent == "images/$name" ]] || echo ", for $name")"
+            [[ $all == 1 ]] || fail "Not here: $absent. Copy it into the pack."
+            say "Not here:" " $absent"
             continue
         fi
         if [[ $live ]]; then
@@ -291,7 +302,7 @@ load() {
         else
             echo "Loading $name"
         fi
-        if ! problem=$({ stream "images/$name" | docker image load --quiet > /dev/null; } 2>&1); then
+        if ! problem=$({ stream "${archives[@]}" | docker image load --quiet > /dev/null; } 2>&1); then
             fail "Docker did not load images/$name. ${problem:-It gave no reason.}"
         fi
         if [[ $problem ]]; then now ""; printf '%s\n' "$problem" >&2; fi
@@ -354,14 +365,14 @@ test_image() {
 }
 
 run_tests() {
-    local names=("$@") name tag layers work tested=0 failed=() number=0
+    local names=("$@") name tag work tested=0 failed=() number=0
     need_docker
     [[ $(id -u) != 0 ]] || fail "Run the tests as yourself, not as root."
     if [[ $# == 0 ]]; then mapfile -t names < <(cut -f1 "$pack/images.tsv"); fi
     work=$(mktemp -d "$HOME/spt-pack-test.XXXXXX")
     for name in "${names[@]}"; do
         number=$((number + 1))
-        read -r tag layers <<< "$(row "$name")"
+        read -r tag _ <<< "$(row "$name")"
         [[ $tag ]] || exit 1
         if ! docker image inspect "$tag" > /dev/null 2>&1; then
             [[ $# == 0 ]] || fail "$tag is not loaded."

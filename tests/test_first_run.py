@@ -480,7 +480,7 @@ def test_an_example_that_is_run_again_keeps_the_files_in_its_folder(tmp_path, na
 def test_an_image_that_the_pack_does_not_have_blocks_the_setup_and_is_not_built(machine, pack, capfd):
     assert first_run.main(["--for", "build", "protocol", "--pack", str(pack)]) == 1
     shown = capfd.readouterr()
-    assert "BLOCKED   images/qa-protocol.tar.gz, or its .part files, is not in the pack" in shown.out
+    assert "BLOCKED   images/qa-protocol.tar.gz, or the .part files, not in the pack" in shown.out
     assert "Nothing was set up" in shown.err
     assert not [call for call in calls(machine) if call.startswith(("build", "run", "pack"))]
     # Without a pack it is built, and one that somebody built is no longer missing from the pack.

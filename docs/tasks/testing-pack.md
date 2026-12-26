@@ -9,7 +9,7 @@ pack as free space, and access to Docker for your own user.
 
 ## Start here
 
-If you have the files of a release page, check and unpack them as that page says, and go on
+If you have files of a release page, check and unpack them as that page says, and go on
 with `init` below. Work in the pack's folder. In WSL, copy it to your Linux home folder first,
 because files under `/mnt/c` are slow. First compare what this prints with the
 SHA-256 that you got separately from the pack. If it differs, run nothing from the pack:
@@ -104,6 +104,9 @@ These are the same steps by hand. Skip them if you used `init`.
    ```
 
 `load native-rocky8 qa-native` loads only these two, and `test` takes names too.
+Layers that several images have are in `images/shared-1`, `shared-2` and so on, once for all of them.
+`CONTENTS.md` says which image needs which. If you leave archives behind, keep those: `load` names one that
+is missing.
 If `check` finds a damaged or missing file, copy that file again.
 
 ## What to try first
