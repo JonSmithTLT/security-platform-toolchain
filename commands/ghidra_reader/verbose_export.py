@@ -844,6 +844,16 @@ def counted(result: dict) -> bool:
     return result["check"]["state"] == "done" and (result["check"]["functions"] or {}).get(trust.UNUSABLE, -1) >= result["unusable_c"]
 
 
+UNCHECKED = "Nobody knows yet how much of the program is really in this export{}. Run check-export on it."
+
+
+def last_headline(output: Path) -> str:
+    """What the last check of this export said. A run that was killed in its check, and an older version, left none."""
+    report = _read_json(output / REPORT)
+    said = report.get("headline") if isinstance(report, dict) else None
+    return said if isinstance(said, str) else UNCHECKED.format("")
+
+
 def why_kept(result: dict) -> str | None:
     """Why the analyzed program is still in the export, when no command can fill gaps from it."""
     from . import gaps  # It uses this module.
@@ -857,6 +867,8 @@ def why_kept(result: dict) -> str | None:
     if gaps.listed(json.loads((output / "manifest.json").read_bytes())):
         return ("Another try would not help: what is missing failed again with raised limits, or has had the most time and "
                 "memory there is. The analyzed program is still in project/. Delete that folder if you don't need it.")
+    if result["check"]["state"] == "done":
+        return "The analyzed program is still in project/. It is not needed any more, so delete that folder."
     return ("The analyzed program stays in project/, in case the check finds functions to look at in Ghidra. "
             "Delete that folder if you don't need it.")
 
@@ -865,8 +877,7 @@ def worst(check: dict) -> list[str]:
     """The functions that lost the most code, by what the check found, each in a line for a person."""
     from . import check_page  # It draws screens, which a program that reads JSON never needs.
 
-    return [f"{shown(item['name'])}: {shown_text(check_page.why(item))}." for item in check["worst"]
-            if item["grade"] in (trust.NONE, trust.UNUSABLE, trust.PARTIAL)]
+    return [f"{shown(item['name'])}: {shown_text(check_page.why(item))}." for item in check["worst"]]
 
 
 def summary(result: dict) -> str:
@@ -889,12 +900,13 @@ def summary(result: dict) -> str:
         if at == 0:
             lines.append("  ".join("-" * width for width in widths))
     lines += ["", result["check"]["headline"]]
-    # The rest of this page tells the other findings.
-    lines += [f"  {item['text']}" for item in result["check"]["findings"] if item["level"] in ("damaged", "gaps")]
+    lines += [f"  {item['text']}" for item in result["check"]["findings"]]
     checked = counted(result)
     if result["check"]["state"] == "done":
-        lines += [f"  {text}" for text in worst(result["check"])]
-        lines.append(f"{REPORT} has the whole answer, and check-export shows it function by function.")
+        if names := worst(result["check"]):
+            lines += ["The functions that lost the most code:", *(f"  {text}" for text in names)]
+        lines.append((f"{REPORT} has the whole answer, and check-export" if result["check"]["report"] else "check-export")
+                     + " shows it function by function.")
     lines.append("")
     for key, text in (("timeouts", "Ran out of time"), ("errors", "Failed")):
         if names := [shown(item["name"] or item["id"]) for item in manifest[key][:5]]:
@@ -1318,7 +1330,8 @@ def _check_output(output: Path, resume: bool) -> None:
     if resume:
         require(output.is_dir(), "INVALID_CHECKPOINT", "--resume needs an existing export directory")
         require(not (output / "manifest.json").exists(), "ALREADY_COMPLETE",
-                "this export is already complete; if it lists items that failed, --fill-gaps exports them again")
+                "this export is already complete; if it lists items that failed, --fill-gaps exports them again. "
+                + last_headline(output))
         require(not (output / "gaps/ready.json").exists(), "INVALID_CHECKPOINT",
                 "a run with --fill-gaps was stopped at its end; run it again to finish it")
     else:
@@ -1962,7 +1975,7 @@ def conclude(output: Path, args, result: dict, watch: Watch) -> dict:
     # Only the check itself can be long, and it ends at a stop. A stop must not cost the result of a complete export.
     previous = signal.signal(signal.SIGTERM, signal.SIG_IGN), signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
-        result["check"] = check = _verdict(output, args, watch)
+        result["check"] = check = _verdict(output, args, watch, sum(count["total"] for count in result["counts"].values()))
         # The saved analysis is only needed to resume, to fill gaps, and to look at what Ghidra did not understand. It can
         # have taken days.
         if not (unusable(result) or check["state"] != "done" or gaps.listed(json.loads((output / "manifest.json").read_bytes()))):
@@ -1985,10 +1998,11 @@ def _page(report: dict) -> bytes:
     return json.dumps(report, indent=2).encode("ascii") + b"\n"
 
 
-def _verdict(output: Path, args, watch: Watch) -> dict:
+def _verdict(output: Path, args, watch: Watch, records: int) -> dict:
     # A process of its own: if it needs more memory than there is, only that one ends.
     command = [sys.executable, "-m", "commands.ghidra_reader.check_page", str(output.resolve())]
-    fresh, stopped, report, child = output / f".{REPORT}", False, None, None
+    fresh, stopped, told, child = output / f".{REPORT}", False, None, None
+    beat = partial(watch.beat, "checking", progress={"checked": records, "records": records}, step={"step": "verdict"})
 
     def stop(_signum, _frame):
         nonlocal stopped
@@ -1999,7 +2013,7 @@ def _verdict(output: Path, args, watch: Watch) -> dict:
     previous = signal.signal(signal.SIGTERM, stop), signal.signal(signal.SIGINT, stop)
     try:
         (output / REPORT).unlink(missing_ok=True)
-        watch.beat("checking", step={"step": "verdict"})
+        beat()
         with fresh.open("wb") as answer:
             # In a session of its own, so that Ctrl+C comes here only.
             with subprocess.Popen(command, cwd=profile.ROOT, start_new_session=True, stdin=subprocess.DEVNULL, stdout=answer,
@@ -2011,29 +2025,40 @@ def _verdict(output: Path, args, watch: Watch) -> dict:
                         child.wait(timeout=beat_seconds(args))
                         break
                     except subprocess.TimeoutExpired:
-                        watch.beat("checking", step={"step": "verdict"})
-        report = None if stopped else json.loads(fresh.read_bytes())["result"]
-        if report:
+                        beat()
+        if not stopped:
+            report = json.loads(fresh.read_bytes())["result"]
+            told = _told(report)
             _replace(output / REPORT, _page(report))
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        pass  # What is known by now is told below.
+            told["report"] = REPORT
+    except Exception:  # noqa: BLE001 # An export of days must not end on this. What is known by now is told below.
+        pass
     finally:
-        with suppress(OSError):
-            fresh.unlink(missing_ok=True)
+        for left in (fresh, output / f"{REPORT}.tmp"):
+            with suppress(OSError):
+                left.unlink(missing_ok=True)
         signal.signal(signal.SIGTERM, previous[0])
         signal.signal(signal.SIGINT, previous[1])
-    if not report:
-        why = "the check was stopped" if stopped else "the check failed"
-        return {"state": "stopped" if stopped else "failed", "verdict": None, "percent_of_code": None, "functions": None, "findings": [], "worst": [],
-                "headline": f"Nobody knows yet how much of the program is really in this export, because {why}. Run check-export on it.",
-                "report": None}
-    grades = report["code"] and report["code"]["by_grade"]
+    if told:
+        return told
+    why = "the check was stopped" if stopped else "the check failed"
+    return {"state": "stopped" if stopped else "failed", "verdict": None, "percent_of_code": None, "functions": None, "findings": [], "worst": [],
+            "headline": UNCHECKED.format(f", because {why}"), "report": None}
+
+
+def _told(report: dict) -> dict:
+    """What the result of an export says of the report of the check."""
+    grades, bad = None, []
+    if report["code"]:
+        grades = report["code"]["by_grade"]
+        # The export itself names what ran out of time or failed. These would hide the ones that nothing else tells.
+        bad = [item for item in report["code"]["largest_with_problems"] if item["grade"] in (trust.NONE, trust.UNUSABLE, trust.PARTIAL)]
     return {"state": "done", "verdict": report["verdict"], "headline": report["headline"],
             # The share of the code whose C seems whole, and how many functions have which grade. Null without functions.
             "percent_of_code": grades and grades["good"]["percent_of_code"],
             "functions": grades and {grade: count["functions"] for grade, count in grades.items()},
             # The functions that lost the most code come first.
-            "findings": report["findings"], "worst": report["code"]["largest_with_problems"][:5] if report["code"] else [], "report": REPORT if (output / REPORT).is_file() else None}
+            "findings": report["findings"], "worst": bad[:5], "report": None}
 
 
 def execute(args) -> dict:

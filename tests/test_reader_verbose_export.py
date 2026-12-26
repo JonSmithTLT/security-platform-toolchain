@@ -977,7 +977,8 @@ def test_finalize_keeps_the_heartbeat_going_while_it_checks(env, monkeypatch):
     # One beat as checking starts, one per record here, and more while the uses of the globals are joined.
     assert checking[0] == {"checked": 0, "records": None}
     assert [p["checked"] for p in checking[1:21]] == list(range(1, 21))
-    assert checking.pop() is None  # The comparison with the program's own tables has no count.
+    # The comparison with the program's own tables has no count of its own, and a site still finds the same fields.
+    assert checking.pop() == {"checked": 20, "records": 20}
     assert len(checking) > 21 and {p["checked"] for p in checking[21:]} == {20}
     assert all(p["records"] == 20 for p in checking[1:]) and beats[-1][0] == "finished" and steps[-1] is None
     steps = [step for step in steps if step and step["part"] == 3]
@@ -2529,16 +2530,70 @@ def test_an_export_is_never_lost_for_its_check_and_says_that_it_has_none(env):
         assert json.loads((env.tmp / name / "heartbeat.json").read_bytes())["phase"] == "finished"
 
 
+def test_an_export_that_was_killed_in_its_check_says_so_when_it_is_started_again(env):
+    def dead(child):
+        raise KeyboardInterrupt  # As SIGKILL, this passes everything that handles a failure.
+
+    env.script.check = dead
+    with pytest.raises(KeyboardInterrupt):
+        ve.run(args(env))
+    root = env.tmp / "export"
+    assert (root / "manifest.json").exists() and not (root / "check.json").exists()
+    for how in ({"resume": True}, {"fill_gaps": True, "file": None}):
+        with pytest.raises(ve.ExportError) as exc:
+            ve.run(args(env, **how))
+        assert exc.value.code == "ALREADY_COMPLETE" and "Nobody knows yet" in exc.value.message and "check-export" in exc.value.message
+    (root / "check.json").write_text(json.dumps({"headline": "This export has gaps."}))
+    with pytest.raises(ve.ExportError) as exc:
+        ve.run(args(env, resume=True))
+    assert exc.value.message.endswith("exports them again. This export has gaps.")
+
+
+def test_the_result_names_the_functions_that_nothing_else_tells(env):
+    """Functions that ran out of time are in the manifest. They must not push the others out of the few names."""
+    report = export_check.check((ve.run(args(env)), env.tmp / "export")[1])
+    late = [{"name": f"late{n}", "grade": "timed_out"} for n in range(5)]
+    report["code"]["largest_with_problems"] = [*late, {"name": "cut", "grade": "unusable"}]
+    told = ve._told(report)
+    assert [item["name"] for item in told["worst"]] == ["cut"] and told["report"] is None
+
+
+def test_an_answer_of_the_check_that_nobody_expects_does_not_end_the_export(env, monkeypatch):
+    for number, answer in enumerate((b'{"result": [1]}', b'{"result": {"code": 5}}', b"{}", b"null", b"[" * 200000)):
+        def wait(child, answer=answer):
+            child.stdout.write(answer)
+            child.stdout.flush()
+            return 0
+
+        env.script.check = wait
+        result = ve.run(args(env, name=f"e{number}"))
+        assert (result["state"], result["check"]["state"]) == ("complete", "failed"), answer[:30]
+        assert not list((env.tmp / f"e{number}").glob("*check.json*"))
+    # No room for the report: the text must not name a file that is not there.
+    env.script.check = lambda child: child.answer()
+    real = ve._replace
+
+    def full(path, data):
+        if path.name == "check.json":
+            raise OSError(28, "No space left on device")
+        real(path, data)
+
+    monkeypatch.setattr(ve, "_replace", full)
+    result = ve.run(args(env, name="full"))
+    assert result["check"]["state"] == "done" and result["check"]["report"] is None
+    assert "check.json" not in ve.summary(result) and "check-export shows it" in ve.summary(result)
+
+
 def test_the_check_of_an_export_is_the_command_check_export(tmp_path, monkeypatch):
     """The real process, on a folder that is no export."""
     (tmp_path / "export").mkdir()
     watch = ve.Watch(tmp_path / "export")
-    told = ve._verdict(tmp_path / "export", SimpleNamespace(heartbeat_seconds=30), watch)
+    told = ve._verdict(tmp_path / "export", SimpleNamespace(heartbeat_seconds=30), watch, 0)
     assert told["state"] == "failed"
     seen = []
     run = ve.subprocess.Popen
     monkeypatch.setattr(ve.subprocess, "Popen", lambda command, **more: seen.append((command, more["cwd"])) or run(command, **more))
-    ve._verdict(tmp_path / "export", SimpleNamespace(heartbeat_seconds=30), watch)
+    ve._verdict(tmp_path / "export", SimpleNamespace(heartbeat_seconds=30), watch, 0)
     (command, folder), = seen
     done = run(command, cwd=folder, stdout=-1, stderr=-1)
     answer = json.loads(done.communicate()[0])

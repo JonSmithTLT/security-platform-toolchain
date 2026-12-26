@@ -155,7 +155,7 @@ temperature/
   derived/global_access-00001.jsonl    which functions use which fields of the globals
   derived/pointer_access-00001.jsonl   the same for the memory that a global points to
   logs/analyzeHeadless.log
-  project/              the program with its analysis, removed when the export is complete, checked and has no gaps
+  project/              the program with its analysis, removed at the end if no command or person needs it
 ```
 
 Kinds are written in that order, each sorted: memory, strings and
@@ -255,7 +255,7 @@ instructions. It never counts such a function as done without saying so:
   says why, and `lost` is the share of instructions that the C leaves out,
   where that is known.
 - The progress line counts the functions without usable C while the export
-  runs, and the summary names the first five.
+  runs, and the summary names five that lost the most code.
 - `project/` stays if one is `unusable` or a [gap](#fill-the-gaps-of-an-export),
   so that you can open the program in Ghidra and look for yourself. The
   instructions are in the record anyway.
@@ -704,8 +704,9 @@ into the export. It needs neither the program nor the server:
 - Run it as often as you like. Without gaps it says `ALREADY_COMPLETE` and
   changes nothing.
 
-`project/` goes away when no gap is left. If you don't want to fill the gaps,
-delete it yourself. A program finds the arguments of the command in
+`project/` goes away when nothing is left to fill, the
+[check](#the-check-at-the-end-of-an-export) ran and no function is `unusable`. Otherwise
+delete it yourself when you don't need it. A program finds the arguments of the command in
 `result.fill_gaps`, which is null if there is nothing to fill or another try is of no use.
 The image can be a newer one with the same Ghidra. After it, [index the export](program-search.md) again if you search it.
 
@@ -735,8 +736,12 @@ took 2 seconds for an export of 84 MB and 8 for one of 265 MB. `result.check` ha
 | `percent_of_code` | The share of the code whose C seems whole. Null if it is not known. |
 | `functions` | How many functions have each grade. |
 | `findings` | What the check found, each with `level`, `code`, `count` and `text`. |
-| `worst` | Up to 5 functions with problems, the largest loss first, with the reasons. |
+| `worst` | Up to 5 functions whose C has problems, the largest loss first, with the reasons. The ones that ran out of time or failed are in `manifest.json`. |
 | `report` | `check.json`, the file in the export with the whole report, or null. |
+
+If a run is killed during its check, the export is complete but has no `check.json`. The
+next `--resume` or `--fill-gaps` says so in its `ALREADY_COMPLETE` message, and
+`check-export` gives the answer.
 
 A site or an agent should show `headline` and not only `status`. `unusable_c` and
 `partial_c` in the result count what a record shows by itself. The check also compares
@@ -811,7 +816,7 @@ options. Before writing it, the reader checks every record against the
 record schema and the counts against the checkpoint. A record that does not match the
 schema is replaced by an error with the stage `check` and the type `InvalidRecord`, and
 `logs/invalid-records.jsonl` keeps the original. Then it deletes
-`project/`, unless the export has [gaps](#fill-the-gaps-of-an-export). If the rows on the uses of globals cannot be made, the export
+`project/`, unless it is [still of use](#fill-the-gaps-of-an-export). If the rows on the uses of globals cannot be made, the export
 is still complete, and `derived_errors` says so. The following checks the parts again offline.
 
 ```bash

@@ -276,11 +276,10 @@ def test_c_that_cannot_be_used_is_never_a_plain_success(made, tmp_path, monkeypa
     (tmp_path / "project").mkdir()
     # With the check, its count and names stand there: it finds more than one record can show.
     counts = CHECKED["functions"] | {"unusable": 2, "partial": 1}
-    lost = [{"name": "cut\x1b[31m", "grade": "unusable", "reasons": ["cut_short"], "missing_bytes": 596, "missing_from": "00101eb9"},
-            {"name": "late", "grade": "timed_out", "reasons": [], "limit_seconds": 5}]
+    lost = [{"name": "cut\x1b[31m", "grade": "unusable", "reasons": ["cut_short"], "missing_bytes": 596, "missing_from": "00101eb9"}]
     text = shown(untrusted=[], check=CHECKED | {"verdict": "gaps", "functions": counts, "worst": lost})
     assert "EXPORTED, SOME C IS UNUSABLE 9 records" in text and "2 without usable C" in text and "596 bytes from 00101eb9" in " ".join(text.split())
-    assert "late" not in text and "\x1b[31m" not in text and "spt-verbose.gpr" in text
+    assert "\x1b[31m" not in text and "spt-verbose.gpr" in text
     monkeypatch.setitem(CHECKED, "state", "failed")
     text = shown(unusable_c=7)
     assert "EXPORTED, SOME C IS UNUSABLE 9 records" in text and "7 without usable C" in text and "WITH GAPS" not in text
@@ -355,14 +354,28 @@ def test_the_end_of_an_export_has_the_verdict_of_the_check(made, tmp_path, monke
     check = CHECKED | {"verdict": verdict, "headline": "The headline.", "findings": [{"level": level, "code": "x", "count": 1, "text": "A finding."}]}
     made("export-verbose").succeeded(export(output=str(tmp_path), check=check))
     text = made.read()
-    assert bands == [role] and says in text and "The headline." in text and ("A finding." in text) == (level != "doubts")
+    assert bands == [role] and says in text and "The headline." in text and "A finding." in text
     # Whoever starts the same command again reads the same.
     (tmp_path / "check.json").write_text(json.dumps(check))
     made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete"})
     assert "The headline." in made.read() and bands[1] == ("good" if verdict == "nothing_found" else "warn")
     (tmp_path / "check.json").write_text("[]")
     made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete"})
-    assert "was not checked. Run check-export" in made.read() and bands[2] == "warn"
+    assert "Nobody knows yet" in made.read() and bands[2] == "warn"
+    # The message of the real command has it already.
+    made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete. " + screen.verbose_export.last_headline(tmp_path)})
+    assert made.read().count("Nobody knows yet") == 1
+
+
+@pytest.mark.parametrize("verdict, says", [("nothing_found", "GAPS FILLED 9"), ("doubts", "GAPS FILLED 9"), ("gaps", "GAPS FILLED, OTHERS ARE LEFT 9"),
+                                           (None, "GAPS FILLED, NOT CHECKED 9")])
+def test_filled_gaps_do_not_hide_what_the_check_finds(made, tmp_path, verdict, says):
+    run = {"gaps": {"items": 1, "filled": 1, "timed_out": 0, "out_of_memory": 0, "limit_seconds": 120}}
+    (tmp_path / "manifest.json").write_text(json.dumps({
+        "derived": [], "derived_errors": [], "timeouts": [], "errors": [], "decompile_errors": [], "untrusted_c": [], "runs": [run]}))
+    check = CHECKED | {"verdict": verdict, "state": "done" if verdict else "stopped"}
+    made("export-verbose", file=None, fill_gaps=True).succeeded(export(output=str(tmp_path), check=check))
+    assert says in made.read()
 
 
 def test_a_file_with_the_name_interrupted_is_not_a_stop(made):

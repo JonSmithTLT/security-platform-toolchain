@@ -252,8 +252,8 @@ class GhidraScreen(Live):
                 note("warn", "Ghidra's analysis was cut, so functions and types can be missing.")
             for text in notes:
                 note("warn", text)
-            note("good" if check.get("verdict") == "nothing_found" else "warn", verbose_export.shown_text(str(
-                check.get("headline") or "How much of the program is really in it was not checked. Run check-export on it.")))
+            if (said := verbose_export.last_headline(Path(self.args.output))) not in error["message"]:
+                note("good" if check.get("verdict") == "nothing_found" else "warn", verbose_export.shown_text(said))
             for step in steps:
                 note("warn", f"Missing: {step}, because that step failed.")
             if poor:
@@ -361,6 +361,9 @@ class GhidraScreen(Live):
             text = "EXPORTED, WITH GAPS" if not whole else "EXPORTED, SOME C IS UNUSABLE" if unusable else VERDICTS[check["verdict"]]
         if check["verdict"] == "damaged":
             text = VERDICTS["damaged"]
+        elif again and whole and (unusable or check["verdict"] in ("gaps", "unfinished", None)):
+            # The ones that the export itself had listed. The check knows of others.
+            text += ", NOT CHECKED" if check["verdict"] is None else ", OTHERS ARE LEFT"
         band("bad" if check["verdict"] == "damaged" else "good" if whole and not unusable and not result["unchecked_c"]
              and check["verdict"] == "nothing_found" else "warn", text, many(total, "record"))
         rows = [(names[kind], count["total"], count["timed_out"] + count["error"])
@@ -381,10 +384,11 @@ class GhidraScreen(Live):
         out()
         fact("Check", check["headline"])
         for item in check["findings"]:
-            if item["level"] in ("damaged", "gaps"):
-                note("bad", item["text"])
-        for text in verbose_export.worst(check):
-            note("warn", text)
+            note("bad" if item["level"] in ("damaged", "gaps") else "warn", item["text"])
+        if names := verbose_export.worst(check):
+            fact("Worst", "These functions lost the most code:")
+            for text in names:
+                note("warn", text)
         for key, text in (("timeouts", "ran out of time"), ("errors", "failed")):
             if items := manifest[key]:
                 fact("Missing", f"{many(len(items), 'record')} {text}: " + ", ".join(verbose_export.shown(item["name"] or item["id"]) for item in items[:5])
