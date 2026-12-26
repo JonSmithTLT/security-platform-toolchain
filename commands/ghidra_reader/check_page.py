@@ -40,13 +40,15 @@ def arguments(commands) -> None:
 
 
 def options(parser) -> None:
-    parser.add_argument("folder", type=Path, help="the folder that export-verbose wrote, finished or not")
+    parser.add_argument("folder", type=Path, help="the folder that export-verbose wrote, finished or not, or its export.sqlite alone")
+    # For the exporter: the SQLite file is written after this check, so until then it has the export before.
+    parser.add_argument("--json-only", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--program", type=Path,
                         help="the exported program, to compare the export with its symbol table too")
 
 
 def execute(args) -> dict:
-    return export_check.check(args.folder, args.program)
+    return export_check.check(args.folder, args.program, json_only=args.json_only)
 
 
 def size(count: int | None) -> str:

@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from commands import search_files, search_index, server_state
+from commands.ghidra_reader import export_source
 from commands.search_index import Problem, require
 
 
@@ -77,15 +78,32 @@ def _now(seconds=0):
     return (datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class _ForNow(Exception):
+    """An answer that can be another one the next time, although no file changes."""
+
+
 @functools.lru_cache(maxsize=4096)
 def _described(folder, changed):
     """Read a manifest once for each time that it changes."""
-    return search_index.read_manifest(folder)
+    source = None
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):      # read_manifest() says what is wrong.
+        source = export_source.find(folder)
+    found = search_index.read_manifest(folder, source)
+    if source and (source.other or {}).get("state") == "not_read":
+        raise _ForNow(found)
+    return found
 
 
 def _describe(folder):
-    status = (Path(folder) / "manifest.json").stat()
-    return _described(str(folder), (status.st_mtime_ns, status.st_size, status.st_ino))
+    changed = []
+    for name in ("manifest.json", export_source.SQLITE):
+        with contextlib.suppress(FileNotFoundError):
+            status = (Path(folder) / name).stat()
+            changed.append((name, status.st_mtime_ns, status.st_ctime_ns, status.st_size, status.st_ino))
+    try:
+        return _described(str(folder), tuple(changed))
+    except _ForNow as exc:
+        return exc.args[0]
 
 
 def _shown(row):
@@ -98,9 +116,14 @@ def _shown(row):
     return job
 
 
+def _has_file(folder, files):
+    """Whether a folder has the SQLite file of an export."""
+    return export_source.SQLITE in files and export_source.is_file(Path(folder) / export_source.SQLITE)
+
+
 def _is_export(folder, names, files):
     """Whether a folder has an export, finished or not. Other programs also call a file manifest.json."""
-    if "checkpoint.json" in files or "manifest.json" in files and "records" in names:
+    if "checkpoint.json" in files or "manifest.json" in files and "records" in names or _has_file(folder, files):
         return True
     if "manifest.json" not in files:
         return False
@@ -152,7 +175,7 @@ def exports(root, cut=None):
         depth = len(Path(folder).relative_to(root).parts)
         found = _is_export(folder, names, files)
         if found:
-            (closed if not depth else finished if "manifest.json" in files and "records" in names else waiting).append(folder)
+            (closed if not depth else finished if "manifest.json" in files and "records" in names or _has_file(folder, files) else waiting).append(folder)
         if found and depth or depth >= MAX_DEPTH:
             names.clear()
         elif seen > MAX_FOLDERS:
@@ -210,7 +233,6 @@ def submit(index, root, export, *, again=True):
     try:
         folder = (root / export).resolve()
         require(folder != root and folder.is_relative_to(root) and folder.is_dir(), "EXPORT_UNKNOWN")
-        require((folder / "manifest.json").is_file(), "EXPORT_INCOMPLETE")
         manifest, digest, details = _describe(folder)
     except PermissionError:
         raise Problem("EXPORT_UNREADABLE") from None
@@ -228,6 +250,7 @@ def submit(index, root, export, *, again=True):
             # itself: a fuller one than the index has would undo that the user chose the other.
             wanted = (not old
                       or again and old[0] == "done" and not _indexed(index, "manifest", digest)
+                      or old[0] == "done" and search_index.file_is_new(index, folder, digest)
                       or again and old[0] == "skipped" and (_fuller(index, details) or not _indexed(index, "name", details["collection"])))
         if wanted:
             db.execute(f"REPLACE INTO job VALUES ({', '.join('?' * len(COLUMNS))})",

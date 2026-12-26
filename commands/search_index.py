@@ -15,7 +15,6 @@ import re
 import shutil
 import signal
 import sqlite3
-import stat
 import threading
 import time
 import zlib
@@ -23,7 +22,7 @@ from collections import Counter
 from pathlib import Path
 
 from commands import search_links, search_text
-from commands.ghidra_reader import export_check, trust
+from commands.ghidra_reader import export_check, export_source, trust
 
 
 FORMAT = "spt.ghidra-verbose/1-draft"
@@ -92,7 +91,8 @@ MESSAGES = {
                        "server, any import brings the index up to date.",
     "INDEX_BUSY": "Another import is writing to the index. Try again when it has finished.",
     "EXPORT_INCOMPLETE": "The export is not finished, or not copied in full.",
-    "EXPORT_UNREADABLE": "The server may not read this export. Check the owner and the permissions of its files.",
+    "EXPORT_UNREADABLE": "The server can't read this export now. Check the owner and the permissions of its files. If they are right, "
+                         "another program uses export.sqlite, or the disk had an error, so try again.",
     "EXPORT_INVALID": "The export differs from its manifest, or it has another format. Export the program again.",
     "EXPORT_UNKNOWN": "There is no such folder in the exports folder.",
     "JOB_UNKNOWN": "There is no such import job.",
@@ -334,12 +334,10 @@ def local_name(program, project=None):
     return f"{program['name']}@{digest[:12]}"
 
 
-def read_manifest(folder):
+def read_manifest(folder, source=None):
     """Return the manifest of a finished export, its digest, and the program that it describes."""
-    path = Path(folder) / "manifest.json"
     try:
-        require(path.is_file(), "EXPORT_INCOMPLETE")
-        data = path.read_bytes()
+        data = (source or export_source.find(folder)).data
         manifest = load(data)
         require(manifest["format"] == FORMAT and manifest["state"] == "complete", "EXPORT_INVALID")
         program, source = manifest["program"], manifest.get("source")
@@ -368,7 +366,8 @@ def read_manifest(folder):
             "collection": name, "type": "program", "revision": revision, "source": source, "file": program["file_name"],
             "sha256": program["sha256"], "language": program["language"], "compiler": program["compiler"],
             "analyzed": program.get("analyzed"), "analysis_timed_out": program["analysis_timed_out"],
-            "exported": manifest["created"], "ghidra": manifest["tools"]["ghidra"],
+            # Which export this is: the checksum of its manifest. The SQLite file and check-export give the same.
+            "snapshot": hashlib.sha256(data).hexdigest(), "exported": manifest["created"], "ghidra": manifest["tools"]["ghidra"],
             "records": {kind: count["total"] for kind, count in counts.items()},
             "missing": {
                 "kinds": [kind for kind in KINDS if kind not in counts],
@@ -380,7 +379,9 @@ def read_manifest(folder):
         }
         json.dumps(details, allow_nan=False)   # A client could not read NaN.
         return manifest, hashlib.sha256(data).hexdigest(), details
-    except PermissionError:
+    except FileNotFoundError:
+        raise Problem("EXPORT_INCOMPLETE") from None
+    except (PermissionError, export_source.Trouble):
         raise Problem("EXPORT_UNREADABLE") from None
     except (OSError, ValueError, OverflowError, KeyError, TypeError, AttributeError, RecursionError):
         raise Problem("EXPORT_INVALID") from None
@@ -389,15 +390,11 @@ def read_manifest(folder):
 def complete(folder, manifest):
     """Whether every part is there in full. A folder that is still being copied can already have its manifest."""
     try:
-        for part in manifest["parts"]:
-            path = Path(folder) / part["path"]
-            status = path.stat()
-            if not stat.S_ISREG(status.st_mode) or status.st_size != part["bytes"]:
-                return False
-            require(os.access(path, os.R_OK), "EXPORT_UNREADABLE")
-        return True
-    except PermissionError:
+        return export_source.find(folder).whole(manifest["parts"])
+    except (PermissionError, export_source.Trouble):
         raise Problem("EXPORT_UNREADABLE") from None
+    except export_source.SourceError:
+        return False
     except OSError:
         return False
 
@@ -419,17 +416,16 @@ def outdated(details, held):
     return order < 0 or order == 0 and "records" in details and details["exported"] <= held["exported"] and not fuller(details, held)
 
 
-def _records(folder, manifest):
+def _records(source, manifest):
     """Yield each record with its digest. Every part must have the digest that the manifest names."""
     for part in manifest["parts"]:
         digest, count = hashlib.sha256(), 0
-        with (Path(folder) / part["path"]).open("rb") as stream:
-            while line := stream.readline(MAX_RECORD):
-                digest.update(line)
-                count += 1
-                record = load(line)
-                require(record["format"] == FORMAT and record["kind"] == part["kind"], "EXPORT_INVALID")
-                yield record, line, hashlib.sha256(line).digest()
+        for line in source.lines(part, MAX_RECORD):
+            digest.update(line)
+            count += 1
+            record = load(line)
+            require(record["format"] == FORMAT and record["kind"] == part["kind"], "EXPORT_INVALID")
+            yield record, line, hashlib.sha256(line).digest()
         require(digest.hexdigest() == part["sha256"] and count == part["records"], "EXPORT_INVALID")
 
 
@@ -459,19 +455,82 @@ def _add(db, program, record, line, digest, file=None):
                 db.execute("INSERT INTO span VALUES (?, ?, ?)", (number, first, last))
 
 
+def _usable(record, doubt):
+    """Whether a function has C that can be used, as its record and the check of the whole export say."""
+    return trust.usable_c(record) and (doubt or {}).get("grade") not in (trust.UNUSABLE, trust.NONE)
+
+
+def _doubt(db, program, key):
+    row = db.execute("SELECT found FROM doubt WHERE program = ? AND key = ?", (program, key)).fetchone()
+    return row and json.loads(row[0])
+
+
+def _keep_c(db, program, number, record, exported, doubt):
+    """If a function loses its usable C with this export, keep that C, because the index has no history."""
+    if record["kind"] != "function" or _usable(record, doubt):
+        return
+    old = load(zlib.decompress(db.execute("SELECT body FROM record WHERE id = ?", (number,)).fetchone()[0]))
+    if _usable(old, _doubt(db, program, record["id"])):
+        db.execute("INSERT OR REPLACE INTO doubt VALUES (?, ?, ?)", (program, f"earlier:{record['id']}", json.dumps(
+            {"exported": exported, "c": old["decompiled"]["c"]})))
+
+
+def _file(source):
+    """The SQLite file that has this export, if there is one."""
+    return source if source.form == "sqlite" else source.copy
+
+
+def file_is_new(path, folder, digest):
+    """Whether the SQLite file came after the index had read the JSON of this export. It can know more of the time before."""
+    with contextlib.suppress(OSError, ValueError, Problem), opened(path) as db:
+        row = db.execute("SELECT details FROM program WHERE manifest = ?", (digest,)).fetchone()
+        if row and (held := json.loads(row[0]).get("sqlite") or 0) < export_source.VERSIONS[-1]:
+            source = export_source.find(folder)
+            return source.snapshot == digest and _file(source) is not None and _file(source).version > held
+    return False
+
+
+def _kept_c(db, program, source, details):
+    """The same for what the SQLite file of the export remembers from before the index knew this program. Return the version of
+    the tables that this read, or 0 if there is no file or the disk or somebody who uses it got in the way."""
+    file = _file(source)
+    seen = file.version if file else 0
+    try:
+        for key, exported, c in file.earlier_c() if file else ():
+            db.execute("INSERT OR IGNORE INTO doubt VALUES (?, ?, ?)", (program, f"earlier:{key}", json.dumps({"exported": exported, "c": _clean(c)})))
+    except OSError:
+        seen = 0
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass        # A damaged history gives no more when it is read again.
+    # What is gone from the program or whole again needs no note.
+    db.execute("DELETE FROM doubt WHERE program = ? AND key GLOB 'earlier:*' AND substr(key, 9) NOT IN "
+               "(SELECT key FROM record WHERE program = ?)", (program, program))
+    if _unchecked(details):
+        return seen     # Nobody has said that the C of a function is whole again.
+    for key, body in db.execute("SELECT r.key, r.body FROM doubt d JOIN record r ON r.program = d.program AND r.kind = 'function' AND r.key = substr(d.key, 9) "
+                                "WHERE d.program = ? AND d.key GLOB 'earlier:*'", (program,)).fetchall():
+        if _usable(load(zlib.decompress(body)), _doubt(db, program, key)):
+            db.execute("DELETE FROM doubt WHERE program = ? AND key = ?", (program, f"earlier:{key}"))
+    return seen
+
+
 NOT_CHECKED = {"verdict": "not_checked", "headline": "This export was not checked as a whole. Each answer judges only its own record, "
                                                      "so a function that ends too early has no warning.", "findings": []}
 
 
-def _doubts(db, program, folder, details):
-    """Keep what the check of the whole export says: its summary, and the functions whose C can't be trusted."""
-    db.execute("DELETE FROM doubt WHERE program = ?", (program,))
+def _checked(folder):
+    """What the check of the whole export says: its summary, the functions whose C can't be trusted, and those that are not there."""
     try:
-        details["check"], found, absent = export_check.for_search(Path(folder))
+        return export_check.for_search(Path(folder))
     except Exception:
         # The records are right, so the search is of use without it. Each answer still judges its own record.
-        details["check"] = dict(NOT_CHECKED)
-        return
+        return dict(NOT_CHECKED), {}, []
+
+
+def _doubts(db, program, checked, details):
+    """Keep what the check says."""
+    db.execute("DELETE FROM doubt WHERE program = ? AND key NOT GLOB 'earlier:*'", (program,))
+    details["check"], found, absent = checked
     db.executemany("INSERT INTO doubt VALUES (?, ?, ?)", ((program, key, json.dumps(row)) for key, row in found.items()))
     db.executemany("INSERT INTO doubt VALUES (?, ?, ?)", (
         (program, f"absent:{row['address'].zfill(16)}", json.dumps(row)) for row in absent))
@@ -525,13 +584,28 @@ def add(path, folder, progress=lambda done: None):
     """Add or update the program of one finished export. Nothing changes unless every record is right."""
     manifest, digest, details = read_manifest(folder)
     require(complete(folder, manifest), "EXPORT_INVALID")
+    try:
+        source = export_source.find(folder)
+    except (PermissionError, export_source.Trouble):
+        raise Problem("EXPORT_UNREADABLE") from None
+    except (OSError, ValueError):
+        raise Problem("EXPORT_INVALID") from None
+    # Another run can put a newer export into the folder at any moment.
+    require(source.snapshot == digest, "EXPORT_INVALID")
+    source.links = True
     with opened(path, write=True) as db, transaction(db):
         old = db.execute("SELECT id, revision, created, manifest, details FROM program WHERE name = ?",
                          (details["collection"],)).fetchone()
         if old and old[3] == digest:
-            if json.loads(old[4]).get("check", NOT_CHECKED)["verdict"] == "not_checked":
-                _doubts(db, old[0], folder, details)
-                db.execute("UPDATE program SET details = ? WHERE id = ?", (json.dumps(details), old[0]))
+            held = json.loads(old[4])
+            unchecked = held.get("check", NOT_CHECKED)["verdict"] == "not_checked"
+            if unchecked:       # First, because it says which C cannot be used.
+                _doubts(db, old[0], _checked(folder), details)
+                held = {**details, **{key: held[key] for key in ("sqlite",) if key in held}}
+            late = _file(source) and _file(source).version > (held.get("sqlite") or 0) and _kept_c(db, old[0], source, held)
+            if unchecked or late:
+                held["sqlite"] = late or held.get("sqlite") or 0
+                db.execute("UPDATE program SET details = ? WHERE id = ?", (json.dumps(held), old[0]))
             return {"collection": details["collection"], "revision": details["revision"], "state": "unchanged",
                     "added": 0, "updated": 0, "removed": 0, "kept": sum(details["records"].values())}
         require(details["records"], "EXPORT_NOTHING")
@@ -551,8 +625,10 @@ def add(path, folder, progress=lambda done: None):
         known = {(kind, key): (number, sha) for number, kind, key, sha in db.execute(
             "SELECT id, kind, key, digest FROM record WHERE program = ?", (program,))}
         changes = dict.fromkeys(("added", "updated", "kept"), 0)
+        # First, because it can take the C of a function for cut although its record alone looks whole.
+        checked = _checked(folder)
         try:
-            for done, (record, line, sha) in enumerate(_records(folder, manifest)):
+            for done, (record, line, sha) in enumerate(_records(source, manifest)):
                 if done % 1000 == 0:
                     progress(done)
                 before = known.pop((record["kind"], record["id"]), None)
@@ -560,16 +636,18 @@ def add(path, folder, progress=lambda done: None):
                     changes["kept"] += 1
                     continue
                 if before:
+                    _keep_c(db, program, before[0], record, held["exported"], checked[1].get(record["id"]))
                     _forget(db, db.execute("SELECT id, body FROM record WHERE id = ?", before[:1]).fetchall())
                 _add(db, program, record, line, sha)
                 changes["updated" if before else "added"] += 1
-        except PermissionError:
+        except (PermissionError, export_source.Trouble):
             raise Problem("EXPORT_UNREADABLE") from None
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, sqlite3.IntegrityError):
             raise Problem("EXPORT_INVALID") from None
         for number, _ in known.values():
             _forget(db, db.execute("SELECT id, body FROM record WHERE id = ?", (number,)).fetchall())
-        _doubts(db, program, folder, details)
+        _doubts(db, program, checked, details)
+        details["sqlite"] = _kept_c(db, program, source, details)        # Now, so that nothing stays of a function that is gone or whole again.
         db.execute("UPDATE program SET revision = ?, created = ?, manifest = ?, details = ? WHERE id = ?",
                    (details["revision"], details["exported"], digest, json.dumps(details), program))
         db.execute("UPDATE state SET generation = generation + 1")
@@ -703,7 +781,9 @@ def remove(path, name):
 def collections(path):
     """List what is indexed, from which revision or commit, and what each one is missing."""
     with opened(path) as db:
-        return [json.loads(row) for row, in db.execute("SELECT details FROM program ORDER BY type, name")]
+        rows = [json.loads(row) for row, in db.execute("SELECT details FROM program ORDER BY type, name")]
+    # Whether the index has read the SQLite file is only for the index.
+    return [{key: value for key, value in row.items() if key != "sqlite"} for row in rows]
 
 
 def _collection(db, text):
@@ -981,13 +1061,19 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
         record = load(zlib.decompress(row[1]))
         details = json.loads(row[0])
         doubt = _told(db, row[4], record, details)
+        earlier = _has_doubts(db) and db.execute("SELECT found FROM doubt WHERE program = ? AND key = ?", (row[4], f"earlier:{record['id']}")).fetchone()
     # It stands before the record, so that nobody reads the C without it.
     doubt = dict(doubt) if doubt is NOT_JUDGED else {"trust": doubt} if doubt else {}
     if record["kind"] == "function" and _unchecked(details):
         doubt["not_checked"] = NOT_CHECKED["headline"]
+    if earlier:
+        earlier = json.loads(earlier[0])
+        doubt["earlier_c"] = {"exported": earlier["exported"], "field": "earlier.c", "text":
+                              "An earlier export of this program had C of this function that could be used. The field earlier.c has it. Names and types "
+                              "in it can be out of date."}
     if record.get("status", "complete") != "complete":
         doubt["unfinished"] = record["status"]
-    source = {key: details[key] for key in ("collection", "type", "revision", "commit", "source", "file", "sha256", "exported", "ghidra")
+    source = {key: details[key] for key in ("collection", "type", "revision", "commit", "source", "file", "sha256", "snapshot", "exported", "ghidra")
               if key in details}
     source["record_sha256"] = row[2].hex()
     if record.get("decompiled"):
@@ -995,6 +1081,8 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
         record["decompiled"]["c"] = (record["decompiled"]["c"] or "").splitlines()
     parts = {key: value for key, value in record.items() if key not in ("format", "decompiled")}
     parts |= {f"decompiled.{key}": value for key, value in (record.get("decompiled") or {}).items()}
+    if earlier:
+        parts["earlier.c"] = earlier["c"].splitlines()
     # null: it took too long to work them out.
     parts["links"] = links
     for key, value in list(parts.items()):

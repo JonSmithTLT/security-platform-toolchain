@@ -187,6 +187,7 @@ temperature/
   heartbeat.json        last heartbeat
   check.json            what the check at the end found
   export.sqlite         all of the export in one file, experimental
+  export.sqlite.sha256  its checksum, for sha256sum -c
   records/memory-00001.jsonl           the bytes of the program
   records/data_type-00001.jsonl
   records/string-00001.jsonl
@@ -829,7 +830,8 @@ the functions with the program's own table, so it can find more.
 
 After the check, every export writes `export.sqlite`: all of its records in
 [one file that you can search and ask in SQL](ghidra-sqlite.md). It is experimental, and its tables can still change.
-The JSON files stay as they are, and `--resume`, `--fill-gaps` and program search use only those.
+`check-export`, `--fill-gaps` and program search read the JSON files or this file, and
+[say which export they are about](ghidra-sqlite.md#which-export-an-answer-is-about) if the two differ.
 
 - The file takes about half as much room as the JSON, and for libcrypto, with 11,256 functions, 38 seconds. `--no-sqlite`
   leaves it out, also as `no-sqlite = true` in [`spt.toml`](settings.md).

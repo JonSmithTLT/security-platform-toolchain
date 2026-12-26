@@ -317,6 +317,23 @@ fi
 jq -e '.status == "ok" and .result.timeouts == 1 and .result.counts.function.timed_out == 1' \
     "$work/verbose-slow.json"
 jq -e '[.timeouts[] | [.name, .stage]] == [["main", "stall"]]' "$work/verbose/slow/manifest.json"
+# The same export as its SQLite file and the saved analysis alone. The check says what it says of the JSON, and filling works.
+mkdir -m 700 "$work/verbose/file"
+cp -a "$work/verbose/slow/export.sqlite" "$work/verbose/slow/export.sqlite.sha256" "$work/verbose/slow/project" "$work/verbose/file/"
+(cd "$work/verbose/file" && sha256sum --strict --quiet -c export.sqlite.sha256)
+for form in slow file; do
+    "${verbose_run[@]}" "$image" check-export "/artifacts/$form" > "$work/check-$form.json" 2> /dev/null || true
+done
+snapshot=$(sha256sum < "$work/verbose/slow/manifest.json" | cut -d' ' -f1)
+jq -e --arg snapshot "$snapshot" '.result.source | .form == "json" and .snapshot == $snapshot and .other == null' "$work/check-slow.json"
+jq -e --arg snapshot "$snapshot" '.result.source | .form == "sqlite" and .snapshot == $snapshot and .other == null' "$work/check-file.json"
+diff <(jq -S '.result | del(.source, .folder, .next)' "$work/check-slow.json") <(jq -S '.result | del(.source, .folder, .next)' "$work/check-file.json")
+if ! "${verbose_run[@]}" "$image" export-verbose --output /artifacts/file --fill-gaps > "$work/file-filled.json" 2> /dev/null; then
+    verbose_failed file-filled file
+fi
+jq -e '.result.timeouts == 0 and .result.sqlite.state == "done"' "$work/file-filled.json"
+sqlite_same file
+diff -r "$work/verbose/functions/records" "$work/verbose/file/records"
 # Only that function again. The other records may not change, and the export must be the one without a gap.
 [[ -f $work/verbose/slow/project/spt-verbose.gpr ]]
 if ! "${verbose_run[@]}" "$image" export-verbose --output /artifacts/slow --fill-gaps > "$work/verbose-filled.json" 2> /dev/null; then
