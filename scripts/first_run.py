@@ -188,7 +188,7 @@ def check_machine(pack):
 # What is here
 
 def pack_images(pack):
-    """The version of each image in a testing pack."""
+    """The version of each image in an SPT pack."""
     if not pack:
         return {}
     rows = (line.split("\t") for line in (pack / "images.tsv").read_text(encoding="utf-8").splitlines())
@@ -252,7 +252,7 @@ def older(names, packed):
 def renewal(names, pack, packed, lost):
     """How to replace images. Only what can be made again here may be removed."""
     if lost:
-        return (f"Do not remove what is here: the testing pack is not at {lost} now. Name a newer pack with --pack. To build "
+        return (f"Do not remove what is here: the SPT pack is not at {lost} now. Name a newer pack with --pack. To build "
                 f"without a pack, remove {SAVED} and run the setup again.")
     if pack and all(name in packed for name in names):
         return f"A newer pack than {pack} brings newer ones."
@@ -263,7 +263,7 @@ def renewal(names, pack, packed, lost):
 
 
 def find_pack(given, saved):
-    """The testing pack to load images from. A saved one can be gone, one that you name can not."""
+    """The SPT pack to load images from. A saved one can be gone, one that you name can not."""
     pack = given or (Path(saved["pack"]) if saved.get("pack") else None)
     if pack is None:
         return None
@@ -271,8 +271,8 @@ def find_pack(given, saved):
     if (pack / "spt-pack.sh").is_file() and (pack / "images.tsv").is_file():
         return pack
     if given:
-        raise Problem(f"{pack} is not a testing pack: it has no spt-pack.sh and images.tsv.")
-    say(f"\nThe testing pack is not at {pack} now. Without it, new images are built, which needs internet.")
+        raise Problem(f"{pack} is not an SPT pack: it has no spt-pack.sh and images.tsv.")
+    say(f"\nThe SPT pack is not at {pack} now. Without it, new images are built, which needs internet.")
     return None
 
 
@@ -479,7 +479,7 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
               f"{ROOT / check_docs.PAGES / name}.md says." for name in absent]
     # Without questions nobody sees the review in time, so then a pack that is gone stops a build.
     if lost and build and unattended:
-        blocks.append(f"{', '.join(build)} would be built from the internet, because the testing pack is not at {lost} now. "
+        blocks.append(f"{', '.join(build)} would be built from the internet, because the SPT pack is not at {lost} now. "
                       f"Name its folder with --pack. To build without a pack, remove {SAVED}.")
     needs = [name for name in dict.fromkeys(sum((JOBS[job][2] for job in chosen), [])) if name in missing]
     if any(testing_pack.IMAGES[name][0].startswith("make ") for name in build) and not has("make"):
@@ -752,7 +752,7 @@ def main(argv=None):
     parser.add_argument("--for", dest="jobs", nargs="+", choices=[*JOBS, "all"], metavar="JOB",
                         help=f"set up these jobs without a question: {', '.join(JOBS)} or all")
     parser.add_argument("--projects", metavar="FOLDER", help="for search: the folder that contains your Git checkouts")
-    parser.add_argument("--pack", type=Path, metavar="FOLDER", help="testing pack to load the images from; without one "
+    parser.add_argument("--pack", type=Path, metavar="FOLDER", help="SPT pack to load the images from; without one "
                         "they are built, which needs internet")
     args = parser.parse_args(argv)
     if not args.jobs and not terminal():

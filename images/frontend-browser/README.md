@@ -30,7 +30,7 @@ one does not start, the build stops. To take the RPMs from your site's
 repository, set `SITE_REPOS` to the folder with its `.repo` files. The npm
 packages, the browsers and two libraries still come from the internet.
 
-To send it to an offline machine, use the [testing pack](../../docs/tasks/testing-pack.md),
+To send it to an offline machine, use the [SPT pack](../../docs/tasks/testing-pack.md),
 or [move the build image and this one by hand](../../docs/tasks/frontend-build.md#on-the-connected-builder).
 
 ## Use
@@ -63,7 +63,7 @@ not load. Firefox starts without it. Its local AI features do not work.
 
 Syft and Grype find Firefox and the RPMs, but not this Chromium. They look for
 text next to the version number that Chromium 161 no longer has. So their lists,
-and the ones in a testing pack, say nothing about Chromium. Compare its version, which the
+and the ones in an SPT pack, say nothing about Chromium. Compare its version, which the
 build prints, with the [Chrome release notes](https://chromereleases.googleblog.com/).
 
 ## Change the version

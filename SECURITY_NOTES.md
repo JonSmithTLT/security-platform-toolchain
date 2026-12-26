@@ -16,8 +16,8 @@ They hold public advisories, and those can contain:
 This is normal for such data. The databases hold no live malware, no real
 credentials and nothing of yours.
 
-The [testing pack](docs/tasks/testing-pack.md) keeps them in a folder of their
-own, so you can leave them out. Then `run-image-scanner` and `run-osv-scanner`
+The [SPT pack](docs/tasks/testing-pack.md) keeps them in a folder of their
+own, so you can leave them out. A release never has them. Without them, `run-image-scanner` and `run-osv-scanner`
 do not work, and everything else does.
 
 ## Test files

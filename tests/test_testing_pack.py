@@ -473,3 +473,67 @@ def test_two_runs_do_not_make_one_pack_together(maker, capsys):
     with (work / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         assert maker() == 1 and "Another run is making this pack" in capsys.readouterr().err
+
+
+def test_the_images_are_scanned_with_a_database_that_stays_out_of_the_pack(maker, tmp_path, monkeypatch, capsys):
+    used, fake = [], testing_pack.reports
+    monkeypatch.setattr(testing_pack, "reports", lambda *given: used.append(given[-1]) or fake(*given))
+    given = ("--version", "one", "--data-dir", str(tmp_path / "sources"))
+    data = tmp_path / "sources/grype-db"
+    data.mkdir(parents=True)
+    assert maker(given=given) == 1 and "no manifest" in capsys.readouterr().err and maker.calls == []
+    now = testing_pack.datetime.now(testing_pack.timezone.utc).isoformat()
+    (data / "grype-db-manifest.json").write_text(json.dumps({"built": now}))
+    assert maker(given=given) == 0 and used == [data]
+    assert not (maker.out / "spt-one/data").exists()
+
+
+@pytest.mark.parametrize("version, text", [("testing-20261227-abcdef0", "Testing build. This is not a release"),
+                                           ("1.0.0-rc.1", "Release candidate 1.0.0-rc.1"), ("1.0.0", "Release 1.0.0")])
+def test_a_pack_says_whether_it_is_a_release(version, text):
+    assert testing_pack.kind(version) == text
+
+
+@pytest.fixture
+def release(tmp_path):
+    pack = tmp_path / "spt-1.0.0-rc.1"
+    for name, text in (("CONTENTS.md", "# Contents\n\nRelease candidate.\n\n## Images\n"), ("spt-pack.sh", "echo started\n"),
+                       ("reports/README.md", "# What is in\n\n| one | 1 |\n"), ("images/one.tar.gz", "x" * 30000)):
+        (pack / name).parent.mkdir(parents=True, exist_ok=True)
+        (pack / name).write_text(text)
+    return pack
+
+
+def release_files(pack, output):
+    return subprocess.run([sys.executable, "-I", ROOT / "scripts/release_files.py", pack, output, "--split", "20000"],
+                          capture_output=True, text=True)
+
+
+def test_the_files_of_a_release_unpack_with_the_commands_of_its_notes(release, tmp_path):
+    made = release_files(release, tmp_path / "out")
+    assert made.returncode == 0, made.stderr
+    output = tmp_path / "out"
+    names = sorted(path.name for path in output.iterdir())
+    assert names[0] == "RELEASE-NOTES.md" and names[1] == "spt-1.0.0-rc.1.sha256" and len(names) >= 4
+    assert all((output / name).stat().st_size <= 20000 for name in names[1:])
+    notes = (output / "RELEASE-NOTES.md").read_text()
+    for name in names[1:]:
+        assert f"`{name}`" in notes and testing_pack.digest(output / name) in notes
+    assert "](.." not in notes and "blob/v1.0.0-rc.1/KNOWN_LIMITATIONS.md" in notes and "### Images" in notes
+    assert "docs/tasks/testing-pack.md#add-the-data-later" in notes
+    block = notes.split("```bash\n", 1)[1].split("```", 1)[0]
+    unpacked = subprocess.run(["bash", "-c", block + "bash spt-pack.sh"], cwd=output, capture_output=True, text=True)
+    assert unpacked.stdout.endswith("started\n"), unpacked.stderr
+    assert whole(output / release.name) == whole(release)
+    (output / "spt-1.0.0-rc.1.tar.part-001").write_text("cut")
+    assert subprocess.run(["bash", "-c", block], cwd=output, capture_output=True).returncode != 0
+
+
+def test_a_release_has_no_vulnerability_data_and_needs_notes(release, tmp_path):
+    (release / "data").mkdir()
+    assert "vulnerability data" in release_files(release, tmp_path / "out").stderr
+    (release / "data").rmdir()
+    other = release.rename(tmp_path / "spt-9.9.9")
+    assert "Write the notes" in release_files(other, tmp_path / "out").stderr
+    assert "not the folder of a release" in release_files(other.rename(tmp_path / "spt-testing-1"), tmp_path / "out").stderr
+    assert not (tmp_path / "out").exists()

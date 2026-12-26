@@ -3,7 +3,7 @@
 Bring just the jobs you need. These commands use ordinary files, shared
 Python workers and six reporting wheels. They run as your account.
 Use trusted inputs, including any Git configuration.
-Keep private reports on private storage. The [testing pack](testing-pack.md)
+Keep private reports on private storage. The [SPT pack](testing-pack.md)
 has all of these jobs, prepared for the steps below.
 
 | Select in setup | Run | First useful check |

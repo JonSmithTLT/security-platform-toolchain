@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check, load and try an SPT testing pack. START-HERE.md, next to this file, is the guide.
+# Check, load and try an SPT pack. START-HERE.md, next to this file, is the guide.
 # It needs Bash, coreutils, tar and gzip. "load" and "test" also need Docker. Nothing here uses a network.
 set -euo pipefail
 
@@ -185,7 +185,7 @@ host() {
     trap "rm -rf -- '$work'" EXIT
     stream other/host-setup | tar -xz -C "$work"
     mkdir "$work/repos"
-    printf '[spt-pack]\nname=SPT testing pack\nbaseurl=file://%s\ngpgcheck=1\ngpgkey=%s file://%s\n' \
+    printf '[spt-pack]\nname=SPT pack\nbaseurl=file://%s\ngpgcheck=1\ngpgkey=%s file://%s\n' \
         "$work/host-setup/packages" file:///etc/pki/rpm-gpg/RPM-GPG-KEY-rockyofficial "$work/host-setup/docker.asc" \
         > "$work/repos/spt.repo"
     dnf -y --setopt=reposdir="$work/repos" --setopt=cachedir="$work/cache" --setopt=install_weak_deps=False \

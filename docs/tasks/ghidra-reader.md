@@ -80,7 +80,7 @@ pinned checksum, and keeps it in `data-bundles/sources/ghidra-reader/` for the
 next build. The first build takes about four minutes and needs 700 MB for the
 downloads. The image gets the
 name that all guides use. To move it to another machine,
-[make a testing pack](testing-pack.md#make-a-pack).
+[make an SPT pack](testing-pack.md#make-a-pack).
 
 To use another Ghidra that you already have as a zip, don't build:
 [put it into the finished image](ghidra-replace.md). That needs no internet.
@@ -93,7 +93,7 @@ that file:
 make ghidra-reader READER_PROFILE=/path/to/profile.json TAG=trial
 ```
 
-A testing pack holds only the version of the repository. Move an image of your own
+An SPT pack holds only the version of the repository. Move an image of your own
 with `docker save -o reader.tar IMAGE`, and load it with `docker load -i reader.tar`.
 
 The [builder](../../commands/ghidra_reader/build.py) also gives the image the

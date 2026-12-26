@@ -126,7 +126,7 @@ def test_a_saved_pack_that_is_away_for_one_visit_is_not_forgotten(machine, pack,
     assert first_run.main(["--for", "build", "--pack", str(pack)]) == 0
     pack.rename(pack.with_name("away"))
     assert first_run.main(["--for", "build"]) == 0
-    assert f"The testing pack is not at {pack} now" in capfd.readouterr().out
+    assert f"The SPT pack is not at {pack} now" in capfd.readouterr().out
     pack.with_name("away").rename(pack)
     first_run.main(["--for", "fuzz"])
     assert "pack load qa-native" in calls(machine)
@@ -291,7 +291,7 @@ def test_a_pack_that_is_gone_does_not_make_an_unattended_setup_build(machine, pa
     assert first_run.main(["--for", "protocol", "--pack", str(pack)]) == 1
     pack.rename(pack.with_name("away"))
     assert first_run.main(["--for", "protocol"]) == 1
-    assert "because the testing pack is not at" in capfd.readouterr().out
+    assert "because the SPT pack is not at" in capfd.readouterr().out
     assert not [call for call in calls(machine) if call.startswith("build")]
 
 

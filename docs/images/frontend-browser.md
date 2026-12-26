@@ -19,7 +19,7 @@ To build the app first, take [frontend-node-toolchain](frontend-node-toolchain.m
 
 ## Get it
 
-From the [testing pack](../tasks/testing-pack.md), in the pack's folder. The first run needs both images:
+From the [SPT pack](../tasks/testing-pack.md), in the pack's folder. The first run needs both images:
 
 ```bash
 bash spt-pack.sh load frontend-browser frontend-node-toolchain
@@ -37,7 +37,7 @@ make frontend-node-toolchain frontend-browser
 
 This installs Playwright with the first image, and tests a small page in both
 browsers with the second. It takes about 30 seconds. Paste it in the repository folder, which is
-`~/spt` if you used the [testing pack](../tasks/testing-pack.md#load-it).
+`~/spt` if you used the [SPT pack](../tasks/testing-pack.md#load-it).
 
 ```bash
 try=~/spt-try/frontend-browser
