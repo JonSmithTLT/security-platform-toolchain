@@ -13,14 +13,18 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "common"), str(HERE.parent / "scripts")]
+sys.path.append(str(HERE.parent))
 import terminal_ui as ui  # noqa: E402
+from commands import answer  # noqa: E402
 from setup import SERVERS  # noqa: E402
 
 
 WAIT = 10
 STARTING = "NO_ANSWER", "The server took no question. It can still be starting: ask again in some seconds."
 GOOD = ("ready", "starting")
-NEEDED = {"state", "problem", "resources", "calls", "work", "details", "running", "waiting", "uptime_seconds"}
+HEALTH, SERVERS_TOLD = "spt.server-health/2", "spt.servers/1"
+OLDER = "This server is of an older version, which this command cannot read. Run setup.py again with a new image."
+NEEDED = {"state", "problem", "resources", "calls", "work", "details", "running", "waiting", "uptime_seconds", "details_problem"}
 ROLES = {"ready": "good", "starting": "warn"}
 
 
@@ -50,14 +54,16 @@ def ask(port, token):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(request, timeout=WAIT) as reply:
-            health = json.load(reply)
-        if type(health) is dict and health.get("schema") == "spt.server-health/1" and NEEDED <= health.keys():
-            return health
+            told = json.load(reply)
+        if type(told) is dict and told.get("schema") == "spt.server-health/1":
+            return {"state": "down", "problem": {"code": "OLDER_SERVER", "message": OLDER}}
+        if type(told) is dict and told.get("data_schema") == HEALTH and type(told.get("data")) is dict and NEEDED <= told["data"].keys():
+            return told["data"]
         code, message = "NOT_SPT", f"Something else than an SPT server answers on port {port}."
     except urllib.error.HTTPError as exc:
         code, message = {
             401: ("WRONG_TOKEN", "The server has another token. Run setup.py again."),
-            404: ("OLDER_SERVER", "This server is from before it could say how it is. Run setup.py again with a new image."),
+            404: ("OLDER_SERVER", OLDER),
         }.get(exc.code, ("NO_ANSWER", f"The server answered with HTTP status {exc.code}."))
     except TimeoutError:
         code, message = "NO_ANSWER", f"No answer within {WAIT} seconds. If it hangs, Docker starts it again within a minute."
@@ -78,6 +84,17 @@ def ask(port, token):
 def look(home):
     token, ports = settings(home)
     return {name: ask(port, token) for name, port in ports.items()}
+
+
+def told(found):
+    """The answer for a program: the health of each server, or why it has none."""
+    down = [name for name, health in found.items() if health["state"] == "down"]
+    gaps = [answer.gap("SERVER_DOWN", "These servers gave no usable answer. The problem of each one says why.", count=len(down), at=down)]
+    gaps = gaps if down else []
+    for name, health in found.items():
+        if unsure := health.get("details_problem"):
+            gaps.append(answer.gap(unsure["code"], unsure["message"], at=[name]))
+    return answer.found(SERVERS_TOLD, {"servers": found}, gaps=gaps, anything=len(down) < len(found))
 
 
 # For a person
@@ -154,7 +171,8 @@ def lines(found):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = (answer.Parser if "--json" in (sys.argv[1:] if argv is None else argv) else argparse.ArgumentParser)(
+        description=__doc__, allow_abbrev=False)
     parser.add_argument("--home", type=Path, default=Path.home() / ".config" / "spt-mcp",
                         help="settings folder of the servers, default: %(default)s")
     parser.add_argument("--json", action="store_true", help="print everything that the servers say, for a program")
@@ -167,7 +185,7 @@ def main(argv=None):
         while True:
             found = look(args.home.expanduser())
             if args.json:
-                print(json.dumps(found), flush=True)
+                print(json.dumps(told(found)), flush=True)
             else:
                 text = "\n".join(lines(found))
                 if args.watch and ui.styled():
@@ -177,6 +195,8 @@ def main(argv=None):
                 return 0 if all(health["state"] in GOOD for health in found.values()) else 1
             time.sleep(args.watch)
     except NoSetup as exc:
+        if args.json:
+            print(json.dumps(answer.failed(SERVERS_TOLD, "NO_SETUP", str(exc))))
         print(exc, file=sys.stderr)
         return 2
     except KeyboardInterrupt:

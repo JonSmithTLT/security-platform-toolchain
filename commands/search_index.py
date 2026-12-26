@@ -321,6 +321,16 @@ def transaction(db):
 
 # --- Import ---
 
+def server_name(source):
+    """The name of the collection with a program of a Ghidra Server."""
+    return f"{source['server']}/{source['repository']}{source['program_path']}"
+
+
+def local_name(program):
+    """The name of the collection with a local program. Another build is another product, so its digest is part of the name."""
+    return f"{program['name']}@{program['sha256'][:12]}"
+
+
 def read_manifest(folder):
     """Return the manifest of a finished export, its digest, and the program that it describes."""
     path = Path(folder) / "manifest.json"
@@ -331,11 +341,10 @@ def read_manifest(folder):
         require(manifest["format"] == FORMAT and manifest["state"] == "complete", "EXPORT_INVALID")
         program, source = manifest["program"], manifest.get("source")
         if source:
-            name = f"{source['server']}/{source['repository']}{source['program_path']}"
+            name = server_name(source)
             revision = source["revision"]
         else:
-            # Another build of a program is another product, so its digest is part of the name.
-            name, revision = f"{program['name']}@{program['sha256'][:12]}", None
+            name, revision = local_name(program), None
         require((revision is None or type(revision) is int and 0 <= revision < 1 << 53)
                 and type(manifest["created"]) is str, "EXPORT_INVALID")
         for part in manifest["parts"]:
@@ -401,6 +410,12 @@ def fuller(details, held):
     return had < has or had == has and analyzed(held) < analyzed(details)
 
 
+def outdated(details, held):
+    """Whether the index, which holds a later export of this program, lacks nothing without this one. A checkpoint has no records yet."""
+    order = (details["revision"] or 0) - (held["revision"] or 0)
+    return order < 0 or order == 0 and "records" in details and details["exported"] <= held["exported"] and not fuller(details, held)
+
+
 def _records(folder, manifest):
     """Yield each record with its digest. Every part must have the digest that the manifest names."""
     for part in manifest["parts"]:
@@ -461,7 +476,10 @@ def _doubts(db, program, folder, details):
 
 def _absent(db, terms, collection):
     """The functions around an address that somebody looks for, of which Ghidra found nothing."""
-    where = address(terms[0][0]) if len(terms) == 1 else None
+    text = terms[0][0].lower() if len(terms) == 1 else ""
+    # Words such as add and decade are hardly ever meant as an address, and neither is a short decimal number.
+    meant = text.startswith("0x") or len(text) >= 8 or len(text) >= 5 and any(map(str.isdigit, text))
+    where = address(text) if meant else None
     if where is None or not _has_doubts(db):
         return []
     found = []
@@ -483,8 +501,12 @@ def _has_doubts(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name = 'doubt'").fetchone() is not None
 
 
+# The record lacks what the check looks at, for example because an older version exported it.
+NOT_JUDGED = {"not_judged": "Whether the C of this function can be relied on could not be checked, because its record lacks what the check looks at."}
+
+
 def _told(db, program, record, details):
-    """What to tell whoever gets this record about its C, or None if nothing speaks against it."""
+    """What to tell whoever gets this record about its C, None if nothing speaks against it, or NOT_JUDGED."""
     if record["kind"] != "function":
         return None
     row = None
@@ -493,7 +515,7 @@ def _told(db, program, record, details):
     try:
         return trust.told(record, json.loads(row[0]) if row else None, notes=_unchecked(details))
     except (KeyError, TypeError, ValueError, AttributeError):
-        return None
+        return NOT_JUDGED
 
 
 def add(path, folder, progress=lambda done: None):
@@ -840,6 +862,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
             record = load(zlib.decompress(body))
             found, details = None, json.loads(details)
             doubt = _told(db, program, record, details)
+            doubt = None if doubt is NOT_JUDGED else doubt   # The evidence says it.
             if doubt and doubt["reasons"] in (["after_no_return"], ["after_exception"]):
                 doubt = None  # So common, and so often without a meaning, that only the evidence has it.
             if _unchecked(details):
@@ -866,7 +889,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         more = len(rows) > limit
         # Without the check of the whole program, a hit without a warning says less.
         alone = sorted({hit["collection"] for hit in hits if hit["kind"] == "function" and hit["collection"] in unchecked})
-        absent = _absent(db, terms, values[0] if collection is not None else None)
+        absent = _absent(db, terms, values[0] if collection is not None else None) if kind in (None, "function", "program") and field in (None, "name") else []
         return {"matched": matched, "hits": hits, "links_incomplete": late, **({"not_found_by_ghidra": absent} if absent else {}),
                 **({"not_checked": {"collections": alone, "text": NOT_CHECKED["headline"]}} if alone else {}),
                 "next_cursor": f"{generation}-{matched[:3]}-{following}-{question}" if more and following <= MAX_OFFSET else None,
@@ -956,9 +979,11 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
         details = json.loads(row[0])
         doubt = _told(db, row[4], record, details)
     # It stands before the record, so that nobody reads the C without it.
-    doubt = {"trust": doubt} if doubt else {}
+    doubt = dict(doubt) if doubt is NOT_JUDGED else {"trust": doubt} if doubt else {}
     if record["kind"] == "function" and _unchecked(details):
         doubt["not_checked"] = NOT_CHECKED["headline"]
+    if record.get("status", "complete") != "complete":
+        doubt["unfinished"] = record["status"]
     source = {key: details[key] for key in ("collection", "type", "revision", "commit", "source", "file", "sha256", "exported", "ghidra")
               if key in details}
     source["record_sha256"] = row[2].hex()

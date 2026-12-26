@@ -26,6 +26,8 @@ import time
 import traceback
 from pathlib import Path
 
+from commands import answer
+
 
 LEVELS = {"debug": 0, "info": 1, "warn": 2, "error": 3}
 FORMATS = ("text", "json")
@@ -243,6 +245,9 @@ class Request:
 
 
 TOOL = "server_status"
+HEALTH = "spt.server-health/2"
+# Problems that say that nobody knows how the server is.
+UNSURE = ("DETAILS_LATE", "DETAILS_FAILED")
 DESCRIPTION = ("Say what this server does now: each running and waiting call with its step, and whether the server is well. "
                "Call it when a call was slow, timed out or failed. It answers at once, also while the server is busy.")
 
@@ -254,17 +259,27 @@ def tool(types):
             readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 
 
+def shown(health):
+    """The answer that has this health. It is a good one also when the server is not well: look at data.state."""
+    unsure = health["details_problem"]
+    gaps = [answer.gap(unsure["code"], unsure["message"])] if unsure else []
+    return answer.found(HEALTH, health, gaps=gaps)
+
+
 async def told(types, state):
     """Answer that tool. It takes no turn and is not counted as a call."""
     health = state.for_agent(await state.health())
-    text = json.dumps(health, allow_nan=False, separators=(",", ":"))
-    return types.CallToolResult(structuredContent=health, content=[types.TextContent(type="text", text=text)])
+    reply = shown(health)
+    text = json.dumps(reply, allow_nan=False, separators=(",", ":"))
+    return types.CallToolResult(structuredContent=reply, content=[types.TextContent(type="text", text=text)])
 
 
 def outcome(result):
     """Return the error code of an answer, or None if it is a good one."""
     if isinstance(result, tuple):   # A status and a reply of a plain HTTP path.
-        result = result[1]
+        status, result = result
+        if status == 200:   # A question about an import that failed has a good answer.
+            return None
     data = getattr(result, "structuredContent", result)
     if isinstance(data, dict):
         code = (data.get("error") or {}).get("code") if isinstance(data.get("error"), dict) else None
@@ -299,13 +314,18 @@ class Look:
             await asyncio.sleep(0)
         return 0 if self._task is None else time.monotonic() - self._began
 
+    def waits(self, seconds):
+        """Whether a look runs for longer than this."""
+        return self._task is not None and time.monotonic() - self._began >= seconds
+
     def _note(self, task):
         self._task = None
         if not task.cancelled():
             failed = task.exception()
             if failed:
                 log("error", f"Cannot look at the folders: {failure(failed)}", "failure")
-            self.result, self.ended = failed or task.result(), time.monotonic()
+            self.ended = time.monotonic()   # First, so that another thread never sees a result without it.
+            self.result = failed or task.result()
 
 
 class State:
@@ -448,12 +468,15 @@ class State:
         """Everything about this server that a person or a site needs to see how it is."""
         more = dict(await self._detailed())
         state, problem = more.pop("state"), more.pop("problem")
+        unsure = more.pop("details_problem", None) or (problem if (problem or {}).get("code") in UNSURE else None)
+        if "seconds_old" in more:
+            unsure = {"code": "DETAILS_OLD", "message": f"The server is busy, so its details are {more['seconds_old']} seconds old."}
         if not self.healthy():
             state, problem = "stuck", {"code": "STUCK", "message": (
                 "A call never ended. Docker starts the server again within a minute.")}
         work = [one.shown() for one in self.work_now()]
         return {
-            "schema": "spt.server-health/1", "server": self.server, "version": self.version,
+            "server": self.server, "version": self.version,
             "image": os.environ.get("SPT_IMAGE") or None, "state": state,
             "problem": problem, "time": now(), "started": self.started,
             "uptime_seconds": int(time.monotonic() - self.began),
@@ -462,7 +485,7 @@ class State:
             "calls": {"ok": self.good, "failed": self.failed, "codes": dict(sorted(self.codes.items())),
                       "refused_requests": self.refusals, "library_messages": self.libraries.total,
                       "last": self.last_call, "last_error": self.last_error},
-            "resources": resources(), "details": more}
+            "resources": resources(), "details": more, "details_problem": unsure}
 
 
 # The container

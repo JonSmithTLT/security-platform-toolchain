@@ -1,0 +1,208 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of a search",
+  "type": "object",
+  "required": [
+    "matched",
+    "hits"
+  ],
+  "properties": {
+    "matched": {
+      "enum": [
+        "all_words",
+        "any_word"
+      ]
+    },
+    "hits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "collection",
+          "kind",
+          "name",
+          "match",
+          "links",
+          "links_total",
+          "excerpts",
+          "evidence"
+        ],
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trust": {
+            "type": "object",
+            "required": [
+              "grade",
+              "text"
+            ],
+            "properties": {
+              "grade": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          },
+          "match": {
+            "type": "string",
+            "description": "name, address, or words if the text of the record matches"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "evidence",
+                "kind",
+                "name",
+                "where",
+                "certainty"
+              ],
+              "properties": {
+                "evidence": {
+                  "type": "string"
+                },
+                "collection": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "where": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "certainty": {
+                  "enum": [
+                    "strong",
+                    "likely",
+                    "possible"
+                  ]
+                },
+                "found_by": {
+                  "type": "object"
+                },
+                "because": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "through": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "links_total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "excerpts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "field",
+                "text"
+              ],
+              "properties": {
+                "field": {
+                  "enum": [
+                    "name",
+                    "signature",
+                    "comment",
+                    "string",
+                    "number",
+                    "code"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "evidence": {
+            "type": "string",
+            "description": "What get_evidence and /v1/evidence take"
+          }
+        }
+      }
+    },
+    "not_found_by_ghidra": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "collection",
+          "address",
+          "bytes",
+          "text"
+        ],
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

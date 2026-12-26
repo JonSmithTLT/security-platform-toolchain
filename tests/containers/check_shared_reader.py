@@ -224,7 +224,7 @@ def every_tool(connect, repository, paths, revisions, binaries):
     called.add("open_program")
     offered = {tool["name"] for tool in client.request("tools/list", {})["tools"]}
     if "server_status" in offered:   # Only of a server that keeps running.
-        health = client("server_status")
+        health = client("server_status")["data"]
         called.add("server_status")
         # Its own program with the path. Of the programs of other clients only the number.
         same([(row["program_path"], row["revision"]) for row in health["details"]["programs"]], [(paths[1], revisions[1])])

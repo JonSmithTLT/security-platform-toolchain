@@ -38,6 +38,7 @@ it, and only the export has the memory, the fields of the globals and the
 | Only memory | Skips it with `EXPORT_NOTHING`. |
 | A local binary that was built again | Adds another program. Its name ends with the first 12 digits of the binary's SHA-256. |
 | A damaged export | Changes nothing and reports the job as failed. It tries again twice, five minutes apart. An export with a part that is missing or too short stays under `unfinished`. |
+| An export in the exports folder itself | Not used, and named `.` under `unreadable`. Give each export a folder of its own. |
 
 ## Add source and documents
 
@@ -48,7 +49,8 @@ it, and only the export has the memory, the fields of the globals and the
 
 The server looks every 15 seconds. After a new commit or an edited document it
 reads only the files that changed. A repository or document that you delete
-leaves the index too. PDF and Word files are not read, and `collection_status`
+leaves the index too. An empty folder looks like a drive that is not there, so the last ones stay, with a warning, until you
+take them out with `remove`. PDF and Word files are not read, and `collection_status`
 counts what it leaves out, by the ending of the name. A file that takes longer than 20 seconds to read, or
 that has more than 20,000 parts, is left out and named there. So is a file without text for a
 person, such as a saved web page that only a script fills. No build or header is
@@ -72,13 +74,39 @@ What a query finds:
 | `calib*` | Words that begin with it |
 | `"sensor lost"` | The words next to each other |
 | `0x1f40` or `8000` | The constant, however Ghidra shows it |
-| `0x101120` | The record at this address, or the function around it |
+| `0x101120` | The record at this address, or the function around it. Write a short address with `0x` |
 
 Every word must match. If no record has them all, records with some of them
 come back, and `matched` says `any_word`. `collection`, `kind` and `field` narrow a
 search. A field that is not in the answer is named in `omitted` and can
-be read with `field`, a long one in parts. `incomplete` says that more records match than the pages can
-list, so narrow the search.
+be read with `field`, a long one in parts. For the next page, send the arguments in `next`.
+
+`status` and `gaps` say how much an answer can be relied on, as in [every answer of SPT](answers.md):
+
+| Code in `gaps` | Meaning |
+|---|---|
+| `NOT_INDEXED_YET`, `FIRST_LOOK_RUNNING` | The server still reads something, so ask again later |
+| `FOLDERS_NOT_CHECKED` | Whether the folders hold something that cannot be indexed is not known. A drive can be slow, or the command line looked at the index of a server |
+| `IMPORT_FAILED`, `EXPORT_REFUSED` | An export was not used, because it is damaged, has nothing to search, or the index has more of that program |
+| `EXPORT_UNFINISHED`, `EXPORT_UNREADABLE`, `EXPORT_TOO_DEEP`, `REPOSITORY_NOT_READABLE`, `PROJECTS_UNAVAILABLE`, `TOO_MANY_FOLDERS` | Something in the folders cannot be indexed |
+| `COLLECTION_NOT_WHOLE` | Something of a collection is missing, such as functions that Ghidra did not finish or a file that is too large |
+| `COLLECTION_IN_DOUBT` | A collection has files of kinds that search does not read, such as PDF, or code that can't be trusted in full |
+| `FOLDER_MISSING`, `FOLDER_SILENT`, `LOOK_FAILED`, `INDEXER_DOWN`, `INDEXER_STUCK`, `LAST_LOOK_OLD`, `JOBS_UNAVAILABLE` | The server has a problem. The index can be old |
+| `TOO_MANY_HITS` | More records match than the pages can list, so narrow the search |
+| `FUNCTION_NOT_DETECTED` | The program has a function at this address that Ghidra did not find |
+| `NOT_CHECKED` | Nobody checked the whole export of this program, see below |
+| `LINKS_LEFT_OUT` | The links took too long |
+| `C_MISSING`, `C_UNUSABLE`, `C_PARTIAL`, `C_IN_DOUBT`, `RECORD_CUT`, `FUNCTION_NOT_EXPORTED` | Only in the evidence: this function can't be relied on in full, and `trust` says why |
+| `RECORD_NOT_EXPORTED` | Only in the evidence: Ghidra did not finish this data type, string or global |
+| `NOT_JUDGED` | Only in the evidence: the record lacks what is needed to judge its C |
+
+A search that finds nothing is `empty` only if none of these stands in the way, and `unknown`
+otherwise. With a repository that has pictures, or a large program, `unknown` is
+the usual answer. Search in one `collection` or `kind`, and only what belongs to it counts. With the full name of a
+collection, the question is about it as it is in the index: an export that is not finished could be a newer one of the same
+program, and is not named then. With a part of a name, everything counts that has this part in its name, and
+every export whose program cannot be read.
+`collection_status` says for each one what is missing.
 
 A function whose C is blank, cut, missing or in doubt has `trust`, in the search and in the
 evidence. It says why the C can't be relied on, what of the record is `still_usable`,
@@ -88,9 +116,9 @@ whole and `text` says what to look out for. Code that Ghidra did not read after 
 seems never to return is only named in the evidence.
 [What the grades mean](ghidra-verbose-export.md#see-what-an-export-really-contains).
 A search for an address where the program has a function that Ghidra did not find says so
-in `not_found_by_ghidra`. A program that an older version indexed gets the full check when
+with the gap `FUNCTION_NOT_DETECTED`, and `not_found_by_ghidra` has its size. A program that an older version indexed gets the full check when
 it is imported again. Until then each function is judged alone, so one that ends too early
-is not noticed. The search and the evidence say that in `not_checked`.
+is not noticed. The search and the evidence say that with the gap `NOT_CHECKED`.
 
 Decompiled code is Ghidra's reading of the binary, and a name can be a person's
 guess. Cite the program, its revision and the address, or the repository, its
@@ -148,17 +176,16 @@ curl --noproxy '*' -H "$header" -H 'Content-Type: application/json' \
     -d '{"query": "sensor value", "limit": 5}' http://127.0.0.1:8803/v1/search
 ```
 
-| Path | Body | Result |
+| Path | Body | `data` |
 |---|---|---|
 | `/v1/import` | `{"export": "folder"}`, below the exports folder | A job. The same export always has the same job, so a repeated request does no work twice. A failed one is tried again. |
-| `/v1/job` | `{"job": "..."}` | `state` is `queued`, `running`, `done`, `skipped` or `failed`. `done` and `total` count records while it runs. |
+| `/v1/job` | `{"job": "..."}` | `state` is `queued`, `running`, `done`, `skipped` or `failed`. While it waits or runs, `status` is `running` and `progress` counts the records. If it failed or was skipped, `status` is `error` and `error` says why. After a finished import, `gaps` says what the collection lacks |
 | `/v1/status` | `{}` | The same as `collection_status` |
 | `/v1/search` | `query`, and optional `collection`, `kind`, `field`, `limit`, `cursor` | The same hits as `search`, with the reasons of each link |
 | `/v1/evidence` | `evidence`, and optional `field`, `offset` | One record with every field and all links. Only what is too long is left out and named in `omitted` |
 
-Every answer of these paths has `status`, `result` and `error`. An error has a
-stable `code`. A request that the server refuses before that, such as one with a
-wrong token (`401`), gets only `{"error": "text"}`, so check the HTTP status first.
+Every answer has the [same seven keys](answers.md), also when the server refuses the
+request, such as one with a wrong token (`401`).
 `/v1/import` is optional, because new exports are found anyway. It tells the
 dashboard which job to watch. It does not start the export: that is still
 `export-verbose`.
@@ -175,9 +202,12 @@ python3.12 -m commands.program_search search 'sensor value' --limit 5
 python3.12 -m commands.program_search evidence 'temperature@0123456789ab#0123456789abcdef'
 ```
 
+The command prints [an answer](answers.md). The module gives Python the plain result, without
+the seven keys:
+
 ```python
 from commands import search_index
-reply = search_index.search("index.sqlite", "sensor value", kind="function")
+result = search_index.search("index.sqlite", "sensor value", kind="function")
 ```
 
 `remove` takes a program out. In the server's index it stays out until you
@@ -221,6 +251,6 @@ docker compose exec search python3 -m commands.program_search \
 - To search old commits, or with a regular expression, use
   [source search](mcp-servers.md).
 - A string, number or call that more than 30 records share gives no link.
-- Links take at most 4 seconds of a search. After that `links_incomplete` is true, and
+- Links take at most 4 seconds of a search. After that the answer has the gap `LINKS_LEFT_OUT`, and
   the evidence of a hit still has its links.
 - A document that uses an ordinary word such as `save` as a name gives only a possible link.

@@ -12,6 +12,7 @@ on:
       - .github/ci/requirements.txt
       - .github/workflows/mcp-server-qualification.yml
       - Makefile
+      - commands/answer.py
       - commands/mcp_http.py
       - commands/ghidra_reader/eh_frame.py
       - commands/ghidra_reader/elf_symbols.py
@@ -38,6 +39,7 @@ on:
       - requirements/py312/**
       - schemas/**
       - scripts/check_docs.py
+      - tests/answers.py
       - tests/containers/__init__.py
       - tests/containers/every_tool.py
       - tests/containers/export_sample.py

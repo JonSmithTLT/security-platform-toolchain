@@ -11,6 +11,7 @@ import json
 import httpx
 
 from containers import export_sample, source_sample
+from tests import answers
 
 GAUGE = """#define SENSOR_SCALE 8000
 struct Station {
@@ -58,7 +59,7 @@ GLOBAL = {"format": export_sample.STATION[0]["format"], "kind": "global", "id": 
 # The repository meter defines this one twice.
 CALLERS = [{"call_site": site, "function": "00101100", "name": "station_report"} for site in ("00101104", "00101110")]
 CALLEES = [{"call_site": "00101008", "is_external": False, "is_thunk": False, "name": "read_register", "target": "00101500"}]
-RECORDS = [dict(export_sample.STATION[0], callers=CALLERS, callees=CALLEES), *export_sample.STATION[1:], export_sample.function("meter_report", "00101300"), GLOBAL]
+RECORDS = [dict(export_sample.STATION[0], callers=CALLERS, callees=CALLEES), *export_sample.STATION[1:], export_sample.function("meter_report", "00101300", "int meter_report(int channel)\n{\n  return channel;\n}"), GLOBAL]
 NOTES = "# Notes\n\n`station_report()` prints the last value.\n"
 
 
@@ -114,6 +115,7 @@ class Asked:
 
     def __init__(self, client):
         self.client, self.used, self.count, self.refused = client, {}, 0, set()
+        self.answer = None   # The whole last answer, if it has the form of all answers.
 
     async def __call__(self, tool, /, **arguments):
         for _ in range(60):
@@ -124,10 +126,14 @@ class Asked:
             if (body.get("error") or {}).get("code") not in ("TRACE_NOT_READY", "SEARCH_BUSY"):
                 break
             await asyncio.sleep(0.5)
-        assert body["status"] == "ok", (tool, arguments, body)
+        self.answer = answers.check(body) if "data_schema" in body else None
+        # The samples are not whole exports, and the repositories have files that nobody reads. Nothing else may be missing.
+        assert body["status"] != "error" and (self.answer or body["status"] == "ok"), (tool, arguments, body)
+        missing = {gap["code"] for gap in self.answer["gaps"]} if self.answer else set()
+        assert missing <= {"COLLECTION_NOT_WHOLE", "COLLECTION_IN_DOUBT"}, (tool, arguments, body)
         self.count += 1
         self.used.setdefault(tool, set()).update(_used(arguments))
-        return body.get("result", body)
+        return self.answer["data"] if self.answer else body.get("result", body)
 
     async def refuses(self, tool, code, /, **arguments):
         """A wrong question must get an error that says what is wrong, and not an empty answer."""
@@ -151,7 +157,7 @@ class Asked:
 
 async def check_health(ask, name, url, token, details):
     """The health of a server, as its tool and as its address give it, against the calls that were made."""
-    before = (await ask.client.call_tool("server_status", {})).structuredContent["calls"]
+    before = (await ask.client.call_tool("server_status", {})).structuredContent["data"]["calls"]
     ask.used["server_status"] = set()
     # One call that is refused must show in the numbers, the codes and the last error.
     wrong = "get_evidence" if name == "spt-search" else "search_source"
@@ -164,7 +170,7 @@ async def check_health(ask, name, url, token, details):
         await web.post(url.replace("/v1/health", "/mcp"), headers={
             "Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}, json={
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": wrong, "arguments": "s3cret-argument"}})
-    health = reply.json()
+    health = answers.check(reply.json())["data"]
     assert (health["server"], health["state"], health["problem"]) == (name, "ready", None), health
     assert health["calls"]["failed"] == before["failed"] + 1 and health["calls"]["ok"] == before["ok"], (before, health)
     assert (health["calls"]["last_error"]["tool"], health["calls"]["last_error"]["code"]) == (wrong, code), health
@@ -302,6 +308,8 @@ async def search(client, http, url, token):
     status = await ask("collection_status")
     names = {row["type"]: row["collection"] for row in status["collections"]}
     assert len(status["collections"]) == 4 and not status["jobs"], status
+    lacks = {gap["code"]: set(gap["at"]) for gap in ask.answer["gaps"]}
+    assert lacks == {"COLLECTION_NOT_WHOLE": {names["program"]}, "COLLECTION_IN_DOUBT": {"gauge", "meter"}}, ask.answer
 
     async def hits(query, **arguments):
         return (await ask("search", query=query, **arguments))["hits"]
@@ -342,8 +350,12 @@ async def search(client, http, url, token):
         found = await hits("report", collection=collection)
         assert found and {hit["collection"] for hit in found} == {collection}, found
     page = await ask("search", query="sensor", limit=1)
-    after = await ask("search", query="sensor", limit=1, cursor=page["next_cursor"])
+    assert ask.answer["status"] == "partial" and ask.answer["next"].keys() == {"query", "limit", "cursor"}, ask.answer
+    after = await ask("search", **ask.answer["next"])
     assert after["hits"][0]["evidence"] != page["hits"][0]["evidence"], after
+
+    assert not await hits("nowhereatall") and ask.answer["status"] == "unknown", ask.answer
+    assert not await hits("nowhereatall", collection="documents/") and ask.answer["status"] == "empty", ask.answer
 
     async def links(query, kind):
         """The links of a record, first as search shows them and then in full."""
