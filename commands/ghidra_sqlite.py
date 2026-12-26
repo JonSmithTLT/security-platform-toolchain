@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 from commands import search_index
+from commands.ghidra_reader import export_check
 
 
 FORMAT = search_index.FORMAT
@@ -341,7 +342,7 @@ INDEXES = ("record (address)", "function (address)", "function (name)", "call (t
 def _tables():
     yield ("CREATE TABLE export (name TEXT, file_name TEXT, sha256 TEXT, size INTEGER, language TEXT, compiler TEXT, image_base TEXT, "
            "function_count INTEGER, analysis_timed_out INTEGER, server TEXT, repository TEXT, program_path TEXT, revision INTEGER, "
-           "created TEXT, ghidra TEXT, manifest TEXT NOT NULL)")
+           "created TEXT, ghidra TEXT, manifest TEXT NOT NULL, verdict TEXT, headline TEXT, report TEXT)")
     yield ("CREATE TABLE record (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, address TEXT, "
            "status TEXT NOT NULL, position INTEGER NOT NULL, digest BLOB NOT NULL, rest TEXT, UNIQUE (kind, key))")
     for kind, (columns, lists) in KINDS.items():
@@ -353,6 +354,10 @@ def _tables():
            "PRIMARY KEY (record, n, view)) WITHOUT ROWID")
     for kind, columns in DERIVED.items():
         yield f"CREATE TABLE {kind} (id INTEGER PRIMARY KEY, {', '.join(columns.sql)}, rest TEXT)"
+    # What the check of the export says. It is not a part of the JSON export.
+    yield ("CREATE TABLE trust (id INTEGER PRIMARY KEY REFERENCES record, grade TEXT NOT NULL, reasons TEXT, lost REAL, size INTEGER, "
+           "details TEXT)")
+    yield "CREATE TABLE not_found (address TEXT PRIMARY KEY, size INTEGER, missing_bytes INTEGER, details TEXT NOT NULL)"
     for index in INDEXES:
         yield f"CREATE INDEX {index.replace(' (', '_').replace(', ', '_').rstrip(')')} ON {index}"
     yield ("CREATE VIEW gap AS SELECT kind, key, name, address, status, json_extract(rest, '$.fields.stage') AS stage, "
@@ -520,9 +525,41 @@ def _derived(line, kind):
     return (*cells, canonical(rest) if rest else None)
 
 
+# What the check says about a function besides its grade, as `export_check.for_search` names it.
+DETAILS = ("missing_bytes", "missing_from", "after_call_of", "holds", "goes_to", "behind_calls", "behind_from", "caught_bytes", "caught_from")
+
+
+def _check(folder):
+    """What the check of the export says: the report, each function that it graded, and the functions that Ghidra did not find."""
+    try:
+        found = export_check.Check(folder)
+        report = found.report()
+    except Exception as exc:
+        # The records are right, so the file is of use without it. But it must say that nobody checked them.
+        return {"verdict": "not_checked", "headline": f"This export was not checked as a whole ({type(exc).__name__}), so nothing "
+                                                      "here says which C can be trusted."}, [], []
+    report.pop("folder", None)   # A path of this machine says nothing to who gets the file.
+    return report, found.all_functions(), found.absent
+
+
+def _judge(db, folder):
+    report, functions, absent = _check(folder)
+    for table in ("trust", "not_found"):
+        db.execute(f"DELETE FROM {table}")
+    for entry in functions:
+        more = {name: entry[name] for name in DETAILS if name in entry}
+        reasons = entry["reasons"] or ["after_exception"] * ("caught_bytes" in entry) or ["after_no_return"] * ("behind_calls" in entry)
+        db.execute("INSERT INTO trust SELECT id, ?, ?, ?, ?, ? FROM record WHERE kind = 'function' AND key = ?", (
+            entry["grade"], canonical(reasons) if reasons else None, entry.get("lost"), entry.get("bytes"),
+            canonical(more) if more else None, entry["id"]))
+    db.executemany("INSERT INTO not_found VALUES (?, ?, ?, ?)", (
+        (entry["address"], entry.get("bytes"), entry.get("missing_bytes"), canonical(entry)) for entry in absent))
+    return report["verdict"], report["headline"], canonical(report)
+
+
 def _fill(db, folder, manifest, data):
     known = {(row[1], row[2]): row for row in db.execute(f"SELECT {COLUMNS}, position, digest FROM record")}
-    old = db.execute("SELECT manifest FROM export").fetchone()
+    old = db.execute("SELECT manifest, verdict, headline, report FROM export").fetchone()
     number = db.execute("SELECT coalesce(max(id), 0) FROM record").fetchone()[0]
     changes = dict.fromkeys(("added", "updated", "kept", "removed"), 0)
     same = {row[-1]: row for row in known.values()}
@@ -560,7 +597,8 @@ def _fill(db, folder, manifest, data):
     row = (*(program.get(name) for name in ("name", "file_name", "sha256", "size", "language", "compiler", "image_base", "function_count",
                                             "analysis_timed_out")),
            *(source.get(name) for name in ("server", "repository", "program_path", "revision")),
-           manifest["created"], manifest["tools"]["ghidra"], data.decode())
+           manifest["created"], manifest["tools"]["ghidra"], data.decode(),
+           *(old[1:] if old and old[0] == data.decode() and old[1] != "not_checked" else _judge(db, folder)))
     db.execute("DELETE FROM export")
     db.execute(f"INSERT INTO export VALUES ({', '.join('?' * len(row))})", row)
     return changes
@@ -706,6 +744,8 @@ def main(argv=None):
         if args.command == "save":
             changes = save(args.file, args.export)
             print(f"{args.file}: " + ", ".join(f"{count:,} {what}" for what, count in changes.items()))
+            with opened(args.file) as db:
+                print(_shown(db.execute("SELECT headline FROM export").fetchone()[0]))
         elif args.command == "json":
             write_json(args.file, args.folder)
             print(f"{args.folder}: every file has the checksum of the first export.")
@@ -737,6 +777,9 @@ def _answer(db, args):
     first = record(db, rows[0][0])
     text = first["kind"] == "function" and (first.get("decompiled") or {}).get("c")
     print(_shown(text) if text else json.dumps(first, indent=2))
+    doubt = db.execute("SELECT t.grade, t.reasons FROM trust t JOIN record r USING (id) WHERE r.key = ? AND t.grade <> 'good'", (rows[0][0],)).fetchone()
+    if text and doubt:
+        print(f"Do not rely on this C alone. It is {doubt[0]}: {', '.join(json.loads(doubt[1] or '[]'))}", file=sys.stderr)
     if len(rows) > 1:
         print(_shown("Also: " + ", ".join(key for key, in rows[1:])), file=sys.stderr)
     return 0

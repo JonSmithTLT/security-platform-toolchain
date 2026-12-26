@@ -18,7 +18,11 @@ python3.12 -m commands.ghidra_sqlite save ~/spt-exports/temperature ~/temperatur
 
 ```text
 /home/you/temperature.sqlite: 327 added, 0 updated, 0 kept, 0 removed
+Nothing is plainly missing, but some of it can't be trusted in full. 16 of 16 functions have C that seems whole.
 ```
+
+The second line is what [the check of the export](ghidra-verbose-export.md#see-what-an-export-really-contains)
+says. The file keeps [the whole answer](#see-what-is-missing-and-what-you-can-trust).
 
 Run the same command with a newer export of the program to update the file. Only
 the records that differ are written again.
@@ -31,7 +35,7 @@ python3.12 -m commands.ghidra_sqlite show ~/temperature.sqlite main
 ```
 
 `search` finds words in names, comments, strings and C, best first. `show` prints
-the C of a function, or any other record as JSON. Any program that opens SQLite
+the C of a function, or any other record as JSON. It warns if the check found that the C is not whole. Any program that opens SQLite
 works too, such as `sqlite3` or a database browser.
 
 ## Ask in SQL
@@ -44,13 +48,33 @@ works too, such as `sqlite3` or a database browser.
 | Who writes a field of a global | `SELECT DISTINCT function_name FROM global_access WHERE path = 'net.port' AND access_kind IN ('write', 'rmw')` |
 | Who writes at offset 112 of a struct that comes as a parameter | `SELECT f.name, m.instruction FROM memory_access m JOIN function f ON f.id = m.record WHERE m.kind = 'write' AND m.base_kind = 'parameter' AND m.offset = 112` |
 | Which functions are the most complex | `SELECT name, cyclomatic_complexity FROM function ORDER BY 2 DESC LIMIT 20` |
-| What is missing, and why | `SELECT * FROM gap` |
+| What timed out or failed, and why | `SELECT * FROM gap` |
+
+## See what is missing and what you can trust
+
+`save` runs the same check as `check-export` and stores what it says. The
+[grades and verdicts](ghidra-verbose-export.md#see-what-an-export-really-contains) are the same:
+
+| Question | Query |
+|---|---|
+| Is anything missing | `SELECT verdict, headline FROM export` |
+| Which functions have C that is not whole, largest first | `SELECT f.name, t.grade, t.size, t.reasons, t.details FROM trust t JOIN function f USING (id) WHERE t.grade <> 'good' ORDER BY t.size DESC` |
+| Which functions Ghidra did not find | `SELECT address, size FROM not_found` |
+| Which fields are filled, empty or failed, and how often | `SELECT json_extract(report, '$.fields') FROM export` |
+
+- A function without a row in `trust` was not judged, such as one of another library. That does not mean
+  that it is good. `good` means that the check found nothing missing. It can still have `reasons`.
+- `size` counts bytes of code. `lost` is the share that the C leaves out, and is
+  NULL if it is not known.
+- If the check itself fails, `verdict` is `not_checked` and `trust` is empty. The next `save` tries again.
+- A `save` of the same export keeps the answer that is there. To check it again with a
+  newer SPT, delete the file and make it again.
 
 ## The tables
 
 | Table | One row for each |
 |---|---|
-| `export` | The file has one: program, digest, Ghidra version, and `manifest` with the whole manifest |
+| `export` | The file has one: program, digest, Ghidra version, `manifest` with the whole manifest, and `verdict`, `headline` and `report` of the check |
 | `record` | Record of any kind: `kind`, `key`, `name`, `address`, `status`, `digest` |
 | `function`, `data_type`, `string`, `global`, `global_fields`, `memory` | Record of that kind, with a column for each field. `id` is the `id` in `record` |
 | `instruction`, `call`, `caller`, `imported_call`, `variable`, `constant`, `comment`, `function_range`, `function_string`, `data_reference` | Item of a function |
@@ -60,6 +84,8 @@ works too, such as `sqlite3` or a database browser.
 | `reference` | Use of a string or a global |
 | `global_access`, `pointer_access` | Row of the [derived files](ghidra-verbose-export.md#fields-of-global-structs) |
 | `gap` | Record that timed out or failed, and function without C |
+| `trust` | Function that the check judged: `grade`, `reasons`, `lost`, `size`, `details` |
+| `not_found` | Function that the program has by its own tables, but Ghidra did not find |
 | `words` | Text for a word search with `MATCH`. `rowid` is the `id` |
 
 - In a table of items, `record` is the `id` of the function or other record, and
@@ -115,16 +141,19 @@ No real program of the size in the last row was tried:
 
 | Program | Functions | JSON export | SQLite file | Time to make it | Memory |
 |---|---|---|---|---|---|
-| libjq | 916 | 18 MB | 12 MB | 3 s | 47 MB |
-| Bash | 3,015 | 124 MB | 75 MB | 20 s | 108 MB |
-| libcrypto | 11,256 | 265 MB | 170 MB | 47 s | 219 MB |
-| Made from four copies of libcrypto | 44,604 | 1,059 MB | 674 MB | 167 s | 310 MB |
+| libjq | 916 | 18 MB | 12 MB | 3 s | 50 MB |
+| Bash | 3,015 | 124 MB | 76 MB | 15 s | 141 MB |
+| libcrypto | 11,256 | 265 MB | 171 MB | 36 s | 334 MB |
+| Made from four copies of libcrypto | 44,604 | 1,059 MB | 680 MB | 153 s | 643 MB |
 
 | Update of the libcrypto file | Time |
 |---|---|
-| Nothing changed | 2 s |
-| 1,125 functions changed | 6 s |
-| 6 functions changed, and the rows on the use of globals | 9 s |
+| The same export again | 1 s |
+| Another export with the same records | 8 s |
+| 1,125 functions changed | 11 s |
+| 6 functions changed, and the rows on the use of globals | 14 s |
+
+Every other export is checked as a whole, which takes about 6 s of each of these.
 
 A small program with a very large typed global can need more room than its
 JSON: 3.7 MB instead of 2.5 MB in one test, because its lines with decimal numbers are kept as they are.

@@ -17,7 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from commands import ghidra_sqlite  # noqa: E402
+from commands.ghidra_reader import export_check  # noqa: E402
 from containers.export_sample import STATION, function, text  # noqa: E402
+import test_export_check as check_sample  # noqa: E402
 
 FORMAT = ghidra_sqlite.FORMAT
 PLACE = {"instruction": "00101104", "base": {"kind": "parameter", "index": 0, "type": "/Station", "type_offset": 0}, "offset": 4,
@@ -233,6 +235,53 @@ def test_another_database_attaches_the_file_and_takes_over_only_what_changed(sav
         assert ghidra_sqlite.save(saved, export(tmp_path / "next", records))["updated"] == 2
         assert refresh() == (["function:00101000"], 4)
         assert refresh() == ([], 4)
+
+
+MADE = {"created": "2026-01-01T00:00:00Z", "tools": {"ghidra": "12.1"}}
+
+
+def judged(file):
+    """The grades in the file, in the words of the check."""
+    with ghidra_sqlite.opened(file) as db:
+        grades = {key: (grade, json.loads(reasons or "[]"), lost, json.loads(details or "{}")) for key, grade, reasons, lost, details in
+                  db.execute("SELECT r.key, t.grade, t.reasons, t.lost, t.details FROM trust t JOIN record r USING (id)")}
+        absent = [json.loads(details) for details, in db.execute("SELECT details FROM not_found ORDER BY address")]
+        return grades, absent, db.execute("SELECT verdict, headline, report FROM export").fetchone()
+
+
+def test_the_file_says_what_the_check_of_the_export_says(tmp_path, capsys):
+    file, cut = tmp_path / "x.sqlite", check_sample.record()
+    entries = [(0x101000, 240, False), check_sample.WHOLE[1], (0x103000, 80, False)]        # Work is longer, and one was never found.
+    folder = check_sample.write(tmp_path / "gaps", [cut, check_sample.HELPER], entries, state=MADE)
+    assert ghidra_sqlite.main(["save", str(folder), str(file)]) == 0
+    grades, absent, (verdict, headline, report) = judged(file)
+    summary, doubtful, missing = export_check.for_search(folder)
+    assert (verdict, headline) == (summary["verdict"], summary["headline"]) and verdict == "gaps"
+    assert headline in capsys.readouterr().out
+    assert grades["function:00102000"] == ("good", [], None, {}) and grades["function:00101000"][0] == "unusable"
+    assert grades["function:00101000"][1] == doubtful["function:00101000"]["reasons"]
+    assert grades["function:00101000"][3]["missing_bytes"] == doubtful["function:00101000"]["missing_bytes"] == 180
+    assert absent == missing and [row["address"] for row in absent] == ["00103000"]
+    whole = export_check.check(folder)
+    assert json.loads(report) == {key: value for key, value in whole.items() if key != "folder"} and str(tmp_path) not in report
+    assert ghidra_sqlite.main(["show", str(file), "work"]) == 0 and "Do not rely on this C alone" in capsys.readouterr().err
+    assert ghidra_sqlite.main(["show", str(file), "helper"]) == 0 and capsys.readouterr().err == ""
+
+    # The function table is the same, but the table of the compiler now agrees with it.
+    ghidra_sqlite.save(file, check_sample.write(tmp_path / "whole", [cut, check_sample.HELPER], check_sample.WHOLE, state=MADE))
+    grades, absent, (verdict, _, _) = judged(file)
+    assert {row[0] for row in grades.values()} == {"good"} and absent == [] and verdict == "nothing_found"
+
+
+def test_an_export_that_the_check_cannot_read_is_never_called_good(tmp_path, monkeypatch):
+    folder, file = check_sample.write(tmp_path / "e", [check_sample.record(), check_sample.HELPER], check_sample.WHOLE, state=MADE), tmp_path / "x.sqlite"
+    with monkeypatch.context() as patch:
+        patch.setattr(export_check.Check, "report", lambda self: 1 / 0)
+        ghidra_sqlite.save(file, folder)
+    grades, absent, (verdict, headline, _) = judged(file)
+    assert (grades, absent, verdict) == ({}, [], "not_checked") and "not checked" in headline
+    ghidra_sqlite.save(file, folder)                                          # The next run tries again, also with the same export.
+    assert judged(file)[2][0] == "nothing_found"
 
 
 def test_a_kill_at_any_moment_leaves_the_old_file_or_the_new_one(tmp_path):
