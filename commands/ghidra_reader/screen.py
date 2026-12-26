@@ -23,7 +23,7 @@ from . import gaps, local_batch, trust, verbose_export  # noqa: E402
 
 NAMES = {"analyze": "Ghidra Analysis", "run-script": "Ghidra Script", "export-verbose": "Ghidra Export"}
 # The lines of a person for the steps of a heartbeat. "close" and "room" belong to the step before them.
-STEPS = {"connect": "Connect to the server", "copy": "Copy the program", "import": "Read the file", "analyze": "Analyze the program",
+STEPS = {"connect": "Connect to the server", "take": "Read the project", "copy": "Copy the program", "import": "Read the file", "analyze": "Analyze the program",
          "save": "Save the analysis", "script": "Look for missed functions", "open": "Look for missed functions",
          "duplicate": "Repair unfinished functions", "added": "Repair unfinished functions", "switches": "Repair unfinished functions",
          "list": "List what it has", "records": "Write the records", "check": "Check the records",
@@ -58,14 +58,15 @@ class GhidraScreen(Live):
         self.gaps = set(gaps.listed(kept)) if kept else set()
         self.partial = {item["id"] for item in kept.get("untrusted_c", ()) if item["grade"] == trust.PARTIAL}
         self.analyzed = kept["identity"]["analysis"] != "disabled" if kept else not args.no_analysis
-        server = self.task == "export-verbose" and args.path
-        self.what = verbose_export.shown(kept["program"]["file_name"] if kept else args.path or "" if server else args.file.name if args.file
-                                         else "the program")
+        project = getattr(args, "local_project", None)
+        server = self.task == "export-verbose" and args.path and not project
+        self.what = verbose_export.shown(kept["program"]["file_name"] if kept else args.path or "the program" if server or project
+                                         else args.file.name if args.file else "the program")
         about = f"{self.what}, revision {args.revision}, from the Ghidra Server" if server else self.what
         if self.fills:
             about = f"{self.what}, only what is missing"
         super().__init__(NAMES[self.task], f"{about}  {sign('dot')}  up to {args.heap_mb or local_batch.default_heap_mb():,} MiB of memory")
-        steps = ["connect", "copy"] if server else ["import", *(() if args.no_analysis else ("analyze", "script", "save"))]
+        steps = ["connect", "copy"] if server else ["take", "copy"] if project else ["import", *(() if args.no_analysis else ("analyze", "script", "save"))]
         if self.fills:
             steps = []
         if self.task == "export-verbose":
@@ -142,8 +143,8 @@ class GhidraScreen(Live):
             if name == "records" and isinstance(beat["progress"], dict):
                 # With --fill-gaps a time limit can end the step early, and the run goes on with what it has.
                 self.whole = "" if self.fills or self.retries else many(sum(beat["progress"]["totals"].values()), "record")
-            elif step["total"] and name in ("copy", "check"):
-                self.whole = f"{step['total']:,} {'blocks' if name == 'copy' else 'records'}"
+            elif step["total"] and name in ("take", "copy", "check"):
+                self.whole = f"{step['total']:,} {verbose_export.UNITS.get(name, 'records')}"
             # Not a list comprehension with an `if`: in Python 3.13 a stop inside of one would leave the lock taken.
             self.progress.below = list(filter(None, (self._detail(step, beat["progress"]), *self._stop(phase, name))))
 
@@ -169,7 +170,7 @@ class GhidraScreen(Live):
             return many(self.functions, "function") if self.functions else ""
         if total is None:
             return self.whole if name in ("close", "records") else ""
-        what = {"copy": "blocks", "check": "records", "records": verbose_export.NAMES.get(step["detail"], ""), "list": ""}.get(name, "functions")
+        what = {**verbose_export.UNITS, "check": "records", "records": verbose_export.NAMES.get(step["detail"], ""), "list": ""}.get(name, "functions")
         return f"{done:,} of {total:,} {what}".rstrip()
 
     def _detail(self, step: dict, progress) -> str:
@@ -206,6 +207,8 @@ class GhidraScreen(Live):
         limit = args.analysis_seconds if export else args.timeout_seconds
         if self.adds:
             return ["Ctrl+C is safe now: the same command with --resume starts this step again"]
+        if step == "take":
+            return ["Ctrl+C stops the copy. The project stays as it is"]
         if phase == "copy":
             return ["Ctrl+C stops the copy. With --resume it starts again"]
         if args.no_analysis or step not in ("import", "analyze"):

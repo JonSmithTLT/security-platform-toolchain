@@ -185,7 +185,7 @@ def _begun(path, changed):
         require(type(source["revision"]) is int and source["revision"] >= 0, "EXPORT_INVALID")
         return {"collection": search_index.server_name(source), "revision": source["revision"]}
     # Before the first record, only the digest of a local file is known.
-    return {"collection": search_index.local_name(data["program"]), "revision": None} if data["program"] else None
+    return {"collection": search_index.local_name(data["program"], data["identity"]["program"].get("project")), "revision": None} if data["program"] else None
 
 
 def program_of(root, export):

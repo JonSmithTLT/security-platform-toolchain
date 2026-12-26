@@ -29,7 +29,7 @@ SOURCES = (
     "commands/ghidra_reader/SptDescribe.java",
     "commands/ghidra_reader/SptFindFunctions.java",
     "commands/ghidra_reader/SptRepairSwitches.java",
-    "commands/ghidra_reader/SptServerCopy.java",
+    "commands/ghidra_reader/SptCopyProgram.java",
     "commands/ghidra_reader/SptVerboseExport.java",
     "commands/ghidra_reader/global_access.py",
     "commands/ghidra_reader/pointer_access.py",
