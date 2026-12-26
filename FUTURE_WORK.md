@@ -18,10 +18,10 @@ A fault that shows up in real use comes before everything here.
 
 **First**
 
-1. **One response format.** Each server and each kind of job answers in its own
-   way, so a program that uses SPT needs several parsers. The agent tool
-   `search_source` answers only in text, and the secret scan writes no
-   `tool-result.json`. SPT also needs a list of the commands, `/v1` routes and
+1. **One response format, also for the jobs.** The servers, the search, source and
+   Ghidra commands answer in [one form](docs/tasks/answers.md). Fuzzing, builds, scans
+   and file jobs still answer in their own ways, so a program that uses them needs
+   several parsers, and the secret scan writes no `tool-result.json`. SPT also needs a list of the commands, `/v1` routes and
    formats that stay stable.
    A Ghidra export in [one SQLite file](docs/tasks/ghidra-sqlite.md) instead of a
    folder of JSON belongs to this decision, because sites will build on its tables. Every
@@ -38,8 +38,7 @@ A fault that shows up in real use comes before everything here.
 **Next**
 
 5. **Smaller updates:** an [SPT pack](docs/tasks/testing-pack.md#move-to-a-newer-pack)
-   with only what changed, shared image layers stored once, and a setup that
-   upgrades in place.
+   with only what changed, and a setup that upgrades in place.
 6. **A skill that finds a project's own build and test commands,** for projects
    that build through scripts or containers, where calling `cmake` directly fails.
 7. **Fuzzing coverage:** show which code a campaign reached and where it is stuck.
@@ -66,8 +65,9 @@ A fault that shows up in real use comes before everything here.
 
 ## Commands that need a fix
 
-- **Fetched OSV data stays old.** Its cache does not notice new data. Only
-  `FORCE_FETCH=1` gets it.
+- **The setup of the servers trusts Docker's word on rootless mode.** It should try
+  whether the container can read a private file, and say so when it can't. See
+  [the known limitation](KNOWN_LIMITATIONS.md#always-running-servers).
 - **`make container-structure-test`** fails on the frontend build image, which
   runs as root. It does not check files or their permissions.
 

@@ -82,4 +82,6 @@ ENV TARGET_REPO=/workspace \
     SBOM_FORMAT=cyclonedx-json \
     SYFT_CHECK_FOR_APP_UPDATE=false
 
+VOLUME ["/artifacts"]
+
 CMD ["list-scanners"]

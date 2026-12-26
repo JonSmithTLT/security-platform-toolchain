@@ -9,7 +9,7 @@ pack as free space, and access to Docker for your own user.
 
 ## Start here
 
-If you have the files of a release page, check and unpack them as that page says, and go on
+If you have files of a release page, check and unpack them as that page says, and go on
 with `init` below. Work in the pack's folder. In WSL, copy it to your Linux home folder first,
 because files under `/mnt/c` are slow. First compare what this prints with the
 SHA-256 that you got separately from the pack. If it differs, run nothing from the pack:
@@ -104,6 +104,9 @@ These are the same steps by hand. Skip them if you used `init`.
    ```
 
 `load native-rocky8 qa-native` loads only these two, and `test` takes names too.
+Layers that several images have are in `images/shared-1`, `shared-2` and so on, once for all of them.
+`CONTENTS.md` says which image needs which. If you leave archives behind, keep those: `load` names one that
+is missing.
 If `check` finds a damaged or missing file, copy that file again.
 
 ## What to try first
@@ -171,6 +174,10 @@ machine, in a checkout of the same version of SPT:
 make data-fetch-grype-db
 OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm,OSS-Fuzz" bash data-bundles/fetch/fetch-osv-db.sh data-bundles/sources
 ```
+
+Each command downloads today's data. If a part does not arrive, it fails, names the part and keeps
+the data of the last good run, so go on only when both end without an error. `fetched_at` in the
+`metadata.json` of each folder says when the data was fetched.
 
 Carry `data-bundles/sources/grype-db` and `data-bundles/sources/osv` to the offline machine, and put
 both in the folder `~/spt-pack/vulnerability-data`. Not in the pack itself: `check`
@@ -264,9 +271,8 @@ docker build --build-context site-repos="$HOME/spt-site-repos" -t my-build:1 .
 ```bash
 in="$HOME/spt-pack/rebuild"
 spt=registry.internal/security-platform
-rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' images/native-rocky8/Dockerfile)
 offline=(--network=none --build-context site-repos="$in/site-repos" --build-context aflpp-source="$in/aflpp-source"
-         --build-context "$rocky=docker-image://$spt/spt-rockylinux:latest")
+         --build-arg COMPILERS_IMAGE="$spt/spt-compilers:latest")
 
 docker build "${offline[@]}" -f images/native-rocky8/Dockerfile -t "$spt/spt-native-rocky8:mine" .
 docker build "${offline[@]}" -f images/qa-native/Dockerfile -t "$spt/spt-qa-native:mine" .
@@ -288,8 +294,8 @@ docker build --network=none --build-arg BASE_IMAGE="$spt/spt-tools-base:latest" 
 
 ## Make a pack
 
-Every release has a pack on [its page](https://github.com/JonSmithTLT/security-platform-toolchain/releases).
-To make one of another commit, use a connected Linux x86-64 machine with Docker, Python 3.11 and 3.12, from a
+Every release from 1.0 on has a pack on [the releases page](https://github.com/JonSmithTLT/security-platform-toolchain/releases).
+To make one of another commit, use a connected Linux x86-64 machine with Docker and Python 3.12, from a
 clean checkout of the commit that you want to pack:
 
 ```bash

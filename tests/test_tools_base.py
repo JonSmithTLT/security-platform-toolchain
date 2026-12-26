@@ -15,10 +15,10 @@ def instructions(path):
 
 def test_tools_base_has_the_shared_files_and_the_non_root_user():
     lines = instructions(TOOLS)
-    assert sum(line.startswith("COPY common/") for line in lines) == 4
+    assert sum(line.startswith("COPY common/") for line in lines) == 5
     assert "COPY schemas/ /usr/local/share/spt/schemas/" in lines
     assert "groupadd --gid 1001 spt && useradd --uid 1001 --gid spt --shell /bin/bash --create-home spt" in " ".join(lines)
-    assert lines[-5:] == ['VOLUME ["/artifacts"]', "WORKDIR /workspace", "USER spt",
+    assert lines[-4:] == ["WORKDIR /workspace", "USER spt",
                           'ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]', 'CMD ["/bin/bash"]']
 
 

@@ -8,12 +8,15 @@ on:
   pull_request:
     paths:
       - .github/workflows/qa-qualification.yml
+      - .github/ci/requirements.txt
       - .dockerignore
+      - commands/answer.py
       - commands/cores.py
       - commands/crash_report.py
       - commands/engine_options.py
       - commands/fuzz_cores.py
       - commands/fuzz_package.py
+      - commands/job_answers.py
       - commands/live_screen.py
       - commands/qa_native.py
       - commands/qa_protocol.py
@@ -44,10 +47,20 @@ on:
       - examples/qa/**
       - images/qa-native/**
       - images/qa-protocol/**
+      - images/tools-base/**
+      - Makefile
+      - common/spt-packages.sh
+      - common/entrypoint.sh
+      - common/logging.sh
+      - common/emit-job-report.py
+      - schemas/**
       - commands/file_jobs/workers/result-normalizers.py
+      - schemas/answers/**
       - scripts/check_docs.py
       - scripts/check_runtime_mounts.py
+      - tests/answers.py
       - tests/containers/qualify_qa.py
+      - tests/jobs.py
       - tests/test_crash_findings.py
       - tests/test_crash_report.py
       - tests/test_qa_result.py
@@ -73,14 +86,23 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
+      - name: Install pinned check dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/ci"
+          "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
+            --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
+          "$RUNNER_TEMP/ci/bin/python" -m pip check
       - name: Build and restore qa-native and qa-protocol on the disposable runner
         shell: bash
         run: |
           set -euo pipefail
           native_img="spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           proto_img="spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker build --pull --file images/qa-native/Dockerfile --tag "$native_img" .
-          docker build --pull --file images/qa-protocol/Dockerfile --tag "$proto_img" .
+          make qa-native qa-protocol REGISTRY=spt-ci
+          docker tag spt-ci/spt-qa-native:latest "$native_img"
+          docker image rm --no-prune spt-ci/spt-qa-native:latest
+          docker tag spt-ci/spt-qa-protocol:latest "$proto_img"
+          docker image rm --no-prune spt-ci/spt-qa-protocol:latest
           for pair in "$native_img:qa-native.tar" "$proto_img:qa-protocol.tar"; do
             img="${pair%:*}"
             tarname="${pair##*:}"
@@ -103,7 +125,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python tests/containers/qualify_qa.py --engine docker \
+          "$RUNNER_TEMP/ci/bin/python" tests/containers/qualify_qa.py --engine docker \
             --work-dir "$RUNNER_TEMP/qa-qualify" \
             --native-image "spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --protocol-image "spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"

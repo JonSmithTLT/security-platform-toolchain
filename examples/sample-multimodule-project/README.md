@@ -37,8 +37,8 @@ At the top of the repository, build the Rocky 8 image, then the three images of 
 current Rocky packages into both the old and the new image:
 
 ```bash
-native=native-rocky8
-docker build --pull --no-cache -t "$native" -f images/native-rocky8/Dockerfile .
+make native-rocky8 NO_CACHE=1
+native=registry.internal/security-platform/spt-native-rocky8:latest
 cd examples/sample-multimodule-project
 docker build --pull --no-cache -t sample-project-old -f docker/old/Dockerfile docker
 docker build -t sample-project-parts --target parts --build-arg NATIVE_IMAGE="$native" -f docker/new/Dockerfile docker
@@ -63,10 +63,10 @@ to the new way to compile with GCC 16. Use a project path without spaces.
 
 ## Compare
 
-On Linux with Python 3.11 and Docker, as an ordinary user:
+On Linux with Python 3.12 and Docker, as an ordinary user:
 
 ```bash
-python3.11 compare.py sample-project-old sample-project-new sample-project-parts
+python3.12 compare.py sample-project-old sample-project-new sample-project-parts
 ```
 
 It works in a temporary folder, prints one line per check and exits with 1 if any check failed. Set `TMPDIR` to a

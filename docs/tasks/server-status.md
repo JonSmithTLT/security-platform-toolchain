@@ -29,7 +29,8 @@ python3.12 mcp-servers/status.py
 | `--home FOLDER` | Reads the settings from here, if you gave `setup.py` a `--home` |
 
 The exit code is 0 when every server is ready or starting, 1 when one is not,
-and 2 when there is no setup.
+and 2 when there is no setup. With 2, `--json` prints an answer with the
+error code `NO_SETUP`, and the reason is also on standard error.
 
 | State | Meaning |
 |---|---|

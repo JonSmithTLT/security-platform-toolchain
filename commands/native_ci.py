@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import job_answers  # noqa: E402
 import native_screen  # noqa: E402
 import native_tools  # noqa: E402
 import spt_settings  # noqa: E402
@@ -50,6 +52,19 @@ def add_settings(parser, what):
     )
     spt_settings.add_option(parser)
     return spt_settings.Section("native", parser, ("cores", "analysis-timeout"), {"cores": '"all"'})
+
+
+class JobError(ValueError):
+    """Why a job ends in an error, with the code that a program gets."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+# The code of an error that has none of its own, by the step in which it came.
+ERRORS = {"prepare": "PREPARATION_FAILED", "configure": "CONFIGURE_FAILED", "build": "BUILD_FAILED", "test": "TEST_RUN_FAILED",
+          "coverage": "COVERAGE_FAILED", "analysis": "ANALYSIS_FAILED", "fixture": "FIXTURE_FAILED"}
 
 
 class PresetsUnreadable(Exception):
@@ -119,7 +134,7 @@ def parse_args(argv):
     tokens = list(sys.argv[1:] if argv is None else argv)
     if tokens and tokens[0] in SUBCOMMANDS:
         sub = tokens[0]
-        parser = argparse.ArgumentParser(
+        parser = job_answers.Parser(
             prog=f"native_ci.py {sub}",
             description=f"Run Rocky 8 Native {sub} workflow.",
             allow_abbrev=False,
@@ -151,7 +166,7 @@ def parse_args(argv):
             parser.add_argument("--smoke", action="store_true", help="execute built fixture once and require exit 0")
         args = _read(parser, tokens[1:], sub, settings)
     else:
-        parser = argparse.ArgumentParser(
+        parser = job_answers.Parser(
             description="Build and test a clean, read-only /workspace with Ninja on Rocky 8.",
             epilog="Set JOB_ID and mount a fresh writable /artifacts. Example: debug --expect-tests 2. "
                    "To run your own build script in a mounted project instead: build -- ./build.sh",
@@ -261,7 +276,7 @@ def execute_preset(args, raw, log, report, result, says):
     _check_rocky8(report, raw)
     meta = report["metadata"]
     if not (WORKSPACE / "CMakePresets.json").is_file():
-        raise ValueError("mount a project with CMakePresets.json at /workspace")
+        raise JobError("PRESETS_MISSING", "mount a project with CMakePresets.json at /workspace")
     xml = raw / "ctest.xml"
     with tempfile.TemporaryDirectory(prefix="native-") as scratch:
         source = Path(scratch) / "src"
@@ -303,14 +318,14 @@ def execute_preset(args, raw, log, report, result, says):
                              good=bool(counts["executed"]) and not counts["failed"] and not code
                              and args.expect_tests in (None, counts["executed"]))
                 if not counts["executed"]:
-                    raise ValueError("no tests executed")
+                    raise JobError("NO_TESTS_RAN", "no tests executed")
                 if counts["failed"]:
-                    report.update(status="failure", message="CTest reported failed tests")
+                    report.update(status="failure", error_code="TESTS_FAILED", message="CTest reported failed tests")
                     return
                 if args.expect_tests and counts["executed"] != args.expect_tests:
-                    raise ValueError(f"expected {args.expect_tests} tests, ran {counts['executed']}")
+                    raise JobError("TEST_COUNT_WRONG", f"expected {args.expect_tests} tests, ran {counts['executed']}")
             if code:
-                report.update(status="failure", message=f"{stage} failed, see logs/native-ci.log")
+                report.update(status="failure", error_code=ERRORS[stage], message=f"{stage} failed, see logs/native-ci.log")
                 return
             if stage == "configure":
                 build_dir = find_ninja_build_dir(source)
@@ -467,6 +482,7 @@ def run(args, output):
     if not output.is_dir() or any(output.iterdir()):
         raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
     logs = output / "logs"
+    args.began = True
     logs.mkdir()
     results = output / "results/native-ci"
     raw = results / "raw"
@@ -507,14 +523,19 @@ def run(args, output):
                 else:
                     raise ValueError(f"unknown mode: {mode}")
             except native_tools.AnalysisFailedError as error:
-                report.update(status="error", message=str(error), analysis=error.summary,
+                report.update(status="error", error_code=ERRORS["analysis"], message=str(error), analysis=error.summary,
                               completeness=error.summary["completeness"])
                 result.update(analysis=error.summary, completeness=error.summary["completeness"], findings=error.findings)
             except (ValueError, OSError, KeyError, ET.ParseError, subprocess.TimeoutExpired, native_tools.Stopped) as error:
-                report.update(status="error", message=str(error))
+                report.update(status="error", error_code=error.code if isinstance(error, JobError) else ERRORS[report["stage"]], message=str(error))
+            except Exception as error:  # noqa: BLE001 - a fault in this code must not cost the job its report
+                traceback.print_exc(file=log)
+                report.update(status="error", error_code="INTERNAL_ERROR", message=f"{type(error).__name__}: {error}")
             stop.working = False
             if stop.received:
                 report["exit_code"] = 128 + stop.received
+                if report["status"] != "success":
+                    report["error_code"] = "STOPPED"
                 if "analysis" not in report:
                     report["message"] = f"the job was asked to end in the step {report['stage']}"
             if report["status"] != "success":
@@ -525,8 +546,9 @@ def run(args, output):
                 screen.close(good=report["status"] == "success")
         report["duration_seconds"] = int(time.monotonic() - started)
         result.update(status=report["status"], stage=report["stage"])
+        report["gaps"] = job_answers.native_gaps(report)
         write_json(results / "tool-result.json", result)
-        write_json(output / "job-report.json", report)
+        write_json(output / "job-report.json", job_answers.of(report))
         subprocess.run(
             [sys.executable, "-I", str(ROOT / "common/emit-artifact-manifest.py"),
              "--artifacts-dir", str(output), "--job-id", args.job_id],
@@ -537,7 +559,7 @@ def run(args, output):
         elif sys.stdout.isatty():
             says.say(summary_text(report))
         else:
-            print(json.dumps(report), flush=True)
+            print(json.dumps(job_answers.of(report)), flush=True)
             says.say(summary_text(report))
         return report["exit_code"]
 
@@ -656,6 +678,7 @@ def main(argv=None):
         if getattr(error, "stderr", None):
             sys.stderr.write(error.stderr.decode(errors="replace"))
         print(f"native-ci: {error}", file=sys.stderr)
+        job_answers.say_refused(error, began=getattr(args, "began", False))
         return 1
 
 
