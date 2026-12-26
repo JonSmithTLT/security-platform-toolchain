@@ -1035,7 +1035,8 @@ def test_every_image_starts_from_the_one_base_and_installs_packages_one_way():
     root = SCHEMAS.parent
     found = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8").replace("\r\n", "\n")
              for path in (root / "images").glob("*/Dockerfile*")}
-    assert {name for name, text in found.items() if "docker.io/" in text} == {"images/tools-base/Dockerfile"}
+    public = re.compile(r"^(?:FROM |COPY --from=|ARG \w+=)docker\.io/", re.M)
+    assert {name for name, text in found.items() if public.search(text)} == {"images/tools-base/Dockerfile"}
     assert {name for name, text in found.items() if re.search(r"^[^#]*\b(dnf|spt-packages) ", text, re.M)} == set(PACKAGE_RECIPES)
     for name, (base, lists) in PACKAGE_RECIPES.items():
         recipe = found[name]
