@@ -876,3 +876,28 @@ def test_versions_whose_crash_is_not_clear_are_in_the_range(lab, builds):
         assert fix in lab.git("rev-list", f"{bug['range']['after']}..{bug['range']['until']}").split()
     else:
         assert (bug["verdict"], bug["commit"]["commit"]) == ("stopped", fix)
+
+
+def test_an_unclear_crash_does_not_make_a_release_affected(lab):
+    lab.case("header", HEADER)
+    lab.commit("Strip the names", "v2", stripped="x")
+    lab.commit("Go on", "v3", x_c="int x;\n")
+    lab.commit("Go on", "v3.1", x_c="int y;\n")
+    bug = lab.run("--every-release", code=3)["data"]["bugs"][0]
+    assert bug["affected"] == [] and bug["other_crash"] == ["v2", "v3", "v3.1"] and "Probably affected" not in lab.screen
+
+
+def test_a_release_in_the_middle_that_was_replayed_ends_the_range(lab):
+    lab.case("header", HEADER)
+    (lab.repo / "broken").write_text("x")
+    lab.commit("Broken")
+    lab.change("Fix", HEADER, "return 0;")
+    (lab.repo / "broken").unlink()
+    middle = lab.commit("Mend", "v1.2")
+    (lab.repo / "broken").write_text("x")
+    for number in range(30):
+        lab.commit(f"Broken {number}", x_c=f"int x{number};\n")
+    (lab.repo / "broken").unlink()
+    lab.commit("Mend again", "v2")
+    bug = lab.run("--every-release", code=3)["data"]["bugs"][0]
+    assert (bug["verdict"], bug["range"]["until"]) == ("between", middle)

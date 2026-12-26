@@ -417,7 +417,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Releases where the inputs were seen to crash in another way"
+            "description": "Releases where the inputs were seen to crash in another way, or where it is not known to be the same crash"
           }
         }
       }

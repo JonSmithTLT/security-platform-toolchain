@@ -107,7 +107,7 @@ Your repository is not changed: the builds use a copy in the output folder. Subm
 |---|---|---|
 | Fixed by | `fixed` | This commit stops the crash, and changes the place where it happens |
 | The crash is gone from ... on | `stopped` | From this commit on it is gone, but a check failed. It can hide the crash without a fix. Read the commit |
-| The same inputs go over to another crash | `changed` | With this commit the input fails at another place. Either it fixed the first mistake, with a second behind it, or it brought one that comes first. Read the commit. |
+| This crash gives way to another one | `changed` | With this commit the input fails at another place. Either it fixed the first mistake, with a second behind it, or it brought one that comes first. Read the commit. |
 | The crash ends between | `between` | The versions between these two don't build, or the input runs there until the time limit |
 | Not fixed | `still_there` | It crashes at the newest version, and no fix was seen in the others |
 | No longer crashes | `gone` | With `--only-versions` |
@@ -132,7 +132,7 @@ exit code is 3.
 | Seen to crash | The crash was replayed there |
 | Probably affected | Nobody ran it. It holds a version that crashes, and no fix that was seen to work |
 | Not run, but the fix is in their history | Nobody ran it. A later change can have brought the crash back |
-| Seen to crash in another way | The same inputs crash there, but at another place |
+| Seen to crash in another way, or not known to be the same crash | The same inputs crash there, but at another place, or nothing says where |
 | Not known | Nobody ran it, or it could not be built, and the history does not tell |
 
 `--every-release` runs them all. Copies of a fix on other branches are found by their author, date and title. A fix that somebody
@@ -150,6 +150,6 @@ right where it is, and the same mistake can look different elsewhere.
 - It follows the main line of merges, and goes into a merge that brought the fix. If the bad version is on a branch
   that was merged later, it follows that branch up to the merge.
 - Crashes of `qa-native` only, not findings of [`qa-protocol`](../images/qa-protocol.md).
-- Another crash can hide this one, because a program stops at its first. SPT then says that the inputs go over to
-  another crash, not that this one is fixed.
+- Another crash can hide this one, because a program stops at its first. SPT then says that this crash gives
+  way to another one, not that this one is fixed.
 - If a crash goes away and comes back, it names one of the fixes and says that there can be more.
