@@ -500,13 +500,23 @@ def check_make_project(runner):
 
 PREPARE_REPOSITORY = r"""
 set -euo pipefail
-dnf -y -q install dnf-plugins-core createrepo_c
+dnf -y -q install dnf-plugins-core createrepo_c rpm-sign
 cd "$1"
 shift
 dnf -q --enablerepo=powertools download "$@"
-createrepo_c -q .
-# clang and llvm come from a module. Without its metadata dnf refuses them, as it would from a mirror that lacks it.
-modifyrepo_c --mdtype=modules /var/cache/dnf/appstream-*/repodata/*-modules.yaml.* repodata
+index() {
+    createrepo_c -q --excludes 'unsigned/*' .
+    # clang and llvm come from a module. Without its metadata dnf refuses them, as it would from a mirror that lacks it.
+    modifyrepo_c --mdtype=modules /var/cache/dnf/appstream-*/repodata/*-modules.yaml.* repodata
+}
+index
+# The same repository again, with one package that has lost its signature.
+mkdir unsigned
+ln -- *.rpm unsigned/
+cd unsigned
+cp --remove-destination ../cppcheck-*.rpm .
+rpm --delsign cppcheck-*.rpm
+index
 """
 
 
@@ -579,7 +589,6 @@ def check_offline_rebuild(runner):
                              "install", "--downloadonly", f"--downloaddir={packages}", "git-core",
                              "gcc-plugin-devel", "gcc-toolset-16-gcc-plugin-devel", "make")
     require_success(added, "downloading the additional packages")
-    subprocess.run([runner.engine, "pull", "--quiet", base], check=True, stdout=subprocess.DEVNULL, timeout=600)
     made = runner.container(packages, [*root, "--entrypoint", "bash"], "-c", PREPARE_REPOSITORY, "prepare",
                             str(packages), *wanted, image=base, timeout=1200)
     require_success(made, "preparing the local repository")
@@ -604,7 +613,7 @@ def check_offline_rebuild(runner):
     offline = f"localhost/spt-native-offline:{token}"
     project, local_base = f"{offline}-project", f"{offline}-base"
     context = runner.project("offline-context", runner.me, EXAMPLES / "native-project-image")
-    recipe = ("--file", str(dockerfile), "--build-arg", f"ROCKY_IMAGE={local_base}",
+    recipe = ("--file", str(dockerfile), "--build-arg", f"COMPILERS_IMAGE={local_base}",
               "--build-context", f"aflpp-source={source}")
     try:
         # The base under another name, as a copy from a local registry would have.
@@ -612,7 +621,6 @@ def check_offline_rebuild(runner):
         print("Rebuilding the image without network access", flush=True)
         built = offline_build(runner, *recipe, "--build-context", f"site-repos={site}", "--tag", offline, str(ROOT))
         require(built.returncode == 0, f"offline image\n{built.stdout[-3000:]}")
-        require("Importing GPG key 0x6D745A60" in built.stdout, "dnf did not check the Rocky signatures")
         rebuilt = image_text(runner, offline, "/opt/spt/native-rpms.txt").splitlines()
         require(rebuilt == listed, f"the packages differ: {set(rebuilt) ^ set(listed)}")
         repos = image_text(runner, offline, "/opt/spt/native-repos.txt")
@@ -651,13 +659,23 @@ def check_offline_rebuild(runner):
         failed = offline_build(runner, *options, str(context), network=True)
         require(failed.returncode != 0 and "Unable to find a match: glibc-static" in failed.stdout,
                 f"the project image did not stop at a missing package\n{failed.stdout[-3000:]}")
-        missing = runner.project("site-without-valgrind", runner.me)
+        missing = runner.project("site-without-cppcheck", runner.me)
         shutil.copytree(packages, missing / folder, copy_function=os.link)
         (missing / "offline.repo").write_text((site / "offline.repo").read_text().replace(
-            "gpgcheck=0\n", "gpgcheck=0\nexcludepkgs=valgrind\n", 1))
+            "gpgcheck=0\n", "gpgcheck=0\nexcludepkgs=cppcheck\n", 1))
         failed = offline_build(runner, *recipe, "--build-context", f"site-repos={missing}", str(ROOT), network=True)
-        require(failed.returncode != 0 and "Unable to find a match: valgrind" in failed.stdout,
+        require(failed.returncode != 0 and "Unable to find a match: cppcheck" in failed.stdout,
                 f"the image did not stop at a missing package\n{failed.stdout[-3000:]}")
+
+        # The repository file says gpgcheck=0, and Rocky's key is already in the base. Only a package without a
+        # signature shows that dnf looks.
+        print("Checking that a package without a signature stops the build", flush=True)
+        unsigned = runner.project("site-unsigned", runner.me)
+        shutil.copytree(packages / "unsigned", unsigned / folder, copy_function=os.link)
+        shutil.copyfile(site / "offline.repo", unsigned / "offline.repo")
+        failed = offline_build(runner, *recipe, "--build-context", f"site-repos={unsigned}", str(ROOT))
+        require(failed.returncode != 0 and re.search(r"Package cppcheck-\S+ is not signed", failed.stdout),
+                f"the image took a package without a signature\n{failed.stdout[-3000:]}")
     finally:
         for name in (offline, project, local_base):
             subprocess.run([runner.engine, "image", "rm", *(["--no-prune"] if runner.engine == "docker" else []),

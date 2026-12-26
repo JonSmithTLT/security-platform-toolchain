@@ -7,31 +7,18 @@
 # also needs a newer libstdc++, which is added below for Firefox only. Its WebKit needs a newer glibc, so it is absent.
 # Linux x86-64 only. Build with the repository root as context, connected. Needs BuildKit (Docker 23 or later) or podman build.
 
+# Node and npm come from this image, which frontend-node-toolchain starts from too: images/tools-base/Dockerfile.node.
+ARG NODE_IMAGE=registry.internal/security-platform/spt-node:latest
+
 # The site's dnf repository files, given with --build-context site-repos=DIR. Empty by default: dnf then uses the
 # repository files of the base. They are mounted only while dnf runs, so they never become part of the image.
 FROM scratch AS site-repos
 
-FROM docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732 AS runtime
+FROM ${NODE_IMAGE} AS runtime
 
-# The pinned base carries the packages of its release. Upgrade them first, in this layer, so that the image gets
-# Rocky's current fixes and frontend-browser-rpms.txt lists what is really installed.
-# With site repository files, dnf reads only those, keeps its cache and logs in memory, and checks every signature.
-# An error in listing them stops the build. frontend-browser-repos.txt names the repositories enabled for dnf, with
-# their URLs but without user names, passwords, queries or fragments. The URL paths stay.
-RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
-    --mount=type=tmpfs,target=/run/site-dnf \
-    set -- \
-    && found=$(ls -A /run/site-repos) \
-    && if [ -n "$found" ]; then \
-        ls /run/site-repos/*.repo > /dev/null \
-        && set -- --setopt=reposdir=/run/site-repos '--setopt=*.gpgcheck=1' \
-            --setopt=cachedir=/run/site-dnf/cache --setopt=logdir=/run/site-dnf/log; \
-    fi \
-    && dnf -y "$@" --setopt=install_weak_deps=False upgrade \
-    && dnf -y "$@" module enable nodejs:22 \
-    && dnf -y "$@" --setopt=install_weak_deps=False install \
-        ca-certificates \
-        findutils \
+# frontend-browser-rpms.txt lists what is really installed.
+RUN --mount=type=bind,from=site-repos,target=/run/site-repos --mount=type=tmpfs,target=/run/site-dnf \
+    spt-packages install frontend-browser \
         alsa-lib \
         at-spi2-atk \
         at-spi2-core \
@@ -59,27 +46,11 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
         libxcb \
         libxkbcommon \
         mesa-libgbm \
-        nodejs \
-        nodejs-full-i18n \
-        npm \
         nspr \
         nss \
         pango \
         unzip \
-        zstd \
-    && mkdir -p /opt/spt \
-    && dnf -q "$@" repolist --enabled -v \
-        | awk '$1 == "Repo-id" { id = $3 } $1 ~ /^Repo-(metalink|mirrors|baseurl)$/ && !(id in url) { url[id] = $3 } \
-            END { for (id in url) { u = url[id]; sub(/,$/, "", u); sub(/[?#].*/, "", u); i = index(u, "://"); \
-                if (i) { rest = substr(u, i + 3); sub(/^[^\/]*@/, "", rest); u = substr(u, 1, i + 2) rest } \
-                print id, u } }' \
-        | LC_ALL=C sort > /opt/spt/frontend-browser-repos.txt \
-    && test -s /opt/spt/frontend-browser-repos.txt \
-    && dnf clean all \
-    && rpm -qa > /opt/spt/frontend-browser-rpms.txt \
-    && LC_ALL=C sort -o /opt/spt/frontend-browser-rpms.txt /opt/spt/frontend-browser-rpms.txt \
-    && chmod 0755 /opt/spt \
-    && chmod 0644 /opt/spt/frontend-browser-rpms.txt /opt/spt/frontend-browser-repos.txt
+        zstd
 
 # The connected stage: the browsers from Playwright's download server, the libraries from conda-forge.
 FROM runtime AS browsers
@@ -143,9 +114,6 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu22.04-x64
 
 COPY --from=browsers /ms-playwright/ /ms-playwright/
-
-RUN groupadd --gid 1001 spt \
-    && useradd --uid 1001 --gid 1001 --create-home --shell /bin/bash spt
 
 USER spt
 

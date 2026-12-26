@@ -31,7 +31,9 @@ make frontend-npm-smoke
 
 These four targets default to Docker. For native rootless Podman on Linux,
 run `export FRONTEND_ENGINE=podman` before the commands above. Use the
-default `REGISTRY_CACHE=0` with Podman. The fetcher also recognizes a Docker
+default `REGISTRY_CACHE=0` with Podman. The variable is only for the frontend
+targets and `make frontend-browser`. Every other image is built with Docker, and
+`make build-all` refuses another engine. The fetcher also recognizes a Docker
 compatibility command that reports `Podman Engine` in `docker version`.
 It uses `--userns=keep-id` for Podman and runs the fetch with the caller's
 UID and GID. SELinux relabeling is limited to disposable copies of the
@@ -52,12 +54,11 @@ data-bundles/sources/frontend-npm/node22/
 
 `make frontend-npm-fetch` uses `npm ci` with lifecycle scripts disabled. It
 requires both files in `requirements/frontend/` and mounts copies read-only.
-The fetch and build use the Node 22 stage of
-`images/frontend-node-toolchain/Dockerfile`: Rocky Linux 8.10 with Rocky's
+The fetch and both frontend images use the image `spt-node`, which Make builds from
+[`Dockerfile.node`](../../images/tools-base/Dockerfile.node): Rocky Linux 8.10 with Rocky's
 own `nodejs` and `npm` packages. To take those packages from your site's
 repository, set `SITE_REPOS` to the folder with the `.repo` files for the
-fetch and for `make frontend-node-toolchain`. A direct build needs
-`--build-context site-repos=DIR`. See
+fetch and for `make frontend-node-toolchain`. See
 [Maintain the images offline](offline-image-maintenance.md).
 It stages a fresh cache and replaces the generated `node22/` directory only
 after the fetch succeeds. Keep personal files outside that directory.

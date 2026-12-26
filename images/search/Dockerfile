@@ -43,6 +43,7 @@ COPY commands/ghidra_reader/eh_frame.py commands/ghidra_reader/elf_symbols.py co
      commands/ghidra_reader/trust.py /opt/spt/app/commands/ghidra_reader/
 RUN chmod -R u=rwX,go=rX /opt/spt/app /usr/local/share/spt/search
 
+VOLUME ["/artifacts"]
 USER spt
 WORKDIR /opt/spt/app
 EXPOSE 8000

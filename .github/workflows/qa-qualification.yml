@@ -47,6 +47,13 @@ on:
       - examples/qa/**
       - images/qa-native/**
       - images/qa-protocol/**
+      - images/tools-base/**
+      - Makefile
+      - common/spt-packages.sh
+      - common/entrypoint.sh
+      - common/logging.sh
+      - common/emit-job-report.py
+      - schemas/**
       - commands/file_jobs/workers/result-normalizers.py
       - schemas/answers/**
       - scripts/check_docs.py
@@ -91,8 +98,11 @@ jobs:
           set -euo pipefail
           native_img="spt-qa-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           proto_img="spt-qa-protocol-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker build --pull --file images/qa-native/Dockerfile --tag "$native_img" .
-          docker build --pull --file images/qa-protocol/Dockerfile --tag "$proto_img" .
+          make qa-native qa-protocol REGISTRY=spt-ci
+          docker tag spt-ci/spt-qa-native:latest "$native_img"
+          docker image rm --no-prune spt-ci/spt-qa-native:latest
+          docker tag spt-ci/spt-qa-protocol:latest "$proto_img"
+          docker image rm --no-prune spt-ci/spt-qa-protocol:latest
           for pair in "$native_img:qa-native.tar" "$proto_img:qa-protocol.tar"; do
             img="${pair%:*}"
             tarname="${pair##*:}"

@@ -84,7 +84,7 @@ Say whether an outside person can send the input. Say "could" for everything tha
 Steps 2 and 5 are different here. Replay the job with a new target, from the SPT repository:
 
 ```bash
-JOB_ID=replay-1 python3.11 commands/qa_protocol_target.py replay --from-job OLD_JOB --from-state-dir STATE \
+JOB_ID=replay-1 python3.12 commands/qa_protocol_target.py replay --from-job OLD_JOB --from-state-dir STATE \
     --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest --artifacts-dir NEW_FOLDER -- docker run -d ...
 ```
 

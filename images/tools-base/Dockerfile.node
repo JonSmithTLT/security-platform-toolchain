@@ -1,0 +1,26 @@
+# Node.js 22 and npm for both frontend images, from Rocky Linux 8.10, module stream nodejs:22.
+# Both images start from this one, so its layer is stored and downloaded once. `make` builds it as spt-node. The script
+# that fetches the npm packages runs npm in it.
+# Build with the repository root as context. Needs BuildKit (Docker 23 or later) or podman build.
+
+ARG BASE_IMAGE=registry.internal/security-platform/spt-tools-base:latest
+
+# The site's dnf repository files, given with --build-context site-repos=DIR. Empty by default: dnf then uses the
+# repository files of the base. They are mounted only while dnf runs, so they never become part of the image.
+FROM scratch AS site-repos
+
+FROM ${BASE_IMAGE}
+
+LABEL org.opencontainers.image.description="SPT Node 22 for the frontend images, on Rocky Linux 8"
+
+USER root
+
+RUN --mount=type=bind,from=site-repos,target=/run/site-repos --mount=type=tmpfs,target=/run/site-dnf \
+    spt-packages install node --module nodejs:22 \
+        nodejs \
+        nodejs-full-i18n \
+        npm
+
+# These two images run a command as it is given, without the entrypoint of the base.
+ENTRYPOINT []
+CMD ["node", "--version"]

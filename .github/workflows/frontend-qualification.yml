@@ -11,6 +11,7 @@ on:
       - .github/ci/check-react-app.sh
       - .github/ci/qualify-frontend.sh
       - .gitattributes
+      - Makefile
       - data-bundles/fetch/fetch-frontend-npm-cache.sh
       - docs/images/frontend-browser.md
       - docs/images/frontend-node-toolchain.md
@@ -20,6 +21,13 @@ on:
       - examples/react-app/**
       - images/frontend-browser/**
       - images/frontend-node-toolchain/Dockerfile
+      - images/tools-base/**
+      - common/spt-packages.sh
+      - common/entrypoint.sh
+      - common/logging.sh
+      - common/emit-job-report.py
+      - common/emit-artifact-manifest.py
+      - schemas/**
       - requirements/frontend/**
       - scripts/check_docs.py
       - scripts/image_config_id.py

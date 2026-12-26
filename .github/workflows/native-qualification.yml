@@ -29,10 +29,13 @@ on:
       - examples/native-ci/**
       - examples/native-project-image/**
       - images/native-rocky8/**
-      - schemas/answers/**
-      - schemas/artifact-manifest.schema.json
-      - schemas/harness-manifest.schema.json
-      - schemas/tool-result.schema.json
+      - images/tools-base/**
+      - Makefile
+      - common/spt-packages.sh
+      - common/entrypoint.sh
+      - common/logging.sh
+      - common/emit-job-report.py
+      - schemas/**
       - scripts/check_docs.py
       - tests/answers.py
       - tests/containers/qualify_native.py
@@ -75,7 +78,10 @@ jobs:
           set -euo pipefail
           image="spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           archive="$RUNNER_TEMP/native.tar"
-          docker build --pull --file images/native-rocky8/Dockerfile --tag "$image" .
+          # The offline rebuild below starts from the compilers image that this leaves.
+          make native-rocky8 REGISTRY=spt-ci
+          docker tag spt-ci/spt-native-rocky8:latest "$image"
+          docker image rm --no-prune spt-ci/spt-native-rocky8:latest
           expected=$(docker image inspect --format '{{.Id}}' "$image")
           docker image save --output "$archive" "$image"
           docker image rm --no-prune "$image"

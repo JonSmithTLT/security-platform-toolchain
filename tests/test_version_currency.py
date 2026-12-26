@@ -36,8 +36,7 @@ PINNED = {
     "Playwright (frontend npm lock)": "1.59.1",
     "TypeScript (frontend npm lock)": "5.9.3",
     "ESLint (frontend npm lock)": "9.39.4",
-    "Node (frontend toolchain)": "22",
-    "Node (browser image)": "22",
+    "Node (frontend images)": "22",
 }
 
 
@@ -112,19 +111,18 @@ def test_report_on_recorded_answers():
         "Playwright (frontend npm lock)": vc.BEHIND,
         "TypeScript (frontend npm lock)": vc.HELD,
         "ESLint (frontend npm lock)": vc.HELD,
-        "Node (frontend toolchain)": vc.BEHIND,
-        "Node (browser image)": vc.BEHIND,
+        "Node (frontend images)": vc.BEHIND,
     }
     assert rows["mcp (CI checks)"]["newest"] == "2.4.0"
     assert "detail" not in rows["mcp (CI checks)"]
     assert rows["TypeScript (frontend npm lock)"]["detail"] == "newer versions below 6 are not checked"
-    assert rows["Node (frontend toolchain)"]["newest"] == "26.15.1"
+    assert rows["Node (frontend images)"]["newest"] == "26.15.1"
     assert rows["AFL++ (QA native image)"]["newest"] == "v5.03c (dbaf11913c1b)"
     assert all(url.startswith("https://") for url in fetch.calls)
 
     text, findings = vc.report(list(rows.values()), holds, DAY)
-    assert findings == 4
-    assert "- Node (frontend toolchain): behind" in text
+    assert findings == 3
+    assert "- Node (frontend images): behind" in text
     # Every row shows its notes, including the limits of rows that need no attention.
     lock = "`requirements/frontend/package-lock.json`"
     for line in (
@@ -133,7 +131,7 @@ def test_report_on_recorded_answers():
         "newer versions below 6 are not checked |",
         f"| ESLint (frontend npm lock) | {lock} | 9.39.4 | 10.17.0 | held (`eslint-9`) | "
         "newer versions below 10 are not checked |",
-        "| Node (frontend toolchain) | `images/frontend-node-toolchain/Dockerfile` | 22 | 26.15.1 | behind | "
+        "| Node (frontend images) | `images/tools-base/Dockerfile.node` | 22 | 26.15.1 | behind | "
         "newest LTS, compared by major version |",
     ):
         assert f"\n{line}\n" in text
