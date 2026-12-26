@@ -32,7 +32,7 @@ guides, and replace the `--user` option with
 there with `docker save "$image" | podman load`. If a container can't read or write your
 folders, use the [Linux access check](linux-container-access.md).
 
-`doctor` should print `status` equal to `ok`. It checks the installed compiler,
+`doctor` should print [an answer](answers.md) with `status` equal to `ok`. It checks the installed compiler,
 JAR, classpath groups, Python packages and the help of the bridge, and prints
 the versions of Ghidra, Temurin, Python and MCP. A server needs its own test.
 
@@ -52,7 +52,7 @@ script and discards the project. Allow 90 seconds for the launcher.
 Use a directory of its own for `:Z`, because that option can relabel it.
 
 Try a missing filename. Expect exit 1 with `status` equal to `error`,
-`result` equal to `null` and `error.code` equal to `import_failed`.
+`data` equal to `null` and `error.code` equal to `IMPORT_FAILED`.
 
 ```bash
 if "${local_run[@]}" -v "$sample:/sample:ro,Z" "$image" describe /sample/missing; then
@@ -99,4 +99,4 @@ with `docker save -o reader.tar IMAGE`, and load it with `docker load -i reader.
 The [builder](../../commands/ghidra_reader/build.py) also gives the image the
 name `localhost/spt-ghidra-reader:FINGERPRINT`. The fingerprint is that of the
 recipe, the programs, the profile and the base image. The first 24 characters of
-`result.build_sha256`, which `doctor` prints, are the same.
+`data.build_sha256`, which `doctor` prints, are the same.

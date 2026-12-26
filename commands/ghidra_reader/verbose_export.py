@@ -44,7 +44,7 @@ from jsonschema.exceptions import best_match
 from commands import spt_settings
 
 from . import config as server_config
-from . import cores, global_access, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, trust
+from . import cores, global_access, job_answers, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, trust
 from .research import escape
 
 
@@ -52,9 +52,9 @@ FORMAT = "spt.ghidra-verbose/1-draft"
 CHECKPOINT_FORMAT = "spt.ghidra-verbose-checkpoint/1-draft"
 # How many functions SptFindFunctions added.
 FOUND = "logs/functions-added.txt"
-# How many functions SptRepairSwitches found with a jump that nobody knew, repaired, and did not get to.
+# How many functions SptRepairSwitches found with a jump that nobody knew, repaired, and did not get to, and how many others
+# still have such a jump.
 REPAIRED = "switches.txt"
-HEARTBEAT_FORMAT = "spt.ghidra-verbose-heartbeat/1-draft"
 SCRIPT = Path(__file__).with_name("SptVerboseExport.java")
 COPY_SCRIPT = Path(__file__).with_name("SptCopyProgram.java")
 COMPATIBILITY = Path(__file__).with_name("compatibility.json")
@@ -683,6 +683,7 @@ class BatchScreen(Screen):
         self.waits = False
 
 
+FAILED = "the export failed; check the output directory and scratch space"
 # Set while stderr is a terminal. None: a program may read stderr, so the progress goes there as JSON lines.
 SCREEN = None
 
@@ -730,6 +731,8 @@ class Watch:
         self.held, self.stopped = None, False
         # Whether the export is complete and --retry-slow has something to try after that.
         self.pending = False
+        # Whether this is that other try.
+        self.again = False
         # The time limit of each phase that has one.
         self.limits = {phase: seconds or None for phase, seconds in (limits or {}).items()}
         # Where the script of the launch at hand says which step it is at.
@@ -740,9 +743,11 @@ class Watch:
         self.doubts = {"unusable": 0, "partial": 0}
         # When a count last changed, to notice a copy that stands still.
         self.moved, self.last = started, None
+        self.finished = False
 
     def retry(self, limit: int) -> None:
         """The run goes on with --retry-slow, which has two parts more."""
+        self.again = True
         self.parts += 2
         self.limits["export"] = limit or None
         self.judged, self.doubts = {}, dict.fromkeys(self.doubts, 0)
@@ -768,15 +773,15 @@ class Watch:
         self.live = live
         self.moved, self.last = time.monotonic(), None
 
-    def beat(self, phase: str, *, progress=None, step: dict | None = None) -> dict:
-        """Write one heartbeat. `progress` and `step` replace what the script says."""
+    def beat(self, phase: str, *, progress=None, step: dict | None = None, result: dict | None = None,
+             error: ExportError | None = None) -> dict:
+        """Write one heartbeat. `progress` and `step` replace what the script says. The last one of a run has its `result` or `error`."""
         if progress is None and self.output is not None and phase not in ("analysis", "copy"):
             progress = _read_json(self.counts / ".progress.json")
             if isinstance(progress, dict):
                 # Not only at the end: that can be days away.
                 progress = {**progress, "untrusted_c": self.judge()}
         beat = {
-            "format": HEARTBEAT_FORMAT,
             "phase": phase,
             "updated": now_text(),
             "run_started": self.run_started,
@@ -785,18 +790,24 @@ class Watch:
             "step": None,
         }
         # Another program may have written these files. What they say must not end the export.
-        with suppress(AttributeError, KeyError, TypeError, ValueError):
+        with suppress(Exception):
             beat["step"] = self._step(phase, progress, step)
+        told = b""
+        for part in (beat, {**beat, "progress": None, "step": None}):
+            with suppress(Exception):
+                told = canonical(job_answers.heartbeat(part, result=result, error=error)) + b"\n"
+                break
         # A full disk, or a reader of stderr that has gone, must not end a run of days either.
         with suppress(OSError):
-            if self.output is not None:
-                _replace(self.output / "heartbeat.json", canonical(beat) + b"\n")
+            if self.output is not None and told:
+                _replace(self.output / "heartbeat.json", told)
         if SCREEN is not None:
             with suppress(AttributeError, KeyError, TypeError, ValueError):
                 SCREEN.show(beat)
         else:
             with suppress(OSError):
-                os.write(2, canonical(beat) + b"\n")
+                os.write(2, told)
+        self.finished = phase == "finished"
         return beat
 
     def judge(self) -> dict:
@@ -970,6 +981,7 @@ def summary(result: dict) -> str:
     source = manifest["source"]
     # The last heartbeat may be missing or old, because the export goes on without it.
     last = _read_json(output / "heartbeat.json")
+    last = last.get("data") if isinstance(last, dict) else None
     took = clock(last["elapsed_seconds"]) if last and last["phase"] == "finished" else None
     lines = [f"Exported {shown(manifest['program']['file_name'])}" + (f", revision {source['revision']}" if source else "")
              + (f". This run took {took}." if took else "."), ""]
@@ -1480,6 +1492,12 @@ def _run_ghidra(command, env, cwd, log_path: Path, *, watch: Watch, phase: str, 
                 signal.signal(signal.SIGINT, previous[1])
 
 
+def ignore_stops() -> None:
+    """For the report of a run that has failed or was stopped. After it the process ends."""
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, signal.SIG_IGN)
+
+
 def _outcome(status: Path) -> list[str]:
     with suppress(OSError, UnicodeDecodeError):
         if status.is_file():
@@ -1574,14 +1592,23 @@ def run(args) -> dict:
                 result = _run_locked(args, root=root, target=target, taken=taken, settings=settings, output=output, kinds=kinds,
                                      expected=expected, options=options, program=program, watch=watch, fresh=fresh,
                                      context=context)
-            except Exception as exc:
+            except (Exception, KeyboardInterrupt) as exc:
+                ignore_stops()  # A second Ctrl+C must not end the report on the first.
+                known = exc if isinstance(exc, ExportError) else ExportError("EXPORT_FAILED", FAILED)
+                if isinstance(exc, KeyboardInterrupt):  # Only between two runs of Ghidra.
+                    from . import gaps
+
+                    whole = (output / "manifest.json").exists()
+                    known = ExportError("STOPPED", f"{gaps.WHOLE_EXPORT}a signal stopped the run before its check; check-export says what is in it" if whole else
+                                        "stopped by a signal; rerun with --resume to continue")
                 if taken and not args.resume and isinstance(exc, ExportError) and exc.code in ("INVALID_ARGUMENT", "PATH_NOT_FOUND"):
                     # The project was the first to know that --path is wrong. As with other bad input, nothing stays.
                     shutil.rmtree(output, ignore_errors=True)
-                elif context["started"]:
-                    stopped = isinstance(exc, ExportError) and exc.code in ("STOPPED", "TIME_LIMIT")
+                elif context["started"] and not watch.finished:
                     with suppress(OSError):
-                        watch.beat("stopped" if stopped else "failed")
+                        watch.beat("stopped" if known.code in ("STOPPED", "TIME_LIMIT") else "failed", error=known)
+                if isinstance(exc, KeyboardInterrupt):
+                    raise known from None
                 raise
     # This run's temporary files are gone by now, and the other try may need the room.
     args.scratch_dir = scratch_dir
@@ -1829,7 +1856,7 @@ def _repair(args, *, env: dict, root: Path, output: Path, program: str, cut: str
         code = run(command)
         found = [int(number) for number in _outcome(counts)]
         # Ghidra exits 0 when a script failed, and also after some failed saves, so only its own words count.
-        if code == 0 and len(found) == 3 and _logged(log, offset, b"REPORT: Save succeeded for processed file: "):
+        if code == 0 and len(found) == 4 and _logged(log, offset, b"REPORT: Save succeeded for processed file: "):
             _clear_project_locks(copy)
             # Wait until all of it is on the disk, because the only other copy goes away then.
             if run(["sync", "-f", str(copy)]):
@@ -1949,21 +1976,21 @@ def take_project(args, root: Path, watch: Watch) -> local_project.Project:
     try:
         return local_project.prepare(args.local_project, root, progress)
     except local_mcp.LocalMcpError as exc:
-        if told:
-            watch.beat("failed")
+        phase, message = "failed", exc.message  # What is wrong with the project.
         if exc.code == "PROJECT_ON_SERVER":
-            raise ExportError(exc.code, "the project is connected to a Ghidra Server; export a saved revision from there with "
-                                        "--repository, --path and --revision") from None
-        if exc.code not in ("NO_ROOM_FOR_COPY", "COPY_FAILED"):
-            # What is wrong with the project. Here the answer goes to stdout, as for every other export.
-            raise ExportError(exc.code, exc.message) from None
-        raise ExportError(exc.code, f"the project could not be copied to {escape(str(args.scratch_dir))}, which needs room for "
-                                    "twice the project; make room there, or name another folder with --scratch-dir") from None
+            message = ("the project is connected to a Ghidra Server; export a saved revision from there with "
+                       "--repository, --path and --revision")
+        elif exc.code in ("NO_ROOM_FOR_COPY", "COPY_FAILED"):
+            message = (f"the project could not be copied to {escape(str(args.scratch_dir))}, which needs room for "
+                       "twice the project; make room there, or name another folder with --scratch-dir")
+        failed = ExportError(exc.code, message)
     except KeyboardInterrupt:
-        if told:
-            watch.beat("stopped")
-        raise ExportError("STOPPED", "stopped by a signal, before anything was exported" if not args.resume else
-                          "stopped by a signal; rerun with --resume to continue") from None
+        phase, failed = "stopped", ExportError("STOPPED", "stopped by a signal, before anything was exported" if not args.resume else
+                                               "stopped by a signal; rerun with --resume to continue")
+    ignore_stops()
+    if told:
+        watch.beat(phase, error=failed)
+    raise failed
 
 
 def _copy_from_project(args, taken: local_project.Project, *, env: dict, root: Path, project: Path, output: Path, log: Path,
@@ -2242,13 +2269,17 @@ def conclude(output: Path, args, result: dict, watch: Watch) -> dict:
                     if step["code"] == "fill_gaps":
                         step["arguments"].append("--no-sqlite")
                 _replace(output / REPORT, _page(report))
-        # Whoever waits for the end must not take this for it.
-        if not watch.pending:
-            watch.beat("finished")
+        # Whoever waits for the end must not take this for it. retry() tells the end itself.
+        if not watch.pending and not watch.again:
+            watch.beat("finished", result=result)
         return result
     finally:
-        signal.signal(signal.SIGTERM, previous[0])
-        signal.signal(signal.SIGINT, previous[1])
+        # Once the last heartbeat has told the end, a stop has nothing left to stop, and must not hide the result.
+        if watch.finished:
+            ignore_stops()
+        else:
+            signal.signal(signal.SIGTERM, previous[0])
+            signal.signal(signal.SIGINT, previous[1])
 
 
 def _page(report: dict) -> bytes:
@@ -2299,13 +2330,13 @@ def _verdict(output: Path, args, watch: Watch, records: int) -> dict:
     told, why = None, "the check failed"
     try:
         (output / REPORT).unlink(missing_ok=True)
-        code, answer, _ = _aside(output, args, watch, ["commands.ghidra_reader.check_page", str(output.resolve())],
+        code, answer, _ = _aside(output, args, watch, ["commands.ghidra_reader.check_page", str(output.resolve()), "--report"],
                                  step=lambda _: {"step": "verdict"}, records=records,
                                  # A stop that came since the export was complete ends the run before the other try, so it skips this too.
                                  skip=watch.pending and watch.stopped)
         if code is None:
             why = "the check was stopped"
-        elif report := json.loads(answer)["result"]:
+        elif not code and (report := json.loads(answer)):
             told = _told(report)
             _replace(output / REPORT, _page(report))
             told["report"] = REPORT
@@ -2428,4 +2459,4 @@ def execute(args) -> dict:
         if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
             raise ExportError("EXPORT_FAILED", f"the disk is full, at {escape(str(args.output))} or at the scratch directory "
                                                f"{escape(str(args.scratch_dir))}; make room, then rerun with --resume") from None
-        raise ExportError("EXPORT_FAILED", "the export failed; check the output directory and scratch space") from None
+        raise ExportError("EXPORT_FAILED", FAILED) from None
