@@ -101,7 +101,7 @@ def test_a_terminal_that_cannot_show_the_list_asks_for_numbers(settings):
 ALL = START + """
 ui.banner("SPT", "Security Platform Toolchain", "It checks this machine and asks what you want to do.")
 ui.heading("SETUP REVIEW", 3, 5)
-ui.box([("Jobs", "Build and test"), ("", "Fuzz"), ("Load", "an-image " * 30), ("Agents", "/a/long/folder" * 20)])
+ui.box([("Jobs", ["Build and test", "Fuzz " * 30]), ("", "More"), ("Load", "an-image " * 30), ("Agents", "/a/long/folder" * 20)])
 with ui.Progress("an-image") as progress:
     progress.text = "\\x1b[31mline\\x1b[2J of the work" * 20
     __import__("time").sleep(0.3)
@@ -120,6 +120,30 @@ def test_nothing_is_wider_than_the_terminal(columns, term):
     assert max(map(len, plain.splitlines())) < columns
     assert ("38;5" in shown) is (term == "xterm-256color")
     assert shown.isascii() is (term == "linux")
+
+
+BOX = START + ("ui.box([('Jobs', ['Build', 'Fuzz ' * 20]), ('Load', 'image ' * 20), ('Server', 'Searches'), ('', 'http://localhost')])\n")
+
+
+def rows_of(columns):
+    shown, _ = in_terminal(BOX, columns=columns, NO_COLOR="1")
+    return [line.strip().strip("│").rstrip() for line in shown.replace("\r", "").splitlines() if "─" not in line]
+
+
+def test_a_new_row_a_list_and_a_line_that_continues_look_different():
+    rows = rows_of(60)
+    column = rows[0].index("•")
+    assert rows[0].split() == ["Jobs", "•", "Build"] and rows[1][column:].startswith("• Fuzz")
+    # What continues is further in, and an empty line comes before each label but not before a row without one.
+    assert rows[2][:column + 2].strip() == "" and rows[2].strip().startswith("Fuzz")
+    load, server = (next(n for n, line in enumerate(rows) if line.strip().startswith(name)) for name in ("Load", "Server"))
+    assert rows[load - 1] == rows[server - 1] == "" and rows.count("") == 2
+    assert rows[load + 1].index("image") == column + 2 and rows[server + 1].strip() == "http://localhost"
+
+
+def test_a_box_in_a_narrow_window_has_each_label_on_its_own_line():
+    rows = rows_of(34)
+    assert rows[:2] == ["Jobs", "• Build"] and "" in rows and "Server" in rows
 
 
 def test_no_color_keeps_the_layout_without_colors():

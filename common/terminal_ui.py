@@ -146,19 +146,37 @@ def heading(text, step=0, steps=0, stream=None):
 
 
 def box(rows, stream=None):
-    """Labels and their values in a frame. Long values continue on the next line."""
+    """Labels and their values in a frame. A list as a value gets a bullet for each entry, and a row without a label belongs
+    to the one above it. An empty line sets the labels apart."""
     corner, label_room = sign("box", stream), max(len(label) for label, _ in rows) + 2
     room = width(stream) - 6 - label_room
-    if room < 24:
-        for label, value in rows:
-            print(f"  {paint(f'{label:<{label_room}}', 'accent', stream=stream)}{value}", file=stream)
+    # In a narrow window the label is on a line of its own, and there is no frame.
+    framed = room >= 24
+    room = room if framed else max(width(stream) - 4, 10)
+    bullet = f"{sign('dim', stream)} "
+
+    def lines(value):
+        # What continues is further in than what starts, so that the two do not look alike.
+        for text in [value] if isinstance(value, str) else [bullet + entry for entry in value]:
+            yield from textwrap.wrap(text, room, subsequent_indent="  ", break_on_hyphens=False) or [""]
+
+    parts = [(label, [*lines(value)]) for label, value in rows]
+    if not framed:
+        for number, (label, shown) in enumerate(parts):
+            if number and label:
+                print(file=stream)
+            if label:
+                print(f"  {paint(label, 'accent', stream=stream)}", file=stream)
+            print("\n".join(f"    {line}" for line in shown), flush=True, file=stream)
         return
     line, side = sign("line", stream) * (width(stream) - 4), paint(corner[4], "dim", stream=stream)
     print("  " + paint(corner[0] + line + corner[1], "dim", stream=stream), file=stream)
-    for label, value in rows:
-        for number, part in enumerate(textwrap.wrap(value, room, break_on_hyphens=False) or [""]):
-            name = f"{'' if number else label:<{label_room}}"
-            print(f"  {side} {paint(name, 'accent', stream=stream)}{part:<{room}} {side}", file=stream)
+    for number, (label, shown) in enumerate(parts):
+        if number and label:
+            print(f"  {side} {'':<{label_room + room}} {side}", file=stream)
+        for place, text in enumerate(shown):
+            name = f"{'' if place else label:<{label_room}}"
+            print(f"  {side} {paint(name, 'accent', stream=stream)}{text:<{room}} {side}", file=stream)
     print("  " + paint(corner[2] + line + corner[3], "dim", stream=stream), flush=True, file=stream)
 
 
