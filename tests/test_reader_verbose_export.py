@@ -1327,17 +1327,13 @@ def test_the_copy_of_a_killed_run_goes_before_the_place_of_a_new_one_is_chosen(l
     assert looks and not any(looks) and held.exists() and not left.exists()
 
 
-def test_what_a_kill_left_in_a_named_scratch_folder_goes_too(local):
-    left, other = (local.tmp / "scratch" / f"{ve._beside(Path(name))}abcdefgh" for name in ("export", "another"))
-    for folder in (left, other):
+def test_only_what_is_beside_the_export_goes_after_a_kill(local):
+    """Other exports can use a named scratch folder at the same time."""
+    beside, theirs = (folder / f"{ve._beside(Path('export'))}abcdefgh" for folder in (local.tmp, local.tmp / "scratch"))
+    for folder in (beside, theirs):
         folder.mkdir()
-    local.script.slow = {2}
     ve.run(marked(local))
-    assert not left.exists() and other.exists()
-    left.mkdir()
-    local.script.slow = set()
-    refill(local)
-    assert not left.exists() and list((local.tmp / "scratch").iterdir()) == [other]
+    assert not beside.exists() and list((local.tmp / "scratch").iterdir()) == [theirs]
 
 
 def test_a_long_copy_of_a_project_shows_how_far_it_is(local, monkeypatch, capfd):
