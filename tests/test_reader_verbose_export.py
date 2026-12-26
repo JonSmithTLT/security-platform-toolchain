@@ -3648,3 +3648,35 @@ def test_a_refill_does_not_write_through_a_second_name_of_the_new_sqlite_file(en
     with pytest.raises(ve.ExportError, match="second name"):
         refill(env)
     assert mine.read_text() == "precious"
+
+
+def test_a_sqlite_file_that_somebody_uses_or_may_not_read_stays_and_ends_no_export(env, monkeypatch):
+    env.script.slow = {3}
+    ve.run(args(env))
+    root, env.script.slow = env.tmp / "export", set()
+    old, connect = (root / "export.sqlite").read_bytes(), sqlite3.connect
+
+    def locked(*place, **options):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(ghidra_sqlite.sqlite3, "connect", locked)
+    result = refill(env)
+    monkeypatch.setattr(ghidra_sqlite.sqlite3, "connect", connect)
+    assert (result["timeouts"], result["sqlite"]["state"], result["sqlite"]["old_file"]) == (0, "failed", True)
+    assert "database is locked" in result["sqlite"]["message"] and beat(root)["phase"] == "finished" and not (root / "gaps").exists()
+    assert (root / "export.sqlite").read_bytes() == old and not list(root.glob("export-old*"))
+
+
+@pytest.mark.parametrize("name", ["export.sqlite", "export.sqlite.new"])
+@pytest.mark.parametrize("link", [os.symlink, os.link])
+def test_a_link_in_an_export_from_somebody_else_leads_nowhere(env, name, link):
+    env.script.crash_after = 16
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env))
+    mine = env.tmp / "mine"
+    mine.write_text("precious")
+    link(mine, env.tmp / "export" / name)
+    result = ve.run(args(env, resume=True))
+    assert mine.read_text() == "precious" and result["state"] == "complete"
+    # A link with the name of the file itself makes room. The other one has to be deleted by hand.
+    assert result["sqlite"]["state"] == ("done" if name == "export.sqlite" else "failed")

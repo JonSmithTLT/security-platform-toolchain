@@ -2337,9 +2337,9 @@ def _write_sqlite(output: Path, args, watch: Watch, records: int) -> dict:
                 if ghidra_sqlite.holds(file, output):
                     state, why = "done", None   # Only what came after the file did not end.
             if moved:
-                why = f"{why or ''} The {SQLITE} that was there can't be used by this version, and is now {moved}.".strip()
+                why = f"{why or ''} The {SQLITE} that was there can't be used, and is now {moved}.".strip()
         except Exception as exc:  # noqa: BLE001 # An export of days must not end on this.
-            state, why = "failed", why or type(exc).__name__
+            state, why = "failed", why or (shown_text(str(exc))[:500] if isinstance(exc, ghidra_sqlite.Problem) else type(exc).__name__)
     return {"state": state, "file": SQLITE if state == "done" else None, "message": why,
             # One of this export before --fill-gaps or --retry-slow changed it.
             "old_file": state != "done" and file.exists() and not ghidra_sqlite.holds(file, output)}
@@ -2351,13 +2351,16 @@ def _set_aside(file: Path) -> str | None:
 
     if not os.path.lexists(file):
         return None
-    try:
-        with ghidra_sqlite.opened(file):
-            return None
-    except ghidra_sqlite.Problem:
-        name = next(name for number in range(1, 10_000) if not os.path.lexists(file.with_name(name := f"export-old-{number}.sqlite")))
-        os.rename(file, file.with_name(name))
-        return name
+    # Writing through a link would change a file outside of the export.
+    if not file.is_symlink():
+        try:
+            with ghidra_sqlite.opened(file):
+                return None
+        except ghidra_sqlite.NotOurs:
+            pass
+    name = next(name for number in range(1, 10_000) if not os.path.lexists(file.with_name(name := f"export-old-{number}.sqlite")))
+    os.rename(file, file.with_name(name))
+    return name
 
 
 def sqlite_note(result: dict) -> str | None:

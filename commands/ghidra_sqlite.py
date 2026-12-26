@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 import time
 import zlib
@@ -54,9 +55,13 @@ class Problem(Exception):
     """Something that the person who started the command can act on."""
 
 
-def require(condition, message):
+class NotOurs(Problem):
+    """The file is no database, a damaged one, or one that another program or version made. It will never open."""
+
+
+def require(condition, message, kind=Problem):
     if not condition:
-        raise Problem(message)
+        raise kind(message)
 
 
 class Progress:
@@ -950,7 +955,10 @@ def save(file, folder, label=None, moved=False, tell=_silent):
 def _locked(file):
     """The new file beside the old one, for this run alone. What is left of it at the end goes away."""
     new = file.with_name(file.name + ".new")
-    with new.open("ab") as lock:
+    # Whoever made this folder can have put a link there. What it leads to must not be overwritten.
+    with open(os.open(new, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600), "ab") as lock:
+        info = os.fstat(lock.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink < 2, f"{new} is no ordinary file, or has a second name elsewhere. Delete it first.")
         def mine():
             return new.exists() and os.fstat(lock.fileno()).st_ino == new.stat().st_ino
 
@@ -1005,15 +1013,18 @@ def _replace(file, new, lock, build, tell):
 def opened(file):
     """Open a file for reading only. It needs no write access to the folder."""
     require(Path(file).is_file(), f"There is no file {file}.")
-    db = sqlite3.connect(f"{Path(file).resolve().as_uri()}?mode=ro", uri=True)
+    db = None
     try:
+        db = sqlite3.connect(f"{Path(file).resolve().as_uri()}?mode=ro", uri=True)
         found = [db.execute(f"PRAGMA {name}").fetchone()[0] for name in ("application_id", "user_version")]
-        require(found == [APPLICATION, VERSION], f"{file} is not a Ghidra export in SQLite, or was made by another version of SPT. Save to a new file.")
+        require(found == [APPLICATION, VERSION], f"{file} is not a Ghidra export in SQLite, or was made by another version of SPT. Save to a new file.", NotOurs)
         yield db
     except sqlite3.DatabaseError as exc:
-        raise Problem(f"{file} cannot be read: {exc}") from None
+        broken = getattr(exc, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+        raise (NotOurs if broken else Problem)(f"{file} cannot be read: {exc}") from None
     finally:
-        db.close()
+        if db:
+            db.close()
 
 
 def holds(file, folder):
