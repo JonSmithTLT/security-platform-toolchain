@@ -201,6 +201,7 @@ def fetch(config, directory):
     """Acquire only the selected files. Leave existing input sets untouched."""
     require(sys.version_info[:2] == (3, 11) and sys.platform == "linux" and os.uname().machine == "x86_64",
             "fetch requires Linux x86-64 CPython 3.11")
+    from common import host_pip  # Not at the top: the image has this file without `common`.
     require(not directory.exists() and not directory.is_symlink(), "choose a new directory")
     with tempfile.TemporaryDirectory(dir=directory.parent) as work:
         stage = Path(work) / "assets"
@@ -215,7 +216,7 @@ def fetch(config, directory):
                                 for name, (version, sha) in pins(config).items()
                                 if name != "ghidra-mcp-bridge"), encoding="utf-8")
         subprocess.run([
-            sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+            host_pip.python(Path(work) / "python"), "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
             "--no-cache-dir", "download", "--require-hashes", "--no-deps", "--only-binary=:all:",
             "--platform", "manylinux_2_28_x86_64", "--platform", "manylinux_2_17_x86_64",
             "-r", str(deps), "-d", str(stage / "wheels"),

@@ -6,6 +6,7 @@ at the end run the whole command in real processes against a real socket, with a
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import io
@@ -13,6 +14,7 @@ import json
 import os
 import random
 import re
+import select
 import shutil
 import signal
 import socket
@@ -2188,14 +2190,21 @@ class Command:
         (base / "campaign.py").write_text(textwrap.dedent(CAMPAIGN))
         (base / "target.py").write_text(TARGET)
 
-    def start(self, name, *flags, target=True):
+    def start(self, name, *flags, target=True, terminal=None):
+        def own_terminal():  # Ctrl+C there reaches the job and all that it starts in the same session
+            import fcntl
+            import termios
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
         (self.base / name).mkdir()
         return subprocess.Popen(
             [sys.executable, "-B", str(self.launch), "run", "--artifacts-dir", str(self.base / name), "--workspace",
              str(self.base), "--campaign", "campaign.py", *(["--target-script", "target.py"] if target else []),
              "--protocol", "kv", "--heartbeat-file", str(self.base / f"{name}.jsonl"), "--heartbeat-interval", "0.5",
              "--timeout", "60", *flags],
-            env={**os.environ, "JOB_ID": name}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            env={**os.environ, "JOB_ID": name}, stdin=terminal,
+            **({"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if terminal is None else {
+                "stdout": terminal, "stderr": terminal, "start_new_session": True, "preexec_fn": own_terminal}))
 
     def run(self, name, *flags, **more):
         proc = self.start(name, *flags, **more)
@@ -2534,3 +2543,66 @@ def test_a_campaign_that_fails_before_its_first_case_can_start_again(command):
     assert [path.name for path in (command.base / "state").iterdir()] == ["protocol-state.lock"]
     script.write_text(good)
     assert command.run("b", *flags)[0] == 0
+
+
+def _press_ctrl_c(command, name, ready, after=0.0, close=False):
+    """Run a campaign in a terminal of its own, and press Ctrl+C there this many seconds after the file ready exists.
+    close: close the terminal instead."""
+    import pty
+    ours, theirs = pty.openpty()
+    seen = bytearray()
+    try:
+        proc = command.start(name, terminal=theirs)
+        started, pressed = time.monotonic(), False
+        while proc.poll() is None:
+            assert time.monotonic() - started < 60, bytes(seen[-500:])
+            if select.select([ours], [], [], 0.01)[0]:
+                seen += os.read(ours, 65536)
+            if not pressed and ready.exists():
+                time.sleep(after)
+                if close:
+                    break
+                os.write(ours, b"\x03")
+                pressed = True
+        if close:
+            os.close(ours)
+            return proc.wait(timeout=30)
+        assert pressed and proc.returncode in (0, 1), bytes(seen[-500:])
+    finally:
+        with contextlib.suppress(OSError):  # it can be closed already
+            os.close(ours)
+        os.close(theirs)
+    return command.results(name)[1:]
+
+
+def test_ctrl_c_in_a_terminal_does_not_end_the_target_before_the_fuzzer(command):
+    # The terminal sends the signal to every program in it. The cases that came after it found no target.
+    told, ready = command.base / "told", command.base / "ready"
+    text = TARGET.replace("import socketserver, sys", "import os, pathlib, signal, socketserver, sys").replace(
+        "            number = int(line.split()[1])\n", f"            number = int(line.split()[1])\n            number == 20 and pathlib.Path({str(ready)!r}).touch()\n")
+    (command.base / "target.py").write_text(text.replace(
+        "\nServer(", f"\nsignal.signal(signal.SIGINT, lambda *_: (pathlib.Path({str(told)!r}).touch(), os._exit(0)))\nServer(", 1))
+    result, camp = _press_ctrl_c(command, "stopped", ready)
+    assert not [item for item in result["findings"] if item["rule_id"] == qpf.UNREACHABLE_RULE] and camp["target_unreachable"] is False
+    assert not told.exists() and camp["cancelled"] is True and 20 <= camp["test_case_count"] < 1000
+
+
+def test_a_closed_terminal_leaves_no_target_running(command):
+    pid = command.base / "pid"
+    text = TARGET.replace("import socketserver, sys", "import os, pathlib, socketserver, sys")
+    (command.base / "target.py").write_text(text.replace("\nServer(", f"\npathlib.Path({str(pid)!r}).write_text(str(os.getpid()))\nServer(", 1))
+    _press_ctrl_c(command, "closed", pid, after=1, close=True)
+    deadline = time.monotonic() + 10
+    while (target := Path(f"/proc/{pid.read_text()}/stat")).exists() and target.read_text().rpartition(")")[2].split()[0] != "Z":
+        assert time.monotonic() < deadline, "the target is still running"
+        time.sleep(0.05)
+
+
+def test_a_target_that_a_case_kills_just_before_ctrl_c_is_still_reported(command):
+    ready = command.base / "ready"
+    command.deadly_target(25)
+    target = command.base / "target.py"
+    target.write_text(target.read_text().replace("os.kill(", f"open({str(ready)!r}, 'w').close(); os.kill("))
+    result, camp = _press_ctrl_c(command, "died", ready, after=0.5)
+    assert camp["cancelled"] is True and camp["target_unreachable"] is True and camp["test_case_count"] == 25
+    _unreachable(command, "died", result, qpf.UNREACHABLE_RULE, 25)
