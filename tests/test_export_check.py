@@ -1017,6 +1017,7 @@ def test_code_before_an_exception_is_still_missed(tmp_path):
     ({"warning": "Bad instruction - Truncating control flow here"}, False), ({"call": "helper"}, False), ({"call": "panic"}, False),
     ({"call": "__stack_chk_fail"}, True), ({"call": "die"}, False), ({"stub": "panic"}, False), ({"stub": "abort"}, True),
     ({"stub": "Worker::exit"}, False), ({"stub": "std::terminate"}, True), ({"stub": "abort", "own": True}, False),
+    ({"call": "abort", "jumps_to": "puts"}, False),
     ({"call": "abort", "unread": True}, False)])
 def test_lost_code_is_never_taken_for_what_an_exception_runs(tmp_path, monkeypatch, change, second):
     # Ghidra read 0 to 59 and 80 to 99. An exception enters at 100. What is from 60 to 79?
@@ -1036,7 +1037,10 @@ def test_lost_code_is_never_taken_for_what_an_exception_runs(tmp_path, monkeypat
     outside = []
     if name := change.get("call") or name:
         target = "00102000" if name in ("helper", "die") or "stub" in change else "00105000"
-        if target == "00105000" and "unread" not in change:
+        if other := change.get("jumps_to"):
+            target, helper = "00102000", dict(helper, **of_another_library(other), name=name)
+            helper["qualified_name"] = name
+        elif target == "00105000" and "unread" not in change:
             outside = [dict(record(name=name, at=0x105000, count=0, calls=(), is_external=True), body=[], **of_another_library(name))]
         work["disassembly"][59]["text"] = f"CALL 0x{target}"
         work["callees"] = [{"call_site": work["disassembly"][59]["address"], "target": target, "name": name, "external": target == "00105000"}]

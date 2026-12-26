@@ -251,7 +251,7 @@ class Check:
         # What stands right after each call: the name and the address of the called function.
         self.after_calls: dict[int, tuple] = {}
         self.call_targets: set | None = None
-        # The names of what comes from other libraries, by the address of its record.
+        # The names of what comes from other libraries, by the address of its record, and "" for what only jumps there.
         self.imported: dict[int | str, str] = {}
         self.untyped = Listed()
         self.pieces: list | None = None
@@ -445,7 +445,9 @@ class Check:
                                            "elsewhere": True, **({"lost": judged.lost} if judged.lost else {})})
             return
         if outside := record["external"]:
-            self.imported[record["entry"] if at is None else at] = record["qualified_name"].removeprefix(f"{outside['library']}::")
+            # A function of the program that only jumps to one of a library has a name of its own, which says nothing.
+            library, name = f"{outside['library']}::", record["qualified_name"]
+            self.imported[record["entry"] if at is None else at] = name.removeprefix(library) if name.startswith(library) else ""
         if judged is None:
             self.external += 1
             if at is not None:
