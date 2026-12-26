@@ -3,7 +3,7 @@ name: SPT CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'rc.*']
   merge_group:
   workflow_dispatch:
 

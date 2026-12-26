@@ -46,6 +46,24 @@ needs its associated check and guide in the same review. For a breaking
 change include the old and new invocation, data compatibility, migration
 and rollback steps. Record a rename separately from retiring an image.
 
+## Which branch a change goes to
+
+`main` holds the next release, and releases are made only from `main`. While a
+release candidate is being finished there, work for the one after it goes to a
+branch with that one's name, such as `rc.2`:
+
+| Change | Pull request into |
+|---|---|
+| A fix that the release on `main` needs | `main` |
+| Anything for the release after it | its branch, such as `rc.2` |
+
+- After fixes land on `main`, merge `main` into the branch with a pull request,
+  so that the branch has them too. Don't repeat a fix by hand on both.
+- When the release on `main` has its tag, the branch is merged into `main` and
+  deleted. If no such branch exists, everything goes to `main`.
+- The nightly runs cover only `main`. Before the branch is merged, start the
+  [qualification workflows](../ci.md#nightly-qualification) on it by hand.
+
 ## Reasons live in the pull request
 
 Explain each change in its pull request description, under **Why** in the
@@ -92,7 +110,7 @@ does `@` followed by U+200B in a tracked file.
 
 Editing the title or description does not start a new run, and a re-run
 sees the old text. After fixing them, push again or close and reopen the
-pull request. The push run on `main` checks the merge commit as well.
+pull request. The push run on `main` or an `rc.*` branch checks the merge commit as well.
 
 Run `python3 scripts/check_agent_text.py` from the repository root. Run
 `python3 scripts/check_agent_text.py --commits origin/main..HEAD` for your
