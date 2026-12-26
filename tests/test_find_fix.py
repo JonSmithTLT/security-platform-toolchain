@@ -922,3 +922,17 @@ def test_a_commit_that_does_not_do_the_same_in_every_run_is_not_named(lab):
     bug = lab.run()["data"]["bugs"][0]
     assert (bug["verdict"], bug["commit"], bug["newest"], bug["checks"]) == ("still_there", None, "same", [])
     assert "do not crash" not in lab.screen and "gone from" not in lab.screen
+
+
+def test_a_version_that_does_not_build_a_second_time_changes_the_answer(lab):
+    build = lab.folder / "build.sh"
+    build.write_text(build.read_text().replace("set -e\n", 'set -e\n[ "$SPT_VERSION" != v2 ] || ! grep -q "^v2$" "$BUILD_LOG" || { echo later; exit 5; }\n', 1))
+    lab.case("header", HEADER)
+    lab.case("body", BODY)
+    lab.change("Fix the body", BODY, "return 0;", "v2")
+    for number in range(3, 10):     # So many that the package of v2 is gone when it is needed again.
+        lab.commit("Go on", f"v{number}", y_c=f"int y{number};\n")
+    first = lab.run("--every-release", code=3)["data"]
+    assert next(row for row in first["versions"] if row["name"] == "v2")["problem"]
+    assert "v2" not in {release["release"] for bug in first["bugs"] for release in bug["affected"] if release["replayed"]}
+    assert lab.run("--every-release", code=3)["data"] == first

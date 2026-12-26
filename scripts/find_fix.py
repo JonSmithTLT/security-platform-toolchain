@@ -952,7 +952,7 @@ class Hunt:
         # The runs for one bug replay the inputs of all, so they can change what was said about another. So go on until a
         # round adds nothing. A second round is quick, because it knows all versions of the first.
         def known():
-            return self.lab.replays, len(self.versions)
+            return self.lab.replays, len(self.versions), sum(bool(result["problem"]) for result in self.versions.values())
 
         while before != known():
             before = known()
