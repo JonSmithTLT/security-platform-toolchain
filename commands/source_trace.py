@@ -5,6 +5,7 @@ import copy
 import difflib
 import gc
 import hashlib
+import math
 import os
 import re
 import stat
@@ -203,14 +204,15 @@ class Project:
             finally:
                 self.lock.release()
 
-    def holds(self, new):
-        """Whether it keeps its place now although `new` needs it."""
-        now = time.monotonic()
-        if self.broken or self.waits:
-            return False
-        if self.names is None or self.home == new.home:     # Another commit of the same code is mostly the next one.
-            return now - self.used < WAITING
-        return now - self.since < TURN and (now < self.kept or now - self.used < STAYS)
+    def until(self, new):
+        """How long it keeps its place although `new` needs it, if nobody asks about it any more."""
+        if self.broken:
+            return 0
+        if self.names is None:
+            return self.used + WAITING
+        # Another commit of the same code is mostly the next one, and nobody asks about this one again.
+        stays = WAITING if self.home == new.home else STAYS
+        return min(self.since + TURN, max(self.kept, self.used + stays))
 
     def _build(self, texts):
         """Read the compile database if there is one. A bad one costs detail, never the answer."""
@@ -272,31 +274,21 @@ def _project(repo, commit, path, database, deadline, repository=None):
     with _guard:
         known = None if stale and _projects.get(key) is known else _projects.get(key)
         if known is None:
-            # Dropping a project that someone is still reading in would start it again and again.
-            busy = [other for other in _projects.values()
-                    if other.names is None and not other.broken and not other.waits and time.monotonic() - other.used < WAITING]
-            if not stale and len(busy) >= MAX_INDEXES:
-                server_state.step(WAITS)
-                check(False, "TRACE_NOT_READY")
             known = _projects[key] = Project(repo, commit, path, database, repository)
             known.home = root, path
         known.used, known.kept = time.monotonic(), 0
         _projects.move_to_end(key)
-        # Also a half-read project that nobody asks about any more has processes.
-        reading = [one for one, other in _projects.items() if other.names is None and not other.waits and other is not known]
-        for one in reading[:max(0, len(reading) + (known.names is None) - MAX_INDEXES)]:
-            if not _projects[one].holds(known):
-                _projects.pop(one).close()
-        while len(_projects) > MAX_PROJECTS:
-            others = [one for one, other in _projects.items() if other is not known]
-            _projects.pop(next((one for one in others if not _projects[one].holds(known)), others[0])).close()
+        # Only questions that wait. The others count in _make_room.
+        idle = [one for one, other in _projects.items() if not other.size and other is not known]
+        for one in idle[:max(0, len(idle) - MAX_PROJECTS)]:
+            _projects.pop(one).close()
     try:
         known.ready(deadline)
     except SourceError as exc:
         if str(exc) != "TRACE_NOT_READY":
             _forget(key, known)
-        elif key in _gone and not isinstance(exc, NotReady):
-            raise NotReady(_gone[key]) from None
+        elif not isinstance(exc, NotReady) and (why := _gone.get(key)):
+            raise NotReady(why) from None
         raise
     except BaseException:
         _forget(key, known)
@@ -323,36 +315,51 @@ def _both(size):
 def _make_room(new, size):
     """Drop the projects that were not used for the longest time, until this one fits in memory with the others.
 
-    One that is being read or in use is not dropped. This one has to wait then.
+    One that is being read or in use is not dropped. This one has to wait then, and drops nothing.
     """
     with _guard:
-        others = [(key, other) for key, other in _projects.items() if other is not new and other.size]
-        room, drop, held = MAX_BYTES - size - sum(other.size for _, other in others), [], []
-        for key, other in others:
-            if room >= 0:
-                break
-            if other.holds(new):
-                held.append(other)
-            else:
+        now = time.monotonic()
+        others = {key: other for key, other in _projects.items() if other is not new and other.size}
+        idle = [key for key, other in others.items() if other.until(new) <= now]
+        reading = [key for key, other in others.items() if other.names is None]
+        # A half-read project has processes, so it goes if two others are read, however small it is.
+        drop = [key for key in reading if key in idle][:max(0, len(reading) + 1 - MAX_INDEXES)]
+        room = MAX_BYTES - size - sum(other.size for key, other in others.items() if key not in drop)
+        for key in idle:
+            if room < 0 and key not in drop:
                 drop.append(key)
-                room += other.size
-        if room < 0:
+                room += others[key].size
+        held = [other for key, other in others.items() if key not in drop]
+        if room < 0 or sum(other.names is None for other in held) >= MAX_INDEXES:
             new.waits = size
-            busy = max(held, key=lambda other: other.size)
             server_state.step(WAITS)
-            now = time.monotonic()
-            how = ("is being read" if busy.names is None else "was in use a moment ago, at another commit" if busy.home == new.home else
-                   f"is in use. It makes room when nobody has asked about it for {STAYS // 60} minutes, "
-                   f"or in {max(1, round((busy.since + TURN - now) / 60))} minutes at the latest")
-            raise NotReady(f"It waits for room in memory: {busy.label} {how}. " + _both(size + sum(other.size for other in held)))
+            raise NotReady("It waits until other projects are read." if room >= 0 else _wait(new, size, held, now))
+        if len(held) >= MAX_PROJECTS:
+            ready = [key for key, other in others.items() if key not in drop and other.names is not None]
+            drop.append(next((key for key in ready if key in idle), min(ready, key=lambda key: others[key].size)))
         for key in drop:
             other = _projects.pop(key)
-            if other.home != new.home:
-                _gone[key] = (f"It was read before, but had to make room for {new.label}. " + _both(size + other.size))
+            if other.names is not None and other.home != new.home:
+                _gone[key] = f"It was read before, but had to make room for {new.label}."
+                if size + other.size > MAX_BYTES:
+                    _gone[key] += " " + _both(size + other.size)
                 while len(_gone) > MAX_PROJECTS:
                     _gone.popitem(last=False)
             other.close()
         new.size, new.waits = size, 0
+
+
+def _wait(new, size, held, now):
+    """Say what a project waits for, how long that takes and what to do about it."""
+    busy = max(held, key=lambda other: other.size)
+    said = f"It waits for room in memory: {busy.label}" + (", at another commit or with another build," if busy.home == new.home else "")
+    if busy.names is None:
+        said += " is being read."
+    else:
+        sooner, latest = (max(1, math.ceil((end - now) / 60)) for end in (busy.until(new), busy.since + TURN))
+        said += f" is in use. It makes room in {latest} min at the latest" + (
+            f", or in {sooner} min if nobody asks about it until then." if sooner < latest else ".")
+    return f"{said} {_both(size + sum(other.size for other in held))}"
 
 
 def _forget(key, known):

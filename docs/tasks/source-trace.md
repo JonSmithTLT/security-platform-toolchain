@@ -148,9 +148,11 @@ long.
   directory are then missing, and `gaps` says so. Without this error, do not set `path`.
 - The server keeps up to eight projects, if they fit in that limit together. If not, a project
   that is in use keeps its place until nobody has asked about it for 2 minutes, or until 10
-  minutes after it was read. The other one waits, and is read after that. `TRACE_NOT_READY` then
-  names the project it waits for and how much memory both need. The first project is
-  read again when it is asked for.
+  minutes after it was read. One that nobody has had an answer from yet stays for 5 minutes, and
+  one makes room for another commit of the same code after 30 seconds without a question. The
+  other project waits and is read after that. `TRACE_NOT_READY` then
+  names the project it waits for, how long that takes and how much memory both need. The first
+  project is read again when it is asked for.
 - So if agents work on two such projects all the time, each project answers only for a part of the time.
   Ask about one after the other, or give the server more memory. FFmpeg and PostgreSQL together need 13 GB.
 - `BUILD_CHANGED` means that `compile_commands.json` is another one than on the page before, so

@@ -432,6 +432,9 @@ class _Steps(server_state.Work):
         if project in self._last:
             self.at(*self._last[project])
 
+    def waits(self, project):
+        return self._last.get(project, (None,))[0] == source_trace.WAITS
+
     def only(self, projects):
         self._last = {project: step for project, step in self._last.items() if project in projects}
 
@@ -491,6 +494,8 @@ def answer_traces(root):
             elif reply["error"]["code"] != "TRACE_NOT_READY":
                 del unread[project]
                 failed.add(project, reply)
+            elif steps.waits(project):
+                unread[project] = arguments, time.monotonic()       # Its own time starts when there is room for it.
             pause = 0
             if project in unread and time.monotonic() - began < SLICE / 2:
                 # It waits for another one to be finished.
@@ -504,7 +509,7 @@ def answer_traces(root):
         code = reply["error"]["code"] if reply["status"] == "error" else None
         if code == "TRACE_NOT_READY":
             _, since = unread.pop(project, (None, time.monotonic()))
-            unread[project] = arguments, since
+            unread[project] = arguments, time.monotonic() if steps.waits(project) else since
             while len(unread) > source_trace.MAX_PROJECTS:
                 unread.popitem(last=False)
         elif code not in QUESTION:

@@ -1080,7 +1080,7 @@ def test_a_project_in_use_keeps_its_place_for_a_turn(three):
     _, ask, wait = three
     assert ask("one") == "ok"
     said = ask("two")
-    assert "It waits for room in memory: one is in use. It makes room when nobody has asked about it for 2 minutes, or in 10 " in said
+    assert "It waits for room in memory: one is in use. It makes room in 10 min at the latest, or in 2 min if nobody asks" in said
     assert "needs about 10 GiB of memory and has 8. " in said and "--source-memory-mb" in said
     # A small one finds room next to it, also while another one waits.
     assert ask("small") == ask("one") == "ok"
@@ -1091,7 +1091,7 @@ def test_a_project_in_use_keeps_its_place_for_a_turn(three):
     wait(101)
     assert ask("two") == ask("small") == "ok"
     said = ask("one")
-    assert "two is in use" in said and "or in 10 minutes" in said
+    assert "two is in use" in said and "in 10 min at the latest" in said
     # Nobody asks about it: it goes sooner.
     wait(119)
     assert "two is in use" in ask("one")
@@ -1120,14 +1120,57 @@ def test_waiting_drops_nothing_and_a_new_commit_does_not_wait_long(three):
     assert ask("one") == "ok" and "one is in use" in ask("two")
     assert sorted(item.label for item in source_trace._projects.values() if item.names) == ["one", "small"]
     # The next commit takes the place of the one before after a short time.
-    root, _ = where["one"]
+    root, old = where["one"]
     (root / "b.c").write_text("int b;\n")
     sample.git(root, "add", "-A")
     sample.git(root, "commit", "-qm", "two")
     where["one"] = root, sample.git(root, "rev-parse", "HEAD")
-    assert "one was in use a moment ago, at another commit. " in ask("one")
+    assert "one, at another commit or with another build, is in use." in ask("one")
     wait(source_trace.WAITING + 1)
     assert ask("one") == "ok"
+    # But not one that nobody has had an answer from, and no commit keeps its place for ever.
+    source_trace.keep_last(300)
+    new, where["one"] = where["one"], (root, old)
+    wait(200)
+    assert "in 7 min at the latest, or in 2 min if" in ask("one")
+    for _ in range(18):
+        where["one"] = new
+        assert ask("one") == "ok"
+        where["one"] = root, old
+        assert "is in use" in ask("one")
+        wait(20)
+    wait(41)
+    assert ask("one") == "ok"
+
+
+def test_no_more_projects_are_read_at_once_than_allowed(three, tmp_path, monkeypatch):
+    where, ask, wait = three
+    assert ask("one") == "ok"
+    names = [f"n{number}" for number in range(5)]
+    for name in names:
+        where[name] = project(tmp_path / name, {"a.c": f"int {name}_x;\n" + " " * (35 << 10)})
+        assert "one is in use" in ask(name)
+    wait(121)
+    with monkeypatch.context() as patch:
+        patch.setattr(source_trace, "SECONDS", 0)
+        patch.setattr(source_trace, "MAX_BYTES", 1 << 30)
+        said = [ask(name) for name in names]
+    assert sum("until other projects are read" in text for text in said) == 3
+    assert sum(item.index is not None and item.names is None for item in source_trace._projects.values()) == 2
+
+
+def test_a_project_that_waits_drops_nothing_however_many_there_are(three, tmp_path):
+    where, ask, wait = three
+    for number in range(source_trace.MAX_PROJECTS - 1):
+        where[f"n{number}"] = project(tmp_path / f"n{number}", {"a.c": f"int n{number}_x;\n"})
+    assert ask("one") == "ok"
+    for number in range(source_trace.MAX_PROJECTS - 1):
+        assert ask(f"n{number}") == "ok"
+    assert "one is in use" in ask("two")
+    ready = [item.label for item in source_trace._projects.values() if item.names]
+    assert len(ready) == source_trace.MAX_PROJECTS
+    # A small one that fits takes the place of a small one, and not of the large one.
+    assert ask("small") == ask("one") == "ok" and "n0" not in [item.label for item in source_trace._projects.values()]
 
 
 def test_a_function_from_outside_the_project_has_callers(tmp_path):

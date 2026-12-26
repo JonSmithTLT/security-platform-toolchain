@@ -721,6 +721,7 @@ def test_two_projects_that_do_not_fit_together_take_turns(tmp_path):
     tracer._command = [sys.executable, "-c", (
         "import sys\nfrom commands import source_http, source_trace\n"
         "source_trace.MAX_BYTES, source_trace.ROOM, source_trace.STAYS, source_trace.SECONDS = 80_000, 100_000, 3, 5\n"
+        "source_http.TRACE_SECONDS = 2\n"       # less than the second one waits
         "source_http.answer_traces(sys.argv[1])\n"), str(tmp_path)]
 
     def ask(name):
