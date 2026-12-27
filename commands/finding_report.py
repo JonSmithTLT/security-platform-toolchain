@@ -116,6 +116,7 @@ def build_record(
             "severity": finding.get("severity", "medium"),
             "access": (finding.get("raw") or {}).get("access"),
             "null_deref": bool((finding.get("raw") or {}).get("null_deref")),
+            "also_writes": bool((finding.get("raw") or {}).get("also_writes")),
             # The crash_report kind before _kind() folds the memory-safety family into one label, so the
             # score can tell a use-after-free from an out-of-bounds; and the faulting address and pc, which
             # separate a null dereference, a wild access, a shadow-region fault and a jump to a wild address.
@@ -469,6 +470,9 @@ def _bad_memory_safety(what: dict[str, Any]) -> dict[str, Any]:
                       "read can be turned into worse", "guess")
     if dk == "bad-free":
         return _scale(3, "a bad or double free corrupts the allocator's own data, which can be turned into worse", "guess")
+    if access == "read" and what.get("also_writes"):
+        return _scale(3, "the first error is a wild read, and a write of the same error, or to the same memory after it, "
+                      "was seen too. What a program does after its first error can differ without the sanitizer", "guess")
     if dk in ("out-of-bounds", "invalid-access"):
         if access == "write":
             return _scale(3, "a write past a buffer (the tool flagged it out of bounds) can corrupt memory and "
@@ -698,6 +702,8 @@ def _consequence(record: dict[str, Any]) -> str:
             return f"{frm} makes the program use memory after it was freed, which can be turned into worse once that memory is reallocated."
         if dk == "bad-free":
             return f"{frm} makes the program free a bad or already-freed pointer, which corrupts the allocator and can be turned into worse."
+        if access == "read" and what.get("also_writes"):
+            return f"{frm} makes the program read memory that is not its own and then write there too, which can corrupt memory and may be turned into worse."
         if dk == "out-of-bounds":
             if access == "write":
                 return f"{frm} makes the program write outside a buffer, which can corrupt memory and may be turned into worse."
@@ -1074,7 +1080,7 @@ def main(argv: list[str] | None = None) -> int:
                        help="a source tree to read a few lines around the fix site from")
     build.add_argument("--source-context", type=int, default=3, dest="source_context")
     build.add_argument("--reachability", default=None,
-                       help="a spt.reachability/1 answer (from `spt reachability`); fills the reachability block "
+                       help="a spt.reachability/1 or /2 answer (from `spt reachability`); fills the reachability block "
                             "and the how-easy score for this bug")
     build.add_argument("--find-fix", default=None, dest="find_fix",
                        help="a spt.find-fix/1 answer (from `spt find-fix`); fills the versions block and can "

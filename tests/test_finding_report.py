@@ -109,6 +109,14 @@ def test_memory_safety_write_is_three():
     assert "write" in record["scores"]["bad"]["why"]
 
 
+def test_a_write_after_a_wild_read_counts_as_a_guess():
+    finding = _memory_safety()
+    finding["raw"].update(access="read", also_writes=True)
+    record = finding_report.build_record(finding, where="library")
+    assert (record["scores"]["bad"]["score"], record["scores"]["bad"]["basis"]) == (3, "guess")
+    assert record["what"]["access"] == "read" and "then write there too" in finding_report._consequence(record)
+
+
 def test_memory_safety_read_is_two_and_soon():
     finding = _memory_safety()
     finding["raw"]["access"] = "read"

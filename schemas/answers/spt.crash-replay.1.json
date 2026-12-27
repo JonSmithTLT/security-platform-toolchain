@@ -139,6 +139,20 @@
           "type": "integer",
           "minimum": 0,
           "description": "Inputs that did not run because the job was asked to end"
+        },
+        "fix_check": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "With a baseline: what became of each of its bugs, as in replay-result.json"
+        },
+        "past_first_error": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "With --keep-going: how many inputs showed another error after the first one"
         }
       }
     }
