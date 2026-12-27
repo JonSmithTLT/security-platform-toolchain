@@ -665,6 +665,12 @@ def test_loading_the_old_pack_again_does_not_make_it_the_version_in_use(world, t
     assert done.returncode == 1 and f"{NEW} is already in use. But the name latest of build, ghidra-reader, search is on" in done.stderr.replace(
         "build, search, ghidra-reader", "build, ghidra-reader, search"), done.stdout + done.stderr
     assert world.state()["containers"] == before
+    # The same where the only image that kept its name, the one for rebuilding, isn't there
+    everything = world.state()["images"]
+    world.write(images={name: number for name, number in everything.items() if "compilers" not in name and "rockylinux" not in name})
+    done = world.upgrade()
+    assert done.returncode == 1 and f"{NEW} is already in use. But the name latest of" in done.stderr, done.stdout + done.stderr
+    world.write(images=everything)
     # The advice in the message
     load(world, world.new, "build", "search", "ghidra-reader")
     world.is_whole(NEW)
@@ -683,6 +689,10 @@ def test_images_in_use_that_docker_no_longer_has(world, tmp_path):
     for pack in (next_pack, world.new):
         done = world.run("upgrade", "--pack", pack, "--yes")
         assert done.returncode == 1 and "Docker no longer has the images of the version in" in done.stderr, done.stdout + done.stderr
+    # Also when the next pack is loaded already
+    load(world, next_pack, "--version-only")
+    done = world.run("upgrade", "--pack", next_pack, "--yes")
+    assert done.returncode == 1 and "Docker no longer has the images of the version in" in done.stderr, done.stdout + done.stderr
     assert world.state()["containers"] == before
     # The advice in the message
     load(world, world.new)
