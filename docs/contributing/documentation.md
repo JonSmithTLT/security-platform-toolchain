@@ -75,7 +75,7 @@ Images differ, so these may change:
 
 - **Put the bottom line up front.** The first lines of every page say what the
   reader gets or does, before any background. Reasons and history come later or
-  not at all: what an older version did belongs in `MIGRATING-1.0.md`.
+  not at all: what an older version did belongs in `MIGRATING-2.0.md`.
 - Keep a fact in one place and link to it from the others.
 - Use short, plain sentences, and one name for one thing.
 - Say what was measured or tested, and what was not.
@@ -92,7 +92,7 @@ Images differ, so these may change:
 A change to a command, a default, an exit code or a message changes its page in
 the same pull request. Pages from before this standard follow it when they are
 next changed for another reason. A new image needs its page before it merges. A retired
-image loses its page and gets a line in `MIGRATING-1.0.md`.
+image loses its page and gets a line in `MIGRATING-2.0.md`.
 
 ## What is checked
 

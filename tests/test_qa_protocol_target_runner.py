@@ -1500,7 +1500,7 @@ def test_a_job_with_compose(bench):
     assert used["spt.qa-target.role"] == "target"
 
 
-@pytest.mark.parametrize("form", ["job_answers.beat", "dict"], ids=["of today", "of rc.1"])
+@pytest.mark.parametrize("form", ["job_answers.beat", "dict"], ids=["of today", "of 1.0"])
 def test_a_dashboard_has_the_numbers_and_the_summary_comes_after_it(bench, monkeypatch, capfd, form):
     import live_screen
 

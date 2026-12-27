@@ -56,7 +56,7 @@ The new version comes in beside the old one. You can go back until you
 
 **What stays as it is:** your projects with their `spt.toml`, your fuzzing and scan results, the exports and
 documents that agents search, and the servers' token, ports, memory limits and entries in Claude Code and Codex.
-Read what changed for scripts and sites of your own in [the migration notes](../../MIGRATING-1.0.md).
+Read what changed for scripts and sites of your own in [the guide for moving to 2.0](../../MIGRATING-2.0.md).
 
 1. **Let running jobs end**, or stop fuzzing with Ctrl+C. A campaign with a `--state-dir` goes on
    later with `--resume`. AFL++ and libFuzzer do that only while the program and the system libraries that it
@@ -105,7 +105,7 @@ bash MY_OLD_PACK/spt-pack.sh init
 
 If you moved `~/grype-db`, move the new one away and bring the old one back too, before the setup.
 
-A protocol fuzzing campaign that began in 1.0.0-rc.2 does not go on in 1.0.0-rc.1. Keep its state folder for
+A protocol fuzzing campaign that began in 2.0 does not go on in 1.0. Keep its state folder for
 later, and begin a new one.
 
 ### Free the space of the old version
