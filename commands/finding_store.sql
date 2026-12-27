@@ -14,6 +14,9 @@ CREATE TABLE finding (
   where_ TEXT NOT NULL,                     -- product, library, harness, environment, unknown
   kind TEXT NOT NULL,
   private INTEGER NOT NULL DEFAULT 1,       -- private by default; a person opens it
+  accepted INTEGER NOT NULL DEFAULT 0,      -- 1 when a project rule marked it accepted and quiet (finding-rules.toml);
+                                            -- the full record (with the rule, reason and who/since/until) is in `record`.
+                                            -- The row is always kept: accepted collapses a finding, never deletes it.
   merged_into TEXT,                         -- set when this bug was merged into another: its key. The row
                                             -- stays as a redirect so a saved key still resolves, never "no finding".
   created TEXT NOT NULL, updated TEXT NOT NULL,
