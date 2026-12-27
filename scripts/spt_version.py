@@ -736,6 +736,9 @@ def look(pack, now):
                               "in the folder of the pack that it came from, then run this again.")
         if not older and not versions and not known:
             raise Problem("There is no SPT from a pack on this machine. Set this one up: bash spt-pack.sh init")
+        if not older and not known and target not in versions:
+            raise Problem(f"Docker no longer has the images of the version in {ITEMS['spt']}. Run bash spt-pack.sh load in the folder of "
+                          "the pack that it came from, then run this again. Nothing was changed.")
         # An image that a later version no longer has can still be `latest` from the time before.
         # What was in use last can be out of date too, after a move by hand, so it only decides a tie.
         active = max(older, key=lambda version: (len(older[version]), version == now["active"]), default=now["active"] if known else target)

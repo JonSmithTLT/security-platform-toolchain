@@ -674,6 +674,22 @@ def test_loading_the_old_pack_again_does_not_make_it_the_version_in_use(world, t
     assert world.run("back").returncode == 0 and (world.home / "spt/VERSION").read_text() == NEW
 
 
+def test_images_in_use_that_docker_no_longer_has(world, tmp_path):
+    assert world.upgrade().returncode == 0
+    world.write(images={name: number for name, number in world.state()["images"].items() if not number.endswith(f"@{NEW}")})
+    load(world, world.old)
+    before = world.state()["containers"]
+    next_pack = make_pack(tmp_path, "2.1.0", 2, ["build", "search", "ghidra-reader", "compilers"])
+    for pack in (next_pack, world.new):
+        done = world.run("upgrade", "--pack", pack, "--yes")
+        assert done.returncode == 1 and "Docker no longer has the images of the version in" in done.stderr, done.stdout + done.stderr
+    assert world.state()["containers"] == before
+    # The advice in the message
+    load(world, world.new)
+    done = world.run("upgrade", "--pack", next_pack, "--yes")
+    assert done.returncode == 0 and f"MOVE FROM {NEW} TO 2.1.0" in done.stdout, done.stdout + done.stderr
+
+
 def test_the_next_pack_that_was_loaded_first_and_an_old_leftover(world, tmp_path):
     assert world.upgrade().returncode == 0
     world.write(images=world.state()["images"] | {f"{BASE}rockylinux:latest": f"rockylinux@{OLD}"})
