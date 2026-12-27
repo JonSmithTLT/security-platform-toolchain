@@ -103,6 +103,10 @@
                 "type": "integer",
                 "minimum": 0
               },
+              "c_warning": {
+                "type": "string",
+                "pattern": "\\S"
+              },
               "c": {
                 "type": "object",
                 "properties": {
@@ -525,6 +529,10 @@
               "disassembly_matches": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "c_warning": {
+                "type": "string",
+                "pattern": "\\S"
               },
               "c": {
                 "type": "object",

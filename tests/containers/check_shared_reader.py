@@ -181,6 +181,13 @@ def every_tool(connect, repository, paths, revisions, binaries):
           "Reviewed on the server", ["main"]))
     assert "sensor_read(config,&celsius)" in row["c"]["text"], row
     assert "0x2a7" in ask("read_function", **two, functions=["sensor_read"])[0]["c"]["text"]
+    # C that Ghidra cut short comes with a warning, and does not take the other function with it.
+    odd, good = ask("read_function", **two, functions=["sensor_odd", "sensor_read"],
+                    sections=["c", "disassembly"])
+    assert "bytes that it could not read as instructions" in odd["c_warning"] and "c_warning" not in good, odd
+    assert "halt_baddata" in odd["c"]["text"] and "0x2a7" in good["c"]["text"], (odd, good)
+    same([line.split()[0] for line in odd["disassembly"]["text"].splitlines()],
+         [at for at in library.lines("sensor_odd", "") if at not in library.lines("sensor_odd", "(bad)")])
     poll = station.lines("main", "<poll_sensor>")
     same(rows("calls", "caller_id", "callee_id", "site_count", **one, function="main", direction="callees"),
          [(station.function("main"), station.function("poll_sensor"), len(poll))])
