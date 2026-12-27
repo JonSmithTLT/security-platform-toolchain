@@ -77,7 +77,7 @@ def shown(pack, *arguments):
             said += part
     os.close(main)
     text = said.decode().replace("\r\n", "\n")
-    return process.wait(timeout=30), text, [re.sub(r"\x1b\[\d*m", "", line.split("\x1b[K")[-1]) for line in text.rstrip("\n").split("\n")]
+    return process.wait(timeout=30), text, [re.sub(r"\x1b\[\d*m", "", re.split(r"\x1b\[[JK]", line)[-1]) for line in text.rstrip("\n").split("\n")]
 
 
 def test_a_person_sees_how_far_a_check_is_and_only_the_files_with_a_problem(pack):

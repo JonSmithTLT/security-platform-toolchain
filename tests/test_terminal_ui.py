@@ -15,6 +15,7 @@ if sys.platform != "linux":
 import fcntl
 import pty
 import termios
+import time
 
 COMMON = Path(__file__).resolve().parents[1] / "common"
 START = f"import sys; sys.path.insert(0, {str(COMMON)!r}); import terminal_ui as ui\n"
@@ -23,8 +24,9 @@ PICK = START + ("items = [(f'Job {n}', '1 GB', f'Uses image {n}') for n in range
                 "print('answer', ui.pick(items, sys.argv[1]), flush=True)\n")
 
 
-def in_terminal(script, *arguments, typed=b"", after="q stop", columns=80, rows=30, **environment):
-    """What a script shows in a terminal of this size, and whether the terminal is as it was afterwards."""
+def in_terminal(script, *arguments, typed=b"", after="q stop", columns=80, rows=30, resizes=(), **environment):
+    """What a script shows in a terminal of this size, and whether the terminal is as it was afterwards. The window gets each
+    size of `resizes`, (columns, rows), once the script waits, and then the keys are typed."""
     ours, theirs = pty.openpty()
     fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
     before = termios.tcgetattr(theirs)
@@ -32,14 +34,20 @@ def in_terminal(script, *arguments, typed=b"", after="q stop", columns=80, rows=
     process = subprocess.Popen([sys.executable, "-B", "-c", script, *arguments], stdin=theirs, stdout=theirs, stderr=theirs,
                                start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
                                env=kept | {"TERM": "xterm-256color", "PYTHONIOENCODING": "utf-8"} | environment)
-    shown = b""
+    shown, resizes = b"", [*resizes]
     try:
         while select.select([ours], [], [], 0.2)[0] or process.poll() is None:
             if select.select([ours], [], [], 20)[0]:
                 shown += os.read(ours, 65536)
             elif process.poll() is None:
                 pytest.fail(f"The script waits after: {shown[-300:]!r}")
-            if typed and after.encode() in shown:
+            if resizes and after.encode() in shown:
+                until = time.monotonic() + 0.4
+                while select.select([ours], [], [], max(until - time.monotonic(), 0))[0] and time.monotonic() < until:
+                    shown += os.read(ours, 65536)
+                columns, rows = resizes.pop(0)
+                fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+            elif typed and after.encode() in shown:
                 os.write(ours, typed)
                 typed = b""
         same = termios.tcgetattr(theirs) == before
@@ -93,13 +101,77 @@ def test_enter_picks_the_line_that_somebody_moved_to(typed, enter, answer):
     assert f"answer {answer}" in in_terminal(PICK, enter, typed=typed)[0]
 
 
+def pages(shown):
+    """What the list showed in the second screen, one text for each time that it was drawn."""
+    inside = shown.partition("\x1b[?7l")[2].partition("\x1b[H\x1b[J")[0]
+    return [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", page) for page in inside.split("\x1b[H")[1:]]
+
+
 def test_the_line_of_keys_says_what_enter_does_now():
     shown, _ = in_terminal(PICK, "open", typed=b"1\x1b[B\r\r", NO_COLOR="1")
-    hints = [re.search(r"Enter ([a-z ]+?) ·", line)[1] for line in shown.splitlines() if "q stop" in line]
+    hints = [re.search(r"Enter ([a-z ]+?) ·", page)[1] for page in pages(shown)]
     assert hints == ["open", "continue", "pick this", "continue"]
     shown, _ = in_terminal(PICK, "continue", typed=b"x\r1\r", NO_COLOR="1")
-    hints = [re.search(r"Enter ([a-z ]+?) ·", line)[1] for line in shown.splitlines() if "q stop" in line]
+    hints = [re.search(r"Enter ([a-z ]+?) ·", page)[1] for page in pages(shown) if "q stop" in page]
     assert hints == ["needs a pick", "check first", "continue"]
+
+
+@pytest.mark.parametrize("columns, rows", [(40, 8), (45, 12), (60, 34), (100, 14), (100, 40)])
+def test_the_list_is_drawn_again_for_a_window_of_another_size(columns, rows):
+    script = PICK.replace("sys.argv[1])", "sys.argv[1], lambda: ui.banner('SPT', 'Toolchain', 'It checks. ' * 9))")
+    shown, same = in_terminal(script, "continue", typed=b"\x1b[B\x1b[B\x1b[B\r\r", columns=80, rows=30,
+                              resizes=[(50, 9), (columns, rows)], NO_COLOR="1")
+    assert "answer [3]" in shown and same
+    for page, (wide, high) in zip(pages(shown), [(80, 30), (50, 9), *[(columns, rows)] * 5]):
+        lines = page.splitlines()
+        # No line wraps or scrolls, so that nothing old stays. The pointer and all keys are always in view.
+        assert len(lines) <= high and max(map(len, lines)) < wide
+        assert sum("›" in line for line in lines) == 1 and "q stop" in page and "Enter" in page
+        assert sum("Job" in line for line in lines) == min(7, high - (1 if wide > 60 else 2))
+    assert "███" in pages(shown)[0] and "███" not in pages(shown)[1]
+    assert ("███" in pages(shown)[-1]) is ((columns, rows) == (100, 40))
+    # A size alone draws once, and what was picked stays in the first screen of the terminal.
+    assert len(pages(shown)) == 7 and shown.partition("\x1b[?1049l")[2].count("Job") == 7
+
+
+def test_a_line_that_wraps_when_the_window_gets_narrower_is_cleared():
+    script = START + ("with ui.Progress('an-image') as progress:\n    progress.text = 'line of the work ' * 9\n"
+                      "    __import__('time').sleep(1.5)\n")
+    shown, _ = in_terminal(script, after="an-image", resizes=[(50, 30)], NO_COLOR="1")
+    # The cursor waits at the start of the line, so that J clears it from there however it wrapped.
+    frames = re.findall(r"\r(\x1b\[[KJ])([^\r\x1b]+)(?=\r)", shown)
+    assert [clear for clear, _ in frames].count("\x1b[J") == 1
+    assert max(len(text) for clear, text in frames) == 79 and len(frames[-1][1]) < 50
+    assert len(re.findall(r"\r(?=\r\x1b\[[KJ]  \S)", shown)) >= 5
+
+
+def test_what_is_out_of_view_above_the_list_is_said():
+    above = "lambda: [ui.banner('SPT', 'Toolchain', 'It checks.'), ui.heading('THIS MACHINE'), ui.note('warn', 'jq'), ui.heading('What')]"
+    script = PICK.replace("sys.argv[1])", f"sys.argv[1], {above})")
+    shown, _ = in_terminal(script, "continue", typed=b"q", rows=40, resizes=[(80, 17), (80, 13), (80, 10)], NO_COLOR="1")
+    # The banner goes first, and nobody has to hear that.
+    assert [("There is more above" in page, "jq" in page) for page in pages(shown)] == [
+        (False, True), (False, True), (True, False), (False, False)]
+
+
+def test_a_window_that_is_far_too_small_does_not_end_the_list():
+    shown, same = in_terminal(PICK, "continue", typed=b"\r2\r", resizes=[(12, 3), (3, 1), (80, 30)])
+    assert "answer [1]" in shown and same
+
+
+def test_ctrl_z_does_not_leave_the_shell_in_the_second_screen():
+    # The key itself does nothing to a test's process, which has no shell to go back to. So ask the terminal.
+    script = START + ("import termios\nwith ui.keys():\n    print('stops on', termios.tcgetattr(sys.stdin)[6][termios.VSUSP])\n"
+                      "print('then on', termios.tcgetattr(sys.stdin)[6][termios.VSUSP])\n")
+    shown, same = in_terminal(script)
+    assert r"stops on b'\x00'" in shown and r"then on b'\x1a'" in shown and same
+
+
+def test_the_terminal_wraps_lines_again_after_the_list():
+    for typed in (b"q", b"\x03"):
+        shown, _ = in_terminal(PICK, "continue", typed=typed)
+        for on, off in (("\x1b[?1049h", "\x1b[?1049l"), ("\x1b[?7l", "\x1b[?7h")):
+            assert shown.count(on) == shown.count(off) == 1 and shown.index(on) < shown.index(off)
 
 
 @pytest.mark.parametrize("enter", ["continue", "open your workspace"])
@@ -122,7 +194,7 @@ def test_ctrl_c_in_the_list_stops_and_gives_the_terminal_back():
     assert same and shown.rindex("\x1b[?25h") > shown.rindex("\x1b[?25l")
 
 
-@pytest.mark.parametrize("settings", [{"rows": 12}, {"columns": 30}, {"TERM": "dumb"}])
+@pytest.mark.parametrize("settings", [{"rows": 7}, {"columns": 39}, {"TERM": "dumb"}])
 def test_a_terminal_that_cannot_show_the_list_asks_for_numbers(settings):
     shown, _ = in_terminal(START + "print('can', ui.can_pick(7))", **settings)
     assert "can False" in shown
