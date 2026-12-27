@@ -14,6 +14,7 @@ on:
       - commands/answer.py
       - commands/compile_db.py
       - commands/cores.py
+      - commands/changed_lines.py
       - commands/crash_report.py
       - commands/finding_report.py
       - commands/finding_store.py
@@ -28,6 +29,7 @@ on:
       - commands/native_screen.py
       - commands/native_tools.py
       - commands/spt_settings.py
+      - commands/watch_lines_gdb.py
       - commands/qa_native.py
       - commands/qa_protocol.py
       - commands/qa_protocol_boundary.py

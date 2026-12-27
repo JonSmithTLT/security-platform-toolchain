@@ -36,7 +36,8 @@ Two 0–3 scales, kept apart:
   whose memory was really committed is 2 (over 512 MB measured) or 1 (below). The
   high **guesses** are a use-after-free or bad free (3), a wild write (3), an
   exactly-zero / no-address / shadow-region fault, a jump where the program counter
-  equals a non-zero address (3), and an abort stopped by **FORTIFY_SOURCE, the
+  equals a non-zero address (3), a read with a write seen after it (3, see
+  [past the first error](crash-key.md#see-past-the-first-error)), and an abort stopped by **FORTIFY_SOURCE, the
   stack protector, or the allocator's heap-corruption check** — a *stopped
   overflow* (3). A bare abort is 2, and an unmeasured allocation is 1, both
   guesses.

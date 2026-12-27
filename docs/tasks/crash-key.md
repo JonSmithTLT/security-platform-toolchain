@@ -49,6 +49,69 @@ kind, top frame, source line and crash key.
   the same key. Without ASan, `malloc()` mostly returns `NULL` there, and the program may handle that. To fuzz past it,
   use `--max-allocation-mb 0` and set `allocator_may_return_null=1` in the program with `__asan_default_options()`.
 
+### Logs of a build that keeps going, or of several tests
+
+A test run is often built with `-fsanitize-recover=address` and run with `ASAN_OPTIONS=halt_on_error=0`, to get as many
+errors as possible at once. Some of them are then only consequences of an earlier one. Give the whole log to
+`triage-log`:
+
+```bash
+qa-native triage-log --log test-run.log
+```
+
+Its summary lists the errors in order, with the test that ran and what each one probably follows from. Every error stays
+in the list and is a finding of its own. In `events`:
+
+- `seen` has the line, the test, the process and the access (`read` or `write`) of each report of the error, at most the
+  first 20. Google Test, CTest and pytest name their tests in the log. Without such a line `test` is empty.
+- `after_another_error` is true if another error of the same process came first, each time.
+- `probably_follows` names the error that this one probably follows from, by the `line` where that
+  one starts, and why:
+
+  | `why` | Meaning |
+  | --- | --- |
+  | `same_block` | Both are in or next to the same block of memory, or the same global variable |
+  | `same_line` | Both are in the same line of the program |
+  | `after_bad_write` | The earlier one wrote outside its memory or to freed memory, and this one is a crash on a bad address, a bad `free()` or damage that the C library found in its heap |
+
+- It is `null` if the error also came without the other one, in another process or test. Then it has a cause of its own.
+- `also_writes` is true if the error itself was not reported as a write, but a later report of it, or of an error that
+  probably follows from it, is one. [How bad](finding-report.md) a wild read is then counts as a write, as a guess.
+
+"Probably" is all that a log can say. Two bugs can use the same block, so look at an error again when the one before it
+is fixed. A later write is never less bad because it came later.
+
+What the log cannot show:
+
+- **One test that breaks another through a file, a server or a database.** Only errors of one process are connected.
+- **Which process a line is from, if several wrote at once.** `ctest -V`, `docker compose`, `docker build` and
+  `gh run view --log` put a number or a name in front of each line, and SPT uses it to put the reports together again. It
+  also takes off a date and time. With something else in front, each error stays apart and has no stack, and
+  `limitations` says so. Only UBSan's errors stay as they are, with what stands in front as a part of their place.
+  Without anything in front, reports that are mixed get cut stacks, and `limitations` says so. Then run the tests one at
+  a time, or give each process a file of its own with `log_path=` in the options of the sanitizer.
+- **An error at the same place again.** AddressSanitizer reports each place only once in a process, so a later test
+  that fails there too shows nothing. `ASAN_OPTIONS=suppress_equal_pcs=0` reports it each time.
+- **UBSan's process.** It does not print a number, so with several processes in one log its errors can be connected with
+  those of another.
+
+### See past the first error
+
+A crash is known by its first error, and what follows can be worse: a read past a buffer, and then a write. Build the
+program with `-fsanitize-recover=address` too, and replay the saved crashes on that build:
+
+```bash
+qa-native replay --target ./app-goes-on --cases results/fuzzing/evidence/crashes --keep-going
+```
+
+`reports` in `replay-result.json` has the errors of each input in order, with the three fields above. `past_first_error`
+says how many inputs showed another error after the first one, and whether the build could go on at all. The crash key
+stays that of the first error.
+
+- A signal such as a segmentation fault still ends the program.
+- What comes after the first error can differ in a build without a sanitizer, where other things lie next to the
+  buffer. Take it as a hint, and use the ordinary build for everything else.
+
 ## The crash key
 
 `crash_key` names the kind of failure and the first three functions of your program on the crash stack. It holds no
@@ -220,6 +283,83 @@ harmless error that every run prints. So all errors of both runs are compared, w
 - A crash is looked at in the log of its run. If the log has only a harmless error and the program ended with `SIGABRT`,
   `replay` runs the input once more under gdb to see whether UBSan stopped it. If not, the finding names the function in
   which gdb stopped the program. gdb's output is in `raw/case-NNNN.stderr.gdb.log`.
+
+### Try a fix
+
+Build your program with the change, and replay the saved crashes of the job that found them on the new build:
+
+```bash
+qa-native replay --target ./app-new --cases results/fuzzing/evidence/crashes \
+  --baseline results/fuzzing/normalized/crashes.json --control good-file
+```
+
+The summary has a table with each bug of the baseline, and says in a sentence what the change did, for example "Bugs 3
+to 10 no longer crash with these inputs. Bugs 1 and 2 still crash." A bug here is what one crash key names.
+`fix_check` in `replay-result.json` has the same for a program:
+
+| `verdict` | Meaning |
+| --- | --- |
+| `stopped` | None of its replayed inputs crashes any more. `not_run` counts those that were not replayed |
+| `partly` | Some inputs still crash this way |
+| `elsewhere` | None crashes this way any more, but at least one crashes in another way. `elsewhere` names the new ones |
+| `still` | Every input that says something still crashes this way |
+| `unclear` | A run did not finish or can't be compared, and none crashes this way for sure |
+| `not_run` | None of its inputs is in `--cases` |
+
+- **`stopped` is not "fixed".** Other inputs can still reach the same bug. Read the change, and fuzz the new build.
+- **`--control FILE`** is a good file, which the program must accept with exit code 0. It runs first, and the job ends
+  with `CONTROL_FAILED` if it does not work. Without it, a build that refuses every file looks like a fix, and the
+  summary says so.
+- An input that does not crash runs three times. `unsteady_inputs` lists those that crashed only in a later run.
+- `new_crashes` lists inputs that crash now and have no crash in the baseline.
+- **Bugs that stop together are probably one cause**, if you changed one thing. `probably_one_cause` has their numbers.
+  After several changes in one build it says nothing: try them one at a time.
+- Take the baseline from a build with the same compiler and sanitizers as the new one. For an AFL++ job, replay the
+  crashes on the old program first and use that `replay-result.json`. Inputs that did not crash there are not counted.
+
+### Did the changed lines run?
+
+A crash can stop for another reason than your change, such as another compiler option. Add the change as a diff:
+
+```bash
+git diff OLD NEW -- src > fix.diff
+qa-native replay --target ./app-new --cases results/fuzzing/evidence/crashes \
+  --baseline results/fuzzing/normalized/crashes.json --control good-file --change fix.diff
+```
+
+Give only the files of your program, as with `-- src` above. A changed `Makefile`, for example, can change what the
+program does without a line that runs, so SPT can't say "did not run" then.
+
+SPT runs up to three inputs of each bug once more under gdb, on the same new build, and the table says for each bug:
+
+| `changed_lines.answer` | Meaning |
+| --- | --- |
+| `ran` | At least one changed line ran with each of these inputs. `ran` lists the first ones, with their path in the build |
+| `ran_with_some` | A changed line ran with some of these inputs. With the others none ran, or it is not known |
+| `did_not_run` | Every changed line is in the program and was watched, and none of them ran |
+| `not_known` | SPT can't tell. `why` has the reason |
+
+- **`did_not_run` with a bug that stopped** means that something else stopped it. With a bug that still crashes, the
+  change is in another place than the crash. The summary says so for both.
+- **`ran` is not "fixed" either.** It only says that the change took part.
+- **`not_known` is common.** SPT says `did_not_run` only if nothing speaks against it. A changed file that is not in this
+  build is enough for `not_known`. So is a program that starts another process, or one that ends in another way under gdb.
+- **Some changes act without a line that runs**, and are always `not_known` unless another changed line ran: a
+  declaration, a `#define`, a constant or `constexpr`, a `case`, a label, an `else`, a `catch`, a macro that can stand for
+  one of them, a brace that moved, code that was put into a comment, or a line that begins a function.
+- **An optimized build hides lines.** If the function around a changed line ran, but the line was not seen, the answer is
+  `not_known`. Build with GCC, `-g` and `-O0` for the most answers. Clang does not record how it optimized, so with Clang
+  `did_not_run` needs a function that never ran.
+- Where lines were taken away, SPT watches the line that took their place or one beside them, if that line runs exactly
+  when they would have. If the diff does not show that, the answer is `not_known`. Leave the usual three lines around each
+  change in the diff, because SPT needs them for this.
+- If the program has several files that fit a name in the diff, and a line ran in one of them, the answer is `not_known`.
+- **What SPT does not notice:** that a macro without brackets stands for a `case`, that a `constexpr` function is long
+  and the word is outside the diff, that a changed header is also used by a file that was built without `-g`, and that
+  new variables moved others to another place in memory.
+- `files_not_in_build` names changed files that this program does not contain, or that were built without `-g`.
+- Only C and C++ files are watched, and the first 1,000 changed lines.
+- Give the diff between the two versions that you built. SPT does not see the source, so it can't notice a wrong diff.
 
 ## Where the crash came from
 

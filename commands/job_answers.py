@@ -218,6 +218,9 @@ def replay_gaps(replay: dict[str, Any]) -> list[dict[str, Any]]:
         gaps.append(gap("INPUTS_TIMED_OUT", "These inputs did not finish in time. For more time, set --timeout", count=slow))
     if (broken := replay["environment_error_count"] - slow) > 0:
         gaps.append(gap("INPUTS_FAILED_TO_RUN", "These inputs could not be run. The log says why", count=broken))
+    bugs = (replay.get("fix_check") or {}).get("bugs", [])
+    if unknown := sum((bug["changed_lines"] or {}).get("answer") == "not_known" for bug in bugs):
+        gaps.append(gap("CHANGED_LINES_NOT_KNOWN", "Whether the changed lines ran is not known for these bugs. replay.fix_check says why", count=unknown))
     return gaps
 
 
