@@ -284,16 +284,16 @@ finds 11 of 470 switches by itself, and the export finds all 470. In ten other C
 and none of the cases was wrong.
 
 **The cases in the C:** the export compares the C with the proved cases. If one is missing or
-has another number, it gives the tables to the decompiler and takes that C. Ghidra
+has another number, it gives the tables to the decompiler and takes that C if it is better. Ghidra
 then writes `Could not find normalized switch variable to match jumptable` above such a switch.
 The code of the cases is there then, but their numbers can be positions in the table. So the
-export compares the numbers with the instructions, and lists the switch as wrong if they
-differ or nothing tells. In the record of the
+export compares the numbers with the instructions. It lists the switch as wrong if they
+differ, or if nothing tells and the C only counts from 0. In the record of the
 function, `decompiled` says what is still open:
 
 | In `decompiled` | It has the address of each switch | Reason for the C |
 |---|---|---|
-| `wrong_switches` | that the C does not have right as far as the export can tell: a proved case is missing, has another number or one that can't be compared, or Ghidra shows only one case of a table | `wrong_switch`, and the C counts as `partial` |
+| `wrong_switches` | that the C does not have right as far as the export can tell: a proved case is missing, has another number or one that can't be compared, or Ghidra shows only one case of a table. It can still be right, for example if Ghidra writes the last case as `default` | `wrong_switch`, and the C counts as `partial` |
 | `unproved_switches` | that Ghidra has, but whose cases nothing proves for sure, for example because another jump of the function is still open. They can be right | `unproved_switch`, a note that changes no grade |
 
 The case numbers can all differ by the same number from those in the source, if the C has
