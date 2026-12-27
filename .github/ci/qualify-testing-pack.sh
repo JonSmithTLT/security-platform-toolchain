@@ -234,7 +234,7 @@ as_user 'images=registry.internal/security-platform
     }
     in_use 0.0.1
     bash /media/pack/spt-pack.sh upgrade --yes | tee ~/upgraded
-    grep -F "2 servers are healthy. Right answers to real questions: 1 of 1" ~/upgraded
+    grep -E "2 servers are healthy\. Right answers to real questions: ([1-9]) of \1$" ~/upgraded
     in_use "$version"
     ~/.local/bin/spt-version back
     in_use 0.0.1
@@ -255,7 +255,9 @@ as_user 'images=registry.internal/security-platform
     ~/.local/bin/spt-version remove 0.0.1 | tee ~/removed
     grep "my-notes.txt" ~/removed
     list | diff <(grep -v ":0.0.1 " ~/images.before) -
-    rm ~/.local/share/spt-version/0.0.1/spt/my-notes.txt
+    # This older version never had a pack, so nothing can tell what somebody added to its tools.
+    grep "/tools: its pack was not here" ~/removed
+    rm -r ~/.local/share/spt-version/0.0.1/spt/my-notes.txt ~/.local/share/spt-version/0.0.1/spt-pack
     ~/.local/bin/spt-version remove 0.0.1
     [[ ! -e ~/.local/share/spt-version/0.0.1 ]]'
 

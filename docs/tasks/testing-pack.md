@@ -137,7 +137,7 @@ It keeps what is still needed, and says why:
 |---|---|
 | `no newer one is loaded` | Load the new one, such as `bash spt-pack.sh load scanners`, and run `remove` again. If you don't need that image at all, remove its two names with `docker image rm` |
 | `used by the container` | Look at it with `docker ps --all`. If it is a job of yours, let it end. One that has ended goes away with `docker rm NAME`. Then run `remove` again |
-| `because you changed or added files in it` | It lists changed and added files, also those that Git ignores, changes that you put aside, and your own commits. Save what you need, then delete the folder that it names |
+| `because you changed or added files in it` | It lists changed and added files, also those that Git ignores, changes that you put aside, and your own commits. If the folder of the old pack was gone before the upgrade, it cannot tell for the tools, and says so. Save what you need, then delete the folder that it names |
 
 A project image that was built on the old version still holds its layers. The space comes back when you build
 it again and remove the old one.
