@@ -276,8 +276,7 @@ A pack without the vulnerability data also needs the folder with the fetched dat
 4. Read the draft on the releases page. Only people who can write to the repository see it.
    **Publish release** makes the tag and shows it to everyone. A version that people downloaded never
    changes: a fix gets the next number.
-5. If this release is no candidate, and work for a later version waited on a branch, such as `2.0`, merge that
-   branch into `main`. See
+5. If work for a later version waits on a branch, such as `2.0`, see
    [which branch a change goes to](architecture/repository.md#which-branch-a-change-goes-to).
 
 On another branch the draft is called a rehearsal. Delete it when you are done. As with

@@ -76,8 +76,8 @@ branch named after that version, such as `2.0`:
 
 - After fixes land on `main`, merge `main` into the branch with a pull request,
   so that the branch has them too. Don't repeat a fix by hand on both.
-- When the release on `main` is out without `-rc` in its version, the branch is merged into `main` and
-  deleted. The older version then gets no more releases, because they are made only from `main`.
+- The branch is merged into `main` and deleted when the release on `main` is out without `-rc` in its version,
+  and the later version is ready for its first release candidate. Until then `main` can still make a 1.0.1. The older version then gets no more releases, because they are made only from `main`.
 - If no such branch exists, and no release candidate is being finished, everything goes to `main`.
 - The nightly runs cover only `main`. Before the branch is merged, start the
   [qualification workflows](../ci.md#nightly-qualification) on it by hand.
