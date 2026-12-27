@@ -15,7 +15,7 @@ INDEX = Path.home() / ".local/share/spt-search/index.sqlite"
 COLLECTIONS, SEARCH, EVIDENCE, JOB, CHANGE = (
     "spt.collections/1", "spt.search/1", "spt.evidence/1", "spt.import-job/1", "spt.index-change/1")
 # What helps after an error. Everything else needs another question or a person.
-SAME = {"SEARCH_BUSY", "INDEX_UPGRADING", "INDEX_BUSY", "EXPORT_INCOMPLETE"}
+SAME = {"SEARCH_BUSY", "INDEX_UPGRADING", "INDEX_BUSY", "EXPORT_INCOMPLETE", "EXPORT_BUSY"}
 RESTART = {"INVALID_CURSOR", "INDEX_CHANGED", "EVIDENCE_UNKNOWN"}
 # Reasons that say that a record itself can stop early, so that also its instructions, calls and strings do.
 CUT = {"after_exception", "after_no_return", "lost_jump", "cut_short", "cut_after_call", "listing_cut", "part_cut",
@@ -209,6 +209,9 @@ def opened(result, asked):
         gaps.append(answer.gap(code, "The C of this function is missing or can't be relied on in full. trust says why and what to do."))
     elif doubt and CUT & set(doubt["reasons"]):
         gaps.append(answer.gap("RECORD_CUT", "The instructions, calls and strings of this record can stop before the function does. trust says why."))
+    if "earlier.c" in result["record"]:
+        gaps.append(answer.gap("C_FROM_EARLIER_EXPORT", f"The C in earlier.c is from the export of {result['earlier_c']['exported']}. The export that source "
+                               "names has none that can be used. Give this date with whatever you say about this C."))
     if (state := result.pop("unfinished", None)) and not gaps:
         gaps.append(answer.gap("RECORD_NOT_EXPORTED", f"Ghidra did not finish this record ({state}), so most of it is missing."))
     if text := result.pop("not_judged", None):

@@ -51,7 +51,7 @@ JOBS = {
     "web": ("Build and test a web app", ["frontend-node-toolchain", "frontend-browser"], []),
 }
 # What `spt-pack.sh host` can install.
-IN_PACK = {"docker compose", "git", "jq", "make", "python3.11"}
+IN_PACK = {"docker compose", "git", "jq", "make"}
 PACKAGES = {"docker compose": "docker-compose-plugin", "docker buildx": "docker-buildx-plugin"}
 
 
@@ -63,10 +63,29 @@ class Stopped(Exception):
     """The person entered q or pressed Ctrl-C."""
 
 
+SAID = []
+
+
+def kept(function):
+    """What this prints can be printed again, when the window has another size."""
+    @functools.wraps(function)
+    def keep(*args):
+        SAID.append((function, args))
+        return function(*args)
+    return keep
+
+
+def say_again():
+    for function, args in SAID:
+        function(*args)
+
+
+@kept
 def say(text=""):
     print(text, flush=True)
 
 
+@kept
 def heading(text, step=0):
     """Announce a part. `step` is one of the five of the whole visit: machine, jobs, review, set up, workspace."""
     if terminal_ui.styled():
@@ -75,6 +94,7 @@ def heading(text, step=0):
         say(f"\n{text}")
 
 
+@kept
 def status(kind, text):
     """One checked thing: ok, note, missing, MISSING, BLOCKED or PROBLEM. A command to copy goes on a line of its own."""
     if terminal_ui.styled():
@@ -229,8 +249,9 @@ def inputs(name):
             words = line.split()
             if not any(word.startswith("--from") for word in words):
                 found += [word for word in words[:-1] if not word.startswith("--")]
-        if "${BASE_IMAGE}" in text:
-            found += inputs("tools-base")
+    if name != "tools-base":
+        # Every image starts from it, directly or through the compilers or Node.
+        found += inputs("tools-base")
     if name == "ghidra-reader":
         # Its build first puts together a copy of the files that this program lists.
         listed = (ROOT / "commands/ghidra_reader/build.py").read_text(encoding="utf-8")
@@ -248,8 +269,11 @@ def older(names, packed):
     for name in names:
         # The first parent: a change counts from its merge, and not from the day it was written. The note about the recipe
         # is not in the image.
+        recipe = (ROOT / "images" / name / "Dockerfile").read_text(encoding="utf-8")
+        others = [f"images/tools-base/Dockerfile.{shared}" for shared in ("compilers", "node")
+                  if f"${{{shared.upper()}_IMAGE}}" not in recipe]
         changed = output("git", "log", "-1", "--first-parent", "--format=%ct", "--", *inputs(name),
-                         f":(exclude)images/{name}/README.md")
+                         *(f":(exclude){path}" for path in (f"images/{name}/README.md", "images/tools-base/README.md", *others)))
         # A build that finds all its steps in Docker's cache keeps the old day, but it names the image again. Loading an
         # image names it too, so that day says nothing about the images of a pack.
         days = ["{{.Created}}"] if name in packed else ["{{.Created}}", "{{json .Metadata.LastTagTime}}"]
@@ -323,7 +347,7 @@ def choose(states):
         say()
         items = [(title, "ready" if states[name] else f"{sum(map(gigabytes, images)):.0f} GB", f"Uses {', '.join(images)}")
                  for name, (title, images, _) in JOBS.items()]
-        picked = terminal_ui.pick(items, "open your workspace" if any(states.values()) else "continue")
+        picked = terminal_ui.pick(items, "open your workspace" if any(states.values()) else "continue", say_again)
         if picked is None:
             raise Stopped
         return [names[place] for place in picked]
@@ -498,13 +522,11 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
         blocks.append(f"{', '.join(build)} would be built from the internet, because the SPT pack is not at {lost} now. "
                       f"Name its folder with --pack. To build without a pack, remove {SAVED}.")
     needs = [name for name in dict.fromkeys(sum((JOBS[job][2] for job in chosen), [])) if name in missing]
-    if any(testing_pack.IMAGES[name][0].startswith("make ") for name in build) and not has("make"):
+    if build and not has("make"):
         needs.append("make")
     # The builds of these two download Python packages on this machine, and not in a container.
-    pythons = ["python3.12"] if "search" in build and not testing_pack.search_wheels().is_dir() else []
-    pythons += ["python3.11"] if "ghidra-reader" in build else []
-    for python in pythons:
-        needs += [name for name in (python, f"{python}-pip") if not has(name)]
+    if "ghidra-reader" in build or "search" in build and not testing_pack.search_wheels().is_dir():
+        needs += [name for name in ("python3.12", "python3.12-pip") if not has(name)]
     if build and not has("docker buildx"):
         needs.append("docker buildx")
     if needs:
@@ -607,13 +629,12 @@ def cause(kept):
 
 def build_image(name):
     how = testing_pack.IMAGES[name][0]
-    if how.startswith("make "):
-        run("make", "--no-print-directory", how.removeprefix("make "), f"REGISTRY={REGISTRY}", "TAG=latest")
-    elif how == "reader":
+    # The reader's own target would keep 700 MB of downloads.
+    target = "tools-base" if how == "reader" else how.removeprefix("make ")
+    run("make", "--no-print-directory", target, f"REGISTRY={REGISTRY}", "TAG=latest")
+    if how == "reader":
         with tempfile.TemporaryDirectory(prefix="spt-reader-") as work:
             testing_pack.build_reader("latest", Path(work))
-    else:
-        run("docker", "build", "-f", how, "-t", tag(name), ".")
 
 
 def add_data(pack):
@@ -852,7 +873,7 @@ def main(argv=None):
     try:
         about = "It checks this machine, asks what you want to do and sets up only that. Enter q to stop."
         if terminal_ui.styled():
-            terminal_ui.banner("SPT", "Security Platform Toolchain", about)
+            kept(terminal_ui.banner)("SPT", "Security Platform Toolchain", about)
         else:
             say(f"WELCOME TO SPT\n{about}")
         pack = find_pack(args.pack, recall())

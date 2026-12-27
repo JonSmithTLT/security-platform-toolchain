@@ -30,6 +30,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import job_answers
+
 MAX_ECHO_BYTES = 256 * 1024
 MAX_STDOUT_BYTES = 64 * 1024
 DEFAULT_TIMEOUT_SECONDS = 30
@@ -653,7 +655,7 @@ def say(text: str, stream: Any = None) -> None:
 
 
 # A heartbeat of a job that goes on has one of these states. Any other state is how it ended.
-RUNNING_STATES = ("starting", "checking_seeds", "running")
+RUNNING_STATES = job_answers.RUNNING_STATES
 LIVE_SECONDS = 1.0  # how often a dashboard gets new numbers
 HEADER_EVERY = 20  # lines of a progress table, so that the header stays in sight
 
@@ -899,7 +901,7 @@ class HeartbeatWriter:
             if self.progress.live and state == self.written_state == "running" and now - self.written_at < self.interval and not fields.get("saving"):
                 return
             self.written_at, self.written_state = now, state
-        payload = {"timestamp": utc_now(), **self.base, **fields, "finished": fields.get("state") not in RUNNING_STATES}
+        payload = job_answers.beat({"timestamp": utc_now(), **self.base, **fields})
         # A job can have asked for its lines in a file of the same name. That file stays as it was asked for.
         if self.latest is not None and (self.path is None or os.path.realpath(self.path) != os.path.realpath(self.latest)):
             try:
@@ -1419,7 +1421,7 @@ def markdown_table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list
 
 
 def _crashes_without_cause(findings: list[dict[str, Any]]) -> int:
-    """How many saved crashes no log explains. AFL++ never says why an input crashes, and a log of libFuzzer can lack it."""
+    """How many saved crashes no log explains. AFL++ never says why an input crashes, so SPT runs it again, which can fail, and a log of libFuzzer can lack it."""
     return sum(item["rule_id"] in UNEXPLAINED_CRASHES for item in findings)
 
 
@@ -1517,7 +1519,7 @@ def files_section(root: str, files: Sequence[tuple[str, str]]) -> list[str]:
 
 def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
     """End a job. A person gets the summary, the file that the job wrote. A program that reads stdout gets
-    job-report.json there, as one line. If stdout is no terminal, nobody knows who reads it: then the summary goes to
+    the answer of job-report.json there, as one line. If stdout is no terminal, nobody knows who reads it: then the summary goes to
     stderr, after the line, so that it is the last thing on a screen that shows both."""
     if sys.stdout is not None and sys.stdout.isatty():
         give_screen()
@@ -1529,7 +1531,7 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
         end = time.monotonic() + 1
         while screen is not None and screen.busy() and time.monotonic() < end:
             time.sleep(0.01)
-        print(json.dumps(report) + "\n", end="", flush=True)  # in one piece: stderr can go to the same place
+        print(json.dumps(job_answers.of(report)) + "\n", end="", flush=True)  # in one piece: stderr can go to the same place
         give_screen()
         stream = sys.stderr
         time.sleep(STREAM_ORDER_SECONDS)
@@ -2128,6 +2130,7 @@ def run_fuzz_native(
     saved_before = {key: prev_state[key] for key in ("total_crash_count", "total_hang_count") if key in prev_state}
     if not prev_state:
         saved_before = {"total_crash_count": 0, "total_hang_count": 0}
+    from_killed = {"crash": 0, "hang": 0}  # inputs of jobs that were killed before they could report them, with repeats
 
     def state_record(stop_label: str, run_count: int, total_execs: int, crashes: int = 0, hangs: int = 0) -> dict[str, Any]:
         return {
@@ -2171,7 +2174,7 @@ def run_fuzz_native(
             "runtime_error_count": None, "runtime_error_count_is_minimum": False, "runtime_errors": [],
             "limitations": [f"The job was stopped {when}, so the engine did not start."],
             "resumed": False, "cancelled": True, "heartbeat_error": heartbeat.error, "stop_reason": "cancelled",
-            "planned_seconds": timeout_seconds, "engine_seconds": 0.0, "ended_early": False,
+            "planned_seconds": timeout_seconds, "planned_runs": max_runs, "crashes_without_cause": 0, "engine_seconds": 0.0, "ended_early": False,
             "max_allocation_mb": max_allocation_mb if limit_env else None,
             "replay_commands": [], "exit_code": None, "engine_signal": "",
             "cores": 0, "cores_asked": cores, "cores_usable": fuzz_cores.usable_cpus()[0], "workers": [], "duplicate_count": 0,
@@ -2875,7 +2878,7 @@ def run_fuzz_native(
             def _afl_hb(elapsed: float) -> None:
                 counts, found = numbers.read()
                 emit_hb("running", elapsed, execs=counts["exec_count"], crashes=counts["crash_count"],
-                        hangs=counts["hang_count"], **found, **huge_known(), **core_fields())
+                        hangs=counts["hang_count"], job_exec_count=numbers.job_runs(), **found, **huge_known(), **core_fields())
 
             print(f"--- run AFL++ ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             engine_started = time.monotonic()
@@ -2959,7 +2962,7 @@ def run_fuzz_native(
                 (item, kind) for folder in fuzz_cores.folders(afl_out) for kind, sub in (("crash", "crashes"), ("hang", "hangs"))
                 for item in _afl_finding_files(folder, sub)
             ]
-            every = saved
+            every = list(saved)  # as AFL++ saved them
             if distinct is not None:
                 saved, duplicate_count = distinct.split(every)
             kept_files = {item for item, _ in saved}
@@ -3024,6 +3027,8 @@ def run_fuzz_native(
                 spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", build_source is not None,
                 target_args=replay_args, saved=saved,
             )
+            for item, kind in every:
+                from_killed[kind] += ",from-killed-job" in item.name
             corpus_out_count = fuzz_cores.copy_inputs(afl_run_out, seeds_ev)
             # With what processes did that take no part this time.
             job_execs = numbers.job_runs()
@@ -3141,6 +3146,7 @@ def run_fuzz_native(
     emit_hb(
         stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count,
         engine_seconds=engine_seconds, ended_early=ended_early, **details, **huge_known(),
+        **({"job_exec_count": job_execs} if spec.name == "afl" else {}),
         cores=cores_plan.cores, workers=fuzz_cores.worker_fields(workers),
     )
     earlier_execs = int(prev_state.get("total_exec_count", 0))
@@ -3200,6 +3206,7 @@ def run_fuzz_native(
         "exit_code": rc,
         "engine_signal": sig,
         "planned_seconds": timeout_seconds,
+        "planned_runs": max_runs,
         "engine_seconds": engine_seconds,
         "ended_early": ended_early,
         # libFuzzer has a limit of its own, for every target.
@@ -3208,11 +3215,12 @@ def run_fuzz_native(
         "corpus_out": seeds_ev.as_posix(),
         "replay_commands": replay_commands,
     }
+    crash_unknown = _crashes_without_cause(findings or [])
+    campaign["crashes_without_cause"] = None if findings is None and crash_count else crash_unknown
     write_json(normalized_dir / "fuzz-campaign.json", campaign)
     bugs = _bug_table(findings or [])
     # Last, so that the command is what a terminal still shows.
     replay_text = replay_lines(built_target or binary, replay_args) if replay_lines is not None and crash_count else []
-    crash_unknown = _crashes_without_cause(findings or [])
     if crash_count and (not bugs or crash_unknown) and not replay_text:
         replay_text = ["", "To see how many different bugs these crashes are, and where, run `replay` with `--cases` on the "
                        "crashes folder."]
@@ -3234,7 +3242,10 @@ def run_fuzz_native(
             f"- Hangs: {hang_count}",
             *_views_lines(normalized_dir / "crashes.json"),
             *([f"- Earlier jobs of this campaign: {earlier_execs:,} executions"
-               + (", {total_crash_count:,} crashes and {total_hang_count:,} hangs".format(**saved_before) if len(saved_before) == 2 else "")]
+               + (", {total_crash_count:,} crashes and {total_hang_count:,} hangs".format(**saved_before) if len(saved_before) == 2 else "")
+               + (" reported" if any(from_killed.values()) and len(saved_before) == 2 else "")
+               + (". Killed jobs saved {crash:,} crashes and {hang:,} hangs more. They are part of this job's result".format(**from_killed)
+                  if any(from_killed.values()) else "")]
               if resumed else []),
             *([f"- Left out as repeats: {duplicate_count} saved. " + (
                 "They reach nothing that these together do not reach, or crash in the same place. They are in raw/afl-out, in left-out-crashes and left-out-hangs"
@@ -3931,6 +3942,7 @@ def replay_cases(
             "reproduced_count": 0,
             "timeout_count": 0,
             "environment_error_count": 0,
+            "not_run_count": 0,
             "results": [],
         }
         write_json(normalized_dir / "replay-result.json", empty_result)
@@ -4190,6 +4202,7 @@ def replay_cases(
         "reproduced_count": reproduced_count,
         "timeout_count": timeout_count,
         "environment_error_count": env_error_count,
+        "not_run_count": len(cases) - len(results),
         "max_allocation_mb": max_allocation_mb if limit_env else None,
         "baseline": None if baseline_path is None else {
             "file": baseline_path.name, "sha256": hash_regular_file(baseline_path), "input_count": len(earlier),

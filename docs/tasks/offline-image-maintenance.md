@@ -42,7 +42,7 @@ A build given this directory with `--build-context site-repos="$HOME/site-repos"
 - dnf reads only the `.repo` files in this directory. The base image's repository files, and with them the public
   mirrors, are not used, and neither is `--enablerepo=powertools`. Enable every repository that you need here.
 - The directory is mounted at `/run/site-repos` while dnf runs. Name a CA file or key in it by that path.
-- dnf checks the signature of every package, whatever `gpgcheck` says. Rocky's key is in the base image, as above.
+- dnf checks the signature of every package, whatever `gpgcheck` says. Rocky's key is in the base image.
   An internal repository of your own needs its key too, for example `gpgkey=file:///run/site-repos/team-key.asc`.
 - The files themselves, with any CA file or password, stay out of the image: they are in no layer and not in the
   history. dnf keeps its cache and logs in memory for that step. dnf does import each public signing key that it
@@ -51,41 +51,38 @@ A build given this directory with `--build-context site-repos="$HOME/site-repos"
   names, passwords, queries and fragments are removed from the URLs, but the host names and paths stay: keep tokens
   out of URL paths. With the public mirrors, every line has the same metalink URL, which names no mirror.
 
-Without `--build-context site-repos`, both recipes use the public mirrors, as before.
+Without `--build-context site-repos`, both recipes use the public mirrors.
 
-The other Rocky 8 recipes take the same `--build-context site-repos` for their dnf steps:
-`images/ghidra-reader/Dockerfile.base` (the base of the Ghidra reader), `images/tools-base/Dockerfile` (the
-[base for tool images](../../images/tools-base/README.md)),
-`images/frontend-node-toolchain/Dockerfile` (the [frontend image](frontend-packages.md#updating-the-cache)),
-`images/frontend-browser/Dockerfile` (the [browser image](../../images/frontend-browser/README.md)),
-`images/qa-native/Dockerfile` (qa-native) and
-`images/qa-protocol/Dockerfile` (qa-protocol). They name the repositories in
-`/opt/spt/rocky8-base-repos.txt`, `tools-base-repos.txt`, `frontend-node-repos.txt`, `frontend-browser-repos.txt`, `qa-native-repos.txt` and `qa-protocol-repos.txt`. They keep
-their pinned public base. The base for tool images still downloads tini and the jsonschema wheels from the internet.
-The browser image downloads its browsers, npm packages and two
-libraries. qa-protocol downloads Boofuzz and Scapy: see [Rocky 8 QA](qa-rocky8.md#building).
+Every other recipe with a dnf step takes the same `--build-context site-repos`, and Make passes the directory on:
+`make native-rocky8 SITE_REPOS="$HOME/site-repos"`, for example. Each step names its repositories in
+`/opt/spt/NAME-repos.txt`. An image also keeps the files of the images it starts from, such as `tools-base-repos.txt`.
+These builds still need the internet for other things:
 
-`make tools-base SITE_REPOS="$HOME/site-repos"` passes the directory on, and so do `make native-rocky8`,
-`make qa-native`, `make qa-protocol`, `make frontend-npm-fetch`, `make frontend-node-toolchain`, `make frontend-browser` and `make ghidra-reader`.
+| Image | Downloads |
+|---|---|
+| [`tools-base`](../../images/tools-base/README.md) | tini and the jsonschema wheels |
+| `qa-protocol` | Boofuzz and Scapy, see [the fuzzing reference](qa-rocky8.md#building) |
+| [`frontend-browser`](../../images/frontend-browser/README.md) | The browsers, npm packages and two libraries |
+| `frontend-node-toolchain` | [The npm packages](frontend-packages.md#updating-the-cache) |
+| `ghidra-reader` | Ghidra, Java and Python packages |
 
-## Put the Rocky base in the local registry
+## Put the compilers in the local registry
 
-The recipe starts from a pinned public image, which `ROCKY_IMAGE` replaces. Copy it once, on a connected machine, or
-take the copy that your registry team provides:
+native-rocky8 and qa-native start from the image `spt-compilers`: Rocky Linux 8 with Clang, GCC 8.5 and SPT's shared
+files. You do not need to rebuild it on site, because each build on top of it first installs the fixes that your mirror
+has. Copy it once. It is in the rebuild files of the [SPT pack](testing-pack.md), or `make compilers` builds it on a
+connected machine:
 
 ```bash
-docker pull docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732
-docker tag docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732 \
-    registry.example.internal/rockylinux:8.10
-docker push registry.example.internal/rockylinux:8.10
+docker tag registry.internal/security-platform/spt-compilers:latest registry.example.internal/spt/compilers:1
+docker push registry.example.internal/spt/compilers:1
 ```
 
-**Pin the digest that your registry reports.** It can differ from the public one: Docker 26.1, for example, wrote
-the manifest in its own format and so gave it a new digest. `docker push` prints the digest on its last line, and
-this shows it again, as `Digest:`:
+**Pin the digest that your registry reports.** `docker push` prints it on its last line, and this shows it again, as
+`Digest:`:
 
 ```bash
-docker buildx imagetools inspect registry.example.internal/rockylinux:8.10
+docker buildx imagetools inspect registry.example.internal/spt/compilers:1
 ```
 
 ## Get the AFL++ source
@@ -106,10 +103,10 @@ Without `--build-context aflpp-source`, both builds download it from GitHub.
 From the source snapshot:
 
 ```bash
-base=registry.example.internal/rockylinux:8.10@sha256:<digest>
+base=registry.example.internal/spt/compilers:1@sha256:<digest>
 image=registry.example.internal/spt/native-rocky8:$(date -u +%Y%m%d)
 docker pull "$base"
-docker build --no-cache --build-arg ROCKY_IMAGE="$base" --build-context site-repos="$HOME/site-repos" \
+docker build --no-cache --build-arg COMPILERS_IMAGE="$base" --build-context site-repos="$HOME/site-repos" \
     --build-context aflpp-source="$HOME/aflpp-source" \
     --file images/native-rocky8/Dockerfile --tag "$image" .
 docker push "$image"
@@ -126,7 +123,7 @@ docker run --rm --network=none --entrypoint cat "$image" \
     /opt/spt/native-base.txt /opt/spt/native-repos.txt /opt/spt/native-rpms.txt
 ```
 
-- `native-base.txt` is the `ROCKY_IMAGE` that the build was given. It names a digest only if you pinned one.
+- `native-base.txt` is the `COMPILERS_IMAGE` that the build was given. It names a digest only if you pinned one.
   The engine checks that the base matches a pinned digest when it fetches it.
 - `native-repos.txt` has one line for each repository: its id and URL. It describes the build image's own dnf run:
   a project image keeps it unchanged.
@@ -209,27 +206,30 @@ With `--build-context wheels=wheels`, pip installs only from that directory and 
 ## What still needs the internet
 
 For the build image and a project image, nothing, once the mirror, the registry, the AFL++ archive and a wheel
-directory hold the inputs. New Rocky fixes reach the image only
-through the mirror, and new Python tools only through the wheel directory. The qualification script's
-`--offline-rebuild` check, and the project image check without `--skip-project-image`, fetch their inputs from the
-public repositories and PyPI.
+directory hold the inputs. New Rocky fixes reach the image only through the mirror, and new Python tools only through
+the wheel directory. The compilers image itself stays as it was copied, but the images built on it get the fixes. The
+qualification script's `--offline-rebuild` check, and the project image check without `--skip-project-image`, fetch
+their inputs from the public repositories and PyPI.
 
 ## What is tested
 
 The [Native qualification workflow](../../.github/workflows/native-qualification.yml) runs
-`python tests/containers/qualify_native_build.py --engine docker --offline-rebuild "$image"`. It places exactly the
+`python tests/containers/qualify_native_build.py --engine docker --offline-rebuild "$image"`, with the packages in `.github/ci/requirements.txt`. It places exactly the
 image's packages, with their module metadata, in a local `file://` repository, and then:
 
-- rebuilds the build image with `--network=none`, from the base under a local name, and requires the same
-  `native-rpms.txt` and the Rocky key, although the repository file says `gpgcheck=0`. The AFL++ source comes from a
-  local directory. A small [fuzz build](fuzz-build.md) then compiles in the rebuilt image;
+- rebuilds the build image with `--network=none`, from the compilers image under a local name, and requires the same
+  `native-rpms.txt`. The AFL++ source comes from a local directory. A small [fuzz build](fuzz-build.md) then compiles
+  in the rebuilt image;
 - builds the example project image on it the same way, with wheels from a local directory;
 - searches every file of every layer, the history and the configuration of both images for a user name, a password
   and a second, unused repository in the site's files, and for a CA file beside them that no repository uses. Only the
   local path may appear, in `native-repos.txt`;
 - builds both again with network access, but with a package that the public mirrors have and the local repository
-  lacks or excludes. Both builds must stop with `Unable to find a match`: the public mirrors were not used.
+  lacks or excludes. Both builds must stop with `Unable to find a match`: the public mirrors were not used;
+- builds the build image once more with one package that has no signature. The build must stop, although the repository
+  file says `gpgcheck=0`.
 
-By hand, rootful Podman 4.9 in a privileged container built the build image the same way, with `--network=none`, and
-gave the same package list. Not tested: a real mirror over HTTPS with a CA file or a password, a push to and pull from
-a local registry, rootless Podman, the project image with Podman, and SELinux in enforcing mode.
+By hand, rootful Podman 4.9 in a privileged container built the build image the same way before it started from the
+compilers image, and gave the same package list. Not tested: the present recipe with Podman, a real mirror over HTTPS
+with a CA file or a password, a push to and pull from a local registry, rootless Podman, the project image with Podman,
+and SELinux in enforcing mode.

@@ -9,7 +9,7 @@ test that distinguishes the two versions.
 
 ## Start a pinned session
 
-Use Linux, Bash, system Git, CPython 3.11, a trusted local checkout
+Use Linux, Bash, system Git, CPython 3.12, a trusted local checkout
 and private scratch space under `/tmp`. Run the server from trusted SPT
 code outside the searched checkout. The operator grants the agent access
 to **all searchable text at one commit**. A path filter narrows a request.
@@ -18,7 +18,7 @@ It cannot restrict that grant. Only attach clients allowed to see the text.
 The [literal search walkthrough](source-search.md#transfer-a-worked-example)
 builds a tiny `meter.bundle` and shows how to verify the delivery. For a
 transfer, extend that sender directory before sending. From the same SPT
-checkout on Linux x86-64 with CPython 3.11, verify the reader lock against
+checkout on Linux x86-64 with CPython 3.12, verify the reader lock against
 its profile. Exclude only `ghidra-mcp-bridge`, a separate GitHub release
 wheel. The source server needs the Python SDK without that bridge, Ghidra
 or Java. The [reader profile](../../commands/ghidra_reader/profile.py)
@@ -30,7 +30,7 @@ git archive HEAD -- commands/server_state.py commands/source_mcp.py commands/sou
     commands/source_read.py commands/source_trace.py commands/source_history.py docs/tasks/source-agent.md docs/tasks/source-trace.md \
     docs/tasks/source-history.md |
     tar -x -C "$delivery"
-lock=$(python3.11 -B -S - <<'PY'
+lock=$(python3.12 -B -S - <<'PY'
 from commands.ghidra_reader import profile
 config = profile.load(profile.DEFAULT)
 profile.pins(config)
@@ -39,7 +39,7 @@ PY
 )
 grep -v '^ghidra-mcp-bridge==' "$lock" > "$delivery/sdk.lock"
 mkdir "$delivery/wheels"
-python3.11 -I -m pip --isolated --disable-pip-version-check --no-cache-dir download \
+python3.12 -I -m pip --isolated --disable-pip-version-check --no-cache-dir download \
     --require-hashes --no-deps --only-binary=:all: \
     --platform manylinux_2_28_x86_64 --platform manylinux_2_17_x86_64 \
     -r "$delivery/sdk.lock" -d "$delivery/wheels"
@@ -63,7 +63,7 @@ Check for extra wheels and install offline into a new environment.
 ```bash
 wheels=(wheels/*.whl)
 test "${#wheels[@]}" -eq 29
-python3.11 -I -m venv "$work/sdk"
+python3.12 -I -m venv "$work/sdk"
 py="$work/sdk/bin/python"
 pip=("$py" -I -m pip --isolated --disable-pip-version-check --no-cache-dir)
 "${pip[@]}" install --no-index --find-links "$PWD/wheels" --only-binary=:all: --require-hashes -r sdk.lock

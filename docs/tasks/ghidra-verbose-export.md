@@ -192,6 +192,7 @@ temperature/
   heartbeat.json        last heartbeat
   check.json            what the check at the end found
   export.sqlite         all of the export in one file, experimental
+  export.sqlite.sha256  its checksum, for sha256sum -c
   records/memory-00001.jsonl           the bytes of the program
   records/data_type-00001.jsonl
   records/string-00001.jsonl
@@ -849,7 +850,7 @@ took 2 seconds for an export of 84 MB and 8 for one of 265 MB. `data.check` has:
 |---|---|
 | `state` | `done`, `failed` or `stopped`. Ctrl+C or SIGTERM skips the check and the SQLite file, and keeps the export. |
 | `verdict` | One of the table below. Null if the check is not `done`. |
-| `headline` | The answer in one or two sentences. If there was no check, it says so. |
+| `headline` | The answer in a few short sentences. If there was no check, it says so. |
 | `percent_of_code` | The share of the code whose C seems whole. Null if it is not known. |
 | `functions` | How many functions have each grade. |
 | `worst` | Up to 5 functions whose C has problems, the largest loss first, with the reasons. The ones that ran out of time or failed are in `manifest.json`. |
@@ -871,7 +872,8 @@ the functions with the program's own table, so it can find more.
 
 After the check, every export writes `export.sqlite`: all of its records in
 [one file that you can search and ask in SQL](ghidra-sqlite.md). It is experimental, and its tables can still change.
-The JSON files stay as they are, and `--resume`, `--fill-gaps` and program search use only those.
+`check-export`, `--fill-gaps` and program search read the JSON files or this file, and
+[say which export they are about](ghidra-sqlite.md#which-export-an-answer-is-about) if the two differ.
 
 - The file takes about half as much room as the JSON, and for libcrypto, with 11,256 functions, 38 seconds. `--no-sqlite`
   leaves it out, also as `no-sqlite = true` in [`spt.toml`](settings.md).
@@ -904,7 +906,12 @@ whenever it could make a report, also about a damaged export, so a script must r
 Each function gets a grade. The shares count bytes of code, so one huge function
 without C shows. Bytes of the code sections that are in no function count too, so
 the grades can add up to less than all of it. Code that seems never to run doesn't
-count, and `cannot_know` says how much that is. The grades:
+count, and `cannot_know` says how much that is. Nor does a section for constants, such as
+`.rodata`, that the linker put among the code of an x86 ELF file, unless a function, a
+direct call or jump, or the program's own table of functions leads into it. Code there that is
+reached only through a pointer is therefore not counted as missing: the headline
+and `cannot_know` say how many bytes that can be, and `cannot_know` names the longest piece.
+Look at it in a packed or hand-made program. The grades:
 
 | Grade | Meaning |
 |---|---|
@@ -998,7 +1005,8 @@ refuses a checkpoint from another version.
 | `STOPPED` | The run got a stop signal. Resume, or run the command that the message names: an export that is complete goes on with `--fill-gaps`. |
 | `EXPORT_FAILED` | Ghidra ended without finishing. If it ran out of memory, the message says so. Otherwise check `logs/analyzeHeadless.log`. Then resume. |
 | `INVALID_EXPORT` | A part failed the final check, or a line that is no record of any item. This is a reader fault: a resume repeats the same check. Keep the directory and report it. |
-| `EXPORT_BUSY` | Another run is using the directory. Its `retry` is `same`. |
+| `EXPORT_BUSY` | Another run is using the directory, or `export.sqlite` could not be read, for example because another program locks it. Its `retry` is `same`. |
+| `EXPORT_UNREADABLE` | `export.sqlite` may not be read, or a program was ended while it wrote to it. The message says what to do. |
 
 ## Limits
 

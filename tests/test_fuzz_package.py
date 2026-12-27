@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jobs
 import pytest
 from jsonschema import Draft7Validator
 
@@ -188,7 +189,7 @@ def job(monkeypatch, output, *arguments):
     output.mkdir()
     monkeypatch.setenv("JOB_ID", "package-test")
     code = qa_native.main([*map(str, arguments), "--artifacts-dir", str(output)])
-    return code, json.loads((output / "job-report.json").read_text())
+    return code, jobs.report(output / "job-report.json")
 
 
 def test_replay_and_triage_run_the_packaged_target_with_its_libraries(packed, build, tmp_path, monkeypatch):

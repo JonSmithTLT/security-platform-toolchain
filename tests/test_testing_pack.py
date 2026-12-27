@@ -2,6 +2,7 @@ import contextlib
 import gzip
 import hashlib
 import io
+import itertools
 import json
 import os
 import pty
@@ -76,7 +77,7 @@ def shown(pack, *arguments):
             said += part
     os.close(main)
     text = said.decode().replace("\r\n", "\n")
-    return process.wait(timeout=30), text, [re.sub(r"\x1b\[\d*m", "", line.split("\x1b[K")[-1]) for line in text.rstrip("\n").split("\n")]
+    return process.wait(timeout=30), text, [re.sub(r"\x1b\[\d*m", "", re.split(r"\x1b\[[JK]", line)[-1]) for line in text.rstrip("\n").split("\n")]
 
 
 def test_a_person_sees_how_far_a_check_is_and_only_the_files_with_a_problem(pack):
@@ -109,6 +110,118 @@ def test_a_load_that_fails_says_why_on_a_line_of_its_own(pack):
     assert code == 1 and lines[-1] == "ERROR: There is no image two. CONTENTS.md lists them."
     assert failed[0] == 1 and failed[2] == ["ERROR: Docker did not load images/one. no space left"]
     assert warned.startswith("a warning\n")
+
+
+FAKE_DOCKER = """#!/usr/bin/env python3
+import json, os, pathlib, sys
+state = pathlib.Path(__file__).with_name("state.json")
+images, containers = json.loads(state.read_text())
+words = sys.argv[1:]
+if words[0] == "info":
+    print(os.environ.get("DOCKER_FOLDER", "/no/such/folder"))
+elif words[:2] == ["image", "ls"]:
+    repository, _, version = words[words.index("--filter") + 1].removeprefix("reference=").partition(":")
+    for name in images:
+        base, _, tag = name.rpartition(":")
+        if version in ("", tag) and (base.startswith(repository.removesuffix("*")) or base == "mine/tool"):
+            print(tag if "Tag" in words[-1] else base)
+elif words[:2] == ["image", "inspect"]:
+    if words[-1] not in images:
+        sys.exit("Error: No such image")
+    print(images[words[-1]])
+elif words[:2] == ["container", "ls"]:
+    for name in containers:
+        print(name)
+elif words[:2] == ["container", "inspect"]:
+    if containers[words[-1]] is None:
+        sys.exit("Error: No such container")
+    print(containers[words[-1]], "/" + words[-1])
+elif words[:2] == ["image", "rm"]:
+    assert not any(word.startswith("-") for word in words[2:])
+    for name in words[2:]:
+        del images[name]
+    state.write_text(json.dumps([images, containers]))
+else:
+    sys.exit(f"unexpected: {words}")
+"""
+
+
+@pytest.fixture
+def machine(pack, monkeypatch):
+    """A machine with these images and containers. Returns `remove`, which gives the output and the images that are left."""
+    folder = pack.parent / "bin"
+    folder.mkdir()
+    (folder / "docker").write_text(FAKE_DOCKER)
+    (folder / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    base = "registry.internal/security-platform/spt-"
+    (pack / "images.tsv").write_text("".join(f"{name}\t{base}{name}:2.0.0\tlayers\t\n" for name in ("build", "fuzz", "search")))
+
+    def remove(images, containers, *arguments):
+        state = {(name if "/" in name else base + name): number for name, number in images.items()}
+        (folder / "state.json").write_text(json.dumps([state, containers]))
+        done = receive(pack, "remove", *arguments)
+        return done, {name.removeprefix(base) for name in json.loads((folder / "state.json").read_text())[0]}
+
+    return remove
+
+
+def test_the_images_of_an_older_version_go_and_everything_else_stays(machine):
+    others = {"mine/spt-build:1.0.0": "a", "project:1.0.0/x:1.0.0": "p", "build:ghidra-9": "a", "build:1.0.1": "z"}
+    new = {"build:2.0.0": "b", "build:latest": "b", "fuzz:2.0.0": "g", "fuzz:latest": "g"}
+    done, left = machine({"build:1.0.0": "a", "fuzz:1.0.0": "f", **new, **others}, {"job": "g"}, "1.0.0")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "removed  build\nremoved  fuzz\n" and left == {*new, *others}
+
+
+def test_the_free_space_is_shown_where_docker_keeps_its_images(machine, monkeypatch):
+    monkeypatch.setenv("DOCKER_FOLDER", "/")
+    done, _ = machine({"build:1.0.0": "a"}, {}, "1.0.0")
+    assert re.search(r"^Free space for Docker: \d+ GB before, \d+ GB now\.$", done.stdout, re.MULTILINE), done
+
+
+def test_an_old_image_that_is_still_needed_stays_and_says_why(machine):
+    images = {"build:1.0.0": "a", "build:latest": "a", "search:1.0.0": "s", "search:2.0.0": "t", "search:latest": "t"}
+    done, left = machine(images, {"server": "s", "stopped": "s", "other": "t"}, "1.0.0")
+    assert done.returncode == 0 and left == set(images)
+    assert "kept     build: the guides still use it, because no newer one is loaded\n" in done.stdout
+    assert "kept     search: used by the container server stopped\n" in done.stdout
+
+
+def test_an_image_that_somebody_built_is_not_a_version_of_a_pack(machine):
+    images = {"build:mine": "a", "build:ghidra-12.1.4": "g", "build:before-0123abcd": "o", "build:testing-20261201-0123abc": "t",
+              "build:latest": "b"}
+    done, left = machine(images, {})
+    assert re.findall(r"^ +1 (.*)$", done.stdout, re.MULTILINE) == ["testing-20261201-0123abc"]
+    done, left = machine(images, {}, "testing-20261201-0123abc")
+    assert done.returncode == 0 and set(images) - left == {"build:testing-20261201-0123abc"}
+
+
+def test_another_name_of_the_same_image_stays_also_if_docker_lists_it(machine):
+    """Some programs that stand in for Docker list every name of an image that the filter found."""
+    done, left = machine({"build:1.0.0": "a", "build:latest": "b", "mine/tool:1.0.0": "a"}, {"gone": None}, "1.0.0")
+    assert done.returncode == 0, done.stderr
+    assert left == {"build:latest", "mine/tool:1.0.0"}
+
+
+def test_an_image_that_the_new_version_no_longer_has_goes_with_its_latest(machine):
+    done, left = machine({"retired:1.0.0": "r", "retired:latest": "r", "build:latest": "b"}, {}, "1.0.0")
+    assert done.returncode == 0 and left == {"build:latest"}
+
+
+@pytest.mark.parametrize("version, message", [("2.0.0", "is the version of this pack"), ("latest", "is not the version"),
+                                              ("*", "is not the version"), ("mine", "is not the version"), ("1.1.0", "There are no images of 1.1.0")])
+def test_only_an_older_version_that_is_here_can_be_removed(machine, version, message):
+    images = {"build:1.0.0": "a", "build:2.0.0": "b", "build:latest": "b"}
+    done, left = machine(images, {}, version)
+    assert done.returncode == 1 and message in done.stderr and left == set(images)
+
+
+def test_remove_without_a_version_only_shows_what_is_here(machine):
+    images = {"build:1.0.0": "a", "fuzz:1.0.0": "f", "build:2.0.0": "b", "build:latest": "b"}
+    done, left = machine(images, {}, )
+    assert done.returncode == 0 and left == set(images)
+    assert re.search(r"^ +2 1\.0\.0$", done.stdout, re.MULTILINE) and re.search(r"^ +1 2\.0\.0  \(this pack\)$", done.stdout, re.MULTILINE)
 
 
 def test_an_archive_can_stay_behind(pack, tmp_path):
@@ -282,11 +395,7 @@ def test_every_image_has_a_recipe_and_a_test():
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     receiver = (ROOT / testing_pack.RECEIVER).read_text(encoding="utf-8")
     for name, (how, _) in testing_pack.IMAGES.items():
-        if how.startswith("make "):
-            assert f"\n{how.removeprefix('make ')}: " in makefile
-            assert f"$(REGISTRY)/spt-{name}:$(TAG)" in makefile or f"$({'FRONTEND_NODE_IMAGE'})" in makefile
-        elif how.startswith("images/"):
-            assert (ROOT / how).is_file()
+        assert how == "reader" or f"\n{how.removeprefix('make ')}: " in makefile
         assert f" {name})" in receiver or f" {name} |" in receiver or f"| {name})" in receiver
 
 
@@ -385,7 +494,7 @@ def test_a_severity_that_is_not_known_comes_last():
 @pytest.fixture
 def maker(tmp_path, monkeypatch):
     """The whole of make(), with small stand-ins for what needs Docker or the internet. `calls` has the slow steps."""
-    calls, images, broken = [], {}, set()
+    calls, images, broken, serial = [], {}, set(), itertools.count()
 
     def slow(name):
         calls.append(name)
@@ -395,16 +504,16 @@ def maker(tmp_path, monkeypatch):
     def fake_run(*command, **_):
         words = [str(word) for word in command]
         if words[0] == "make":
-            slow("make")
-            images.update({name: f"id-{name}-{len(calls)}" for name, (how, _) in testing_pack.IMAGES.items() if how.startswith("make ")})
-        elif words[:2] == ["docker", "build"]:
-            name = words[words.index("-t") + 1].split("/spt-")[1].split(":")[0]
-            slow(name)
-            images[name] = f"id-{name}-{len(calls)}"
+            kept = {after for before, after in zip(words, words[1:]) if before == "-o"}
+            targets = [word for word in words[2:] if "=" not in word and word != "-o" and word not in kept]
+            if targets == ["frontend-npm-cache"]:
+                assert "bases" not in calls, "it can name other bases"
+                return
+            assert "NO_CACHE=1" in words and kept == (set() if targets == list(testing_pack.BASES) else set(testing_pack.BASES))
+            slow("bases" if len(targets) > 1 else targets[0])
+            images.update({name: f"id-{name}-{next(serial)}" for name in targets})
         elif words[:3] == ["docker", "image", "save"]:
             Path(words[4]).write_text("saved")
-        elif words[:2] == ["docker", "tag"] and words[2] == testing_pack.argument(testing_pack.IMAGES["native-rocky8"][0], "ROCKY_IMAGE"):
-            images["rockylinux"] = "id-rockylinux"
 
     def fake_output(*command):
         if command[:2] == ("git", "status"):
@@ -419,7 +528,7 @@ def maker(tmp_path, monkeypatch):
     def reader(version, work, *_):
         (work / "reader-assets").mkdir()
         slow("ghidra-reader")
-        images["ghidra-reader"] = f"id-reader-{len(calls)}"
+        images["ghidra-reader"] = f"id-reader-{next(serial)}"
         shutil.rmtree(work / "reader-assets")
 
     def prepared(name, scratch=None):
@@ -482,7 +591,7 @@ def whole(folder):
 def test_a_pack_goes_on_after_a_failure_at_any_step(maker, capsys):
     assert maker() == 0
     steps, files = list(maker.calls), whole(maker.out / "spt-one")
-    assert len(steps) == len(set(steps)) and {"make", "ghidra-reader", "save-search", "reports"} <= set(steps)
+    assert len(steps) == len(set(steps)) and {"bases", "search", "ghidra-reader", "save-search", "reports"} <= set(steps)
     assert [path.name for path in maker.out.iterdir()] == ["spt-one"]
     for position, step in enumerate(steps):
         shutil.rmtree(maker.out)
@@ -508,6 +617,17 @@ def test_an_image_that_is_gone_is_built_again_with_all_that_is_made_from_it(make
     assert maker() == 0
     assert maker.calls == ["qa-native", "tools", "save-tools", "rebuild", "save-rebuild", "host-setup", "save-host-setup",
                            *(f"save-{name}" for name in testing_pack.IMAGES), "reports"]
+
+
+def test_another_base_builds_every_image_again(maker):
+    """Images on two builds of the base would share no layer."""
+    maker.broken.add("reports")
+    assert maker() == 1
+    maker.broken.clear()
+    del maker.images["compilers"]
+    assert maker() == 0
+    built = maker.calls[:maker.calls.index("tools")]
+    assert built == ["bases", *(name for name in testing_pack.IMAGES if name not in testing_pack.BASES)]
 
 
 def test_a_stop_while_the_pack_gets_its_name_never_gives_an_empty_one(maker, monkeypatch):

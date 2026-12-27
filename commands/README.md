@@ -22,7 +22,8 @@ first lines.
 | `search_index.py`, `search_links.py`, `search_text.py` | `search`, `ghidra-reader` | The parts of the search that the SQLite file uses too |
 | `search_*.py`, `program_search.py` | `search` | Search Ghidra exports, source and documents together |
 | `ghidra_sqlite.py`, `ghidra_sqlite.sql` | `ghidra-reader` | Experimental. Keeps a full Ghidra export in [one SQLite file](../docs/tasks/ghidra-sqlite.md) |
-| `answer.py` | `search`, `ghidra-reader` | The [one form of every answer](../docs/tasks/answers.md) to a program |
+| `answer.py` | `ghidra-reader`, `native-rocky8`, `qa-native`, `qa-protocol`, `search` | The [one form of every answer](../docs/tasks/answers.md) to a program |
+| `job_answers.py` | `native-rocky8`, `qa-native`, `qa-protocol` | What became of a job, in that form: its result, its gaps and its progress |
 | `mcp_http.py` | `search`, `ghidra-reader` | Keep a server for agents running |
 | `server_state.py` | `search`, `ghidra-reader` | Log, health and progress of a server for agents |
 | `listing_client.py` | none | Reads a long listing from the Ghidra server, page by page. [Guide](../docs/tasks/ghidra-server.md) |

@@ -17,6 +17,8 @@ Usage: ./spt-pack.sh COMMAND
                        unless they are there
   load [NAME...]       Load all images that are here, or only these, and compare them with the sender's
   test [NAME...]       Run a small job in each loaded image, without a network
+  remove [VERSION]     Remove the images of an older pack, except those that are still needed. Without a version,
+                       only show which versions are here
 TEXT
 }
 
@@ -43,7 +45,7 @@ now() {
 # say STATE TEXT: one line about one file or image. The state has a color.
 say() {
     local color=31
-    case $1 in ok) color=32 ;; [Nn]ot*) color=2 ;; esac
+    case $1 in ok | removed) color=32 ;; [Nn]ot* | kept) color=2 ;; esac
     now ""
     paint 1 "$color" "$1"
     printf '%s\n' "$2"
@@ -174,7 +176,6 @@ host() {
     [[ $(files_of other/host-setup) ]] || fail "other/host-setup is not here."
     local work wanted=()
     command -v python3.12 > /dev/null || wanted+=(python3.12 python3.12-pip)
-    command -v python3.11 > /dev/null || wanted+=(python3.11)
     command -v make > /dev/null || wanted+=(make)
     command -v git > /dev/null || wanted+=(git-core)
     command -v jq > /dev/null || wanted+=(jq)
@@ -226,6 +227,7 @@ unpack() {
 # Check, get the repository, and let its setup do the rest. Until the repository is here, only Bash is needed.
 init() {
     local name commit heads absent=() repository=$HOME/spt tools=$HOME/spt-pack
+    local moving='START-HERE.md has the steps under "Move to a newer pack".'
     [[ $(id -u) != 0 ]] || fail "Run this as yourself and not as root."
     for name in docker git python3.12; do
         command -v "$name" > /dev/null || absent+=("$name")
@@ -252,10 +254,10 @@ init() {
     [[ $commit ]] || fail "CONTENTS.md does not name the SPT commit."
     check_once
     if ! git -C "$repository" merge-base --is-ancestor "$commit" HEAD 2> /dev/null; then
-        [[ ! -e $repository ]] || fail "$repository is not from this version of SPT. Move it away, then run this again."
+        [[ ! -e $repository ]] || fail "$repository is not from this version of SPT. Move it away, then run this again. $moving"
         heads=$(git bundle list-heads "$tools/tools/spt.bundle" 2> /dev/null || true)
         if [[ -e $tools/tools && $heads != "$commit "* ]]; then
-            fail "$tools is from another version of SPT. Move it away, then run this again."
+            fail "$tools is from another version of SPT. Move it away, then run this again. $moving"
         fi
         unpack "$tools" other/tools
         [[ -f $tools/tools/spt.bundle ]] || fail "other/tools is not here."
@@ -359,7 +361,7 @@ test_image() {
                 "$1" --headless --no-sandbox --disable-gpu --dump-dom "data:text/html,<p>drawn</p>" | grep drawn &&
                 /ms-playwright/firefox-*/firefox/firefox --version'
             ;;
-        tools-base | rockylinux) try "$tag" bash -c '. /etc/os-release && echo "$PRETTY_NAME"' ;;
+        tools-base | compilers) try "$tag" bash -c '. /etc/os-release && echo "$PRETTY_NAME"' ;;
         *) echo "There is no test for $name." >&2; return 1 ;;
     esac
 }
@@ -393,6 +395,65 @@ run_tests() {
     [[ $tested -gt 0 ]] || fail "No image is loaded. Run load first."
 }
 
+# The free space where Docker keeps its images, in bytes. Nothing when this user can't see that, as with Docker Desktop.
+docker_space() {
+    df --output=avail -B1 "$(docker info --format '{{.DockerRootDir}}')" 2> /dev/null | tail -n +2 || true
+}
+
+# Take away the images of one older version. Never by force: an image that a container or `latest` still needs stays.
+remove() {
+    local version=${1:-} tag own registry repository name old used="" before after wanted container containers found=0 kept=0
+    # Any other tag, such as `mine` or `ghidra-12.1.4`, is on an image that somebody built here.
+    local versions='([0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?|testing-[0-9]{8}-[0-9a-f]+)'
+    need_docker
+    tag=$(head -n 1 "$pack/images.tsv" | cut -f2)
+    own=${tag##*:} registry=${tag%/*}
+    if [[ ! $version ]]; then
+        echo "Versions of SPT images on this machine, with the number of images:"
+        docker image ls --filter "reference=$registry/spt-*" --format '{{.Tag}}' | { grep -xE "$versions" || true; } |
+            sort | uniq -c | sed "s/ $own\$/&  (this pack)/"
+        echo "To remove those of an older one: bash $(printf %q "$pack/spt-pack.sh") remove VERSION"
+        return
+    fi
+    [[ $version =~ ^$versions$ ]] || fail "$version is not the version of a pack."
+    [[ $version != "$own" ]] || fail "$version is the version of this pack. Give the older one."
+    # Which image each container has, also one that is stopped.
+    containers=$(docker container ls --all --quiet)
+    for container in $containers; do
+        # One that has ended since then can be gone.
+        used+=$(docker container inspect --format '{{.Image}} {{.Name}}' "$container" 2> /dev/null || true)$'\n'
+    done
+    before=$(docker_space)
+    while read -r repository; do
+        [[ $repository == "$registry"/spt-* ]] || continue
+        found=1 name=${repository##*/spt-} wanted=("$repository:$version")
+        old=$(docker image inspect --format '{{.Id}}' "$repository:$version")
+        if [[ $(docker image inspect --format '{{.Id}}' "$repository:latest" 2> /dev/null) == "$old" ]]; then
+            if grep -q -- "^$name"$'\t' "$pack/images.tsv"; then
+                say "kept" "     $name: the guides still use it, because no newer one is loaded"
+                kept=1
+                continue
+            fi
+            # This version of SPT has no such image, so nothing replaces it.
+            wanted+=("$repository:latest")
+        fi
+        if grep -qF -- "$old " <<< "$used"; then
+            say "kept" "     $name: used by the container$(sed -n "s|^$old /\{0,1\}| |p" <<< "$used" | tr -d '\n')"
+            kept=1
+        elif docker image rm "${wanted[@]}" > /dev/null; then
+            say "removed" "  $name"
+        else
+            kept=1
+        fi
+    done < <(docker image ls --filter "reference=$registry/spt-*:$version" --format '{{.Repository}}' | sort -u)
+    [[ $found == 1 ]] || fail "There are no images of $version. Run remove without a version to see which are here."
+    after=$(docker_space)
+    if [[ $before && $after ]]; then
+        echo "Free space for Docker: $((before / 1000000000)) GB before, $((after / 1000000000)) GB now."
+    fi
+    if [[ $kept == 1 ]]; then echo "START-HERE.md says what to do about those that were kept."; fi
+}
+
 command=${1:-}
 [[ $# == 0 ]] || shift
 case $command in
@@ -402,5 +463,6 @@ case $command in
     unpack) unpack "$@" ;;
     load) load "$@" ;;
     test) run_tests "$@" ;;
+    remove) remove "$@" ;;
     *) usage; [[ $command == -h || $command == --help || $command == help ]] || exit 2 ;;
 esac

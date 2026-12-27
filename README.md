@@ -22,9 +22,10 @@ has one command that you can paste and the output that you should see.
 ## Get it
 
 Version 1.0 starts with the release candidate
-[v1.0.0-rc.1](docs/releases/v1.0.0-rc.1.md). Its files are on the
+[v1.0.0-rc.1](docs/releases/v1.0.0-rc.1.md). When it is out, its files are on the
 [releases page](https://github.com/JonSmithTLT/security-platform-toolchain/releases).
-The 0.1 versions there hold [other, older images](MIGRATING-1.0.md).
+If you see only 0.1 versions there, it is not out yet: do not take one of those, which hold
+[other, older images](MIGRATING-1.0.md). Set SPT up from this repository instead, as below.
 
 You need Docker on Linux x86-64, or in WSL on Windows
 ([what was tested](docs/images/README.md)).
@@ -39,7 +40,7 @@ command to build its image. `registry.internal` in the names is only a local
 name: there is nothing to pull from.
 
 **You need to move SPT to a machine without internet.** Download the files of a
-release, or [make an SPT pack](docs/tasks/testing-pack.md#make-a-pack) yourself. Both have all the
+release from 1.0 on, or [make an SPT pack](docs/tasks/testing-pack.md#make-a-pack) yourself. Both have all the
 images.
 
 **You got something else.**

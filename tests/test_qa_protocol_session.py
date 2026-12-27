@@ -15,6 +15,7 @@ import time
 import types
 from pathlib import Path
 
+import jobs
 import pytest
 from jsonschema import Draft7Validator
 
@@ -613,10 +614,10 @@ def _run(tmp_path, monkeypatch, extra: list[str], *, script_text: str = "def def
     hb = tmp_path / f"hb-{n}.jsonl"
     rc = qa_protocol.main(["run", "--artifacts-dir", str(art), "--workspace", str(tmp_path), "--campaign", "campaign.py",
                            "--heartbeat-file", str(hb), "--heartbeat-interval", "0.5", *extra])
-    report = json.loads((art / "job-report.json").read_text(encoding="utf-8"))
+    report = jobs.report(art / "job-report.json")
     camp_path = art / "results/protocol-fuzzing/normalized/protocol-campaign.json"
     camp = json.loads(camp_path.read_text(encoding="utf-8")) if camp_path.is_file() else {}
-    beats = [json.loads(line) for line in hb.read_text(encoding="utf-8").splitlines()] if hb.is_file() else []
+    beats = jobs.beats(hb) if hb.is_file() else []
     return rc, report, camp, beats
 
 
@@ -705,7 +706,7 @@ def test_a_job_says_what_it_does_and_ends_with_its_summary(tmp_path, monkeypatch
     assert said.err.endswith("\n" + summary + "\n") and "| Protocol check failed: no reply | kv      | kv.key        |" in summary
     assert "Stopped early" not in summary and "raw/target" not in summary
     # A program that reads stdout gets the report, as always.
-    assert json.loads(said.out) == json.loads((tmp_path / "art-0/job-report.json").read_text(encoding="utf-8"))
+    assert jobs.told(said.out) == jobs.told(tmp_path / "art-0/job-report.json")
 
 
 def test_a_clean_run_has_an_empty_sarif_file(tmp_path, monkeypatch, fake_child):
@@ -974,7 +975,7 @@ def test_a_used_artifacts_dir_still_ends_with_an_error_heartbeat(tmp_path, monke
     (art / "old.txt").write_text("x", encoding="utf-8")
     hb = tmp_path / "hb.jsonl"
     rc = qa_protocol.main(["run", "--artifacts-dir", str(art), "--builtin-benign", "--heartbeat-file", str(hb)])
-    beats = [json.loads(line) for line in hb.read_text(encoding="utf-8").splitlines()]
+    beats = jobs.beats(hb)
     assert rc == 1 and len(beats) == 1
     assert beats[0]["state"] == "error" and "ARTIFACTS_DIR" in beats[0]["message"]
 
@@ -995,11 +996,12 @@ def test_an_error_before_the_job_log_opens_is_the_one_that_is_shown(tmp_path, mo
     assert "No space left on device" in capsys.readouterr().err
 
 
-def test_a_new_patch_level_of_python_does_not_refuse_a_resume(tmp_path, monkeypatch, fake_child):
+def test_only_a_python_that_can_make_other_cases_refuses_a_resume(tmp_path, monkeypatch, fake_child):
     state = tmp_path / "state"
     state.mkdir()
     flags = ["--state-dir", str(state), "--resume"]
-    for version, rc in ((("3", "11", "4"), 0), (("3", "11", "9"), 0), (("3", "12", "0"), 1)):
+    for version, rc in ((("3", "11", "4"), 0), (("3", "11", "9"), 0), (("3", "12", "0"), 0), (("3", "13", "0"), 1),
+                        (("3", "11", "4"), 0)):
         monkeypatch.setattr(qa_protocol.platform, "python_version_tuple", lambda version=version: version)
         assert _run(tmp_path, monkeypatch, flags)[0] == rc
 
@@ -1014,25 +1016,68 @@ def test_an_unexpected_error_still_ends_with_an_error_heartbeat(tmp_path, monkey
     art.mkdir()
     (tmp_path / "campaign.py").write_text("def define_campaign(s, c): pass\n", encoding="utf-8")
     hb = tmp_path / "hb.jsonl"
-    with pytest.raises(RuntimeError):
-        qa_protocol.main(["run", "--artifacts-dir", str(art), "--workspace", str(tmp_path), "--campaign", "campaign.py",
-                          "--heartbeat-file", str(hb)])
-    beats = [json.loads(line) for line in hb.read_text(encoding="utf-8").splitlines()]
+    assert qa_protocol.main(["run", "--artifacts-dir", str(art), "--workspace", str(tmp_path), "--campaign", "campaign.py",
+                             "--heartbeat-file", str(hb)]) == 1
+    report = jobs.report(art / "job-report.json")
+    assert report["error_code"] == "INTERNAL_ERROR" and "summary reader broke" in report["message"]
+    beats = jobs.beats(hb)
     states = [b["state"] for b in beats]
     assert states[0] == "starting" and states[-1] == "error" and states.count("error") == 1
     assert "summary reader broke" in beats[-1]["message"]
 
 
-def test_a_heartbeat_failure_after_the_job_log_closed_does_not_hide_the_error(tmp_path, monkeypatch, fake_child):
-    # An unexpected error closes the job log; then the final heartbeat cannot be written either. The
-    # writer must not log that failure to the closed job log, or a ValueError hides the real error.
+@pytest.mark.parametrize("name", ["_campaign_findings", "_summary_counts"])
+def test_a_fault_in_what_comes_after_the_error_costs_no_report(tmp_path, monkeypatch, fake_child, capfd, name):
+    def _broken(*_words, **_more):
+        raise KeyError("a second fault")
+
+    monkeypatch.setattr(qa_protocol, name, _broken)
+    monkeypatch.setenv("JOB_ID", "unit-proto-again")
+    art = tmp_path / "art"
+    art.mkdir()
+    (tmp_path / "campaign.py").write_text("def define_campaign(s, c): pass\n", encoding="utf-8")
+    assert qa_protocol.main(["run", "--artifacts-dir", str(art), "--workspace", str(tmp_path), "--campaign", "campaign.py"]) == 1
+    told = jobs.told(capfd.readouterr().out)
+    assert told == jobs.told(art / "job-report.json") and told["error"]["code"] == "INTERNAL_ERROR" and "a second fault" in told["error"]["message"]
+    assert jobs.told(art / "heartbeat.json")["error"]["code"] == "INTERNAL_ERROR"
+
+
+def test_a_job_that_fails_after_its_sarif_file_leaves_none(tmp_path, monkeypatch, fake_child):
+    def _broken(*_words, **_more):
+        raise KeyError("a fault")
+
+    fake_child.behavior = "budget"
+    monkeypatch.setattr(qa_protocol.job_answers, "protocol_gaps", _broken)
+    assert _run(tmp_path, monkeypatch, ["--max-cases", "0", "--timeout", "2"])[0] == 1
+    normalized = tmp_path / "art-0/results/protocol-fuzzing/normalized"
+    assert (normalized / "protocol-campaign.json").exists() and not list(normalized.glob("*.sarif"))
+
+
+def test_a_campaign_that_could_not_be_read_is_not_thrown_away(tmp_path, monkeypatch, fake_child):
+    def _broken(*_words, **_more):
+        raise KeyError("a fault")
+
+    fake_child.behavior = "budget"
+    flags = ["--state-dir", str(tmp_path / "state"), "--resume", "--max-cases", "0", "--timeout", "2"]
+    (tmp_path / "state").mkdir()
+    with monkeypatch.context() as broken:
+        broken.setattr(qa_protocol, "_summary_counts", _broken)
+        assert _run(tmp_path, monkeypatch, flags)[0] == 1
+    rc, report, camp, _beats = _run(tmp_path, monkeypatch, flags)
+    assert rc == 0 and report["campaign"]["resumed"] is True
+    assert [item["job_id"] for item in camp["carried_over"]] == ["unit-proto-0"]
+
+
+def test_a_heartbeat_failure_after_an_unexpected_error_does_not_hide_it(tmp_path, monkeypatch, fake_child):
+    # After an unexpected error the final heartbeat cannot be written either. That must not hide the real error.
     def _broken(_path):
         raise RuntimeError("summary reader broke")
 
-    real_append = qa_tools.append_heartbeat
+    real_append, failed = qa_tools.append_heartbeat, []
 
     def _append(path, payload):
-        if payload.get("state") == "error":
+        if payload["status"] == "error":
+            failed.append(payload)
             raise OSError("heartbeat disk full")
         real_append(path, payload)
 
@@ -1043,10 +1088,10 @@ def test_a_heartbeat_failure_after_the_job_log_closed_does_not_hide_the_error(tm
     art.mkdir()
     (tmp_path / "campaign.py").write_text("def define_campaign(s, c): pass\n", encoding="utf-8")
     hb = tmp_path / "hb.jsonl"
-    with pytest.raises(RuntimeError, match="summary reader broke"):
-        qa_protocol.main(["run", "--artifacts-dir", str(art), "--workspace", str(tmp_path), "--campaign", "campaign.py",
-                          "--heartbeat-file", str(hb)])
-    assert [json.loads(line)["state"] for line in hb.read_text(encoding="utf-8").splitlines()][0] == "starting"
+    assert qa_protocol.main(["run", "--artifacts-dir", str(art), "--workspace", str(tmp_path), "--campaign", "campaign.py",
+                             "--heartbeat-file", str(hb)]) == 1
+    assert failed and "summary reader broke" in jobs.report(art / "job-report.json")["message"]
+    assert jobs.beats(hb)[0]["state"] == "starting"
 
 
 def test_the_heartbeat_reads_the_db_when_there_is_no_progress_file(tmp_path, monkeypatch, fake_child):

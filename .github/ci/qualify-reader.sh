@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Disposable Linux x86-64 Docker host. The hosted receiver has an independent daemon.
 set -euo pipefail
-for python in python3.11 python3.12; do
-    command -v "$python" > /dev/null || { echo "Install $python first. The build and the receiver need both." >&2; exit 1; }
-done
+command -v python3.12 > /dev/null || { echo "Install python3.12 first." >&2; exit 1; }
 umask 077
 root=$PWD
 phase=${1:-local}
@@ -19,15 +17,15 @@ esac
 if [[ $phase != receive ]]; then
     if [[ $phase == send ]]; then mkdir -m 0700 "$work"; fi
     echo "Checking the selected profile and acquiring its pinned inputs"
-    python3.11 -m commands.ghidra_reader.profile plan > "$work/plan.json"
+    python3.12 -m commands.ghidra_reader.profile plan > "$work/plan.json"
     base=$(jq -er .image "$work/plan.json")
     docker pull "$base" >/dev/null
-    base_tag="localhost/spt-base-rocky8:qualify"
-    docker build --pull=false -f images/ghidra-reader/Dockerfile.base -t "$base_tag" . >/dev/null
-    python3.11 -m commands.ghidra_reader.profile fetch "$work/assets" > "$work/fetch.json"
-    python3.11 -m commands.ghidra_reader.profile check "$work/assets" > "$work/checked.json"
+    base_tag="localhost/spt-tools-base:qualify"
+    docker build --pull=false -f images/tools-base/Dockerfile -t "$base_tag" . >/dev/null
+    python3.12 -m commands.ghidra_reader.profile fetch "$work/assets" > "$work/fetch.json"
+    python3.12 -m commands.ghidra_reader.profile check "$work/assets" > "$work/checked.json"
     echo "Building with networking disabled for build steps"
-    python3.11 -m commands.ghidra_reader.build --engine docker --base-image "$base_tag" "$work/assets" > "$work/reader.json"
+    python3.12 -m commands.ghidra_reader.build --engine docker --base-image "$base_tag" "$work/assets" > "$work/reader.json"
     tag=$(jq -er .tag "$work/reader.json")
     docker image inspect --format '{{.Id}}' "$tag" > "$work/actual-id"
     docker run --rm --pull=never --read-only --network=none --user "$(id -u):$(id -g)" \
@@ -198,6 +196,37 @@ for row in sqlite3.connect(sys.argv[1]).execute(sys.argv[2]): print(*row, sep="|
 sqlite_same functions
 diff <(sqlite_ask functions "SELECT DISTINCT caller, callee FROM calls" | LC_ALL=C sort) \
     <(jq -r '.name as $caller | .callees[] | "\($caller)|\(.name)"' "$work/verbose/functions/records"/function-*.jsonl | LC_ALL=C sort -u)
+# The linker of Rocky 8 puts constants into the segment of the code, so .rodata can be executed there. That must not change
+# which text goes to which call, what reads a table, or how much of the code is in functions.
+cat > "$work/lamp.c" <<'C'
+#include <stdio.h>
+static const unsigned char marks[256] = {['a'] = 1, ['e'] = 2, ['i'] = 3};
+__attribute__((noinline)) void warn(const char *text) { fputs(text, stderr); }
+__attribute__((noinline)) int count(const char *s) { int n = 0; while (*s) n += marks[(unsigned char)*s++]; return n; }
+int main(int c, char **v) {
+    if (c > 3) warn("too many lamps\n"); else if (c == 2) warn("the lamp is broken\n");
+    printf("%d lamps\n", count(v[0]));
+    return 0;
+}
+C
+for layout in noseparate-code separate-code; do
+    cc -g -O1 -U_FORTIFY_SOURCE -no-pie -Wl,-z,"$layout" -o "$work/input/lamp" "$work/lamp.c"
+    if ! "${verbose_run[@]}" "$image" export-verbose /sample/lamp --output "/artifacts/$layout" > "$work/lamp.json" 2> "$work/lamp.err"; then
+        verbose_failed lamp "$layout"
+    fi
+    diff <(sqlite_ask "$layout" "SELECT rtrim(message, char(10)), function, handed_to FROM messages" | LC_ALL=C sort) - <<'TEXT'
+%d lamps|main|printf
+the lamp is broken|main|warn
+too many lamps|main|warn
+TEXT
+    jq -es 'map(select(.function_name == "count" and .global_name == "marks") | .access_kind) == ["read"]' \
+        "$work/verbose/$layout/derived"/global_access-*.jsonl
+    jq -r '[.function_name, .access_kind, (.global_name // "" | sub("_[0-9a-f]{8}$"; ""))] | @tsv' "$work/verbose/$layout/derived"/global_access-*.jsonl \
+        | LC_ALL=C sort > "$work/$layout.uses"   # An address in a name differs.
+    jq -e '.data.check.percent_of_code == 100 and ([.gaps[].code] | index("LOOSE_CODE") | not)' "$work/lamp.json"
+done
+jq -e '[.program.memory_blocks[] | select(.name == ".rodata") | .execute] == [true]' "$work/verbose/noseparate-code/manifest.json"
+diff "$work/noseparate-code.uses" "$work/separate-code.uses"
 # A larger program, because each step of the analysis of a small one can end between two looks at it. The progress names
 # Ghidra's own steps, with a percentage where Ghidra has one. The analysis is cut, and the export still ends well.
 cp /bin/bash "$work/input/larger"
@@ -318,6 +347,23 @@ fi
 jq -e '.status == "partial" and .data.timeouts == 1 and .data.counts.function.timed_out == 1' \
     "$work/verbose-slow.json"
 jq -e '[.timeouts[] | [.name, .stage]] == [["main", "stall"]]' "$work/verbose/slow/manifest.json"
+# The same export as its SQLite file and the saved analysis alone. The check says what it says of the JSON, and filling works.
+mkdir -m 700 "$work/verbose/file"
+cp -a "$work/verbose/slow/export.sqlite" "$work/verbose/slow/export.sqlite.sha256" "$work/verbose/slow/project" "$work/verbose/file/"
+(cd "$work/verbose/file" && sha256sum --strict --quiet -c export.sqlite.sha256)
+for form in slow file; do
+    "${verbose_run[@]}" "$image" check-export "/artifacts/$form" > "$work/check-$form.json" 2> /dev/null || true
+done
+snapshot=$(sha256sum < "$work/verbose/slow/manifest.json" | cut -d' ' -f1)
+jq -e --arg snapshot "$snapshot" '.data.source | .form == "json" and .snapshot == $snapshot and .other == null' "$work/check-slow.json"
+jq -e --arg snapshot "$snapshot" '.data.source | .form == "sqlite" and .snapshot == $snapshot and .other == null' "$work/check-file.json"
+diff <(jq -S '.data | del(.source, .folder, .next)' "$work/check-slow.json") <(jq -S '.data | del(.source, .folder, .next)' "$work/check-file.json")
+if ! "${verbose_run[@]}" "$image" export-verbose --output /artifacts/file --fill-gaps > "$work/file-filled.json" 2> /dev/null; then
+    verbose_failed file-filled file
+fi
+jq -e '.data.timeouts == 0 and .data.sqlite.state == "done"' "$work/file-filled.json"
+sqlite_same file
+diff -r "$work/verbose/functions/records" "$work/verbose/file/records"
 # Only that function again. The other records may not change, and the export must be the one without a gap.
 [[ -f $work/verbose/slow/project/spt-verbose.gpr ]]
 if ! "${verbose_run[@]}" "$image" export-verbose --output /artifacts/slow --fill-gaps > "$work/verbose-filled.json" 2> /dev/null; then

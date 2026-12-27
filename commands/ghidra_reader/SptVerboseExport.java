@@ -2863,6 +2863,11 @@ public class SptVerboseExport extends HeadlessScript {
         }
     }
 
+    // As in elf_symbols.py, without the sections that only the loader reads.
+    private static final String CONSTANTS = "\\.(rodata1?(\\..+)?|eh_frame(_hdr)?|gcc_except_table(\\..+)?)";
+    /** The blocks that can be executed, by their start, and whether they are sections of constants without code. */
+    private final Map<Address, Boolean> noCode = new java.util.concurrent.ConcurrentHashMap<>();
+
     /** Every read and write through a base that is not the function's own frame, and every address handed on. */
     final class Memory {
         static final int PLACES = 32;
@@ -3684,10 +3689,29 @@ public class SptVerboseExport extends HeadlessScript {
             try {
                 MemoryBlock block = currentProgram.getMemory().getBlock(
                         currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(number));
-                return number != 0 && block != null && block.isLoaded() && !block.isExecute();
+                return number != 0 && block != null && block.isLoaded() && (!block.isExecute()
+                        // The first addresses are also plain numbers, and those of a kernel are below 0 here.
+                        || (number < 0 || number >= LEAST_ADDRESS)
+                                && (noCode(block) || amongCode(block.getStart().getNewAddress(number))));
             } catch (ghidra.program.model.address.AddressOutOfBoundsException outside) {
                 return false;
             }
+        }
+
+        /** True for a section of constants in which Ghidra found no code. The linker of Rocky 8 puts constants into the
+         * segment of the code, so the block of .rodata says that it can be executed. */
+        boolean noCode(MemoryBlock block) {
+            return noCode.computeIfAbsent(block.getStart(), start -> block.getName().matches(CONSTANTS)
+                    && !currentProgram.getListing().getInstructions(
+                            new ghidra.program.model.address.AddressSet(start, block.getEnd()), true).hasNext());
+        }
+
+        /** True if a block with code has data here, as in firmware. A plain number can fall into some data too, so a place
+         * inside of it only counts if Ghidra knows a use of it. */
+        boolean amongCode(Address place) {
+            Data data = currentProgram.getListing().getDefinedDataContaining(place);
+            return data != null
+                    && (data.getMinAddress().equals(place) || currentProgram.getReferenceManager().hasReferencesTo(place));
         }
 
         /** True if the program's data starts soon after this address. */

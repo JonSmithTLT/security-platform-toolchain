@@ -5,8 +5,7 @@ image, start with [its page](../../docs/images/ghidra-reader.md).
 
 | File | What it is |
 |---|---|
-| [`Dockerfile.base`](Dockerfile.base) | The Rocky Linux 8 base with Java and Python |
-| [`Dockerfile`](Dockerfile) | The reader on top of that base |
+| [`Dockerfile`](Dockerfile) | The reader on top of [`tools-base`](../tools-base/README.md): Java, Ghidra and the Python packages |
 | [`Dockerfile.replace`](Dockerfile.replace) | Another Ghidra in a finished reader, for [`spt replace-ghidra`](../../docs/tasks/ghidra-replace.md) |
 
 `commands/ghidra_reader/build.py` builds the reader, because it first checks and

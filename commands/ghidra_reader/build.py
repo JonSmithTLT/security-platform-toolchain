@@ -13,7 +13,7 @@ from . import profile
 
 
 RECIPE = "images/ghidra-reader/Dockerfile"
-BASE_RECIPE = "images/ghidra-reader/Dockerfile.base"
+BASE_RECIPE = "images/tools-base/Dockerfile"
 SOURCES = (
     "commands/ghidra_reader/__main__.py",
     "commands/ghidra_reader/compatibility.json",
@@ -37,6 +37,7 @@ SOURCES = (
     "commands/ghidra_reader/pointer_access.py",
     "commands/ghidra_reader/trust.py",
     "commands/ghidra_reader/export_check.py",
+    "commands/ghidra_reader/export_source.py",
     "commands/ghidra_reader/check_page.py",
     "commands/ghidra_reader/eh_frame.py",
     "commands/ghidra_reader/elf_symbols.py",

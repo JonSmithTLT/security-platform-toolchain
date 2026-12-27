@@ -54,10 +54,19 @@ built yet is in [Future Work](FUTURE_WORK.md).
 - The [reader qualification job](docs/ci.md#reader-qualification) loads the
   image into an empty store, imports a local example and reads and exports a
   program of a real Ghidra Server. That server is of the same version, runs
-  with its default options and has a few small programs. It opens no MCP
-  session with that server.
+  with its default options and has a few small programs. The job also asks for
+  those programs through MCP, from an always-running reader and from one that
+  a client starts.
 - The unit tests use a simulated upstream. Compatibility with your own server
   needs [separate acceptance](docs/contributing/ghidra-reader.md#acceptance-before-switching).
+
+## Always-running servers
+
+- When Docker says that it runs rootless, the setup runs the servers as user 0,
+  which is then your own user. On a machine where Docker says so but keeps the
+  user numbers as they are, `spt-source` cannot read its token and `spt-search`
+  cannot open its index, so the setup stops there. No option
+  changes this yet.
 
 ## OSV Offline Matching
 
@@ -96,11 +105,7 @@ built yet is in [Future Work](FUTURE_WORK.md).
 
 ## Rocky 8 Build Images
 
-- The Rocky 8 recipes (`images/ghidra-reader`, `images/native-rocky8`, `images/qa-native`
-  and `images/qa-protocol`), the
-  [base for tool images](images/tools-base/README.md), the
-  [frontend image](images/frontend-node-toolchain/README.md), the
-  [browser image](images/frontend-browser/README.md) and the
+- The recipes of [the images](images/README.md) and the
   [project image template](examples/native-project-image/Dockerfile) need
   BuildKit (Docker 23 or later) or `podman build`. The legacy builder
   (`DOCKER_BUILDKIT=0`) cannot read their `RUN --mount` lines, which take the
@@ -157,7 +162,8 @@ built yet is in [Future Work](FUTURE_WORK.md).
 
 - The setup does not upgrade in place. It stops until you move `~/spt` and
   `~/spt-pack` away. It does not notice an old vulnerability database in
-  `~/grype-db`, so move that too. See [the guide](docs/tasks/testing-pack.md#move-to-a-newer-pack).
+  `~/grype-db`, so move that too. Until you remove the old version, both take
+  space. See [the guide](docs/tasks/testing-pack.md#move-to-a-newer-pack).
 - A pack that is made again on the same day from the same commit has the same
   image versions, so the setup keeps the images that are already loaded.
   `spt-pack.sh load` replaces them.

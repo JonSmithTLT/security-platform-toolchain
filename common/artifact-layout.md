@@ -7,7 +7,7 @@ program that reads the results find the files without settings for each tool.
 ```
 $ARTIFACTS_DIR/                         # e.g. /artifacts  (Docker volume)
 │
-├── job-report.json                     # Top-level job report (job-report.schema.json)
+├── job-report.json                     # Top-level job report
 │
 ├── manifest.json                       # Artifact manifest (artifact-manifest.schema.json)
 ├── heartbeat.json                      # The last state of a job that can take long (fuzzing, protocol fuzzing, Ghidra export)
@@ -31,8 +31,11 @@ $ARTIFACTS_DIR/                         # e.g. /artifacts  (Docker volume)
 
 ### `job-report.json`
 
-Written by `common/emit-job-report.py` at the end of every tool run.
-Contains top-level metadata: `job_id`, `tool`, `status`, `timestamp`,
+Fuzzing, replays, builds and tests write it in the
+[form of every SPT answer](../docs/tasks/answers.md).
+
+The scans, the file jobs and `analyze` of the Ghidra reader write it with `common/emit-job-report.py`, as
+`schemas/job-report.schema.json` says. It contains top-level metadata: `job_id`, `tool`, `status`, `timestamp`,
 and optional inline `results` and `artifact_manifest` objects.
 
 ### `manifest.json`

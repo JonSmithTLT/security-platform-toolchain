@@ -2,6 +2,7 @@
 
 import os
 import pty
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -45,7 +46,7 @@ def in_a_terminal(script, columns=100, term="xterm-256color"):
 
 def stays(said):
     """What is left on the screen when lines were written over."""
-    return "\n".join(terminal_ui.CODES.sub("", line.split("\x1b[K")[-1]) for line in said.split("\n"))
+    return "\n".join(terminal_ui.CODES.sub("", re.split(r"\x1b\[[JK]", line)[-1]) for line in said.split("\n"))
 
 
 @pytest.mark.parametrize("space", [" ", "  "])  # Compose 5, and older ones
