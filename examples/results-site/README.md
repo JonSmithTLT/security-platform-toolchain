@@ -45,11 +45,14 @@ so in that part and shows the rest.
 
 ## What a site has to do itself
 
-- **Bugs have no HTTP address.** A site reads the store file, or runs `finding_store.py`. This one opens the file
-  without changing it and refuses a version of the tables that it doesn't know.
+- **Bugs have no HTTP address.** A site runs the commands of the [finding store](../../docs/tasks/finding-store.md) or
+  opens its file. This one opens the file, without changing it, because the image that it runs in has no SPT commands.
 - **A bug's record doesn't name its input.** The command line of `finding_report.py` has no option for the input or the
   replay command. This site finds them in the replay folder, by the crash key.
-- **The tables of `export.sqlite` can still change.** They are experimental, so this site checks their version too.
+- **The tables of both SQLite files can change in any version of SPT**, as
+  [what stays the same](../../docs/tasks/answers.md#what-stays-the-same) says. So this site refuses a version that it
+  doesn't know, and needs a change then. For a site that has to last, read the bugs with the commands `list`, `get` and
+  `history`: their answers keep their form.
 
 ## Limits
 
