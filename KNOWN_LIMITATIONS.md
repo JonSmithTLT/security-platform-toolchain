@@ -160,10 +160,11 @@ built yet is in [Future Work](FUTURE_WORK.md).
 
 ## A newer SPT pack
 
-- The setup does not upgrade in place. It stops until you move `~/spt` and
-  `~/spt-pack` away. It does not notice an old vulnerability database in
-  `~/grype-db`, so move that too. Until you remove the old version, both take
-  space. See [the guide](docs/tasks/testing-pack.md#move-to-a-newer-pack).
+- [`spt-pack.sh upgrade`](docs/tasks/testing-pack.md#move-to-a-newer-pack) needs the whole new pack. Until you remove the
+  old version, both take space.
+- It does not touch what it can't know: images that you built on SPT, skills copied to Windows, vulnerability data, and
+  file jobs that were installed on their own.
+- `spt-version back` goes back one version, not several.
 - A pack that is made again on the same day from the same commit has the same
   image versions, so the setup keeps the images that are already loaded.
   `spt-pack.sh load` replaces them.
