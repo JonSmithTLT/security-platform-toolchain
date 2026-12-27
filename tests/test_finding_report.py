@@ -1053,3 +1053,114 @@ def test_a_classified_kind_raises_no_rating_not_classified_gap():
     record = finding_report.build_record(_crash("data-race"), where="library")
     codes = {gap["code"] for gap in record["not_known"]}
     assert "RATING_NOT_CLASSIFIED" not in codes
+
+
+# --- project rules: finding-rules.toml applied to a built record ---------------------------------
+
+def _rules_file(tmp_path, text):
+    p = tmp_path / "finding-rules.toml"
+    p.write_text(text, encoding="utf-8")
+    return str(p)
+
+
+def test_a_matched_rule_attaches_a_project_block_and_renders(tmp_path):
+    record = finding_report.build_record(_crash("integer-overflow"), where="library")
+    rules = _rules_file(tmp_path, '''
+[[rule]]
+name = "checksum-wrap"
+match.crash_key = "integer-overflow-key"
+accept = true
+rating = "normal"
+reason_kind = "intentional"
+reason = "the checksum is meant to wrap; not a memory bug"
+ticket = "PROJ-9"
+who = "aisha"
+since = 2026-11-02
+until = 2099-01-01
+''')
+    finding_report.apply_project_rules(record, rules)
+    VALIDATOR.validate(record)  # the project block fits the schema
+    assert record["project"]["accepted"] is True and record["project"]["rating"] == "normal"
+    page = finding_report.render(record)
+    assert "## Project rule" in page
+    assert 'Named "checksum-wrap"' in page and "Accepted and quiet" in page
+    # SPT's own rating is still shown alongside the project rating.
+    assert "SPT's own:" in page
+
+
+def test_an_unsupported_alloc_function_rule_does_not_accept(tmp_path):
+    record = finding_report.build_record(_crash("use-after-free"), where="library")
+    rules = _rules_file(tmp_path, '''
+[[rule]]
+name = "alloc-here"
+match.kind = "use-after-free"
+match.alloc_function = "make_buffer"
+accept = true
+reason_kind = "test-stand-in"
+reason = "a buffer freed early by a backwards test clock is read again; fixed in the test"
+who = "lead"
+since = 2026-11-10
+''')
+    finding_report.apply_project_rules(record, rules)
+    assert record.get("project") is None  # not matched, not accepted on kind alone
+    codes = {g["code"] for g in record["not_known"]}
+    assert "RULE_FIELD_UNSUPPORTED" in codes
+
+
+def test_a_broken_rules_file_is_reported_not_skipped(tmp_path):
+    record = finding_report.build_record(_crash("data-race"), where="library")
+    rules = _rules_file(tmp_path, '''
+[[rule]]
+name = "bad"
+match.kind = "not-a-real-kind"
+reason_kind = "intentional"
+reason = "x"
+who = "a"
+since = 2026-11-02
+''')
+    finding_report.apply_project_rules(record, rules)
+    codes = {g["code"] for g in record["not_known"]}
+    assert "RULE_BROKEN" in codes
+
+
+def test_a_missing_rules_path_named_with_rules_is_a_gap(tmp_path):
+    # --rules naming a file that does not exist must not look like "no rule matched": it is a gap, so a
+    # mistyped path is visible. No project block is attached.
+    record = finding_report.build_record(_crash("data-race"), where="library")
+    finding_report.apply_project_rules(record, str(tmp_path / "finding-rules.toml"))
+    codes = {g["code"] for g in record["not_known"]}
+    assert record.get("project") is None and "RULES_FILE_MISSING" in codes
+
+
+def test_build_runs_under_python_isolated_mode_with_and_without_rules(tmp_path):
+    # The qa-native image runs this script as `python -I finding_report.py build ...`. Isolated mode drops
+    # the script's own directory from sys.path, so a top-level `import finding_rules` would fail there with
+    # ModuleNotFoundError. build/render/answer must stay pure standard library; --rules must still resolve
+    # the sibling module. Exercise the real CLI in a subprocess so a regression is caught in-repo, not only
+    # by the results-site image check.
+    import subprocess
+
+    finding = tmp_path / "finding.json"
+    finding.write_text(json.dumps(_memory_safety()), encoding="utf-8")
+    script = str(ROOT / "commands" / "finding_report.py")
+
+    # (a) without --rules: must run under -I and never touch finding_rules
+    out = subprocess.run([sys.executable, "-I", script, "build", str(finding), "--where", "product",
+                          "--found-by", "fuzzing"], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert "ModuleNotFoundError" not in out.stderr
+    rec = json.loads(out.stdout)
+    assert rec["schema"] == "spt.finding/1" and "project" not in rec
+
+    # (b) with --rules: must resolve finding_rules under -I and attach the project block
+    rules = tmp_path / "finding-rules.toml"
+    rules.write_text(
+        '[[rule]]\nname = "known-oob"\nmatch.kind = "out-of-bounds"\nmatch.access = "write"\n'
+        'rating = "soon"\nreason_kind = "intentional"\nreason = "a bounded scratch write, tracked"\n'
+        'who = "lead"\nsince = 2026-11-02\n', encoding="utf-8")
+    out = subprocess.run([sys.executable, "-I", script, "build", str(finding), "--where", "product",
+                          "--found-by", "fuzzing", "--rules", str(rules)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert "ModuleNotFoundError" not in out.stderr
+    rec = json.loads(out.stdout)
+    assert rec["project"]["name"] == "known-oob" and rec["project"]["rating"] == "soon"
