@@ -1019,7 +1019,7 @@ def _crash(kind: str) -> dict:
 @pytest.mark.parametrize("kind,score", [
     ("data-race", 2), ("lock-order", 1), ("memory-leak", 1), ("integer-overflow", 2),
     ("pointer-overflow", 2), ("bad-shift", 1), ("float-cast", 1), ("function-type", 3),
-    ("index", 2), ("illegal-instruction", 2),
+    ("index", 2), ("illegal-instruction", 2), ("uninitialized", 2), ("misaligned", 1),
 ])
 def test_a_sanitizer_kind_gets_its_own_rule_not_the_generic_two(kind, score):
     bad = finding_report.build_record(_crash(kind), where="library")["scores"]["bad"]
@@ -1028,8 +1028,28 @@ def test_a_sanitizer_kind_gets_its_own_rule_not_the_generic_two(kind, score):
     assert "does not classify" not in bad["why"]         # it is no longer the generic fallback
 
 
+@pytest.mark.parametrize("kind", ["uninitialized", "misaligned"])
+def test_uninitialized_and_misaligned_keep_their_kind_even_with_a_memory_safety_cwe(kind):
+    finding = _crash(kind)
+    finding["cwe"] = ["CWE-908", "CWE-824"]              # broad CWEs that used to fold them into memory-safety
+    record = finding_report.build_record(finding, where="library")
+    assert record["what"]["kind"] == kind               # routed by its own kind, not "memory-safety"
+
+
 def test_an_unclassified_kind_names_itself_and_leaves_the_rating_to_a_person():
-    bad = finding_report.build_record(_crash("some-new-signal"), where="library")["scores"]["bad"]
+    finding = _crash("some-new-signal")
+    finding["message"] = "sample-tool: a brand new kind of complaint"
+    record = finding_report.build_record(finding, where="library")
+    bad = record["scores"]["bad"]
     assert bad["score"] == 2 and bad["basis"] == "guess"
     assert "some-new-signal" in bad["why"]               # point 2: say what it is
+    assert "a brand new kind of complaint" in bad["why"] # pass on what the tool said
     assert "set the rating yourself" in bad["why"]       # and leave the rating to a person
+    codes = {gap["code"] for gap in record["not_known"]}
+    assert "RATING_NOT_CLASSIFIED" in codes              # a gap a site can filter on
+
+
+def test_a_classified_kind_raises_no_rating_not_classified_gap():
+    record = finding_report.build_record(_crash("data-race"), where="library")
+    codes = {gap["code"] for gap in record["not_known"]}
+    assert "RATING_NOT_CLASSIFIED" not in codes

@@ -36,9 +36,17 @@ HUGE_ALLOC_CWE = "CWE-789"
 # crash_report's normalized kinds (its KINDS table) that are a wild read/write, not an arithmetic or logic slip.
 # Kept as exact values so "overflow" does not sweep in integer-overflow or pointer-overflow.
 MEMORY_SAFETY_KINDS = {"out-of-bounds", "use-after-free", "bad-free", "invalid-access", "bad-access",
-                       "null-pointer", "misaligned", "uninitialized"}
+                       "null-pointer"}
+# uninitialized (MSan) and misaligned (UBSan) are not wild reads/writes; _bad gives each its own rule, so
+# they are kept out of the memory-safety family and routed by their kind even when a broad CWE is attached.
+OWN_RULE_KINDS = {"uninitialized", "misaligned"}
 HUGE_ALLOC_KINDS = {"huge-allocation"}
 HANG_KINDS = {"timeout"}
+# Kinds _bad() scores with a reason of their own. Anything else is the unclassified "unknown".
+CLASSIFIED_KINDS = {"arithmetic", "assertion-failure", "abort", "stack-exhaustion", "memory-safety",
+                    "huge-allocation", "hang", "data-race", "lock-order", "memory-leak", "integer-overflow",
+                    "pointer-overflow", "bad-shift", "float-cast", "function-type", "index",
+                    "illegal-instruction", "uninitialized", "misaligned"}
 # Over this many committed bytes, an allocation bug is a real memory bite (medium), not a reserve (low).
 COMMIT_MEDIUM = 512 * 1024 * 1024
 
@@ -247,13 +255,16 @@ def versions_from_answer(answer: dict[str, Any], *, bug_id: str | None = None,
 
 
 def _kind(finding: dict[str, Any], cwe: list[str]) -> str:
+    # Prefer crash_report's normalized kind (its KINDS table), on the finding or in its raw event.
+    raw_event = finding.get("raw") or {}
+    normalized = (finding.get("kind") or raw_event.get("kind") or "").strip().lower()
+    # uninitialized and misaligned have their own rule, so a broad CWE (e.g. CWE-908) does not fold them in.
+    if normalized in OWN_RULE_KINDS:
+        return normalized
     if HUGE_ALLOC_CWE in cwe:
         return "huge-allocation"
     if MEMORY_SAFETY_CWE.intersection(cwe):
         return "memory-safety"
-    # Prefer crash_report's normalized kind (its KINDS table), on the finding or in its raw event.
-    raw_event = finding.get("raw") or {}
-    normalized = (finding.get("kind") or raw_event.get("kind") or "").strip().lower()
     if normalized in HUGE_ALLOC_KINDS:
         return "huge-allocation"
     if normalized in MEMORY_SAFETY_KINDS:
@@ -594,12 +605,22 @@ def _bad(record: dict[str, Any]) -> dict[str, Any]:
     if kind == "illegal-instruction":
         return _scale(2, "an illegal instruction or trap: often a compiler-inserted check firing on purpose, but a "
                       "corrupted code pointer landing on non-code cannot be ruled out from the log", "guess")
-    # Point 2: a useful "unknown". Name the kind, say the worst is not ruled out, and leave the rating open
-    # for a person to set (the report marks a person-set value). The upstream severity label (a fuzzer
-    # calling every crash "high") is deliberately not used; the uncertainty travels as a guess with a gap.
-    return _scale(2, f"a crash of a kind SPT does not classify ({kind or 'unknown'}); memory corruption is not "
-                  "ruled out. Read the raw log and the stack \u2014 if you can tell what it is, set the rating "
-                  "yourself", "guess")
+    if kind == "uninitialized":
+        return _scale(2, "an uninitialized read (a value used before it was set): it can leak stale or secret "
+                      "memory, or make behaviour depend on garbage; worse where the value steers a pointer, a size "
+                      "or an index", "guess")
+    if kind == "misaligned":
+        return _scale(1, "a misaligned access (undefined behaviour): usually harmless on x86-64, but a sign the "
+                      "pointer may be wrong; a safety bug only if the pointer itself is bad", "guess")
+    # Point 2: a useful "unknown". Name the kind, pass on what the tool said, say the worst is not ruled out,
+    # and leave the rating open for a person (the report marks a person-set value). The upstream severity
+    # label (a fuzzer calling every crash "high") is deliberately not used; a RATING_NOT_CLASSIFIED gap and
+    # the BAD_IS_A_GUESS gap carry the uncertainty.
+    said = (what.get("message") or "").strip()
+    heard = f' The tool said: "{said[:160]}".' if said else ""
+    return _scale(2, f"a crash of a kind SPT does not classify ({kind or 'unknown'}).{heard} It could be a memory "
+                  "bug or a benign stop \u2014 memory corruption is not ruled out. Read the raw log and the stack; "
+                  "if you can tell what it is, set the rating yourself", "guess")
 
 
 # "Not in the build" only covers what the program links at load time. A program that loads code at
@@ -771,6 +792,10 @@ def _consequence(record: dict[str, Any]) -> str:
 
 def _gaps(record: dict[str, Any]) -> list[dict[str, Any]]:
     gaps: list[dict[str, Any]] = []
+    if record["what"]["kind"] not in CLASSIFIED_KINDS:
+        gaps.append({"code": "RATING_NOT_CLASSIFIED",
+                     "message": f"SPT does not classify this kind ({record['what']['kind']}); the rating is a "
+                                "guess, left open for a person to set after reading the raw log"})
     mem = (record["what"].get("memory") or {})
     if mem.get("requested_bytes") is not None and mem.get("committed_bytes") is None:
         gaps.append({"code": "MEMORY_NOT_MEASURED", "message": "reserved vs really-used memory was not measured; the request alone can read as worse than it is"})
