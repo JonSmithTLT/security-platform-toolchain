@@ -65,4 +65,5 @@ run empty 20 '.reason | test("target folder is empty")' -e TARGET_REPO=/mnt
 # Offline, an image name cannot be read. The job must say so and leave no list.
 run no-such-target 20 '.reason | test("^syft failed")' -e TARGET_REPO=registry.invalid/none:1
 [[ -z $(find "$work/out/no-such-target/sbom" -type f) ]] || fail "no-such-target: a failed run left a list"
+python3.12 -I tests/one_reader.py "$work/out"
 echo "All sbom checks passed"

@@ -126,7 +126,7 @@ def test_search_uses_the_commit_checked_out_now(projects, tmp_path):
         True, f"src/meter.c:11:    return scale_reading(x);\n[meter at {first}. 1 line.]")
     assert source_http.search(tmp_path, dict(query, commit=second)) == nothing
     failed, text = source_http.search(tmp_path, dict(query, commit=second[:12]))
-    assert not failed and text.startswith("INVALID_REQUEST: ") and "commit is a full lowercase commit ID" in text
+    assert not failed and text.startswith("INVALID_ARGUMENTS: ") and "commit is a full lowercase commit ID" in text
     # The commit of the last line keeps the next page on the same code.
     assert "give the commit from the last line" in source_http.SEARCH_DESCRIPTION
     failed, text = source_http.search(tmp_path, dict(query, commit="0" * 40))
@@ -145,17 +145,17 @@ def test_a_search_without_a_repository(projects, tmp_path):
 
 
 @pytest.mark.parametrize("arguments, code", [
-    (None, "INVALID_REQUEST"),
-    ({"repository": "meter"}, "INVALID_REQUEST"),
-    ({"repository": "..", "query": "x"}, "INVALID_REQUEST"),
-    ({"repository": "../meter", "query": "x"}, "INVALID_REQUEST"),
-    ({"repository": "meter/.git", "query": "x"}, "INVALID_REQUEST"),
-    ({"repository": "meter\n", "query": "x"}, "INVALID_REQUEST"),
-    ({"repository": ["meter"], "query": "x"}, "INVALID_REQUEST"),
-    ({"repository": "meter", "query": "x", "commit": None}, "INVALID_REQUEST"),
-    ({"repository": "meter", "query": "x", "commit": "HEAD"}, "INVALID_REQUEST"),
-    ({"repository": "meter", "query": "x", "commit": "--help"}, "INVALID_REQUEST"),
-    ({"repository": "meter", "query": "x", "repo": "/etc"}, "INVALID_REQUEST"),
+    (None, "INVALID_ARGUMENTS"),
+    ({"repository": "meter"}, "INVALID_ARGUMENTS"),
+    ({"repository": "..", "query": "x"}, "INVALID_ARGUMENTS"),
+    ({"repository": "../meter", "query": "x"}, "INVALID_ARGUMENTS"),
+    ({"repository": "meter/.git", "query": "x"}, "INVALID_ARGUMENTS"),
+    ({"repository": "meter\n", "query": "x"}, "INVALID_ARGUMENTS"),
+    ({"repository": ["meter"], "query": "x"}, "INVALID_ARGUMENTS"),
+    ({"repository": "meter", "query": "x", "commit": None}, "INVALID_ARGUMENTS"),
+    ({"repository": "meter", "query": "x", "commit": "HEAD"}, "INVALID_ARGUMENTS"),
+    ({"repository": "meter", "query": "x", "commit": "--help"}, "INVALID_ARGUMENTS"),
+    ({"repository": "meter", "query": "x", "repo": "/etc"}, "INVALID_ARGUMENTS"),
     ({"repository": "meter", "query": "x", "commit": "a" * 40}, "COMMIT_UNAVAILABLE"),
     ({"repository": "nope", "query": "x"}, "REPOSITORY_UNAVAILABLE"),
     ({"repository": "notes", "query": "x"}, "REPOSITORY_UNAVAILABLE"),
@@ -178,7 +178,7 @@ def test_bad_requests_get_a_stable_code(projects, arguments, code, tool):
 
 def test_a_trace_needs_a_repository(projects):
     for arguments in ({}, {"name": "x"}):
-        assert source_http.search(projects[0], arguments, "trace_source")["error"]["code"] == "INVALID_REQUEST"
+        assert source_http.search(projects[0], arguments, "trace_source")["error"]["code"] == "INVALID_ARGUMENTS"
 
 
 def test_trace_uses_the_commit_checked_out_now(projects, tmp_path):
@@ -194,7 +194,7 @@ def test_trace_uses_the_commit_checked_out_now(projects, tmp_path):
         assert reply["status"] == "ok" and reply["result"]["source"] == {"repository": "meter", "commit": commit}
     # Only the person who runs the server may name a compile database.
     reply = source_http.search(tmp_path, dict(query, compile_commands="/etc/passwd"), "trace_source")
-    assert reply["error"]["code"] == "INVALID_REQUEST"
+    assert reply["error"]["code"] == "INVALID_ARGUMENTS"
     assert "commit checked out now" in source_http.TRACE_DESCRIPTION
 
 
@@ -524,15 +524,15 @@ def test_a_page_ends_where_the_answer_is_full(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("name, arguments, status, code, retry", [
-    ("search_source", b"{", 400, "INVALID_REQUEST", "no"), ("search_source", {"repository": "meter"}, 400, "INVALID_REQUEST", "no"),
+    ("search_source", b"{", 400, "INVALID_ARGUMENTS", "no"), ("search_source", {"repository": "meter"}, 400, "INVALID_ARGUMENTS", "no"),
     ("search_source", {"repository": "nope", "query": "x"}, 404, "REPOSITORY_UNAVAILABLE", "no"),
     ("search_source", {"repository": "meter", "query": "(", "mode": "regex"}, 400, "INVALID_PATTERN", "no"),
     ("search_source", {"repository": "meter", "query": "x", "path": "none.c"}, 404, "PATH_NOT_FOUND", "no"),
-    ("trace_source", {"repository": "meter"}, 400, "INVALID_REQUEST", "no"),
+    ("trace_source", {"repository": "meter"}, 400, "INVALID_ARGUMENTS", "no"),
     ("trace_source", {"repository": "meter", "name": "x", "cursor": "10." + "0" * 64}, 400, "INVALID_CURSOR", "restart"),
-    *(("trace_source", body, 400, "INVALID_REQUEST", "no") for body in (b"[]", b"{", b"null", b'"x"')),
-    *(("list_repositories", body, 400, "INVALID_REQUEST", "no") for body in (b"[]", b"{", b"null")),
-    ("list_repositories", {"x": 1}, 400, "INVALID_REQUEST", "no")])
+    *(("trace_source", body, 400, "INVALID_ARGUMENTS", "no") for body in (b"[]", b"{", b"null", b'"x"')),
+    *(("list_repositories", body, 400, "INVALID_ARGUMENTS", "no") for body in (b"[]", b"{", b"null")),
+    ("list_repositories", {"x": 1}, 400, "INVALID_ARGUMENTS", "no")])
 def test_a_program_gets_a_code_for_a_wrong_question(projects, name, arguments, status, code, retry):
     # As on the server, where a trace runs in a process of its own.
     tracer = source_http.Tracer(projects[0])
@@ -606,7 +606,7 @@ def test_a_trace_runs_in_its_own_process_that_can_end(tracer):
     child.kill()
     child.wait()
     assert tracer(TRACE)["status"] == "ok" and tracer._child is not child
-    assert tracer(dict(TRACE, function="x" * 200_000))["error"]["code"] == "INVALID_REQUEST"
+    assert tracer(dict(TRACE, function="x" * 200_000))["error"]["code"] == "INVALID_ARGUMENTS"
     child = tracer._child
     child.stdin.close()
     assert child.wait(5) == 0   # As when the server is gone.
@@ -799,7 +799,7 @@ def test_wrong_questions_leave_nothing_behind(projects):
     try:
         for number in range(20):
             wrong = dict(TRACE, path=f"none{number}", limit=0)
-            assert tracer(wrong)["error"]["code"] == "INVALID_REQUEST"
+            assert tracer(wrong)["error"]["code"] == "INVALID_ARGUMENTS"
         end = time.monotonic() + 5
         while tracer._works and time.monotonic() < end:
             time.sleep(0.01)
@@ -875,7 +875,7 @@ def error(code):
 def search(root, arguments, tool):
     name = arguments["repository"]
     if arguments.get("name") == "wrong":
-        return error("INVALID_REQUEST")
+        return error("INVALID_ARGUMENTS")
     if name == "small":
         return {"status": "ok", "result": {"parts": parts, "starts": starts}, "error": None}
     if name == "waits" and "large" in parts and parts["large"] < 8:
@@ -931,7 +931,7 @@ def test_a_large_project_goes_on_between_questions_and_holds_up_no_other(slow):
 
 
 def test_a_wrong_question_does_not_stop_the_work(slow):
-    assert slow.ask("large") == "TRACE_NOT_READY" and slow.ask("large", name="wrong") == "INVALID_REQUEST"
+    assert slow.ask("large") == "TRACE_NOT_READY" and slow.ask("large", name="wrong") == "INVALID_ARGUMENTS"
     for _ in range(100):
         if parts(slow)["large"] == 8:
             break
@@ -968,7 +968,7 @@ def test_a_trace_that_fails_when_nobody_waits_is_not_started_again_without_a_wor
 def test_a_wrong_question_before_the_end_of_the_process_hides_nothing(slow):
     assert slow.ask("killed") == "TRACE_NOT_READY"
     child = slow._child
-    assert slow.ask("killed", name="wrong") == "INVALID_REQUEST"
+    assert slow.ask("killed", name="wrong") == "INVALID_ARGUMENTS"
     child.wait(20)
     assert slow.ask("killed") == "TRACE_LIMIT"
 

@@ -382,7 +382,7 @@ def test_failed_call_reports_only_fixed_method_and_latest_checked_page(tmp_path,
 ])
 def test_invalid_settings_do_not_open_a_session(tmp_path, site, monkeypatch, bad):
     monkeypatch.setattr(config, "load", lambda: pytest.fail("unexpected session"))
-    with pytest.raises(config.ReaderError, match="INVALID_ARGUMENT|INVALID_CHECKPOINT"):
+    with pytest.raises(config.ReaderError, match="INVALID_ARGUMENTS|INVALID_CHECKPOINT"):
         service.execute(tmp_path, request(tmp_path, **bad))
     assert not (tmp_path / "state").exists()
 

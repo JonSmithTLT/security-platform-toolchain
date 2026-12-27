@@ -204,11 +204,11 @@ def settings_folder(args) -> Path:
 
 def parse_kinds(text: str) -> tuple[str, ...]:
     names = [name.strip() for name in text.split(",")]
-    require(names and all(names), "INVALID_ARGUMENT", "--kinds must be a comma list without empty names")
+    require(names and all(names), "INVALID_ARGUMENTS", "--kinds must be a comma list without empty names")
     if names == ["all"]:
         return ORDER
     unknown = [name for name in names if name not in FILTERS]
-    require(not unknown, "INVALID_ARGUMENT", "--kinds accepts functions, data-types, strings, globals, memory or all")
+    require(not unknown, "INVALID_ARGUMENTS", "--kinds accepts functions, data-types, strings, globals, memory or all")
     chosen = {kind for name in names for kind in FILTERS[name]}
     return tuple(kind for kind in ORDER if kind in chosen)
 
@@ -223,15 +223,15 @@ def check_options(args) -> tuple[str, ...]:
     ]
     for name, value, low, high in (("--timeout", args.total_seconds, 60, MAX_TOTAL_SECONDS),
                                    ("--analysis-timeout", args.analysis_seconds, 10, MAX_ANALYSIS_SECONDS)):
-        require(value == 0 or low <= value <= high, "INVALID_ARGUMENT",
+        require(value == 0 or low <= value <= high, "INVALID_ARGUMENTS",
                 f"{name} must be 0 for no limit, or between {low} and {high}")
     if args.heap_mb is not None:
         ranges.append(("--heap-mb", args.heap_mb, MIN_HEAP_MB, MAX_HEAP_MB))
     for name, value, low, high in ranges:
-        require(low <= value <= high, "INVALID_ARGUMENT", f"{name} must be between {low} and {high}")
+        require(low <= value <= high, "INVALID_ARGUMENTS", f"{name} must be between {low} and {high}")
     stall = args.stall_function
     require(stall is None or (stall.strip() == stall and 0 < len(stall) <= 200 and stall.isprintable()),
-            "INVALID_ARGUMENT", "--stall-function must be a printable function name")
+            "INVALID_ARGUMENTS", "--stall-function must be a printable function name")
     return parse_kinds(args.kinds)
 
 
@@ -239,22 +239,22 @@ def server_selection(args) -> dict | None:
     """Return the repository, path and revision to export, or None for a local file or project."""
     if args.local_project is not None:
         require(args.file is None and args.repository is None and args.revision is None and args.backend_log is None,
-                "INVALID_ARGUMENT", "give --local-project only with --path, not with a file, --repository, --revision or --backend-log")
-        require(not args.no_analysis, "INVALID_ARGUMENT", "a saved program is never analyzed; leave out --no-analysis")
-        require(args.path is None or routes.file_path(args.path), "INVALID_ARGUMENT",
+                "INVALID_ARGUMENTS", "give --local-project only with --path, not with a file, --repository, --revision or --backend-log")
+        require(not args.no_analysis, "INVALID_ARGUMENTS", "a saved program is never analyzed; leave out --no-analysis")
+        require(args.path is None or routes.file_path(args.path), "INVALID_ARGUMENTS",
                 "--path is not valid; it starts with /, such as /folder/program")
         return None
     chosen = {"repository": args.repository, "program_path": args.path, "revision": args.revision}
     if all(value is None for value in chosen.values()):
-        require(args.file is not None, "INVALID_ARGUMENT",
+        require(args.file is not None, "INVALID_ARGUMENTS",
                 "give a file, or --local-project, or --repository, --path and --revision")
-        require(args.backend_log is None, "INVALID_ARGUMENT", "--backend-log needs --repository")
+        require(args.backend_log is None, "INVALID_ARGUMENTS", "--backend-log needs --repository")
         return None
-    require(args.file is None and None not in chosen.values(), "INVALID_ARGUMENT",
+    require(args.file is None and None not in chosen.values(), "INVALID_ARGUMENTS",
             "give either a file, or --repository, --path and --revision together")
-    require(not args.no_analysis, "INVALID_ARGUMENT", "a saved program is never analyzed; leave out --no-analysis")
+    require(not args.no_analysis, "INVALID_ARGUMENTS", "a saved program is never analyzed; leave out --no-analysis")
     require(routes.leaf(args.repository) and routes.file_path(args.path)
-            and 1 <= args.revision < 2 ** 31, "INVALID_ARGUMENT",
+            and 1 <= args.revision < 2 ** 31, "INVALID_ARGUMENTS",
             "--repository, --path or --revision is not valid; browse shows the exact values")
     return chosen
 
@@ -1601,7 +1601,7 @@ def run(args) -> dict:
                     whole = (output / "manifest.json").exists()
                     known = ExportError("STOPPED", f"{gaps.WHOLE_EXPORT}a signal stopped the run before its check; check-export says what is in it" if whole else
                                         "stopped by a signal; rerun with --resume to continue")
-                if taken and not args.resume and isinstance(exc, ExportError) and exc.code in ("INVALID_ARGUMENT", "PATH_NOT_FOUND"):
+                if taken and not args.resume and isinstance(exc, ExportError) and exc.code in ("INVALID_ARGUMENTS", "PATH_NOT_FOUND"):
                     # The project was the first to know that --path is wrong. As with other bad input, nothing stays.
                     shutil.rmtree(output, ignore_errors=True)
                 elif context["started"] and not watch.finished:
@@ -1958,7 +1958,7 @@ def kept_project(args) -> dict | None:
 
 def take_project(args, root: Path, watch: Watch) -> local_project.Project:
     """Copy the project into the scratch folder. Ghidra never opens the original."""
-    require(not any(part.startswith(".") for part in Path(os.path.abspath(root)).parts), "INVALID_ARGUMENT",
+    require(not any(part.startswith(".") for part in Path(os.path.abspath(root)).parts), "INVALID_ARGUMENTS",
             f"Ghidra opens no project below a folder whose name starts with a dot, such as {escape(str(args.scratch_dir))}; "
             "name another folder with --scratch-dir")
     # An export that has not begun yet has no heartbeat.json. In an empty folder, that file would look like a damaged export.
@@ -2013,7 +2013,7 @@ def _copy_from_project(args, taken: local_project.Project, *, env: dict, root: P
         more = programs["count"] - len(names)
         has = f"it has {', '.join(names)}{f' and {more:,} more' if more else ''}" if names else "it has none"
         if outcome[1] == "NO_PATH":
-            raise ExportError("INVALID_ARGUMENT", f"name the program of the project with --path; {has}")
+            raise ExportError("INVALID_ARGUMENTS", f"name the program of the project with --path; {has}")
         raise ExportError("PATH_NOT_FOUND", f"the project has no program at --path; {has}")
     if not (code == 0 and outcome == ["copied"] and programs and _project_saved(output)) or save_failed(log, offset):
         raise _failed("Ghidra did not finish the copy of the program; see logs/analyzeHeadless.log, then resume", code, log, offset,

@@ -101,6 +101,7 @@ Your repository is not changed: the builds use a copy in the output folder. Subm
 | 0 | Every bug has an answer, also when that is "not fixed" |
 | 3 | An answer with gaps, such as a version that does not build |
 | 1 | No answer. The message says why |
+| 2 | The command is wrong |
 | 130 | You stopped it |
 
 | It says | `verdict` | Meaning |

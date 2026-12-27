@@ -1,0 +1,203 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of spt tasks, and of init and update without --select",
+  "type": "object",
+  "required": [
+    "kind",
+    "available"
+  ],
+  "properties": {
+    "kind": {
+      "enum": [
+        "tasks",
+        "available"
+      ]
+    },
+    "available": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "version",
+          "title",
+          "requires",
+          "bytes"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "requires": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "The parts that it needs, with their exact versions"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "active_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The installed version"
+          },
+          "include": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "What the delivery adds with it"
+          },
+          "reuse": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "What is installed already"
+          },
+          "action": {
+            "enum": [
+              "add",
+              "update",
+              "unchanged",
+              "blocked"
+            ]
+          },
+          "issue": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              }
+            ],
+            "description": "Why it is blocked"
+          }
+        }
+      },
+      "description": "What the delivery offers, by ID. With init and update only version, title, requires and bytes"
+    },
+    "root": {
+      "type": "string",
+      "description": "The folder of the installation"
+    },
+    "revision": {
+      "type": "integer",
+      "description": "Goes up with each change, also with a rollback"
+    },
+    "can_rollback": {
+      "type": "boolean"
+    },
+    "active": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "version",
+          "title",
+          "requires",
+          "path",
+          "guide",
+          "bytes",
+          "sha256"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "requires": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "The parts that it needs, with their exact versions"
+          },
+          "path": {
+            "type": "string",
+            "description": "The folder with its files"
+          },
+          "guide": {
+            "type": "string",
+            "description": "The path of its guide"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The identity of this version, over its list of files"
+          },
+          "next_step": {
+            "type": "string",
+            "description": "A first check, for a person"
+          }
+        }
+      },
+      "description": "What is installed and checked, by ID"
+    },
+    "catalog_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "command": {
+      "enum": [
+        "init",
+        "update",
+        null
+      ],
+      "description": "The command that takes this delivery"
+    },
+    "checks": {
+      "type": "object",
+      "required": [
+        "installed",
+        "incoming",
+        "workloads"
+      ],
+      "properties": {
+        "installed": {
+          "enum": [
+            "verified",
+            null
+          ]
+        },
+        "incoming": {
+          "enum": [
+            "layout_only",
+            null
+          ],
+          "description": "Names and sizes were checked, not the contents"
+        },
+        "workloads": {
+          "const": "not_checked"
+        }
+      }
+    }
+  }
+}

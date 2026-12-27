@@ -15,6 +15,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+
+import one_reader  # noqa: E402
+
 PUBLIC = "registry.internal/security-platform"
 
 FUZZ = """\
@@ -131,6 +135,7 @@ def run(folder, native, qa, *more):
                "--bad", "v1.0", "--releases", "v*", "--build", str(folder / "fuzz-build.sh"), "--build-image", native, "--qa-image", qa,
                "--output", str(folder / "result"), "--json", *more]
     done = subprocess.run(command, stdout=subprocess.PIPE, text=True)
+    one_reader.read(done.stdout)
     return done.returncode, json.loads(done.stdout)
 
 

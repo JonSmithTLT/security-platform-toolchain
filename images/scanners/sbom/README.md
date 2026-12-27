@@ -59,7 +59,8 @@ It also exits 20 when the target folder is empty, as when nothing is mounted, or
 holds a file or folder that the user cannot read, because the list would be
 incomplete. Run it with `--user` as the owner of the files.
 
-- `data.component_count` is in the job report only for `cyclonedx-json`.
+- `data.component_count` is in the job report only for `cyclonedx-json`. It counts what is in the list: the packages,
+  and also each lock file that Syft read them from.
 - Syft says nothing about a lock file that it cannot read, such as a damaged `package-lock.json`. Its
   packages are then missing without a gap.
 - A static library, or a shared library built from one, lists no packages and

@@ -207,7 +207,8 @@ python3.12 -m commands.program_search search 'sensor value' --limit 5
 python3.12 -m commands.program_search evidence 'temperature@0123456789ab#0123456789abcdef'
 ```
 
-The command prints [an answer](answers.md). The module gives Python the plain result, without
+The command prints [an answer](answers.md). For the next page, give every key of its `next` as an option,
+such as `--query=... --limit=5 --cursor=...`. The module gives Python the plain result, without
 the seven keys. It is for code inside SPT and [can change](answers.md#what-stays-the-same):
 
 ```python

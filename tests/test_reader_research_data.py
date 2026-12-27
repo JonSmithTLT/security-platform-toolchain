@@ -210,7 +210,7 @@ def test_what_one_function_touches(monkeypatch):
 def test_field_accesses_refuses_what_it_cannot_mean(given, named, monkeypatch):
     async def work(go, lab):
         result = await go.reader.dispatch("field_accesses", {"program_id": go.first, **given})
-        assert result["error"]["code"] == "INVALID_ARGUMENT"
+        assert result["error"]["code"] == "INVALID_ARGUMENTS"
         assert result["error"].get("argument") == named
     session(monkeypatch, work)
 
@@ -337,7 +337,7 @@ def test_a_number_is_named_by_an_enum_and_back(monkeypatch):
         row, = (await go("find_type", query="gs_big_config"))["rows"]
         assert (row["kind"], row["size"], row["globals"]) == ("struct", 67712, ["g_cfg"])
         result = await go.reader.dispatch("find_type", {"program_ids": [go.first]})
-        assert result["error"]["code"] == "INVALID_ARGUMENT"
+        assert result["error"]["code"] == "INVALID_ARGUMENTS"
     session(monkeypatch, work)
 
 

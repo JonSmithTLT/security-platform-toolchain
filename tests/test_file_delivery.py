@@ -27,15 +27,13 @@ def cli(script, *args, error=None, flags=()):
     proc = subprocess.run([sys.executable, "-I", "-B", *flags, script, *args],
                           text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=20)
     assert not proc.stderr, proc
-    reply = json.loads(proc.stdout)
-    if script != PACK:  # the pack is made with the setup program, which has answers of its own
-        answers.check(reply)
+    reply = answers.check(json.loads(proc.stdout))
     if error:
-        assert proc.returncode and reply["status"] == "error" and reply["result" if script == PACK else "data"] is None
+        assert proc.returncode and reply["status"] == "error" and reply["data"] is None
         assert reply["error"]["code"] == error, reply
     else:
         assert proc.returncode == 0 and reply["status"] == "ok" and reply["error"] is None, reply
-        return reply["result" if script == PACK else "data"]
+        return reply["data"]
 
 
 @pytest.fixture
@@ -52,7 +50,7 @@ def pack(home, sender, role="all"):
     command = SEND if role == "all" else SEND.replace(
         "roles=(report-convert source-diff report-directory file-inventory)", f"roles=({role})")
     bash(home, command, builder=True, delivery=media, receipt=receipt, **sender)
-    result = json.loads(receipt.read_bytes())["result"]
+    result = json.loads(receipt.read_bytes())["data"]
     assert result["sha256"] == digest((media / "catalog.json").read_bytes())
     assert result["start_sha256"] == digest(GUIDE.read_bytes()) == digest((media / "START-HERE.md").read_bytes())
     assert result["runner_sha256"] == digest(RUNNER.read_bytes())
@@ -61,8 +59,8 @@ def pack(home, sender, role="all"):
     assert result["profile_sha256"] == sender["digest"]
     roles = ROLES if role == "all" else {role}
     assert result["tasks"].keys() == roles
-    versions = {name: {"report-directory": 16, "report-convert": 9}.get(name, 6) for name in roles}
-    assert result["versions"] == dict(versions, **{"job-output": 6, "reporting": 4})
+    versions = {name: {"report-directory": 17, "report-convert": 10}.get(name, 7) for name in roles}
+    assert result["versions"] == dict(versions, **{"job-output": 7, "reporting": 5})
     assert result["versions"].keys() == result["component_sha256"].keys()
     return media, receipt, result
 
@@ -96,16 +94,16 @@ def test_command_map_is_scoped_to_approved_task_bytes(tmp_path, sender):
     args = [runner, "--root", root, "--receipt", receipt, "--launcher", media / "spt"]
     assert cli(*args, "list")["commands"].keys() == {"validate"}
     cli(*args, "convert", error="NOT_INSTALLED")
-    cli(*args, "typo", error="USAGE")
+    cli(*args, "typo", error="INVALID_ARGUMENTS")
     original = receipt.read_bytes()
     for field, replacement in [("module", "scripts/check_smoke_job.py"), ("commands", {"check": "sample"}),
                                ("commands", {"validate": "other"}), ("guide", "LICENSE")]:
         altered = json.loads(original)
-        altered["result"]["tasks"]["report-directory"][field] = replacement
+        altered["data"]["tasks"]["report-directory"][field] = replacement
         receipt.write_text(json.dumps(altered))
         cli(*args, "list", error="TRUST_MISMATCH")
     altered = json.loads(original)
-    altered["result"]["tasks"] = {}
+    altered["data"]["tasks"] = {}
     receipt.write_text(json.dumps(altered))
     cli(*args, "list", error="TRUST_MISMATCH")
     receipt.write_bytes(original)
@@ -144,7 +142,7 @@ def test_new_installation_beside_an_earlier_one_leaves_it_usable(tmp_path, sende
     fresh = [media, "--sha256", bundle["sha256"]]
     after = apply(select("init", tmp_path / "new tools", fresh, "report-convert", "source-diff"))["active"]
     assert {name: row["version"] for name, row in after.items()} == {
-        "reporting": 4, "job-output": 6, "report-convert": 9, "source-diff": 6}
+        "reporting": 5, "job-output": 7, "report-convert": 10, "source-diff": 7}
     assert invoke("status", "--root", tmp_path / "old tools")["active"] == before
     # Whoever updates the old root instead changes all of it at once, and can review a rollback.
     changed = apply(select("update", tmp_path / "old tools", fresh, "report-convert"))["active"]
@@ -167,13 +165,13 @@ def test_reopen_without_media_then_detect_damage_in_scope(tmp_path, sender):
     assert selected["mode"] == "installed" and not selected["reporting_versions_checked"]
     assert set(selected["commands"]) == {"convert", "diff"}
     assert all(Path(row["guide"]).is_file() for row in selected["commands"].values())
-    cli(installed, "list", error="USAGE")
+    cli(installed, "list", error="INVALID_ARGUMENTS")
     cli(*args, "validate", "--help", error="NOT_INSTALLED")
     Path(active["source-diff"]["guide"]).write_text("changed")
     cli(*args, "list", error="DAMAGED_STATE")
     cli(*args, "diff", error="DAMAGED_STATE")
     # Input validation can still run for the conversion, before any real wheels are needed.
-    cli(*args, "convert", error="USAGE")
+    cli(*args, "convert", error="INVALID_ARGUMENTS")
     launcher.write_text("changed")
     cli(*args, "list", error="TRUST_MISMATCH")
 
@@ -196,7 +194,7 @@ def test_independent_receipt_only_adds_the_reviewed_file_job(tmp_path, sender):
     step = 'set -euo pipefail\nspt=(python3.12 -I "$launcher")\n' + PREVIEW
     # Verify identity disagreement stops before any selection change.
     altered = json.loads(added_receipt.read_bytes())
-    altered["result"]["component_sha256"]["job-output"] = "0" * 64
+    altered["data"]["component_sha256"]["job-output"] = "0" * 64
     (tmp_path / "added.json").write_text(json.dumps(altered))
     bash(tmp_path, step, failure=True, **options)
     assert not (tmp_path / "add.json").exists()
@@ -210,7 +208,7 @@ def test_independent_receipt_only_adds_the_reviewed_file_job(tmp_path, sender):
     args = [runner, "--root", root, "--launcher", launcher, "--receipt"]
     assert set(cli(*args, receipt, "list")["commands"]) == {"convert"}
     assert set(cli(*args, added_receipt, "list")["commands"]) == {"inventory", "verify"}
-    plan = json.loads((tmp_path / "add.json").read_bytes())["result"]["plan_sha256"]
+    plan = json.loads((tmp_path / "add.json").read_bytes())["data"]["plan_sha256"]
     invoke(*select("update", root, [target, "--sha256", approved["sha256"]], "file-inventory"),
            "--apply", plan, error="STALE_PLAN")
     assert apply(["rollback", "--root", root])["active"] == before
@@ -237,7 +235,7 @@ def test_reject_no_task_bad_profile_and_existing_destination(tmp_path, sender):
 def test_guide_stops_before_launch_for_missing_receipt_digest(tmp_path, sender, field):
     media, receipt, _ = pack(tmp_path, sender, "source-diff")
     data = json.loads(receipt.read_bytes())
-    del data["result"][field]
+    del data["data"][field]
     receipt.write_text(json.dumps(data))
     (media / "spt").write_text("open('unexpected', 'w').close()")
     bash(tmp_path, DISCOVER, failure=True, media=media, receipt=receipt)
@@ -248,8 +246,8 @@ def test_cli_rejects_link_loop_blank_and_missing_validation_before_writing(tmp_p
     out = tmp_path / "job"
     link = tmp_path / "loop"
     link.symlink_to(link)
-    for source, reason in [(link, "UNSAFE_PATH"), ("   ", "USAGE")]:
+    for source, reason in [(link, "UNSAFE_PATH"), ("   ", "INVALID_ARGUMENTS")]:
         cli(RUNNER, "diff", "--input", source, "--artifacts", out, error=reason)
-    cli(RUNNER, "diff", "--input", "one", "--input", "two", "--artifacts", out, error="USAGE")
+    cli(RUNNER, "diff", "--input", "one", "--input", "two", "--artifacts", out, error="INVALID_ARGUMENTS")
     cli(RUNNER, "diff", "--input", tmp_path / "files", "--artifacts", out, flags=["-S"], error="RUNTIME")
     assert not out.exists()

@@ -1014,7 +1014,7 @@ def test_bad_requests_and_limits_have_stable_codes(port, tmp_path, monkeypatch):
                     dict(function="f", kinds="all"), dict(name="a", kinds="writes"), dict(name="a", limit=0),
                     dict(name="a", limit=21), dict(name="a", limit=True), dict(name="a", path="../x"),
                     dict(name="a", compile_commands=str(tmp_path / "none.json"))):
-        assert trace(port, **request) == source_trace._error("INVALID_REQUEST"), request
+        assert trace(port, **request) == source_trace._error("INVALID_ARGUMENTS"), request
     root, commit = port
     assert trace((root, "0" * 40), name="g")["error"]["code"] == "COMMIT_UNAVAILABLE"
     assert trace((tmp_path / "no", commit), name="g")["error"]["code"] == "REPOSITORY_UNAVAILABLE"
@@ -1568,7 +1568,7 @@ def test_the_command_line_prints_one_answer(port):
     asked = {"repository": "app", "commit": commit, "name": "drops"}
     assert answers.check(json.loads(done.stdout)) == source_answer.traced(source_trace.trace_source(root, **asked), asked)
     done = subprocess.run([*command, "--name", "a", "--name", "b"], cwd=ROOT, capture_output=True, text=True, timeout=60)
-    assert done.returncode == 1 and json.loads(done.stdout) == source_answer.traced(source_trace._error("INVALID_REQUEST"), {})
+    assert done.returncode == 1 and json.loads(done.stdout) == source_answer.traced(source_trace._error("INVALID_ARGUMENTS"), {})
 
 
 # ---------------------------------------------------------------- what a build says about #if

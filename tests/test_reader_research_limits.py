@@ -1272,7 +1272,7 @@ def test_the_mcp_server_gets_a_larger_heap(monkeypatch, tmp_path):
     assert asked == [2048, 512, 32768]
     monkeypatch.setattr(config, "load", lambda: pytest.fail("unexpected startup"))
     for size in ("511", "32769", "0", "-1"):
-        with pytest.raises(ReaderError, match="^INVALID_ARGUMENT$"):
+        with pytest.raises(ReaderError, match="^INVALID_ARGUMENTS$"):
             asyncio.run(service.run(tmp_path, parsed("mcp", "--heap-mb", size)))
 
 

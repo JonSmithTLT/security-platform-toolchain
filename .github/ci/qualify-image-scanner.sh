@@ -181,4 +181,5 @@ run bad-limit 20 "$findings" '(.reason | test("IMAGE_SCAN_DB_MAX_AGE_DAYS must b
     IMAGE_SCAN_DB_MAX_AGE_DAYS=ninety
 run no-database 20 "$findings" '(.reason | test("database is missing")) and (has("grype_db_built") | not)' \
     GRYPE_DB_CACHE_DIR=/workspace
+python3.12 -I tests/one_reader.py "$work/out"
 echo "All image-scanner checks passed"

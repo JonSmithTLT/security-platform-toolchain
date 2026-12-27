@@ -464,7 +464,7 @@ async def _fields_like(call, handle, wanted):
 # find_type
 
 async def _find_type(call, *, program_ids, query=None, value=None, cursor=None):
-    require(query is not None or value is not None, "INVALID_ARGUMENT")
+    require(query is not None or value is not None, "INVALID_ARGUMENTS")
     number, rows, searched = None if value is None else int(value, 0), [], []
     for handle in program_ids:
         label = await call.program(handle)
@@ -647,7 +647,7 @@ def _uses(operands, number):
 
 async def _find_number(call, *, program_id, value, function=None, scope="all", cursor=None):
     label, number, rows = await call.program(program_id), int(value, 0), []
-    require(-(1 << 63) <= number < 1 << 64, "INVALID_ARGUMENT")
+    require(-(1 << 63) <= number < 1 << 64, "INVALID_ARGUMENTS")
     kept, entry, candidates = call.cache(program_id).setdefault("numbers", {}), None, []
     searched, seen = {"program": label, "forms": []}, set()
     if function is not None:

@@ -279,7 +279,7 @@ verified reader pair and its matching request. Start again without a cursor.
 
 | Code | Action |
 |---|---|
-| `INVALID_REQUEST` | Check input types, exact IDs, query text and count, mode, flags, path and page limit (1–20, default 5). |
+| `INVALID_ARGUMENTS` | Check input types, exact IDs, query text and count, mode, flags, path and page limit (1–20, default 5). |
 | `INVALID_PATTERN` | Fix the regular expression, or search with `--mode literal`. |
 | `PATTERN_TOO_COMPLEX` | Use fewer or smaller `{m,n}` repeats and no backreferences. A pattern that needs too much memory on some files can also pass on a narrower path. Or search with `--mode literal`. |
 | `INVALID_CURSOR` | Start again after changing any input, including page size. |
