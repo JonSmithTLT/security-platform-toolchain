@@ -829,6 +829,17 @@ def test_where_says_plainly_when_no_source():
     assert "No source or decompilation attached" in finding_report.render(record)
 
 
+def test_render_does_not_crash_when_the_place_is_null():
+    # A crash in a program built without a sanitizer (SIGABRT/SIGFPE/SIGSEGV) often has no place, so
+    # the record's what.location is present but null. render (and build/answer/the store) must not trip on it.
+    finding = {"what": "the program aborted", "raw": {"tool": "none", "kind": "abort"},
+               "location": None, "evidence": None}
+    record = finding_report.score(finding_report.build_record(finding, where="product"))
+    assert record["what"]["location"] is None                 # the null place is kept, not invented
+    out = finding_report.render(record)                        # must not raise
+    assert isinstance(out, str) and out.strip()
+
+
 def test_memory_is_one_unit_and_consequence_first():
     finding = {
         "id": "crash-ha2", "title": "Huge memory request", "cwe": ["CWE-789"], "severity": "high",
