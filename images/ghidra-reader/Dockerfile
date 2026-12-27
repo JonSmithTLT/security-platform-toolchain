@@ -27,6 +27,7 @@ RUN --mount=type=bind,from=inputs,source=/,target=/stage,ro \
 
 WORKDIR /opt/spt
 COPY app/ /opt/spt/
+RUN /opt/reader/bin/python -B -c 'from commands.ghidra_reader import runtime; runtime.compile_finder()'
 ENV HOME=/tmp/spt
 USER 1001:1001
 ENTRYPOINT ["/opt/reader/bin/python", "-m", "commands.ghidra_reader"]

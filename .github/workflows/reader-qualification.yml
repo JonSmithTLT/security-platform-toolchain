@@ -41,6 +41,7 @@ on:
       - docs/tasks/ghidra-*.md
       - docs/tasks/linux-container-access.md
       - tests/containers/local_session.py
+      - tests/containers/CheckTypeFinder.java
       - tests/containers/caught.cc
       - tests/containers/misread.c
       - tests/containers/read_twice.c
