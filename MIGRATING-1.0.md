@@ -749,7 +749,7 @@ finish running exports with the old image first.
 | Python on the receiving machine | CPython 3.11 | CPython 3.12. Setup with another version stops with the error code `PYTHON` and writes nothing |
 | glibc on the receiving machine | 2.17 or newer | 2.28 or newer, such as Rocky Linux 8 |
 | `reporting` | Revision 1 or 2 | Revision 3, with wheels for 3.12 |
-| File job components | Need `reporting` 1 or 2 | Each has a higher revision (`report-directory` 13, `report-convert` 5, the others 4) and needs `reporting` 3 |
+| File job components | Need `reporting` 1 or 2 | Each has a higher revision (`report-directory` 14, `report-convert` 5, the others 4) and needs `reporting` 3 |
 | `documents`, `qa-checks`, `candidate-lookup`, `saved-jobs`, `source-search`, `ghidra-reader`, `frontend-build`, `frontend-browser`, `runtime-wheels`, `research-wheels`, `rag-wheels` | Components of their own | Gone. The images travel in the [SPT pack](docs/tasks/testing-pack.md) |
 | Type of `.md`, `.rst` and `.js` files in a `manifest.json` | Depended on the Python version and the machine | Always `text/markdown`, `text/x-rst` and `text/javascript` |
 
@@ -877,7 +877,7 @@ the scans and the file jobs are as before.
 | `doctor` of `qa-native` and `qa-protocol` | The facts at the top | In `data` |
 | `qa_protocol_target.py` if the report of the fuzzer cannot be read | Exit code 0 | Exit code 1 and the error `REPORT_UNREADABLE` |
 | `file_jobs.py validate` of a job of rc.2 | | Needs `report-directory` 13 |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 5, `report-directory` 13. `spt update` offers both |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 5, `report-directory` 14. `spt update` offers both |
 
 HTTP status codes and the other exit codes are as before.
 
