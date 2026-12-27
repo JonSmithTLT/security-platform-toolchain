@@ -484,8 +484,24 @@ async def _field_rows(call, handle, found, opened, rows):
             elif one.use == "passed" and around and library and (not passed or await bases.is_struct(one.base)):
                 # Such as a copy of the struct around the field with memcpy.
                 rows.add(entry, around, known[0], one.base, one.site, _handed(one, callee), possible=True, **named)
+    if found.item is not None and not call.unfinished:
+        await _stores(call, handle, found, looked, rows)
     rows.settle()
     return len(looked)
+
+
+async def _stores(call, handle, found, looked, rows):
+    """Add the instructions that write to the field, for functions whose p-code shows no write.
+
+    Ghidra leaves out code that it takes for unreachable, such as what depends on a local variable that a call fills.
+    """
+    written = {one["entry"] for one in rows.rows.values() if "write" in one["kinds"]}
+    refs = await _refs(call, handle, range(found.address, found.address + min(found.field.size, SPAN)))
+    stores = [one for all_ in refs.values() for one in all_ if _kind(one["type"]) in ("write", "rmw") and "from_function" in one]
+    for site, user in (await _users(call, handle, stores)).items():
+        if type(user) is dict and _entry(user) in looked - written:
+            rows.add(_entry(user), found.field.path, "direct", ("global",), site, "write", possible=True,
+                     **({"shares_bytes": True} if ":" in found.field.type else {}))
 
 
 async def _starts(call, handle, found, one, known, callee, levels, types):

@@ -112,6 +112,16 @@ says so with `pointer_accesses_not_complete`. These accesses are missing:
 - in code that is in no function. If such code uses the address, `unknown`
   has `no_function_at_address`.
 
+**To know who writes a field, trust an export more.** Ghidra's form of the
+code sometimes shows a write that is only an old copy coming back. For its
+[`global_access`](ghidra-verbose-export.md) rows, the export then looks at the
+instructions. The live tool gives such a row `possible`, and also one for a
+store that Ghidra left out of its C. If you ask with `function`, such a store
+has no row. Without `possible`, one write in the
+exports of two C servers was wrong, and three in the live tool's reading of
+the same code. The exports missed no store to a fixed address. An export made
+before 1.0.0-rc.1 has many wrong writes, so make it again.
+
 `base_type_unclear` counts the accesses of one function through pointers
 without a structure type. If it is large, give the parameters their types
 in Ghidra, save and open the new revision. The tool reads x86-64 programs

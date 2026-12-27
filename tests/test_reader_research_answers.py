@@ -419,6 +419,26 @@ def test_a_pointer_from_behind_the_struct_does_not_stop_the_answer(monkeypatch):
     session(monkeypatch, work, app=app)
 
 
+def test_a_store_that_the_p_code_leaves_out_is_possible(monkeypatch):
+    # Ghidra drops code that it takes for unreachable. The instruction still has its reference.
+    app = pair([("g_node", 16, "node")], pointers=[(0x2000, 0x5008, "WRITE")])
+    body(app, "00002000 reg:0:4 = COPY ram:5008:4")
+
+    async def work(go, lab):
+        found = await go("field_accesses", field="g_node.count")
+        assert seen(found, "function", "kind", "possible") == {("touch", "read", None), ("touch", "write", True)}
+    session(monkeypatch, work, app=app)
+
+
+def test_a_copy_that_comes_back_is_only_a_possible_write(monkeypatch):
+    app = pair([("g_node", 16, "node")], pointers=[(0x2000, 0x5008, "READ")])
+    body(app, "00002000 uniq:100:4 = COPY ram:5008:4", "00002000 ram:5008:4 = COPY uniq:100:4")
+
+    async def work(go, lab):
+        assert seen(await go("field_accesses", field="g_node.count"), "kind", "possible") == {("read", None), ("write", True)}
+    session(monkeypatch, work, app=app)
+
+
 def test_a_pointer_into_a_table_can_be_any_element(monkeypatch):
     async def work(go, lab):
         assert seen(await go("field_accesses", field="g_nodes[2].count"), "path", "possible") == {("g_nodes[2].count", True)}

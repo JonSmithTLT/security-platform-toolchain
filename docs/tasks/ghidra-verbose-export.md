@@ -343,8 +343,10 @@ jq -c 'select(.path == "net.backup.port") | [.function_name, .access_kind, .meth
 | `data` | No function: another global has the address as its initial value. |
 
 `possible` is true when this is one of several places that the pointer
-can have, or when the code does not show which field it is. `others` is
-true when the pointer can also have a place that is not known or not in a
+can have, or when the code does not show which field it is. It is also
+true for a write that seems to put back the value that was there, when no
+instruction stores there but the function has an address in that global.
+`others` is true when the pointer can also have a place that is not known or not in a
 global, such as a local variable or new memory. In a path, `[*]` is an
 element that the code chooses. `offset` and `width` are the bytes of the
 field that the function uses. For a chosen element they are the bytes of
