@@ -50,9 +50,6 @@ built yet is in [Future Work](FUTURE_WORK.md).
 
 ## Ghidra
 
-- In a Ghidra export of a program that the linker of Rocky 8 made, a function's
-  `memory.addresses` leaves out the texts and constants that the function passes on.
-  Its `strings`, the references of each text and the search have them.
 - Python scripts do not run. They need PyGhidra, which the image does not have.
 - The [reader qualification job](docs/ci.md#reader-qualification) loads the
   image into an empty store, imports a local example and reads and exports a

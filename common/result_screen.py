@@ -327,9 +327,10 @@ class Progress:
             coming += [paint(f"  {sign('next')} {cut(name, width() - 5)}", "dim") for name in self.plan]
             if len(coming) + 2 > ui.size(sys.stderr).lines:
                 coming = []
-            # The cursor goes back up to the line of this step, so that the next one is drawn over all of it.
+            # The cursor goes back up to the start of this step's line, so that the next one is drawn over all of it, also
+            # after the window got narrower and lines wrapped.
             with contextlib.suppress(OSError):
-                SCREEN.draw("\r\x1b[J" + "\n".join([self.line("spin", "accent", ("bold",)), *coming]) + (f"\x1b[{len(coming)}A" if coming else ""))
+                SCREEN.draw("\r\x1b[J" + "\n".join([self.line("spin", "accent", ("bold",)), *coming]) + (f"\x1b[{len(coming)}A" if coming else "") + "\r")
 
     def end(self, good=True):
         """good says whether the command went on or ended well. An error in this step or an earlier one says more."""

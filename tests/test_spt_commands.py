@@ -61,4 +61,4 @@ def test_reachability_answers_through_the_launcher(tmp_path):
     crash = tmp_path / "crash.bin"
     crash.write_bytes(b"x")
     done = run("reachability", "--json", "--cases", str(crash), "--run", "true {input}", "--output", str(tmp_path / "out"))
-    assert done.returncode == 0 and '"spt.reachability/1"' in done.stdout and '"no_path_found"' in done.stdout, done
+    assert done.returncode == 0 and '"spt.reachability/2"' in done.stdout and '"no_path_found"' in done.stdout, done

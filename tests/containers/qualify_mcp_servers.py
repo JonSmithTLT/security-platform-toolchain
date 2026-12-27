@@ -8,6 +8,7 @@ first. No step after setup.py starts or restarts a server: that is what this che
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import shlex
@@ -26,6 +27,7 @@ import httpx  # noqa: E402
 from mcp import ClientSession  # noqa: E402
 from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
 
+from commands import ghidra_sqlite  # noqa: E402
 from containers import every_tool, export_sample  # noqa: E402
 from tests import answers  # noqa: E402
 
@@ -224,6 +226,22 @@ def main():
         hits = asyncio.run(http("/v1/search", {"query": "readSensorValue", "kind": "function"}))["hits"]
         assert (codes["cut"], hits[0]["name"]) == ("EXPORT_LESS_ANALYZED", "readSensorValue"), (codes, hits)
         print("PASS export cut short: refused by name, and the functions are still found")
+        # A later export that is only its SQLite file takes the place of the first one.
+        whole = export_sample.export(work / "file", [{**row, "decompiled": {**row["decompiled"], "c": row["decompiled"]["c"] + "/* later */"}}
+                                                     if row["name"] == "readSensorValue" else row for row in every_tool.RECORDS],
+                                     created="2027-01-03T00:00:00Z")
+        ghidra_sqlite.save(work / "export.sqlite", whole)
+        (exports / "file").mkdir()
+        (work / "export.sqlite").rename(exports / "file/export.sqlite")
+        snapshot = hashlib.sha256((whole / "manifest.json").read_bytes()).hexdigest()
+        end = time.monotonic() + 60
+        while snapshot not in (held := [entry.get("snapshot") for entry in asyncio.run(http("/v1/status", {}))["collections"]]):
+            assert time.monotonic() < end, f"the export in a SQLite file was not indexed: {held}"
+            time.sleep(1)
+        hit = asyncio.run(http("/v1/search", {"query": "readSensorValue", "kind": "function"}))["hits"][0]
+        found = asyncio.run(http("/v1/evidence", {"evidence": hit["evidence"]}))
+        assert found["source"]["snapshot"] == snapshot and "/* later */" in json.dumps(found), found
+        print("PASS SQLite file alone: indexed, and the evidence names its export")
     except BaseException:
         subprocess.run([*compose, "logs", "--tail", "40"], check=False)
         raise

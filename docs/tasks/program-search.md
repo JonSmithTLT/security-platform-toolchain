@@ -97,6 +97,7 @@ be read with `field`, a long one in parts. For the next page, send the arguments
 | `NOT_CHECKED` | Nobody checked the whole export of this program, see below |
 | `LINKS_LEFT_OUT` | The links took too long |
 | `C_MISSING`, `C_UNUSABLE`, `C_PARTIAL`, `C_IN_DOUBT`, `RECORD_CUT`, `FUNCTION_NOT_EXPORTED` | Only in the evidence: this function can't be relied on in full, and `trust` says why |
+| `C_FROM_EARLIER_EXPORT` | Only in the evidence: the field `earlier.c` is from an older export than the one that `source` names |
 | `RECORD_NOT_EXPORTED` | Only in the evidence: Ghidra did not finish this data type, string or global |
 | `NOT_JUDGED` | Only in the evidence: the record lacks what is needed to judge its C |
 
@@ -115,10 +116,14 @@ found nothing against the C, but it can still be wrong. With the grade `good`, t
 whole and `text` says what to look out for. Code that Ghidra did not read after a call that
 seems never to return is only named in the evidence.
 [What the grades mean](ghidra-verbose-export.md#see-what-an-export-really-contains).
+If a newer export lost the C that an earlier one had, the evidence has `earlier_c`, and the field `earlier.c` has the old C.
 A search for an address where the program has a function that Ghidra did not find says so
 with the gap `FUNCTION_NOT_DETECTED`, and `not_found_by_ghidra` has its size. A program that an older version indexed gets the full check when
 it is imported again. Until then each function is judged alone, so one that ends too early
 is not noticed. The search and the evidence say that with the gap `NOT_CHECKED`.
+
+An export can lie in the exports folder as its JSON files, as its [`export.sqlite`](ghidra-sqlite.md) alone, or as both.
+`snapshot` in the evidence and in `collection_status` names the export that the index has: the SHA-256 of its manifest.
 
 Decompiled code is Ghidra's reading of the binary, and a name can be a person's
 guess. Cite the program, its revision and the address, or the repository, its

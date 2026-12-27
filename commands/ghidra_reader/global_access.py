@@ -13,6 +13,8 @@ import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, replace
 
+from .elf_symbols import CONSTANTS
+
 FORMAT = "spt.ghidra-global-access/1-draft"
 PATH = "derived/global_access-00001.jsonl"
 # A value that can point at more places than this is treated as not known.
@@ -317,6 +319,8 @@ class Join:
         self.tables: dict[int, tuple[int, int]] = {}
         self.blocks = [(number(block["start"]), number(block["end"]), block["execute"]) for block in blocks or ()
                        if block["loaded"]]
+        # Sections for constants that can be executed. rows() takes them for data if no function is in them.
+        self.constants = {number(block["start"]) for block in blocks or () if CONSTANTS.fullmatch(block.get("name", ""))}
         # The export gives the place of a global as a signed number of 64 bits. A kernel is in the upper half.
         # The part of the upper half that the program uses, with room for an index that starts before or ends after it.
         upper = [(start, end) for start, end, _ in self.blocks if start is not None and end is not None and end >> 63 == 1]
@@ -471,6 +475,10 @@ class Join:
                 for index, value in enumerate(table["values"]):
                     if value:
                         self.pointers.setdefault(start + index * step, value)
+        entries = sorted(at for entry in self.functions if "::" not in entry and (at := number(entry)) is not None)
+        self.blocks = [(start, end, code and not (start in self.constants
+                                                  and bisect.bisect_left(entries, start) == bisect.bisect_right(entries, end)))
+                       for start, end, code in self.blocks]
         self.stored = sorted(self.pointers)
         self.flow = Flow(self, tick)
         return _Rows(self, self.flow, tick).all()
