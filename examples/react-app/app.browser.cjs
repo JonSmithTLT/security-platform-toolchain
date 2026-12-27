@@ -1,10 +1,12 @@
 // The built app in both browsers. The tests answer its requests, so it needs no server of its own.
 const { test, expect } = require("@playwright/test");
 
+let parts;
+
 test.beforeEach(async ({ page }) => {
-  const parts = [
+  parts = [
     { name: "Bolt", stock: 4 },
-    { name: "Gear", stock: 9 },
+    { name: "Gear", stock: 9, needs: ["Bolt"] },
   ];
   await page.route("**/api/parts", (route) => {
     if (route.request().method() === "POST") parts.push(route.request().postDataJSON());
@@ -42,4 +44,46 @@ test("add a part and open its page", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 2 })).toHaveText("Gear, 9 in stock");
   await page.reload();
   await expect(page.getByRole("heading", { level: 2 })).toHaveText("Gear, 9 in stock");
+});
+
+test("the overview sorts, filters, draws the stock and links the parts", async ({ page }) => {
+  const problems = [];
+  page.on("console", (message) => message.type() === "error" && problems.push(message.text()));
+  page.on("pageerror", (error) => problems.push(String(error)));
+  await page.goto("/");
+  await page.getByRole("link", { name: "Overview" }).click();
+  const names = page.locator("tbody td:first-child");
+  await expect(names).toHaveText(["Bolt", "Gear"]);
+  await page.getByRole("button", { name: "In stock" }).click();
+  await expect(names).toHaveText(["Gear", "Bolt"]);
+  await page.getByLabel("Filter").fill("bol");
+  await expect(names).toHaveText(["Bolt"]);
+
+  const bars = page.getByRole("region", { name: "Stock" }).locator(".recharts-bar-rectangle path");
+  await expect(bars).toHaveCount(2);
+  const [bolt, gear] = await bars.evaluateAll((all) => all.map((bar) => bar.getBBox().height));
+  expect(gear / bolt).toBeCloseTo(9 / 4, 1);
+
+  const node = (name) => page.locator(`.react-flow__node[data-id="${name}"]`);
+  await expect(page.locator(".react-flow__edge-path")).toHaveCount(1);
+  const place = async (name) => (await node(name).boundingBox()).y;
+  expect(await place("Gear")).toBeLessThan(await place("Bolt"));
+  await expect(node("Bolt")).toHaveCSS("border-top-width", "1px");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(node("Bolt")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await node("Bolt").scrollIntoViewIfNeeded();
+  const before = await node("Bolt").boundingBox();
+  await page.mouse.move(before.x + 20, before.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(before.x + 120, before.y + 10, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await node("Bolt").boundingBox()).x - before.x).toBeGreaterThan(50);
+
+  // New data from the server reaches the table and the graph.
+  parts.push({ name: "Nut", stock: 1, needs: ["Bolt"] });
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await page.getByLabel("Filter").fill("");
+  await expect(names).toHaveCount(3);
+  await expect(page.locator(".react-flow__node")).toHaveCount(3);
+  expect(problems).toEqual([]);
 });

@@ -269,8 +269,9 @@ must start. It publishes no images or archives.
 
 The sender also takes a [TypeScript and Tailwind app](../examples/react-app/) through both
 images: types, lint, unit tests, build, and browser tests in Chromium and Firefox. One of its
-tests loads every package that an app can import, so a package without types fails here. The
-app is then built without the Tailwind plugin, and the browser tests must notice.
+tests loads every package that an app can import, so a package without types fails here. The browser tests also sort and
+filter a table, compare the bars of a chart, and drag a node of a graph. A small app with the lockfile of SPT 1.0 must
+still build. The first app is then built without the Tailwind plugin, and the browser tests must notice.
 
 To repeat, select **Actions → Frontend qualification → Run workflow**.
 The CI helper needs `RUNNER_TEMP` shared between its `send` and `receive`
@@ -466,7 +467,9 @@ python3 .github/ci/check_component_versions.py origin/main
 
 For a pull request into another branch, name that branch too. `requires` in the catalog names exact versions, so a new version of
 `job-output` or `reporting` needs new versions of the components that use it. `reporting` carries the checksum of
-`requirements/py312/core-python.lock`, so each update of that lock changes it. Change the numbers in `tests/test_file_delivery.py` too.
+`requirements/py312/core-python.lock`, so each update of that lock changes it. Change the numbers in `tests/test_file_delivery.py` too,
+and in [file jobs](tasks/file-jobs.md), [the reporting component](tasks/reporting-component.md) and `MIGRATING-2.0.md`. No test finds an
+old number in every line of those pages.
 
 ## Maintaining the checks
 

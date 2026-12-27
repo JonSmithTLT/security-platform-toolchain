@@ -63,8 +63,8 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `run-secrets`, `run-sbom`, `run-osv-scanner` and `run-image-scanner` with a word after them, such as a mistyped option | It was ignored | Exit code 20 with `INVALID_ARGUMENTS`, and nothing is scanned |
 | The next page of `program_search search` and `evidence` | The question as a word | The question as a word, or as `--query` or `--evidence`, so that `next` can be sent as options |
 | `check_runtime_mounts.py`, `qualify_frontend.py`, `examples/frontend-browser-smoke/run.cjs` and `common/spt_export.py` | `status`, `result`, `error` | The seven keys, and codes in capitals, such as `MISSING_BROWSER` |
-| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 17, `job-output` 7 and `reporting` 5 |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 10, `report-directory` 17, `reporting` 5, and the others 7. `spt update` offers them |
+| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 18, `job-output` 8 and `reporting` 6 |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 11, `report-directory` 18, `reporting` 6, and the others 8. `spt update` offers them |
 | Files of an export | JSON | The same, and also `export.sqlite` with its checksum. `--no-sqlite` leaves them out |
 
 HTTP status codes and the other exit codes are as before.
@@ -101,6 +101,66 @@ What a caller must do:
   an `ok` reply holds one page of fields. To read it all, follow
   `next` until it is null. See
   [compare data in two saved programs](docs/tasks/ghidra-data.md#more-than-256-fields).
+
+## Frontend packages
+
+**An app from 1.0 installs and builds as before.** The image `frontend-node-toolchain` has the package versions of 1.0 and the
+new ones, and your `package-lock.json` decides. When you want the new ones,
+[take the new lockfile](docs/tasks/frontend-develop.md#move-an-app-to-newer-packages). If a script copies
+`/opt/spt-frontend/package/package-lock.json` out of the image, it gets the new ones right away. Let it copy
+`package-lock-1.0.json` until the app has moved.
+
+| Package | 1.0 | 2.0 | Change in your app |
+|---|---|---|---|
+| `@xyflow/react` (React Flow) | 12.10.2 | 13.1.0 | [Yes](#react-flow-13) |
+| `@tanstack/react-table` | 8.21.3 | 9.3.3 | [Yes](#react-table-9) |
+| `@hookform/resolvers` | 5.2.2 | 7.0.24 | None for Zod. The other resolvers were not tried. Their libraries need the versions in its `peerDependencies` |
+| `react-hook-form`, `@tanstack/react-query`, `@tanstack/react-virtual`, `react-resizable-panels`, `msw` | | Minor updates | None |
+| `typescript` | 5.9.3 | 5.9.3 | None. TypeScript 7 waits: `typescript-eslint` refuses to run with it, and `openapi-typescript` accepts only 5 |
+
+The [sample app](examples/react-app/src/Overview.tsx) has a table, a chart and a graph with the new versions.
+
+### React Flow 13
+
+`npm run typecheck` finds what has another name. It does not find the last four rows, so look at the graph too.
+
+| 1.0 | 2.0 |
+|---|---|
+| `applyNodeChanges(changes, nodes)`, `applyEdgeChanges(changes, edges)` | `changes.applyTo(nodes)`, `changes.applyTo(edges)` |
+| Type `NodeChange[]` or `EdgeChange[]` of a handler | `NodeChangeset` or `EdgeChangeset` |
+| `useStore`, `useStoreApi` | A hook for each part, such as `useNodesStore`, and `useReactFlowStoreApi` |
+| `useHandleConnections` | `useNodeConnections` |
+| The graph is light unless you set `colorMode` | It follows the page or the system, so it turns dark on a dark desktop. `forceColorMode="light"` keeps it light |
+| Its CSS is imported anywhere | Its CSS is in the layer `xyflow`. With Tailwind, nodes can lose their borders and padding. Import it [in your main stylesheet, with the order of the layers](examples/react-app/src/app.css) |
+| `fitViewOptions={{ padding: 0.2 }}` | A number is in pixels now. Write `"10%"` or another share, and compare the picture: the same share leaves more room than before |
+| `onConnectEnd` gives `to` in screen coordinates, and a selected edge stays where it is | `to` is in flow coordinates, and a selected edge comes to the front unless you set `elevateEdgesOnSelect={false}` |
+
+[React Flow's own guide](https://reactflow.dev/learn/troubleshooting/migrate-to-v13) has the full list.
+
+### React Table 9
+
+**The short way** keeps your table as it is. Import from `@tanstack/react-table/legacy`, and put the columns of a column
+helper into `helper.columns([...])`. It is meant for the time of the move, and its makers call it deprecated.
+
+| 1.0 | The short way |
+|---|---|
+| `useReactTable` | `useLegacyTable` |
+| `createColumnHelper` | `legacyCreateColumnHelper` |
+| `getCoreRowModel` and the others | The same names, from `/legacy` |
+
+**The new way** names the features that a table has:
+
+| 1.0 | 2.0 |
+|---|---|
+| `useReactTable({ data, columns, ... })` | `useTable({ features, data, columns })`, with `features` from `tableFeatures({ ... })` |
+| `getSortedRowModel: getSortedRowModel()` | `sortedRowModel: createSortedRowModel()` in the features, beside `rowSortingFeature` |
+| `createColumnHelper<Row>()` | `createColumnHelper<typeof features, Row>()` |
+| `table.getState()` | `table.state` |
+| `row.getVisibleCells()` | `row.getAllCells()`, or add `columnVisibilityFeature` |
+| `sortingFn` of a column | `sortFn` |
+
+The packages bring the full guide along: the checklist in `node_modules/@tanstack/table-core/skills/migrate-v8-to-v9/`,
+and the React part in the same folder of `@tanstack/react-table`.
 
 ## Building images
 

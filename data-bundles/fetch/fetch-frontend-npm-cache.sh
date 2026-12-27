@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # data-bundles/fetch/fetch-frontend-npm-cache.sh
-# Fill a fresh offline cache from the reviewed frontend manifest and lockfile.
+# Fill a fresh offline cache from the reviewed frontend manifest and its two lockfiles: the current one, and that of
+# SPT 1.0, so that an app from 1.0 installs without a change.
 
 set -euo pipefail
 
@@ -15,9 +16,10 @@ OUTPUT_ROOT="$(cd "${OUTPUT_ROOT}" && pwd)"
 
 FRONTEND_REQ="${ROOT_DIR}/requirements/frontend"
 FRONTEND_ROOT="${OUTPUT_ROOT}/frontend-npm/node22"
+INPUTS=(package.json package-lock.json package-lock-1.0.json)
 LOG_DIR="${FRONTEND_NPM_LOG_DIR:-${ROOT_DIR}/artifacts/frontend-npm-fetch}"
 LOG_FILE="${LOG_DIR}/frontend-npm-fetch.log"
-for name in package.json package-lock.json; do
+for name in "${INPUTS[@]}"; do
     if [[ ! -f "$FRONTEND_REQ/$name" ]]; then
         printf 'ERROR: missing frontend input %s/%s\n' "$FRONTEND_REQ" "$name" >&2
         exit 2
@@ -73,7 +75,7 @@ trap cleanup EXIT
 touch "$stage/.spt-fetch"
 mkdir "$stage/new" "$stage/inputs"
 # Relabel disposable copies for SELinux without changing the checkout's labels.
-cp -- "$FRONTEND_REQ"/{package.json,package-lock.json} "$stage/inputs/"
+for name in "${INPUTS[@]}"; do cp -- "$FRONTEND_REQ/$name" "$stage/inputs/"; done
 
 engine="${FRONTEND_ENGINE:-docker}"
 userns=()
@@ -101,10 +103,14 @@ set -euo pipefail
 
 mkdir -p /out/npm-cache /out/package
 cd "$(mktemp -d)"
-cp /src/package.json /src/package-lock.json .
-npm ci --ignore-scripts --no-audit --no-fund --logs-max=0 --cache /out/npm-cache
+cp /src/package.json .
+# The current lockfile comes last: the manifest below describes it.
+for lock in package-lock-1.0.json package-lock.json; do
+    cp "/src/$lock" package-lock.json
+    npm ci --ignore-scripts --no-audit --no-fund --logs-max=0 --cache /out/npm-cache
+done
 npm cache verify --logs-max=0 --cache /out/npm-cache
-cp package.json package-lock.json /out/package/
+cp /src/*.json /out/package/
 
 node <<'NODEEOF'
 const fs = require("fs");
@@ -153,7 +159,7 @@ then
     exit 1
 fi
 
-for name in package.json package-lock.json; do
+for name in "${INPUTS[@]}"; do
     if ! cmp -s "$FRONTEND_REQ/$name" "$stage/new/package/$name"; then
         printf 'ERROR: fetched %s does not match %s/%s. Cache unchanged.\n' "$name" "$FRONTEND_REQ" "$name" >&2
         exit 1

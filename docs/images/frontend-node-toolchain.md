@@ -88,6 +88,8 @@ For an app with TypeScript, Tailwind, Radix, forms, unit tests and tests in both
 browsers, copy `examples/react-app/` too. Its `vite.config.mts` shows the two plugins
 that React and Tailwind need, and its `playwright.config.cjs` tests the built app.
 
+**To develop,** with a page that changes as you save, follow [work on a web app every day](../tasks/frontend-develop.md).
+
 Then run your own npm scripts with the `docker run` of the first run, with
 `try=$PWD/MY_APP` before it. To remove a package that you don't use, run this in
 place of its last line, and then `npm ci` again:
@@ -111,7 +113,7 @@ before. Your files, `node_modules` included, belong to you.
 
 | You see | Why | Do this |
 |---|---|---|
-| `npm error code ENOTCACHED` | The package, or that version of it, isn't in the image. npm names it | Use the version in the image's lockfile, or update the image |
+| `npm error code ENOTCACHED` | The package, or that version of it, isn't in the image. npm names it | Use a version of the image: [move the app](../tasks/frontend-develop.md#move-an-app-to-newer-packages), or update the image |
 | The same, for a package that is in the image, such as `react` | There is no `package-lock.json`, so npm asks the internet which versions exist | Start from the lockfile that comes with the image |
 | `can only install with an existing package-lock.json` | The same, with `npm ci` | The same |
 | `Log files were not written` | npm wants to write its log into the image | Nothing. The real error is above it |
@@ -129,6 +131,7 @@ before. Your files, `node_modules` included, belong to you.
 
 ## More
 
+- [Work on a web app every day](../tasks/frontend-develop.md), and move it to newer packages
 - [What is in it](../tasks/frontend-packages.md), and how to update the packages
 - [Move and check it as a verified delivery](../tasks/frontend-build.md)
 - [Test the app in a browser](frontend-browser.md)

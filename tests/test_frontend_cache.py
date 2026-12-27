@@ -12,7 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 FETCH = Path("data-bundles/fetch/fetch-frontend-npm-cache.sh")
 RECIPES = [Path("images", name) for name in ("tools-base/Dockerfile", "tools-base/Dockerfile.node", "frontend-node-toolchain/Dockerfile")]
-INPUTS = ("package.json", "package-lock.json")
+INPUTS = ("package.json", "package-lock.json", "package-lock-1.0.json")
 
 
 @pytest.fixture
@@ -106,7 +106,7 @@ def test_stale_cache_stops_before_docker(repo, goal, name):
 
 
 @pytest.mark.parametrize("name", INPUTS)
-def test_fetch_requires_both_inputs(repo, name):
+def test_fetch_requires_every_input(repo, name):
     (repo / "requirements/frontend" / name).unlink()
     result = make(repo, "frontend-npm-fetch")
     assert result.returncode != 0
