@@ -138,11 +138,31 @@ log_plan()      { local IFS=$'\x1f'; _spt_tell plan "$*"; }
 log_step()      { _spt_tell step "$*"; }
 log_step_note() { _spt_tell note "$*"; }
 log_step_end()  { _spt_tell end ""; }
+# What Grype and Syft say of themselves in a log, without their steps. Syft says for every folder that it has no name.
+_tool_said() {
+    sed -E '/^\[[0-9]+\] *INFO /d; /WARN no explicit name and version provided/d; s/^\[[0-9]+\] *//; /^[[:space:]]*$/d; 1000q' -- "$1"
+}
 log_tool_said() {
     [[ -n "${SPT_STEPS:-}" ]] || return 0
-    # Syft says for every folder that it has no name.
-    sed -E '/^\[[0-9]+\] *INFO /d; /WARN no explicit name and version provided/d; s/^\[[0-9]+\] *//; /^[[:space:]]*$/d; 1000q' -- "$1" \
-        | while IFS= read -r line; do _spt_tell tool "${line}"; done || true
+    _tool_said "$1" | while IFS= read -r line; do _spt_tell tool "${line}"; done || true
+}
+
+# What Grype or Syft may have left out, as options of emit-job-report, one in each line: its own warnings, and settings that
+# it takes from the folder that it runs in, which is the target in this image. gaps_of NAME LOG
+gaps_of() {
+    local name="$1" said count settings
+    # Nothing is missing without a cache folder, as with --read-only, or if GRYPE_FAIL_ON_SEVERITY is reached.
+    said=$(_tool_said "$2" | sed '/WARN unable to get filesystem cache /d; /ERROR discovered vulnerabilities at or above the severity threshold/d' | tr -d '\000-\010\013-\037') || true
+    if [[ -n "${said}" ]]; then
+        count=$(wc -l <<< "${said}")
+        said=$(head -n 3 <<< "${said}" | cut -c 1-300 | paste -sd ';' | sed 's/;/; /g')
+        printf '%s\n' --gap TOOL_WARNED "${name^} warned, so its result may lack something: ${said}" "${count}"
+    fi
+    # The first names are enough: a folder can have more than fit in one argument.
+    settings=$({ compgen -G ".${name}.*" || true; compgen -G ".${name}/config.*" || true; } | head -n 3 | tr '[:cntrl:]' ' ') || true
+    if [[ -n "${settings}" ]]; then
+        printf '%s\n' --gap SETTINGS_IN_TARGET "${name^} may take settings from ${settings% } in $(pwd). They can leave out packages and findings" ""
+    fi
 }
 
 # ── Ctrl+C and docker stop ────────────────────────────────────────────────
@@ -155,6 +175,8 @@ spt_stoppable() {
     if [[ -n "${_SPT_CHILD:-}" ]]; then
         unset _SPT_CHILD
         trap 'trap "" HUP INT TERM; SPT_ENDED="was stopped"; log_error "Stopped before the end, with Ctrl+C or docker stop"; exit 143' HUP INT TERM
+        # Standard error whose reader went away. Without this, bash dies in the middle of the EXIT trap.
+        trap 'exit 141' PIPE
         return 0
     fi
     local child="" code signaled=0
@@ -180,6 +202,17 @@ _spt_end() {
         trap - HUP INT TERM
         while sleep 1 && kill -TERM -- "-$1"; do :; done
     ) > /dev/null 2>&1 &
+}
+
+# The last thing that a script does: print its job-report.json as one line for the program that started it. Only here, so
+# that a scan which is stopped while it writes its report gives one answer. SPT_REPORT=written says that this run wrote it.
+SPT_REPORT=""
+spt_answer() {
+    local tool="$1" code="$2"
+    [[ -z "${SPT_STEPS:-}" && ! -t 1 ]] || return 0
+    [[ "${SPT_REPORT}" == written ]] && jq -ce . "${ARTIFACTS_DIR}/job-report.json" 2> /dev/null && return 0
+    emit-job-report --only-print --tool "${tool}" --status error --extra "exit_code=${code}" \
+        --error REPORT_NOT_WRITTEN "The job report could not be written to ${ARTIFACTS_DIR}. Standard error says more" || true
 }
 
 # Whether every one of these folders can be written. mkdir -p is content with a folder of another user.

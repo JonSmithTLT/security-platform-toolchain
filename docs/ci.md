@@ -178,7 +178,7 @@ It first fetches the current Grype database and imports it with
   the matches with a fix. The database changes every day, so the check counts
   at least one match, not an exact number;
 - the same target with `IMAGE_SCAN_DB_WARN_DAYS=0` still gives 10, with
-  `grype_db_freshness` set to `warn` and a `warning` in the job report;
+  `grype_db_freshness` set to `warn` and the gap `DATA_OLD` in the job report;
 - an image that `docker save` wrote, with `requests` 2.31.0 in its layer, gives
   10, and the matches come from an image. A cut-off copy of it gives 20 and a
   reason;
@@ -188,7 +188,7 @@ It first fetches the current Grype database and imports it with
 
 The clean and findings cases also check `grype_db_built`,
 `grype_db_freshness`, `grype_db_schema`, `grype_db_archive_sha256`,
-`finding_count`, `fixable_count` and `results.fixable` in the job report. The
+`finding_count`, `fixable_count` and `results.fixable` in `data` of the job report. The
 cases that do not scan check the reason, and that the database fields are
 absent when no database was read.
 

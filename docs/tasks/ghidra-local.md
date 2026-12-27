@@ -97,7 +97,7 @@ Outputs under `--output`:
 - `normalized/ghidra-export.json`
 - `reports/ghidra-export-summary.md`
 - `tool-result.json` (validated against `schemas/tool-result.schema.json`)
-- `job-report.json` (validated against `schemas/job-report.schema.json`)
+- `job-report.json`, in the [form of every SPT answer](answers.md)
 - `artifact-manifest.json`
 
 ## Allowlisted post-script (`run-script`)

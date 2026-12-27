@@ -25,6 +25,7 @@ on:
       - schemas/**
       - scripts/check_smoke_job.py
       - commands/answer.py
+      - commands/job_answers.py
       - commands/mcp_http.py
       - commands/server_state.py
       - commands/ghidra_reader/eh_frame.py

@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jobs
 from scripts import check_smoke_job as smoke
 from containers import qualify_file_jobs as sample
 
@@ -28,7 +29,7 @@ def run(repo, out, *refs):
 def verify(repo, out, mode, expected, *refs):
     proc = run(repo, out, *refs)
     assert proc.returncode == int(mode is None), proc.stderr
-    report = json.loads((out / "job-report.json").read_bytes())
+    report = jobs.file_job(proc.stdout, out, proc.returncode)
     result = json.loads((out / RAW.parent / "tool-result.json").read_bytes())
     assert report["job_id"] == "paths" and report["results"] == result
     assert report["tool"] == result["tool"] == "diff-impact" and result["target"] == str(repo)

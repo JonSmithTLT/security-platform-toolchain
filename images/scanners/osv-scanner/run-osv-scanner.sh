@@ -38,9 +38,9 @@ LOG_FILE="${ARTIFACTS_DIR}/logs/osv-scanner.log"
 START_TIME=$(date +%s)
 WORK=""
 LOG_READY=0
-REPORTED=0
 
 REASONS=()
+ERROR_CODE=NOT_SCANNED
 CACHE_DIR=""
 DB_LAYOUT=""
 DB_ECOSYSTEMS=""
@@ -109,9 +109,12 @@ write_job_report() {
     [[ -n "${AFFECTED}" ]] && args+=(--extra "affected_package_count=${AFFECTED}")
     [[ -n "${VULNS}" ]] && args+=(--extra "vulnerability_count=${VULNS}")
     [[ -f "${TOOL_RESULT}" ]] && args+=(--results-file "${TOOL_RESULT}")
-    (( ${#REASONS[@]} )) && args+=(--extra-string "reason=$(join_reasons)")
-    REPORTED=1
-    emit-job-report "${args[@]}"
+    (( NOT_COMPARED )) && args+=(--gap PACKAGES_NOT_COMPARED
+        "Packages that were found but not compared: without a version or a package manager that the database knows, local, or the Go version in a go.mod" "${NOT_COMPARED}")
+    [[ -n "${EXCLUDES}" ]] && args+=(--gap FOLDERS_LEFT_OUT "Not scanned, because OSV_EXCLUDE left it out: ${EXCLUDES}" "")
+    if (( ${#REASONS[@]} )); then args+=(--error "${ERROR_CODE}" "$(join_reasons)"); fi
+    emit-job-report "${args[@]}" || return
+    SPT_REPORT=written
 }
 
 finish() {
@@ -139,20 +142,22 @@ finish() {
 # An unexpected stop means the scan cannot be trusted: exit 20, never 0 or 10.
 on_exit() {
     local rc=$?
+    # First: a signal here must not start this again. A reader of standard error that went away must not end it.
+    trap "" HUP INT TERM PIPE
     trap - EXIT
-    trap "" HUP INT TERM
     set +e
     [[ -n "${WORK}" ]] && rm -rf -- "${WORK}"
     if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED )); then
         rc=${EXIT_NOT_SCANNED}
-        # A signal can come while the report of a finished scan is being written.
-        if (( ! REPORTED )) || [[ "${SPT_ENDED}" == "was stopped" ]]; then
-            REASONS+=("the wrapper ${SPT_ENDED}")
-            log_error "Did not scan: the wrapper ${SPT_ENDED}"
-            rm -f -- "${TOOL_RESULT}"
-            write_job_report error "${rc}" >/dev/null 2>&1
-        fi
+        # Also if a finished scan has written its report: something went wrong after that.
+        REASONS+=("the wrapper ${SPT_ENDED}")
+        [[ "${SPT_ENDED}" != "was stopped" ]] || ERROR_CODE=STOPPED
+        log_error "Did not scan: the wrapper ${SPT_ENDED}"
+        rm -f -- "${TOOL_RESULT}"
+        SPT_REPORT=""
+        write_job_report error "${rc}" 2>/dev/null
     fi
+    spt_answer osv-scanner "${rc}"
     exit "${rc}"
 }
 trap on_exit EXIT
@@ -162,7 +167,6 @@ cd /
 if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
     || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${RESULTS_DIR}" "${RAW_DIR}"; then
     log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
-    REPORTED=1
     exit "${EXIT_NOT_SCANNED}"
 fi
 : > "${LOG_FILE}"

@@ -1,0 +1,74 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of run-sbom",
+  "type": "object",
+  "required": [
+    "job"
+  ],
+  "properties": {
+    "job": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "The job itself",
+      "required": [
+        "id",
+        "tool",
+        "stage",
+        "state",
+        "started_at",
+        "seconds",
+        "exit_code",
+        "message"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The name that the job got in JOB_ID"
+        },
+        "tool": {
+          "const": "sbom"
+        },
+        "stage": {
+          "type": "string",
+          "description": "What the job did, or how far it came"
+        },
+        "state": {
+          "const": "finished"
+        },
+        "started_at": {
+          "type": "string",
+          "description": "UTC"
+        },
+        "seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Null if whoever wrote the report did not say it. started_at is then the time of the report"
+        },
+        "exit_code": {
+          "type": "integer",
+          "description": "The exit code of the command"
+        },
+        "message": {
+          "type": "string",
+          "description": "How it ended, for a person"
+        }
+      }
+    },
+    "component_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many the list has. Only for cyclonedx-json"
+    },
+    "sbom_format": {
+      "type": "string",
+      "description": "The format of the list, from SBOM_FORMAT"
+    },
+    "results": {
+      "type": "object",
+      "description": "The same as tool-result.json. Its form is in schemas/tool-result.schema.json"
+    }
+  }
+}

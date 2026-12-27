@@ -45,7 +45,7 @@ def test_unrecognized_filename_checks_nothing(tmp_path):
 
 @pytest.mark.parametrize(
     "example,source_status,expected_errors",
-    [("valid", "failure", 0), ("invalid", "finished", 1)],
+    [("valid", "error", 0), ("invalid", "finished", 1)],
 )
 def test_validate_job_report(tmp_path, example, source_status, expected_errors):
     report = ROOT / "examples/validate-job-report" / example / "job-report.json"
@@ -57,7 +57,7 @@ def test_validate_job_report(tmp_path, example, source_status, expected_errors):
     assert summary["error_count"] == expected_errors
     validation, = summary["validations"]
     assert validation["path"] == str(report)
-    assert validation["schema"] == "job-report.schema.json"
+    assert validation["schema"] == "answers/spt.answer.1.json"
     assert validation["valid"] is (expected_errors == 0)
     assert len(validation["errors"]) == expected_errors
 

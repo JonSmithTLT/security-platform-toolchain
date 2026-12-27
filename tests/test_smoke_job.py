@@ -54,7 +54,13 @@ def compare(tmp_path, installed, monkeypatch):
         file_job(job_id, "diff", "--input", str(tmp_path / folder), "--artifacts", str(root))
         report = root / "job-report.json"
         if edits:
-            report.write_text(json.dumps({**smoke.read(report), **edits}), encoding="utf-8")
+            told = smoke.read(report)
+            told["data"]["job"].update({key: value for key, value in edits.items() if key != "status"})
+            if edits.get("status") == "error":
+                told["error"] = {"code": "INTERNAL_ERROR", "message": "A fault in the job", "retry": "no"}
+                told["data"]["job"]["exit_code"] = 1
+            told["status"] = edits.get("status", told["status"])
+            report.write_text(json.dumps(told), encoding="utf-8")
             installed("emit-artifact-manifest", root, job_id)
         return root, validation
 
@@ -67,7 +73,7 @@ def refused(root, validation, reason, again):
         smoke.check("diff-impact", root, validation, "test-runtime")
     assert exc.value.returncode == 1
     assert reason in json.loads(exc.value.stdout)["error"]["message"]
-    assert smoke.read(validation / "job-report.json")["status"] == "failure"
+    assert smoke.read(validation / "job-report.json")["error"]["code"] == "JOB_FAILED"
     with pytest.raises((ValueError, OSError), match=again):
         smoke.check_job("diff-impact", root, validation)
 
@@ -75,11 +81,12 @@ def refused(root, validation, reason, again):
 @pytest.mark.parametrize("folder,expected", [("source", "success"), ("absent", "failure")])
 def test_validation_preserves_producer_and_verdict(compare, folder, expected):
     root, validation = compare(folder)
+    status = {"success": "ok", "failure": "error"}[expected]
     originals = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-    assert smoke.read(root / "job-report.json")["status"] == expected
+    assert smoke.read(root / "job-report.json")["status"] == status
     if expected == "success":
         smoke.check("diff-impact", root, validation, "test-runtime")
-        assert smoke.read(validation / "job-report.json")["status"] == "success"
+        assert smoke.read(validation / "job-report.json")["status"] == "ok"
     else:
         refused(root, validation, "status=success", "status=success")
     assert originals == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
@@ -91,19 +98,32 @@ def test_validation_preserves_producer_and_verdict(compare, folder, expected):
 @pytest.mark.parametrize("edits,reason,again", [
     ({"status": "finished"}, "Invalid field at $.status", "status=success"),
     ({"status": "error"}, "status=success", "status=success"),
-    ({"job_id": "unrelated"}, "job_id=functional-diff-impact", "job_id=functional-diff-impact"),
+    ({"id": "unrelated"}, "job_id=functional-diff-impact", "job_id=functional-diff-impact"),
     ({"tool": "schema-validator"}, "tool=diff-impact", "tool=diff-impact"),
-    ({"exit_code": 23}, "exit_code=0", "exit_code=0"),
+    ({"exit_code": 23}, "status=success", "status=success"),
 ])
 def test_invalid_or_failed_report_stops_smoke(compare, edits, reason, again):
     root, validation = compare(**edits)
     refused(root, validation, reason, again)
 
 
+def test_a_right_status_with_a_wrong_exit_code_stops_the_smoke(tmp_path):
+    """run-secrets exits 10 on findings. Another code beside findings is not the fixture's result."""
+    report = tmp_path / "job-report.json"
+    for code in (10, 23):
+        report.write_text(json.dumps({"schema": "spt.answer/1", "error": None, "data": {"job": {
+            "id": "functional-secrets", "tool": "secrets", "exit_code": code}}}), encoding="utf-8")
+        if code == 10:
+            smoke.check_report(report, "functional-secrets", "secrets", "failure", exit_code=10)
+        else:
+            with pytest.raises(ValueError, match="expected exit_code=10"):
+                smoke.check_report(report, "functional-secrets", "secrets", "failure", exit_code=10)
+
+
 def test_a_job_that_missed_the_fixture_is_not_a_pass(compare, tmp_path):
     (tmp_path / "source/app.py").unlink()
     root, validation = compare()
-    assert smoke.read(root / "job-report.json")["status"] == "success"
+    assert smoke.read(root / "job-report.json")["status"] == "ok"
     refused(root, validation, "missing fixture inputs", "missing fixture inputs")
 
 
@@ -185,7 +205,7 @@ def test_incomplete_checks_and_changed_report_are_rejected(compare):
     with pytest.raises(ValueError, match="duplicate validation"):
         smoke.check_validation(root, validation, "functional-diff-impact-validator", "diff-impact")
     report = root / "job-report.json"
-    report.write_bytes(report.read_bytes().replace(b"success", b"failure"))
+    report.write_bytes(report.read_bytes().replace(b'"ok"', b'"no"'))
     with pytest.raises(ValueError, match="sha256"):
         smoke.check_manifest(root, "functional-diff-impact")
 

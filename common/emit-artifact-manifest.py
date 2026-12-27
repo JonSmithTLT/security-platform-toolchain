@@ -66,7 +66,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifacts-dir", default=os.environ.get("ARTIFACTS_DIR", "/artifacts"))
     parser.add_argument("--output", default=None)
-    parser.add_argument("--job-id", default=os.environ.get("JOB_ID", "unknown"))
+    parser.add_argument("--job-id", default=os.environ.get("JOB_ID") or "unknown")
     parser.add_argument("--leave-out", action="append", default=[], metavar="NAME", help="a file or folder at the top of the artifacts that is not listed")
     args = parser.parse_args()
 

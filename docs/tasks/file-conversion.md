@@ -26,8 +26,8 @@ printf '%s\n' '{"results":[{"check_id":"sample","path":"demo.txt","start":{"line
 sha256sum "$report" > "$work/input.sha256"
 JOB_ID=single "${jobs[@]}" convert --input "$report" --artifacts "$work/single"
 sha256sum --check "$work/input.sha256"
-jq -e '.job_id=="single" and .status=="success" and .normalized_count==1
-       and .finding_count==1 and .error_count==0' "$work/single/job-report.json"
+jq -e '.status=="ok" and (.data | .job.id=="single" and .normalized_count==1
+       and .finding_count==1 and .error_count==0)' "$work/single/job-report.json"
 jq -e '.findings[0] | .severity=="medium" and .location.line_start==3' \
   "$work/single/results/example/tool-result.json"
 jq -e '.version=="2.1.0" and .runs[0].results[0].level=="warning"' \
@@ -132,7 +132,7 @@ if JOB_ID=batch "${jobs[@]}" convert --input "$work/input" --artifacts "$work/ba
     echo "Unexpected acceptance of an incomplete batch" >&2
     exit 1
 fi
-jq -e '.status=="failure" and .normalized_count==1 and .error_count==1' \
+jq -e '.error.code=="JOB_FAILED" and .data.normalized_count==1 and .data.error_count==1' \
   "$work/batch/job-report.json"
 jq '.errors' "$work/batch/results/result-normalizers/raw/normalization-summary.json"
 ```

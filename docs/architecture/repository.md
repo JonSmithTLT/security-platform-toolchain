@@ -146,7 +146,7 @@ The scanners, the fuzzing images and the file jobs write their results in
 | Schema | Purpose |
 |--------|---------|
 | `answers/` | [Every answer to a program](../tasks/answers.md), also the run report of fuzzing, builds and tests |
-| `job-report.schema.json` | Run report of the scans, the file jobs and `analyze` of the Ghidra reader |
+| `job-report.schema.json` | The facts of a scan, a file job or `analyze` of the Ghidra reader, before `emit-job-report` makes them an [answer](../tasks/answers.md) |
 | `artifact-manifest.schema.json` | File manifest with checksums |
 | `tool-result.schema.json` | Normalised findings |
 | `spt-export.schema.json` | Draft evidence snapshot header and records |

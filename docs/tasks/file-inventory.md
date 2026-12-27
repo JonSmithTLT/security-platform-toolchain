@@ -27,7 +27,7 @@ printf 'Second example.\n' > "$work/source/notes/item.txt"
 JOB_ID=send "${jobs[@]}" inventory --input "$work/source" --artifacts "$work/sent"
 raw=results/re-lightweight/raw
 inv="$work/sent/$raw/inventory.jsonl"
-approved=$(jq -er 'select(.job_id=="send" and .status=="success" and .file_count==2)
+approved=$(jq -er 'select(.status=="ok") | .data | select(.job.id=="send" and .file_count==2)
     | .inventory_sha256' "$work/sent/job-report.json")
 jq -s -e 'map(.path)==["item.txt","notes/item.txt"]' "$inv"
 ```
@@ -67,8 +67,8 @@ expect=(--inventory "$inv" --inventory-sha256 "$approved")
 JOB_ID=receive "${jobs[@]}" verify --input "$work/received" "${expect[@]}" \
     --artifacts "$work/checked"
 jq -e --arg hash "$approved" '
-    .job_id=="receive" and .status=="success" and .verified==true
-    and .inventory_sha256==$hash and .file_count==2
+    .status=="ok" and (.data | .job.id=="receive" and .verified==true
+    and .inventory_sha256==$hash and .file_count==2)
 ' "$work/checked/job-report.json"
 ```
 
@@ -99,7 +99,7 @@ then
 fi
 jq -e '.error.code=="JOB_FAILED" and (.error.message | contains("File digest mismatch"))' \
     "$work/failure.json"
-jq -e '.status=="failure" and .verified==false' "$work/rejected/job-report.json"
+jq -e '.status=="error" and .data.verified==false' "$work/rejected/job-report.json"
 ```
 
 Inspect `logs/re-lightweight.log` and the reported path, restore the
@@ -126,7 +126,7 @@ jq -s -e 'all(.[]; .mime_type=="text/plain" and (.description | length)>0)
 Each `strings_path` names a separate file under `raw/`, even for matching
 basenames. Each holds up to 200 complete lines and 1 MiB of printable
 strings of at least six characters. Check `strings_truncated` before
-interpreting coverage. Identification can vary by host. Ordinary
+interpreting coverage. The answer has the gap `STRINGS_LEFT_OUT` with the number of such files. Identification can vary by host. Ordinary
 inventory and verification need neither utility. Verification checks
 the payload without regenerating identification data.
 

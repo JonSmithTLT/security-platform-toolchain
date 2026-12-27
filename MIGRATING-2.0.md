@@ -13,8 +13,7 @@ If you come from version 0.1, read [moving from v0.1.2 to 1.0](MIGRATING-1.0.md)
 ## One form for all answers
 
 A site or a script that reads these answers has to change its reader once. 2.0 gives them in
-[one form with seven keys](docs/tasks/answers.md), and no longer in the old one. The answers of
-the scans and the file jobs are as before.
+[one form with seven keys](docs/tasks/answers.md), and no longer in the old one.
 
 | What | 1.0 | 2.0 |
 |---|---|---|
@@ -51,8 +50,15 @@ the scans and the file jobs are as before.
 | `heartbeat.json` and `--heartbeat-file` of these jobs | The numbers at the top, and `finished` | The numbers in `data`. `finished` is gone: `status` is `running` until the end. `data.progress` has the step and how far it is |
 | `doctor` of `qa-native` and `qa-protocol` | The facts at the top | In `data` |
 | `qa_protocol_target.py` if the report of the fuzzer cannot be read | Exit code 0 | Exit code 1 and the error `REPORT_UNREADABLE` |
-| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 13 |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 6, `report-directory` 14. `spt update` offers both |
+| `job-report.json` of the scans, the file jobs, the reader's `analyze`, and your own image that calls `emit-job-report` | The facts at the top, `status` `success`, `failure` or `error` | The seven keys, with the facts in `data` as above. A scan with findings has `error` null and exit code 10 |
+| `reason` in the report of a scan | Why it did not scan | `error.message`, with the code `NOT_SCANNED` or `STOPPED` |
+| `warning` in the report of `run-image-scanner` | An old database | The gap `DATA_OLD` |
+| Archives not checked, findings ignored, packages not compared and folders left out by a scan | Only counts or a log line | Also in `gaps` |
+| Warnings of Grype and Syft, settings that they find in the target, and archives that nobody opened | Only in the log | In `gaps`: `TOOL_WARNED`, `SETTINGS_IN_TARGET` and `ARCHIVES_NOT_OPENED` |
+| Standard output of a scan, if it is no terminal | The table of Grype or Syft | The same answer as one line. The table is on standard error and in the log |
+| Standard output of `file_jobs.py` | `status`, `result`, `error` | The seven keys. The paths in `result` or `error` are in `data.files`, and those of `list` and `check` in `data` |
+| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 15, `job-output` 5 and `reporting` 4 |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 7, `report-directory` 15, `reporting` 4, and the others 5. `spt update` offers them |
 | Files of an export | JSON | The same, and also `export.sqlite` with its checksum. `--no-sqlite` leaves them out |
 
 HTTP status codes and the other exit codes are as before.

@@ -12,6 +12,8 @@ on:
       - .github/ci/qualify-frontend.sh
       - .gitattributes
       - Makefile
+      - commands/answer.py
+      - commands/job_answers.py
       - data-bundles/fetch/fetch-frontend-npm-cache.sh
       - docs/images/frontend-browser.md
       - docs/images/frontend-node-toolchain.md

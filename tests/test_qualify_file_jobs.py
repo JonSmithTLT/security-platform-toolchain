@@ -47,12 +47,12 @@ def test_valid_and_invalid_reports_need_matching_evidence(tmp_path, staged):
                   dict(result, summary=dict(result["summary"], total=0)),
                   dict(result, findings=[dict(finding, message="Invalid field.")])):
         (out / RESULT).write_text(json.dumps(wrong))
-        (out / "job-report.json").write_text(json.dumps(dict(report, results=wrong)))
+        (out / "job-report.json").write_text(json.dumps(dict(report, data=dict(report["data"], results=wrong))))
         with pytest.raises((KeyError, ValueError)):
             proof.check_validation(out, target, True)
     (out / RESULT).write_text(json.dumps(result))
-    for wrong in (dict(report, validated_count=0), dict(report, results={})):
-        (out / "job-report.json").write_text(json.dumps(wrong))
+    for wrong in ({"validated_count": 0}, {"results": {}}):
+        (out / "job-report.json").write_text(json.dumps(dict(report, data=dict(report["data"], **wrong))))
         with pytest.raises(ValueError):
             proof.check_validation(out, target, True)
     (out / "job-report.json").write_text(json.dumps(report))
@@ -92,7 +92,8 @@ def test_validate_and_helpers_each_need_an_accepted_and_a_refused_report(tmp_pat
             if not code:
                 result = {"schema_version": "1.0.0", "tool": "sample", "findings": []}
                 (out / "job-report.json").write_text(json.dumps(
-                    dict(job_id=job_id, tool="sample", status="success", results=result)))
+                    dict(schema="spt.answer/1", data_schema="spt.job/1", status="ok",
+                         data=dict(job=dict(id=job_id, tool="sample", exit_code=0), results=result))))
                 (out / "manifest.json").write_text(json.dumps({"artifacts": [
                     {"path": "job-report.json"}, {"path": "results/sample/tool-result.json"}]}))
             return subprocess.CompletedProcess(command, code, b"", b"'finished' is not one of")

@@ -31,12 +31,10 @@ $ARTIFACTS_DIR/                         # e.g. /artifacts  (Docker volume)
 
 ### `job-report.json`
 
-Fuzzing, replays, builds and tests write it in the
-[form of every SPT answer](../docs/tasks/answers.md).
-
-The scans, the file jobs and `analyze` of the Ghidra reader write it with `common/emit-job-report.py`, as
-`schemas/job-report.schema.json` says. It contains top-level metadata: `job_id`, `tool`, `status`, `timestamp`,
-and optional inline `results` and `artifact_manifest` objects.
+Every job writes it in the [form of every SPT answer](../docs/tasks/answers.md): `status`, `gaps`,
+`error`, and `data` with `job`, which has the job's `id`, `tool` and `exit_code`. The scans, the file jobs and
+`analyze` of the Ghidra reader write it with `common/emit-job-report.py`, and can have `results` and
+`artifact_manifest` in `data`.
 
 ### `manifest.json`
 
