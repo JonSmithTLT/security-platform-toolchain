@@ -489,7 +489,7 @@ def _type_users(arguments, reply):
     _expect(len(rows) == reply["count"] and (len(rows) < reply["total_functions"] if reply["truncated"]
                                              else len(rows) == reply["total_functions"]), "COUNTER_MISMATCH")
     if late:
-        # Upstream lists the functions while its stopped finder may still add one. That row is null.
+        # Without SptDataTypeReferenceFinder, a stopped search could still add a function. That row is null.
         rows = [row for row in rows if row is not None]
     _rows(rows, {"name": _name, "address": _hex}, {"sample_address": _hex, "sample_line": _text})
     _expect(len({row["address"] for row in rows}) == len(rows), "DUPLICATE_ADDRESS")
