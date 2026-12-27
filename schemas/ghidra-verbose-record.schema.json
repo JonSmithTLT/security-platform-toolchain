@@ -418,7 +418,7 @@
               "enum": ["larger_limits", "keep_unreachable", "no_types", null]
             },
             "wrong_switches": {
-              "description": "The jumps of switches whose cases are proved, but that this C does not have with all cases and the right number for each. Absent if there are none.",
+              "description": "The jumps of switches that this C does not have right, as far as the export can tell: a proved case is missing or has another number, its number can't be compared, or Ghidra shows only one case of a table. Absent if there are none.",
               "type": "array",
               "minItems": 1,
               "items": {"$ref": "#/definitions/address"}

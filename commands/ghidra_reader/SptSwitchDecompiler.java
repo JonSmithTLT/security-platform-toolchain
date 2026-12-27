@@ -10,6 +10,7 @@
 
 import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileCallback;
+import ghidra.app.decompiler.DecompiledFunction;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.Function;
 import ghidra.program.model.listing.Instruction;
@@ -20,7 +21,12 @@ import ghidra.program.model.pcode.ElementId;
 import ghidra.program.model.pcode.Encoder;
 import ghidra.program.model.pcode.HighFunction;
 import ghidra.program.model.pcode.JumpTable;
+import ghidra.program.model.pcode.PcodeOp;
+import ghidra.program.model.pcode.PcodeOpAST;
+import ghidra.program.model.pcode.Varnode;
 import ghidra.program.model.util.StringPropertyMap;
+import ghidra.util.exception.CancelledException;
+import ghidra.util.task.TaskMonitor;
 
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
@@ -29,6 +35,7 @@ import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -119,12 +126,13 @@ public class SptSwitchDecompiler extends DecompInterface {
         return out;
     }
 
-    /** The jumps to more than one place that have no proved table, in a program where the reader looked for proofs. */
+    /** The jumps to more than one place whose cases are not proved for sure, in a program where the reader looked for proofs. */
     static List<String> unproved(Function function, Map<Address, Known> known) {
         List<String> out = new ArrayList<>();
         if (SptSwitchProof.tables(function.getProgram()) != null) {
             for (Instruction jump : SptSwitchProof.jumps(function.getProgram(), function)) {
-                if (jump.getFlows().length > 1 && !known.containsKey(jump.getAddress())) {
+                Known one = known.get(jump.getAddress());
+                if (jump.getFlows().length > 1 && (one == null || !one.table.sure())) {
                     out.add(jump.getAddress().toString());
                 }
             }
@@ -132,20 +140,98 @@ public class SptSwitchDecompiler extends DecompInterface {
         return out;
     }
 
-    /** The proved switches that this result does not have with all of their cases and the right number for each. All if it is null. */
-    static List<String> wrong(Map<Address, Known> known, HighFunction high) {
+    // Ghidra writes this where it counts the cases from 0 on, whatever the number is that the C switches on.
+    static final String COUNTED = "Could not find normalized switch variable";
+
+    // Ghidra writes this where it takes a jump through a table for one to a single place. The other cases are not in the C then.
+    static final String REMOVED = "Switch with 1 destination removed at 0x";
+
+    /**
+     * The proved switches that this C does not have with all of their cases and the right number for each. Those of which nobody
+     * can tell count as wrong, and so does a jump that Ghidra took for one to a single place without a proof. All if there is no C or nothing is known about it.
+     */
+    static List<String> wrong(Function function, Map<Address, Known> known, DecompiledFunction c, HighFunction high) throws CancelledException {
+        List<String> out = new ArrayList<>();
+        if (c != null && c.getC().contains(REMOVED) && SptSwitchProof.tables(function.getProgram()) != null) {
+            for (Instruction jump : SptSwitchProof.jumps(function.getProgram(), function)) {
+                if (!known.containsKey(jump.getAddress()) && c.getC().contains(REMOVED + jump.getAddress())) {
+                    out.add(jump.getAddress().toString());
+                }
+            }
+        }
+        if (known.isEmpty()) {
+            return out;
+        }
         Map<Address, JumpTable> has = new HashMap<>();
         for (JumpTable table : high == null ? new JumpTable[0] : high.getJumpTables()) {
             has.put(table.getSwitchAddress(), table);
         }
-        List<String> out = new ArrayList<>();
+        boolean counted = c == null || c.getC().contains(COUNTED);
+        SptSwitchProof proof = new SptSwitchProof(function.getProgram(), TaskMonitor.DUMMY);
+        proof.limit(SECONDS);
         for (Map.Entry<Address, Known> one : known.entrySet()) {
             JumpTable table = has.get(one.getKey());
-            if (table == null || !same(one.getValue(), table)) {
+            Boolean right = table == null || c == null ? Boolean.FALSE : null;
+            try {
+                right = right == null ? agrees(proof, function, one.getKey(), one.getValue(), table, high) : right;
+            } catch (SptSwitchProof.Late | StackOverflowError tooMuch) {
+                right = null;
+            }
+            if (right == null ? counted && fromZero(table) || !same(one.getValue(), table) : !right) {
                 out.add(one.getKey().toString());
             }
         }
         return out;
+    }
+
+    static boolean fromZero(JumpTable table) {
+        return table.getLabelValues().length > 0 && table.getLabelValues()[0] == 0;
+    }
+
+    /** How many of the proved switches lack a case, whatever the numbers are. */
+    static int lacking(Map<Address, Known> known, HighFunction high) {
+        int out = known.size();
+        for (JumpTable table : high == null ? new JumpTable[0] : high.getJumpTables()) {
+            Known one = known.get(table.getSwitchAddress());
+            if (one != null && whole(one, new HashSet<>(List.of(table.getCases())))) {
+                out--;
+            }
+        }
+        return out;
+    }
+
+    static boolean whole(Known known, Set<Address> reached) {
+        for (int i = 0; i < known.places.size(); i++) {
+            if (!known.table.idle().contains(i) && !reached.contains(known.places.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // How long to look whether the numbers in the C of one function are right.
+    static final int SECONDS = 60;
+
+    /** Whether the instructions say that each number in the C leads to its case. Null if they don't tell. */
+    static Boolean agrees(SptSwitchProof proof, Function function, Address at, Known known, JumpTable table, HighFunction high)
+            throws CancelledException {
+        Instruction jump = function.getProgram().getListing().getInstructionAt(at);
+        Varnode number = null;
+        for (Iterator<PcodeOpAST> ops = high.getPcodeOps(at); ops.hasNext();) {
+            PcodeOpAST op = ops.next();
+            number = op.getOpcode() == PcodeOp.BRANCHIND ? op.getInput(0) : number;
+        }
+        while (number != null && number.getDef() != null
+                && (number.getDef().getOpcode() == PcodeOp.COPY || number.getDef().getOpcode() == PcodeOp.CAST)) {
+            number = number.getDef().getInput(0);
+        }
+        if (jump == null || number == null) {
+            return null;
+        }
+        PcodeOp from = number.getDef();
+        int count = Math.min(table.getCases().length, table.getLabelValues().length);
+        return proof.agrees(jump, function, number, from == null ? function.getEntryPoint() : from.getSeqnum().getTarget(),
+                from == null || from.getOpcode() == PcodeOp.MULTIEQUAL, table.getLabelValues(), table.getCases(), count, known.table);
     }
 
     /** Whether a switch in the C has the cases of the table. The numbers can all differ by the same, as in `switch (x - 5)`. */
@@ -156,11 +242,8 @@ public class SptSwitchDecompiler extends DecompInterface {
         if (count == 0) {
             return false;
         }
-        Set<Address> reached = new HashSet<>(List.of(places));
-        for (int i = 0; i < known.places.size(); i++) {
-            if (!known.table.idle().contains(i) && !reached.contains(known.places.get(i))) {
-                return false;
-            }
+        if (!whole(known, new HashSet<>(List.of(places)))) {
+            return false;
         }
         Set<Integer> shifts = new LinkedHashSet<>();
         for (int i = 0; i < Math.min(SHIFTS, known.places.size()); i++) {

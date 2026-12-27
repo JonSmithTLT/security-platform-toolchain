@@ -136,7 +136,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -1399,10 +1398,10 @@ public class SptVerboseExport extends HeadlessScript {
             if (!unproved.isEmpty()) {
                 r.put(UNPROVED, unproved);
             }
-            sayWrong(r, known, best);
+            sayWrong(r, f, known, best);
             keep(stage, r, best, tried, result.getErrorMessage(), LOST);
             best = switches(f, known, best, stage, monitor, tried);
-            sayWrong(r, known, best);
+            sayWrong(r, f, known, best);
             if (best.c == null) {
                 best = better(best, "no_types", stage, monitor, tried, () -> withoutTypes(f, stage, monitor));
             } else if (best.high != null) {
@@ -1415,7 +1414,7 @@ public class SptVerboseExport extends HeadlessScript {
                     uses = best == whole ? uses : null;
                 }
             }
-            sayWrong(r, known, best);
+            sayWrong(r, f, known, best);
             stage.name = "memory";
             if (uses == null) {
                 keep(stage, r, best, tried, result.getErrorMessage(), LOST);
@@ -1435,14 +1434,19 @@ public class SptVerboseExport extends HeadlessScript {
     /** The C of a function with all of its proved switches, for which the decompiler is told about them if it has to be. */
     Second switches(Function f, Map<Address, SptSwitchDecompiler.Known> known, Second first, Stage stage, TaskMonitor monitor, List<Object> tried)
             throws CancelledException, InterruptedException {
-        List<String> wrong = SptSwitchDecompiler.wrong(known, first.high);
+        List<String> wrong = SptSwitchDecompiler.wrong(f, known, first.c, first.high);
         if (wrong.isEmpty()) {
             return first;
         }
         String key = SptSwitchDecompiler.key(f);
         told.put(key, SptSwitchDecompiler.tables(f, known, first.high));
         Second next = better(first, null, stage, monitor, tried, () -> second(first.way, stage.lane.decompiler(stage.lane.forLarge), f, stage, monitor),
-                other -> first.c == null || SptSwitchDecompiler.wrong(known, other.high).size() < wrong.size());
+                other -> {
+                    // A case with a wrong number shows its code at least.
+                    int less = SptSwitchDecompiler.lacking(known, first.high) - SptSwitchDecompiler.lacking(known, other.high);
+                    return first.c == null || less > 0
+                            || less == 0 && SptSwitchDecompiler.wrong(f, known, other.c, other.high).size() < wrong.size();
+                });
         if (next == first) {
             told.remove(key);
         }
@@ -1453,8 +1457,9 @@ public class SptVerboseExport extends HeadlessScript {
     static final String WRONG = "wrong_switches", UNPROVED = "unproved_switches";
 
     /** Say in the record which switches the C does not have right. */
-    static void sayWrong(Map<String, Object> r, Map<Address, SptSwitchDecompiler.Known> known, Second best) {
-        List<String> wrong = best.c == null ? List.of() : SptSwitchDecompiler.wrong(known, best.high);
+    static void sayWrong(Map<String, Object> r, Function f, Map<Address, SptSwitchDecompiler.Known> known, Second best)
+            throws CancelledException {
+        List<String> wrong = best.c == null ? List.of() : SptSwitchDecompiler.wrong(f, known, best.c, best.high);
         if (wrong.isEmpty()) {
             r.remove(WRONG);
         } else {
@@ -1535,7 +1540,11 @@ public class SptVerboseExport extends HeadlessScript {
                 other -> first.c == null || other.high != null && said(other.high) > said(first.high));
     }
 
-    Second better(Second first, String way, Stage stage, TaskMonitor monitor, List<Object> tried, Callable<Second> next, Predicate<Second> more)
+    interface Better {
+        boolean test(Second other) throws CancelledException;
+    }
+
+    Second better(Second first, String way, Stage stage, TaskMonitor monitor, List<Object> tried, Callable<Second> next, Better more)
             throws CancelledException, InterruptedException {
         if (secondsLeft(stage) < 1) {
             stage.late = true;

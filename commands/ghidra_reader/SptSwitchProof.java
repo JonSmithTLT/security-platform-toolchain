@@ -78,16 +78,51 @@ public class SptSwitchProof {
         able = stack != null && program.getLanguage().getProcessor().toString().equals("x86") && program.getDefaultPointerSize() == 8;
     }
 
+    /** The time for this function is over. */
+    static final class Late extends RuntimeException {
+        Late() {
+            super("the time is over", null, false, false);
+        }
+    }
+
+    // The System.nanoTime() at which to give up, if `limited`.
+    long ends;
+    boolean limited;
+
+    void limit(long seconds) {
+        ends = System.nanoTime() + seconds * 1_000_000_000L;
+        limited = true;
+    }
+
+    void go() throws CancelledException {
+        monitor.checkCancelled();
+        if (limited && System.nanoTime() - ends > 0) {
+            throw new Late();
+        }
+    }
+
+    // What the instructions do, which takes Ghidra long to say, and which ones come before a place.
+    final Map<Address, PcodeOp[]> codes = new HashMap<>();
+    final Map<Address, List<Before>> befores = new HashMap<>();
+
+    PcodeOp[] code(Instruction instruction) {
+        if (codes.size() > 200_000) {
+            codes.clear();
+        }
+        return codes.computeIfAbsent(instruction.getAddress(), at -> instruction.getPcode());
+    }
+
     // ---- The tables that the program keeps -----------------------------------------------------
 
     /**
      * Entries of `width` bytes, one after the other from `first` on. Entry i leads to `base` plus its content. `idle` are the
-     * entries that no value reaches.
+     * entries that no value reaches. It is not `sure` if a jump that nobody knows can be one more way to this one.
      */
-    record Table(long first, int width, long base, int count, Set<Integer> idle) {
+    record Table(long first, int width, long base, int count, boolean sure, Set<Integer> idle) {
         String text() {
             StringBuilder out = new StringBuilder();
-            out.append(Long.toHexString(first)).append(' ').append(width).append(' ').append(Long.toHexString(base)).append(' ').append(count);
+            out.append(Long.toHexString(first)).append(' ').append(width).append(' ').append(Long.toHexString(base))
+                    .append(' ').append(count).append(' ').append(sure ? 1 : 0);
             for (int i : idle) {
                 out.append(' ').append(i);
             }
@@ -97,11 +132,11 @@ public class SptSwitchProof {
         static Table of(String text) {
             String[] parts = text.split(" ");
             Set<Integer> idle = new TreeSet<>();
-            for (int i = 4; i < parts.length; i++) {
+            for (int i = 5; i < parts.length; i++) {
                 idle.add(Integer.parseInt(parts[i]));
             }
             return new Table(Long.parseUnsignedLong(parts[0], 16), Integer.parseInt(parts[1]), Long.parseUnsignedLong(parts[2], 16),
-                    Integer.parseInt(parts[3]), idle);
+                    Integer.parseInt(parts[3]), parts[4].equals("1"), idle);
         }
 
         /** Where each entry leads to. */
@@ -450,7 +485,35 @@ public class SptSwitchProof {
         final List<Node> facts = new ArrayList<>();
         // Changes when something is written to memory: a value that was read before can be another one then.
         int memory;
+        // Where this way read from memory.
+        final Set<Node> read = new HashSet<>();
         Node target;
+
+        /** Whether these bytes can be some that this way read before, as far as their address shows. */
+        boolean overlaps(Node at) {
+            for (Node one : read) {
+                Node apart = one.size == at.size ? sum(at.size, at, apply("mul", at.size, one, constant(-1, at.size))) : at;
+                if (apart.constant() && Math.abs(signed(apart.value, apart.size)) < 64) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Forget what the registers hold that a call can change, or with `all` every one. */
+        void lose(boolean all) {
+            for (Register one : program.getLanguage().getRegisters()) {
+                if (one.isBaseRegister() && (all || one != stack)) {
+                    for (long at = one.getOffset(); at < one.getOffset() + one.getMinimumByteSize(); at += 8) {
+                        if (all || !kept.contains(at)) {
+                            int size = (int) Math.min(8, one.getOffset() + one.getMinimumByteSize() - at);
+                            set(at, size, unknown(size));
+                        }
+                    }
+                }
+            }
+            memory = ++writes;
+        }
 
         Node register(long at, int size) {
             Node first = values.get(at);
@@ -531,7 +594,7 @@ public class SptSwitchProof {
         /** Do one instruction. `taken` is null, or for a conditional branch whether this way takes it. */
         void run(Instruction instruction, Boolean taken) {
             inner.clear();
-            PcodeOp[] ops = instruction.getPcode();
+            PcodeOp[] ops = code(instruction);
             for (PcodeOp op : ops) {
                 // A loop or a condition inside of one instruction.
                 if ((op.getOpcode() == PcodeOp.CBRANCH || op.getOpcode() == PcodeOp.BRANCH) && op.getInput(0).isConstant()) {
@@ -562,10 +625,10 @@ public class SptSwitchProof {
                         target = read(op.getInput(0));
                         break;
                     case PcodeOp.STORE:
-                        // A push writes below the stack, where nothing is that was read before. Without a push it can be a variable.
+                        // A push writes below the stack, so it changes only what this way read there, such as a place that was free again.
                         Node to = read(op.getInput(1));
                         Node above = to.size == top.size ? sum(top.size, to, apply("mul", top.size, top, constant(-1, top.size))) : to;
-                        if (!push || !above.constant() || signed(above.value, above.size) >= 0) {
+                        if (!push || !above.constant() || signed(above.value, above.size) >= 0 || overlaps(to)) {
                             memory = ++writes;
                         }
                         break;
@@ -574,8 +637,15 @@ public class SptSwitchProof {
                         called(top);
                         return;
                     case PcodeOp.CALLOTHER:
+                        // Ghidra does not say what a system call changes, not even its result.
+                        if (asks(op)) {
+                            lose(false);
+                        }
                         memory = ++writes;
                         break;
+                    case PcodeOp.UNIMPLEMENTED:
+                        lose(true);
+                        return;
                     default:
                         value = out == null ? null : result(op, size);
                 }
@@ -589,7 +659,11 @@ public class SptSwitchProof {
             Node first = read(op.getInput(0));
             switch (op.getOpcode()) {
                 case PcodeOp.COPY: return first;
-                case PcodeOp.LOAD: return node("load", size, memory, read(op.getInput(1)));
+                case PcodeOp.LOAD: {
+                    Node from = read(op.getInput(1));
+                    read.add(from);
+                    return node("load", size, memory, from);
+                }
                 case PcodeOp.INT_2COMP: return apply("mul", size, first, constant(-1, size));
                 case PcodeOp.INT_NEGATE: return apply("xor", size, first, constant(-1, size));
                 case PcodeOp.INT_ZEXT: return extend("zext", first, size);
@@ -615,18 +689,8 @@ public class SptSwitchProof {
 
         /** After a call only the stack and the registers that a function keeps are as before. */
         void called(Node top) {
-            for (Register one : program.getLanguage().getRegisters()) {
-                if (one.isBaseRegister() && one != stack) {
-                    for (long at = one.getOffset(); at < one.getOffset() + one.getMinimumByteSize(); at += 8) {
-                        if (!kept.contains(at)) {
-                            int size = (int) Math.min(8, one.getOffset() + one.getMinimumByteSize() - at);
-                            set(at, size, unknown(size));
-                        }
-                    }
-                }
-            }
+            lose(false);
             set(stack.getOffset(), top.size, top);
-            memory = ++writes;
         }
     }
 
@@ -847,6 +911,8 @@ public class SptSwitchProof {
         final TreeMap<Long, Long> places = new TreeMap<>();
         // Whether a check says so. Without one, the form of the number does, such as a mask, and a check further back can say more.
         boolean checked;
+        // Whether there is only one way from the check to the jump.
+        boolean straight = true;
         // How many bytes an entry has.
         int width;
 
@@ -953,7 +1019,7 @@ public class SptSwitchProof {
         out.width = width(target);
         for (long[] range : in) {
             for (long is = range[0];; is++) {
-                monitor.checkCancelled();
+                go();
                 boolean possible = true;
                 for (Node fact : facts) {
                     try {
@@ -1035,6 +1101,13 @@ public class SptSwitchProof {
 
     /** What can come right before this place, or null if a call goes here. */
     List<Before> before(Address at) {
+        if (!befores.containsKey(at)) {
+            befores.put(at, look(at));
+        }
+        return befores.get(at);
+    }
+
+    List<Before> look(Address at) {
         List<Before> out = new ArrayList<>();
         Listing listing = program.getListing();
         Instruction above = listing.getInstructionBefore(at);
@@ -1065,6 +1138,10 @@ public class SptSwitchProof {
 
     /** Whether nothing gets here: a call that never comes back is right before it. */
     boolean dead(Address at) {
+        // What catches an exception can start here, and nothing in the listing leads to it.
+        if (program.getMemory().getBlock(".gcc_except_table") != null) {
+            return false;
+        }
         Instruction above = program.getListing().getInstructionBefore(at);
         return above != null && above.getMaxAddress().next().equals(at) && stops(above);
     }
@@ -1085,11 +1162,15 @@ public class SptSwitchProof {
         if (function == null || function.isExternal() || function.hasNoReturn() || function.isThunk()) {
             return function != null && function.hasNoReturn();
         }
+        // Until this is known, for functions that call each other at their end.
+        ending.put(function.getEntryPoint(), false);
         boolean any = false;
         for (Instruction one : program.getListing().getInstructions(function.getBody(), true)) {
             any = true;
             FlowType flow = one.getFlowType();
-            if (flow.isTerminal() && !flow.isCall() || flow.isJump() && flow.isComputed() && one.getFlows().length == 0
+            // A jump to another function is a call that ends this one, and that one can return. Nobody knows all places of a
+            // computed jump for sure.
+            if (flow.isTerminal() && !(flow.isCall() && one.getFlows().length == 1 && ends(one.getFlows()[0])) || flow.isJump() && flow.isComputed()
                     || one.getFallThrough() != null && !function.getBody().contains(one.getFallThrough())) {
                 return false;
             }
@@ -1122,7 +1203,7 @@ public class SptSwitchProof {
         Set<Address> seen = new HashSet<>(Set.of(start));
         Deque<Address> todo = new ArrayDeque<>(seen);
         while (!todo.isEmpty()) {
-            monitor.checkCancelled();
+            go();
             Address at = todo.poll();
             List<Before> ways = starts(at, function) || seen.size() > WIDE ? null : before(at);
             if (ways != null && ways.isEmpty() && dead(at)) {
@@ -1154,17 +1235,29 @@ public class SptSwitchProof {
         return found;
     }
 
-    static boolean calls(Instruction instruction) {
-        for (PcodeOp op : instruction.getPcode()) {
-            if (op.getOpcode() == PcodeOp.CALL || op.getOpcode() == PcodeOp.CALLIND) {
+    boolean calls(Instruction instruction) {
+        for (PcodeOp op : code(instruction)) {
+            if (op.getOpcode() == PcodeOp.CALL || op.getOpcode() == PcodeOp.CALLIND || asks(op)) {
                 return true;
             }
         }
         return false;
     }
 
-    static boolean changes(Instruction instruction, Node register) {
-        for (PcodeOp op : instruction.getPcode()) {
+    /** Whether this asks the system or the processor for something, and Ghidra says nothing about the result. */
+    boolean asks(PcodeOp op) {
+        if (op.getOpcode() != PcodeOp.CALLOTHER || op.getOutput() != null) {
+            return false;
+        }
+        String name = program.getLanguage().getUserDefinedOpName((int) op.getInput(0).getOffset());
+        return !"LOCK".equals(name) && !"UNLOCK".equals(name);
+    }
+
+    boolean changes(Instruction instruction, Node register) {
+        for (PcodeOp op : code(instruction)) {
+            if (op.getOpcode() == PcodeOp.UNIMPLEMENTED) {
+                return true;
+            }
             Varnode out = op.getOutput();
             if (out != null && out.isRegister() && out.getOffset() < register.value + register.size
                     && out.getOffset() + out.getSize() > register.value) {
@@ -1195,6 +1288,7 @@ public class SptSwitchProof {
             for (Instruction one : program.getListing().getInstructions(function.getBody(), true)) {
                 FlowType flow = one.getFlowType();
                 if (flow.isComputed() && one.getFlows().length < (flow.isJump() ? 2 : 1) || changes(one, register)
+                        || Arrays.stream(code(one)).anyMatch(this::asks)
                         || one.getFallThrough() != null && !function.getBody().contains(one.getFallThrough())) {
                     return false;
                 }
@@ -1220,6 +1314,7 @@ public class SptSwitchProof {
     void forget() {
         held.clear();
         ending.clear();
+        befores.clear();
     }
 
     /** Where this jump can go, or null. That holds as long as the function gets no new code, which can be another way to the jump. */
@@ -1276,6 +1371,7 @@ public class SptSwitchProof {
                 }
                 Cases all = new Cases();
                 all.checked = true;
+                all.straight = ways.size() == 1;
                 for (Before one : ways) {
                     Address from = one.from.getAddress();
                     if (!on.add(from)) {
@@ -1311,6 +1407,7 @@ public class SptSwitchProof {
         }
         all.width = Math.max(all.width, more.width);
         all.checked &= more.checked;
+        all.straight &= more.straight;
         return true;
     }
 
@@ -1318,7 +1415,7 @@ public class SptSwitchProof {
      * The table that these cases come from, with all of its entries from its start on, also those that no value reaches: the
      * decompiler counts the cases from there. Null if the entries are not in one row.
      */
-    Table table(Cases cases) {
+    Table table(Cases cases, boolean sure) {
         int width = cases.width;
         if (width != 4 && width != 8 || cases.places.size() < 2) {
             return null;
@@ -1333,7 +1430,12 @@ public class SptSwitchProof {
             if (base != 0 && Long.compareUnsigned(base, first) < 0 && (first - base) % width == 0 && (first - base) / width <= 64) {
                 first = base;
             }
-            Table table = new Table(first, width, base, (int) ((last - first) / width) + 1, new TreeSet<>());
+            Table table = new Table(first, width, base, (int) ((last - first) / width) + 1, cases.straight || sure, new TreeSet<>());
+            // The entries of an array of structs are apart, and what is between them leads nowhere.
+            long step = cases.places.keySet().stream().mapToLong(at -> at - cases.places.firstKey()).reduce(0, SptSwitchProof::divisor);
+            if (step > width) {
+                return null;
+            }
             for (int i = 0; i < table.count; i++) {
                 long at = first + (long) i * width, to = base + signed(content(at, width), width);
                 Long known = cases.places.get(at);
@@ -1347,6 +1449,103 @@ public class SptSwitchProof {
         } catch (Unknown notInTheProgram) {
             return null;
         }
+    }
+
+    static long divisor(long a, long b) {
+        return b == 0 ? a : divisor(b, a % b);
+    }
+
+    /**
+     * Whether the jump goes to places[i] when `number`, which the C switches on, is numbers[i], and whether these are all
+     * entries that can be used. `from` is the instruction that gives the number its value, or the start of the code where the
+     * ways to it meet if `meet`. Null if the instructions between there and the jump don't tell.
+     */
+    Boolean agrees(Instruction jump, Function function, Varnode number, Address from, boolean meet, Integer[] numbers, Address[] places,
+            int count, Table table) throws CancelledException {
+        if (!able || number.getSize() > 8 || !number.isRegister() && !number.isUnique()) {
+            return null;
+        }
+        List<Step> way = new ArrayList<>(List.of(new Step(jump, null)));
+        Address at = jump.getAddress();
+        Instruction first = null;
+        while (first == null) {
+            List<Before> ways = starts(at, function) ? null : before(at);
+            if (ways == null || ways.size() != 1 || way.size() > FAR) {
+                break;
+            }
+            Instruction above = ways.get(0).from;
+            if (!meet && above.getAddress().equals(from)) {
+                first = above;
+            } else {
+                way.add(new Step(above, above.getFlowType().isConditional() ? ways.get(0).jumped : null));
+                at = above.getAddress();
+            }
+        }
+        if (meet ? !at.equals(from) : first == null) {
+            return null;
+        }
+        pool.clear();
+        State state = new State();
+        Node is = null;
+        if (number.isUnique()) {
+            if (first == null) {
+                return null;
+            }
+            state.run(first, null);
+            is = state.inner.get(number.getOffset());
+            if (is == null || is.size != number.getSize()) {
+                return null;
+            }
+        } else {
+            is = state.register(number.getOffset(), number.getSize());
+        }
+        for (int i = way.size() - 1; i >= 0; i--) {
+            state.run(way.get(i).instruction, way.get(i).taken);
+        }
+        if (state.target == null) {
+            return null;
+        }
+        Set<Node> parts = new LinkedHashSet<>();
+        collect(state.target, parts);
+        Map<Node, Node> known = new HashMap<>();
+        for (Node one : parts) {
+            if (one.op.equals("register") && one.size == 8 && one != is) {
+                Set<Node> own = new HashSet<>();
+                collect(is, own);
+                if (own.contains(one)) {
+                    // The C switches on the lower part, so the rest has to be zero.
+                    if (is.op.equals("part") && is.value == 0 && is.size == 4) {
+                        known.put(one, extend("zext", is, 8));
+                    }
+                } else {
+                    Long constant = always(one, first == null ? at : first.getAddress(), function, false);
+                    if (constant != null) {
+                        known.put(one, constant(constant, 8));
+                    }
+                }
+            }
+        }
+        Node target = replaced(state.target, known, new HashMap<>());
+        Set<Integer> used = new HashSet<>();
+        try {
+            for (int i = 0; i < count; i++) {
+                entry = 0;
+                long to = value(target, is, numbers[i] & mask(is.size), new HashMap<>());
+                long place = (entry - table.first) / table.width;
+                if (to != places[i].getOffset() || (entry - table.first) % table.width != 0 || place < 0 || place >= table.count) {
+                    return false;
+                }
+                used.add((int) place);
+            }
+        } catch (Unknown other) {
+            return null;
+        }
+        for (int i = 0; i < table.count; i++) {
+            if (!table.idle.contains(i) && !used.contains(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Whether something else begins inside of the table, such as the next one. Then it is shorter than the number can get. */
@@ -1366,8 +1565,8 @@ public class SptSwitchProof {
         return false;
     }
 
-    static boolean names(Instruction instruction, long address) {
-        return Arrays.stream(instruction.getPcode()).flatMap(op -> Arrays.stream(op.getInputs()))
+    boolean names(Instruction instruction, long address) {
+        return Arrays.stream(code(instruction)).flatMap(op -> Arrays.stream(op.getInputs()))
                 .anyMatch(from -> (from.isConstant() || from.isAddress()) && from.getOffset() == address);
     }
 

@@ -271,6 +271,8 @@ to the function, which gets the tag `switch-repaired`.
 **How it finds them:** in programs for x86-64 it first works out from the
 instructions which values the number of the switch can have, and reads the place of
 each case from the table. It takes the result only if every way to the jump proves it.
+The proofs of one function can take half as long as one look of Ghidra at it (see below).
+Without an answer by then, only the decompiler is asked.
 That also corrects a switch of which Ghidra has only some cases. For what is still
 open, and for other processors, it asks Ghidra's decompiler.
 
@@ -283,13 +285,15 @@ and none of the cases was wrong.
 **The cases in the C:** the export compares the C with the proved cases. If one is missing or
 has another number, it gives the tables to the decompiler and takes that C. Ghidra
 then writes `Could not find normalized switch variable to match jumptable` above such a switch.
-Here that says only that Ghidra did not find the cases by itself. In the record of the
+The code of the cases is there then, but their numbers can be positions in the table. So the
+export compares the numbers with the instructions, and lists the switch as wrong if they
+differ or nothing tells. In the record of the
 function, `decompiled` says what is still open:
 
 | In `decompiled` | It has the address of each switch | Reason for the C |
 |---|---|---|
-| `wrong_switches` | whose cases are proved, but that the C does not have right | `wrong_switch`, and the C counts as `partial` |
-| `unproved_switches` | that Ghidra has, but whose cases nothing proves. They can be right | `unproved_switch`, a note that changes no grade |
+| `wrong_switches` | that the C does not have right as far as the export can tell: a proved case is missing, has another number or one that can't be compared, or Ghidra shows only one case of a table | `wrong_switch`, and the C counts as `partial` |
+| `unproved_switches` | that Ghidra has, but whose cases nothing proves for sure, for example because another jump of the function is still open. They can be right | `unproved_switch`, a note that changes no grade |
 
 The case numbers can all differ by the same number from those in the source, if the C has
 the difference in the `switch`, as in `switch (x + -5)`. A later question to Ghidra

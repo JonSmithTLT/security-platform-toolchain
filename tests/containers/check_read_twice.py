@@ -17,6 +17,8 @@ SAYS = {
     "nested": sorted([3, 4, 5, 7, 9, 10] + [0, 1, 3, 5, 6, 11]),
     "shorter": [0, 1, 2, 3, 4, 5],
 }
+# Here the C has the right cases, or the record says that it hasn't. Ghidra alone can get neither.
+HARD = {"two_ways": range(7), "from_two": range(2, 7), "asks": range(6), "open_way": range(6)}
 TOKEN = re.compile(r"\b(switch)\b|\bcase (0x[0-9a-f]+|\d+):|\((0x[0-9a-f]+|\d+)\)")
 
 
@@ -51,6 +53,13 @@ def main() -> None:
         unproved = len(row["decompiled"].get("unproved_switches", []))
         if "wrong_switches" in row["decompiled"] or unproved != (name == "shorter") or ("switch-repaired" in row["tags"]) != (name != "shorter"):
             wrong.append(f"{name} has the tags {row['tags']} and {({**row['decompiled'], 'c': None})}")
+    for name, cases in HARD.items():
+        c = records[symbols[name] + base]["decompiled"]
+        found = says(c["c"])
+        if found != [(case, 1000 + case) for case in cases] and not (c.get("wrong_switches") or c.get("unproved_switches")):
+            wrong.append(f"{name} has {found}, and nothing says that this is wrong")
+    if [number for _, number in says(records[symbols["two_ways"] + base]["decompiled"]["c"])] != [1000 + case for case in HARD["two_ways"]]:
+        wrong.append("two_ways lacks the cases of one of its ways")
     if "switch-repaired" in records[symbols["checked_call"] + base]["tags"]:
         wrong.append("checked_call got the functions of its table as cases")
     if wrong:

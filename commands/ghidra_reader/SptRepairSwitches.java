@@ -55,6 +55,8 @@ public class SptRepairSwitches extends GhidraScript {
     int limit = 120;
     // Whether the decompiler said of the last function where its jumps go, or that it does not know.
     boolean answered;
+    // Whether the time for proofs in the function was over.
+    boolean tooLong;
 
     // When to look at no further function, or 0.
     long ends;
@@ -168,27 +170,36 @@ public class SptRepairSwitches extends GhidraScript {
 
     /** Find the cases of one function, first by proof and then with the decompiler. Whether the function got any. */
     boolean repair(SptSwitchProof proof, StringPropertyMap tables, DecompInterface decompiler, Function function) throws Exception {
-        boolean changed = false;
+        boolean changed = false, settled = false;
+        tooLong = false;
+        // Half of the time, so that the decompiler gets its turn too.
+        proof.limit(Math.max(1, seconds() / 2));
+        proof.forget();
         Map<Instruction, SptSwitchProof.Cases> found = new HashMap<>();
-        for (int round = 0; round < ROUNDS; round++) {
+        for (int round = 0; round < ROUNDS && !settled; round++) {
             monitor.checkCancelled();
+            boolean whole = found.isEmpty();
             boolean more = prove(proof, function, found) || repair(decompiler, function);
-            if (!more) {
+            if (!more && !whole) {
                 // Once more for all jumps, now that all of the code is there: a new case can be another way to a jump.
                 found.clear();
                 more = prove(proof, function, found);
             }
             proof.forget();
-            if (!more) {
-                break;
-            }
-            changed = true;
+            settled = !more;
+            changed |= more;
         }
-        boolean any = false;
+        if (tooLong || !settled) {
+            // Without the last look at all jumps nothing is proved.
+            println("The proofs for the switches of " + function.getEntryPoint() + " take too long");
+            return changed;
+        }
+        // A jump that nobody knows can be one more way to another one, for example past its check.
+        boolean any = false, all = found.keySet().containsAll(SptSwitchProof.jumps(currentProgram, function));
         for (Map.Entry<Instruction, SptSwitchProof.Cases> one : found.entrySet()) {
             Instruction jump = one.getKey();
             Set<Address> places = SptSwitchProof.addresses(jump, one.getValue().places.values());
-            SptSwitchProof.Table table = proof.table(one.getValue());
+            SptSwitchProof.Table table = proof.table(one.getValue(), all);
             // Ghidra itself can have taken a call through a table of functions for a switch.
             if (table != null && !proof.cut(table) && new HashSet<>(List.of(jump.getFlows())).containsAll(places)
                     && allowed(function, jump, places)) {
@@ -223,7 +234,14 @@ public class SptRepairSwitches extends GhidraScript {
     boolean prove(SptSwitchProof proof, Function function, Map<Instruction, SptSwitchProof.Cases> found) throws Exception {
         boolean changed = false;
         for (Instruction jump : SptSwitchProof.jumps(currentProgram, function)) {
-            SptSwitchProof.Cases cases = found.containsKey(jump) ? null : proof.prove(jump, function);
+            SptSwitchProof.Cases cases = null;
+            try {
+                cases = tooLong || found.containsKey(jump) ? null : proof.prove(jump, function);
+            }
+            catch (SptSwitchProof.Late | StackOverflowError tooMuch) {
+                // The decompiler can still find some.
+                tooLong = true;
+            }
             if (cases != null) {
                 found.put(jump, cases);
             }
@@ -234,7 +252,7 @@ public class SptRepairSwitches extends GhidraScript {
             if (places.isEmpty() || !cases.checked || had.containsAll(places) || !allowed(function, jump, places)) {
                 continue;
             }
-            SptSwitchProof.Table table = proof.table(cases);
+            SptSwitchProof.Table table = proof.table(cases, false);
             if (table != null && proof.cut(table)) {
                 println("Left alone, because its table seems shorter than its cases: the jump at " + jump.getAddress());
                 continue;
