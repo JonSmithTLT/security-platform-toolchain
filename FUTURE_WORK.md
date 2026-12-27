@@ -43,7 +43,7 @@ A fault that shows up in real use comes before everything here.
 **Next**
 
 5. **Smaller updates:** an [SPT pack](docs/tasks/testing-pack.md#move-to-a-newer-pack)
-   with only what changed, and a setup that upgrades in place.
+   with only what changed.
 6. **A skill that finds a project's own build and test commands,** for projects
    that build through scripts or containers, where calling `cmake` directly fails.
 7. **Fuzzing coverage:** show which code a campaign reached and where it is stuck.

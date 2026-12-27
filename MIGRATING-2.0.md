@@ -4,8 +4,8 @@
 once, and so do you if you build SPT's images yourself.
 The table of [version numbers](docs/architecture/repository.md#version-numbers) says why this is 2.0 and not 1.1.
 
-- **To move,** follow [Move to a newer pack](docs/tasks/testing-pack.md#move-to-a-newer-pack).
-- **To go back,** keep the folder of the old pack: [Go back to the old version](docs/tasks/testing-pack.md#go-back-to-the-old-version).
+- **To move,** run `bash spt-pack.sh upgrade` in the new pack. [Move to a newer pack](docs/tasks/testing-pack.md#move-to-a-newer-pack) says what it does.
+- **To go back,** run [`spt-version back`](docs/tasks/testing-pack.md#go-back-to-the-old-version). It does not need the old pack.
   A program that you changed for 2.0 needs its old reader again.
 
 If you come from version 0.1, read [moving from v0.1.2 to 1.0](MIGRATING-1.0.md) first.
