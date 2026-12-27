@@ -963,3 +963,13 @@ def test_build_accepts_a_real_finding(tmp_path, capsys):
     assert code == 0
     assert out["key"] == "oob-sample"
     assert out["schema"] == "spt.finding/1"
+
+
+@pytest.mark.parametrize("name", ["render", "answer"])
+@pytest.mark.parametrize("wrong", ["[]", '{"a": 1}', '{"schema": "spt.finding/1"}',
+                                   '{"schema": "spt.finding/1", "key": "a", "what": {"title": "b", "kind": "c"}, "not_known": []}'])
+def test_a_file_that_is_no_record_is_an_answer_too(tmp_path, capsys, name, wrong):
+    record = tmp_path / "record.json"
+    record.write_text(wrong, encoding="utf-8")
+    assert finding_report.main([name, str(record)]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "CANNOT_READ_RECORD"

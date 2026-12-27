@@ -17,6 +17,7 @@ These answer in this form now:
 | The progress of an export or analysis | The [heartbeat](ghidra-verbose-export.md#heartbeat): `heartbeat.json`, and the lines on standard error |
 | The progress of fuzzing, replays and triage | [`heartbeat.json`](qa-rocky8.md#progress-for-a-program), and the lines of `--heartbeat-file` |
 | [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
+| [`spt replace-ghidra --json`](ghidra-replace.md#read-the-result) | The new image, and which of its parts work |
 | [`spt reachability --json`](reachability.md) | Whether a real program has the same crash as the fuzzing run |
 | The health of every server | `/v1/health`, the tool `server_status` and [`spt servers --json`](server-status.md) |
 | A request that a server refuses | Every address, such as one without the right token |
@@ -139,8 +140,10 @@ the seven keys. The tests check the real answers against them.
 | `spt.server-health/2` | `/v1/health`, `server_status` |
 | `spt.servers/1` | `spt servers --json` |
 | `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |
+| `spt.ghidra-replacement/1` | `spt replace-ghidra --json` |
 | `spt.reachability/2` | `spt reachability --json` |
 | `spt.finding/1` | `finding-report`, and a row of the finding store |
+| `spt.finding-store/1` | `finding-store init` |
 | `spt.finding-list/1` | `finding-store list` |
 | `spt.finding-history/1` | `finding-store history` |
 | `spt.finding-match/1` | `finding-store match` |
@@ -156,3 +159,29 @@ to fix a fault, and [the migration guide](../../MIGRATING-2.0.md) says how.
 | The words of a `message` | Any time |
 | A field of `data` goes away, gets another name or another meaning | Only with a new number in its `data_schema`, a new [first number of SPT](../architecture/repository.md#version-numbers) and a line in the migration guide |
 | The seven keys, the six words of `status`, the three of `retry` | Only with SPT 3 |
+
+A program relies on more than answers. These also stay from version 2.0.0 until SPT 3, unless their guide calls them
+experimental. New ones can come any time, such as an option, a field or a file.
+
+| What | What stays |
+|---|---|
+| Images and commands | Their names, and the options and settings that a guide shows, also those in [`spt.toml`](settings.md) |
+| Exit codes | Their meaning, as the guide of the command lists them |
+| Servers | The addresses `/healthz`, `/mcp` and `/v1/...`, the header with the token and the HTTP status codes. For `spt-search` and `spt-source` also the names and arguments of their tools |
+| Files of a job | The [places](../../common/artifact-layout.md) and fields of `job-report.json`, `heartbeat.json`, `manifest.json`, `artifact-manifest.json` and `tool-result.json`, and, in `normalized/`, of the SARIF files and of those that have a form in [`schemas/`](../../schemas/) |
+| [`export-verbose`](ghidra-verbose-export.md) | The command with its options, its answer and its heartbeat. Not the files of the export, see below |
+| The list of [`inventory`](file-inventory.md) | `verify` of any SPT 2 reads an `inventory.jsonl` of an earlier one |
+| The commands of `spt` for file jobs, such as `spt status`, and `file_job_pack.py` | The older form of their JSON, with `status`, `result` and `error` |
+| [Crash keys](crash-key.md) | A key keeps its meaning. Another way to make keys gets another name, such as `sptCrashKey/v2` |
+
+These can change in any version, so do not build on them:
+
+| What | Why |
+|---|---|
+| Formats with `-draft` in their name, such as the files of [`export-verbose`](ghidra-verbose-export.md#format-changes) and [`spt.export/1-draft`](../contributing/evidence-export.md) | They still grow. Read the version in the export, and refuse one that you don't know |
+| The tables of [`export.sqlite`](ghidra-sqlite.md) and of the [finding store](finding-store.md) | Experimental. Read a finding with the command `get`, not from the file |
+| The names and arguments of the tools of `spt-ghidra`, also at `/v1/...` | [Experimental](ghidra-research.md) |
+| Folders to go on from, such as `--state-dir` | They are for the same version. A newer one goes on if it can, and says so if not |
+| The text for a person, the logs, and other lines on standard error | They are for reading |
+| Other files in `raw/` and `evidence/` | Most have the form of the tool that wrote them, such as Grype or AFL++, and change with its version |
+| Python functions and modules, except a module that a guide starts as a command | They are for code inside SPT |
