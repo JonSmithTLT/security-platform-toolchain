@@ -73,7 +73,7 @@ It moves the images that you already use, and starts them for the same jobs. To 
 **What stays as it is:** your projects with their `spt.toml`, your fuzzing and scan results, the exports and
 documents that agents search, the vulnerability data, and the servers' token, ports, memory limits and entries in
 Claude Code and Codex. Your own changes to files in `~/spt` stay with the old version. Read what changed for scripts and
-sites of your own in [the migration notes](../../MIGRATING-1.0.md).
+sites of your own in [the guide for moving to 2.0](../../MIGRATING-2.0.md).
 
 **Before:** let running jobs end, or stop fuzzing with Ctrl+C. The command does not start while one of SPT's images
 runs a job. A campaign with a `--state-dir` goes on later with `--resume`. AFL++ and libFuzzer do that only while the
@@ -106,9 +106,9 @@ spt-version back
 It takes seconds and does not need the old pack. Your work in the new version stays with the new
 version, and `bash spt-pack.sh upgrade` in the new pack brings that back.
 
-A protocol fuzzing campaign that began in 1.0.0-rc.2 does not go on in 1.0.0-rc.1. Keep its state folder for
-later, and begin a new one. If you export a program again with 1.0.0-rc.1, the search index loses the earlier C that the
-new version had kept for it.
+A protocol fuzzing campaign that began in 2.0 does not go on in 1.0. Keep its state folder for
+later, and begin a new one. If you export a program again with 1.0, the search index loses the earlier C that
+2.0 had kept for it.
 
 If Docker no longer has an old image, it names that image and the version of the pack that has it, and changes nothing.
 Load it from that pack with `bash spt-pack.sh load NAME`, then repeat the command.

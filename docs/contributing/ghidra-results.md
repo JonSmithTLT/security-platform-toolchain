@@ -76,8 +76,8 @@ program together with that server ID and repository. A folder name like
 
 The [schema factory](../../commands/ghidra_reader/responses.py) defines
 the exact keys and types per operation. The
-[migration guide](../../MIGRATING-1.0.md#ghidra-reader-results) lists
-what changed for a caller. Successful `open_program`,
+[migration guide](../../MIGRATING-2.0.md#ghidra-reader-results) lists
+what changed for a caller since 1.0. Successful `open_program`,
 `functions`, `defined_data` and `struct_layout` results include `source`.
 `functions` and `defined_data` have a non-null `page` on success,
 including an empty page. `struct_layout` has a non-null `page` only for

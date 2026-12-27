@@ -928,10 +928,13 @@ def test_a_target_that_does_not_start_is_tried_once_at_first_and_three_times_lat
 
 def test_a_target_that_never_listens_is_given_up_after_its_limit(host, monkeypatch):
     one = host(ready_seconds=1)
-    began = time.monotonic()
-    with pytest.raises(qa_tools.QAToolError, match="did not answer within 1 s"):
-        qpw.TargetClient(one.dir).start("first_start", one.port + 1 if one.port < 65535 else 1, tries=1)
-    assert 0.9 < time.monotonic() - began < 5
+    # A port that is taken but does not listen. Another program can listen at one that is only free.
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        began = time.monotonic()
+        with pytest.raises(qa_tools.QAToolError, match="did not answer within 1 s"):
+            qpw.TargetClient(one.dir).start("first_start", silent.getsockname()[1], tries=1)
+        assert 0.9 < time.monotonic() - began < 5
 
 
 def test_a_server_that_an_empty_connection_ends_is_named_as_that(host):

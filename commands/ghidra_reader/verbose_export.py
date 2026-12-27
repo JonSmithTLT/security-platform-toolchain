@@ -2026,7 +2026,7 @@ def prepare_launch(args, root: Path, *more: Path) -> dict:
     """Put the scripts into the scratch folder, and return the environment of Ghidra."""
     scripts = root / "scripts"
     scripts.mkdir()
-    for script in (SCRIPT, local_batch.FIND_SCRIPT, local_batch.REPAIR_SCRIPT, *more):
+    for script in (SCRIPT, local_batch.FIND_SCRIPT, local_batch.REPAIR_SCRIPT, *local_batch.HELPERS, *more):
         (scripts / script.name).write_bytes(script.read_bytes())
     env = local_batch._child_env(root)
     # Ghidra opens a project only for the user who made it. With one fixed name, any user can resume.

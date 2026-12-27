@@ -611,7 +611,7 @@ def test_a_pack_says_whether_it_is_a_release(version, text):
 
 @pytest.fixture
 def release(tmp_path):
-    pack = tmp_path / "spt-1.0.0-rc.2"
+    pack = tmp_path / "spt-2.0.0-rc.1"
     for name, text in (("CONTENTS.md", "# Contents\n\nRelease candidate.\n\n## Images\n"), ("spt-pack.sh", "echo started\n"),
                        ("reports/README.md", "# What is in\n\n| one | 1 |\n"), ("images/shared-1.tar.gz", "s" * 3000), ("images/native-rocky8.tar.gz", "x" * 9000),
                        ("images/qa-native.tar.gz.part-000", "y"), ("images/qa-native.tar.gz.part-001", "z"),
@@ -639,7 +639,7 @@ def test_the_files_of_a_release_unpack_with_the_commands_of_its_notes(release, t
     notes = (output / "RELEASE-NOTES.md").read_text()
     for name in names:
         assert f"`{name}`" in notes and testing_pack.digest(output / name) in notes
-    assert "](.." not in notes and "blob/v1.0.0-rc.2/KNOWN_LIMITATIONS.md" in notes and "### Images" in notes
+    assert "](.." not in notes and "blob/v2.0.0-rc.1/KNOWN_LIMITATIONS.md" in notes and "### Images" in notes
     assert "docs/tasks/testing-pack.md#add-the-data-later" in notes
     assert "(`fuzz`) | `start`, `shared-1`, `native-rocky8`, `qa-native` |" in notes
     block = notes.split("```bash\n", 1)[1].split("```", 1)[0]
