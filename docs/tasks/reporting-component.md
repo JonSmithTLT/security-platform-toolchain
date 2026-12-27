@@ -31,11 +31,11 @@ request=(init "$PWD" --root "$device/components" --select reporting --sha256 "$c
 "${spt[@]}" "${request[@]}" | tee "$device/preview.json"
 ```
 
-Confirm the destination and that `reporting` version 5 is the only
+Confirm the destination and that `reporting` version 6 is the only
 change. Stop if the plan differs. Then approve that exact preview.
 
 ```bash
-plan=$(jq -er 'select(.result.changes == {"reporting":[null,5]}) | .result.plan_sha256' "$device/preview.json")
+plan=$(jq -er 'select(.data.changes == {"reporting":[null,6]}) | .data.plan_sha256' "$device/preview.json")
 "${spt[@]}" "${request[@]}" --apply "$plan"
 launcher="$device/spt"
 root="$device/components"
@@ -56,7 +56,7 @@ set -euo pipefail
 umask 077
 [[ ${profile_sha:?} =~ ^[0-9a-f]{64}$ ]]
 python3.12 -I "${launcher:?}" status --root "${root:?}" --json > "${device:?}/reporting.json"
-deps=$(jq -er '.result.active.reporting.path' "$device/reporting.json")
+deps=$(jq -er '.data.active.reporting.path' "$device/reporting.json")
 printf '%s  %s\n' "$profile_sha" "$deps/profile/wheel-profile.json" | sha256sum --check -
 env_dir=$(mktemp -d "$device/reporting-env.XXXXXXXX")
 echo "$env_dir"

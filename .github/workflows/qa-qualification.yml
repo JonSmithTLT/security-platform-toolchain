@@ -65,6 +65,7 @@ on:
       - scripts/check_docs.py
       - scripts/check_runtime_mounts.py
       - tests/answers.py
+      - tests/one_reader.py
       - tests/containers/qualify_qa.py
       - tests/jobs.py
       - tests/test_crash_findings.py

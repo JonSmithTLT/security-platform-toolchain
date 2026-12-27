@@ -6,7 +6,6 @@ the commit from which on they are gone. Then it checks that this commit is the r
 docs/tasks/find-fix.md is the guide.
 """
 
-import argparse
 import contextlib
 import fcntl
 import fnmatch
@@ -1191,7 +1190,7 @@ def collect(path, output, control):
 
 
 def arguments(argv=None):
-    parser = argparse.ArgumentParser(prog="spt find-fix", description=__doc__.split("\n\n")[0], allow_abbrev=False, epilog=(
+    parser = answer.parser(argv, prog="spt find-fix", description=__doc__.split("\n\n")[0], allow_abbrev=False, epilog=(
         "Exit code 0: there is an answer for every bug, also when it is \"not fixed\". 3: an answer with gaps. 1: no answer. 130: you stopped it. "
         "The same command again goes on where it stopped."))
     parser.add_argument("--repo", type=Path, default=Path("."), help="your Git repository (default: this folder). It is not changed")

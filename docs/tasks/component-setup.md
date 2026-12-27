@@ -56,8 +56,8 @@ would **reuse** from the installation.
 This looks at the catalog and at the names and sizes of the parts. It does not
 read their contents, so a damaged part of the right size can still pass.
 [Preview a selection](#scripted-use) to check the contents. With `--json`,
-`result.kind` is `tasks`, `result.available` holds the offers by ID, and
-`result.checks` says what was checked.
+`data.kind` is `tasks`, `data.available` holds the offers by ID, and
+`data.checks` says what was checked.
 
 ## Add, replace or roll back
 
@@ -94,10 +94,11 @@ with `-B` when they import adjacent modules to avoid changing the inventory.
 ## Scripted use
 
 All subcommands accept `--json` after the command name. This disables
-prompts and prints one object. On exit 0, `status` is `ok`, `result`
-contains the response and `error` is null. On failure check the nonzero
+prompts and prints one line in the [form of every SPT answer](answers.md). On exit 0,
+`data` has the response and `error` is null. `status` is then `ok`, or `empty` if
+nothing is installed or offered. On failure check the nonzero
 exit and `error.code` and `error.message`. An inventory or preview is not
-an active installation. Check `result.kind` before using the response.
+an active installation. Check `data.kind` before using the response.
 
 Use the verified launcher array and the first delivery digest above.
 This example uses a separate private destination. Stop after preview to
@@ -109,8 +110,8 @@ request=(init "$PWD" --sha256 "$catalog_digest" --root "$state" --select identit
 "${spt[@]}" "${request[@]}" --json
 ```
 
-When satisfied with `result.proposed` and `result.changes`, supply the
-exact `result.plan_sha256` from that preview.
+When satisfied with `data.proposed` and `data.changes`, supply the
+exact `data.plan_sha256` from that preview.
 
 ```bash
 read -rp 'Reviewed plan SHA-256 > ' reviewed
@@ -119,7 +120,7 @@ read -rp 'Reviewed plan SHA-256 > ' reviewed
 ```
 
 - `init` or `update` without `--select` in JSON mode lists
-  `result.available` from the pinned catalog. It does not check the payloads.
+  `data.available` from the pinned catalog. It does not check the payloads.
 - A selection previews the complete result, including dependencies.
   Each change is a pair of old and new versions. JSON null means absent.
   `staging_bytes` counts new payload bytes. Allow extra room for metadata,
@@ -128,8 +129,8 @@ read -rp 'Reviewed plan SHA-256 > ' reviewed
   requested IDs, incoming catalog and proposed result. Apply rechecks the
   files and free space. Generate a fresh preview after each change.
   An identical selection reports no changes. A stale plan cannot switch state.
-- `result.active.identity.path` is the installed task directory.
-  `result.active.identity.guide` is the full guide path. `result.revision`
+- `data.active.identity.path` is the installed task directory.
+  `data.active.identity.guide` is the full guide path. `data.revision`
   advances on a change, including rollback. `rollback --root "$state" --json`
   also requires a second call with `--apply` to make the change.
 

@@ -1136,11 +1136,11 @@ def test_a_long_trace_with_long_names_is_paged(monkeypatch):
         assert len(found) > 1 and [row["frame"] for record in found for row in record["rows"]] == list(range(64))
         assert len(sent(lab, "search_instructions")) == 64
         result = await reader.dispatch("at_address", {"modules": modules, "frames": frames + frames[:1]})
-        assert result["error"]["code"] == "INVALID_ARGUMENT"
+        assert result["error"]["code"] == "INVALID_ARGUMENTS"
         # Two modules with one file name could not be told apart.
         result = await reader.dispatch("at_address", {"modules": modules + [{**modules[0], "name": "/x/app"}],
                                                       "frames": frames})
-        assert result["error"]["code"] == "INVALID_ARGUMENT"
+        assert result["error"]["code"] == "INVALID_ARGUMENTS"
     running(work, shelf(monkeypatch, app=program))
 
 

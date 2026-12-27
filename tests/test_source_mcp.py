@@ -151,7 +151,7 @@ def test_trace_through_the_handler(session):
                 dict(name="a", cursor=None), dict(name="a", commit=second), dict(name="a", repo="/tmp"),
                 dict(name="a", compile_commands="/etc/passwd"), dict(at="a.c"), dict(name="a", path="../b")):
         assert not inputs.is_valid(bad)
-        assert call(server, bad, "trace_source") == source_answer.traced(source_trace._error("INVALID_REQUEST"), {})
+        assert call(server, bad, "trace_source") == source_answer.traced(source_trace._error("INVALID_ARGUMENTS"), {})
     assert not output.is_valid(dict(reply, status="ambiguous"))
 
 
@@ -166,7 +166,7 @@ def test_history_through_the_handler(session):
     for bad in ({}, None, [], dict(at="a.c:1", text="x"), dict(at="a.c"), dict(change="HEAD"), dict(text="x", limit=21), dict(text="x", path=None),
                 dict(text="x", commit=second), dict(text="x", repo="/tmp")):
         assert not inputs.is_valid(bad)
-        assert call(server, bad, "source_history") == source_answer.history(source_history._error("INVALID_REQUEST"), {})
+        assert call(server, bad, "source_history") == source_answer.history(source_history._error("INVALID_ARGUMENTS"), {})
 
 
 def test_pinned_fields_and_bad_arguments_cannot_read_git(session, monkeypatch):
@@ -185,10 +185,10 @@ def test_pinned_fields_and_bad_arguments_cannot_read_git(session, monkeypatch):
                       dict(ignore_case=1), dict(ignore_case=None), dict(mode="regex", word=0)):
         args = dict({"query": "meter_report"}, **overrides)
         assert not inputs.is_valid(args)
-        assert search(server, args) == problem("INVALID_REQUEST")
+        assert search(server, args) == problem("INVALID_ARGUMENTS")
     for args in ({}, None, [], {"query": "β" * 129}, {"query": "x", "limit": 1.0}):
-        assert search(server, args) == problem("INVALID_REQUEST")
-    assert search(server, {"query": "x"}, "other") == problem("INVALID_REQUEST")
+        assert search(server, args) == problem("INVALID_ARGUMENTS")
+    assert search(server, {"query": "x"}, "other") == problem("INVALID_ARGUMENTS")
     assert inputs.is_valid({"query": "\t-β", "path": "src/:\t\n*"})
 
 
@@ -201,7 +201,7 @@ def test_startup_rejects_ambiguous_or_missing_selection(session, capsys):
             assert source_mcp.main(bad) == 1
             captured = capsys.readouterr()
             assert captured.out == ""
-            assert json.loads(captured.err) == {"status": "error", "error": {"code": "INVALID_REQUEST"}}
+            assert json.loads(captured.err) == {"status": "error", "error": {"code": "INVALID_ARGUMENTS"}}
     finally:
         logging.disable(logging_level)
 

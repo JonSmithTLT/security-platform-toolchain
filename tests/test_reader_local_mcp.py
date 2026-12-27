@@ -117,7 +117,7 @@ def test_headless_guardrails_and_token_generation(tmp_path, monkeypatch):
     monkeypatch.setenv("GHIDRA_MCP_AUTH_TOKEN", "   ")
     with pytest.raises(local_mcp.LocalMcpError) as exc:
         local_mcp.execute(tmp_path / "home", args)
-    assert exc.value.code == "INVALID_ARGUMENT"
+    assert exc.value.code == "INVALID_ARGUMENTS"
     monkeypatch.delenv("GHIDRA_MCP_AUTH_TOKEN", raising=False)
 
     args.bind = "0.0.0.0"

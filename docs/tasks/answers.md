@@ -16,14 +16,13 @@ These answer in this form now:
 | [File jobs](file-jobs.md) | `convert`, `diff`, `validate`, `inventory` and `verify`: the same, and `data.files` on the line names the report and its manifest. Also `list` and `check` |
 | The progress of an export or analysis | The [heartbeat](ghidra-verbose-export.md#heartbeat): `heartbeat.json`, and the lines on standard error |
 | The progress of fuzzing, replays and triage | [`heartbeat.json`](qa-rocky8.md#progress-for-a-program), and the lines of `--heartbeat-file` |
+| `spt status --json` and the other [install commands](component-setup.md#scripted-use), and `file_job_pack.py` | What is installed, what a delivery offers, and the plan before a change |
+| [`check_runtime_mounts.py`](linux-container-access.md), and the checks of a [frontend](frontend-build.md) and a [browser](frontend-browser-smoke.md) | Whether they passed |
 | [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
 | [`spt replace-ghidra --json`](ghidra-replace.md#read-the-result) | The new image, and which of its parts work |
 | [`spt reachability --json`](reachability.md) | Whether a real program has the same crash as the fuzzing run |
 | The health of every server | `/v1/health`, the tool `server_status` and [`spt servers --json`](server-status.md) |
 | A request that a server refuses | Every address, such as one without the right token |
-
-Two programs that only install and pack have an older form, with `status`, `result` and `error`:
-`spt` itself, except where the table names it, and `file_job_pack.py`. A receipt keeps its form, because it is compared by checksum.
 
 ## The seven keys
 
@@ -45,7 +44,7 @@ Two programs that only install and pack have an older form, with `status`, `resu
 | `data_schema` | What `data` holds. Null if the request was refused before that was known |
 | `status` | One of the six words below |
 | `gaps` | What the answer lacks. Each has a `code` and a `message`, and where they are known `count`, `percent` and `at`, which names the first 20 places. Without `count`, there can be more than `at` names |
-| `next` | All arguments of the call that reads the next page, or null. Send them as they are. For a command they are its options, beside those that name a file, such as `--index`: `true` is the option alone, and a list is the option once for each item |
+| `next` | All arguments of the call that reads the next page, or null. Send them as they are. For a command they are its options, beside those that name a file, such as `--index`: `true` is the option alone, and a list is the option once for each item. `running` and `error` have none |
 | `data` | The answer |
 | `error` | Null, or a `code`, a `message` and `retry` |
 
@@ -55,7 +54,7 @@ Two programs that only install and pack have an older form, with `status`, `resu
 | `partial` | An answer that lacks something | At least one |
 | `empty` | There is nothing, and SPT knows of nothing in the way that it could not look at | Empty |
 | `unknown` | Nothing was found, but not everything could be looked at. Do not read it as "there is none" | At least one |
-| `running` | Work that goes on. `data.progress` has the step, `done`, `total` and `percent`. Ask again | Empty |
+| `running` | Work that goes on. `data.progress` has the step as `text`, and `done`, `total` and `percent`, which are null if nobody knows. Ask again | Empty |
 | `error` | No answer. `data` can still have what was done before | Any |
 
 `ok` is about the answer, not about the thing that you asked for. The health of a
@@ -99,6 +98,9 @@ def read(answer):
     return text + (" There is another page." if answer["next"] else "")
 ```
 
+- A question or a command that is wrong has the code `INVALID_ARGUMENTS` everywhere. A command that
+  needs `--json` for an answer needs it for this one too. The exit code is 2, but 1 for the install commands
+  and the source commands, and 20 for a scan.
 - Decide by `status`, by the codes and by `retry`, never by the text of a `message`.
 - Accept codes and fields that you do not know.
 - The HTTP status says whether the server could answer the question. Asking for an
@@ -139,14 +141,20 @@ the seven keys. The tests check the real answers against them.
 | `spt.installed-tools/1` | `doctor` of `qa-native` and `qa-protocol` |
 | `spt.server-health/2` | `/v1/health`, `server_status` |
 | `spt.servers/1` | `spt servers --json` |
+| `spt.installed-tasks/1` | `spt status --json`, and `init`, `update` and `rollback` with `--apply` |
+| `spt.task-choices/1` | `spt tasks --json`, and `init` and `update` without `--select` |
+| `spt.task-plan/1` | `spt init`, `update` and `rollback` before `--apply` |
+| `spt.task-delivery/1` | `spt pack --json` and `file_job_pack.py`. The receipt of a delivery is this answer |
+| `spt.file-access/1`, `spt.frontend-check/1`, `spt.browser-check/1` | `check_runtime_mounts.py`, `qualify_frontend.py`, and `run.cjs` of the browser check |
+| `spt.snapshot/1` | `common/spt_export.py`, for the [draft export](../contributing/evidence-export.md) |
 | `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |
 | `spt.ghidra-replacement/1` | `spt replace-ghidra --json` |
 | `spt.reachability/2` | `spt reachability --json` |
-| `spt.finding/1` | `finding-report`, and a row of the finding store |
-| `spt.finding-store/1` | `finding-store init` |
-| `spt.finding-list/1` | `finding-store list` |
-| `spt.finding-history/1` | `finding-store history` |
-| `spt.finding-match/1` | `finding-store match` |
+| `spt.finding/1` | `finding_report.py answer`, and `get` and `put` of the finding store. `build` prints only the record itself, which the other commands read |
+| `spt.finding-store/1` | `finding_store.py init` |
+| `spt.finding-list/1` | `finding_store.py list` |
+| `spt.finding-history/1` | `finding_store.py history` |
+| `spt.finding-match/1` | `finding_store.py match` |
 
 ## What stays the same
 
@@ -171,7 +179,6 @@ experimental. New ones can come any time, such as an option, a field or a file.
 | Files of a job | The [places](../../common/artifact-layout.md) and fields of `job-report.json`, `heartbeat.json`, `manifest.json`, `artifact-manifest.json` and `tool-result.json`, and, in `normalized/`, of the SARIF files and of those that have a form in [`schemas/`](../../schemas/) |
 | [`export-verbose`](ghidra-verbose-export.md) | The command with its options, its answer and its heartbeat. Not the files of the export, see below |
 | The list of [`inventory`](file-inventory.md) | `verify` of any SPT 2 reads an `inventory.jsonl` of an earlier one |
-| The commands of `spt` for file jobs, such as `spt status`, and `file_job_pack.py` | The older form of their JSON, with `status`, `result` and `error` |
 | [Crash keys](crash-key.md) | A key keeps its meaning. Another way to make keys gets another name, such as `sptCrashKey/v2` |
 
 These can change in any version, so do not build on them:

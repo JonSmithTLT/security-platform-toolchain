@@ -558,9 +558,9 @@ def test_a_folder_is_listed_and_a_link_is_never_followed():
 
 def test_the_inputs_are_those_of_a_local_project():
     async def work(reader, upstream):
-        await failed(reader, "open_program", "INVALID_ARGUMENT", repository="r", program_path="/a", revision=1)
-        await failed(reader, "browse", "INVALID_ARGUMENT", repository="r", path="/")
-        await failed(reader, "browse", "INVALID_ARGUMENT")
+        await failed(reader, "open_program", "INVALID_ARGUMENTS", repository="r", program_path="/a", revision=1)
+        await failed(reader, "browse", "INVALID_ARGUMENTS", repository="r", path="/")
+        await failed(reader, "browse", "INVALID_ARGUMENTS")
         with pytest.raises(ReaderError, match="UNKNOWN_TOOL"):
             await reader.dispatch("repositories", {})
     session(work)

@@ -15,6 +15,7 @@ import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import answers
 import pytest
 
 
@@ -33,14 +34,14 @@ def invoke(*args, launcher=CLI, error=None):
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15,
     )
     assert not result.stderr
-    data = json.loads(result.stdout)
-    assert data.keys() == {"status", "result", "error"}
+    data = answers.check(json.loads(result.stdout))
     if error:
-        assert result.returncode != 0 and data["status"] == "error" and data["result"] is None
+        assert result.returncode != 0 and data["status"] == "error" and data["data"] is None
         assert data["error"]["code"] == error, data
         return data["error"]
-    assert result.returncode == 0 and data["status"] == "ok" and data["error"] is None, data
-    return data["result"]
+    nothing = "active" in data["data"] and not data["data"]["active"] and not data["data"].get("available")
+    assert result.returncode == 0 and data["status"] == ("empty" if nothing else "ok"), data
+    return data["data"]
 
 
 def blocks(path):
@@ -369,3 +370,14 @@ def test_wizard_reviews_before_apply(tmp_path, monkeypatch, capsys):
     result = SETUP["execute"](SETUP["arguments"]())
     assert result["active"]["image"]["version"] == 1
     assert "Proposed selection" in capsys.readouterr().out
+
+
+def test_the_answers_are_those_of_every_other_command():
+    """The launcher travels alone, so it makes the form itself."""
+    from commands import answer
+    nothing = {"kind": "active", "active": {}}
+    plan = {"kind": "plan"}
+    assert SETUP["answer"](nothing) == answer.found("spt.installed-tasks/1", nothing, anything=False)
+    assert SETUP["answer"](plan) == answer.found("spt.task-plan/1", plan)
+    for code, retry in (("BUSY", "same"), ("STALE_PLAN", "restart"), ("DAMAGED_STATE", "no")):
+        assert SETUP["answer"](error=(code, "Text.")) == answer.failed(None, code, "Text.", retry=retry)

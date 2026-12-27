@@ -844,7 +844,7 @@ async def _held(call, handle, address):
 
 
 async def _field_accesses(call, *, program_id, field=None, function=None, length=None, kind="all", cursor=None):
-    require((field is None) != (function is None), "INVALID_ARGUMENT")
+    require((field is None) != (function is None), "INVALID_ARGUMENTS")
     behind = field and _BEHIND.fullmatch(field)
     if length is not None and not (field and (behind or _ADDRESS.fullmatch(field))):
         # A field with a name has the size of its type. An arrow needs offsets such as 0x390.

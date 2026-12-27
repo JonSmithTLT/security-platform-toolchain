@@ -25,7 +25,7 @@ current = ContextVar("capture_diagnostic", default=None)
 # Only these exact public codes may pass through to terminal_code. A
 # dispatch or SDK observation can still be more specific than the code.
 READER_KINDS = {
-    "INVALID_ARGUMENT": "invalid_argument",
+    "INVALID_ARGUMENTS": "invalid_arguments",
     "INVALID_DESTINATION": "invalid_destination",
     "OUTPUT_UNWRITABLE": "output_unwritable",
     "INVALID_CHECKPOINT": "invalid_checkpoint",

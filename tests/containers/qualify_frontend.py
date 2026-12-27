@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -144,8 +145,23 @@ def check_browser(engine, image, output, receipt):
     return {"status": "ok", **result}
 
 
+def answer(data=None, error=None):
+    """The one form of every SPT answer, as in commands/answer.py. The receiver has only this file."""
+    return {"schema": "spt.answer/1", "data_schema": "spt.frontend-check/1", "status": "error" if error else "ok",
+            "gaps": [], "next": None, "data": data, "error": error}
+
+
+class Parser(argparse.ArgumentParser):
+    """Wrong options give a program an answer too, as in commands/answer.py."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(json.dumps(answer(error={"code": "INVALID_ARGUMENTS", "message": f"{self.prog}: {message}", "retry": "no"})))
+        self.exit(2)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(description=__doc__)
     parser.add_argument("--engine", choices=("docker", "podman"), required=True)
     parser.add_argument("--output", required=True, type=Path, help="new build directory or retained browser inputs")
     parser.add_argument("carrier", nargs="?", help="local frontend carrier, omit to check an existing build")
@@ -171,9 +187,10 @@ def main():
         result = dict(engine=args.engine, uid=os.getuid(), gid=os.getgid(), build=receipt, browser=browser)
     except (OSError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as err:
         code = str(err) if type(err) is ValueError and re.fullmatch("[a-z_]+", str(err)) else "check_prerequisites"
-        print(json.dumps({"status": "error", "result": None, "error": {"stage": phase, "code": code}}))
+        print(json.dumps(answer(error={"code": code.upper(), "message": f"The check stopped at the stage {phase}. The guide says what each code means.",
+                                       "retry": "no", "stage": phase})))
         return 1
-    print(json.dumps({"status": "ok", "result": result, "error": None}))
+    print(json.dumps(answer(result)))
     return 0
 
 

@@ -139,3 +139,17 @@ def test_an_unreadable_path_is_an_error(sbom, tmp_path, kind):
 def test_a_report_that_cannot_be_written_is_told_to_the_program(sbom, tmp_path):
     jobs.unwritable_report(tmp_path)
     jobs.not_written(sbom(raw=True), sbom.out, "sbom")
+
+
+@pytest.mark.parametrize("command", ["run-secrets", "run-sbom", "run-osv-scanner", "run-image-scanner"])
+def test_a_scan_refuses_a_word_that_it_does_not_know(command, tmp_path, installed):
+    """It used to pass over a mistyped option, and the scan looked like the one that was asked for."""
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "a.txt").write_text("a\n", encoding="utf-8")
+    out = tmp_path / "out"
+    proc = installed(command, out, "words", "--offline", check=False, TARGET_REPO=str(target), IMAGE_SCAN_TARGET=str(target))
+    said = jobs.told(out / "job-report.json")
+    assert jobs.told(proc.stdout) == said
+    assert (proc.returncode, said["status"], said["error"]["code"]) == (20, "error", "INVALID_ARGUMENTS")
+    assert "--offline" in said["error"]["message"] and "-e NAME=value" in said["error"]["message"]

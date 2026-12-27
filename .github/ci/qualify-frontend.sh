@@ -65,8 +65,8 @@ docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
     --user "$other:$other" -v "$work/stage/requirements/frontend:/inputs:ro" \
     --entrypoint /bin/sh "$node_id" -ec 'test -f /inputs/package.json && test ! -r /inputs/package.json'
 "${check[@]}" "$node_id" | tee "$work/build-only.json"
-jq -e --argjson uid "$(id -u)" --argjson gid "$(id -g)" '.status == "ok" and .result.uid == $uid
-    and .result.gid == $gid and .result.build.tests == 2 and .result.browser.status == "unavailable"' \
+jq -e --argjson uid "$(id -u)" --argjson gid "$(id -g)" '.status == "ok" and .data.uid == $uid
+    and .data.gid == $gid and .data.build.tests == 2 and .data.browser.status == "unavailable"' \
     "$work/build-only.json"
 sha256sum "$work/build/build.json" > "$work/build.sha256"
 
@@ -75,13 +75,13 @@ if "${check[@]}" --browser "$node_id" > "$work/missing.json"; then
     echo 'An absent browser was accepted' >&2
     exit 1
 fi
-jq -e '.error.stage == "browser" and .error.code == "missing_browser"' "$work/missing.json"
+jq -e '.error.stage == "browser" and .error.code == "MISSING_BROWSER"' "$work/missing.json"
 
 # The browser arrives later and checks the sites that were built before.
 browser_id=$(load browser "$browser")
 "${check[@]}" --browser "$browser_id" | tee "$work/verified.json"
-jq -es '.[0].result.build == .[1].result.build and .[1].result.browser.status == "ok"
-    and (.[1].result.browser.views | length == 3)' "$work/build-only.json" "$work/verified.json"
+jq -es '.[0].data.build == .[1].data.build and .[1].data.browser.status == "ok"
+    and (.[1].data.browser.views | length == 3)' "$work/build-only.json" "$work/verified.json"
 sha256sum --check "$work/build.sha256"
 # Start Chromium and Firefox with the runner's ID and a read-only container. The saved build has the Playwright package.
 docker run --rm --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
@@ -89,3 +89,5 @@ docker run --rm --pull=never --network=none --read-only --cap-drop=ALL --securit
     -v "$work/build/proof:/proof:ro" -v "$PWD/images/frontend-browser/check.cjs:/check.cjs:ro" \
     --workdir /proof --entrypoint node "$browser_id" /check.cjs | tee "$work/browsers.log"
 grep -q '^firefox .* ok$' "$work/browsers.log"
+echo "Reading every answer that was kept with the one reader"
+python3.12 -I tests/one_reader.py "$work"

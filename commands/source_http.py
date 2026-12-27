@@ -33,7 +33,7 @@ TRACE_SECONDS = 3600
 GIVEN_UP = 900      # seconds without a question after which a project does not wait for room any more
 KEEP = 300          # seconds that a project stays after it was read, until somebody asks for it again
 # These say that the question was wrong, and nothing about the project.
-QUESTION = ("INVALID_REQUEST", "INVALID_CURSOR", "BUILD_CHANGED")
+QUESTION = ("INVALID_ARGUMENTS", "INVALID_CURSOR", "BUILD_CHANGED")
 SLICE = 2           # seconds that a new question waits at most for a project that is read between questions
 # Far more than any real question. A longer one could fill the pipe to that process.
 MAX_QUESTION = 32_000
@@ -69,8 +69,8 @@ MESSAGES = {
     "COMMIT_UNAVAILABLE": "The checkout has no such commit. Omit commit, or give a full commit ID that exists there.",
     "SEARCH_BUSY": "Other searches are still running. Wait a few seconds and send the same call again.",
 }
-SEARCH_MESSAGES = dict(source_search.PLAIN_MESSAGES, **MESSAGES, INVALID_REQUEST=(
-    f"{source_search.PLAIN_MESSAGES['INVALID_REQUEST']} commit is a full lowercase commit ID, and repository a name from {LIST}."))
+SEARCH_MESSAGES = dict(source_search.PLAIN_MESSAGES, **MESSAGES, INVALID_ARGUMENTS=(
+    f"{source_search.PLAIN_MESSAGES['INVALID_ARGUMENTS']} commit is a full lowercase commit ID, and repository a name from {LIST}."))
 REASONS = {"COMMIT_UNAVAILABLE": "It has no commit yet.", "SEARCH_TIMEOUT": "Reading it took too long. Try it again."}
 
 
@@ -167,7 +167,7 @@ def search(root, arguments, tool=source_mcp.TOOL, plain=True):
         return source_mcp.failed(code, text) if plain else {"status": "error", "result": None, "error": {"code": code, "message": text}}
 
     if type(arguments) is not dict:
-        return failed("INVALID_REQUEST")
+        return failed("INVALID_ARGUMENTS")
     arguments = dict(arguments)
     if "repository" not in arguments and reader is source_search:
         # An agent that names none needs no second question if there is only one.
@@ -176,7 +176,7 @@ def search(root, arguments, tool=source_mcp.TOOL, plain=True):
         arguments["repository"], = only
     name, commit = arguments.pop("repository", None), arguments.pop("commit", "")
     if type(name) is not str or not re.fullmatch(NAME, name) or type(commit) is not str:
-        return failed("INVALID_REQUEST")
+        return failed("INVALID_ARGUMENTS")
     checkout = Path(root) / name
     try:
         source_git.check(os.path.lexists(checkout / ".git"), "REPOSITORY_UNAVAILABLE")
@@ -367,7 +367,7 @@ class Tracer:
         end = time.monotonic() + TRACE_WAIT
         question = json.dumps(arguments).encode() + b"\n"
         if len(question) > MAX_QUESTION:
-            return _error("INVALID_REQUEST", source_trace)
+            return _error("INVALID_ARGUMENTS", source_trace)
         project = _project(arguments)
         with self._changed:
             if self._asked:
@@ -580,11 +580,11 @@ class Service:
         asked = arguments if type(arguments) is dict else {}
         if name == LIST:
             if arguments != {}:
-                return source_answer.failed(source_answer.REPOSITORIES, "INVALID_REQUEST", "This tool takes no arguments.")
+                return source_answer.failed(source_answer.REPOSITORIES, "INVALID_ARGUMENTS", "This tool takes no arguments.")
             return source_answer.listed(await self._run(name, lambda _: list_repositories(self._root), None, _error))
         if name == source_mcp.TRACE:
             reply = await self._run(name, self._trace, arguments, lambda code: _error(code, source_trace)) \
-                if type(arguments) is dict else _error("INVALID_REQUEST", source_trace)
+                if type(arguments) is dict else _error("INVALID_ARGUMENTS", source_trace)
             if not source_mcp.is_trace(reply):
                 reply = _error("SOURCE_READ_FAILED", source_trace)
             finish = source_answer.traced

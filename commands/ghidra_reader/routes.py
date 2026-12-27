@@ -78,13 +78,13 @@ def file_path(value):
 
 def validate(tool, arguments, local=False):
     require(tool in available(True, local=local)
-            and Draft7Validator(input_schema(tool, local)).is_valid(arguments), "INVALID_ARGUMENT")
+            and Draft7Validator(input_schema(tool, local)).is_valid(arguments), "INVALID_ARGUMENTS")
     for key, value in arguments.items():
         if key in ("revision", "limit", "offset"):
-            require(type(value) is int, "INVALID_ARGUMENT")
+            require(type(value) is int, "INVALID_ARGUMENTS")
         elif key == "repository":
-            require(leaf(value), "INVALID_ARGUMENT")
+            require(leaf(value), "INVALID_ARGUMENTS")
         elif key in ("path", "program_path"):
             if key == "path" and value == "/":
                 continue
-            require(file_path(value), "INVALID_ARGUMENT")
+            require(file_path(value), "INVALID_ARGUMENTS")

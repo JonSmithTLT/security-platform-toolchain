@@ -170,7 +170,7 @@ error from the upstream step that opens the project, opens a program or
 closes a program, whether the call failed or its reply failed a check,
 because the reader cannot tell whether that change happened or will
 still happen. An input or
-handle error, such as `INVALID_ARGUMENT`, never ends it. Older readers
+handle error, such as `INVALID_ARGUMENTS`, never ends it. Older readers
 send `spt.tool-result/1` and no `session` key. There, every code
 except the input and handle errors and the `struct_layout` refusals
 ended the session.
@@ -400,7 +400,7 @@ with the new number. A search that stopped at its limit is not compared.
   its exact name.** The reader looks it up in its own list of the
   program's functions. It never sends a name upstream, where `add` could
   also be an address. The id of a global, a string or a type gives
-  `INVALID_ARGUMENT`.
+  `INVALID_ARGUMENTS`.
 - **An ambiguous text gives all candidates** and `ambiguous_name`. The
   reader never picks one. A text such as `add` can be the name of one
   function and the address of another.

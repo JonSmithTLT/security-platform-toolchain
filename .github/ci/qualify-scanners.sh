@@ -73,6 +73,9 @@ bash .github/ci/qualify-osv-scanner.sh
 bash .github/ci/qualify-sbom.sh
 bash .github/ci/qualify-image-scanner.sh
 
+# PYTHON can name one with jsonschema. Then the data of each answer is compared with its schema too.
+"${PYTHON:-python3.12}" -B tests/containers/qualify_answers.py --scanners "$SCANNERS_IMAGE"
+
 # The image pages use the public names. Run their first command as it is written.
 names=registry.internal/security-platform
 docker tag "$SCANNERS_IMAGE" "$names/spt-scanners:latest"

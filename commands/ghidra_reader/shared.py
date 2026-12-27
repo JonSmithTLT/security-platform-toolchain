@@ -636,7 +636,7 @@ def http_paths(shared):
     def path(tool):
         async def call(arguments):
             if type(arguments) is not dict:
-                return answers.failed(tool, {"code": "INVALID_ARGUMENT", "session": "open"})
+                return answers.failed(tool, {"code": "INVALID_ARGUMENTS", "session": "open"})
             return answers.told(tool, arguments, await shared.dispatch(tool, arguments))
         return mcp_http.route(call, HTTP)
     return {f"/v1/{tool}": path(tool) for tool in shared.tools}
@@ -668,7 +668,7 @@ def arguments(commands):
 
 def execute(home, args, argv):
     """Serve until a stop signal, in a process that another one watches."""
-    require(512 <= args.heap_mb <= 32768 and 1 <= args.port <= 65535, "INVALID_ARGUMENT")
+    require(512 <= args.heap_mb <= 32768 and 1 <= args.port <= 65535, "INVALID_ARGUMENTS")
     if not args.here:
         return mcp_http.supervise([sys.executable, "-B", "-m", "commands.ghidra_reader", *argv, "--here"], args.port)
 

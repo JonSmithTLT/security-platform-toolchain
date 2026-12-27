@@ -1,9 +1,8 @@
 """Write a two-part export from a fictional weather station, using only local data."""
 
-import argparse
 from pathlib import Path
 
-from common.spt_export import run_cli
+from common.spt_export import Parser, run_cli
 from common.write_export import write_export
 
 
@@ -38,7 +37,7 @@ def sample():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(description=__doc__)
     parser.add_argument("target", type=Path)
     args = parser.parse_args()
     raise SystemExit(run_cli(write_export, args.target, *sample(), rows_per_part=1))

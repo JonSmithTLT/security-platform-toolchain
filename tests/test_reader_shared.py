@@ -398,8 +398,8 @@ def test_clients_without_a_name_share_four_programs():
 
 def test_a_wrong_call_changes_nothing():
     async def work(room):
-        assert code(await room.ask("a", "find_sample", program_ids="x")) == "INVALID_ARGUMENT"
-        assert code(await room.ask("a", "functions", program_id="x")) == "INVALID_ARGUMENT"
+        assert code(await room.ask("a", "find_sample", program_ids="x")) == "INVALID_ARGUMENTS"
+        assert code(await room.ask("a", "functions", program_id="x")) == "INVALID_ARGUMENTS"
         assert code(await room.ask("a", "open_program", repository="None", program_path="/v1/a", revision=4)) == "REPOSITORY_NOT_FOUND"
         assert (await room.ask("a", "programs"))["records"] == []
         with pytest.raises(ReaderError, match="UNKNOWN_TOOL"):
@@ -457,7 +457,7 @@ def test_a_refused_call_says_what_is_wrong(given, about):
     async def work(room):
         handle = await room.open("a", "/v1/a")
         result = await room.ask("a", "find_sample", program_ids=[handle], **given)
-        assert result["error"] == {"code": "INVALID_ARGUMENT", "session": "open", **about}
+        assert result["error"] == {"code": "INVALID_ARGUMENTS", "session": "open", **about}
     running(work)
 
 

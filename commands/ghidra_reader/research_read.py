@@ -697,7 +697,7 @@ async def _references(call, *, program_id, target, length=None, detail="standard
     label, functions = await call.program(program_id), await call.functions(program_id)
     blocks, match = await call.blocks(program_id), _TARGET.fullmatch(target)
     start = int(match[1], 16) if match else None
-    require(start is None or start + (length or 1) <= 1 << 64, "INVALID_ARGUMENT")
+    require(start is None or start + (length or 1) <= 1 << 64, "INVALID_ARGUMENTS")
     if match is None and functions is not None:
         named = [item for item in functions.names.get(target, ()) if "address_space" not in item]
         start = _entry(named[0]) if len(named) == 1 else None

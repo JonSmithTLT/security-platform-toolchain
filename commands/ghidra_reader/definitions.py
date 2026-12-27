@@ -300,7 +300,7 @@ async def layout(client, source, name, *, program_id, cache, cursor=None, nested
         position, _, check = cursor.partition(".")
         require(check == stamp, "CURSOR_STALE")
         start = int(position)
-        require(start < len(rows), "INVALID_ARGUMENT")
+        require(start < len(rows), "INVALID_ARGUMENTS")
     chosen = rows[start:start + FIELD_PAGE]
     if nested:
         # The budget counts upstream calls, so use the client below the splitter:

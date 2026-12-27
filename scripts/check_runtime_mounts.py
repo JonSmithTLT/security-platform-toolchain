@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -33,6 +34,26 @@ DIAGNOSTICS = {
     20: "CONTAINER_ROOT", 21: "INPUT_UNREADABLE", 22: "OUTPUT_UNWRITABLE",
     23: "REOPEN_FAILED", 24: "UPDATE_FAILED",
 }
+
+
+MESSAGES = {
+    "INPUT_UNREADABLE": "The container cannot read a private file of yours.",
+    "OUTPUT_UNWRITABLE": "The container cannot write into a private folder of yours.",
+    "HOST_OWNER_MISMATCH": "A file that the container wrote does not belong to you.",
+    "FILE_MODE_MISMATCH": "A file that the container wrote did not keep mode 0600.",
+    "REOPEN_FAILED": "The second container cannot read what you changed.",
+    "UPDATE_FAILED": "The second container cannot write the file again.",
+    "USE_RECEIVING_USER": "Run this as the person who will use the files, not as root.",
+    "CONTAINER_ROOT": "The container runs as root. Use a launch without root.",
+}
+OTHER = "The check could not end. Check the engine, the local image and the folder."
+
+
+def answer(data=None, code=None, message=None):
+    """The one form of every SPT answer, as in commands/answer.py. This file can travel alone."""
+    error = {"code": code, "message": message or MESSAGES.get(code, OTHER), "retry": "no"} if code else None
+    return {"schema": "spt.answer/1", "data_schema": "spt.file-access/1", "status": "error" if code else "ok",
+            "gaps": [], "next": None, "data": data, "error": error}
 
 
 def identity(engine, mode):
@@ -105,8 +126,17 @@ def check(engine, image, mode, parent, details):
     return {**details, "owner_matches": True, "reopened": True, "deleted": True, "file_mode": "0600"}
 
 
+class Parser(argparse.ArgumentParser):
+    """Wrong options give a program an answer too, as in commands/answer.py."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(json.dumps(answer(code="INVALID_ARGUMENTS", message=f"{self.prog}: {message}")))
+        self.exit(2)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(description=__doc__)
     parser.add_argument("--engine", choices=("docker", "podman"), required=True)
     parser.add_argument("--mode", choices=("image", "mapped", "host"), required=True)
     parser.add_argument("--parent", type=Path, required=True, help="existing directory on the receiving filesystem")
@@ -122,9 +152,9 @@ def main():
     except (OSError, RuntimeError):
         code = "CHECK_ENGINE_AND_HOST_PATH"
     else:
-        print(json.dumps({"status": "ok", "result": result, "error": None}))
+        print(json.dumps(answer(result)))
         return 0
-    print(json.dumps({"status": "error", "result": None, "error": {"code": code, **details}}))
+    print(json.dumps(answer(details, code)))
     return 1
 
 

@@ -523,7 +523,7 @@ def require(condition, label):
         raise SystemExit(f"Local project check failed for {label}")
 
 
-replies = json.loads((work / "local-replies.json").read_bytes())
+replies = [{"tool": reply["tool"], **reply["answer"]} for reply in json.loads((work / "local-replies.json").read_bytes())]
 # The program takes printf from the C library, which is not open.
 failed = [(reply["tool"], reply["gaps"], reply["error"]) for reply in replies
           if reply["status"] not in ("ok", "partial") or {gap["code"] for gap in reply["gaps"]} - {"LIBRARY_NOT_OPEN"}]
@@ -608,7 +608,7 @@ rc=0
 "${verbose_run[@]}" -v "$work/marked:/project:ro,Z" "$image" export-verbose --local-project /project \
     --output /artifacts/marked > "$work/marked-refused.json" 2> /dev/null || rc=$?
 [[ $rc == 1 && ! -e "$work/verbose/marked" ]]
-jq -e '.error | .code == "INVALID_ARGUMENT" and (.message | endswith("it has /other/temperature, /temperature"))' \
+jq -e '.error | .code == "INVALID_ARGUMENTS" and (.message | endswith("it has /other/temperature, /temperature"))' \
     "$work/marked-refused.json"
 if ! "${verbose_run[@]}" -v "$work/marked:/project:ro,Z" "$image" export-verbose --local-project /project \
     --path /temperature --output /artifacts/marked > "$work/verbose-marked.json" 2> /dev/null; then
@@ -678,7 +678,7 @@ import sys
 from pathlib import Path
 
 work = Path(sys.argv[1])
-replies = json.loads((work / "replies.json").read_bytes())
+replies = [{"tool": reply["tool"], **reply["answer"]} for reply in json.loads((work / "replies.json").read_bytes())]
 # Some of these tools always say what their method cannot see, so an answer can be partial.
 failed = [(reply["tool"], reply["gaps"], reply["error"]) for reply in replies if reply["status"] not in ("ok", "partial")]
 if failed:
@@ -813,3 +813,5 @@ require(sample["analysis"] == "disabled", "import mode")
 require(sample["sha256"] == hashlib.sha256((work / "input/temperature").read_bytes()).hexdigest(), "sample digest")
 print("Verified the sender ID, transferred image configuration, release profile, build fingerprint, runtime identity and local import")
 PY
+echo "Reading every answer that was kept with the one reader"
+python3.12 -I "$root/tests/one_reader.py" "$work"

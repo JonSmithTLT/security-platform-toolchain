@@ -121,7 +121,7 @@ def refused(result):
     """Say if a call was refused for its input, with a hint and with the session still open."""
     error = dict(result["error"])
     hints = {key: error.pop(key) for key in ("argument", "arguments") if key in error}
-    return error == {"code": "INVALID_ARGUMENT", "session": "open"} and len(hints) < 2
+    return error == {"code": "INVALID_ARGUMENTS", "session": "open"} and len(hints) < 2
 
 
 def running(work, lab=None, **options):
@@ -379,7 +379,7 @@ def test_a_refused_call_says_which_argument_is_wrong(sample):
             ({"program_ids": [], "text": "a"}, {"argument": "program_ids"})):
         assert research.wrong("find_sample", arguments) == hint
         # The hint fits the schema of the reply, and it does not repeat the caller's own name.
-        reply = research.failure("find_sample", error="INVALID_ARGUMENT", session="open", **hint)
+        reply = research.failure("find_sample", error="INVALID_ARGUMENTS", session="open", **hint)
         assert "main" not in json.dumps(reply)
     # A value of the right form can still be wrong for the program.
     assert research.wrong("find_sample", {"program_ids": ["x"], "text": "a"}) == {}

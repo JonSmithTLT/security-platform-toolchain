@@ -125,10 +125,10 @@ def test_a_shallow_checkout_says_that_its_history_is_cut(project, tmp_path):
 
 
 @pytest.mark.parametrize("asked, code", [
-    ({}, "INVALID_REQUEST"), ({"at": "parse.c"}, "INVALID_REQUEST"), ({"at": "parse.c:0"}, "INVALID_REQUEST"),
-    ({"at": "../x:1"}, "INVALID_REQUEST"), ({"at": "parse.c:1", "text": "x"}, "INVALID_REQUEST"), ({"change": "HEAD~1"}, "INVALID_REQUEST"),
-    ({"change": "--all"}, "INVALID_REQUEST"), ({"text": "a\nb"}, "INVALID_REQUEST"), ({"text": "x", "limit": 21}, "INVALID_REQUEST"),
-    ({"text": "x", "limit": True}, "INVALID_REQUEST"), ({"at": 3}, "INVALID_REQUEST"),
+    ({}, "INVALID_ARGUMENTS"), ({"at": "parse.c"}, "INVALID_ARGUMENTS"), ({"at": "parse.c:0"}, "INVALID_ARGUMENTS"),
+    ({"at": "../x:1"}, "INVALID_ARGUMENTS"), ({"at": "parse.c:1", "text": "x"}, "INVALID_ARGUMENTS"), ({"change": "HEAD~1"}, "INVALID_ARGUMENTS"),
+    ({"change": "--all"}, "INVALID_ARGUMENTS"), ({"text": "a\nb"}, "INVALID_ARGUMENTS"), ({"text": "x", "limit": 21}, "INVALID_ARGUMENTS"),
+    ({"text": "x", "limit": True}, "INVALID_ARGUMENTS"), ({"at": 3}, "INVALID_ARGUMENTS"),
     ({"at": "parse.c:900"}, "LINE_NOT_FOUND"), ({"at": "gone.c:1"}, "PATH_NOT_FOUND"), ({"text": "x", "path": "never.c"}, "PATH_NOT_FOUND"),
     ({"change": "0123456789"}, "CHANGE_NOT_FOUND")])
 def test_mistakes_have_a_code(project, asked, code):
@@ -172,7 +172,7 @@ def test_through_the_server_and_on_the_command_line(project):
     reply = source_http.search(root, {"repository": "meter", "at": "parse.c:3"}, "source_history")
     assert reply["result"]["source"] == {"repository": "meter", "commit": project.moved} and reply["result"]["changes"][0]["commit"] == project.fix
     assert source_http.search(root, {"repository": "gone", "at": "parse.c:3"}, "source_history")["error"]["code"] == "REPOSITORY_UNAVAILABLE"
-    assert source_http.search(root, {"repository": "meter", "at": "parse.c:3", "nothing": 1}, "source_history")["error"]["code"] == "INVALID_REQUEST"
+    assert source_http.search(root, {"repository": "meter", "at": "parse.c:3", "nothing": 1}, "source_history")["error"]["code"] == "INVALID_ARGUMENTS"
     done = subprocess.run([sys.executable, "-m", "commands.source_history", "--repo", str(project.folder), "--commit", project.moved, "--at", "parse.c:3"],
                           cwd=ROOT, capture_output=True, text=True)
     assert done.returncode == 0 and answers.check(json.loads(done.stdout))["data"]["changes"][0]["commit"] == project.fix
@@ -201,12 +201,12 @@ def test_the_command_goes_on_with_next_as_it_is(project):
 @pytest.mark.parametrize("wrong", [["--limit", "many"], ["--skip", "x"], ["--nothing", "1"], ["--limit", "1", "--limit", "2"], ["--text"], ["--limit", "0"]])
 def test_wrong_options_of_the_command_give_one_answer(project, wrong):
     reply = command("--repo", project.folder, "--commit", project.moved, "--text", "table", *wrong, code=1)
-    assert (reply["status"], reply["error"]["code"], reply["data"], reply["next"]) == ("error", "INVALID_REQUEST", None, None)
+    assert (reply["status"], reply["error"]["code"], reply["data"], reply["next"]) == ("error", "INVALID_ARGUMENTS", None, None)
 
 
 def test_the_command_says_that_it_needs_a_commit(project):
     reply = command("--repo", project.folder, "--text", "table", code=1)
-    assert reply["error"]["code"] == "INVALID_REQUEST" and "--commit" in reply["error"]["message"]
+    assert reply["error"]["code"] == "INVALID_ARGUMENTS" and "--commit" in reply["error"]["message"]
 
 
 LONG = "".join(f"int v{n};\n" for n in range(30))

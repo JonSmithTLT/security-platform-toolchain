@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of check_runtime_mounts.py",
+  "type": "object",
+  "required": [
+    "engine",
+    "mode",
+    "host_uid",
+    "host_gid"
+  ],
+  "properties": {
+    "engine": {
+      "enum": [
+        "docker",
+        "podman"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "image",
+        "mapped",
+        "host"
+      ]
+    },
+    "host_uid": {
+      "type": "integer"
+    },
+    "host_gid": {
+      "type": "integer"
+    },
+    "container_uid": {
+      "type": "integer",
+      "description": "Missing if the container did not start"
+    },
+    "container_gid": {
+      "type": "integer"
+    },
+    "owner_matches": {
+      "type": "boolean",
+      "description": "These four only if the check passed"
+    },
+    "reopened": {
+      "type": "boolean"
+    },
+    "deleted": {
+      "type": "boolean"
+    },
+    "file_mode": {
+      "const": "0600"
+    }
+  }
+}

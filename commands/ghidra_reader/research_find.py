@@ -458,7 +458,7 @@ async def _frame(call, handle, number, frame, found, ground):
 
 
 async def _at_address(call, *, frames, modules, detail="standard", cursor=None):
-    require(len({basename(module["name"]) for module in modules}) == len(modules), "INVALID_ARGUMENT")
+    require(len({basename(module["name"]) for module in modules}) == len(modules), "INVALID_ARGUMENTS")
     names, grounds, placed = {}, {}, defaultdict(list)
     for module in modules:
         handle, load_base = module["program_id"], module.get("load_base")

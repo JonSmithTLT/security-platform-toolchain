@@ -347,7 +347,7 @@ Gaps in the older hashes that the script records but does not assert:
 - For `DFR` the top frame is sanitizer code inside the binary, so `dedup_hash` includes the binary's path, which differs between fuzzing and replay.
 - For `ABR` the crash type differs (`deadly-signal` while fuzzing, `ABRT` in replay). In replay the top frame is also in libc at a randomised address, so `dedup_hash` changes on every replay, even of the same binary from the same path.
 
-`triage-log` and `fixtures --mode deduplicate|merge` use only the Python 3.11 standard library and can also run directly on a host without a container. In host mode, `--log` and `--input` accept explicit caller paths directly (container deployments rely on read-only `/workspace` mounts to bound access):
+`triage-log` and `fixtures --mode deduplicate|merge` need only Python 3.11 or later with its standard library, and can also run directly on a host without a container. In host mode, `--log` and `--input` accept explicit caller paths directly (container deployments rely on read-only `/workspace` mounts to bound access):
 
 ```bash
 JOB_ID=host-triage python3.12 commands/qa_native.py triage-log \

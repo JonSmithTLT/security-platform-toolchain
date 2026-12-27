@@ -100,6 +100,11 @@ fi
 # Never leave results from an earlier run in place.
 rm -f -- "${RAW_OUT}" "${DB_STATUS_OUT}" "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
 : > "${LOG_FILE}"
+# A mistyped option must not look like a clean scan.
+if (( $# )); then
+    ERROR_CODE=INVALID_ARGUMENTS
+    not_scanned "unknown word after the command: $(printf '%s' "${1//[^A-Za-z0-9_.=-]/?}" | cut -c 1-40) (it takes settings with -e, such as -e NAME=value)"
+fi
 
 day_limit() {
     local name=$1 value=$2

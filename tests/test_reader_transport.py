@@ -239,7 +239,7 @@ def test_cli_checks_page_before_starting(monkeypatch):
     for start, count in ((-1, 1), (0, 0), (0, 21)):
         args = SimpleNamespace(task="read", repository="Weather", path="/v1/gauge", revision=1,
                                offset=start, limit=count)
-        with pytest.raises(config.ReaderError, match="INVALID_ARGUMENT"):
+        with pytest.raises(config.ReaderError, match="INVALID_ARGUMENTS"):
             asyncio.run(service.run(None, args))
 
 

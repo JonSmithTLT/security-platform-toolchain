@@ -1,9 +1,13 @@
-"""Check an answer of SPT to a program against the forms that schemas/answers promises."""
+"""Check an answer of SPT to a program against the forms that schemas/answers promises, and with the one reader of one_reader.py."""
 
 import json
+import sys
 from pathlib import Path
 
 from jsonschema import Draft7Validator
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import one_reader  # noqa: E402
 
 FOLDER = Path(__file__).resolve().parents[1] / "schemas/answers"
 
@@ -31,4 +35,5 @@ def check(answer):
     if answer["data"] is not None:
         rule = _strict(schema(answer["data_schema"]))
         Draft7Validator(rule).validate(answer["data"])
+    one_reader.read(answer)
     return answer
