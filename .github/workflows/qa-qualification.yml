@@ -13,6 +13,7 @@ on:
       - commands/answer.py
       - commands/cores.py
       - commands/crash_report.py
+      - commands/finding_report.py
       - commands/engine_options.py
       - commands/fuzz_cores.py
       - commands/fuzz_package.py

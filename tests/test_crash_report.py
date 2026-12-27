@@ -222,6 +222,95 @@ def test_the_old_hashes_keep_their_values():
     assert report["similarity_key"] == "unknown:unknown:"
 
 
+def test_access_and_null_deref_are_read_from_the_report():
+    # A write past a buffer (invented symbols only).
+    write = (b"==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1\n"
+             b"WRITE of size 4 at 0x1 thread T0\n    #0 0x1 in widget_fill /src/app/widget.c:12\n")
+    assert crash_report._access(write.decode()) == "write"
+    assert crash_report.parse_log(write)["events"][0]["access"] == "write"
+    # A read past a buffer.
+    read = write.replace(b"WRITE of size 4", b"READ of size 2")
+    assert crash_report.parse_log(read)["events"][0]["access"] == "read"
+    # A null-pointer dereference: a near-zero address, no read/write size line.
+    null = (b"==1==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+            b"    #0 0x1 in widget_step /src/app/widget.c:20\n")
+    ev = crash_report.parse_log(null)["events"][0]
+    assert ev["null_deref"] is True and ev["access"] is None
+
+
+def test_a_null_struct_member_read_is_read_from_the_hint_lines():
+    # The common null dereference: a member of a null struct, so the address is 0x4/0x8..., not all-zero.
+    # ASan names the READ and the zero page on their own lines, below the heading; the heading alone would
+    # miss both. (Invented symbols only.)
+    seg = (b"==1==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000004 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+           b"==1==The signal is caused by a READ memory access.\n"
+           b"==1==Hint: address points to the zero page.\n"
+           b"    #0 0x1 in widget_step /src/app/widget.c:20\n")
+    ev = crash_report.parse_log(seg)["events"][0]
+    assert ev["access"] == "read"      # the direction is taken from the separate signal line
+    assert ev["null_deref"] is True    # the zero-page hint line, not the heading address
+    assert ev["fault_address"] == 0x4  # the heading's address, as an int
+    assert ev["pc"] == 0x1             # the heading's pc
+
+
+def test_the_faulting_address_and_pc_are_read_from_the_heading():
+    # pc == the address means the program jumped to a wild address (a corrupted code pointer). (Invented.)
+    jump = (b"==1==ERROR: AddressSanitizer: SEGV on unknown address 0x414141410000 (pc 0x414141410000 bp 0x2 sp 0x3 T0)\n"
+            b"==1==The signal is caused by a READ memory access.\n"
+            b"    #0 0x414141410000 in ?? \n")
+    ev = crash_report.parse_log(jump)["events"][0]
+    assert ev["fault_address"] == 0x414141410000
+    assert ev["pc"] == 0x414141410000
+
+
+def test_a_fortify_abort_is_recorded_as_a_stopped_overflow():
+    # The "*** buffer overflow detected ***" line comes BEFORE the abort heading, and the libc frames
+    # (__fortify_fail) are filtered from the crash key, so the cause must be caught while parsing.
+    # (Invented symbols only.)
+    seg = (b"*** buffer overflow detected ***: terminated\n"
+           b"==1==ERROR: AddressSanitizer: ABRT on unknown address 0x000000000000 (pc 0x5 bp 0x6 sp 0x7 T0)\n"
+           b"    #0 0x5 in __fortify_fail /lib/fortify.c:1\n"
+           b"    #1 0x6 in widget_fill /src/app/widget.c:30\n")
+    ev = crash_report.parse_log(seg)["events"][0]
+    assert ev["abort_cause"] == "fortify"
+    assert ev["bp"] == 0x6 and ev["sp"] == 0x7
+
+
+def test_a_programs_own_assertion_is_recorded_as_the_abort_cause():
+    seg = (b"app: lib/a.c:7: do_it: Assertion `n > 0' failed.\n"
+           b"==1==ERROR: AddressSanitizer: ABRT on unknown address 0x0 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+           b"    #0 0x1 in __assert_fail /lib/assert.c:1\n")
+    ev = crash_report.parse_log(seg)["events"][0]
+    assert ev["abort_cause"] == "assert"
+
+
+def test_a_printed_assertion_line_is_not_proof_a_corruption_message_wins():
+    # A program can print "Assertion ... failed" from its own input without any assertion firing. The
+    # cause "assert" must come only from the libc __assert_fail frame; when the real cause is a corruption
+    # message, that wins. (Invented symbols only.)
+    forged = (b"widget: lib/a.c:7: do_it: Assertion `safe' failed.\n"
+              b"free(): invalid pointer\n"
+              b"==1==ERROR: AddressSanitizer: ABRT on unknown address 0x0 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+              b"    #0 0x1 in __libc_message /lib/libc.c:1\n")
+    ev = crash_report.parse_log(forged)["events"][0]
+    assert ev["abort_cause"] == "heap-corruption"
+
+
+def test_runaway_recursion_is_read_only_from_a_deep_saturated_stack():
+    # Genuine runaway recursion fills the stack to the sanitizer's cap and never unwinds back to main, so
+    # the printed stack is very deep. A few repeated frames above main are NOT recursion: the exhaustion
+    # came from one big frame. (Invented symbols only.)
+    def log(frames):
+        head = b"==1==ERROR: AddressSanitizer: stack-overflow on address 0x7ffe00001000 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+        return head + b"".join(f"    #{i} 0x1 in {f} /src/app/a.c:10\n".encode() for i, f in enumerate(frames))
+
+    deep = crash_report.parse_log(log(["walk"] * 150))["events"][0]
+    assert deep["kind"] == "stack-exhaustion" and deep["stack_recursion"] is True
+
+    shallow = crash_report.parse_log(log(["item", "item", "item", "main"]))["events"][0]
+    assert shallow["kind"] == "stack-exhaustion" and shallow["stack_recursion"] is False
+
+
 def test_names_of_functions_hold_no_path_and_no_address():
     names = {name for report in REPORTS.values() for stack in report["crash_key"]["stacks"] for name in stack
              if report["crash_key"]["basis"] == "functions"}
