@@ -6,6 +6,7 @@ in history, treats a crash key as a hint, and merges only when told. Fixtures ar
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from jsonschema import Draft7Validator  # noqa: E402
 
 import finding_report  # noqa: E402
 import finding_store  # noqa: E402
+from tests import answers  # noqa: E402
 
 SCHEMAS = ROOT / "schemas/answers"
 
@@ -60,10 +62,71 @@ def test_put_then_get(store):
     assert got["gaps"] == got["data"]["not_known"]
 
 
-def test_get_missing_is_empty(store):
-    got = finding_store.get(store, "nope")
-    assert got["status"] == "empty"
-    assert got["data"] is None
+def test_every_command_answers_in_the_promised_form(tmp_path, capsys):
+    db, record = str(tmp_path / "s.db"), tmp_path / "record.json"
+
+    def ask(*words):
+        code = finding_store.main([words[0], db, *words[1:]])
+        told = answers.check(json.loads(capsys.readouterr().out))
+        return code, told["status"], (told["error"] or {}).get("code"), told["data_schema"]
+
+    assert ask("get", "bug-a") == (1, "error", "NO_STORE", None)
+    assert ask("init") == (0, "ok", None, "spt.finding-store/1")
+    assert ask("list") == (0, "empty", None, "spt.finding-list/1")
+    record.write_text(json.dumps(_record("bug-a")), encoding="utf-8")
+    assert ask("put", str(record), "--who", "tester") == (0, "partial", None, "spt.finding/1")
+    assert ask("get", "bug-a") == (0, "partial", None, "spt.finding/1")
+    assert ask("history", "bug-a") == (0, "ok", None, "spt.finding-history/1")
+    assert ask("match", "--crash-key", "spt.crashkey/1:none") == (0, "unknown", None, "spt.finding-match/1")
+    # There is nothing in the form of a finding to give for a key that nobody saved.
+    assert ask("get", "nope") == (1, "error", "NO_SUCH_FINDING", "spt.finding/1")
+    assert ask("history", "nope") == (1, "error", "NO_SUCH_FINDING", "spt.finding-history/1")
+    assert ask("merge", "nope", "--into", "bug-a", "--who", "tester") == (1, "error", "NO_SUCH_FINDING", "spt.finding/1")
+
+
+def test_what_goes_wrong_is_an_answer_too(tmp_path, capsys, monkeypatch):
+    def ask(name, db, *words):
+        assert finding_store.main([name, str(db), *map(str, words)]) == 1
+        return answers.check(json.loads(capsys.readouterr().out))["error"]
+
+    db, record, other = tmp_path / "s.db", tmp_path / "record.json", tmp_path / "other.db"
+    assert finding_store.main(["init", str(db)]) == 0
+    capsys.readouterr()
+    assert ask("put", db, record, "--who", "t")["code"] == "NOT_A_RECORD"
+    whole = _record("bug-a")
+    for wrong in ("{", "[]", '{"a": 1}', '{"schema": "spt.finding/1"}', json.dumps({**whole, "key": ["bug-a"]}),
+                  *(json.dumps({**whole, "not_known": gaps}) for gaps in (None, 3, "text", {}, [{"code": "A"}], ["text"])),
+                  json.dumps({name: value for name, value in whole.items() if name != "not_known"}), json.dumps({**whole, "key": 3}),
+                  *(json.dumps({**whole, "what": {**whole["what"], name: 3}}) for name in ("title", "kind")),
+                  json.dumps({**whole, "so_what": {**whole["so_what"], "haste": "later"}})):
+        record.write_text(wrong, encoding="utf-8")
+        assert ask("put", db, record, "--who", "t")["code"] == "NOT_A_RECORD", wrong
+    assert finding_store.main(["list", str(db)]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "empty"      # nothing was half saved
+    for content in (b"", b"This is not a store." * 100):
+        other.write_bytes(content)
+        for words in (["init"], ["list"], ["get", "bug-a"], ["history", "bug-a"]):
+            assert ask(words[0], other, *words[1:])["code"] == "STORE_FAILED"
+    assert ask("list", db, "--since", 2 ** 70)["code"] == ask("get", db, "\udcff")["code"] == "INVALID_ARGUMENTS"
+    assert ask("init", tmp_path / "no-folder/s.db")["code"] == "STORE_FAILED"
+
+    connect = finding_store.sqlite3.connect
+    monkeypatch.setattr(finding_store.sqlite3, "connect", lambda path: connect(path, timeout=0.05))
+    writer = connect(str(db), isolation_level=None)
+    writer.execute("BEGIN EXCLUSIVE")
+    told = ask("get", db, "bug-a")
+    writer.close()
+    assert (told["code"], told["retry"]) == ("STORE_BUSY", "same")
+
+
+def test_a_merged_key_whose_finding_is_gone_is_an_error(store):
+    for key in ("keep", "dup"):
+        finding_store.put(store, _record(key, crash=key), who="t", crash_keys=[])
+    finding_store.merge(store, "dup", "keep", who="t", why="same bug")
+    store.execute("PRAGMA foreign_keys = OFF")
+    store.execute("DELETE FROM finding WHERE key = 'keep'")
+    told = answers.check(finding_store.get(store, "dup"))
+    assert told["error"]["code"] == "NO_SUCH_FINDING" and "keep" in told["error"]["message"]
 
 
 def test_list_and_history_validate_against_their_schemas(store):

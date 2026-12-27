@@ -23,13 +23,11 @@ A fault that shows up in real use comes before everything here.
 
 **First**
 
-1. **A list of what stays stable.** Everything answers a program in
-   [one form](docs/tasks/answers.md), but SPT has no list of the commands, `/v1` routes and
-   formats that a site can count on. The secret scan writes no `tool-result.json` yet.
-   A Ghidra export in [one SQLite file](docs/tasks/ghidra-sqlite.md) instead of a
-   folder of JSON belongs to that list, because sites will build on its tables. Every
-   full export writes one now, beside the JSON. Still to do: let the search
-   server read it instead of keeping a copy.
+1. **The last pieces of the one form.** The secret scan writes no `tool-result.json` yet. A Ghidra
+   export in [one SQLite file](docs/tasks/ghidra-sqlite.md) is still
+   [experimental](docs/tasks/answers.md#what-stays-the-same), although sites will want to build on its tables.
+   Every full export writes one, beside the JSON. Still to do: a promise for the tables, and a search
+   server that reads the file instead of keeping a copy.
 2. **One way to start, watch and stop any job.** SPT has no service for that. A
    site that uses it has to run Docker itself.
 3. **One protocol campaign over several copies of the server.** Several jobs can

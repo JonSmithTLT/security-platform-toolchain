@@ -17,13 +17,13 @@ Each reading command prints an spt.answer/1 (data_schema spt.finding/1 for one r
 for a list, spt.finding-history/1 for the log, spt.finding-match/1 for a crash-key match). This is what a
 server returns at /v1/finding.
 
-The store format (the tables and the answers) is EXPERIMENTAL until SPT 1.0.0 and may change without a
-migration path; do not rely on it across versions yet.
+The tables are EXPERIMENTAL and can change in any version. The answers keep the promise in docs/tasks/answers.md.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sqlite3
 import sys
@@ -33,11 +33,13 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import answer  # noqa: E402
+import finding_report  # noqa: E402
 
 FINDING = "spt.finding/1"
 LIST = "spt.finding-list/1"
 HISTORY = "spt.finding-history/1"
 MATCH = "spt.finding-match/1"
+STORE = "spt.finding-store/1"
 STORE_VERSION = 2
 SCHEMA_SQL = Path(__file__).with_name("finding_store.sql")
 # Most urgent first, for listing and sorting.
@@ -170,17 +172,21 @@ def _merged_gap(from_key: str, into_key: str) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- read
 
+def _no_such(data_schema: str, key: str) -> dict[str, Any]:
+    return answer.failed(data_schema, "NO_SUCH_FINDING", f"no finding with key {key}", retry=answer.NO)
+
+
 def get(conn: sqlite3.Connection, key: str) -> dict[str, Any]:
     row = conn.execute("SELECT record, merged_into FROM finding WHERE key = ?", (key,)).fetchone()
     if row is None:
-        return answer.found(FINDING, None, anything=False)
+        return _no_such(FINDING, key)
     if row["merged_into"] is not None:
         # The bug was merged away: answer with the finding it now lives in, and say so in a gap, so a site
         # that saved this key sees the live verdict instead of "no finding".
         into_key = _redirect(conn, key)
         into = conn.execute("SELECT record FROM finding WHERE key = ?", (into_key,)).fetchone()
         if into is None:
-            return answer.found(FINDING, None, gaps=[_merged_gap(key, into_key)], anything=False)
+            return _no_such(FINDING, into_key)
         record = json.loads(into["record"])
         return answer.found(FINDING, record, gaps=[_merged_gap(key, into_key), *record.get("not_known", [])])
     record = json.loads(row["record"])
@@ -231,7 +237,7 @@ def history(conn: sqlite3.Connection, key: str) -> dict[str, Any]:
         "FROM change c JOIN finding_run r ON r.id = c.run WHERE c.key = ? ORDER BY r.id",
         (key,)).fetchall()
     if not rows:
-        return answer.found(HISTORY, None, anything=False)
+        return _no_such(HISTORY, key)
     changes = [{"what": r["what"], "from": r["old_haste"], "to": r["new_haste"],
                 "at": r["at"], "who": r["who"], "why": r["why"], "label": r["label"]} for r in rows]
     # If this key was merged away, say which key now holds the bug, so the history points forward too.
@@ -259,6 +265,11 @@ def _crash_key(text: str) -> tuple[str, str]:
     if not sep:
         raise argparse.ArgumentTypeError("a crash key is VERSION:VALUE")
     return version, value
+
+
+def _tell(reply: dict[str, Any]) -> int:
+    print(json.dumps(reply))
+    return 1 if reply["status"] == answer.ERROR else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -293,23 +304,53 @@ def main(argv: list[str] | None = None) -> int:
     p_merge.add_argument("--why")
     args = parser.parse_args(argv)
 
+    try:
+        return _run(args)
+    except sqlite3.Error as exc:
+        # SQLite's own words are the only sign of a lock that Python 3.9 gives.
+        if "locked" in str(exc) or "busy" in str(exc):
+            return _tell(answer.failed(None, "STORE_BUSY", f"another program is writing to {args.db}", retry=answer.SAME))
+        return _tell(answer.failed(None, "STORE_FAILED", f"{args.db} cannot be used as a store: {exc}"))
+    except (OverflowError, UnicodeEncodeError):
+        return _tell(answer.failed(None, "INVALID_ARGUMENTS", "a number is too large, or a text is not UTF-8"))
+    except OSError as exc:
+        return _tell(answer.failed(None, "STORE_FAILED", f"{exc.filename or args.db}: {exc.strerror or exc}"))
+
+
+def _record(path: str) -> dict[str, Any]:
+    """The record in a file, or a ValueError if `put` could not save it."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+    except OSError as exc:
+        raise ValueError(f"cannot read {path}: {exc.strerror or exc}") from None
+    except (ValueError, RecursionError):
+        raise ValueError(f"{path} is not JSON") from None
+    try:
+        finding_report.check_record(record)
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from None
+    return record
+
+
+def _run(args: argparse.Namespace) -> int:
     if args.cmd == "init":
         connect(args.db, create=True).close()
-        print(json.dumps(answer.found(None, {"store": args.db, "version": STORE_VERSION})))
-        return 0
-
+        return _tell(answer.found(STORE, {"store": args.db, "version": STORE_VERSION}))
     try:
         conn = connect(args.db)                 # a reading or writing command needs a store that exists
     except FileNotFoundError:
-        print(json.dumps(answer.failed(None, "NO_STORE",
-              f"no store at {args.db}; run 'finding_store.py init {args.db}' first", retry=answer.NO)))
-        return 1
-    try:
+        return _tell(answer.failed(None, "NO_STORE", f"no store at {args.db}; run 'finding_store.py init {args.db}' first"))
+    with contextlib.closing(conn):
         if args.cmd == "put":
-            with open(args.record, encoding="utf-8") as handle:
-                record = json.load(handle)
-            key, conflicts = put(conn, record, who=args.who, why=args.why, label=args.label,
-                                 crash_keys=args.crash_keys)
+            try:
+                key, conflicts = put(conn, _record(args.record), who=args.who, why=args.why, label=args.label,
+                                     crash_keys=args.crash_keys)
+            except ValueError as exc:
+                return _tell(answer.failed(FINDING, "NOT_A_RECORD", str(exc)))
+            except (KeyError, TypeError, AttributeError, OverflowError, sqlite3.InterfaceError, sqlite3.ProgrammingError,
+                    sqlite3.IntegrityError) as exc:
+                return _tell(answer.failed(FINDING, "NOT_A_RECORD", f"{args.record} lacks a field, or has a wrong one: {exc}"))
             reply = get(conn, key)
             for c in conflicts:
                 reply["gaps"].append(answer.gap("CRASH_KEY_HELD",
@@ -317,30 +358,23 @@ def main(argv: list[str] | None = None) -> int:
                     "left as it is. Moving it is a person's call (a merge)."))
             if conflicts and reply["status"] == "ok":
                 reply["status"] = answer.PARTIAL
-            print(json.dumps(reply))
-        elif args.cmd == "get":
-            print(json.dumps(get(conn, args.key)))
-        elif args.cmd == "list":
-            print(json.dumps(list_findings(conn, haste=args.haste, since=args.since)))
-        elif args.cmd == "history":
-            print(json.dumps(history(conn, args.key)))
-        elif args.cmd == "match":
-            print(json.dumps(match(conn, *args.crash_key)))
-        elif args.cmd == "merge":
-            try:
-                merge(conn, args.source, args.into, who=args.who, why=args.why)
-            except KeyError as exc:
-                print(json.dumps(answer.failed(FINDING, "NO_SUCH_FINDING",
-                      f"no finding with key {exc.args[0]}", retry=answer.NO)))
-                return 1
-            except ValueError as exc:
-                print(json.dumps(answer.failed(FINDING, "CANNOT_MERGE_INTO_SELF",
-                      f"cannot merge finding {exc.args[0]} into itself", retry=answer.NO)))
-                return 1
-            print(json.dumps(get(conn, args.into)))
-    finally:
-        conn.close()
-    return 0
+            return _tell(reply)
+        if args.cmd == "get":
+            return _tell(get(conn, args.key))
+        if args.cmd == "list":
+            return _tell(list_findings(conn, haste=args.haste, since=args.since))
+        if args.cmd == "history":
+            return _tell(history(conn, args.key))
+        if args.cmd == "match":
+            return _tell(match(conn, *args.crash_key))
+        try:
+            merge(conn, args.source, args.into, who=args.who, why=args.why)
+        except KeyError as exc:
+            return _tell(_no_such(FINDING, exc.args[0]))
+        except ValueError as exc:
+            return _tell(answer.failed(FINDING, "CANNOT_MERGE_INTO_SELF",
+                                       f"cannot merge finding {exc.args[0]} into itself"))
+        return _tell(get(conn, args.into))
 
 
 if __name__ == "__main__":

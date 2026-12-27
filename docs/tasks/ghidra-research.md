@@ -5,8 +5,8 @@ functions, data and types in saved programs, over stdio. Start with
 [the server guide](ghidra-server.md) for the settings and the launch
 command, or read [a local project](ghidra-local.md#read-a-local-project-with-an-agent)
 without a server. To have it running all the time for all your agents, see
-[the always-running servers](mcp-servers.md#add-your-ghidra-server). The research tools are experimental: their arguments and
-replies can still change.
+[the always-running servers](mcp-servers.md#add-your-ghidra-server). The research tools are experimental: their names and arguments
+can still change. Their replies keep [the promise for every answer](answers.md#what-stays-the-same).
 
 ## Which tool answers what
 

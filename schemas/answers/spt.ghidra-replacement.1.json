@@ -1,0 +1,137 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "spt.ghidra-replacement/1 - a new reader image with another Ghidra",
+  "description": "The `data` of `spt replace-ghidra --json`. A part that does not work is also a gap.",
+  "type": "object",
+  "required": [
+    "image",
+    "ghidra",
+    "was",
+    "sha256",
+    "official_release",
+    "plugins",
+    "left_out",
+    "warnings",
+    "parts",
+    "plugin_errors"
+  ],
+  "properties": {
+    "image": {
+      "type": "string",
+      "description": "the name of the new image"
+    },
+    "ghidra": {
+      "type": "string",
+      "description": "its version of Ghidra"
+    },
+    "was": {
+      "type": "string",
+      "description": "the version that the image had before"
+    },
+    "sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "the checksum of the package, or null for a folder"
+    },
+    "official_release": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "the official release that the package is, or null if SPT knows none with this checksum"
+    },
+    "plugins": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "made_for"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "made_for": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "left_out": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "made_for"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "made_for": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "plugins of the package that are not in the image"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "part",
+          "text",
+          "works",
+          "problem"
+        ],
+        "properties": {
+          "part": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "works": {
+            "type": "boolean"
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "plugin_errors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "what Ghidra said about plugins while the parts were tried"
+    }
+  }
+}
