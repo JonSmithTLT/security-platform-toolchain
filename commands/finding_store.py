@@ -57,6 +57,10 @@ def connect(path: str, *, create: bool = False) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # Several jobs can write findings at once. A writer should WAIT for the lock, not fail at once with
+    # "database is locked". Set the busy timeout explicitly rather than lean on Python connect()'s implicit
+    # 5 s default, and give it more room for many concurrent jobs. (Verified on SQLite 3.26, Rocky 8.)
+    conn.execute("PRAGMA busy_timeout = 30000")
     if create and not exists:
         conn.executescript(SCHEMA_SQL.read_text(encoding="utf-8"))
         conn.execute("INSERT INTO store (version, created) VALUES (?, ?)", (STORE_VERSION, _now()))

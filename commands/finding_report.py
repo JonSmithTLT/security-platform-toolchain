@@ -866,14 +866,17 @@ def _what_lines(what: dict[str, Any]) -> list[str]:
 
 
 def _where_lines(what: dict[str, Any], reach: dict[str, Any]) -> list[str]:
-    here = _loc_text(what.get("location")) or (reach.get("library_function") or "not located")
+    here = _loc_text(what.get("location")) or reach.get("library_function")
     func = what.get("function")
     is_alloc = what.get("kind") == "huge-allocation"
     if func:
-        site = f"{_short(func)} ({here})"
+        site = f"{_short(func)} ({here})" if here else f"{_short(func)} (file and line not recorded)"
         fix = f"The request is made in {site}" if is_alloc else f"The place to fix is {site}"
-    else:
+    elif here:
         fix = f"The request is made at {here}" if is_alloc else f"The fault is at {here}"
+    else:
+        fix = ("Where the allocation is made is not recorded in the report" if is_alloc
+               else "Where the crash happened is not recorded in the report")
     verdict = reach["verdict"]
     if verdict == "reached":
         proven = any(p.get("proven") for p in reach.get("paths", []))

@@ -800,6 +800,7 @@ class _Reader:
         self._skip = False
         self._asked: int | None = None  # the size in the last line that says that memory could not be allocated
         self._pending_cause: str | None = None  # an abort cause seen before its ERROR heading opened the event
+        self._pending_cause_line = 0  # the line it was seen on, for an abort event with no report of its own
 
     def _start(self, event: Event, label: str = "crash") -> None:
         self.settle()
@@ -889,12 +890,11 @@ class _Reader:
             cause = _abort_cause_in(line)
             if cause:
                 if self._open is not None:
-                    if self._open.abort_cause is None or (
-                        cause in _CORRUPTION_CAUSES and self._open.abort_cause == "assert"):
+                    if _stronger_cause(cause, self._open.abort_cause):
                         self._open.abort_cause = cause  # a libc frame or message inside the open report
-                elif self._pending_cause is None or (
-                        cause in _CORRUPTION_CAUSES and self._pending_cause == "assert"):
+                elif _stronger_cause(cause, self._pending_cause):
                     self._pending_cause = cause  # a message line before the ERROR heading opens the event
+                    self._pending_cause_line = number
             frame = FRAME_RE.match(line)
             if frame:
                 if not STATUS_RE.match(line):
@@ -1225,7 +1225,7 @@ def read_log(path: Path) -> tuple[bytes, str]:
 
 
 def read_report(path: Path, *, binary: dict[str, str] | None = None, stopped: bool = False,
-                cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+                ended_signal: str = "", cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
     """parse_log() for the output of a run, where the program can print null bytes too. It never fails: a log that
     cannot be read must not cost a job its other results.
 
@@ -1236,7 +1236,7 @@ def read_report(path: Path, *, binary: dict[str, str] | None = None, stopped: bo
     try:
         raw, limitation, searched = _read_parts(path, cancelled)
         raw = raw.replace(b"\x00", b"?")
-        report = parse_log(raw, binary=binary, stopped=stopped)
+        report = parse_log(raw, binary=binary, stopped=stopped, ended_signal=ended_signal)
         log = path
         if limitation:
             report["limitations"].append(limitation)
@@ -1394,12 +1394,15 @@ def _text(raw: bytes) -> str:
     return COLOR_RE.sub("", raw.decode("utf-8", errors="replace"))
 
 
-def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool = False) -> dict[str, Any]:
+def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool = False,
+              ended_signal: str = "") -> dict[str, Any]:
     """Everything triage reads from a log. The same bytes always give the same result.
 
     binary is what binary_identity() says about the program, for frames without a function name. stopped says
     that a sanitizer ended the program, for a caller that knows how it ended: the last report is then the
-    fatal one, if no other is.
+    fatal one, if no other is. ended_signal is the signal the process really ended with, when the caller
+    knows it (e.g. "SIGABRT"): it lets a bare glibc corruption message with no report become an abort event
+    only when the process truly aborted, so a program that merely prints the message and exits is not scored.
     """
     head = raw[:HEAD_BYTES]
     if not head.strip():
@@ -1434,6 +1437,17 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
         tool = TOOLS.get(name, name.lower())
         known = crash_type if sanitizer == tool else _crash_type(tool, message)
         events = [Event(number, tool, known, message, tool != "ubsan")]
+        reader.total = 1
+    if not events and reader._pending_cause in _CORRUPTION_CAUSES and ended_signal == "SIGABRT":
+        # A program built WITHOUT a sanitizer that hits a FORTIFY_SOURCE check, the stack protector or the
+        # allocator's own check prints glibc's "*** ... detected ***" (or "free(): ...") line and aborts
+        # with SIGABRT, with no sanitizer report and no stack. That message is a stopped memory corruption;
+        # record it as an abort so triage does not read it as an unclassified crash. A program can print
+        # the text itself, so this needs the process to have really ended with SIGABRT, not the line alone;
+        # the cause stays a guess, which finding_report scores as a stopped overflow, never a certain low.
+        synthetic = Event(reader._pending_cause_line or 1, "signal", "signal-sigabrt", "SIGABRT", True)
+        synthetic.abort_cause = reader._pending_cause
+        events = [synthetic]
         reader.total = 1
     if main is None and events:
         main = events[0]
@@ -1519,6 +1533,21 @@ _ABORT_CAUSES = (
 # A corruption message is firmer proof than a program's assertion, so it overrides an "assert" already set
 # (e.g. a forged-looking message followed by the allocator's own "free(): invalid pointer").
 _CORRUPTION_CAUSES = frozenset({"heap-corruption", "stack-protector", "fortify"})
+
+# When several abort helpers show up in one stack, the most specific cause wins. glibc routes the
+# stack-protector abort (and some heap-corruption aborts) through __fortify_fail / __fortify_fail_abort
+# and __libc_message as well, so on a real Rocky 8 (glibc 2.28) stack smash the frames read
+# __fortify_fail_abort ABOVE __stack_chk_fail. A bare "fortify" match is therefore the least specific
+# corruption signal: __stack_chk_fail (stack-protector) and malloc_printerr (heap-corruption) name the
+# real check and override it. Any caught corruption still overrides the program's own "assert".
+_CAUSE_RANK = {"assert": 0, "fortify": 1, "heap-corruption": 2, "stack-protector": 2}
+
+
+def _stronger_cause(new: str, current: str | None) -> bool:
+    """True when abort cause `new` is firmer than the one already set (None means nothing is set)."""
+    if current is None:
+        return True
+    return _CAUSE_RANK.get(new, 0) > _CAUSE_RANK.get(current, 0)
 
 
 def _abort_cause_in(line: str) -> str | None:
@@ -1857,14 +1886,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.copy is not None:
             args.copy.write_bytes(raw)
         binary = binary_identity(args.binary)
-        result = parse_log(raw, binary=binary)
-        if limitation:
-            result["limitations"].append(limitation)
+        ended_signal = ""
         if args.exit_code > 128:
             try:
-                check_signal(result, Signals(args.exit_code - 128).name)
+                ended_signal = Signals(args.exit_code - 128).name
             except ValueError:  # not a signal
-                pass
+                ended_signal = ""
+        result = parse_log(raw, binary=binary, ended_signal=ended_signal)
+        if limitation:
+            result["limitations"].append(limitation)
+        if ended_signal:
+            check_signal(result, ended_signal)
         if args.job_id is not None:
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
             result["identity"] = identity(result, binary, job_id=args.job_id, triaged_at=now)

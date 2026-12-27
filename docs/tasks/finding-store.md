@@ -107,6 +107,10 @@ The store format is experimental until SPT 1.0.0. A store made by an older
 build is upgraded in place the first time this command opens it, adding only
 what is missing and never rewriting data.
 
+Several jobs can write to one store at once. A writer waits for the lock rather
+than failing with "database is locked", so a batch of triage jobs can all record
+their findings into the same store without getting in each other's way.
+
 ## What this is not
 
 - It does not find bugs or score them; that is `finding-report`.

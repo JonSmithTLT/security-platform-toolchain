@@ -840,6 +840,24 @@ def test_render_does_not_crash_when_the_place_is_null():
     assert isinstance(out, str) and out.strip()
 
 
+def test_a_placeless_report_reads_plainly_not_the_fault_is_at_not_located():
+    # When there is no location and no library function, the Where line must not read
+    # "The fault is at not located." It should say plainly that the place is not recorded.
+    finding = {"what": "the program aborted", "raw": {"tool": "none", "kind": "abort"},
+               "location": None, "evidence": None}
+    record = finding_report.score(finding_report.build_record(finding, where="product"))
+    report = finding_report.render(record)
+    assert "not located" not in report
+    assert "Where the crash happened is not recorded in the report" in report
+    # And for a placeless huge-allocation it is phrased for an allocation, still never "at not located".
+    alloc = {"id": "crash-x", "title": "Huge memory request", "cwe": ["CWE-789"], "message": "big",
+             "location": None, "raw": {"tool": "asan", "kind": "huge-allocation", "requested_bytes": 805_306_368}}
+    arec = finding_report.score(finding_report.build_record(alloc, where="product"))
+    areport = finding_report.render(arec)
+    assert "not located" not in areport
+    assert "Where the allocation is made is not recorded in the report" in areport
+
+
 def test_memory_is_one_unit_and_consequence_first():
     finding = {
         "id": "crash-ha2", "title": "Huge memory request", "cwe": ["CWE-789"], "severity": "high",
