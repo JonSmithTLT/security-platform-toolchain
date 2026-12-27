@@ -330,6 +330,50 @@ since = 2026-11-02
     assert any(g["code"] == "SHOWN_DESPITE_ACCEPT" and "write" in g["message"] for g in gaps)
 
 
+def test_two_rules_on_one_crash_one_accepts_one_rates(tmp_path):
+    # When a crash matches both an accept rule and a separate rating rule, the finding must not go quiet by
+    # accident: only a crash the accept genuinely covers is quieted; a worse or different crash is shown.
+    rules = _rules(tmp_path, '''
+[[rule]]
+name = "accept-the-read"
+match.kind = "out-of-bounds"
+match.function = "run_step"
+match.access = "read"
+accept = true
+reason_kind = "intentional"
+reason = "a bounded read one past a fixed table, known"
+who = "a"
+since = 2026-11-02
+
+[[rule]]
+name = "rate-oob-soon"
+match.kind = "out-of-bounds"
+rating = "soon"
+reason_kind = "intentional"
+reason = "the team cares about out-of-bounds generally"
+who = "b"
+since = 2026-11-02
+''')
+
+    def run(access, also_writes=False, function="run_step"):
+        rec = record(kind="out-of-bounds", function=function, access=access, also_writes=also_writes)
+        return fr.apply_rules(rec, rules, fr.facts_from(rec, frames=[frame(function, "src/step.c")]))
+
+    # The read the accept covers is quiet, but both rule names and the project rating are kept (not hidden).
+    project, gaps = run("read")
+    assert project["accepted"] is True and set(project["names"]) == {"accept-the-read", "rate-oob-soon"}
+    assert project["rating"] == "soon"
+
+    # A write at the same place is NOT quieted by the read-only accept - it is shown, with a gap.
+    project, gaps = run("write")
+    assert project["accepted"] is False
+    assert any(g["code"] == "SHOWN_DESPITE_ACCEPT" for g in gaps)
+
+    # A crash the accept does not match (different function) is shown by the rating rule, not quieted.
+    project, gaps = run("read", function="other_fn")
+    assert project["accepted"] is False and project["names"] == ["rate-oob-soon"] and project["rating"] == "soon"
+
+
 def test_a_read_stays_accepted_and_a_write_scoped_accept_covers_the_write(tmp_path):
     # A read at the same place stays accepted; and an accept scoped match.access = "write" covers a write.
     read_rule = _rules(tmp_path, '''
