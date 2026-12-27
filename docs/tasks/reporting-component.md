@@ -31,11 +31,11 @@ request=(init "$PWD" --root "$device/components" --select reporting --sha256 "$c
 "${spt[@]}" "${request[@]}" | tee "$device/preview.json"
 ```
 
-Confirm the destination and that `reporting` version 4 is the only
+Confirm the destination and that `reporting` version 5 is the only
 change. Stop if the plan differs. Then approve that exact preview.
 
 ```bash
-plan=$(jq -er 'select(.result.changes == {"reporting":[null,4]}) | .result.plan_sha256' "$device/preview.json")
+plan=$(jq -er 'select(.result.changes == {"reporting":[null,5]}) | .result.plan_sha256' "$device/preview.json")
 "${spt[@]}" "${request[@]}" --apply "$plan"
 launcher="$device/spt"
 root="$device/components"

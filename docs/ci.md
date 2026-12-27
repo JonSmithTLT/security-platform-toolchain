@@ -438,7 +438,9 @@ python3 .github/ci/check_component_versions.py origin/main
 
 For a pull request into another branch, name that branch too. `requires` in the catalog names exact versions, so a new version of
 `job-output` or `reporting` needs new versions of the components that use it. `reporting` carries the checksum of
-`requirements/py312/core-python.lock`, so each update of that lock changes it. Change the numbers in `tests/test_file_delivery.py` too.
+`requirements/py312/core-python.lock`, so each update of that lock changes it. Change the numbers in `tests/test_file_delivery.py` too,
+and in [file jobs](tasks/file-jobs.md), [the reporting component](tasks/reporting-component.md) and `MIGRATING-2.0.md`. No test finds an
+old number in every line of those pages.
 
 ## Maintaining the checks
 

@@ -78,7 +78,7 @@ plan=$(jq -er --slurpfile approved "$tools/receipt.json" '
     | .plan_sha256' "$tools/preview.json")
 "${spt[@]}" "${request[@]}" --apply "$plan" | tee "$tools/applied.json"
 "${spt[@]}" status --root "$root" --json > "$tools/selection.json"
-deps=$(jq -er '.result.active.reporting | select(.version==4) | .path' "$tools/selection.json")
+deps=$(jq -er '.result.active.reporting | select(.version==5) | .path' "$tools/selection.json")
 profile_sha=$(trusted profile_sha256)
 printf '%s  %s\n' "$profile_sha" "$deps/profile/wheel-profile.json" | sha256sum --strict --check -
 python3.12 -I -m venv "$tools/env"
@@ -193,7 +193,7 @@ applying it. An earlier plan cannot authorize a different selection.
 
 ```bash
 plan=$(jq -er --slurpfile approved "$added_receipt" '
-    .result | select(.changes=={"file-inventory":[null,6]}) | .proposed as $items |
+    .result | select(.changes=={"file-inventory":[null,7]}) | .proposed as $items |
     select(["reporting","job-output","file-inventory"] |
         all($items[.].sha256 == $approved[0].result.component_sha256[.])) |
     .plan_sha256' "$tools/add.json")
@@ -215,7 +215,7 @@ component selection. Environments and jobs retain their own state.
 
 ## Upgrade an earlier installation
 
-This delivery has `reporting` 4 and `job-output` 6, so every file job and the
+This delivery has `reporting` 5 and `job-output` 7, so every file job and the
 launcher change together. Deliveries with `reporting` 1 also have wheels and an
 environment for CPython 3.11, not 3.12. Install the new delivery beside the old
 one. Do not update the old root.

@@ -61,8 +61,8 @@ def pack(home, sender, role="all"):
     assert result["profile_sha256"] == sender["digest"]
     roles = ROLES if role == "all" else {role}
     assert result["tasks"].keys() == roles
-    versions = {name: {"report-directory": 16, "report-convert": 9}.get(name, 6) for name in roles}
-    assert result["versions"] == dict(versions, **{"job-output": 6, "reporting": 4})
+    versions = {name: {"report-directory": 17, "report-convert": 10}.get(name, 7) for name in roles}
+    assert result["versions"] == dict(versions, **{"job-output": 7, "reporting": 5})
     assert result["versions"].keys() == result["component_sha256"].keys()
     return media, receipt, result
 
@@ -144,7 +144,7 @@ def test_new_installation_beside_an_earlier_one_leaves_it_usable(tmp_path, sende
     fresh = [media, "--sha256", bundle["sha256"]]
     after = apply(select("init", tmp_path / "new tools", fresh, "report-convert", "source-diff"))["active"]
     assert {name: row["version"] for name, row in after.items()} == {
-        "reporting": 4, "job-output": 6, "report-convert": 9, "source-diff": 6}
+        "reporting": 5, "job-output": 7, "report-convert": 10, "source-diff": 7}
     assert invoke("status", "--root", tmp_path / "old tools")["active"] == before
     # Whoever updates the old root instead changes all of it at once, and can review a rollback.
     changed = apply(select("update", tmp_path / "old tools", fresh, "report-convert"))["active"]
