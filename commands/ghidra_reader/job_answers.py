@@ -19,7 +19,7 @@ SCHEMAS = {
 PROGRESS = "spt.program-progress/1"
 # The commands whose standard output belongs to another protocol, or that go on for weeks. Their errors go to standard error.
 SERVERS = ("mcp", "headless", "bridge", "serve")
-# Another run has the folder, so the same command works when that has ended. After any other failure of a job its output can
+# Another run has the folder, or another program export.sqlite, so the same command works when that has ended. After any other failure of a job its output can
 # be there already, so the same command would be refused.
 BUSY = {"EXPORT_BUSY", "CHECKPOINT_BUSY"}
 # What the short codes of `export` and `verify-export` mean. Nothing starts such a job again by itself. docs/tasks/ghidra-recovery.md says more about each.
@@ -114,6 +114,8 @@ def exported(result: dict) -> dict:
         why = file["message"] or {"stopped": "that step was stopped", "off": "--no-sqlite left it out"}.get(file["state"], "that step failed")
         old = " The export.sqlite that is there is older than the export." if file["old_file"] else ""
         gaps.append(_gap("SQLITE_NOT_WRITTEN", f"The SQLite file was not written: {why.rstrip('.')}. The export is complete without it.{old}"))
+    elif file["state"] == "done" and file["message"]:
+        gaps.append(_gap("HISTORY_UNPROVEN", file["message"], level="doubts"))
     return answer.found(SCHEMAS["export-verbose"], {**result, "check": check}, gaps=gaps)
 
 

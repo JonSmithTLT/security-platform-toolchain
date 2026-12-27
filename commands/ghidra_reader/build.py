@@ -35,6 +35,7 @@ SOURCES = (
     "commands/ghidra_reader/pointer_access.py",
     "commands/ghidra_reader/trust.py",
     "commands/ghidra_reader/export_check.py",
+    "commands/ghidra_reader/export_source.py",
     "commands/ghidra_reader/check_page.py",
     "commands/ghidra_reader/eh_frame.py",
     "commands/ghidra_reader/elf_symbols.py",
