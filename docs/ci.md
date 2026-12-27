@@ -303,14 +303,23 @@ Write a short plan before the work starts. A release with only fixes needs no pl
 
 **Plan**
 
-- One sentence says what the release is for. Lists say what is in and what is out.
-- For each part, "done" is something that a user does with it, not "it is merged".
-- A new idea goes to a later release. If it must go in, something else comes out.
+- One sentence says what a user can do when the release is done. One release has one such objective, and stays small.
+- One table holds the requirements, and it is the only place that says which new work is in:
+
+  | No. | It must | Asked by | Test, and when it passes | Pull requests | Result |
+  |---|---|---|---|---|---|
+  | 3.4-1 | Find a word in every file of a project | Issue 12 | Ten words in the sample project: every line that `grep` finds, and no other | | Open |
+
+- The test is written before the code. It fails before the change, or shows today's result. A requirement without a test is
+  not ready to be built.
+- Work without a requirement does not go in. A pull request names the number that it serves, and the table names the pull
+  request. A fault in what is already released needs a test, but no number.
+- What does not serve the objective goes to a later release, also a new idea.
 - The [version number](architecture/repository.md#version-numbers) fits the change that asks the most of a user.
 
 **Freeze**
 
-- Everything on the list is merged, or moved to a later release in writing.
+- The pull requests of every requirement are merged, or the requirement is moved to a later release in writing.
 - The branch has all fixes from `main`, and its last checks are green.
 - From now on only fixes go in. After a fix, repeat the checks of the parts that it touches.
 
@@ -322,6 +331,7 @@ Write a short plan before the work starts. A release with only fixes needs no pl
 
 **Prove it on the frozen commit**
 
+- The test of every requirement passes, and the table has the result.
 - All [qualification workflows](#nightly-qualification) are green on the same commit. Start them by hand.
 - A new user can install the pack on an empty machine without a network, with only its own guide.
 - The move from the last release works, and so does the way back. Compare results and settings before and after.
@@ -337,7 +347,7 @@ Write a short plan before the work starts. A release with only fixes needs no pl
 - Keep `file-jobs-receipt.json` of the pack, to compare the versions of the file jobs with the next release.
 - Before a person gets a test to do by hand, someone else follows its steps in order on an empty machine.
 - Install the draft and pass that test before you publish it.
-- Use a candidate for real work, and check every "done" of the plan. The final version differs from the last candidate only in its version and notes.
+- Use a candidate for real work, and check that it does what the objective says. The final version differs from the last candidate only in its version and notes.
 
 **Afterwards**
 
