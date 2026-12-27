@@ -5,7 +5,6 @@ The images keep SPT's own name, which every guide and command uses. Nothing is c
 """
 
 import argparse
-import json
 import re
 import sys
 from pathlib import Path
@@ -13,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts")]
 import spt_version  # noqa: E402
-from spt_version import REGISTRY, SECOND, Problem, say  # noqa: E402
+from spt_version import REGISTRY, Problem, say  # noqa: E402
 
 EXAMPLE = "registry.example.com/security"
 
@@ -49,9 +48,9 @@ def rename(name):
                 drop(known)
             known = {"given": {}}
         # Asked for by name, an image whose SPT name was removed gets it back.
-        ours = spt_version.images()
-        given = {key: number for key, number in known["given"].items() if key.partition(":")[2] in ours.get(key.partition(":")[0], {})}
-        spt_version.write(SECOND, json.dumps({"name": None if name == "none" else name, "given": given}, indent=2) + "\n")
+        ours = {number for tags in spt_version.images().values() for number in tags.values()}
+        known["given"] = {key: number for key, number in known["given"].items() if number in ours}
+        spt_version.save_second(known | {"name": None if name == "none" else name})
 
 
 def elsewhere(second):

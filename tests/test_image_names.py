@@ -114,19 +114,50 @@ def test_an_image_whose_name_was_removed_keeps_its_last_one_and_comes_back_only_
 
 
 @linux
-def test_a_stop_halfway_does_not_make_an_own_image_a_strange_one(machine):
+@pytest.mark.parametrize("given", [False, True])
+def test_a_stop_halfway_does_not_make_an_own_image_a_strange_one(machine, given):
+    """Killed just before or just after Docker gave the name."""
     machine.run("--name", HUB)
-    machine.images = machine.images | {f"{BASE}scanners:latest": "c2", f"{BASE}search:latest": "s2", f"{BASE}search:{OLD}": "s2"}
+    machine.images = {name: "s2" if "/spt-search:" in name and name.startswith(BASE) else number for name, number in machine.images.items()}
     docker = Path(machine.env["PATH"].split(":")[0]) / "docker"
     whole = docker.read_text()
-    # It fails at the third name.
-    docker.write_text(whole.replace('elif words[:2] == ["image", "tag"]:\n', f'elif words[:2] == ["image", "tag"]:\n    if words[3].endswith("search:latest"): sys.exit("full")\n'))
-    assert machine.run().returncode == 1
+    begin = 'elif words[:2] == ["image", "tag"]:\n'
+    kill = "    import signal; os.kill(os.getppid(), signal.SIGKILL)\n"
+    first, _, rest = whole.partition(begin)
+    line, _, rest = rest.partition("    save()\n")
+    docker.write_text(first + begin + (line + "    save()\n" + kill if given else kill + "    sys.exit(1)\n") + rest)
+    assert machine.run().returncode == -9
     docker.write_text(whole)
-    machine.images = machine.images | {f"{BASE}scanners:latest": "c3", f"{BASE}search:{OLD}": "s3", f"{BASE}search:latest": "s3"}
+    assert ("s2" in [number for name, number in machine.images.items() if name.startswith(HUB)]) is given
+    # The next build takes SPT's name away from the image of that run.
+    machine.images = {name: "s3" if number == "s2" and name.startswith(BASE) else number for name, number in machine.images.items()}
     done = machine.run()
     assert done.returncode == 0, done.stdout
-    assert machine.images[f"{YOURS}scanners:latest"] == "c3" and machine.images[f"{YOURS}search:{OLD}"] == "s3"
+    assert {number for name, number in machine.images.items() if name.startswith(HUB)} == {"s3"}
+
+
+@linux
+def test_the_same_name_again_does_not_bring_back_a_retired_latest(machine):
+    machine.run("--name", HUB)
+    machine.images = {name: number for name, number in machine.images.items() if name != f"{BASE}search:latest"}
+    machine.run("--name", HUB)
+    assert f"{BASE}search:latest" not in machine.images and f"{YOURS}search:latest" not in machine.images
+
+
+@linux
+def test_a_file_that_cannot_be_read_stops_no_way_back(world):  # noqa: F811
+    env = world.home / ".config/spt-mcp/.env"
+    assert world.upgrade().returncode == 0
+    env.write_text(env.read_text().replace(f"{BASE}search:latest", "mine/tool:latest"))
+    state = world.state()
+    for box in ("source", "search"):
+        state["containers"][box]["image"] = "mine"
+    world.write(containers=state["containers"])
+    file = world.home / ".config/spt/image-name.json"
+    file.write_text("{}")
+    file.chmod(0)
+    done = world.run("back")
+    assert done.returncode == 0 and "not up to date" in done.stdout, done.stdout + done.stderr
 
 
 @linux

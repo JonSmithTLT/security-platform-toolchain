@@ -191,7 +191,7 @@ def second_name():
     """{"name": the second name or None, "given": {"NAME:TAG": the image ID that SPT gave it to}}."""
     known = load_json(SECOND, {"name": None, "given": {}})
     if not (isinstance(known, dict) and isinstance(known.get("given"), dict)
-            and (known.get("name") is None or isinstance(known["name"], str) and SECOND_NAME.fullmatch(known["name"]))):
+            and isinstance(known.get("planned", {}), dict) and (known.get("name") is None or isinstance(known["name"], str) and SECOND_NAME.fullmatch(known["name"]))):
         raise Problem(f"{SECOND} is damaged. Delete it, then run spt images --name again.")
     return known
 
@@ -204,11 +204,13 @@ def follow():
         known = second_name()
         if not known["name"]:
             return [], []
-        try:
-            return follow_name(known)
-        finally:
-            # Also after a stop halfway, or the next run would take SPT's own older image for another one.
-            write(SECOND, json.dumps(known, indent=2) + "\n")
+        found = follow_name(known)
+        save_second(known)
+        return found
+
+
+def save_second(known):
+    write(SECOND, json.dumps(known, indent=2) + "\n")
 
 
 def follow_name(known):
@@ -219,6 +221,11 @@ def follow_name(known):
     """
     ours, theirs, given = images(), images(known["name"]), known["given"]
     named = {number for tags in ours.values() for number in tags.values()}
+    # What a run that was cut off had begun. It can have given a name without writing that down.
+    for key, number in known.pop("planned", {}).items():
+        if theirs.get(key.partition(":")[0], {}).get(key.partition(":")[2]) == number:
+            given[key] = number
+    save_second(known | {"planned": {f"{name}:{tag}": number for name, tags in ours.items() for tag, number in tags.items()}})
     changed, differ = [], []
     for name, tag in sorted({(name, tag) for found in (ours, theirs) for name, tags in found.items() for tag in tags}):
         if tag != "latest" and not VERSION.fullmatch(tag) or name not in ours and name not in NAMES:
@@ -323,7 +330,7 @@ def known_to_a_client():
 
 def is_second(repository, name, tag):
     """Whether this is the second name of SPT's image, and not of another image that somebody put there."""
-    with contextlib.suppress(Problem):
+    with contextlib.suppress(Problem, OSError):
         known = second_name()
         if known["name"] and repository == f"{known['name']}/spt-{name}":
             number = images(known["name"]).get(name, {}).get(tag)
@@ -1111,7 +1118,7 @@ def remove(version, pack):
     if not there and not kept_folder.exists():
         raise Problem(f"There are no images of {version}. Run this without a version to see which are here.")
     used, kept, second = containers(running=False), 0, None
-    with contextlib.suppress(Problem):
+    with contextlib.suppress(Problem, OSError):
         second = second_name()["name"]
     everything = [(f"{repository}:{tag}", number) for repository, tag, number in all_images()]
     room = attempt("docker", "info", "--format", "{{.DockerRootDir}}") or "/none"
