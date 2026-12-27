@@ -638,7 +638,7 @@ nm "$work/settings/settings" > "$work/settings/nm.txt"
 
 echo "Checking that the server's search for the users of a type gives one result at a time"
 # Ghidra's own search is second, and shows that the check can find two at once.
-cp -r "$work/settings/project" "$work/settings/finder"
+cp -R "$work/settings/project" "$work/settings/finder"
 cp "$root/tests/containers/CheckTypeFinder.java" "$work"
 "${runner[@]}" --user "$operator" -v "$work/settings/finder:/project:rw,Z" \
     -v "$work/CheckTypeFinder.java:/run/CheckTypeFinder.java:ro,Z" --entrypoint /opt/reader/bin/python "$image" -c '
