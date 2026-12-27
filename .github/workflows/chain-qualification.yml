@@ -17,6 +17,7 @@ on:
       - commands/changed_lines.py
       - commands/crash_report.py
       - commands/finding_report.py
+      - commands/finding_rules.py
       - commands/finding_store.py
       - commands/finding_store.sql
       - commands/file_jobs/**

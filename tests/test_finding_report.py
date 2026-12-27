@@ -1053,3 +1053,78 @@ def test_a_classified_kind_raises_no_rating_not_classified_gap():
     record = finding_report.build_record(_crash("data-race"), where="library")
     codes = {gap["code"] for gap in record["not_known"]}
     assert "RATING_NOT_CLASSIFIED" not in codes
+
+
+# --- project rules: finding-rules.toml applied to a built record ---------------------------------
+
+def _rules_file(tmp_path, text):
+    p = tmp_path / "finding-rules.toml"
+    p.write_text(text, encoding="utf-8")
+    return str(p)
+
+
+def test_a_matched_rule_attaches_a_project_block_and_renders(tmp_path):
+    record = finding_report.build_record(_crash("integer-overflow"), where="library")
+    rules = _rules_file(tmp_path, '''
+[[rule]]
+name = "checksum-wrap"
+match.crash_key = "integer-overflow-key"
+accept = true
+rating = "normal"
+reason_kind = "intentional"
+reason = "the checksum is meant to wrap; not a memory bug"
+ticket = "PROJ-9"
+who = "aisha"
+since = 2026-11-02
+until = 2099-01-01
+''')
+    finding_report.apply_project_rules(record, rules)
+    VALIDATOR.validate(record)  # the project block fits the schema
+    assert record["project"]["accepted"] is True and record["project"]["rating"] == "normal"
+    page = finding_report.render(record)
+    assert "## Project rule" in page
+    assert 'Named "checksum-wrap"' in page and "Accepted and quiet" in page
+    # SPT's own rating is still shown alongside the project rating.
+    assert "SPT's own:" in page
+
+
+def test_an_unsupported_alloc_function_rule_does_not_accept(tmp_path):
+    record = finding_report.build_record(_crash("use-after-free"), where="library")
+    rules = _rules_file(tmp_path, '''
+[[rule]]
+name = "alloc-here"
+match.kind = "use-after-free"
+match.alloc_function = "make_buffer"
+accept = true
+reason_kind = "test-stand-in"
+reason = "a buffer freed early by a backwards test clock is read again; fixed in the test"
+who = "lead"
+since = 2026-11-10
+''')
+    finding_report.apply_project_rules(record, rules)
+    assert record.get("project") is None  # not matched, not accepted on kind alone
+    codes = {g["code"] for g in record["not_known"]}
+    assert "RULE_FIELD_UNSUPPORTED" in codes
+
+
+def test_a_broken_rules_file_is_reported_not_skipped(tmp_path):
+    record = finding_report.build_record(_crash("data-race"), where="library")
+    rules = _rules_file(tmp_path, '''
+[[rule]]
+name = "bad"
+match.kind = "not-a-real-kind"
+reason_kind = "intentional"
+reason = "x"
+who = "a"
+since = 2026-11-02
+''')
+    finding_report.apply_project_rules(record, rules)
+    codes = {g["code"] for g in record["not_known"]}
+    assert "RULE_BROKEN" in codes
+
+
+def test_no_rules_file_changes_nothing(tmp_path):
+    record = finding_report.build_record(_crash("data-race"), where="library")
+    before = len(record["not_known"])
+    finding_report.apply_project_rules(record, str(tmp_path / "finding-rules.toml"))
+    assert record.get("project") is None and len(record["not_known"]) == before
