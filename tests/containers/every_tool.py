@@ -161,7 +161,7 @@ async def check_health(ask, name, url, token, details):
     ask.used["server_status"] = set()
     # One call that is refused must show in the numbers, the codes and the last error.
     wrong = "get_evidence" if name == "spt-search" else "search_source"
-    code = "INVALID_ARGUMENTS" if name == "spt-search" else "INVALID_REQUEST"
+    code = "INVALID_ARGUMENTS" if name == "spt-search" else "INVALID_ARGUMENTS"
     await ask.refuses(wrong, code, nothing="s3cret-argument", **({} if name == "spt-search" else {"repository": "gauge"}))
     async with httpx.AsyncClient(trust_env=False) as web:
         reply = await web.get(url, headers={"Authorization": f"Bearer {token}"})
@@ -304,12 +304,12 @@ async def source(client, http, commits, url, token):
     after = await ask("trace_source", **following)
     assert [told(site) for site in page["sites"] + after["sites"]] == [more, none], after
 
-    await ask.refuses("list_repositories", "INVALID_REQUEST", folder="gauge")
+    await ask.refuses("list_repositories", "INVALID_ARGUMENTS", folder="gauge")
     await ask.refuses("search_source", "REPOSITORY_UNAVAILABLE", repository="other", query="lost")
-    await ask.refuses("search_source", "INVALID_REQUEST", **gauge, query="lost", limit=0)
+    await ask.refuses("search_source", "INVALID_ARGUMENTS", **gauge, query="lost", limit=0)
     await ask.refuses("search_source", "COMMIT_UNAVAILABLE", **gauge, query="lost", commit="0" * 40)
-    await ask.refuses("trace_source", "INVALID_REQUEST", **gauge)
-    await ask.refuses("trace_source", "INVALID_REQUEST", **gauge, name="g_stats.lost", at="src/gauge.c:14")
+    await ask.refuses("trace_source", "INVALID_ARGUMENTS", **gauge)
+    await ask.refuses("trace_source", "INVALID_ARGUMENTS", **gauge, name="g_stats.lost", at="src/gauge.c:14")
     await ask.refuses("source_history", "LINE_NOT_FOUND", **gauge, at="src/gauge.c:9000")
     await ask.refuses("source_history", "CHANGE_NOT_FOUND", **gauge, change="0" * 40)
     done = await ask.complete()

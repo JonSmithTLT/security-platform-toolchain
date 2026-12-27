@@ -27,6 +27,13 @@ on:
       - images/tools-base/**
       - schemas/**
       - scripts/check_docs.py
+      - tests/containers/export_sample.py
+      - tests/containers/qualify_answers.py
+      - tests/containers/source_sample.py
+      - examples/ghidra-reader/temperature.c
+      - tests/answers.py
+      - tests/containers/__init__.py
+      - tests/one_reader.py
 
 permissions: {}
 

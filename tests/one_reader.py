@@ -2,10 +2,17 @@
 
 It knows no server, no command and no `data_schema`: a rule for one product here would mean that the form is not one form.
 The tests and the checks in the real images read every answer with it, so an answer that needs more than the guide says fails.
+
+As a command it reads every answer in the files and folders that it is given, such as those of a check in a real image:
+python3 tests/one_reader.py FOLDER
 """
 
 import json
+import os
+import sys
+from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import Path
 
 KEYS = {"schema", "data_schema", "status", "gaps", "next", "data", "error"}
 WITH_ANSWER = {"ok", "partial", "empty", "unknown"}
@@ -48,7 +55,9 @@ def whole(value):
 
 
 def read(answer):
-    """What an answer says. `answer` is the object, or its text."""
+    """What an answer says. `answer` is the object, or its text.
+
+    With SPT_ANSWERS_READ, that file gets a line for each: which form was read, with which status and error."""
     if isinstance(answer, (str, bytes)):
         answer = json.loads(answer)
     need(isinstance(answer, dict) and answer.keys() == KEYS, f"not the seven keys: {sorted(answer) if isinstance(answer, dict) else type(answer)}")
@@ -93,6 +102,9 @@ def read(answer):
         read_as.text = f"failed: {error['code']}, {error['message']}"
     else:
         read_as.text = status + (", but: " + " ".join(gap["message"] for gap in gaps) if gaps else "") + (" There is another page." if after else "")
+    if seen := os.environ.get("SPT_ANSWERS_READ"):
+        with open(seen, "a", encoding="utf-8") as file:
+            file.write(f"{read_as.holds}\t{status}\t{read_as.failed or ''}\n")
     return read_as
 
 
@@ -121,3 +133,41 @@ def options(after):
         for item in value if isinstance(value, list) else [value]:
             out += [option] if item is True else [] if item is False or item is None else [f"{option}={item}"]
     return out
+
+
+def kept(places):
+    """Every answer in these files and folders, with its file. One can be the whole file, or a line of it."""
+    for place in places:
+        for file in sorted(place.rglob("*")) if place.is_dir() else [place]:
+            if file.is_symlink() or not file.is_file() or file.suffix not in (".json", ".jsonl", ".log"):
+                continue
+            text = file.read_text(encoding="utf-8", errors="replace")
+            if '"spt.answer/1"' not in text:
+                continue
+            for part in ([text] if file.suffix == ".json" else []) + text.splitlines():
+                try:
+                    found = json.loads(part)
+                except ValueError:
+                    continue
+                if isinstance(found, dict) and found.get("schema") == "spt.answer/1":
+                    yield file, found
+                    if part is text:
+                        break
+
+
+def main():
+    seen, wrong = Counter(), []
+    for file, answer in kept(map(Path, sys.argv[1:])):
+        try:
+            said = read(answer)
+            seen[said.holds or "refused before", said.status] += 1
+        except Unreadable as error:
+            wrong.append(f"{file}: {error}")
+    for (holds, status), count in sorted(seen.items()):
+        print(f"{holds:32}{status:10}{count}")
+    print(*wrong, sep="\n", end="\n" * bool(wrong))
+    return "The one reader cannot read every answer" if wrong else None if seen else "There is no answer here"
+
+
+if __name__ == "__main__":
+    sys.exit(main())

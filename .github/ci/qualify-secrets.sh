@@ -223,4 +223,5 @@ run partial 20 "$partial" '.gitleaks_state == "error" and .unreadable_paths == 1
     and (.reason | test("could not read 1 files"))'
 run corrupt 20 "$corrupt" '.gitleaks_git_state == "error"
     and (.reason | test("gitleaks git reported an error"))'
+python3 -I tests/one_reader.py "$work/out"
 echo "All secrets checks passed"

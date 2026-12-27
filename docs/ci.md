@@ -67,6 +67,24 @@ from a local repository that holds the image's packages.
 This tests the archive round trip on one host. Qualify the receiving engine, actual project presets and mounts
 separately. No image or archive is published.
 
+## One reader for every answer
+
+SPT promises [one form for every answer](tasks/answers.md). [One reader](../tests/one_reader.py), written from that
+page alone, reads the answers in the tests and in the checks of the images. It knows no product. So a server or a job
+that would need a special case fails.
+
+[qualify_answers.py](../tests/containers/qualify_answers.py) adds what the other checks don't ask for: good, partial,
+empty, unknown, running and failed answers of the jobs and commands of each image, the pages of a long answer, and the
+exit codes of the guides. Each answer is compared with what is right by the sample, `nm` or Git, not by SPT. The chain,
+MCP server, reader and scanners workflows each run the part of their images, which takes about a minute. The checks of
+the servers read each tool's answer with the same reader.
+
+To run it yourself as a normal user who may use Docker, name the images that you have:
+
+```bash
+python3.12 -B tests/containers/qualify_answers.py --search registry.internal/security-platform/spt-search:latest
+```
+
 ## Research chain qualification
 
 The [research chain workflow](../.github/workflows/research-chain-qualification.yml) takes one small program

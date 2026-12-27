@@ -27,6 +27,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+
+import one_reader  # noqa: E402
 
 # A tiny "consumer": it reads a file, and the first byte chooses a reader. The risky reader is behind a build flag, and
 # a global symbol marks that the flag was on, the way a real build registers a feature.
@@ -321,6 +324,7 @@ def run_check(work, cases, program, built_symbol, output, symbol="risky_reader",
     done = subprocess.run(command, capture_output=True, text=True)
     if done.returncode not in (0, 1):
         raise SystemExit(f"the check failed:\n{done.stderr[-2000:]}")
+    one_reader.read(done.stdout)
     return json.loads(done.stdout)
 
 

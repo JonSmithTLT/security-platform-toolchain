@@ -69,8 +69,15 @@ on:
       - scripts/file_jobs.py
       - scripts/find_fix.py
       - tests/containers/qualify_chain.py
+      - tests/containers/export_sample.py
+      - tests/containers/source_sample.py
+      - tests/containers/qualify_answers.py
       - tests/containers/qualify_find_fix.py
       - tests/answers.py
+      - commands/search_index.py
+      - examples/ghidra-reader/temperature.c
+      - tests/containers/__init__.py
+      - tests/one_reader.py
       - tests/containers/qualify_qa.py
       - tests/jobs.py
       - scripts/spt
@@ -127,6 +134,13 @@ jobs:
           tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           python3.12 tests/containers/qualify_find_fix.py --work-dir "$RUNNER_TEMP/chain-jobs/find-fix" \
             --native-image "spt-chain-native:$tag" --qa-image "spt-chain-qa-native:$tag"
+      - name: Read answers of each job with the one reader and compare them with known right ones
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_answers.py --native-rocky8 "spt-chain-native:$tag" \
+            --qa-native "spt-chain-qa-native:$tag" --qa-protocol "spt-chain-qa-protocol:$tag"
       # Every job directory of a failed run, packed because AFL++ names its files with ':'.
       - name: Pack the chain's job directories of a failed run
         if: failure()

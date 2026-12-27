@@ -41,7 +41,13 @@ on:
       - docs/images/ghidra-reader.md
       - docs/tasks/ghidra-*.md
       - docs/tasks/linux-container-access.md
+      - tests/containers/export_sample.py
       - tests/containers/local_session.py
+      - tests/containers/qualify_answers.py
+      - tests/containers/source_sample.py
+      - tests/answers.py
+      - tests/containers/__init__.py
+      - tests/one_reader.py
       - tests/containers/CheckTypeFinder.java
       - tests/containers/caught.cc
       - tests/containers/misread.c
@@ -123,6 +129,10 @@ jobs:
         run: |
           docker tag "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")" registry.internal/security-platform/spt-ghidra-reader:latest
           python3.12 scripts/check_docs.py --run ghidra-reader
+      - name: Read answers of the reader's commands with the one reader and compare them with known right ones
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: python3.12 -B tests/containers/qualify_answers.py --ghidra-reader "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"
       - name: Find every field of a large global and the functions that use it
         env:
           DOCKER_CONTEXT: spt-reader-receiver

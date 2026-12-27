@@ -46,12 +46,15 @@ on:
       - schemas/**
       - scripts/check_docs.py
       - tests/answers.py
+      - examples/ghidra-reader/temperature.c
+      - tests/one_reader.py
       - tests/containers/__init__.py
       - tests/containers/every_tool.py
       - tests/containers/export_sample.py
       - common/host_pip.py
       - scripts/fetch_wheelhouse.py
       - scripts/spt
+      - tests/containers/qualify_answers.py
       - tests/containers/qualify_mcp_servers.py
       - tests/containers/source_sample.py
 
@@ -86,6 +89,9 @@ jobs:
         run: |
           "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_mcp_servers.py \
             --image spt-ci/spt-search:check --restart-docker "sudo systemctl restart docker"
+      - name: Read answers of the search commands with the one reader and compare them with known right ones
+        run: |
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_answers.py --search spt-ci/spt-search:check
       - name: Run the first run of the image page as it is written
         run: |
           docker tag spt-ci/spt-search:check registry.internal/security-platform/spt-search:latest

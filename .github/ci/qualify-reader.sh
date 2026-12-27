@@ -608,7 +608,7 @@ rc=0
 "${verbose_run[@]}" -v "$work/marked:/project:ro,Z" "$image" export-verbose --local-project /project \
     --output /artifacts/marked > "$work/marked-refused.json" 2> /dev/null || rc=$?
 [[ $rc == 1 && ! -e "$work/verbose/marked" ]]
-jq -e '.error | .code == "INVALID_ARGUMENT" and (.message | endswith("it has /other/temperature, /temperature"))' \
+jq -e '.error | .code == "INVALID_ARGUMENTS" and (.message | endswith("it has /other/temperature, /temperature"))' \
     "$work/marked-refused.json"
 if ! "${verbose_run[@]}" -v "$work/marked:/project:ro,Z" "$image" export-verbose --local-project /project \
     --path /temperature --output /artifacts/marked > "$work/verbose-marked.json" 2> /dev/null; then
@@ -813,3 +813,5 @@ require(sample["analysis"] == "disabled", "import mode")
 require(sample["sha256"] == hashlib.sha256((work / "input/temperature").read_bytes()).hexdigest(), "sample digest")
 print("Verified the sender ID, transferred image configuration, release profile, build fingerprint, runtime identity and local import")
 PY
+echo "Reading every answer that was kept with the one reader"
+python3.12 -I "$root/tests/one_reader.py" "$work"

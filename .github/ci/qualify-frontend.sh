@@ -89,3 +89,5 @@ docker run --rm --pull=never --network=none --read-only --cap-drop=ALL --securit
     -v "$work/build/proof:/proof:ro" -v "$PWD/images/frontend-browser/check.cjs:/check.cjs:ro" \
     --workdir /proof --entrypoint node "$browser_id" /check.cjs | tee "$work/browsers.log"
 grep -q '^firefox .* ok$' "$work/browsers.log"
+echo "Reading every answer that was kept with the one reader"
+python3.12 -I tests/one_reader.py "$work"

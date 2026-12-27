@@ -38,6 +38,7 @@ on:
       - schemas/**
       - scripts/check_docs.py
       - tests/answers.py
+      - tests/one_reader.py
       - tests/containers/qualify_native.py
       - tests/containers/qualify_native_build.py
       - tests/jobs.py
