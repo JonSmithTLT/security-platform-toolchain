@@ -633,6 +633,25 @@ def test_one_way_into_a_join_writes_a_global():
     assert result.accesses[-1] == Access(0x100410, GLOBAL, 0x302064, 4, "write", False, True)
 
 
+def test_a_value_that_a_call_fills_in_a_loop_is_written():
+    # while (next(&chunk)) if (chunk.kind) global = chunk.id; only the calls give the local variable a value, and
+    # its operations lead to each other in a circle.
+    result = read("""
+        block 100400 100404
+        100400 uniq:100:8 = COPY ram:302064:8
+        100404 BRANCH ram:100410:8
+        block 100410 100420
+        100410 ram:302064:8 = MULTIEQUAL uniq:100:8 ram:302064:8 uniq:200:8
+        100410 stack:ffffffffffffffe8:8t = MULTIEQUAL stack:ffffffffffffffe8:8t uniq:200:8
+        100414 CALL ram:100200:8
+        100414 stack:ffffffffffffffe8:8t = INDIRECT stack:ffffffffffffffe8:8t const:5:4
+        100420 CBRANCH ram:100410:8 reg:206:1
+        block 100424 100428
+        100424 uniq:200:8 = COPY stack:ffffffffffffffe8:8t
+        100428 BRANCH ram:100410:8""")
+    assert places(row for row in result.accesses if row.kind == "write") == [(GLOBAL, 0x302064, True)]
+
+
 @pytest.mark.parametrize("value, rows, addresses", [
     ("COPY reg:38:8", [(GLOBAL, 0x302064, True)], [(P0, 0, True)]),
     ("COPY const:1:8", [(GLOBAL, 0x302064, True)], []),

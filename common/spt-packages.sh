@@ -55,7 +55,9 @@ case $action in
     *) usage ;;
 esac
 
-module='' options=()
+# By default dnf stays with a mirror that sends 1 kB a second. With these two it takes the next one after 15 seconds
+# below 20 kB a second. A higher limit would fail for people with a slow line, because it counts for each file.
+module='' options=(--setopt=minrate=20k --setopt=timeout=15)
 while [[ ${1:-} == --* ]]; do
     case $1 in
         --module) module=${2:?--module needs a value}; shift 2 ;;
@@ -70,6 +72,7 @@ found=''
 if [[ -e /run/site-repos ]]; then found=$(ls -A /run/site-repos); fi
 if [[ $found ]]; then
     ls /run/site-repos/*.repo > /dev/null
+    # A site can have one slow server and no other, so dnf's own limits stay.
     options=(--setopt=reposdir=/run/site-repos '--setopt=*.gpgcheck=1'
         --setopt=cachedir=/run/site-dnf/cache --setopt=logdir=/run/site-dnf/log)
 fi

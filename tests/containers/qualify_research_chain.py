@@ -49,7 +49,7 @@ CASES = {"long": bytes.fromhex("5bad6e01000728") + b"A" * 40, "good": bytes.from
 
 def require(condition, reason):
     if not condition:
-        raise SystemExit(f"Research chain failed: {reason}")
+        raise SystemExit(f"Check failed: {reason}")
 
 
 def same(label, seen, wanted):

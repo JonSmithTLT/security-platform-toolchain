@@ -2875,6 +2875,13 @@ public class SptVerboseExport extends HeadlessScript {
         // The most work for one value. A loop with many pointers in it can need far more than this.
         static final long STEPS = 50_000;
         static final long ALL_STEPS = 20_000_000;
+        List<Reference> referred;
+        // The numbers that the decompiler gives builtin_memcpy and builtin_strncpy. The length is in bytes.
+        static final Set<Long> COPIES = Set.of(0x10000003L, 0x10000004L);
+        // The most bytes that one instruction writes.
+        static final int WIDEST = 64;
+        // How far before a place without a type its struct can start.
+        static final int NEAR = 4096;
         final HighFunction high;
         final TaskMonitor monitor;
         final Map<Varnode, List<Place>> known = new HashMap<>();
@@ -3092,8 +3099,13 @@ public class SptVerboseExport extends HeadlessScript {
                     break;
                 }
                 case PcodeOp.CALLOTHER:
-                    // An instruction that Ghidra has no exact meaning for.
-                    for (int i = 1; i < op.getNumInputs(); i++) {
+                    // An instruction that Ghidra has no exact meaning for, or its own name for several that copy a fixed text.
+                    boolean copies = COPIES.contains(op.getInput(0).getOffset()) && op.getNumInputs() == 4
+                            && op.getInput(3).isConstant() && op.getInput(3).getOffset() > 0;
+                    if (copies) {
+                        through(op, op.getInput(1), (int) Math.min(op.getInput(3).getOffset(), 1 << 20), "write", null, -1L);
+                    }
+                    for (int i = copies ? 2 : 1; i < op.getNumInputs(); i++) {
                         handed(op, op.getInput(i), "passed", null, i - 1, null);
                     }
                     break;
@@ -3104,6 +3116,99 @@ public class SptVerboseExport extends HeadlessScript {
                     break;
                 default:
             }
+        }
+
+        /**
+         * Whether an instruction of this function writes to this part of a global: true, false if the function only
+         * has an address in the global, through which it can write, and null if it has neither.
+         */
+        Boolean stored(Varnode to) {
+            Address first = to.getAddress(), last = first.add(to.getSize() - 1);
+            Data around = currentProgram.getListing().getDefinedDataContaining(first);
+            boolean held = false, typed = around != null && !Undefined.isUndefined(around.getDataType());
+            for (Reference ref : references()) {
+                Address place = ref.getToAddress();
+                if (!place.getAddressSpace().equals(first.getAddressSpace()) || place.compareTo(last) > 0
+                        && (around == null || !around.contains(place))) {
+                    continue;
+                }
+                if (ref.getReferenceType().isWrite()) {
+                    if (place.compareTo(last) <= 0 && (place.compareTo(first) >= 0
+                            || first.subtract(place) < WIDEST && reaches(ref.getFromAddress(), first))) {
+                        return true;
+                    }
+                } else if (!ref.getReferenceType().isRead()) {
+                    // Without a type, an address a little below can be the start of the struct.
+                    held |= around != null && around.contains(place) || place.compareTo(last) <= 0
+                            && (place.compareTo(first) >= 0 || !typed && first.subtract(place) < NEAR);
+                }
+            }
+            return held ? false : null;
+        }
+
+        /** The references of this function's instructions to memory. */
+        List<Reference> references() {
+            if (referred == null) {
+                referred = new ArrayList<>();
+                ghidra.program.model.symbol.ReferenceManager all = currentProgram.getReferenceManager();
+                for (Address from : all.getReferenceSourceIterator(high.getFunction().getBody(), true)) {
+                    for (Reference ref : all.getReferencesFrom(from)) {
+                        if (ref.isMemoryReference() && !ref.getReferenceType().isFlow()) {
+                            referred.add(ref);
+                        }
+                    }
+                }
+            }
+            return referred;
+        }
+
+        /** True if a wide store that starts before this address reaches it. */
+        boolean reaches(Address from, Address to) {
+            Instruction one = currentProgram.getListing().getInstructionContaining(from);
+            for (PcodeOp op : one == null ? new PcodeOp[0] : one.getPcode()) {
+                Varnode out = op.getOutput();
+                if (out != null && out.getAddress().getAddressSpace().equals(to.getAddressSpace()) && out.contains(to)) {
+                    return true;
+                }
+                if (op.getOpcode() == PcodeOp.STORE && op.getInput(1).isConstant()) {
+                    long at = to.getOffset() - op.getInput(1).getOffset();
+                    if (at >= 0 && at < op.getInput(2).getSize()) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /**
+         * True if this value, which a global gets, can be another one than it already has.
+         * The decompiler often copies the global before a join and joins the copies again. The program writes nothing there.
+         */
+        boolean changes(Varnode value, Varnode to) throws CancelledException {
+            Set<Varnode> seen = new HashSet<>(List.of(value));
+            java.util.ArrayDeque<Varnode> queue = new java.util.ArrayDeque<>(seen);
+            while (!queue.isEmpty()) {
+                Varnode v = queue.remove();
+                if (++steps % 256 == 0) {
+                    check(monitor);
+                }
+                if (global(v) && v.getAddress().equals(to.getAddress())) {
+                    continue;
+                }
+                PcodeOp op = v.getDef();
+                int code = op == null ? -1 : op.getOpcode();
+                // A call can fill a variable in the frame, but not a copy that the decompiler made for itself.
+                boolean kept = code == PcodeOp.INDIRECT && !v.getAddress().isStackAddress();
+                if (code != PcodeOp.COPY && code != PcodeOp.CAST && code != PcodeOp.MULTIEQUAL && !kept) {
+                    return true;
+                }
+                for (int i = 0; i < (kept ? 1 : op.getNumInputs()); i++) {
+                    if (seen.add(op.getInput(i))) {
+                        queue.add(op.getInput(i));
+                    }
+                }
+            }
+            return false;
         }
 
         /** True if one part of the program's memory, or of the function's frame, is inside of another. */
@@ -3119,8 +3224,13 @@ public class SptVerboseExport extends HeadlessScript {
         }
 
         void write(PcodeOp op, Varnode to, Varnode value) throws CancelledException {
+            // A copy that comes back is no write, unless the program does it, as in old = g; f(); g = old;
+            Boolean certain = value == to || changes(value, to) ? Boolean.TRUE : stored(to);
+            if (certain == null) {
+                return;
+            }
             Place place = Place.at("global", null, to.getOffset());
-            access(op, place, to.getSize(), "write", true, value,
+            access(op, place, to.getSize(), "write", certain, value,
                     changed(value, new Spot(List.of(place), null, op, null), 0));
             handed(op, value, "stored", null, 0, List.of(place));
         }
