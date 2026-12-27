@@ -14,6 +14,7 @@ ones for you. Checks that run in the real images are in
 | **Move SPT to another machine** | |
 | `testing_pack.py` | Packs the images, tools and rebuild inputs into one folder: `make testing-pack`. [Guide](../docs/tasks/testing-pack.md) |
 | `testing-pack-receive.sh` | Checks, loads and tries that pack on the other machine. It travels in the pack |
+| `spt_version.py` | Moves a machine to the version of a pack and back. It travels in the pack as `spt-version`, and a move puts it into `~/.local/bin` |
 | `release_files.py` | Turns a pack into the files and the text of a release page. [How a release is made](../docs/ci.md#make-a-release) |
 | `image_config_id.py` | Reads the ID of an image from its saved file, so that both sides can compare it |
 | **File jobs without an image** | |
@@ -33,4 +34,4 @@ ones for you. Checks that run in the real images are in
 | `check_agent_text.py` | Finds [hidden characters](../docs/architecture/repository.md#hidden-text) in the files |
 | **Look at your code** | |
 | `source_census.py` | Counts how C code writes to its struct fields. [Guide](../docs/tasks/source-census.md) |
-| `reachability.py` | Asks whether a saved crash is reachable in your real program: `spt reachability`. [Guide](../docs/tasks/reachability.md) |
+| `reachability.py` | Asks whether your real program has the same crash as the original report: `spt reachability`. [Guide](../docs/tasks/reachability.md) |

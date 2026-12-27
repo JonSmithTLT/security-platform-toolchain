@@ -45,20 +45,24 @@ Offline it exits 20.
 
 ## Exit codes
 
-| Code | Job report `status` | Meaning |
+| Code | `status` in the job report | Meaning |
 |------|---------------------|---------|
-| `0` | `success` | Syft wrote the list. |
-| `20` | `error` | No list. `reason` says why, and the full output is in `logs/sbom.log`. |
+| `0` | `ok` or `partial` | Syft wrote the list. |
+| `20` | `error` | No list. `error.message` says why, and the full output is in `logs/sbom.log`. |
 
-The job report has the same code in `exit_code`. In v0.1.2 the command exited 0
-also when Syft failed, with `"status": "failure"`.
+`partial` means that something may be missing, and `gaps` names it: a warning of Syft itself (`TOOL_WARNED`), or
+a `.syft.yaml` in the folder that Syft runs in, normally the target (`SETTINGS_IN_TARGET`). Syft applies that
+file, and it can leave packages out. The job report has the same code in `data.job.exit_code`. In v0.1.2 the command exited 0
+also when Syft failed.
 
 It also exits 20 when the target folder is empty, as when nothing is mounted, or
 holds a file or folder that the user cannot read, because the list would be
 incomplete. Run it with `--user` as the owner of the files.
 
-- `component_count` is in the job report only for `cyclonedx-json`.
+- `data.component_count` is in the job report only for `cyclonedx-json`.
+- Syft says nothing about a lock file that it cannot read, such as a damaged `package-lock.json`. Its
+  packages are then missing without a gap.
 - A static library, or a shared library built from one, lists no packages and
-  still gives `"status": "success"` with 0 components. Keep a
+  still gives `"status": "ok"` with 0 components. Keep a
   [hand-kept list](../../../docs/tasks/package-list.md#keep-a-list-of-the-static-libraries)
   of such libraries.

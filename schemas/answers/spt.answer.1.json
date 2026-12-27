@@ -117,77 +117,113 @@
       ]
     }
   },
-  "oneOf": [
+  "allOf": [
     {
-      "properties": {
-        "status": {
-          "enum": [
-            "ok",
-            "empty"
-          ]
-        },
-        "gaps": {
-          "maxItems": 0
-        },
-        "data": {
-          "type": "object"
-        },
-        "error": {
-          "type": "null"
+      "if": {
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "enum": [
+              "ok",
+              "empty"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gaps": {
+            "maxItems": 0
+          },
+          "data": {
+            "type": "object"
+          },
+          "error": {
+            "type": "null"
+          }
         }
       }
     },
     {
-      "properties": {
-        "status": {
-          "const": "running"
-        },
-        "gaps": {
-          "maxItems": 0
-        },
-        "next": {
-          "type": "null"
-        },
-        "data": {
-          "type": "object",
-          "required": [
-            "progress"
-          ]
-        },
-        "error": {
-          "type": "null"
+      "if": {
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "const": "running"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gaps": {
+            "maxItems": 0
+          },
+          "next": {
+            "type": "null"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "progress"
+            ]
+          },
+          "error": {
+            "type": "null"
+          }
         }
       }
     },
     {
-      "properties": {
-        "status": {
-          "enum": [
-            "partial",
-            "unknown"
-          ]
-        },
-        "gaps": {
-          "minItems": 1
-        },
-        "data": {
-          "type": "object"
-        },
-        "error": {
-          "type": "null"
+      "if": {
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "enum": [
+              "partial",
+              "unknown"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gaps": {
+            "minItems": 1
+          },
+          "data": {
+            "type": "object"
+          },
+          "error": {
+            "type": "null"
+          }
         }
       }
     },
     {
-      "properties": {
-        "status": {
-          "const": "error"
-        },
-        "next": {
-          "type": "null"
-        },
-        "error": {
-          "type": "object"
+      "if": {
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "const": "error"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "next": {
+            "type": "null"
+          },
+          "error": {
+            "type": "object"
+          }
         }
       }
     }

@@ -30,7 +30,7 @@ from typing import NamedTuple
 
 from commands import replay_command, spt_settings
 
-from . import cores, local_batch, local_mcp, runtime, trust
+from . import cores, export_source, local_batch, local_mcp, runtime, trust
 from . import verbose_export as ve
 
 
@@ -323,6 +323,7 @@ def _fill(args, output: Path, watch, only: set | None = None) -> dict:
         # The last run was stopped while it put the new records in place. Its work is done, so end that first.
         _check_ready(output, folder)
         return _put_in_place(args, output, watch)
+    _from_file(output)
     manifest = _read(output / "manifest.json")
     data = _checked(output, manifest)
     items = [key for key in listed(manifest) if only is None or key in only]
@@ -356,6 +357,70 @@ def _fill(args, output: Path, watch, only: set | None = None) -> dict:
         runs.append(place)
     _make_parts(output, folder, runs, data, set(items), run if only is None else {**run, "gaps": {"retry": True}})
     return _put_in_place(args, output, watch)
+
+
+FROM_FILE = "from-sqlite"
+# The manifest comes last: with it the folder has a finished export.
+WRITTEN = ("checkpoint.json", "records", "derived", "manifest.json")
+
+
+def _from_file(output: Path) -> None:
+    """Write the JSON files back if the folder has only the SQLite file of the export, or not all of them. Filling works on them."""
+    file, place = output / ve.SQLITE, output / FROM_FILE
+    missing = not (output / "manifest.json").exists()
+    counts, began = None, (output / "checkpoint.json").is_file()
+    if not missing and file.is_file():
+        with suppress(OSError, ValueError, KeyError, TypeError):      # What is wrong with the JSON is said later.
+            counts = export_source.find(output)
+    other = counts is not None and counts.form == "sqlite" and counts.other or {}
+    ve.require(other.get("state") != "older", "INVALID_CHECKPOINT",
+               f"the JSON files here are of an older export than {ve.SQLITE}, and filling them would undo the newer one; to fill the newer one, "
+               "move manifest.json, checkpoint.json, records and derived to another folder first")
+    if counts and (counts.other or {}).get("state") == "not_read":
+        again = counts.other["again"]
+        raise ve.ExportError("EXPORT_BUSY" if again else "EXPORT_UNREADABLE",
+                             f"nobody can say whether {ve.SQLITE} has a newer export than the JSON files, because {ve.shown(counts.other['message'])}; "
+                             + ("close the program that uses it and try again" if again else "make it readable for this user, or repair it")
+                             + ", or move it to another folder")
+    ve.require(other.get("state") != "unclear", "INVALID_CHECKPOINT",
+               f"manifest.json is damaged, so nobody can say whether the JSON files are newer than {ve.SQLITE}; to fill the export in {ve.SQLITE}, "
+               "move manifest.json, checkpoint.json, records and derived to another folder first")
+    whole = not missing and other.get("state") != "incomplete" and (began or not (counts and counts.copy))
+    if whole or not file.is_file():
+        shutil.rmtree(place, ignore_errors=True)
+        return
+    from commands import ghidra_sqlite  # Only this needs it.
+
+    try:
+        # After a kill in the middle of this, what is there already is what this wrote: the checkpoint says so.
+        source = export_source.File(file)
+        begun = output / "checkpoint.json"
+        ours = not missing or begun.is_file() and source.checkpoint is not None and begun.read_bytes() == source.checkpoint.encode()
+        ve.require(ours or not any((output / name).exists() for name in WRITTEN), "INVALID_CHECKPOINT",
+                   f"this folder has {ve.SQLITE} and another run that is not finished; end that run with --resume first")
+        if not listed(source.manifest):
+            raise ve.ExportError("ALREADY_COMPLETE", "nothing is left that another try could fill")
+        ve.require(source.checkpoint, "INVALID_CHECKPOINT", f"{ve.SQLITE} lacks what filling its gaps needs, because an older version of SPT or a "
+                                                            "copy without checkpoint.json made it; start a new export")
+        ve.require(ve._project_saved(output), "INVALID_CHECKPOINT",
+                   f"the saved analysis is missing: put the project folder of this export beside {ve.SQLITE}, or start a new export")
+        shutil.rmtree(place, ignore_errors=True)
+        ghidra_sqlite.write_json(file, place)
+        for name in WRITTEN:
+            if (place / name).exists():
+                if (output / name).is_dir():
+                    shutil.rmtree(output / name)
+                os.replace(place / name, output / name)
+    except PermissionError:
+        raise ve.ExportError("EXPORT_UNREADABLE", f"{ve.SQLITE} or this folder may not be used by this user; check the owner and the permissions") from None
+    except export_source.Stuck as exc:
+        raise ve.ExportError("EXPORT_UNREADABLE", ve.shown(str(exc))) from None
+    except (export_source.Trouble, ghidra_sqlite.Busy) as exc:
+        raise ve.ExportError("EXPORT_BUSY", f"{ve.shown(str(exc))}; try again") from None
+    except (ghidra_sqlite.Problem, export_source.SourceError) as exc:
+        raise ve.ExportError("INVALID_CHECKPOINT", f"{ve.SQLITE} cannot be used: {ve.shown(str(exc))}; start a new export") from None
+    finally:
+        shutil.rmtree(place, ignore_errors=True)
 
 
 def _export(args, output: Path, place: Path, manifest: dict, data: dict, todo: list, large: list, run: dict, watch) -> None:

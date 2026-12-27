@@ -12,14 +12,17 @@ These answer in this form now:
 | `spt-ghidra` | Its [tools](ghidra-research.md) and [HTTP paths](ghidra-server.md#ask-from-a-program), and every command of the reader image, such as [`export-verbose`](ghidra-verbose-export.md) |
 | `qa-native` and `qa-protocol` | Fuzzing, replays, triage and inputs: [`job-report.json`](qa-rocky8.md#read-the-result-in-a-program), and the same as one line on standard output. Also `doctor` |
 | `native-rocky8` | A preset, `analyze-source`, `collect-coverage` and `package-fixture`: [`job-report.json`](native-ci.md#read-the-evidence-and-recover) and the same line. `build --` runs your own command, whose output is its own |
+| `spt-scanners` | `run-secrets`, `run-osv-scanner`, `run-image-scanner` and `run-sbom`: [`job-report.json`](../../images/scanners/README.md) and the same line |
+| [File jobs](file-jobs.md) | `convert`, `diff`, `validate`, `inventory` and `verify`: the same, and `data.files` on the line names the report and its manifest. Also `list` and `check` |
 | The progress of an export or analysis | The [heartbeat](ghidra-verbose-export.md#heartbeat): `heartbeat.json`, and the lines on standard error |
 | The progress of fuzzing, replays and triage | [`heartbeat.json`](qa-rocky8.md#progress-for-a-program), and the lines of `--heartbeat-file` |
 | [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
-| [`spt reachability --json`](reachability.md) | Whether a saved crash can be reached in a real program |
+| [`spt reachability --json`](reachability.md) | Whether a real program has the same crash as the fuzzing run |
 | The health of every server | `/v1/health`, the tool `server_status` and [`spt servers --json`](server-status.md) |
 | A request that a server refuses | Every address, such as one without the right token |
 
-The scans and the file jobs still have forms of their own. Their guides show them.
+Two programs that only install and pack have an older form, with `status`, `result` and `error`:
+`spt` itself, except where the table names it, and `file_job_pack.py`. A receipt keeps its form, because it is compared by checksum.
 
 ## The seven keys
 
@@ -63,11 +66,13 @@ are about that page. Keep those of every page, not only of the last one.
 
 A job that ran is an answer too, and `data.job` says how it ended:
 
-- What a job finds, such as a crash, is no error and no gap. Read the counts in `data`.
-- What it could not do is a gap, such as inputs that did not run, or a crash whose cause it could not say.
+- What a job finds, such as a crash, a secret or a vulnerability, is no error and no gap. Read the counts in `data`.
+- What it could not do is a gap, such as inputs that did not run, or a crash whose cause it could not say. So is what it was asked to leave out, such as a folder of a scan.
 - `error` says that the job failed, or that the tests of your project did. `data` keeps what was done until then.
 - Standard output and `job-report.json` are the same. Only if something fails after the report was written, such as removing a container, the line alone has that `error`. And with a protocol fuzzing image from before this form, `job-report.json` keeps the old form.
-- `data.job.exit_code` is the exit code of the command. A replay whose inputs still crash ends with 1 and has no `error`.
+- `data.job.exit_code` is the exit code of the command. A replay whose inputs still crash ends with 1, a scan with findings ends with 10, and both have no `error`.
+- A job that is stopped in its first moment, before it has read its settings, can end without an answer. Its exit code is then not 0, and its folder can still have the `job-report.json` of an earlier run.
+- A file job that does not accept its input, such as `verify` with a changed file, has the error `JOB_FAILED`.
 
 If `data.unfinished` is true and `next` has no `cursor`, `next` goes on with the work and gives
 **all** rows again, from the first one. Put them in place of those that you have. Only the
@@ -126,21 +131,28 @@ the seven keys. The tests check the real answers against them.
 | `spt.fuzzing/1`, `spt.crash-replay/1`, `spt.crash-triage/1`, `spt.corpus-files/1` | `fuzz`, `replay`, `triage-log` and `fixtures` of `qa-native` |
 | `spt.protocol-fuzzing/1`, `spt.protocol-replay/1` | `run` and `replay` of `qa-protocol` |
 | `spt.native-build/1`, `spt.source-analysis/1`, `spt.coverage/1`, `spt.fuzz-fixture/1` | A preset, `analyze-source`, `collect-coverage` and `package-fixture` of `native-rocky8` |
+| `spt.secret-scan/1`, `spt.lockfile-scan/1`, `spt.vulnerability-scan/1`, `spt.package-list/1` | `run-secrets`, `run-osv-scanner`, `run-image-scanner` and `run-sbom` |
+| `spt.file-job/1`, `spt.file-jobs/1` | The file jobs, and their `list` and `check` |
+| `spt.job/1` | `emit-job-report` for any other tool, and the `job-report.json` of `analyze` |
 | `spt.job-progress/1` | `heartbeat.json` and `--heartbeat-file` of the jobs of `qa-native` and `qa-protocol` |
 | `spt.installed-tools/1` | `doctor` of `qa-native` and `qa-protocol` |
 | `spt.server-health/2` | `/v1/health`, `server_status` |
 | `spt.servers/1` | `spt servers --json` |
 | `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |
-| `spt.reachability/1` | `spt reachability --json` |
+| `spt.reachability/2` | `spt reachability --json` |
+| `spt.finding/1` | `finding-report`, and a row of the finding store |
+| `spt.finding-list/1` | `finding-store list` |
+| `spt.finding-history/1` | `finding-store history` |
+| `spt.finding-match/1` | `finding-store match` |
 
 ## What stays the same
 
-This promise starts with version 1.0.0. Release candidates can still change the forms,
-and [the migration guide](../../MIGRATING-1.0.md) says how.
+This promise starts with version 2.0.0. Its release candidates can still change the forms
+to fix a fault, and [the migration guide](../../MIGRATING-2.0.md) says how.
 
 | Change | When it can happen |
 |---|---|
 | A new field in `data`, a new code | Any time |
 | The words of a `message` | Any time |
-| A field of `data` goes away, gets another name or another meaning | Only with a new number in its `data_schema`, and a line in the migration guide |
-| The seven keys, the six words of `status`, the three of `retry` | Only with SPT 2 |
+| A field of `data` goes away, gets another name or another meaning | Only with a new number in its `data_schema`, a new [first number of SPT](../architecture/repository.md#version-numbers) and a line in the migration guide |
+| The seven keys, the six words of `status`, the three of `retry` | Only with SPT 3 |

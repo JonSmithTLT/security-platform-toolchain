@@ -22,7 +22,7 @@ from jsonschema import Draft7Validator, FormatChecker
 
 from commands import spt_settings
 
-from . import batch, cores, local_mcp, profile, runtime
+from . import batch, cores, job_answers, local_mcp, profile, runtime
 
 
 PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -30,6 +30,8 @@ PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 FIND_SCRIPT = Path(__file__).with_name("SptFindFunctions.java")
 # Gives functions the code of the switches that the analysis did not follow. The script before can have found such ones.
 REPAIR_SCRIPT = Path(__file__).with_name("SptRepairSwitches.java")
+# Classes that the scripts for the switches and the export use. Ghidra compiles all files of the folder of a script.
+HELPERS = tuple(Path(__file__).with_name(f"{name}.java") for name in ("SptSwitchProof", "SptSwitchDecompiler"))
 SCRIPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:java|py)$")
 SCHEMAS_DIR = profile.ROOT / "schemas"
 EMIT_JOB_REPORT = profile.ROOT / "common/emit-job-report.py"
@@ -122,7 +124,7 @@ def _read_and_hash_script(script_dir: Path, post_script: str) -> tuple[bytes, st
         raise batch.BatchError("script directory path must not contain path separator")
     if not SCRIPT_NAME_RE.fullmatch(post_script) or post_script in (".", ".."):
         raise batch.BatchError("post-script must be a leaf .java or .py filename")
-    if post_script in (batch.SCRIPT.name, FIND_SCRIPT.name, REPAIR_SCRIPT.name, "SptVerboseExport.java"):
+    if post_script in (batch.SCRIPT.name, FIND_SCRIPT.name, REPAIR_SCRIPT.name, *(file.name for file in HELPERS), "SptVerboseExport.java"):
         raise batch.BatchError("post-script name conflicts with internal metadata script")
     candidate = root / post_script
     try:
@@ -231,6 +233,8 @@ def _write_outputs(
     timeout_seconds: int,
     max_cpu: int,
     job_id: str,
+    gaps: list[dict],
+    began: float,
 ) -> dict[str, str]:
     norm_dir = output_dir / "normalized"
     report_dir = output_dir / "reports"
@@ -321,6 +325,9 @@ def _write_outputs(
             f"project_state={project_state}",
             "--extra",
             f"analysis_timed_out={'true' if program['analysis_timed_out'] else 'false'}",
+            "--extra",
+            f"duration_seconds={int(time.monotonic() - began)}",
+            *(word for item in gaps for word in ("--gap", item["code"], item["message"], str(item.get("count", "")))),
         ],
         check=True,
         capture_output=True,
@@ -433,6 +440,8 @@ def _run_headless(
     project_state = "persistent_local_project" if persistent_project else "fresh_headless_analysis"
     effective_job_id = job_id.strip() if job_id is not None else f"ghidra-{export_mode}-{int(time.time())}"
 
+    started = time.monotonic()
+
     raw_dir = output_dir / "raw"
     _check_not_symlink(raw_dir, "raw output directory")
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -456,7 +465,7 @@ def _run_headless(
         scripts_dir.mkdir()
         if os.pathsep in str(scripts_dir):
             raise batch.BatchError("scratch directory path must not contain path separator")
-        for script in (batch.SCRIPT, FIND_SCRIPT, REPAIR_SCRIPT, verbose_export.SCRIPT):
+        for script in (batch.SCRIPT, FIND_SCRIPT, REPAIR_SCRIPT, *HELPERS, verbose_export.SCRIPT):
             (scripts_dir / script.name).write_bytes(script.read_bytes())
         if is_run_script and script_bytes is not None and post_script is not None:
             staged_script = scripts_dir / post_script
@@ -595,6 +604,8 @@ def _run_headless(
         timeout_seconds=timeout_seconds,
         max_cpu=max_cpu,
         job_id=effective_job_id,
+        gaps=job_answers.unanalyzed({"program": program, "repair": repair}),
+        began=started,
     )
     return {
         "program": program,

@@ -26,6 +26,7 @@ on:
       - common/host_pip.py
       - common/terminal_ui.py
       - scripts/spt
+      - scripts/spt_version.py
       - scripts/testing-pack-receive.sh
       - scripts/testing_pack.py
       - scripts/wheel_profile.py

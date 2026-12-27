@@ -136,7 +136,7 @@ class Chain:
             response = {"status": "unparsed", "stdout": proc.stdout[-400:], "stderr": proc.stderr[-400:]}
         response["exit_code"] = proc.returncode
         receipt = artifacts / "job-report.json"
-        response["report"] = read_json(receipt) if receipt.is_file() else {}
+        response["report"] = qa.job_files.report(receipt) if receipt.is_file() else {}
         return response
 
 

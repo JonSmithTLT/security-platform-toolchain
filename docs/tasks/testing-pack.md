@@ -51,20 +51,98 @@ folder that contains your Git checkouts.
 
 ## Move to a newer pack
 
-The setup does not upgrade in place. Move the old copies away first, with your
-own changes in them, and then run `init` in the new pack:
+Run this in the folder of the new pack:
 
 ```bash
-mv ~/spt ~/spt-old
-mv ~/spt-pack ~/spt-pack-old
+bash spt-pack.sh upgrade
 ```
 
-If you scan images, also move `~/grype-db` away. Otherwise `init` keeps the
-vulnerability database of the old pack.
+It checks the pack, shows what it will do and asks once. Then it works in this order:
+
+1. **It prepares the new version beside the old one.** The old one stays in use.
+2. **It switches:** the servers stop, `~/spt` and `~/spt-pack` change places with the new ones, and the name `latest`
+   moves to the new images. The setup of the new version then starts the servers with your settings, and updates
+   Claude Code, Codex, and SPT's skills and agents.
+3. **It checks the result:** each server is healthy, runs the new image and gives the right answer to a question whose
+   answer is known, and the example of each other image works.
+4. **If anything fails, it goes back to the old version by itself** and checks that one too.
+
+It moves the images that you already use, and starts them for the same jobs. To add a job afterwards, run
+`~/spt/scripts/spt init`.
+
+**What stays as it is:** your projects with their `spt.toml`, your fuzzing and scan results, the exports and
+documents that agents search, the vulnerability data, and the servers' token, ports, memory limits and entries in
+Claude Code and Codex. Your own changes to files in `~/spt` stay with the old version. Read what changed for scripts and
+sites of your own in [the guide for moving to 2.0](../../MIGRATING-2.0.md).
+
+**Before:** let running jobs end, or stop fuzzing with Ctrl+C. The command does not start while one of SPT's images
+runs a job. A campaign with a `--state-dir` goes on later with `--resume`. AFL++ and libFuzzer do that only while the
+program and the system libraries that it loads are the same. If the new image has newer ones, `--resume` says so, and
+[`--from-campaign`](qa-rocky8.md#engines-and-expansion) takes the inputs along to a new campaign. The servers must run,
+because the old version has to answer the same questions first. If they do not, it says how to start them.
+
+**Afterwards:**
+
+- Start a new session in Claude Code and Codex.
+- Build your project images again, because each one still has the old version in it, and use a new build folder.
+- If you put [your own Ghidra](ghidra-replace.md) into the image, do that again. The old image stays, with a name
+  that begins with `own-` if it had no other one.
+- For clients on Windows, copy the [skills and agents](mcp-servers.md#skills-and-agents-that-come-with-it) again.
+- To scan with the vulnerability data of a newer pack, move `~/grype-db` and `~/spt-pack/vulnerability-data` away and
+  [add the data](#add-the-data-later) again.
 
 If the new pack was made on the same day and from the same commit as the old
-one, nothing has to move, but run `bash spt-pack.sh load` first. Its images have
-the same versions, so `init` would keep the ones that are loaded.
+one, there is nothing to move to. Run `bash spt-pack.sh load` instead, because its images have
+the same versions, and `init` would keep the ones that are loaded.
+
+### Go back to the old version
+
+The upgrade puts a small program into `~/.local/bin`, outside both versions, so it also works when a version does not:
+
+```bash
+spt-version back
+```
+
+It takes seconds and does not need the old pack. Your work in the new version stays with the new
+version, and `bash spt-pack.sh upgrade` in the new pack brings that back.
+
+A protocol fuzzing campaign that began in 2.0 does not go on in 1.0. Keep its state folder for
+later, and begin a new one. If you export a program again with 1.0, the search index loses the earlier C that
+2.0 had kept for it.
+
+If Docker no longer has an old image, it names that image and the version of the pack that has it, and changes nothing.
+Load it from that pack with `bash spt-pack.sh load NAME`, then repeat the command.
+
+`spt-version` alone shows which versions are here and which one is in use. If the shell does not find
+it, sign in again or run `~/.local/bin/spt-version`.
+
+### After a power cut or a crash
+
+Nothing is lost, because both versions are complete until you remove one. `spt-version` says that a move did not
+finish. `spt-version finish` puts the newer version into use, and `spt-version back` the older one.
+
+### Free the space of the old version
+
+Until now both versions take space. For all images of 1.0.0-rc.1 that is about 7 GB. When you are sure that you
+stay, name the old one, such as `1.0.0-rc.1`:
+
+```bash
+spt-version remove OLD_VERSION
+```
+
+It removes SPT's own images of that version, its repository and its tools. Images that you built from SPT's recipes, images of other programs, your project images and all data stay.
+It keeps what is still needed, and says why:
+
+| It says | Do this |
+|---|---|
+| `no newer one is loaded` | Load the new one, such as `bash spt-pack.sh load scanners`, and run `remove` again. If you don't need that image at all, remove its two names with `docker image rm` |
+| `used by the container` | Look at it with `docker ps --all`. If it is a job of yours, let it end. One that has ended goes away with `docker rm NAME`. Then run `remove` again |
+| `because you changed or added files in it` | It lists changed and added files, also those that Git ignores, changes that you put aside, and your own commits. If the folder of the old pack was gone before the upgrade, it cannot tell for the tools, and says so. Save what you need, then delete the folder that it names |
+
+A project image that was built on the old version still holds its layers. The space comes back when you build
+it again and remove the old one.
+
+The rest is ordinary folders: delete the folder of the old pack and the files that you downloaded for it.
 
 ## Load it
 

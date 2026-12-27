@@ -1,8 +1,10 @@
 """Keep the Rocky 8 tools base on the same shared files and Python pins as the rest of the tree."""
 
 import re
+import subprocess
 from pathlib import Path
 
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = "images/tools-base/Dockerfile"
@@ -20,6 +22,16 @@ def test_tools_base_has_the_shared_files_and_the_non_root_user():
     assert "groupadd --gid 1001 spt && useradd --uid 1001 --gid spt --shell /bin/bash --create-home spt" in " ".join(lines)
     assert lines[-4:] == ["WORKDIR /workspace", "USER spt",
                           'ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]', 'CMD ["/bin/bash"]']
+
+
+@pytest.mark.parametrize("script", ["qualify-frontend.sh", "qualify-images.sh", "qualify-scanners.sh"])
+def test_a_check_that_builds_the_base_from_a_copy_copies_all_it_needs(script):
+    text = (ROOT / ".github/ci" / script).read_text(encoding="utf-8")
+    listed, = [names for names in re.findall(r"^ *for file in (.*?); do$", text, re.M | re.S) if TOOLS.rpartition("/")[0] in names]
+    staged = subprocess.run(["bash", "-c", f"printf '%s\\n' {listed}"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.split()
+    needed = [name for line in instructions(TOOLS) if line.startswith("COPY ") and "--from=" not in line
+              for name in line.split()[1:-1] if not name.startswith("--") and not name.endswith("/")]
+    assert "common/logging.sh" in needed and set(needed) <= set(staged)
 
 
 def test_tools_base_python_pins_match_the_core_wheels():

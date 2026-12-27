@@ -1,7 +1,24 @@
 {
-  "schema_version": "1.0.0",
-  "job_id": "example-2",
-  "tool": "example",
+  "schema": "spt.answer/1",
+  "data_schema": "spt.job/1",
   "status": "finished",
-  "timestamp": "2026-04-25T00:01:00Z"
+  "gaps": [],
+  "next": null,
+  "data": {
+    "job": {
+      "id": "example-2",
+      "tool": "example",
+      "stage": "example",
+      "state": "finished",
+      "started_at": "2026-04-25T00:00:00Z",
+      "seconds": 3,
+      "exit_code": 1,
+      "message": "The example did not do its work"
+    }
+  },
+  "error": {
+    "code": "JOB_FAILED",
+    "message": "The example did not do its work",
+    "retry": "no"
+  }
 }

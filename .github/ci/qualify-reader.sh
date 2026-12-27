@@ -196,6 +196,37 @@ for row in sqlite3.connect(sys.argv[1]).execute(sys.argv[2]): print(*row, sep="|
 sqlite_same functions
 diff <(sqlite_ask functions "SELECT DISTINCT caller, callee FROM calls" | LC_ALL=C sort) \
     <(jq -r '.name as $caller | .callees[] | "\($caller)|\(.name)"' "$work/verbose/functions/records"/function-*.jsonl | LC_ALL=C sort -u)
+# The linker of Rocky 8 puts constants into the segment of the code, so .rodata can be executed there. That must not change
+# which text goes to which call, what reads a table, or how much of the code is in functions.
+cat > "$work/lamp.c" <<'C'
+#include <stdio.h>
+static const unsigned char marks[256] = {['a'] = 1, ['e'] = 2, ['i'] = 3};
+__attribute__((noinline)) void warn(const char *text) { fputs(text, stderr); }
+__attribute__((noinline)) int count(const char *s) { int n = 0; while (*s) n += marks[(unsigned char)*s++]; return n; }
+int main(int c, char **v) {
+    if (c > 3) warn("too many lamps\n"); else if (c == 2) warn("the lamp is broken\n");
+    printf("%d lamps\n", count(v[0]));
+    return 0;
+}
+C
+for layout in noseparate-code separate-code; do
+    cc -g -O1 -U_FORTIFY_SOURCE -no-pie -Wl,-z,"$layout" -o "$work/input/lamp" "$work/lamp.c"
+    if ! "${verbose_run[@]}" "$image" export-verbose /sample/lamp --output "/artifacts/$layout" > "$work/lamp.json" 2> "$work/lamp.err"; then
+        verbose_failed lamp "$layout"
+    fi
+    diff <(sqlite_ask "$layout" "SELECT rtrim(message, char(10)), function, handed_to FROM messages" | LC_ALL=C sort) - <<'TEXT'
+%d lamps|main|printf
+the lamp is broken|main|warn
+too many lamps|main|warn
+TEXT
+    jq -es 'map(select(.function_name == "count" and .global_name == "marks") | .access_kind) == ["read"]' \
+        "$work/verbose/$layout/derived"/global_access-*.jsonl
+    jq -r '[.function_name, .access_kind, (.global_name // "" | sub("_[0-9a-f]{8}$"; ""))] | @tsv' "$work/verbose/$layout/derived"/global_access-*.jsonl \
+        | LC_ALL=C sort > "$work/$layout.uses"   # An address in a name differs.
+    jq -e '.data.check.percent_of_code == 100 and ([.gaps[].code] | index("LOOSE_CODE") | not)' "$work/lamp.json"
+done
+jq -e '[.program.memory_blocks[] | select(.name == ".rodata") | .execute] == [true]' "$work/verbose/noseparate-code/manifest.json"
+diff "$work/noseparate-code.uses" "$work/separate-code.uses"
 # A larger program, because each step of the analysis of a small one can end between two looks at it. The progress names
 # Ghidra's own steps, with a percentage where Ghidra has one. The analysis is cut, and the export still ends well.
 cp /bin/bash "$work/input/larger"
@@ -316,6 +347,23 @@ fi
 jq -e '.status == "partial" and .data.timeouts == 1 and .data.counts.function.timed_out == 1' \
     "$work/verbose-slow.json"
 jq -e '[.timeouts[] | [.name, .stage]] == [["main", "stall"]]' "$work/verbose/slow/manifest.json"
+# The same export as its SQLite file and the saved analysis alone. The check says what it says of the JSON, and filling works.
+mkdir -m 700 "$work/verbose/file"
+cp -a "$work/verbose/slow/export.sqlite" "$work/verbose/slow/export.sqlite.sha256" "$work/verbose/slow/project" "$work/verbose/file/"
+(cd "$work/verbose/file" && sha256sum --strict --quiet -c export.sqlite.sha256)
+for form in slow file; do
+    "${verbose_run[@]}" "$image" check-export "/artifacts/$form" > "$work/check-$form.json" 2> /dev/null || true
+done
+snapshot=$(sha256sum < "$work/verbose/slow/manifest.json" | cut -d' ' -f1)
+jq -e --arg snapshot "$snapshot" '.data.source | .form == "json" and .snapshot == $snapshot and .other == null' "$work/check-slow.json"
+jq -e --arg snapshot "$snapshot" '.data.source | .form == "sqlite" and .snapshot == $snapshot and .other == null' "$work/check-file.json"
+diff <(jq -S '.data | del(.source, .folder, .next)' "$work/check-slow.json") <(jq -S '.data | del(.source, .folder, .next)' "$work/check-file.json")
+if ! "${verbose_run[@]}" "$image" export-verbose --output /artifacts/file --fill-gaps > "$work/file-filled.json" 2> /dev/null; then
+    verbose_failed file-filled file
+fi
+jq -e '.data.timeouts == 0 and .data.sqlite.state == "done"' "$work/file-filled.json"
+sqlite_same file
+diff -r "$work/verbose/functions/records" "$work/verbose/file/records"
 # Only that function again. The other records may not change, and the export must be the one without a gap.
 [[ -f $work/verbose/slow/project/spt-verbose.gpr ]]
 if ! "${verbose_run[@]}" "$image" export-verbose --output /artifacts/slow --fill-gaps > "$work/verbose-filled.json" 2> /dev/null; then
@@ -381,6 +429,15 @@ for name, (start, size) in known.items():
             raise SystemExit(f"{name}: {end - start} of {size} bytes, {len(row['strings'])} texts, tags {row['tags']}")
 PY
 done
+
+echo "Checking that the C has every case of a switch whose number GCC reads twice"
+gcc -O2 -w -o "$work/read_twice.symbols" "$root/tests/containers/read_twice.c"
+strip -o "$work/input/read_twice" "$work/read_twice.symbols"
+nm "$work/read_twice.symbols" > "$work/read_twice.nm"
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/read_twice --output /artifacts/read_twice > "$work/verbose-read-twice.json" 2> /dev/null; then
+    verbose_failed verbose-read-twice read_twice
+fi
+python3.12 "$root/tests/containers/check_read_twice.py" "$work/read_twice.nm" "$work/verbose/read_twice/records/function-00001.jsonl"
 
 # Stop once during analysis, then kill while main is held after some checkpointed records. The
 # last resume must give the same records as the clean export and must not analyze again.
@@ -578,6 +635,24 @@ cc -g -O0 -fPIE -pie -o "$work/settings/settings" "$work/settings.c"
     --project-name sample > "$work/settings/made.json"
 jq -e '.status == "ok" and .data.program.analysis_timed_out == false' "$work/settings/made.json"
 nm "$work/settings/settings" > "$work/settings/nm.txt"
+
+echo "Checking that the server's search for the users of a type gives one result at a time"
+# Ghidra's own search is second, and shows that the check can find two at once.
+cp -R "$work/settings/project" "$work/settings/finder"
+cp "$root/tests/containers/CheckTypeFinder.java" "$work"
+"${runner[@]}" --user "$operator" -v "$work/settings/finder:/project:rw,Z" \
+    -v "$work/CheckTypeFinder.java:/run/CheckTypeFinder.java:ro,Z" --entrypoint /opt/reader/bin/python "$image" -c '
+import os
+from commands.ghidra_reader import runtime
+java = str(runtime.JDK / "bin/java")
+os.execv(java, [java, "-XX:ActiveProcessorCount=2", "-Djava.awt.headless=true", "-Duser.home=/tmp", "-cp", runtime.classpath(),
+                "/run/CheckTypeFinder.java", "/project", "sample", "/settings", "/DWARF/settings.c/endpoint", "timeout_ms"])
+' > "$work/settings/finder.log" 2>&1 || { cat "$work/settings/finder.log" >&2; exit 1; }
+sed -n "s/^RESULT //p" "$work/settings/finder.log" | diff - <(
+    users=clear_backup,main,raise_backup,read_backup,read_primary
+    echo "SptDataTypeReferenceFinder one-at-a-time $users"
+    echo "DecompilerDataTypeReferenceFinder together $users") || { cat "$work/settings/finder.log" >&2; exit 1; }
+
 # 61937 is not in the program: the log line has it in the place of the %u.
 calls=$(jq -nc '[
     ["open_program", {program_path: "/settings"}],

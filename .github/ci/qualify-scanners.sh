@@ -23,7 +23,7 @@ trap cleanup EXIT
 # Stage only the files the two Dockerfiles copy, with owner-only modes.
 stage="$work/stage"
 for file in common/{spt-packages.sh,entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
-            common/terminal_ui.py common/result_screen.py commands/replay_command.py \
+            common/terminal_ui.py common/result_screen.py commands/{answer,job_answers,replay_command}.py \
             schemas/*.schema.json images/tools-base/{Dockerfile,requirements.txt} \
             images/scanners/{,secrets/,osv-scanner/,image-scanner/,sbom/}*.* images/scanners/Dockerfile; do
     install -D -m 0600 "$file" "$stage/$file"
@@ -58,7 +58,7 @@ for scan in run-secrets:gitleaks run-sbom:syft; do
         docker kill -s "$signal" "$name" > /dev/null
         status=$(timeout 20 docker wait "$name") || status="none, it went on"
         docker rm -f "$name" > /dev/null
-        [[ $status == 20 && $(jq -r '.status + ": " + .reason' "$work/stop/out/job-report.json") == "error: the wrapper was stopped"* ]] \
+        [[ $status == 20 && $(jq -r '.error | .code + ": " + .message' "$work/stop/out/job-report.json") == "STOPPED: the wrapper was stopped"* ]] \
             || { echo "FAIL: ${scan%:*} after $signal gave exit $status" >&2; exit 1; }
     done
     echo "PASS ${scan%:*}: Ctrl+C and docker stop end it with exit 20 and a report"
@@ -66,7 +66,7 @@ done
 
 # The scripts below use it, each with a result that it knows.
 . .github/ci/see.sh
-export -f see
+export -f see facts
 
 bash .github/ci/qualify-secrets.sh
 bash .github/ci/qualify-osv-scanner.sh

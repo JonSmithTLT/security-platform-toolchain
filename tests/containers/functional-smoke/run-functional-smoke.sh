@@ -292,7 +292,7 @@ if [[ "${scanner_status}" != 10 ]]; then
     scanner_reason="$(docker run --rm --network none \
         -v "${OUT_DIR}/image-scanner:/check:ro" \
         "$(image tools-base)" \
-        python3 -c "import json; print(json.load(open('/check/job-report.json')).get('reason', ''))" 2>/dev/null || true)"
+        python3 -c "import json; print((json.load(open('/check/job-report.json'))['error'] or {}).get('message', ''))" 2>/dev/null || true)"
     fail "image-scanner exited ${scanner_status}; expected 10 for the fixture's requests 2.31.0 (20 means Grype did not scan): ${scanner_reason:-no reason in the job report}"
 fi
 finalize_artifacts image-scanner "${OUT_DIR}/image-scanner"
@@ -301,7 +301,7 @@ assert_file "${OUT_DIR}/image-scanner/results/image-scanner/raw/grype.json"
 if ! scanner_db="$(docker run --rm --network none \
     -v "${OUT_DIR}/image-scanner:/check:ro" \
     "$(image tools-base)" \
-    python3 -c "import json; r = json.load(open('/check/job-report.json')); print(r['grype_db_built'], r['grype_db_age_days'], r['grype_db_freshness'], r.get('warning', ''))")"; then
+    python3 -c "import json; r = json.load(open('/check/job-report.json')); d = r['data']; print(d['grype_db_built'], d['grype_db_age_days'], d['grype_db_freshness'], *(gap['message'] for gap in r['gaps']))")"; then
     fail "image-scanner job report does not name its database"
 fi
 log "Image scanner database: ${scanner_db}"

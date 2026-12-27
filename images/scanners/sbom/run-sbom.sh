@@ -19,6 +19,8 @@ RAW_DIR="${RESULTS_DIR}/raw"
 LOG_FILE="${ARTIFACTS_DIR}/logs/sbom.log"
 RESULT="${RESULTS_DIR}/tool-result.json"
 START_TIME=$(date +%s)
+ERROR_CODE=NOT_SCANNED
+ENDING=""
 
 # Derive a sensible file extension
 case "${SBOM_FORMAT}" in
@@ -38,6 +40,7 @@ report() {
         {schema_version: "1.0.0", tool: "sbom", target: $target,
          summary: {total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0}, findings: []}
         + (if $reason == "" then {} else {status: "error", reason: $reason} end)' > "${RESULT}" || return
+    SPT_REPORT=""
     emit-job-report \
         --tool sbom \
         --status "${status}" \
@@ -45,25 +48,32 @@ report() {
         --extra "duration_seconds=$(( $(date +%s) - START_TIME ))" \
         --extra "exit_code=${code}" \
         --extra-string "sbom_format=${SBOM_FORMAT}" \
-        "$@"
+        "$@" || return
+    SPT_REPORT=written
 }
 
 not_scanned() {
     log_error "No list: $1"
     set +e
     rm -f -- "${SBOM_DIR}"/sbom.* "${RAW_DIR}"/sbom.*
-    report error 20 "$1" --extra-string "reason=$1" || log_error "Could not write the job report"
+    report error 20 "$1" --error "${ERROR_CODE}" "$1" || log_error "Could not write the job report"
+    [[ -z "${ENDING}" ]] || spt_answer sbom 20
     exit 20
 }
 
 # An unexpected stop means there is no list to trust: exit 20.
 on_exit() {
     local rc=$?
+    # First: a signal here must not start this again. A reader of standard error that went away must not end it.
+    trap "" HUP INT TERM PIPE
     trap - EXIT
-    trap "" HUP INT TERM
+    set +e
+    ENDING=1
     if (( rc != 0 && rc != 20 )); then
+        [[ "${SPT_ENDED}" != "was stopped" ]] || ERROR_CODE=STOPPED
         not_scanned "the wrapper ${SPT_ENDED} with exit code ${rc}"
     fi
+    spt_answer sbom "${rc}"
     exit "${rc}"
 }
 trap on_exit EXIT
@@ -72,6 +82,7 @@ if ! mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
     || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${SBOM_DIR}" "${RESULTS_DIR}" "${RAW_DIR}"; then
     trap - EXIT
     log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
+    spt_answer sbom 20
     exit 20
 fi
 # Never leave a list from an earlier run in place, in any format.
@@ -113,7 +124,7 @@ syft_step() {
 
 set +e
 log_watch_start syft_step
-syft "${TARGET_REPO}" --output "${SBOM_FORMAT}=${SBOM_FILE}" -v 2>&1 | tee "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d'
+syft "${TARGET_REPO}" --output "${SBOM_FORMAT}=${SBOM_FILE}" -v 2>&1 | tee "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d' >&2
 SYFT_RC=${PIPESTATUS[0]}
 log_watch_stop
 log_step_note ""
@@ -134,5 +145,6 @@ if [[ "${SBOM_FORMAT}" == cyclonedx-json ]]; then
 fi
 cp -- "${SBOM_FILE}" "${RAW_DIR}/${SBOM_FILE##*/}"
 log_step_end
-report success 0 "" "${COMPONENTS[@]}"
+mapfile -t GAPS < <(gaps_of syft "${LOG_FILE}")
+report success 0 "" "${COMPONENTS[@]}" "${GAPS[@]}"
 log_info "SBOM written"

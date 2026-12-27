@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import answers
 import pytest
 
 from scripts import wheel_profile
@@ -27,12 +28,14 @@ def cli(script, *args, error=None, flags=()):
                           text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=20)
     assert not proc.stderr, proc
     reply = json.loads(proc.stdout)
+    if script != PACK:  # the pack is made with the setup program, which has answers of its own
+        answers.check(reply)
     if error:
-        assert proc.returncode and reply["status"] == "error" and reply["result"] is None
+        assert proc.returncode and reply["status"] == "error" and reply["result" if script == PACK else "data"] is None
         assert reply["error"]["code"] == error, reply
     else:
         assert proc.returncode == 0 and reply["status"] == "ok" and reply["error"] is None, reply
-        return reply["result"]
+        return reply["result" if script == PACK else "data"]
 
 
 @pytest.fixture
@@ -58,8 +61,8 @@ def pack(home, sender, role="all"):
     assert result["profile_sha256"] == sender["digest"]
     roles = ROLES if role == "all" else {role}
     assert result["tasks"].keys() == roles
-    versions = {name: {"report-directory": 13, "report-convert": 5}.get(name, 4) for name in roles}
-    assert result["versions"] == dict(versions, **{"job-output": 4, "reporting": 3})
+    versions = {name: {"report-directory": 15, "report-convert": 7}.get(name, 5) for name in roles}
+    assert result["versions"] == dict(versions, **{"job-output": 5, "reporting": 4})
     assert result["versions"].keys() == result["component_sha256"].keys()
     return media, receipt, result
 
@@ -141,7 +144,7 @@ def test_new_installation_beside_an_earlier_one_leaves_it_usable(tmp_path, sende
     fresh = [media, "--sha256", bundle["sha256"]]
     after = apply(select("init", tmp_path / "new tools", fresh, "report-convert", "source-diff"))["active"]
     assert {name: row["version"] for name, row in after.items()} == {
-        "reporting": 3, "job-output": 4, "report-convert": 5, "source-diff": 4}
+        "reporting": 4, "job-output": 5, "report-convert": 7, "source-diff": 5}
     assert invoke("status", "--root", tmp_path / "old tools")["active"] == before
     # Whoever updates the old root instead changes all of it at once, and can review a rollback.
     changed = apply(select("update", tmp_path / "old tools", fresh, "report-convert"))["active"]

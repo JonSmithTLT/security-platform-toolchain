@@ -76,8 +76,11 @@ def test_report_preserves_job_and_status(tmp_path, status):
         check=True, capture_output=True, timeout=20,
     )
     report = read_json(output)
-    Draft7Validator(read_json(schema)).validate(report)
-    assert (report["job_id"], report["status"], report["tool"]) == ("ci-report", status, "fixture")
+    Draft7Validator(read_json(SCHEMAS / "answers/spt.answer.1.json")).validate(report)
+    job = report["data"]["job"]
+    assert (job["id"], job["tool"], job["exit_code"]) == ("ci-report", "fixture", int(status != "success"))
+    assert job["seconds"] is None  # nobody said it
+    assert report["status"] == ("error" if status == "error" else "ok")
 
 
 def test_rejects_empty_job_id(tmp_path):

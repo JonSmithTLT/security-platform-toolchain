@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "registry.internal/security-platform"
 GUIDE = "docs/tasks/testing-pack.md"
 RECEIVER = "scripts/testing-pack-receive.sh"
+VERSIONS = "scripts/spt_version.py"
 DATA = "data/vulnerability-data"
 SHARED_BYTES = 1_000_000  # a smaller layer that images share is not worth a file of its own
 UNFINISHED = ".spt-pack-"  # and the version: the folder of a pack that is being made
@@ -358,15 +359,13 @@ def save_images(version, pack, work, split, steps):
     def one(name):
         say(f"Saving {name}")
         full = tag(name, version)
-        latest = tag(name, "latest")
-        run("docker", "tag", full, latest)
         # What a run that stopped here left of the shared archives. The finished ones are in `known`.
         for path in (pack / "images").glob("shared-*"):
             if path.name.split(".")[0] not in known:
                 path.unlink()
         scratch.mkdir()
         saved = scratch / f"{name}.tar"
-        run("docker", "image", "save", "-o", saved, full, latest)
+        run("docker", "image", "save", "-o", saved, full)
         layers = shown[name]["RootFS"]["Layers"]
         needs, wrote = split_image(saved, layers, users, known, pack / "images", split)
         shutil.rmtree(scratch)
@@ -605,7 +604,7 @@ def contents(version, commit, pack, data, scanned):
         text.append(f"| `{archive}` | {size(found)} | {len(found)} | {purpose} |")
     everything = [path for path in pack.rglob("*") if path.is_file() and path.name not in ("CONTENTS.md", "SHA256SUMS")]
     text.append(f"| **Everything** | **{size(everything)}** | **{len(everything)}** | |\n")
-    text += ["## Images\n", "Each image also has the tag `latest`.\n",
+    text += ["## Images\n", "`spt-pack.sh load` also gives each one the tag `latest`.\n",
              *(f"- `{tag(name, version)}`" for name in IMAGES), "",
              "`reports/README.md` counts the packages of each image" +
              (f", and its known vulnerabilities as of {scanned}." if scanned else
@@ -742,6 +741,7 @@ def fill(args, version, commit, work):
     shutil.copyfile(ROOT / GUIDE, pack / "START-HERE.md")
     shutil.copyfile(ROOT / RECEIVER, pack / "spt-pack.sh")
     (pack / "spt-pack.sh").chmod(0o755)
+    shutil.copyfile(ROOT / VERSIONS, pack / "spt-version")
     contents(version, commit, pack, args.data, scanned)
     return checksums(pack)
 

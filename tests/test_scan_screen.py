@@ -170,7 +170,7 @@ def test_lockfiles(screen):
     files = {"results/osv-scanner/raw/osv-scanner.json": {"results": [{"packages": [{"package": package, "vulnerabilities": [advisory]}]}]},
              "results/osv-scanner/tool-result.json": {"findings": [
                  {"rule_id": "GHSA-1", "cve": "CVE-1", "severity": "high", "severity_known": False, "raw": {"package": package, "group": {"ids": ["GHSA-1"]}}}]},
-             "job-report.json": {"package_count": 4}}
+             "job-report.json": {"data": {"package_count": 4}}}
     lines, _, code = screen("run-osv-scanner", files, EXIT="10")
     assert code == 10
     has(lines, "LOCKFILE SCANNER", "1 KNOWN VULNERABILITY a fix exists for all", "Update requests 2.31.0 to 2.32.0 fixes the only one",
@@ -178,7 +178,7 @@ def test_lockfiles(screen):
     files["results/osv-scanner/raw/osv-scanner.json"] = {"results": None}
     files["results/osv-scanner/tool-result.json"] = {"findings": []}
     has(screen("run-osv-scanner", files)[0], "NO KNOWN VULNERABILITIES 4 packages checked")
-    files["job-report.json"]["not_compared_count"] = 1
+    files["job-report.json"]["data"]["not_compared_count"] = 1
     has(screen("run-osv-scanner", files)[0], "NO KNOWN VULNERABILITIES 4 packages checked", "1 more package was found but not compared")
 
 
@@ -284,7 +284,7 @@ def lockfiles(*found):
     packages = [{"package": package, "vulnerabilities": records} for package, _, records in found]
     return {"results/osv-scanner/raw/osv-scanner.json": {"results": [{"packages": packages}]},
             "results/osv-scanner/tool-result.json": {"findings": [finding for _, finding, _ in found]},
-            "job-report.json": {"package_count": 1}}
+            "job-report.json": {"data": {"package_count": 1}}}
 
 
 def affected(name, *spans, ecosystem="npm"):

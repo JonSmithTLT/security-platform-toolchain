@@ -20,14 +20,17 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `check_shared_reader.py`, `check_stdio_reader.py` | The Ghidra tools, on the always-running server and started by one agent |
 | `qualify_file_jobs.py` | The file jobs, in `spt-search` |
 | `qualify_frontend.py` | A React app is built and opened in a browser, without a network |
-| `qualify_reachability.py` | `spt reachability`: a tiny consumer built two ways gives reached, no_path_found and not_in_build against a known answer. Needs Clang, not an image. By hand |
+| `qualify_reachability.py` | `spt reachability`: programs that use a small library give each verdict against a known answer: the same crash as the harness, another one, can't tell, none, and code that is not built in. Needs Clang, not an image. By hand |
 | `functional-smoke/` | [The scanners and file jobs together](functional-smoke/README.md): `make functional-smoke`, by hand |
 | `frontend-npm-smoke.sh` | The packages in the frontend image install and load: `make frontend-npm-smoke`, by hand |
 | `trace_bench.py` | Builds and scores the [trace questions](../fixtures/trace-bench/README.md). By hand |
 | `every_tool.py`, `local_session.py` | Parts of the checks above: the questions for each search tool, and a client for the Ghidra reader |
 | `change_ghidra_package.py` | Makes a Ghidra zip as a team could have packed it, for the check of [`replace-ghidra`](../../docs/tasks/ghidra-replace.md) |
+| `CheckTypeFinder.java` | The Ghidra server's search for the functions that use a type gives one result at a time |
 | `misread.c` | A program with five functions that Ghidra misreads, for the check of [`check-export`](../../docs/tasks/ghidra-verbose-export.md#see-what-an-export-really-contains) |
 | `caught.cc` | A C++ program with code that runs after an exception, which Ghidra does not read, for the same check |
+| `read_twice.c` | A program with switches whose number GCC reads twice, so that Ghidra can't follow them, for the check of every case in the C of an export |
+| `check_read_twice.py` | Compares each case in the C of that export with the source of `read_twice.c` |
 | `switches.c` | A program with five functions that Ghidra ends at a switch, for the check of the [repair](../../docs/tasks/ghidra-verbose-export.md#functions-that-end-at-a-switch) |
 | `export_sample.py`, `source_sample.py` | Make the small exports and the Git history that the checks and tests read |
 | `__init__.py` | Lets these files and the tests import each other |

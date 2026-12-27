@@ -192,6 +192,7 @@ temperature/
   heartbeat.json        last heartbeat
   check.json            what the check at the end found
   export.sqlite         all of the export in one file, experimental
+  export.sqlite.sha256  its checksum, for sha256sum -c
   records/memory-00001.jsonl           the bytes of the program
   records/data_type-00001.jsonl
   records/string-00001.jsonl
@@ -265,9 +266,40 @@ gets them too, but only in the export: the server is only read.
 
 A `switch` often becomes a jump through a table. When Ghidra's analysis does not
 follow that jump, the function ends there, and its record lacks the instructions,
-calls and strings of all cases. The export asks the decompiler where such a jump
-goes, and adds the cases to the function, which gets the tag `switch-repaired`.
-In a build of SQLite without symbols, one function grew from 1,194 to 20,814 bytes that way.
+calls and strings of all cases. The export finds the cases and adds them
+to the function, which gets the tag `switch-repaired`.
+
+**How it finds them:** in programs for x86-64 it first works out from the
+instructions which values the number of the switch can have, and reads the place of
+each case from the table. It takes the result only if every way to the jump proves it.
+The proofs of one function can take half as long as one look of Ghidra at it (see below).
+Without an answer by then, only the decompiler is asked.
+That also corrects a switch of which Ghidra has only some cases. For what is still
+open, and for other processors, it asks Ghidra's decompiler.
+
+GCC often reads the number of a switch from memory twice, once to check it and once
+for the jump. The decompiler does not see that both are the same, so it can't tell how
+long the table is. In expat 2.5.0, built with GCC 8.5 like a package of Rocky Linux 8, Ghidra 12.2
+finds 11 of 470 switches by itself, and the export finds all 470. In ten other C programs it finds 429 of 430,
+and none of the cases was wrong.
+
+**The cases in the C:** the export compares the C with the proved cases. If one is missing or
+has another number, it gives the tables to the decompiler and takes that C if it is better. Ghidra
+then writes `Could not find normalized switch variable to match jumptable` above such a switch.
+The code of the cases is there then, but their numbers can be positions in the table. So the
+export compares the numbers with the instructions. It lists the switch as wrong if they
+differ, or if nothing tells and the C only counts from 0. In the record of the
+function, `decompiled` says what is still open:
+
+| In `decompiled` | It has the address of each switch | Reason for the C |
+|---|---|---|
+| `wrong_switches` | that the C does not have right as far as the export can tell: a proved case is missing, has another number or one that can't be compared, or Ghidra shows only one case of a table. It can still be right, for example if Ghidra writes the last case as `default` | `wrong_switch`, and the C counts as `partial` |
+| `unproved_switches` | that Ghidra has, but whose cases nothing proves for sure, for example because another jump of the function is still open. They can be right | `unproved_switch`, a note that changes no grade |
+
+The case numbers can all differ by the same number from those in the source, if the C has
+the difference in the `switch`, as in `switch (x + -5)`. A later question to Ghidra
+itself, for example through its MCP server or in its window, does not know the proved
+tables. It can still show such a switch without its cases.
 
 It adds the cases only if all of them are code in the same section that no other
 function has. A call at the end of a function through a table of functions looks
@@ -818,7 +850,7 @@ took 2 seconds for an export of 84 MB and 8 for one of 265 MB. `data.check` has:
 |---|---|
 | `state` | `done`, `failed` or `stopped`. Ctrl+C or SIGTERM skips the check and the SQLite file, and keeps the export. |
 | `verdict` | One of the table below. Null if the check is not `done`. |
-| `headline` | The answer in one or two sentences. If there was no check, it says so. |
+| `headline` | The answer in a few short sentences. If there was no check, it says so. |
 | `percent_of_code` | The share of the code whose C seems whole. Null if it is not known. |
 | `functions` | How many functions have each grade. |
 | `worst` | Up to 5 functions whose C has problems, the largest loss first, with the reasons. The ones that ran out of time or failed are in `manifest.json`. |
@@ -840,7 +872,8 @@ the functions with the program's own table, so it can find more.
 
 After the check, every export writes `export.sqlite`: all of its records in
 [one file that you can search and ask in SQL](ghidra-sqlite.md). It is experimental, and its tables can still change.
-The JSON files stay as they are, and `--resume`, `--fill-gaps` and program search use only those.
+`check-export`, `--fill-gaps` and program search read the JSON files or this file, and
+[say which export they are about](ghidra-sqlite.md#which-export-an-answer-is-about) if the two differ.
 
 - The file takes about half as much room as the JSON, and for libcrypto, with 11,256 functions, 38 seconds. `--no-sqlite`
   leaves it out, also as `no-sqlite = true` in [`spt.toml`](settings.md).
@@ -877,7 +910,8 @@ count, and `cannot_know` says how much that is. Nor does a section for constants
 `.rodata`, that the linker put among the code of an x86 ELF file, unless a function, a
 direct call or jump, or the program's own table of functions leads into it. Code there that is
 reached only through a pointer is therefore not counted as missing: the headline
-and `cannot_know` say how many bytes that can be. Look at them in a packed or hand-made program. The grades:
+and `cannot_know` say how many bytes that can be, and `cannot_know` names the longest piece.
+Look at it in a packed or hand-made program. The grades:
 
 | Grade | Meaning |
 |---|---|
@@ -971,7 +1005,8 @@ refuses a checkpoint from another version.
 | `STOPPED` | The run got a stop signal. Resume, or run the command that the message names: an export that is complete goes on with `--fill-gaps`. |
 | `EXPORT_FAILED` | Ghidra ended without finishing. If it ran out of memory, the message says so. Otherwise check `logs/analyzeHeadless.log`. Then resume. |
 | `INVALID_EXPORT` | A part failed the final check, or a line that is no record of any item. This is a reader fault: a resume repeats the same check. Keep the directory and report it. |
-| `EXPORT_BUSY` | Another run is using the directory. Its `retry` is `same`. |
+| `EXPORT_BUSY` | Another run is using the directory, or `export.sqlite` could not be read, for example because another program locks it. Its `retry` is `same`. |
+| `EXPORT_UNREADABLE` | `export.sqlite` may not be read, or a program was ended while it wrote to it. The message says what to do. |
 
 ## Limits
 
