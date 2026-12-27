@@ -484,7 +484,9 @@ def test_an_answer_that_nobody_can_take_is_one_line_of_error(scan):
     with open("/dev/full", "wb", buffering=0) as full:
         proc = subprocess.run([emit, "--only-print", "--tool", "sample"], stdout=full, stderr=subprocess.PIPE, text=True, timeout=20,
                               env={"PATH": os.environ["PATH"], "SPT_SCHEMA": str(ROOT / "schemas/job-report.schema.json")})
-    assert proc.returncode == 1 and proc.stderr.count("\n") == 1 and "No space left" in proc.stderr
+    # A Python without the package jsonschema also warns that it checks no schema.
+    told = [line for line in proc.stderr.splitlines() if not line.startswith("[WARN] jsonschema not installed")]
+    assert proc.returncode == 1 and len(told) == 1 and "No space left" in told[0]
 
 
 def test_a_report_that_cannot_be_written_is_told_to_the_program(scan, tmp_path):
