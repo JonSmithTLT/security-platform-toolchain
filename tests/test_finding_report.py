@@ -1,0 +1,965 @@
+"""Tests of commands/finding_report.py: build a record from a crash finding, score it, render the page.
+
+The test compares the answer with a known right one, not only that something answered: each case
+pins the haste verdict, the two scores and the exact report sections the model must produce. The
+record is validated against schemas/answers/spt.finding.1.json. Fixtures are made-up findings.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from jsonschema import Draft7Validator
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "commands") not in sys.path:
+    sys.path.insert(0, str(ROOT / "commands"))
+
+import finding_report  # noqa: E402
+
+SCHEMA = json.loads((ROOT / "schemas/answers/spt.finding.1.json").read_text())
+VALIDATOR = Draft7Validator(SCHEMA)
+
+
+# --- fixtures: made-up crash_report findings of each kind ---------------------------------------
+
+def _huge_alloc() -> dict:
+    return {
+        "id": "huge-alloc-sample",
+        "title": "Huge memory request",
+        "kind": "huge-allocation",
+        "severity": "medium",
+        "message": "A sample reader asked for a large buffer from a tiny input.",
+        "cwe": ["CWE-789"],
+        "location": {"file": "lib/sample_reader.c", "line": 108},
+        "evidence": {"file": "findings/crashes/sample.txt"},
+        "partial_fingerprints": {"spt.crashkey/1": "sample-alloc-key"},
+        "raw": {"size": 900000000, "tool": "sample-fuzzer"},
+    }
+
+
+def _memory_safety() -> dict:
+    return {
+        "id": "oob-sample",
+        "title": "Out-of-bounds write",
+        "kind": "out-of-bounds",
+        "severity": "high",
+        "message": "A sample parser wrote past the end of a buffer.",
+        "cwe": ["CWE-787"],
+        "location": {"file": "lib/sample_parser.c", "line": 619},
+        "evidence": {"file": "findings/crashes/sample2.txt"},
+        "partial_fingerprints": {"spt.crashkey/1": "sample-oob-key"},
+        "raw": {"tool": "sample-checker", "kind": "out-of-bounds", "access": "write"},
+    }
+
+
+# --- schema -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("finding", [_huge_alloc(), _memory_safety()])
+def test_record_matches_schema(finding):
+    record = finding_report.build_record(finding, where="library", found_by="fuzzing")
+    errors = sorted(VALIDATOR.iter_errors(record), key=str)
+    assert not errors, errors
+
+
+@pytest.mark.parametrize("verdict", ["different_crash", "crash_unconfirmed", "no_path_found", "not_in_build"])
+def test_a_record_with_a_v2_reachability_verdict_validates(verdict):
+    # The schema's reachability.verdict enum must accept every verdict the reader can write, or a genuine
+    # "crashed but not this bug" record would be rejected downstream.
+    reach = {"verdict": verdict, "consumer_stack": [], "library_function": None, "paths": [],
+             "reader_coverage": None, "tried": [], "not_known": []}
+    record = finding_report.build_record(_memory_safety(), where="library", reachability=reach)
+    errors = sorted(VALIDATOR.iter_errors(record), key=str)
+    assert not errors, errors
+
+
+# --- scoring and haste --------------------------------------------------------------------------
+
+def test_huge_alloc_reserve_only_is_low_and_normal():
+    # No committed reading, reachability unknown -> reserve-only is low, how-easy a guess.
+    record = finding_report.build_record(_huge_alloc(), where="library")
+    assert record["scores"]["bad"] == {
+        "score": 1,
+        "why": "an allocation request; whether it is really committed was not measured (reserve-only is low)",
+        "basis": "guess",
+    }
+    assert record["so_what"]["haste"] == "normal"
+
+
+def test_huge_alloc_committed_is_medium():
+    record = finding_report.build_record(
+        _huge_alloc(), where="library", committed_bytes=700000000, measured_on="sample build")
+    assert record["scores"]["bad"]["score"] == 2
+    assert record["scores"]["bad"]["basis"] == "computed"
+
+
+def test_committed_under_threshold_stays_low():
+    record = finding_report.build_record(_huge_alloc(), committed_bytes=6 * 1024 * 1024)
+    assert record["scores"]["bad"]["score"] == 1
+    assert "only reserved" in record["scores"]["bad"]["why"]
+
+
+def test_memory_safety_write_is_three():
+    record = finding_report.build_record(_memory_safety(), where="library")  # access=write
+    assert record["scores"]["bad"]["score"] == 3
+    assert record["scores"]["bad"]["basis"] == "computed"
+    assert "write" in record["scores"]["bad"]["why"]
+
+
+def test_memory_safety_read_is_two_and_soon():
+    finding = _memory_safety()
+    finding["raw"]["access"] = "read"
+    record = finding_report.build_record(finding, where="library")
+    record["reachability"] = {"verdict": "reached", "paths": [{"chain": [], "proven": True}],
+                              "library_function": "x", "consumer_stack": [], "tried": [], "not_known": []}
+    record = finding_report.score(record)
+    assert record["scores"]["bad"]["score"] == 2
+    # A read is only the first error (a write may follow on the same input), so it is a guess, not certain.
+    assert record["scores"]["bad"]["basis"] == "guess"
+    assert record["so_what"]["haste"] == "soon"
+
+
+def test_a_small_offset_address_is_a_guess_not_a_certain_low():
+    # A read at a small address off zero is most likely a field of a null struct, but the log cannot rule
+    # out a null pointer plus an attacker-chosen index that is small on this input, so it is a guess with a
+    # gap (1), never a certain low. A write there is 2, also a guess.
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "null_deref": True, "fault_address": 0x18}
+    record = finding_report.build_record(finding, where="library")
+    assert record["what"]["kind"] == "memory-safety"
+    assert record["scores"]["bad"]["score"] == 1 and record["scores"]["bad"]["basis"] == "guess"
+    assert any(g["code"] == "BAD_IS_A_GUESS" for g in record["not_known"])
+    finding["raw"]["access"] = "write"
+    bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+    assert bad["score"] == 2 and bad["basis"] == "guess"
+
+
+def test_a_call_to_a_small_input_controlled_address_is_a_high_guess():
+    # pc == the faulting address and it is NOT zero: the program jumped to an address the input steered
+    # (here a small 0x41). Only a jump to exactly zero is a reliable null call; any other is a control
+    # transfer, scored high as a guess, even when the address is below the near-null limit.
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "fault_address": 0x41, "pc": 0x41}
+    bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+    assert bad["score"] == 3 and bad["basis"] == "guess"
+
+
+def test_execution_at_address_zero_is_a_low_guess_not_a_certain_null_call():
+    # pc == 0 and the faulting address == 0 is most likely a call through a null function pointer, but a
+    # code pointer overwritten with zero bytes looks identical in the log, so it is a low guess, never a
+    # certain low.
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "null_deref": True, "fault_address": 0, "pc": 0}
+    bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+    assert bad["score"] == 1 and bad["basis"] == "guess"
+
+
+def test_exact_zero_address_is_a_guess_never_harmless():
+    # An exactly-zero faulting READ is a true null OR a crafted non-canonical address; only si_code (not
+    # recorded) tells them apart, so it is a guess with a gap, never a computed harmless 1. A WRITE is
+    # never low: it takes the wild-write path (3, guess).
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "null_deref": True, "fault_address": 0, "pc": 0x400f00}
+    record = finding_report.build_record(finding, where="library")
+    bad = record["scores"]["bad"]
+    assert bad["score"] == 2 and bad["basis"] == "guess"
+    assert "si_code" in bad["why"]
+    assert any(g["code"] == "BAD_IS_A_GUESS" for g in record["not_known"])
+    finding["raw"]["access"] = "write"
+    bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+    assert bad["score"] == 3 and bad["basis"] == "guess"
+
+
+def test_a_null_deref_with_no_recorded_address_is_not_assumed_harmless():
+    # Without a parsed address the sanitizer did not pin the fault down, so it is not assumed harmless:
+    # the worst is taken, as a guess with a gap.
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "null_deref": True}
+    record = finding_report.build_record(finding, where="library")
+    assert record["scores"]["bad"]["score"] == 3
+    assert record["scores"]["bad"]["basis"] == "guess"
+
+
+def test_use_after_free_is_serious_even_on_a_read():
+    for access in ("read", "write"):
+        finding = _memory_safety()
+        finding["kind"], finding["cwe"] = "use-after-free", []   # a real UAF finding carries no CWE-787
+        finding["raw"] = {"tool": "sample-checker", "kind": "use-after-free",
+                          "crash_type": "heap-use-after-free", "access": access}
+        record = finding_report.build_record(finding, where="library")
+        bad = record["scores"]["bad"]
+        assert bad["score"] == 3 and bad["basis"] == "guess"
+        assert "use-after-free" in bad["why"]
+
+
+def test_a_deep_recursion_stack_is_a_low_guess_not_a_certain_low():
+    # A deep repeating stack looks like runaway recursion (1), but one large input-sized frame can also
+    # clear the guard page, so it is a low guess that names the check, never a certain low.
+    finding = _memory_safety()
+    finding["kind"], finding["cwe"] = "stack-exhaustion", []
+    finding["raw"] = {"tool": "sample-checker", "kind": "stack-exhaustion", "crash_type": "stack-overflow",
+                      "stack_recursion": True}
+    record = finding_report.build_record(finding, where="library")
+    assert record["what"]["kind"] == "stack-exhaustion"
+    assert record["scores"]["bad"]["score"] == 1 and record["scores"]["bad"]["basis"] == "guess"
+
+
+def test_a_big_single_stack_frame_is_a_high_guess():
+    # No repeating frame and bp - sp far past the guard page: a single huge frame (an input-sized local
+    # array) that can jump the guard page into other memory. High, as a guess.
+    finding = _memory_safety()
+    finding["kind"], finding["cwe"] = "stack-exhaustion", []
+    finding["raw"] = {"tool": "sample-checker", "kind": "stack-exhaustion", "crash_type": "stack-overflow",
+                      "stack_recursion": False, "bp": 0x7ffffffff000, "sp": 0x7fff7ffff000}  # ~2 GiB
+    bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+    assert bad["score"] == 3 and bad["basis"] == "guess"
+
+
+def test_a_stack_overflow_with_no_recursion_proof_is_never_a_certain_low():
+    # No repeating frame; a small or absent bp - sp (a frame-pointer-less build reuses bp) must not be
+    # read as recursion. It stays a guess, never a computed 1.
+    for raw in ({"stack_recursion": False},  # no bp/sp at all
+                {"stack_recursion": False, "bp": 0x7ffffffff020, "sp": 0x7ffffffff000}):  # small by chance
+        finding = _memory_safety()
+        finding["kind"], finding["cwe"] = "stack-exhaustion", []
+        finding["raw"] = {"tool": "sample-checker", "kind": "stack-exhaustion",
+                          "crash_type": "stack-overflow", **raw}
+        bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+        assert bad["basis"] == "guess" and bad["score"] != 1, raw
+
+
+def test_a_wild_jump_pc_equals_address_is_worst():
+    # pc == the faulting address: the program jumped to a wild location. The sanitizer calls it a read.
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "fault_address": 0x414141410000, "pc": 0x414141410000}
+    record = finding_report.build_record(finding, where="library")
+    bad = record["scores"]["bad"]
+    assert bad["score"] == 3 and bad["basis"] == "guess"
+    assert "jump" in bad["why"]
+
+
+def test_a_shadow_region_fault_direction_is_not_trusted():
+    # A fault inside the sanitizer's shadow region: the read/write label is unreliable, so assume the worst.
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "fault_address": 0x8FFF8000, "pc": 0x400f00}
+    record = finding_report.build_record(finding, where="library")
+    bad = record["scores"]["bad"]
+    assert bad["score"] == 3 and bad["basis"] == "guess"
+    assert "shadow" in bad["why"]
+
+
+def test_unchecked_reachability_never_reassures_a_serious_bug():
+    # A wild write with reachability not checked must NOT read "Normal. Backlog it." It errs to "soon"
+    # and says how easy it is is not known yet.
+    record = finding_report.build_record(_memory_safety(), where="library")  # access=write, no reachability
+    assert record["reachability"]["verdict"] == "unknown"
+    assert record["scores"]["bad"]["score"] == 3
+    assert record["so_what"]["haste"] == "soon"
+    assert record["so_what"]["basis"] == "guess"
+    assert "not yet known" in record["so_what"]["line"]
+    assert "Backlog it" not in record["so_what"]["line"]
+
+
+def test_unchecked_reachability_keeps_a_low_bug_normal_but_flags_it():
+    # A clean low-impact crash stays "normal" even with reachability unchecked, but the line still says
+    # how easy it is is not known - it never hides the missing information.
+    finding = _memory_safety()
+    finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
+                      "access": "read", "null_deref": True, "fault_address": 0x18}
+    record = finding_report.build_record(finding, where="library")
+    assert record["scores"]["bad"]["score"] == 1
+    assert record["so_what"]["haste"] == "normal"
+    assert "reachability unchecked" in record["so_what"]["line"]
+
+
+def test_an_old_v1_reached_is_read_as_unconfirmed_never_a_proven_path():
+    # A spt.reachability/1 answer never compared the product's crash with the original, so its "reached" is
+    # read as crash_unconfirmed: never a proven path, never reassuring.
+    answer = {"schema": "spt.answer/1", "data_schema": "spt.reachability/1",
+              "gaps": [{"code": "RUNTIME_LOAD_NOT_COVERED", "message": "run-time loading not covered"}],
+              "data": {"findings": [
+                  {"input": "a", "crash_key": {"version": "sptCrashKey/v1", "value": "kv"},
+                   "crash_type": "x", "exit_code": 1, "timed_out": False, "log": "l",
+                   "reachability": {"verdict": "reached", "consumer_stack": [], "library_function": "read_entry",
+                                    "paths": [{"chain": [], "proven": True}], "reader_coverage": None,
+                                    "tried": [], "not_known": []}}]}}
+    block = finding_report.reachability_from_answer(answer, "kv")
+    assert block["verdict"] == "crash_unconfirmed"
+    assert block["library_function"] == "read_entry"
+    assert block["not_known"][0]["code"] == "RUNTIME_LOAD_NOT_COVERED"   # the check's caveat rides along
+    record = finding_report.build_record(_memory_safety(), where="library", reachability=block)
+    assert record["scores"]["easy"]["score"] == 1          # not known, not the reached 2
+    assert record["so_what"]["haste"] != "emergency"       # never reassure, never over-rate on an unconfirmed crash
+    assert any(g["code"] == "REACHABILITY_UNCONFIRMED" for g in record["not_known"])
+
+
+def test_build_reads_a_v2_reachability_answer_matching_the_original_key():
+    # A spt.reachability/2 answer: match on original.crash_key (the record's own key), and a confirmed
+    # reach with a proven path scores how-easy 2.
+    answer = {"schema": "spt.answer/1", "data_schema": "spt.reachability/2",
+              "gaps": [{"code": "RUNTIME_LOAD_NOT_COVERED", "message": "run-time loading not covered"}],
+              "data": {"findings": [
+                  {"input": "a", "input_sha256": "ff",
+                   "original": {"crash_key": {"version": "sptCrashKey/v1", "value": "kv"}, "kind": "out-of-bounds",
+                                "function": "read_entry", "file": "a.c", "line": 6, "source": "a.log"},
+                   "crash_key": {"version": "sptCrashKey/v1", "value": "kv"},
+                   "reachability": {"verdict": "reached", "comparison": {"result": "same", "reason": "same"},
+                                    "consumer_stack": [], "library_function": "read_entry", "stated_function": None,
+                                    "paths": [{"chain": [], "proven": True}], "reader_coverage": None,
+                                    "tried": [], "not_known": []}}]}}
+    block = finding_report.reachability_from_answer(answer, "kv")
+    assert block["verdict"] == "reached"
+    assert block["library_function"] == "read_entry"
+    record = finding_report.build_record(_memory_safety(), where="library", reachability=block)
+    assert record["scores"]["easy"]["score"] == 2
+    assert record["so_what"]["haste"] == "emergency"
+
+
+def test_a_v2_different_crash_is_not_reassuring_and_rides_a_gap():
+    # The product crashed, but not as the original bug: never proof the bug is reachable, never reassuring.
+    answer = {"schema": "spt.answer/1", "data_schema": "spt.reachability/2",
+              "gaps": [{"code": "DIFFERENT_CRASH", "message": "crashed differently", "at": ["a"]}],
+              "data": {"findings": [
+                  {"input": "a", "input_sha256": "ff",
+                   "original": {"crash_key": {"version": "sptCrashKey/v1", "value": "kv"}, "kind": "out-of-bounds",
+                                "function": "copy_labels", "file": "labels.c", "line": 6, "source": "labels.log"},
+                   "crash_key": {"version": "sptCrashKey/v1", "value": "other"},
+                   "reachability": {"verdict": "different_crash",
+                                    "comparison": {"result": "different", "reason": "elsewhere"},
+                                    "consumer_stack": [], "library_function": "read_title", "stated_function": None,
+                                    "paths": [], "reader_coverage": None, "tried": [], "not_known": []}}]}}
+    block = finding_report.reachability_from_answer(answer, "kv")
+    assert block["verdict"] == "different_crash"
+    record = finding_report.build_record(_memory_safety(), where="library", reachability=block)
+    assert record["scores"]["easy"]["score"] == 1          # not known, not reached
+    assert record["so_what"]["haste"] != "emergency"
+    codes = {g["code"] for g in record["not_known"]}
+    assert "REACHABILITY_UNCONFIRMED" in codes and "DIFFERENT_CRASH" in codes
+
+
+def test_build_reads_a_find_fix_answer():
+    answer = {"schema": "spt.answer/1", "data_schema": "spt.find-fix/1",
+              "data": {"bugs": [{"id": "ms-1", "verdict": "fixed", "newest": "gone",
+                                 "commit": {"commit": "a" * 40, "author": "x", "date": "2020", "title": "fix"},
+                                 "affected": [{"release": "3.0", "replayed": True}],
+                                 "releases": [{"commit": "a" * 40, "author": "x", "date": "2020",
+                                               "title": "fix", "first_release": "3.1", "before": None, "seen": None}],
+                                 "not_known": []}]}}
+    finding = _memory_safety()
+    finding["id"] = "ms-1"
+    versions = finding_report.versions_from_answer(answer, bug_id="ms-1")
+    assert versions["verdict"] == "fixed" and versions["newest"] == "gone"
+    record = finding_report.build_record(finding, where="library", versions=versions)
+    assert record["so_what"]["haste"] == "none"               # already fixed in the newest version
+    assert "already fixed" in record["so_what"]["line"]
+
+
+def test_find_fix_matches_by_function_when_ids_differ():
+    # A find-fix run keys bugs `bug-N`, a crash report keys findings `crash-...`; they never match by id,
+    # so the bug is found by its crashing function.
+    answer = {"data": {"bugs": [
+        {"id": "bug-0", "verdict": "still_there", "newest": "same", "commit": None,
+         "functions": ["other_fn"], "affected": [], "releases": [], "not_known": []},
+        {"id": "bug-1", "verdict": "fixed", "newest": "gone",
+         "commit": {"commit": "a" * 40, "author": "x", "date": "2020", "title": "fix"},
+         "functions": ["read_entry"], "affected": [], "releases": [], "not_known": []}]}}
+    v = finding_report.versions_from_answer(answer, bug_id="crash-abc123", function="read_entry")
+    assert v["verdict"] == "fixed"                             # matched the right bug by function, not id
+
+
+def test_find_fix_matches_a_cpp_signature_against_a_bare_name():
+    # The crash frame carries a C++ signature/template; find-fix holds the bare name. They must still match.
+    answer = {"data": {"bugs": [
+        {"id": "bug-1", "verdict": "fixed", "newest": "gone",
+         "commit": {"commit": "a" * 40, "author": "x", "date": "2020", "title": "fix"},
+         "functions": ["shop::put_item"], "affected": [], "releases": [], "not_known": []}]}}
+    v = finding_report.versions_from_answer(answer, function="shop::put_item(int, int)")
+    assert v is not None and v["verdict"] == "fixed"
+
+
+def test_find_fix_does_not_collide_two_classes_sharing_a_method_name():
+    # gui::put_item and shop::put_item share a bare name but are different functions: the crash in
+    # shop::put_item must NOT borrow gui::put_item's "fixed".
+    answer = {"data": {"bugs": [
+        {"id": "bug-1", "verdict": "fixed", "newest": "gone",
+         "commit": {"commit": "a" * 40, "author": "x", "date": "2020", "title": "fix"},
+         "functions": ["gui::put_item"], "affected": [], "releases": [], "not_known": []}]}}
+    v = finding_report.versions_from_answer(answer, function="shop::put_item(int, int)")
+    assert v is None                                           # no bare-name collision across namespaces
+
+
+def test_find_fix_does_not_attach_the_wrong_bug_when_absent():
+    # The finding is identifiable but not in the run: keep "unknown", never borrow another bug's "fixed".
+    answer = {"data": {"bugs": [
+        {"id": "bug-0", "verdict": "fixed", "newest": "gone", "commit": None,
+         "functions": ["other_fn"], "affected": [], "releases": [], "not_known": []}]}}
+    assert finding_report.versions_from_answer(answer, bug_id="crash-xyz", function="read_entry") is None
+
+
+def test_find_fix_match_by_function_fitting_several_bugs_raises_a_gap():
+    # Two bugs crash in the same function: the function match fits both. Keep the first but flag that the
+    # version block may be the wrong one, as a gap on the record.
+    answer = {"data": {"bugs": [
+        {"id": "bug-0", "verdict": "fixed", "newest": "gone", "commit": None,
+         "functions": ["read_entry"], "affected": [], "releases": [], "not_known": []},
+        {"id": "bug-1", "verdict": "still_there", "newest": "same", "commit": None,
+         "functions": ["read_entry"], "affected": [], "releases": [], "not_known": []}]}}
+    v = finding_report.versions_from_answer(answer, function="read_entry")
+    assert v["fix_match_fits"] == 2
+    finding = _memory_safety()
+    record = finding_report.build_record(finding, where="library", versions=v)
+    codes = {gap["code"] for gap in record["not_known"]}
+    assert "FIX_MATCH_AMBIGUOUS" in codes
+
+
+def test_reachability_does_not_borrow_another_bugs_block():
+    # A crash key that is not in the run must not pick up the lone unrelated finding's reachability.
+    answer = {"data": {"findings": [
+        {"input": "a", "crash_key": {"version": "sptCrashKey/v1", "value": "other"},
+         "crash_type": "x", "exit_code": 1, "timed_out": False, "log": "l",
+         "reachability": {"verdict": "not_in_build", "consumer_stack": [], "library_function": None,
+                          "paths": [], "reader_coverage": None, "tried": [], "not_known": []}}]}}
+    assert finding_report.reachability_from_answer(answer, "mine") is None
+
+
+def test_no_low_score_read_from_a_crash_log_is_ever_computed():
+    # The invariant the five planted sets converged on: a 1 or 2 read from a crash log is always a guess.
+    # Only a measured allocation and a write past a buffer (a 3) stay computed. Do not re-add a certain low.
+    raws = [
+        {"kind": "arithmetic", "crash_type": "FPE"},
+        {"kind": "abort", "crash_type": "ABRT", "abort_cause": "assert"},
+        {"kind": "abort", "crash_type": "ABRT"},
+        {"kind": "bad-access", "crash_type": "SEGV", "access": "read", "fault_address": 0, "pc": 0},
+        {"kind": "bad-access", "crash_type": "SEGV", "access": "read", "fault_address": 0x18},
+        {"kind": "bad-access", "crash_type": "SEGV", "access": "write", "fault_address": 0x190},
+        {"kind": "out-of-bounds", "crash_type": "SEGV", "access": "read"},
+        {"kind": "stack-exhaustion", "crash_type": "stack-overflow", "stack_recursion": True},
+    ]
+    for raw in raws:
+        finding = _memory_safety()
+        finding["kind"], finding["cwe"] = raw["kind"], []
+        finding["raw"] = {"tool": "sample-checker", **raw}
+        bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+        if bad["score"] <= 2:
+            assert bad["basis"] == "guess", (raw, bad)
+    # The one write past a buffer stays computed (a 3, not a low rating).
+    w = _memory_safety()  # _memory_safety() is an out-of-bounds write
+    bad = finding_report.build_record(w, where="library")["scores"]["bad"]
+    assert bad["score"] == 3 and bad["basis"] == "computed"
+
+
+def test_fpe_and_the_programs_own_assert_score_low_but_as_a_guess():
+    # A divide-by-zero and the program's own assertion score 1, but no low rating is certain from a log:
+    # earlier damage inside an object (a zeroed divisor, a tripped guard) can lead to either and no log
+    # shows it, so the basis is a guess, and the haste stays low (not an emergency).
+    for raw in ({"tool": "asan", "kind": "arithmetic", "crash_type": "FPE"},
+                {"tool": "asan", "kind": "abort", "crash_type": "ABRT", "abort_cause": "assert"}):
+        finding = {"id": "crash-x", "title": "Program error", "severity": "high",
+                   "message": "A checker reported a crash in a function.",
+                   "location": {"file": "lib/widget.c", "line_start": 7}, "raw": raw}
+        record = finding_report.build_record(finding, where="library")
+        record["reachability"] = {"verdict": "reached", "paths": [{"chain": [], "proven": True}],
+                                  "library_function": "x", "consumer_stack": [], "tried": [], "not_known": []}
+        record = finding_report.score(record)
+        assert record["scores"]["bad"]["score"] == 1, raw
+        assert record["scores"]["bad"]["basis"] == "guess", raw
+        assert record["so_what"]["haste"] in ("normal", "none"), raw
+
+
+def test_a_fortify_or_stack_protector_abort_is_a_stopped_overflow_not_clean():
+    for cause in ("fortify", "stack-protector", "heap-corruption"):
+        finding = {"id": "crash-f", "title": "Program error", "severity": "high",
+                   "message": "The program aborted.", "location": {"file": "lib/a.c", "line_start": 3},
+                   "raw": {"tool": "asan", "kind": "abort", "crash_type": "ABRT", "abort_cause": cause}}
+        bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+        assert bad["score"] == 3 and bad["basis"] == "guess", cause
+
+
+def test_a_bare_abort_is_not_assumed_clean():
+    finding = {"id": "crash-a", "title": "Program error", "severity": "high",
+               "message": "The program aborted.", "location": {"file": "lib/a.c", "line_start": 3},
+               "raw": {"tool": "asan", "kind": "abort", "crash_type": "ABRT"}}
+    bad = finding_report.build_record(finding, where="library")["scores"]["bad"]
+    assert bad["score"] == 2 and bad["basis"] == "guess"
+
+
+def test_unknown_and_bare_signal_are_not_assumed_clean():
+    # A crash SPT could not classify (unknown kind, or a bare fatal signal) must not be filed as a
+    # computed clean crash: the score is a guess, memory corruption is not claimed ruled out, and the
+    # uncertainty travels as a gap on the envelope.
+    for kind, ctype in [("unknown", "unknown"), ("deadly-signal", "SEGV")]:
+        finding = {"id": f"crash-{kind}", "title": f"Program error: {kind}", "severity": "high",
+                   "message": "A checker reported a crash in a function.",
+                   "location": {"file": "lib/widget.c", "line_start": 7},
+                   "raw": {"tool": "asan", "kind": kind, "crash_type": ctype}}
+        record = finding_report.build_record(finding, where="library")
+        assert record["what"]["kind"] == kind, kind
+        bad = record["scores"]["bad"]
+        assert bad["basis"] == "guess", kind
+        assert "memory is not corrupted" not in bad["why"], kind
+        assert "memory is not corrupted" not in finding_report.render(record), kind
+        codes = {gap["code"] for gap in finding_report.answer(record)["gaps"]}
+        assert "BAD_IS_A_GUESS" in codes, kind
+
+
+def test_kind_read_from_raw_event_shape():
+    # crash_report's real finding has no top-level kind/cwe for a plain memory fault; the kind is in `raw`.
+    finding = {
+        "id": "crash-x", "title": "Program error: invalid read", "severity": "medium",
+        "message": "A checker reported an invalid read in a function.",
+        "location": {"file": "lib/a.c", "line_start": 3},
+        "raw": {"tool": "valgrind", "kind": "invalid-access", "crash_type": "invalid-read", "access": "read"},
+    }
+    record = finding_report.build_record(finding, where="product", found_by="valgrind")
+    assert record["what"]["kind"] == "memory-safety"
+    assert record["scores"]["bad"] == {
+        "score": 2,
+        "why": "a read past a buffer (the tool flagged it out of bounds); this is only the first error "
+               "\u2014 a read can precede a write on the same input, so confirm with a replay that kept going "
+               "and saw no write, else treat it as a possible write (3)",
+        "basis": "guess",
+    }
+    # line_start renders as the line.
+    assert "lib/a.c:3" in finding_report.render(record)
+
+
+def test_integer_overflow_is_not_memory_safety():
+    # A signed-integer-overflow is not a wild read/write; "overflow" must not sweep it into memory-safety.
+    finding = {
+        "id": "crash-io", "title": "Program error: integer overflow", "severity": "medium",
+        "message": "A checker reported a signed integer overflow.",
+        "raw": {"tool": "ubsan", "kind": "integer-overflow", "crash_type": "signed integer overflow"},
+    }
+    record = finding_report.build_record(finding, where="product", found_by="sanitizer-test")
+    assert record["what"]["kind"] == "integer-overflow"
+    assert record["scores"]["bad"]["score"] != 3 or record["scores"]["bad"]["basis"] != "computed"
+    # Even reached, an integer overflow is not an emergency on severity alone.
+    record["reachability"] = {"verdict": "reached", "paths": [{"chain": [], "proven": True}],
+                              "library_function": "f", "consumer_stack": [], "tried": []}
+    record = finding_report.score(record)
+    assert record["so_what"]["haste"] != "emergency"
+
+
+def test_bad_free_is_memory_safety():
+    finding = {
+        "id": "crash-bf", "title": "Program error: bad free", "severity": "high",
+        "message": "A checker reported an allocation/deallocation mismatch.",
+        "raw": {"tool": "asan", "kind": "bad-free", "crash_type": "alloc-dealloc-mismatch"},
+    }
+    record = finding_report.build_record(finding, where="product", found_by="sanitizer-test")
+    assert record["what"]["kind"] == "memory-safety"
+    assert record["scores"]["bad"]["score"] == 3
+
+
+def test_fixed_but_newest_unchecked_warns():
+    record = finding_report.build_record(_memory_safety(), where="library")
+    record["reachability"]["verdict"] = "reached"
+    record["versions"] = {"verdict": "fixed", "newest": "unknown",
+                          "commit": {"commit": "cc00"},
+                          "releases": [{"commit": "cc00", "first_release": "v3.0", "before": "v2.4", "seen": True}],
+                          "affected": [], "not_known": [], "source": None}
+    record = finding_report.score(record)
+    assert record["so_what"]["haste"] != "none"                      # newest not confirmed clear
+    codes = {g["code"] for g in record["not_known"]}
+    assert "FIXED_NEWEST_UNCHECKED" in codes
+    assert "whether the newest version is clear was not checked" in finding_report.render(record)
+
+
+def test_gone_is_none_with_a_gap():
+    record = finding_report.build_record(_memory_safety(), where="library")
+    record["reachability"]["verdict"] = "reached"
+    record["versions"] = {"verdict": "gone", "newest": "gone", "commit": None,
+                          "releases": [], "affected": [], "not_known": [], "source": None}
+    record = finding_report.score(record)
+    assert record["so_what"]["haste"] == "none"
+    assert "GONE_WITHOUT_COMMIT" in {g["code"] for g in record["not_known"]}
+
+
+def test_reached_memory_safety_is_emergency():
+    record = finding_report.build_record(_memory_safety(), where="library")
+    record["reachability"] = {"verdict": "reached", "paths": [{"chain": [], "proven": True}],
+                              "library_function": "sample_read_packet", "consumer_stack": [], "tried": []}
+    record = finding_report.score(record)
+    assert record["scores"]["easy"]["score"] == 2
+    assert record["so_what"]["haste"] == "emergency"
+
+
+def test_committed_and_reached_is_soon():
+    record = finding_report.build_record(
+        _huge_alloc(), where="library", committed_bytes=700000000, measured_on="sample build")
+    record["reachability"] = {"verdict": "reached", "paths": [{"chain": [], "proven": True}],
+                              "library_function": "sample_read_info", "consumer_stack": [], "tried": []}
+    record = finding_report.score(record)
+    assert record["scores"]["bad"]["score"] == 2
+    assert record["scores"]["easy"]["score"] == 2
+    assert record["so_what"]["haste"] == "soon"
+
+
+def test_not_in_build_is_none_and_easy_zero():
+    record = finding_report.build_record(_memory_safety(), where="library")
+    record["reachability"]["verdict"] = "not_in_build"
+    record = finding_report.score(record)
+    assert record["scores"]["easy"]["score"] == 0
+    assert record["so_what"]["haste"] == "none"
+
+
+def test_not_in_build_with_runtime_load_caveat_is_not_a_flat_not_affected():
+    record = finding_report.build_record(_memory_safety(), where="library")
+    record["reachability"]["verdict"] = "not_in_build"
+    record["reachability"]["not_known"] = [
+        {"code": "RUNTIME_LOAD_NOT_COVERED", "message": "run-time loading (dlopen) is not covered by a static check"}
+    ]
+    record = finding_report.score(record)
+    # Still no rush, but it is a judgement (guess), not a computed "does not apply".
+    assert record["so_what"]["haste"] == "none"
+    assert record["so_what"]["basis"] == "guess"
+    assert record["scores"]["easy"]["basis"] == "guess"
+    text = finding_report.render(record)
+    assert "run time" in text.lower() and "does not apply" not in text.lower()
+    # The caveat reaches the machine envelope too.
+    codes = {gap["code"] for gap in finding_report.answer(record)["gaps"]}
+    assert "RUNTIME_LOAD_NOT_COVERED" in codes
+
+
+def test_plain_not_in_build_without_caveat_stays_computed():
+    record = finding_report.build_record(_memory_safety(), where="library")
+    record["reachability"]["verdict"] = "not_in_build"  # no not_known caveat
+    record = finding_report.score(record)
+    assert record["so_what"]["basis"] == "computed"
+    assert "does not apply" in finding_report.render(record).lower()
+
+
+def test_no_path_found_is_not_safe():
+    record = finding_report.build_record(_huge_alloc(), where="library")
+    record["reachability"] = {"verdict": "no_path_found", "paths": [], "library_function": "sample_read_header",
+                              "consumer_stack": [], "tried": ["open + probe_streams"]}
+    record = finding_report.score(record)
+    assert record["scores"]["easy"]["score"] == 0
+    assert record["so_what"]["haste"] == "none"
+    codes = {gap["code"] for gap in record["not_known"]}
+    assert "NO_PATH_FOUND" in codes  # a gap, never read as safe
+
+
+# --- versions block (find-fix thread's spt.find-fix/1 field names) ------------------------------
+
+def test_fixed_and_gone_in_newest_is_no_haste():
+    record = finding_report.build_record(_memory_safety(), where="library")
+    record["reachability"]["verdict"] = "reached"
+    record["versions"] = {
+        "verdict": "fixed", "newest": "gone",
+        "commit": {"commit": "aa11bb22cc", "title": "sample: check size", "author": "x", "date": "2021"},
+        "releases": [{"commit": "aa11bb22cc", "first_release": "v3.0", "before": "v2.4", "seen": True},
+                     {"commit": "backport", "first_release": "v2.4.9", "before": "v2.4", "seen": True}],
+        "affected": [], "not_known": [], "source": {"schema": "spt.find-fix/1"},
+    }
+    record = finding_report.score(record)
+    assert record["so_what"]["haste"] == "none"
+    out = finding_report.render(record)
+    assert "Fixed in v3.0, v2.4.9 (commit aa11bb22cc)" in out
+
+
+def test_fixed_but_newest_still_crashes_keeps_haste_and_gaps():
+    record = finding_report.build_record(_memory_safety(), where="library")
+    record["reachability"]["verdict"] = "reached"
+    record["versions"] = {
+        "verdict": "fixed", "newest": "same",
+        "commit": {"commit": "abc123"},
+        "releases": [{"commit": "abc123", "first_release": "v3.0", "before": "v2.4", "seen": True}],
+        "affected": [{"release": "v7.1", "replayed": True}], "not_known": [], "source": None,
+    }
+    record = finding_report.score(record)
+    # Fixed on an old line but newest still crashes -> not "none".
+    assert record["so_what"]["haste"] != "none"
+    codes = {gap["code"] for gap in record["not_known"]}
+    assert "FIXED_BUT_STILL_IN_NEWEST" in codes
+    assert "the newest version still crashes the same way" in finding_report.render(record)
+
+
+def test_stopped_is_not_called_fixed():
+    record = finding_report.build_record(_huge_alloc(), where="library")
+    record["versions"] = {"verdict": "stopped", "newest": "unknown", "commit": {"commit": "d00d00"},
+                          "releases": [{"commit": "d00d00", "first_release": "v3.0", "before": None, "seen": False}],
+                          "affected": [], "not_known": [], "source": None}
+    record = finding_report.score(record)
+    out = finding_report.render(record)
+    assert "not confirmed" in out and "Not shown to be the fix" in out
+    assert "already fixed" not in out
+
+
+def test_version_not_known_becomes_a_gap():
+    record = finding_report.build_record(_huge_alloc(), where="library")
+    record["versions"] = {"verdict": "still_there", "newest": "same", "commit": None,
+                          "affected": [{"release": "v7.1", "replayed": True}],
+                          "releases": [], "not_known": [{"release": "v3.1", "reason": "with_fix"}], "source": None}
+    record = finding_report.score(record)
+    codes = {gap["code"] for gap in record["not_known"]}
+    assert "VERSION_NOT_KNOWN" in codes
+
+
+def test_huge_allocation_names_the_request_site_and_lists_the_callers():
+    # The stack alone cannot say which frame chose a huge size, so the fix site is the innermost program
+    # frame (where the request was made, buf_alloc) and the callers are offered as the possible
+    # size-choosers -- never asserting the outermost as "the place to fix".
+    finding = {
+        "id": "crash-ha", "title": "Huge memory request", "cwe": ["CWE-789"], "severity": "high",
+        "message": "big request", "location": {"file": "lib/alloc.c", "line": 40},
+        "raw": {"tool": "asan", "kind": "huge-allocation", "requested_bytes": 805_306_368,
+                "crash_key": {"stacks": [["buf_alloc", "buf_alloc_zero", "read_entry"]]}},
+    }
+    frames = [
+        "#2 0x1 in buf_alloc lib/alloc.c:40",
+        "#3 0x2 in buf_alloc_zero lib/alloc.c:55",
+        "#4 0x3 in read_entry lib/archive.c:203",
+    ]
+    record = finding_report.build_record(finding, where="library", committed_bytes=600_000_000,
+                                         measured_on="a test build", stack_frames=frames)
+    assert record["what"]["function"] == "buf_alloc"
+    assert record["what"]["location"] == {"file": "lib/alloc.c", "line_start": 40}
+    assert record["what"]["size_choosers"] == [
+        {"function": "buf_alloc_zero", "file": "lib/alloc.c", "line_start": 55},
+        {"function": "read_entry", "file": "lib/archive.c", "line_start": 203},
+    ]
+    assert record["what"]["title"] == "Huge memory request in buf_alloc"
+    report = finding_report.render(record)
+    assert "The request is made in buf_alloc (lib/alloc.c:40)" in report
+    assert "The size was chosen in buf_alloc or in one of its callers: " \
+           "buf_alloc_zero (lib/alloc.c:55), read_entry (lib/archive.c:203)." in report
+    assert "The place to fix is read_entry" not in report
+    assert "allocator" not in report
+
+
+def test_non_allocation_fix_site_is_the_crash_site_not_the_outermost_caller():
+    # A plain overflow crashes at the fault itself. The crash key stack runs innermost (the crash site,
+    # buf_alloc) to outermost (read_entry); the fix site must be buf_alloc, not read_entry, and there must
+    # be no caller list, which belongs only to a huge allocation.
+    finding = {
+        "id": "oob-chain", "title": "Out-of-bounds write", "cwe": ["CWE-787"], "severity": "high",
+        "message": "wrote past the buffer", "location": {"file": "lib/alloc.c", "line": 40},
+        "raw": {"tool": "asan", "kind": "memory-safety", "access": "write",
+                "crash_key": {"stacks": [["buf_alloc", "buf_alloc_zero", "read_entry"]]}},
+    }
+    frames = [
+        "#0 0x1 in buf_alloc lib/alloc.c:40",
+        "#1 0x2 in buf_alloc_zero lib/alloc.c:55",
+        "#2 0x3 in read_entry lib/archive.c:203",
+    ]
+    record = finding_report.build_record(finding, where="product", stack_frames=frames)
+    assert record["what"]["function"] == "buf_alloc"
+    assert record["what"]["location"] == {"file": "lib/alloc.c", "line_start": 40}
+    assert record["what"]["size_choosers"] == []
+    assert record["what"]["title"] == "Out-of-bounds write in buf_alloc"
+    report = finding_report.render(record)
+    assert "The place to fix is buf_alloc (lib/alloc.c:40)" in report
+    assert "read_entry" not in report
+    assert "size was chosen" not in report
+
+
+def test_bare_name_strips_arguments_templates_and_namespace():
+    # The old _short cut at the last "::", which lands inside the arguments for a C++ signature. The bare
+    # name must drop the argument list and template parameters first (either can hold "::" and "<>").
+    assert finding_report._short("read_entry") == "read_entry"
+    assert finding_report._short("shop::put_item(char*, std::basic_string<char>)") == "put_item"
+    assert finding_report._short("shop::store<char>::load(std::allocator<char>)") == "load"
+    assert finding_report._short("ns::sub::fn()") == "fn"
+    # An operator keeps its own "()": it is part of the name, not a call-argument list.
+    assert finding_report._short("ns::thing::operator()(int)") == "operator()"
+
+
+def test_whole_name_is_compared_so_same_named_methods_do_not_collide():
+    # A same-named method of another class must not be mistaken for this one: the match keeps the namespace,
+    # so Big::read and Small::read do not compare equal (the old last-segment-only compare did).
+    assert finding_report._norm("Big::read(int)") == "Big::read"
+    assert finding_report._norm("Small::read(int)") == "Small::read"
+    assert finding_report._norm("Big::read(int)") != finding_report._norm("Small::read")
+    # But a bare name and the same name with arguments/templates still match.
+    assert finding_report._norm("shop::put_item(char*, std::basic_string<char>)") == finding_report._norm("shop::put_item")
+
+
+def test_frame_regex_and_name_match_a_cpp_signature_with_spaced_arguments():
+    # In C++ a crash frame carries the argument list (with spaces, and "::"/"<>" inside it) while the crash
+    # key carries the bare name. _FRAME_RE must match the frame, and the names must compare equal despite
+    # the arguments. (Reuses the already-invented archive example; the C++ decoration is only on the frame.)
+    finding = {
+        "id": "oob-cpp", "title": "Out-of-bounds write", "cwe": ["CWE-787"], "severity": "high",
+        "message": "wrote past the buffer", "location": {"file": "lib/archive.c", "line": 5},
+        "raw": {"tool": "asan", "kind": "memory-safety", "access": "write",
+                "crash_key": {"stacks": [["read_entry", "buf_alloc"]]}},
+    }
+    frames = [
+        "#0 0x1 in read_entry(char*, std::basic_string<char>) lib/archive.c:5",
+        "#1 0x2 in buf_alloc(std::allocator<char>) lib/alloc.c:40",
+    ]
+    record = finding_report.build_record(finding, where="product", stack_frames=frames)
+    assert record["what"]["function"] == "read_entry"
+    assert record["what"]["location"] == {"file": "lib/archive.c", "line_start": 5}
+    assert record["what"]["title"] == "Out-of-bounds write in read_entry"
+
+
+def test_source_snippet_in_where(tmp_path):
+    src = tmp_path / "lib" / "alloc.c"
+    src.parent.mkdir()
+    src.write_text("\n".join(["a"] * 10 + ["buf = buf_alloc(count * width);", "d", "e"]) + "\n")
+    finding = {
+        "id": "crash-s", "title": "Huge memory request", "cwe": ["CWE-789"], "severity": "high",
+        "message": "big", "location": {"file": "lib/alloc.c", "line": 11},
+        "raw": {"tool": "asan", "kind": "huge-allocation", "requested_bytes": 805_306_368,
+                "crash_key": {"stacks": [["buf_alloc", "read_entry"]]}},
+    }
+    frames = ["#2 0x1 in buf_alloc lib/alloc.c:11", "#4 0x3 in read_entry lib/archive.c:4"]
+    record = finding_report.build_record(finding, where="library", stack_frames=frames,
+                                         source_root=str(tmp_path), source_context=1)
+    report = finding_report.render(record)
+    assert "> 11  buf = buf_alloc(count * width);" in report
+    assert "```" in report
+
+
+def test_where_says_plainly_when_no_source():
+    record = finding_report.build_record(_huge_alloc(), where="library")   # no source_root
+    record = finding_report.score(record)
+    assert "No source or decompilation attached" in finding_report.render(record)
+
+
+def test_render_does_not_crash_when_the_place_is_null():
+    # A crash in a program built without a sanitizer (SIGABRT/SIGFPE/SIGSEGV) often has no place, so
+    # the record's what.location is present but null. render (and build/answer/the store) must not trip on it.
+    finding = {"what": "the program aborted", "raw": {"tool": "none", "kind": "abort"},
+               "location": None, "evidence": None}
+    record = finding_report.score(finding_report.build_record(finding, where="product"))
+    assert record["what"]["location"] is None                 # the null place is kept, not invented
+    out = finding_report.render(record)                        # must not raise
+    assert isinstance(out, str) and out.strip()
+
+
+def test_memory_is_one_unit_and_consequence_first():
+    finding = {
+        "id": "crash-ha2", "title": "Huge memory request", "cwe": ["CWE-789"], "severity": "high",
+        "message": "big request", "location": {"file": "lib/archive.c", "line": 203},
+        "raw": {"tool": "asan", "kind": "huge-allocation", "requested_bytes": 805_306_368},
+    }
+    record = finding_report.build_record(finding, where="library", committed_bytes=943_718_400,
+                                         measured_on="a test build",
+                                         inputs=[{"file": "crash.bin", "bytes": 12288}])
+    record["reachability"] = {"verdict": "reached", "paths": [{"chain": [], "proven": True}],
+                              "library_function": None, "consumer_stack": [], "tried": []}
+    record = finding_report.score(record)
+    report = finding_report.render(record)
+    # One unit family: MiB/KiB, never MB or GiB.
+    assert "MB" not in report and "GiB" not in report
+    assert "900 MiB" in report                        # committed, once
+    # So what leads with the plain consequence, then the scores.
+    assert record["so_what"]["line"].startswith("A 12 KiB file makes the program really take 900 MiB")
+    assert "How bad 2/3, how easy 2/3 \u2014 Soon" in record["so_what"]["line"]
+
+
+def test_not_known_does_not_repeat_other_sections():
+    record = finding_report.build_record(_huge_alloc(), where="library")   # reachability/versions unknown, no CVE
+    record = finding_report.score(record)
+    # The human "Not known" drops gaps already spoken for by Known-as / Where / Versions.
+    repeated = {"NO_CVE_MATCH", "REACHABILITY_UNKNOWN", "VERSIONS_UNKNOWN"}
+    shown_messages = finding_report._not_known_for_reader(record)
+    dropped = {g["message"] for g in record["not_known"] if g["code"] in repeated}
+    assert not (set(shown_messages) & dropped)
+    # But the machine answer still carries them all as gaps.
+    codes = {g["code"] for g in record["not_known"]}
+    assert repeated <= codes
+
+
+# --- render: whole known-right page -------------------------------------------------------------
+
+EXPECTED_MEMORY_SAFETY = """# Out-of-bounds write in sample_parser.c
+
+## So what
+A crafted input makes the program write outside a buffer, which can corrupt memory and may be turned into worse. How bad 3/3, how easy 2/3 \u2014 Emergency. Report and patch now.
+
+## Triage
+- What it is: a memory-safety bug in library code (sample component)
+- How it was found: fuzzing
+
+## How bad and how easy
+- How bad: 3/3 \u2014 a write past a buffer (the tool flagged it out of bounds) can corrupt memory and may be turned into worse
+- How easy: 2/3 \u2014 fires when the program opens a stranger's file (replay reached it); remote vs local exposure needs your environment [guess]
+- How sure: The severity is measured from the sanitizer's report, not guessed.
+
+## What
+A sample parser wrote past the end of a buffer.
+Kind: memory-safety (CWE-787).
+
+## Where
+The fault is at lib/sample_parser.c:619. A real consumer reaches it (replay confirmed).
+(No source or decompilation attached; see the file and line above.)
+
+## Versions
+Not worked out yet (the version check fills this in).
+
+## Known as
+No CVE matched (none was looked up, or there is none for first-party code).
+
+## Not known
+- how easy 2/3 is a guess: fires when the program opens a stranger's file (replay reached it); remote vs local exposure needs your environment
+
+## Proof
+- sample-checker report: findings/crashes/sample2.txt
+"""
+
+
+def test_render_known_right_page():
+    finding = _memory_safety()
+    record = finding_report.build_record(finding, where="library", found_by="fuzzing")
+    record["triage"]["what"]["component"] = "sample component"
+    record["reachability"] = {"verdict": "reached", "paths": [{"chain": [], "proven": True}],
+                              "library_function": "sample_read_header", "consumer_stack": [], "tried": []}
+    record = finding_report.score(record)
+    assert finding_report.render(record) == EXPECTED_MEMORY_SAFETY
+
+
+# --- answer envelope ----------------------------------------------------------------------------
+
+def test_answer_carries_gaps_and_partial_status():
+    record = finding_report.build_record(_huge_alloc(), where="library")
+    env = finding_report.answer(record)
+    assert env["schema"] == "spt.answer/1"
+    assert env["data_schema"] == "spt.finding/1"
+    assert env["status"] == "partial"  # unknown reachability/versions -> gaps
+    assert env["gaps"] == record["not_known"]
+    assert env["data"] is record
+
+
+# --- build rejects a file that is not a single finding ------------------------------------------
+
+def _write(tmp_path, obj) -> str:
+    path = tmp_path / "in.json"
+    path.write_text(json.dumps(obj), encoding="utf-8")
+    return str(path)
+
+
+@pytest.mark.parametrize("bad", [
+    {"findings": [{"id": "crash-1"}]},                        # a whole tool-result.json
+    {"events": [], "frames": [], "main_event": None},         # a crash_report report
+    {},                                                        # empty
+    {"title": "no id here"},                                  # a dict with no id
+])
+def test_build_rejects_a_file_that_is_not_a_finding(tmp_path, capsys, bad):
+    code = finding_report.main(["build", _write(tmp_path, bad)])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert out["status"] == "error"
+    assert out["error"]["code"] == "NOT_A_FINDING"
+    assert out["data"] is None
+
+
+def test_build_accepts_a_real_finding(tmp_path, capsys):
+    code = finding_report.main(["build", _write(tmp_path, _memory_safety()), "--where", "product"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert out["key"] == "oob-sample"
+    assert out["schema"] == "spt.finding/1"

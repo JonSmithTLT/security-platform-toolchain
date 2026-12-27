@@ -52,7 +52,7 @@ the scans and the file jobs are as before.
 | `doctor` of `qa-native` and `qa-protocol` | The facts at the top | In `data` |
 | `qa_protocol_target.py` if the report of the fuzzer cannot be read | Exit code 0 | Exit code 1 and the error `REPORT_UNREADABLE` |
 | `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 13 |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 5, `report-directory` 13. `spt update` offers both |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 6, `report-directory` 13. `spt update` offers both |
 | Files of an export | JSON | The same, and also `export.sqlite` with its checksum. `--no-sqlite` leaves them out |
 
 HTTP status codes and the other exit codes are as before.

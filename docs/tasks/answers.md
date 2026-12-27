@@ -132,6 +132,7 @@ the seven keys. The tests check the real answers against them.
 | `spt.servers/1` | `spt servers --json` |
 | `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |
 | `spt.reachability/2` | `spt reachability --json` |
+| `spt.finding/1` | `finding-report`, and a row of the finding store |
 
 ## What stays the same
 
