@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 REGISTRY = "registry.internal/security-platform"
 # The same form as in scripts/spt_version.py. What it lets through is one plain word for a shell.
-NAME = re.compile(r"[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*")
+NAME = re.compile(r"[a-z0-9]+(?:(?:\.|-+)[a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*")
 MOUNTINFO = Path("/proc/self/mountinfo")
 ENGINE_FOLDERS = ("/var/lib/docker/containers/", "/var/lib/containers/storage/")
 FUZZED = "/fuzzed"  # where the replay sees the output of the fuzzing job

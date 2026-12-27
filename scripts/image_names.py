@@ -6,6 +6,7 @@ The images keep SPT's own name, which every guide and command uses. Nothing is c
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -28,18 +29,29 @@ def drop(known):
 
 def rename(name):
     """Make this the second name, or have none."""
+    # Docker leaves this part out of the names that it lists.
+    name = re.sub(r"^(index\.)?docker\.io/(?=.)", "", name)
     if name != "none" and (not spt_version.SECOND_NAME.fullmatch(name) or len(name) > 200):
         raise Problem(f"{name} can't be the beginning of an image name. Give it in small letters and without a tag or a / at the end, "
                       f"such as {EXAMPLE}.")
-    if name == REGISTRY:
+    if f"{name}/".startswith(f"{REGISTRY}/"):
         raise Problem("This is SPT's own name, which the images always have.")
+    if name in ("docker.io", "index.docker.io", "library"):
+        raise Problem(f"{name} needs the name of your account or group on Docker Hub, such as docker.io/my-group.")
     with spt_version.names_locked():
         known = spt_version.second_name()
         if known["name"] != name:
             if known["name"]:
+                servers = spt_version.settings() or {}
+                if any(value.startswith(f"{known['name']}/spt-") for value in servers.values()):
+                    raise Problem(f"The always-running servers are set to {known['name']}. Run your mcp-servers/setup.py command again "
+                                  "without --image and with SPT's own name in --ghidra-image, then repeat this. Nothing was changed.")
                 drop(known)
             known = {"given": {}}
-        spt_version.write(SECOND, json.dumps({"name": None if name == "none" else name, "given": known["given"]}, indent=2) + "\n")
+        # Asked for by name, an image whose SPT name was removed gets it back.
+        ours = spt_version.images()
+        given = {key: number for key, number in known["given"].items() if key.partition(":")[2] in ours.get(key.partition(":")[0], {})}
+        spt_version.write(SECOND, json.dumps({"name": None if name == "none" else name, "given": given}, indent=2) + "\n")
 
 
 def elsewhere(second):

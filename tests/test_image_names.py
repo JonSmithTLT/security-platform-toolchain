@@ -100,18 +100,58 @@ def test_another_image_under_the_second_name_is_never_replaced(machine):
 
 
 @linux
-def test_an_image_never_loses_its_last_name(machine):
+def test_an_image_whose_name_was_removed_keeps_its_last_one_and_comes_back_only_when_asked(machine):
     machine.run("--name", HUB)
-    machine.images = {name: number for name, number in machine.images.items() if name.startswith(HUB)}
+    left = {name: number for name, number in machine.images.items() if name.startswith(HUB)}
+    machine.images = left
     machine.run()
-    assert set(machine.images.values()) == {"s1"} and machine.images[f"{BASE}search:latest"] == "s1"
-    machine.images = {name: number for name, number in machine.images.items() if name.startswith(HUB)}
+    assert machine.images == left
+    machine.run("--name", HUB)
+    assert machine.images[f"{BASE}search:latest"] == "s1"
+    machine.images = left
     machine.run("--name", "none")
-    assert set(machine.images.values()) == {"s1"}
+    assert machine.images == left
 
 
 @linux
-@pytest.mark.parametrize("name", ["Registry.Example.com/x", "a/b:latest", "a/b/", "a b", "$(id)", "", "-x", spt_version.REGISTRY, "a" * 201])
+def test_a_stop_halfway_does_not_make_an_own_image_a_strange_one(machine):
+    machine.run("--name", HUB)
+    machine.images = machine.images | {f"{BASE}scanners:latest": "c2", f"{BASE}search:latest": "s2", f"{BASE}search:{OLD}": "s2"}
+    docker = Path(machine.env["PATH"].split(":")[0]) / "docker"
+    whole = docker.read_text()
+    # It fails at the third name.
+    docker.write_text(whole.replace('elif words[:2] == ["image", "tag"]:\n', f'elif words[:2] == ["image", "tag"]:\n    if words[3].endswith("search:latest"): sys.exit("full")\n'))
+    assert machine.run().returncode == 1
+    docker.write_text(whole)
+    machine.images = machine.images | {f"{BASE}scanners:latest": "c3", f"{BASE}search:{OLD}": "s3", f"{BASE}search:latest": "s3"}
+    done = machine.run()
+    assert done.returncode == 0, done.stdout
+    assert machine.images[f"{YOURS}scanners:latest"] == "c3" and machine.images[f"{YOURS}search:{OLD}"] == "s3"
+
+
+@linux
+def test_docker_hub_is_named_as_docker_lists_it(machine):
+    machine.images = machine.images | {"my-group/spt-search:latest": "another"}
+    done = machine.run("--name", "docker.io/my-group")
+    assert done.returncode == 1 and "two different images" in done.stdout
+    assert machine.images["my-group/spt-search:latest"] == "another" and not any(name.startswith("docker.io") for name in machine.images)
+
+
+@linux
+def test_servers_with_the_second_name_do_not_lose_it(machine):
+    machine.run("--name", HUB)
+    folder = machine.home / ".config/spt-mcp"
+    folder.mkdir()
+    (folder / "compose.yml").write_text("")
+    (folder / ".env").write_text(f"SPT_MCP_IMAGE='{YOURS}search:latest'\n")
+    before = machine.images
+    done = machine.run("--name", "none")
+    assert done.returncode == 1 and "always-running servers" in done.stderr and machine.images == before
+
+
+@linux
+@pytest.mark.parametrize("name", ["Registry.Example.com/x", "a/b:latest", "a/b/", "a b", "$(id)", "", "-x", spt_version.REGISTRY, f"{spt_version.REGISTRY}/spt-x",
+                                  "docker.io", "docker.io/library", "library", "a" * 201])
 def test_a_name_that_no_image_can_have_changes_nothing(machine, name):
     before = machine.images
     assert machine.run(f"--name={name}").returncode == (0 if name == "" else 1)
@@ -157,6 +197,20 @@ def test_a_server_with_the_second_name_moves_like_any_other(world):  # noqa: F81
 
 
 @linux
+def test_another_image_under_the_second_name_stays_with_the_servers(world):  # noqa: F811
+    (world.home / ".config/spt/image-name.json").write_text(json.dumps({"name": HUB, "given": {}}))
+    state = world.state()
+    for box in ("source", "search"):
+        state["containers"][box]["image"] = "own"
+    world.write(images=state["images"] | {f"{YOURS}search:latest": "own"}, containers=state["containers"])
+    env = world.home / ".config/spt-mcp/.env"
+    env.write_text(env.read_text().replace(f"{BASE}search", f"{YOURS}search"))
+    done = world.upgrade()
+    assert done.returncode == 0 and f"the servers use your image {YOURS}search:latest" in done.stdout, done.stdout + done.stderr
+    assert world.state()["containers"]["search"]["image"] == "own"
+
+
+@linux
 def test_a_damaged_file_stops_no_move(world):  # noqa: F811
     (world.home / ".config/spt/image-name.json").write_text("{")
     done = world.upgrade()
@@ -174,13 +228,14 @@ def test_printed_commands_take_the_name_only_if_it_is_one(monkeypatch):
         assert replay_command.image("qa-native") == f"{BASE}qa-native:latest"
 
 
-def test_the_workspace_shows_the_second_name(monkeypatch, tmp_path):
-    monkeypatch.setattr(spt_version, "SECOND", tmp_path / "image-name.json")
+def test_the_workspace_shows_the_second_name_of_the_same_image(monkeypatch, tmp_path):
     monkeypatch.setattr(first_run.spt_version, "SECOND", tmp_path / "image-name.json")
-    text = f"docker run {BASE}search:latest"
+    here = {f"{BASE}search:latest": "s", f"{YOURS}search:latest": "s", f"{BASE}scanners:latest": "c", f"{YOURS}scanners:latest": "another"}
+    monkeypatch.setattr(first_run, "image_id", here.get)
+    text = f"docker run {BASE}search:latest; docker run {BASE}scanners:latest; docker run {BASE}qa-native:latest"
     assert first_run.named(text) == text
     (tmp_path / "image-name.json").write_text(json.dumps({"name": HUB, "given": {}}))
-    assert first_run.named(text) == f"docker run {YOURS}search:latest"
+    assert first_run.named(text) == text.replace(f"{BASE}search", f"{YOURS}search")
 
 
 def test_the_copies_agree():

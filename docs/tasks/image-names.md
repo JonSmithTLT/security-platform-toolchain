@@ -38,7 +38,7 @@ python3.12 scripts/spt images --name registry.example.com/security
 
 - **Nothing is copied or sent.** The second name points to the same images and takes no space.
 - **It goes along** when you load a pack, build with `make`, or move to another version and back. After
-  a `docker tag` or `docker pull` of your own, run `scripts/spt images` once more.
+  a `docker tag` of your own, run `scripts/spt images` once more.
 - **It is one setting for this machine and your user**, in `~/.config/spt/image-name.json`. `latest` and the versions
   get the second name, and tags of your own do not.
 - **Another name** replaces it. `--name none` takes it away. An image never loses its last name.
@@ -59,11 +59,15 @@ docker push registry.example.com/security/spt-search:latest
 On the other machine, pull it and run the same `spt images --name` there. An image that came with only
 your registry's name gets SPT's own one too, so the guides work.
 
+When you pull a newer one later, SPT's name stays on the image that you had. Run `spt images`. It prints the
+`docker tag` command that lets SPT use the new one.
+
 ## When something goes wrong
 
 | You see | Do this |
 |---|---|
 | `These are two different images` | You pulled or tagged another image under the second name. SPT replaces neither. Run one of the two `docker tag` commands that it prints |
+| `The always-running servers are set to` | The servers were set up with the second name. Run the setup that it names first, or they would lose their image |
 | `can't be the beginning of an image name` | Give only what comes before `/spt-NAME`: small letters, no tag and no `/` at the end |
 | `image-name.json is damaged` | Delete that file and give the name again |
 | `it still takes space, because you also named it` | `spt-version remove` took SPT's names away, but you gave that image one more by hand. Remove it with `docker image rm` and that name |

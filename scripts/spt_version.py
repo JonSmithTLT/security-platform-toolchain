@@ -34,7 +34,7 @@ SERVERS = HOME / ".config/spt-mcp"
 REGISTRY = "registry.internal/security-platform"
 # The second name of the images on this machine, and which images SPT gave it to. `spt images --name` writes it.
 SECOND = HOME / ".config/spt/image-name.json"
-SECOND_NAME = re.compile(r"[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*")
+SECOND_NAME = re.compile(r"[a-z0-9]+(?:(?:\.|-+)[a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*")
 # What belongs to a version, outside Docker. The vulnerability data beside the tools does not.
 ITEMS = {"spt": HOME / "spt", "spt-pack/tools": HOME / "spt-pack/tools", "spt-pack/rebuild": HOME / "spt-pack/rebuild"}
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?|testing-\d{8}-[0-9a-f]+")
@@ -169,7 +169,7 @@ def images(prefix=REGISTRY):
     """{name: {tag: image ID}} for the images of SPT, under its own name or another one."""
     found = {}
     for repository, tag, number in all_images():
-        if repository.startswith(f"{prefix}/spt-"):
+        if repository.startswith(f"{prefix}/spt-") and "/" not in repository.removeprefix(f"{prefix}/"):
             found.setdefault(repository.removeprefix(f"{prefix}/spt-"), {})[tag] = number
     return found
 
@@ -178,9 +178,13 @@ def images(prefix=REGISTRY):
 def names_locked():
     """One change of the second name at a time. `make -j` ends several builds together."""
     SECOND.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with SECOND.with_suffix(".lock").open("a") as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
+    # The folder itself, because a lock file that root made in a sudo would shut you out.
+    folder = os.open(SECOND.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
         yield
+    finally:
+        os.close(folder)
 
 
 def second_name():
@@ -197,13 +201,21 @@ def follow():
     if not second_name()["name"]:
         return [], []
     with names_locked():
-        return follow_name(second_name())
+        known = second_name()
+        if not known["name"]:
+            return [], []
+        try:
+            return follow_name(known)
+        finally:
+            # Also after a stop halfway, or the next run would take SPT's own older image for another one.
+            write(SECOND, json.dumps(known, indent=2) + "\n")
 
 
 def follow_name(known):
     """Let the second name point to the same images as SPT's own. Return (what changed, what is another image).
 
-    An image that has only the second name, as after a pull, gets SPT's name too. No image loses its last name here.
+    An image that came with only the second name, as from a pull, gets SPT's name too. One whose SPT name somebody
+    removed does not get it back. No image loses its last name here.
     """
     ours, theirs, given = images(), images(known["name"]), known["given"]
     named = {number for tags in ours.values() for number in tags.values()}
@@ -219,17 +231,17 @@ def follow_name(known):
         if here and here != there:
             run("docker", "image", "tag", own, second)
             changed.append(second)
-        elif not here and given.get(key) == there and there in named:
-            # The version in use has no such image, and another name keeps this one.
-            run("docker", "image", "rm", second)
-            changed.append(second)
-            given.pop(key)
+        elif not here and given.get(key) == there:
+            # The version in use has no such image, or somebody removed it. The second name goes if another one keeps the image.
+            if there in named:
+                run("docker", "image", "rm", second)
+                changed.append(second)
+                given.pop(key)
             continue
         elif not here:
             run("docker", "image", "tag", second, own)
             changed.append(own)
         given[key] = here or there
-    write(SECOND, json.dumps(known, indent=2) + "\n")
     return changed, differ
 
 
@@ -309,13 +321,21 @@ def known_to_a_client():
     return False
 
 
+def is_second(repository, name, tag):
+    """Whether this is the second name of SPT's image, and not of another image that somebody put there."""
+    with contextlib.suppress(Problem):
+        known = second_name()
+        if known["name"] and repository == f"{known['name']}/spt-{name}":
+            number = images(known["name"]).get(name, {}).get(tag)
+            return number is not None and (number == known["given"].get(f"{name}:{tag}") or number in images().get(name, {}).values())
+    return False
+
+
 def image_of(now, setting, name):
     """The image that a server is set to, and whether it is one of your own instead of SPT's."""
     usual, chosen = f"{REGISTRY}/spt-{name}", now.get(setting) or "none"
-    names = [usual]
-    with contextlib.suppress(Problem):
-        names.append(f"{second_name()['name']}/spt-{name}")
-    ours = chosen == "none" or chosen.rpartition(":")[0] in names and (chosen.endswith(":latest") or VERSION.fullmatch(chosen.rpartition(":")[2]))
+    repository, _, tag = chosen.rpartition(":")
+    ours = chosen == "none" or (repository == usual or is_second(repository, name, tag)) and (tag == "latest" or VERSION.fullmatch(tag))
     return (f"{usual}:latest", False) if ours else (chosen, True)
 
 

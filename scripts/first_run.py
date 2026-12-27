@@ -812,7 +812,16 @@ def named(text):
         second = spt_version.second_name()["name"]
     except (spt_version.Problem, OSError):
         second = None
-    return text.replace(f"{REGISTRY}/", f"{second}/") if second else text
+    if not second:
+        return text
+
+    def other(found):
+        name = f"{second}/{found[1]}"
+        here = image_id(name)
+        return name if here and here == image_id(found[0]) else found[0]
+
+    # Only where both names are the same image.
+    return re.sub(rf"{re.escape(REGISTRY)}/(spt-[a-z0-9-]+:[\w.-]+)", other, text)
 
 
 def indented(text):
