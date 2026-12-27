@@ -23,8 +23,6 @@ import re
 import sys
 from typing import Any
 
-import finding_rules
-
 # A crash frame as crash_report writes it, e.g. "#3 <addr> in handle_record lib/example.c:57".
 # The function can hold spaces (a C++ signature such as "put_item(int, int)"), so match it non-greedily
 # up to the trailing " file:line", which is anchored at the end of the frame.
@@ -1130,8 +1128,16 @@ def apply_project_rules(record: dict[str, Any], path: str, *, frames: list[str] 
 
     A missing file changes nothing. RULE_UNUSED is NOT raised here: a single build is one finding, and a rule
     that does not match this finding is not unused. A caller that processes a whole run calls
-    finding_rules.unused_gaps once, over every finding, instead."""
+    finding_rules.unused_gaps once, over every finding, instead.
+
+    finding_rules is imported here, not at module load, so build/render/answer stay pure standard library
+    and run under `python -I` (which drops the script's directory from sys.path); the directory is restored
+    only when a project actually passes --rules."""
     from pathlib import Path
+    commands_dir = str(Path(__file__).resolve().parent)
+    if commands_dir not in sys.path:
+        sys.path.insert(0, commands_dir)
+    import finding_rules  # noqa: E402  (sibling module; needs the line above under `python -I`)
     rules, broken = finding_rules.load_rules(Path(path))
     facts = finding_rules.facts_from(record, frames=frames, program=program,
                                      log_text=record["what"].get("message") or "")

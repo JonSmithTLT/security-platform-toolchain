@@ -1128,3 +1128,37 @@ def test_no_rules_file_changes_nothing(tmp_path):
     before = len(record["not_known"])
     finding_report.apply_project_rules(record, str(tmp_path / "finding-rules.toml"))
     assert record.get("project") is None and len(record["not_known"]) == before
+
+
+def test_build_runs_under_python_isolated_mode_with_and_without_rules(tmp_path):
+    # The qa-native image runs this script as `python -I finding_report.py build ...`. Isolated mode drops
+    # the script's own directory from sys.path, so a top-level `import finding_rules` would fail there with
+    # ModuleNotFoundError. build/render/answer must stay pure standard library; --rules must still resolve
+    # the sibling module. Exercise the real CLI in a subprocess so a regression is caught in-repo, not only
+    # by the results-site image check.
+    import subprocess
+
+    finding = tmp_path / "finding.json"
+    finding.write_text(json.dumps(_memory_safety()), encoding="utf-8")
+    script = str(ROOT / "commands" / "finding_report.py")
+
+    # (a) without --rules: must run under -I and never touch finding_rules
+    out = subprocess.run([sys.executable, "-I", script, "build", str(finding), "--where", "product",
+                          "--found-by", "fuzzing"], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert "ModuleNotFoundError" not in out.stderr
+    rec = json.loads(out.stdout)
+    assert rec["schema"] == "spt.finding/1" and "project" not in rec
+
+    # (b) with --rules: must resolve finding_rules under -I and attach the project block
+    rules = tmp_path / "finding-rules.toml"
+    rules.write_text(
+        '[[rule]]\nname = "known-oob"\nmatch.kind = "out-of-bounds"\nmatch.access = "write"\n'
+        'rating = "soon"\nreason_kind = "intentional"\nreason = "a bounded scratch write, tracked"\n'
+        'who = "lead"\nsince = 2026-11-02\n', encoding="utf-8")
+    out = subprocess.run([sys.executable, "-I", script, "build", str(finding), "--where", "product",
+                          "--found-by", "fuzzing", "--rules", str(rules)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert "ModuleNotFoundError" not in out.stderr
+    rec = json.loads(out.stdout)
+    assert rec["project"]["name"] == "known-oob" and rec["project"]["rating"] == "soon"
