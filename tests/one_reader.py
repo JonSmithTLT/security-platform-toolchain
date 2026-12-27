@@ -146,8 +146,17 @@ def options(after):
     return out
 
 
+def inside(value):
+    """The answers in a JSON value: itself, or parts of it, such as those of a list."""
+    if isinstance(value, dict) and value.get("schema") == "spt.answer/1":
+        yield value
+    elif isinstance(value, (dict, list)):
+        for part in value.values() if isinstance(value, dict) else value:
+            yield from inside(part)
+
+
 def kept(places):
-    """Every answer in these files and folders, with its file. One can be the whole file, or a line of it.
+    """Every answer in these files and folders, with its file. One can be the whole file, a part of it, or in a line of it.
 
     A file that names the form and has no answer, such as one that was cut off, comes with None."""
     for place in places:
@@ -165,11 +174,11 @@ def kept(places):
                     found = json.loads(part)
                 except ValueError:
                     continue
-                if isinstance(found, dict) and found.get("schema") == "spt.answer/1":
-                    yield file, found
+                for answer in inside(found):
+                    yield file, answer
                     answers += 1
-                    if part is text:
-                        break
+                if part is text:
+                    break
             if not answers:
                 yield file, None
 

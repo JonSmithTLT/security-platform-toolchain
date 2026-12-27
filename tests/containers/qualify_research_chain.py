@@ -142,9 +142,10 @@ def find_crash(image, project, work, frames):
         "analyze", "/sample/badge-asan.stripped", "--output", "/artifacts", "--project-dir", "/project", "--project-name", "badge")
     asked = [["open_program", {"program_path": "/badge-asan.stripped"}],
              ["at_address", {"frames": frames, "modules": [{"name": "badge-asan.stripped", "program_id": "HANDLE"}]}]]
-    replies = json.loads(run(*reader(
+    said = json.loads(run(*reader(
         image, f"{work}/project:/project:ro", f"{ROOT}/tests/containers/local_session.py:/run/ask.py:ro",
         options=("--entrypoint", "/opt/reader/bin/python")), "/run/ask.py", json.dumps(asked)))
+    replies = [answers.check(reply["answer"]) for reply in said]
     same("the reader's answers", [reply["status"] for reply in replies], ["ok", "ok"])
     program = project / "build/badge-asan"
     names, sites = symbols(program), calls(program)

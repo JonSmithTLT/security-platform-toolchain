@@ -523,7 +523,7 @@ def require(condition, label):
         raise SystemExit(f"Local project check failed for {label}")
 
 
-replies = json.loads((work / "local-replies.json").read_bytes())
+replies = [{"tool": reply["tool"], **reply["answer"]} for reply in json.loads((work / "local-replies.json").read_bytes())]
 # The program takes printf from the C library, which is not open.
 failed = [(reply["tool"], reply["gaps"], reply["error"]) for reply in replies
           if reply["status"] not in ("ok", "partial") or {gap["code"] for gap in reply["gaps"]} - {"LIBRARY_NOT_OPEN"}]
@@ -678,7 +678,7 @@ import sys
 from pathlib import Path
 
 work = Path(sys.argv[1])
-replies = json.loads((work / "replies.json").read_bytes())
+replies = [{"tool": reply["tool"], **reply["answer"]} for reply in json.loads((work / "replies.json").read_bytes())]
 # Some of these tools always say what their method cannot see, so an answer can be partial.
 failed = [(reply["tool"], reply["gaps"], reply["error"]) for reply in replies if reply["status"] not in ("ok", "partial")]
 if failed:

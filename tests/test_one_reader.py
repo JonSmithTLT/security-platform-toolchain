@@ -121,6 +121,8 @@ def test_the_command_does_not_pass_over_an_answer_that_was_cut_off(tmp_path):
     (tmp_path / "good.json").write_text(json.dumps(made("ok")))
     assert reads(tmp_path).returncode == 0
     assert reads(tmp_path, tmp_path / "nothing").returncode == 1
+    (tmp_path / "all.json").write_text(json.dumps([{"tool": "a", "answer": made("ok")}, {"tool": "b", "answer": made("empty")}]))
+    assert "empty     1" in reads(tmp_path).stdout
     (tmp_path / "job-report.json").write_text(json.dumps(made("ok"), indent=1)[:-20])
     done = reads(tmp_path)
     assert done.returncode == 1 and "job-report.json: not there, or cut off" in done.stdout
