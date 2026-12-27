@@ -849,17 +849,23 @@ class Host:
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     monkeypatch.setattr(qpw, "time", time)
-    made = []
+    made, places = [], []
 
     def make(**more):
-        with socket.create_server(("127.0.0.1", 0)) as free:
-            port = free.getsockname()[1]
-        made.append(Host(tmp_path, port, **more))
+        # The port stays taken, so nobody else gets it while the target is down. A connection to it is refused, and only
+        # a listener that also sets SO_REUSEADDR, as create_server does, can share it.
+        held = socket.socket()
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        held.bind(("127.0.0.1", 0))
+        places.append(held)
+        made.append(Host(tmp_path, held.getsockname()[1], **more))
         return made[-1]
 
     yield make
     for one in made:
         one.close()
+    for held in places:
+        held.close()
 
 
 def test_a_start_says_when_the_port_answered_and_which_start_it_was(host):
