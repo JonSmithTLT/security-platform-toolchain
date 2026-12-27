@@ -367,7 +367,7 @@ def test_a_reply_as_ghidra_sent_it():
     before = copy.deepcopy(recorded)
     assert pcode.read(recorded, LIBRARY, 2) == library("px_tune") == (
         [Access(0x100a64, P0, 4, 4, "write", False, True)],
-        [Address(0x100a5f, "passed", 0x100920, 0, P0, 44, False, True)])
+        [Address(0x100a5f, "passed", 0x100920, 0, P0, 44, False, True)], {})
     assert recorded == before
     sent = [op for block in recorded["basic_blocks"] for op in block["pcodes"]]
     short = [op for block in sample("px-o2")["px_tune"][0]["basic_blocks"] for op in block["pcodes"]]
@@ -442,7 +442,7 @@ def test_an_address_or_an_unknown_value():
         100410 reg:18:8 = MULTIEQUAL reg:18:8 reg:18:8
         100410 CALL ram:100500:8 reg:18:8
         100420 RETURN const:0:8"""
-    rows = read(text.format("INT_AND reg:30:8 const:fffffffffffffff0:8"), 2).addresses
+    rows = read(text.format("INT_AND reg:30:8 const:fffffff0:8"), 2).addresses
     assert places(rows) == [(P0, 16, True), (UNKNOWN, None, False)]
     assert {row[:4] for row in rows} == {(0x100410, "passed", 0x100500, 0)}
     # A null pointer is a plain number, and so not an address.
@@ -450,7 +450,7 @@ def test_an_address_or_an_unknown_value():
     # Nothing shows that a value that is only unknown is an address.
     only = read("""
         block 100400 100420
-        100400 reg:18:8 = INT_AND reg:30:8 const:fffffffffffffff0:8
+        100400 reg:18:8 = INT_AND reg:30:8 const:fffffff0:8
         100404 CALL ram:100500:8 reg:18:8
         100420 RETURN const:0:8""", 2)
     assert only.addresses == []
@@ -520,8 +520,28 @@ def test_sums_of_two_values():
         100420 RETURN const:0:8"""
     # A product is an index. A rounded value can be a pointer. So can an address plus a number.
     assert places(read(text.format("INT_MULT")).accesses) == [(P0, 0, True)]
-    assert places(read(text.format("INT_AND")).accesses) == [(P0, 0, False), (UNKNOWN, None, False)]
+    assert places(read(text.format("INT_AND")).accesses) == [(P0, 0, False), (P1, 0, False), (UNKNOWN, None, False)]
     assert places(read(text.format("INT_ADD")).accesses) == [(P0, -16, False), (P1, -16, False)]
+
+
+def test_how_far_apart_the_places_are():
+    # memset of one element of an array, as gcc writes it: the first and the last word, then the words between them.
+    result = read("""
+        block 100400 100420
+        100400 uniq:100:8 = INT_MULT reg:30:8 const:140:8
+        100404 uniq:200:8 = INT_ADD reg:38:8 uniq:100:8
+        100408 STORE const:1b1:4 uniq:200:8 const:0:8
+        10040c uniq:300:8 = INT_ADD uniq:200:8 const:8:8
+        100410 uniq:300:8 = INT_AND uniq:300:8 const:fffffffffffffff8:8
+        block 100421 100430
+        100421 uniq:400:8 = MULTIEQUAL uniq:300:8 uniq:500:8
+        100424 STORE const:1b1:4 uniq:400:8 const:0:8
+        100428 uniq:500:8 = PTRADD uniq:400:8 const:1:8 const:8:8
+        100430 CBRANCH ram:100421:8 reg:206:1
+        block 100432 100432
+        100432 RETURN const:0:8""", 2)
+    assert places(result.accesses) == [(P0, 0, True), (P0, 8, False), (UNKNOWN, None, False)]
+    assert result.steps == {(0x100408, P0, 0): 0x140, (0x100424, P0, 8): 8}
 
 
 def test_an_index_can_hold_a_part_of_the_offset():

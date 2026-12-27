@@ -482,7 +482,11 @@ A `read` or `write` with the method `reference` can also be one that the
 decompiled code leaves out, for example a value that is saved over a
 call.
 
-A pointer with more than 64 known places keeps 64 and has `others` set.
+A pointer with more than 64 known places keeps the first 64 and has `others`
+set, because the list is not complete. If a pointer can have several places,
+or others that are not known, it has no row for a write into memory that the
+program cannot write, such as a constant text. If all its known places are
+such memory, the write has no row at all.
 
 ## Fields behind a global pointer
 

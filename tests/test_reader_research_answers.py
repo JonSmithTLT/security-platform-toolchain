@@ -181,6 +181,98 @@ def test_the_memory_behind_a_pointer_without_a_type_is_asked_for_by_its_offset(m
     session(monkeypatch, work, app=app)
 
 
+def test_code_outside_functions_is_counted_and_not_listed(monkeypatch):
+    # Each of these instructions uses both halves of the global.
+    app = pair([("g_node", 16, "node")], pointers=[(0x2000, 0x5800, "WRITE"), *(
+        (0x3000 + at, place, "READ") for at in range(500) for place in (0x5800, 0x5804))])
+    app.segments[0] = code(".text", 0x2000, 0x2000)
+    about(app, 0x2000, "touch", "undefined touch(void)")
+    body(app, "00002000 ram:5800:4 = COPY const:1:4")
+
+    async def work(go, lab):
+        record = await go("field_accesses", field="0x5800", length=8)
+        assert seen(record, "function", "kind") == {("touch", "write")}
+        outside = [gap for gap in record["unknown"] if gap["reason"] == "no_function_at_address"]
+        assert [gap.get("address") for gap in outside] == [f"0x{0x3000 + at:x}" for at in range(19)] + [None]
+        assert outside[-1]["count"] == 481 and outside[-1]["subject"] == (
+            "481 more places up to 0x31f3, references with target 0x5800 and length 5 lists all")
+        listed = await go("references", target="0x5800", length=5)
+        assert listed["more"]["total"] == 1001
+    session(monkeypatch, work, app=app)
+
+
+def test_a_loop_that_can_go_over_the_field_is_a_row(monkeypatch):
+    # Behind g_state is an array of structs of 0x100 bytes, and rdi has the index.
+    index = ["00002000 uniq:100:8 = INT_MULT reg:38:8 const:100:8", "00002000 uniq:200:8 = INT_ADD ram:5000:8 uniq:100:8"]
+    app = pair([("g_state", 8, "undefined8")], pointers=[(0x2000, 0x5000, "READ"), (0x2100, 0x5000, "READ")])
+    app.segments[0] = code(".text", 0x2000, 0x2000)
+    for start, name in ((0x2000, "touch"), (0x2100, "other")):
+        about(app, start, name, f"undefined {name}(void)")
+    # g_state[i].0x10 = 7. No i leads to 0x18.
+    body(app, *index, "00002004 uniq:300:8 = INT_ADD uniq:200:8 const:10:8", "00002004 STORE const:1:8 uniq:300:8 const:7:4")
+    # A loop writes 0 to the words of g_state[i], from 0x8 on.
+    app.pcode["00002100"] = [
+        "block 00002100 00002104", *(line.replace("00002000", "00002100") for line in index),
+        "00002104 uniq:300:8 = INT_ADD uniq:200:8 const:8:8",
+        "block 00002106 00002110", "00002106 uniq:400:8 = MULTIEQUAL uniq:300:8 uniq:500:8",
+        "00002108 STORE const:1:8 uniq:400:8 const:0:8", "0000210c uniq:500:8 = PTRADD uniq:400:8 const:1:8 const:8:8",
+        "00002110 CBRANCH ram:2106:8 reg:206:1", "block 00002112 00002112", "00002112 RETURN const:0:8"]
+
+    async def work(go, lab):
+        record = await go("field_accesses", field="g_state->0x18", length=4)
+        assert seen(record, "function", "kind", "starts_at", "possible") == {("other", "write", "+0x8", True)}
+        assert record["rows"][0]["sites"] == ["00002108"]
+        # What starts behind the field does not reach it.
+        assert seen(await go("field_accesses", field="g_state->0x4", length=4), "function") == set()
+    session(monkeypatch, work, app=app)
+
+
+@pytest.mark.parametrize("lines", [
+    # g_state[i * 0x100 + j] = 0, and j is any number.
+    ["uniq:100:8 = INT_MULT reg:38:8 const:100:8", "uniq:200:8 = INT_ADD ram:5000:8 uniq:100:8",
+     "uniq:300:8 = INT_ZEXT reg:30:4", "uniq:400:8 = INT_ADD uniq:200:8 uniq:300:8", "STORE const:1:8 uniq:400:8 const:0:1"],
+    # *(i < 0 ? g_state + 4 : g_state + 8 + i * 8) = 0. Both places are at one instruction.
+    ["uniq:100:8 = INT_MULT reg:38:8 const:8:8", "uniq:200:8 = INT_ADD ram:5000:8 uniq:100:8",
+     "uniq:300:8 = INT_ADD uniq:200:8 const:8:8", "uniq:400:8 = INT_ADD ram:5000:8 const:4:8",
+     "uniq:500:8 = MULTIEQUAL uniq:300:8 uniq:400:8", "STORE const:1:8 uniq:500:8 const:0:4"]])
+def test_a_loop_that_may_go_over_the_field_is_at_least_counted(monkeypatch, lines):
+    app = pair([("g_state", 8, "undefined8")], pointers=[(0x2000, 0x5000, "READ")])
+    about(app, 0x2000, "touch", "undefined touch(void)")
+    body(app, *("00002000 " + line for line in lines))
+
+    async def work(go, lab):
+        record = await go("field_accesses", field="g_state->0x18", length=4)
+        counted = [gap for gap in record["unknown"] if gap["reason"] == "not_read"]
+        assert record["rows"] == [] and counted[0]["subject"] == (
+            "once, a loop or an index starts before the field, and it is not clear if it reaches the field: in touch")
+    session(monkeypatch, work, app=app)
+
+
+def test_a_loop_over_a_whole_struct_is_a_row_for_each_field_but_one_over_an_array_is_not(monkeypatch):
+    app = types(pair([("g_box", 32, "box")], pointers=[(0x2000, 0x5000, "DATA"), (0x2100, 0x5008, "DATA")]),
+                box=(32, [(0, 4, "int", "len"), (8, 16, "char[16]", "name"), (24, 8, "long", "seen")]))
+    app.segments[0] = code(".text", 0x2000, 0x2000)
+    for start, name, first in ((0x2000, "touch", 0x5000), (0x2100, "other", 0x5008)):
+        about(app, start, name, f"void {name}(void)")
+        app.pcode[f"{start:08x}"] = [
+            f"block {start:08x} {start:08x}", f"{start:08x} uniq:300:8 = PTRSUB const:0:8 const:{first:x}:8",
+            f"block {start + 6:08x} {start + 16:08x}", f"{start + 6:08x} uniq:400:8 = MULTIEQUAL uniq:300:8 uniq:500:8",
+            f"{start + 8:08x} STORE const:1:8 uniq:400:8 const:0:8",
+            f"{start + 12:08x} uniq:500:8 = PTRADD uniq:400:8 const:1:8 const:8:8",
+            f"{start + 16:08x} CBRANCH ram:{start + 6:x}:8 reg:206:1",
+            f"block {start + 18:08x} {start + 18:08x}", f"{start + 18:08x} RETURN const:0:8"]
+
+    async def work(go, lab):
+        record = await go("field_accesses", field="g_box.seen")
+        assert seen(record, "function", "path", "kind", "starts_at", "possible") == {
+            ("touch", "g_box.seen", "write", "0x5000", True)}
+    session(monkeypatch, work, app=app)
+
+    # Words over a text at the start are not a loop over that text.
+    app.layouts["box"] = (32, [(0, 16, "char[16]", "name"), (16, 4, "int", "len"), (24, 8, "long", "seen")])
+    session(monkeypatch, work, app=app)
+
+
 def test_memory_that_a_function_fills_before_it_saves_the_pointer_is_the_same_memory(monkeypatch):
     app = pair([("g_state", 8, "undefined8")], pointers=[(0x2004, 0x5000, "WRITE")])
     app.segments[0] = code(".text", 0x2000, 0x2000)

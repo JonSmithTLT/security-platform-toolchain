@@ -395,6 +395,35 @@ def test_each_level_and_section_of_a_function(monkeypatch):
     session(monkeypatch, work, app=noted)
 
 
+def test_a_list_that_is_cut_says_so(monkeypatch):
+    # 25 functions call the function log twelve times each, and all use one text.
+    calls = ["{0:x} LEA RDI, [0x3000] -> 3000 PARAM"] + [f"{{{at}:x}} CALL 0x00002000 -> 2000 UNCONDITIONAL_CALL" for at in range(1, 13)]
+    busy = program([("log", 0x2000, 0x10, "2000 RET"), *(
+        (f"user_{n:02}", start := 0x2100 + 0x40 * n, 0x40, "\n".join(calls).format(*range(start, start + 13)))
+        for n in range(25))], segments=[code(".text", 0x2000, 0x1000), block(".rodata", 0x3000, 0x100)],
+        strings=[(0x3000, "closed doors")])
+
+    def cut(record):
+        return [gap["subject"] for gap in record["unknown"] if gap["reason"] == "list_shortened"]
+
+    async def work(go, lab, _):
+        record = await go("read_function", functions=["log"])
+        assert len(record["rows"][0]["callers"]) == 10 and record["rows"][0]["caller_total"] == 25
+        assert gaps(record) == {("callers", "list_shortened")} and cut(record) == ["log: 10 of 25"]
+        record = await go("read_function", functions=["log"], detail="full")
+        assert len(record["rows"][0]["callers"]) == 25 and cut(record) == []
+        record = await go("find_string", query="closed")
+        assert len(record["rows"][0]["users"]) == 5 and cut(record) == ["string:00003000: 5 of 25"]
+        record = await go("find_string", query="closed", detail="full")
+        assert len(record["rows"][0]["users"]) == 25 and cut(record) == []
+        record = await go("calls", function="user_03", direction="callees")
+        assert len(record["rows"][0]["sites"]) == 5 and record["rows"][0]["site_count"] == 12
+        assert cut(record) == ["user_03 to log: 5 of 12"]
+        record = await go("calls", function="user_03", direction="callees", detail="full")
+        assert len(record["rows"][0]["sites"]) == 12 and cut(record) == []
+    session(monkeypatch, work, app=busy)
+
+
 def test_c_that_nobody_can_trust_comes_with_a_warning(monkeypatch):
     app_ = app()
     app_.notes.update(work={"late": True}, main={"body": [

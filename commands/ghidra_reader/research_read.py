@@ -12,13 +12,17 @@ from collections import Counter, defaultdict
 
 from . import trust
 from .config import require
-from .research import CURSOR, LATER, PROGRAMS, Tool, page, place, row
+from .research import CANDIDATES, CURSOR, LATER, PROGRAMS, Tool, page, place, row
 from .research_find import _asked, _block, _detail, _exports, _ground, _left_out, _listed, _look_up, _named, _text
 from .research_routes import MAX_ADDRESSES, MAX_BYTES, MAX_FUNCTIONS, Reply
 from .responses import _NUMBER, _POSITIVE, _TEXT, _optional
 from .routes import HANDLE
 
 
+# The callers and callees that read_function names without detail full.
+NEAR = 10
+# The users or places in one row, without and with detail full.
+FEW, FULL = 5, 100
 # The most lines of one page of read_function.
 LINES = 400
 ROWS = 50
@@ -353,7 +357,7 @@ async def _resolved(call, handle, text):
             call.unknown.append(gap)
     return item, [{"program": label, **({"address": other["address_full"]} if "address_space" in other else
                                         call.identity(handle, "function", other)), "name": other["name"]}
-                  for other in candidates]
+                  for other in call.first(candidates, CANDIDATES, "candidates", text, label)]
 
 
 def _side(call, prefix, handle, item):
@@ -411,6 +415,7 @@ async def _calls(call, *, program_id, function, direction, max_depth=None, reach
         # The caller holds the call, so its program is that of the row.
         origin, target = (other or node, node) if up else (node, other or node)
         sites = [f"{site:08x}" for site in sorted(edge["sites"])]
+        most = FULL if detail == "full" else FEW
         kinds[kind] += 1
         rows.append({
             "program": await call.program(origin[0]), "depth": edge["depth"], "kind": kind,
@@ -418,9 +423,13 @@ async def _calls(call, *, program_id, function, direction, max_depth=None, reach
             **({} if target[0] == origin[0] else {"callee_program": await call.program(target[0])}),
             **({"via": via} if via else {}), **({"instruction": text} if text else {}),
             **({"block": _block(await call.blocks(origin[0]), min(edge["sites"]))["name"]} if up and not other else {}),
-            **({} if detail == "brief" or not sites else {"sites": sites if detail == "full" else sites[:1]}),
+            **({} if detail == "brief" or not sites else {"sites": sites[:most]}),
             **({"site_count": len(sites)} if len(sites) > 1 else {})})
     shown, more = page("calls", asked, rows, ROWS, call.unfinished)
+    for item in shown:
+        if "sites" in item and item.get("site_count", 1) > len(item["sites"]):
+            call.shortened("call_sites", len(item["sites"]), item["site_count"],
+                           f"{item.get('caller', 'data')} to {item.get('callee', 'a pointer')}", item["program"])
     searched = [{"program": await call.program(handle)} for handle in list(call.touched)]
     searched[0].update(functions=len(items), depth=depth, edges=dict(kinds), not_followed=len(level),
                        **({"not_found": absent} if absent else {}))
@@ -612,7 +621,7 @@ async def _read_function(call, *, program_id, functions, sections=None, match=No
             if section in sections:
                 near_by = await _neighbours(call, program_id, item, up)
                 about[f"{section[:-1]}_total"] = len(near_by)
-                lines += [[number, section, other] for other in (near_by if detail == "full" else near_by[:10])]
+                lines += [[number, section, other] for other in (near_by if detail == "full" else near_by[:NEAR])]
         if "variables" in sections:
             lines += [[number, "variables", {key: one[key] for key in ("name", "type", "storage") if one.get(key)}]
                       for one in {(one["name"], one["type"]): one
@@ -660,6 +669,10 @@ async def _read_function(call, *, program_id, functions, sections=None, match=No
             part["text"].append(value)
         else:
             item.setdefault(section, []).append(value)
+    for number, item in rows.items() if detail != "full" else ():
+        for section in sections:
+            if (total := item.get(f"{section[:-1]}_total", 0)) > NEAR:
+                call.shortened(section, NEAR, total, heads[number]["name"], label)
     for item in rows.values():
         for section in ("c", "disassembly"):
             if section in item:
@@ -717,7 +730,7 @@ async def _references(call, *, program_id, target, length=None, detail="standard
         elif named:
             call.miss("target", "ambiguous_name", subject=target, program=label)
             candidates = [{"program": label, **call.identity(program_id, "global", item), "name": item["label"]}
-                          for item in named]
+                          for item in call.first(named, CANDIDATES, "candidates", target, label)]
     if start is None and not candidates:
         item, candidates = await _resolved(call, program_id, target)
         start = item and _entry(item)
@@ -921,9 +934,10 @@ async def _find_string(call, *, program_ids, query, mode="contains", ignore_case
                 users.setdefault(_entry(user), _named(call, handle, user))
         tables = [one["from_address"] for one in refs if "from_function" not in one]
         shown["user_total"] = len(users)
-        shown["users"] = list(users.values())[:None if detail == "full" else 5]
+        most, name = FULL if detail == "full" else FEW, shown.get("id") or f"0x{start:x}"
+        shown["users"] = call.first(list(users.values()), most, "users", name, shown["program"])
         if tables:
-            shown["data_references"] = tables[:None if detail == "full" else 5]
+            shown["data_references"] = call.first(tables, most, "data_references", name, shown["program"])
         return shown
 
     asked = _asked(cursor, program_ids=program_ids, query=query, mode=mode, ignore_case=ignore_case, detail=detail)

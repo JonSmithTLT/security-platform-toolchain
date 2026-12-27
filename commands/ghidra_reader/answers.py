@@ -31,6 +31,7 @@ WHY = {
     "upstream_error": "Ghidra reported a failure.",
     "response_too_large": "The answer of Ghidra was too large.",
     "match_limit": "There are more than this tool follows.",
+    "list_shortened": "Only the first are in the list.",
     "block_too_large": "The memory block is too large for this search. A larger --heap-mb helps.",
     "split_body": "The function has several parts, and only one was read.",
     "decompile_failed": "Ghidra could not turn the code into C.",
@@ -60,6 +61,23 @@ WHY = {
     "external_library": "Its code is in another library.",
     "newer_revision": "Somebody saved a newer revision or moved the program, so it was left out. Close it, and open what browse shows.",
 }
+# How to get the rest of a list that Call.first() made shorter, by what the list has.
+REST = {
+    "callers": "Ask with detail full for all.",
+    "callees": "Ask with detail full for all.",
+    "users": "detail full gives up to 100. references with the id or address of the string gives all.",
+    "data_references": "detail full gives up to 100. references with the id or address of the string gives all.",
+    "call_sites": "detail full gives up to 100. references with the called function gives all. For a call through a pointer, the "
+                  "disassembly of the caller has all.",
+    "access_sites": "The disassembly of the function has all.",
+    "could_be": "find_type and find_global show which globals have this type.",
+    "held_in": "references with the address gives all.",
+    "members": "Ask for a part of the member's name, or for its value.",
+    "globals": "find_global with the name of the type gives all.",
+    "candidates": "Ask with the id or the address, or look for the name with find_function or find_global.",
+}
+# How many entries of one gap data.unknown has.
+UNKNOWN = 100
 MESSAGES = {
     "UNKNOWN_TOOL": "This server has no such tool.",
     "NAME_MISMATCH": "The function has another name than expected, so nothing was read. Compare the program with the one you mean.",
@@ -91,7 +109,7 @@ def _place(item):
 
 def _exact(item):
     """Whether this item is one place. "35 accesses of ..." and a whole program can stand for many."""
-    return "address" in item and "subject" not in item or "subject" in item and not re.match(
+    return "count" in item or "address" in item and "subject" not in item or "subject" in item and not re.match(
         r"(?:more than )?[0-9,]+ [a-z]{3}", item["subject"])
 
 
@@ -103,8 +121,9 @@ def _gaps(unknown):
     gaps = []
     for (reason, fact), items in groups.items():
         where = [place for item in items if (place := _place(item))]
-        gaps.append(answer.gap(reason.upper(), f"Not complete: {fact}. {WHY[reason]}", at=where or None,
-                               count=len(where) if all(map(_exact, items)) else None))
+        gaps.append(answer.gap(reason.upper(), f"Not complete: {fact}. {WHY[reason]}" + (
+            f" {REST[fact]}" if reason == "list_shortened" else ""), at=where or None,
+                               count=sum(item.get("count", 1) for item in items if _place(item)) if all(map(_exact, items)) else None))
         if any("untrusted_text" in item for item in items):
             gaps[-1]["untrusted_text"] = True
     return gaps
@@ -121,8 +140,14 @@ def _researched(record):
     """The parts of an answer of a research tool. What it repeats of the question is left out."""
     data = {key: value for key, value in record.items() if key not in ("query", "basis", "answer", "unknown", "more")}
     gaps, following = _absent(record["searched"]) + _gaps(record["unknown"]), None
-    if any(count > answer.MAX_PLACES for count in Counter((item["reason"], item["fact"]) for item in record["unknown"]).values()):
-        data["unknown"] = record["unknown"]   # The gaps name only the first places.
+    seen, kept = Counter(), []
+    for item in record["unknown"]:
+        seen[item["reason"], item["fact"]] += 1
+        kept += [item] if seen[item["reason"], item["fact"]] <= UNKNOWN else []
+    if max(seen.values(), default=0) > answer.MAX_PLACES:
+        data["unknown"] = kept   # The gaps name only the first places.
+        if len(kept) < len(record["unknown"]):
+            data["unknown_total"] = len(record["unknown"])
     if (more := record.get("more")) is not None:
         data.update(total=more["total"], returned=more["returned"])
         following = more["next"]["arguments"]
@@ -198,7 +223,8 @@ def schema(tool):
             data = deepcopy(research.strict_schema(tool, local)["properties"]["records"]["items"])
             for key in ("query", "basis", "answer", "more"):
                 data["properties"].pop(key)
-            data["properties"].update(total={"type": ["integer", "null"], "minimum": 1}, returned={"type": "integer", "minimum": 0})
+            data["properties"].update(total={"type": ["integer", "null"], "minimum": 1}, returned={"type": "integer", "minimum": 0},
+                                      unknown_total={"type": "integer", "minimum": 1})
         else:
             whole = responses.output_schema(tool, local)["properties"]
             data = {"type": "object", "required": ["source", "rows"], "properties": {
