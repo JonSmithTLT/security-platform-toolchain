@@ -27,5 +27,5 @@ For rootless Podman, set `export FRONTEND_ENGINE=podman` before running
 the four targets. Run the fetch again after changing either input or the
 Dockerfile. See the [cache refresh guide](../../docs/tasks/frontend-packages.md#updating-the-cache).
 
-Which packages it has, and how to change them:
-[the npm packages of the frontend image](../../docs/tasks/frontend-packages.md).
+[Which packages it has, and what each is for](../../docs/tasks/frontend-choose-packages.md).
+[How to change them](../../docs/tasks/frontend-packages.md).

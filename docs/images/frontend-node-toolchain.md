@@ -77,7 +77,8 @@ docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
 
 **Without internet, your app can use only the packages and versions in the
 image.** npm finds them through the lockfile, so start your app from the two
-files that came with it. In the repository folder:
+files that came with it. [Which package to use for what](../tasks/frontend-choose-packages.md)
+lists them all. In the repository folder:
 
 ```bash
 mkdir -p MY_APP
@@ -132,7 +133,8 @@ before. Your files, `node_modules` included, belong to you.
 ## More
 
 - [Work on a web app every day](../tasks/frontend-develop.md), and move it to newer packages
-- [What is in it](../tasks/frontend-packages.md), and how to update the packages
+- [Which package to use for what](../tasks/frontend-choose-packages.md), with versions and examples
+- [How to update the packages](../tasks/frontend-packages.md)
 - [Move and check it as a verified delivery](../tasks/frontend-build.md)
 - [Test the app in a browser](frontend-browser.md)
 - [The recipe](../../images/frontend-node-toolchain/README.md)

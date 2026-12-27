@@ -6,17 +6,8 @@ which packages it has, how to build the cache, and how to change it.
 
 ## What is in it
 
-`requirements/frontend/package.json` names the packages:
-
-- React, Vite, TypeScript, React Router
-- OpenAPI-generated types and typed fetch
-- React Query and Zod
-- Tailwind, CVA, Radix primitives, lucide
-- command palette, toasts, resizable panes, virtualized lists
-- TanStack Table, React Flow, dagre, Recharts
-- forms, markdown/JSON/code artifact viewers, CSV/YAML helpers
-- Vitest, Testing Library, MSW, ESLint, Prettier
-- Playwright. Its browsers are in the [browser image](../images/frontend-browser.md)
+[Which package to use for what](frontend-choose-packages.md) lists every package with its version, its use and an
+example. `requirements/frontend/package.json` names them, and `package-lock.json` has the exact versions.
 
 The checks install with npm. `pnpm` is in the cache too, but nothing here tests it.
 
@@ -89,6 +80,9 @@ manifest constraints, run `npm update postcss --package-lock-only --ignore-scrip
 Review the entire diff, including transitive and major version changes.
 A wildcard permits a major update. Return to the repository root and run the
 build and offline checks before submitting the lockfile.
+
+Then run `python3.12 scripts/package_guides.py --write`. It writes the new versions into the
+[package guide](frontend-choose-packages.md) and names each package that has no line there yet.
 
 Read the actual Node version, lockfile SHA-256 and package count from
 `frontend-npm-manifest.json`. It describes the current lockfile only. The count includes optional packages for

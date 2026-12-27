@@ -87,6 +87,13 @@ Images differ, so these may change:
   command output and code comments too.
 - A limit of a tool goes in its page, not in the summary that a run prints.
 
+## When a package changes
+
+The guides for the packages of the [frontend image](../tasks/frontend-choose-packages.md) and the
+[search image](../tasks/python-packages.md) have one line for each package, with its version. The unit tests fail when a
+package has no line, or another version there. `python3.12 scripts/package_guides.py --write` writes the versions of
+the lockfiles into both. What a package is for, you write yourself.
+
 ## When a page changes
 
 A change to a command, a default, an exit code or a message changes its page in
