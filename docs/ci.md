@@ -89,7 +89,7 @@ through a build, a replay, the bug store, a Ghidra export and the search. Then t
 [sample site](../examples/results-site/README.md), and Chromium writes down what a person sees there.
 
 What is right comes from `nm`, `objdump`, the source text and the table of planted bugs. The check compares four things
-with it: the export's SQLite file, the bug store, the answers of the site, and the page. A bug's title, how soon to act and
+with it: the export's SQLite file, the bug store, the answers of the site, and the page. A bug's title, its sentence and
 how easy it is are only compared between the store and the page. Then the check measures one bug, merges two and gives one
 another verdict, and the site has to get those changes and nothing else. Last, it stops the search
 server, and the page has to say so instead of showing nothing.

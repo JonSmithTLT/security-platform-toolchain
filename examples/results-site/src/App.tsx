@@ -102,7 +102,7 @@ function BugPage({ id, version }: { id: string; version: number }) {
   if (!shown) return <p className="wait">Asking SPT…</p>;
   if (!shown.bug) return <Missing problem={{ code: "NO_BUG", message: shown.failed }} />;
   const bug = shown.bug;
-  const { what, scores, so_what, not_known, triage } = bug.record;
+  const { what, scores, so_what, not_known, triage, reachability } = bug.record;
   const memory = what.memory;
   return (
     <article data-bug={bug.key} aria-busy={shown.version !== version}>
@@ -124,7 +124,15 @@ function BugPage({ id, version }: { id: string; version: number }) {
             <Pips name="How bad" scale={scores.bad} /> {scores.bad.why}
           </p>
           <p data-show="easy">
-            <Pips name="How easy" scale={scores.easy} /> {scores.easy.why}
+            {/* Nobody checked who can reach this, so the number in the record says nothing yet. */}
+            {reachability.verdict === "unknown" ? (
+              <span className="pips">
+                <span className="pips-name">How easy</span> <b>not yet known</b>
+              </span>
+            ) : (
+              <Pips name="How easy" scale={scores.easy} />
+            )}{" "}
+            {scores.easy.why}
           </p>
         </div>
       </header>

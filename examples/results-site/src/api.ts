@@ -45,6 +45,7 @@ export type Bug = {
       source: string | null;
     };
     triage: { found_by: string };
+    reachability: { verdict: string };
     scores: { bad: Scale; easy: Scale };
     so_what: { haste: Haste; line: string };
     not_known: Gap[];

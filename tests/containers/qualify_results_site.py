@@ -7,8 +7,8 @@ the search server gets the export, the source and a document. Then the frontend 
 runs its server, and Chromium in the browser image writes down what a person sees there.
 
 What is right comes from nm, objdump, the source text and the table CASES below. Four things are compared with it: the
-SQLite file of the export, the bug store, the answers of the site's server, and the page. Only the title of a bug, how soon
-to act and how easy it is are SPT's own words, so the page is compared with the store there. The bugs then change in the
+SQLite file of the export, the bug store, the answers of the site's server, and the page. Only the title of a bug, its
+sentence and how easy it is are SPT's own words, so the page is compared with the store there. The bugs then change in the
 store, and the site has to get only the changes. At the end the search server stops, and the page has to say so.
 
 Run as a normal user who may use Docker, on a disposable Linux host with binutils and the packages of
@@ -193,6 +193,8 @@ def check_store(store):
         same(f"the bug of {name} in the store", {"kind": what["kind"], "bad": bad["score"], "basis": bad["basis"], "function": what["function"],
              "place": f"{what['location']['file']}:{what['location']['line_start']}"}, right(name))
         same(f"the memory that {name} asks for", (what["memory"] or {}).get("requested_bytes"), HUGE if name == "photo-huge" else None)
+        # The rule of the guide, as long as nobody checked who can reach the bug.
+        same(f"the verdict on {name} in the store", bug["so_what"]["haste"], "soon" if right(name)["bad"] >= 2 else "normal")
         matched = store.ask("match", "--crash-key", f"{CRASH_KEY}:{what['crash_key']['value']}")
         same(f"the bug with the crash key of {name}", matched["data"]["finding"], key)
     print(f"PASS bug store: {len(rows)} bugs, each once, with the right kind, function, line and score")
@@ -266,7 +268,7 @@ class Site:
 
 
 def bug_on_page(page, name, inputs, project, commit_lines, store, **changed):
-    """One bug page against the table, the source and nm. Only the title, the verdict and how easy it is are compared with the store."""
+    """One bug page against the table, the source and nm. The title, the verdict and how easy it is are compared with the store."""
     bug = store.ask("get", store.keys[name])["data"]
     same(f"the verdict on {name}", [page["title"], page["haste"], page["so-what"]],
          [[bug["what"]["title"]], [bug["so_what"]["haste"]], [bug["so_what"]["line"]]])
@@ -278,7 +280,8 @@ def bug_on_page(page, name, inputs, project, commit_lines, store, **changed):
     bad, = page["bad"]
     require(bad.startswith(f"How bad{wanted['bad']}/3" + ("guess" if wanted["basis"] == "guess" else " ")), f"how bad {name} is: {bad}")
     easy, = page["easy"]
-    require(easy.startswith(f"How easy{bug['scores']['easy']['score']}/3"), f"how easy {name} is: {easy}")
+    known = bug["reachability"]["verdict"] != "unknown"
+    require(easy.startswith(f"How easy{bug['scores']['easy']['score']}/3" if known else "How easy not yet known "), f"how easy {name} is: {easy}")
     if name == "photo-huge":
         require(page["memory"][0].startswith(f"Asks for {HUGE >> 20} MiB."), f"the memory on the page: {page['memory']}")
     else:
@@ -354,11 +357,12 @@ def check_changes(site, store, findings, results, project, work):
     kept, gone = store.keys["sender-long"], store.keys["receiver-long"]
     store.ask("merge", gone, "--into", kept, "--who", "chain", "--why", "one mistake in copy_name")
 
-    # Every verdict here is "normal", because nothing in this test says who can reach a bug. A page that always said
-    # so would pass. So one record gets another verdict by hand, and has to come first with it.
+    # Nothing in this test says who can reach a bug, so the worst bugs have the highest verdict, and no "how easy" is known.
+    # A page that sorted only by "how bad" would pass. So one record gets other answers by hand, and has to come first with them.
     urgent = store.keys["weights-short"]
     changed = store.ask("get", urgent)["data"]
     changed["so_what"].update(haste="emergency", line="Written by hand for this check.")
+    changed["reachability"]["verdict"] = "reached"
     changed["scores"]["easy"].update(score=3, why="written by hand", basis="asked")
     (work / "store/urgent.json").write_text(json.dumps(changed), encoding="utf-8")
     store.ask("put", "/store/urgent.json", "--who", "chain", "--why", "another verdict")
