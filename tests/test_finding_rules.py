@@ -260,6 +260,7 @@ def test_expired_accept_lapses_and_is_shown(tmp_path):
 name = "stale"
 match.crash_key = "deadbeefdeadbeef"
 accept = true
+rating = "none"
 reason_kind = "intentional"
 reason = "was intentional"
 who = "a"
@@ -269,6 +270,8 @@ until = 2026-06-01
     project, gaps = fr.apply_rules(record(), rules, fr.Facts(record()), today=datetime.date(2026, 12, 27))
     assert project is not None and project["accepted"] is False and project["accept_expired"] is True
     assert any(g["code"] == "ACCEPT_EXPIRED" for g in gaps)
+    # The expired accept's OWN rating is stale and must not stand (the accept no longer holds).
+    assert project["rating"] is None
 
 
 def test_accept_within_until_holds(tmp_path):

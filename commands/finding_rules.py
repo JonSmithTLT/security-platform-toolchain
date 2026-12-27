@@ -469,9 +469,10 @@ def apply_rules(record: dict[str, Any], rules: list[Rule], facts: Facts, *,
                                     "accepted. Scope the rule with match.access to accept one and not the other"})
 
     # A rating from any matched rule stands, so a team's rating never vanishes without a word. The one
-    # exception is the accept rule's OWN rating when that accept was escalated (shown despite): its rating
-    # went with the accept that no longer holds, so it is dropped - but another rule's rating still stands.
-    rating_rule = next((r for r, _ in matched if r.rating and not (shown_despite_accept and r is accept_rule)), None)
+    # exception is the accept rule's OWN rating when that accept no longer holds - escalated (shown despite)
+    # or expired: its rating went with the accept, so it is dropped. Another rule's rating still stands.
+    accept_void = shown_despite_accept or expired
+    rating_rule = next((r for r, _ in matched if r.rating and not (accept_void and r is accept_rule)), None)
     source = accept_rule or primary
     # The run is kept going past this crash only if an accept that actually held asked for it, or some
     # non-accept rule did. A refused accept (shown-despite / expired) does not keep the run going, so accept
