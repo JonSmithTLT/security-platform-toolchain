@@ -3,12 +3,17 @@
 
     python3.12 tests/containers/qualify_reachability.py --work-dir FOLDER [--cc clang]
 
-It builds a small program two ways -- with the risky reader and without it -- and replays two saved inputs through
-each, so that all three verdicts appear against a known-right answer:
+It builds a label library, a harness that calls it as a fuzzer does, and programs that use the library in their own way.
+The harness crashes on two saved inputs, and its logs are the original reports. Each program then gets the same input,
+and its crash must be told apart from the original one:
 
-  * the crash input, full build      -> reached
-  * a clean input, full build        -> no_path_found
-  * the crash input, trimmed build   -> not_in_build (the reader is not linked in)
+  * the same bug, deep in the library or right at its door -> reached
+  * another bug of the program on the way there            -> different_crash
+  * another line of the same function, or no debug symbols -> crash_unconfirmed
+  * a program that refuses the input                       -> no_path_found
+
+A second small program is built with a risky reader and without it, for not_in_build and for the cases that must never
+be taken for it.
 
 It leaves the project in the folder, so the commands of docs/tasks/reachability.md can be tried on it. This needs a
 Clang with AddressSanitizer; it does not need Docker or any SPT image, because the check runs the program directly.
@@ -117,6 +122,123 @@ int main(int argc, char **argv) {
 """
 
 
+# A sheet has room for four labels. The library trusts the count in the input, and so does its footer check.
+LABELS_C = r"""
+#include <stdlib.h>
+#include <string.h>
+__attribute__((noinline)) static int copy_labels(unsigned char *sheet, const unsigned char *d, int count) {
+    for (int i = 0; i < count; i++)
+        sheet[i] = d[2 + i % 8];
+    return sheet[0];
+}
+__attribute__((noinline)) static int read_sheet(const unsigned char *d) {
+    unsigned char *sheet = malloc(4);
+    int r = copy_labels(sheet, d, d[1]);
+    free(sheet);
+    return r + 1;
+}
+__attribute__((noinline)) int print_labels(const unsigned char *d) { return read_sheet(d) + 1; }
+__attribute__((noinline)) int check_footer(const unsigned char *d) {
+    unsigned char *footer = calloc(4, 1);
+    int r = footer[d[1]];
+    free(footer);
+    return r + 1;
+}
+"""
+
+# 'L' prints labels and 'F' checks a footer. The harness calls the library right away.
+HARNESS_C = r"""
+#include <stdio.h>
+int print_labels(const unsigned char *);
+int check_footer(const unsigned char *);
+int main(int argc, char **argv) {
+    unsigned char d[64] = {0};
+    FILE *f = fopen(argv[1], "rb");
+    if (!f || !fread(d, 1, sizeof d, f)) return 2;
+    fclose(f);
+    return (d[0] == 'F' ? check_footer(d) : print_labels(d)) == 12345;
+}
+"""
+
+# The program has functions of its own around the same calls. TITLE_BUG is a mistake that only the program has, and
+# LIMIT is a check that turns the input away.
+OFFICE_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+int print_labels(const unsigned char *);
+int check_footer(const unsigned char *);
+__attribute__((noinline)) static int read_title(const unsigned char *d) {
+    unsigned char *title = calloc(4, 1);
+    volatile int r = title[d[1]];
+    free(title);
+    return r + 1;
+}
+__attribute__((noinline)) static int run_job(const unsigned char *d) {
+#ifdef TITLE_BUG
+    if (read_title(d) == 12345) return 3;
+#endif
+#ifdef LIMIT
+    if (d[1] > 4) return 0;
+#endif
+    return (d[0] == 'F' ? check_footer(d) : print_labels(d)) + 1;
+}
+int main(int argc, char **argv) {
+    unsigned char d[64] = {0};
+    FILE *f = fopen(argv[1], "rb");
+    if (!f || !fread(d, 1, sizeof d, f)) return 2;
+    fclose(f);
+    return run_job(d) == 12345;
+}
+"""
+
+
+def build_labels(work, cc, name, program, *flags, debug=True, added=""):
+    """added is text at the top of the library's source, as a newer version has."""
+    for file_name, text in (("labels.c", added + LABELS_C), ("harness.c", HARNESS_C), ("office.c", OFFICE_C)):
+        (work / file_name).write_text(text, encoding="utf-8")
+    subprocess.run([cc, *(["-g"] if debug else ["-s"]), "-O1", "-w", "-fsanitize=address", *flags, program, "labels.c",
+                    "-o", name], check=True, cwd=work)
+    return work / name
+
+
+def compare_crashes(work, cc):
+    """Each program against the crash of the harness on the same input. Return whether all answers were right."""
+    print("-- the original crash and the program's " + "-" * 35)
+    cases = work / "cases"
+    harness = build_labels(work, cc, "harness", "harness.c")
+    logs = {}
+    for name, data in (("labels.bin", b"L\x05ABCDEFGH"), ("footer.bin", b"F\x05ABCDEFGH")):
+        (cases / name).write_bytes(data)
+        logs[name] = work / f"{name}.log"
+        with open(logs[name], "wb") as log:
+            subprocess.run([harness, cases / name], stdout=log, stderr=log, check=False)
+    office = build_labels(work, cc, "office", "office.c")
+    title = build_labels(work, cc, "office-title", "office.c", "-DTITLE_BUG")
+    newer = build_labels(work, cc, "office-newer", "office.c", added="/* a newer version */\n\n")
+    limit = build_labels(work, cc, "office-limit", "office.c", "-DLIMIT")
+    plain = build_labels(work, cc, "office-stripped", "office.c", debug=False)
+    good = True
+    for label, name, program, original, verdict, function in (
+        ("deep in the library", "labels.bin", office, "labels.bin", "reached", "copy_labels"),
+        ("called by the program itself", "footer.bin", office, "footer.bin", "reached", "check_footer"),
+        ("another bug comes first", "labels.bin", title, "labels.bin", "different_crash", "read_title"),
+        ("the original is about another bug", "footer.bin", office, "labels.bin", "different_crash", "check_footer"),
+        ("another line of the function", "labels.bin", newer, "labels.bin", "crash_unconfirmed", "copy_labels"),
+        ("a program without symbols", "labels.bin", plain, "labels.bin", "crash_unconfirmed", None),
+        ("no original report", "labels.bin", office, None, "crash_unconfirmed", "copy_labels"),
+        ("the program refuses it", "labels.bin", limit, "labels.bin", "no_path_found", None),
+    ):
+        # The typed name is wrong on purpose: it must never appear as something that was seen.
+        found = run_check(work, cases / name, program, None, work / "out-compare", symbol="typed_by_a_person",
+                          original=logs[original] if original else None)["data"]["findings"][0]
+        block = found["reachability"]
+        right = block["verdict"] == verdict and block["library_function"] == function and bool(block["paths"]) == (verdict == "reached")
+        good &= right
+        print(f"  {'OK ' if right else 'BAD'}  {label}: {block['verdict']}"
+              + ("" if right else f", {block['library_function']}, {block['comparison']} (expected {verdict}, {function})"))
+    return good
+
+
 def build(work, cc, name, risky):
     source = work / "app.c"
     source.write_text(APP_C, encoding="utf-8")
@@ -189,11 +311,12 @@ def build_stripped_versioned(work, cc):
     return binary
 
 
-def run_check(work, cases, program, built_symbol, output, symbol="risky_reader", recipe=None):
+def run_check(work, cases, program, built_symbol, output, symbol="risky_reader", recipe=None, original=None):
     recipe = recipe or f"{program} {{input}}"
     command = [sys.executable, "-I", "-B", str(ROOT / "scripts" / "reachability.py"),
                "--cases", str(cases), "--run", recipe, "--program", str(program),
-               "--built-symbol", built_symbol, "--symbol", symbol,
+               "--symbol", symbol, *(["--built-symbol", built_symbol] if built_symbol else []),
+               *(["--original", str(original)] if original else []),
                "--timeout", "15", "--max-allocation-mb", "256", "--output", str(output), "--json"]
     done = subprocess.run(command, capture_output=True, text=True)
     if done.returncode not in (0, 1):
@@ -230,7 +353,11 @@ def main(argv=None):
     trimmed = build(work, args.cc, "app-trimmed", risky=False)
 
     expected = []
-    full_crash = run_check(work, cases / "reach.bin", full, "risky_registered", work / "out-full-reach")
+    # The first run has nothing to compare with. Its own log is then the original report of the second.
+    first = run_check(work, cases / "reach.bin", full, "risky_registered", work / "out-full-first")
+    expected.append(("reach.bin, full build, no original", verdict_of(first, "reach.bin"), "crash_unconfirmed"))
+    full_crash = run_check(work, cases / "reach.bin", full, "risky_registered", work / "out-full-reach",
+                           original=work / "out-full-first/logs/0001.log")
     expected.append(("reach.bin, full build", verdict_of(full_crash, "reach.bin"), "reached"))
     full_clean = run_check(work, cases / "clean.bin", full, "risky_registered", work / "out-full-clean")
     expected.append(("clean.bin, full build", verdict_of(full_clean, "clean.bin"), "no_path_found"))
@@ -248,6 +375,8 @@ def main(argv=None):
     if reached["verdict"] == "reached" and not reached["consumer_stack"]:
         print("  BAD  reached but no consumer stack was captured")
         bad = True
+
+    bad |= not compare_crashes(work, args.cc)
 
     # A genuine crash with no sanitizer report must be flagged, not reported as a reassuring clean miss.
     print("-- false-negative guards " + "-" * 50)

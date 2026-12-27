@@ -372,6 +372,13 @@ def test_without_symbols_every_use_has_an_address():
     blocks = [{"start": "00401000", "end": "00401795", "loaded": True, "execute": True},
               {"start": "00402000", "end": "00408047", "loaded": True, "execute": False}]
     rows = join(records, blocks=blocks)
+    # The linker of Rocky 8 puts constants into the segment of the code.
+    constants = dict(blocks[1], name=".rodata", execute=True)
+    assert join(records, blocks=[blocks[0], constants]) == rows
+    # With a function in it, or under another name, it is code.
+    inside = dict(next(record for record in records if record["kind"] == "function"), id="function:00407000", memory=None)
+    code = join(records, blocks=[blocks[0], dict(constants, name=".text")])
+    assert len(code) < len(rows) and join([*records, inside], blocks=[blocks[0], constants]) == code
     known = join(load("compiled-gcc.jsonl"))
     entries = {row["function"]: row["function_name"] for row in known}
     # Where Ghidra has no data, the row has an address and no global.

@@ -145,6 +145,23 @@ def test_the_typed_question_and_the_review_set_things_apart(machine, answers, ca
     assert "  Jobs      - Build and test C or C++\n            - Fuzz a network protocol\n" in shown
 
 
+def test_the_list_gets_all_that_was_said_above_it(machine, answers, monkeypatch, capfd):
+    seen = []
+
+    def pick(items, enter, above):
+        capfd.readouterr()
+        above()
+        seen.append(capfd.readouterr().out)
+
+    monkeypatch.setattr(first_run, "SAID", [])
+    monkeypatch.setattr(first_run.terminal_ui, "styled", lambda stream=None: True)
+    monkeypatch.setattr(first_run.terminal_ui, "can_pick", lambda count: True)
+    monkeypatch.setattr(first_run.terminal_ui, "pick", pick)
+    assert first_run.main([]) == 130
+    for part in ("Security Platform Toolchain", "THIS MACHINE", "Linux x86-64", "Docker 29.0", "What do you want to do?"):
+        assert seen[0].count(part) == 1
+
+
 def test_a_mistyped_folder_is_asked_for_again(machine, answers, tmp_path, capfd):
     (tmp_path / "home/code/app/.git").mkdir(parents=True)
     answers += [str(tmp_path / "gone"), str(tmp_path / "home/code/app"), ""]
