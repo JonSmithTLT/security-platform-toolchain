@@ -619,7 +619,8 @@ def carry_out(target, other, now, asked):
         switch(target, other, now, asked, strict=True)
         say("  Trying the example of each image, a minute or two")
         # Real servers have answered already, and the example of `search` would start two more, on ports that can be taken.
-        try_examples([name for name in now["versions"][target]["latest"] if name != "search" or not asked])
+        try_examples([name for name in now["versions"][target]["latest"] if name != "search" or not asked
+                      or image_of(settings(), "SPT_MCP_IMAGE", "search")[1]])
         reached("checked")
         commit(now, target, other)
         return
@@ -703,6 +704,13 @@ def layers_of(tag):
     return listed and hashlib.sha256(("\n".join(listed.split()) + "\n").encode()).hexdigest()
 
 
+def is_aside(version):
+    """Whether the repository of a version is kept apart, so that another version is in use, whatever `latest` names."""
+    kept = DATA / version / "spt"
+    return kept.exists() and ITEMS["spt"].exists() and (
+        attempt("git", "-C", kept, "rev-parse", "HEAD") != attempt("git", "-C", ITEMS["spt"], "rev-parse", "HEAD"))
+
+
 def look(pack, now):
     """What an upgrade would do. This changes nothing."""
     packed, found = pack_images(pack), images()
@@ -717,11 +725,11 @@ def look(pack, now):
     else:
         known = any(now["active"] in tags for tags in found.values()) and now["active"] != target
         # The new images can have the name `latest` already, from `load` or from another person who uses the same Docker.
-        older = {version: names for version, names in versions.items() if version != target}
+        older = {version: names for version, names in versions.items() if version != target and not is_aside(version)}
         if not older and target in versions and ITEMS["spt"].exists():
             older = {tag: [name for name in found if tag in found[name]] for tags in found.values() for tag in tags
-                     if VERSION.fullmatch(tag) and tag != target}
-            if known:
+                     if VERSION.fullmatch(tag) and tag != target and not is_aside(tag)}
+            if now["active"] in older:
                 older = {now["active"]: older[now["active"]]}
             if len(older) != 1:
                 raise Problem(f"The images of {target} are in use, but {ITEMS['spt']} is from another version. Run bash spt-pack.sh load "
@@ -736,7 +744,11 @@ def look(pack, now):
             raise Problem(f"Images of several versions are here, and it is not clear which one you use:\n{listed}\nRun "
                           "bash spt-pack.sh load in the folder of the pack that you use, then run this again.")
     if active == target:
-        raise Problem(f"{target} is already in use.")
+        # Loading an image of another pack moves its name.
+        moved = [name for name, tags in found.items() if target in tags and tags.get("latest") != tags[target]
+                 and any(VERSION.fullmatch(tag) and number == tags.get("latest") for tag, number in tags.items())]
+        raise Problem(f"{target} is already in use." + (f" But the name latest of {', '.join(moved)} is on another version. This puts it "
+                                                        f"right, in the folder of this pack: bash spt-pack.sh load {' '.join(moved)}" if moved else ""))
     if order(target) and order(active) and order(target) < order(active):
         raise Problem(f"{active} is in use, and {target} is older. To go back to an earlier version: {called()} back")
     names, left = [], []
@@ -779,10 +791,13 @@ def fits(pack, plan):
     return needed
 
 
-def movable():
+def movable(active):
     """The folders of a version must be plain ones that a rename can move, without anything of yours in them."""
     now = settings() or {}
-    for live in ITEMS.values():
+    for item, live in ITEMS.items():
+        if live.exists() and (DATA / active / item).exists():
+            raise Problem(f"{active} seems to be in use, but its folder {DATA / active / item} is kept apart, and {live} is there too. "
+                          f"Nothing was changed. Look at both with git log. If {live} is from another version, move the older one of them away.")
         if live.is_symlink():
             raise Problem(f"{live} is a link. Put the folder itself there, then run this again.")
         if live.exists() and live.stat().st_dev != DATA.stat().st_dev:
@@ -798,7 +813,7 @@ def upgrade(pack, yes):
     unfinished()
     plan = look(pack, now)
     active, target, found = plan["active"], plan["target"], plan["found"]
-    movable()
+    movable(active)
     no_jobs(found)
     can_start(active, ITEMS["spt"])
     needed = fits(pack, plan)

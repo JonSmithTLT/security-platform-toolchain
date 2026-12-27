@@ -581,6 +581,8 @@ def test_a_server_image_of_your_own_goes_on(world):
     done = world.upgrade()
     assert done.returncode == 0 and "the servers use your image mine/tool:latest" in done.stdout, done.stdout + done.stderr
     assert world.state()["containers"]["search"]["image"] == "mine"
+    # That one answered, so the new image of SPT has to show by itself that it works.
+    assert f"{NEW} search\n" in Path(f"{world.docker}.examples").read_text()
     assert world.run("back").returncode == 0 and world.state()["containers"]["search"]["image"] == "mine"
 
 
@@ -647,6 +649,51 @@ def test_a_leftover_of_a_move_by_hand_is_not_the_version_in_use(world, tmp_path,
     assert done.returncode == 0 and f"MOVE FROM {NEW} TO 2.1.0" in done.stdout, done.stdout + done.stderr
     assert world.run("back").returncode == 0
     assert (world.home / "spt/VERSION").read_text() == NEW and world.state()["images"][f"{BASE}build:latest"] == f"build@{NEW}"
+
+
+def load(world, pack, *names):
+    done = subprocess.run(["bash", pack / "spt-pack.sh", "load", *names], env=world.env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def test_loading_the_old_pack_again_does_not_make_it_the_version_in_use(world, tmp_path):
+    """`back` asks for that when Docker has lost the old images."""
+    assert world.upgrade().returncode == 0
+    load(world, world.old, "build", "search", "ghidra-reader")
+    before = world.state()["containers"]
+    done = world.upgrade()
+    assert done.returncode == 1 and f"{NEW} is already in use. But the name latest of build, ghidra-reader, search is on" in done.stderr.replace(
+        "build, search, ghidra-reader", "build, ghidra-reader, search"), done.stdout + done.stderr
+    assert world.state()["containers"] == before
+    # The advice in the message
+    load(world, world.new, "build", "search", "ghidra-reader")
+    world.is_whole(NEW)
+    load(world, world.old)
+    done = world.run("upgrade", "--pack", make_pack(tmp_path, "2.1.0", 2, ["build", "search", "ghidra-reader", "compilers"]), "--yes")
+    assert done.returncode == 0 and f"MOVE FROM {NEW} TO 2.1.0" in done.stdout, done.stdout + done.stderr
+    assert world.run("back").returncode == 0 and (world.home / "spt/VERSION").read_text() == NEW
+
+
+def test_the_next_pack_that_was_loaded_first_and_an_old_leftover(world, tmp_path):
+    assert world.upgrade().returncode == 0
+    world.write(images=world.state()["images"] | {f"{BASE}rockylinux:latest": f"rockylinux@{OLD}"})
+    next_pack = make_pack(tmp_path, "2.1.0", 2, ["build", "search", "ghidra-reader", "compilers"])
+    load(world, next_pack)
+    done = world.run("upgrade", "--pack", next_pack, "--yes")
+    assert done.returncode == 0 and f"MOVE FROM {NEW} TO 2.1.0" in done.stdout, done.stdout + done.stderr
+    assert world.run("back").returncode == 0 and (world.home / "spt/VERSION").read_text() == NEW
+
+
+def test_two_folders_for_one_version_stop_a_move_before_it_starts(world, tmp_path):
+    """After an upgrade that failed and a move by hand."""
+    assert world.upgrade(BROKEN=f"health {NEW}").returncode == 1
+    shutil.rmtree(world.home / "spt")
+    git(tmp_path, "clone", "-q", "-b", "spt-testing-pack", world.made / f"tools-{NEW}/tools/spt.bundle", world.home / "spt")
+    load(world, world.new)
+    before = world.state()["containers"]
+    done = world.run("upgrade", "--pack", make_pack(tmp_path, "2.1.0", 2, ["build", "search", "ghidra-reader", "compilers"]), "--yes")
+    assert done.returncode == 1 and f"{NEW} seems to be in use" in done.stderr and "Nothing was changed" in done.stderr, done.stdout + done.stderr
+    assert world.state()["containers"] == before and (world.home / "spt/VERSION").read_text() == NEW
 
 
 @pytest.mark.parametrize("retired_too", [True, False])
