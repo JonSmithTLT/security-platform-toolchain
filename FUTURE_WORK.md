@@ -56,7 +56,7 @@ A fault that shows up in real use comes before everything here.
     `clang-tidy` check every file again. A stop during a Ghidra analysis loses
     the analysis, and `run-script` can't use a project that has one.
 
-**After version 2.0.** The place of these two among the numbers isn't decided.
+**After version 2.0.** The place of these among the numbers isn't decided.
 
 - **A page where a person can open what SPT made,** first for programs: who calls
   what, how the code gets from one function to another, and which struct fields
@@ -69,6 +69,18 @@ A fault that shows up in real use comes before everything here.
   outside input reaches a function. It needs the [finding store](docs/tasks/finding-store.md)
   over HTTP, and the input and the replay command in each record. The project has
   to list where outside input enters.
+- **One command from a traffic capture to a fuzzing campaign.** It takes a capture
+  and a list of fields, and writes one starting input per message for `qa-native`
+  and a draft campaign script for `qa-protocol`. Today a `qa-protocol` campaign
+  can't start from a capture, and a person or an agent writes the script. An
+  encrypted capture has to be refused with a reason, and private text in it needs
+  a way to be hidden.
+- **Python errors in the crash report.** Two different errors in a Python program
+  that is fuzzed with Atheris get the same [crash key](docs/tasks/crash-key.md)
+  today, so they count as one bug.
+- **Fuzzing of Python programs,** also those that call a C library, with Atheris
+  and Hypothesis in the `qa-native` image. No image has a Python fuzzer. It comes
+  after the crash report can tell Python errors apart.
 
 **Later**
 
