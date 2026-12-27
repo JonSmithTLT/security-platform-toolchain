@@ -132,7 +132,7 @@ class _Bases:
         """Return (method, root), or None. root is an address in a global or the name of a type."""
         if base not in self.known:
             self.known[base] = None
-            self.known[base] = await self._of(base)
+            self.known[base] = await self._of(base) or None
         return self.known[base]
 
     async def _of(self, base):
