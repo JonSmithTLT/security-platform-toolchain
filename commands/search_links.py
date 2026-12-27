@@ -51,10 +51,11 @@ MAX_LINKS = 500
 MAX_FOLLOWED = 300
 MAX_CALLERS = 8
 MAX_AROUND = 24
+MAX_MACROS = 200
 # What begins the name of something that checks its argument.
 CHECK = r"\w*(?:assert|check|verify|require|expect|ensure|insist|panic|bug_on)\w*"
 # In a macro: names that are put together.
-PASTED = re.compile(r"\w+(?:\s*##\s*\w+)+")
+PASTED = re.compile(r"(?<!\w)\w+(?:\s*##\s*\w+)+")
 INCLUDED = re.compile(r"^[ \t]*#[ \t]*include[ \t]*[\"<]([^\">\n]+)[\">]", re.MULTILINE)
 MAX_SPOTS = 200
 # More functions than this that use one name are not looked at one by one.
@@ -115,11 +116,11 @@ def _says(code, text):
 
 def _put_together(name, parts, words):
     """Whether a name consists of these parts, where None stands for any of the words."""
-    if not parts:
-        return not name
-    if parts[0] is not None:
-        return name.startswith(parts[0]) and _put_together(name[len(parts[0]):], parts[1:], words)
-    return any(name[:end] in words and _put_together(name[end:], parts[1:], words) for end in range(1, len(name) + 1))
+    ends = {0}          # how much of the name the parts so far can be
+    for part in parts:
+        ends = {start + len(part) for start in ends if name.startswith(part, start)} if part is not None else {
+            end for start in ends for end in range(start + 1, len(name) + 1) if name[start:end] in words}
+    return len(name) in ends
 
 
 def _mask(value):
@@ -174,7 +175,7 @@ class Links:
         self._files, self._spots_of, self._spoken, self._reached, self._mixes = {}, {}, {}, {}, {}
         self._codes, self._uses, self._around_of, self._holds, self._named_files = {}, {}, {}, {}, {}
         self._tight, self._glued, self._inside, self._elsewheres, self._names, self._given, self._sayers = {}, {}, {}, {}, {}, {}, {}
-        self._unclear, self._steps = {}, {}
+        self._unclear, self._steps, self._direct = {}, {}, {}
         self._programs = {number: (name, type_, json.loads(details)) for number, name, type_, details in db.execute(
             "SELECT id, name, type, details FROM program")}
 
@@ -457,9 +458,9 @@ class Links:
                         around = "".join("".join(source["text"][max(0, at - 5):at + 6]).split())
                         if any(_says(around, text) for text in texts if text not in (file, source["name"])):
                             near.append(other)
-                if not named_ones and len(saying) > 1:
-                    # Without a name, several functions of the file have this text. In another version of the file the lines moved,
-                    # so the line says which one it is only if the checks before and behind it are on the lines of this source.
+                if saying and not named_ones:
+                    # Another version of the file can have this text in another function too, or only there, and its lines moved.
+                    # So without a name the line says which one it is, if the checks before and behind it are on the lines of this source.
                     near = [other for other in near if self._on_line(other, line, texts)]
                     if len(near) != 1 or not self._in_step(self.record(number)[0], repository, file, line):
                         unclear |= dict.fromkeys([*near, *(other for other in saying if other not in near)][:4], (file, line))
@@ -600,7 +601,7 @@ class Links:
             self._glued[repository] = []
             for number, in self._db.execute("SELECT id FROM record WHERE program = ? AND kind = 'source_macro'", (repository,)).fetchall():
                 record = self.record(number)[2]
-                text = "\n".join(record["text"])
+                text = "\n".join(record["text"]).replace("\\\n", " ")
                 head = re.search(rf"\b{re.escape(record['name'])}\(([^)]*)\)", text) if "##" in text else None
                 if head:
                     given = set(WORD.findall(head[1]))
@@ -617,36 +618,50 @@ class Links:
 
     def _gets(self, repository, macro):
         """The words that a macro can get wherever it is used, or None if that is not clear."""
-        if (repository, macro) in self._given:
-            return self._given[repository, macro]
-        self._given[repository, macro] = words = set()      # for macros that use each other
-        rows = self._db.execute(
-            "SELECT r.id FROM words w CROSS JOIN record r ON r.id = w.rowid WHERE words MATCH ? AND r.program = ? AND r.kind IN "
-            "('source_function', 'source_macro', 'source_text', 'source_variable') LIMIT 3000", (self._phrase("code", macro), repository)).fetchall()
-        for number, in rows if len(rows) < 3000 else ():
-            record, code = self.record(number)[2], self._code(number)
-            inside = record["name"] if record["kind"] == "source_macro" else None
-            for use in re.finditer(rf"(?<!\w){re.escape(macro)}(?!\w)(?:\s*\(([^;{{}}]*))?", code):
-                if re.search(r"#\s*(?:define|undef|ifdef|ifndef)\s+$", code[max(0, use.start() - 40):use.start()]):
-                    continue
-                if use[1] is not None:
-                    got = set(WORD.findall(use[1]))
-                else:
-                    # Without a bracket it is no use of the macro, unless a list of things to do gets it, as in ALL_BELLS(RUN).
-                    given_to = re.search(r"(\w+)\s*\([^()]*$", code[max(0, use.start() - 200):use.start()])
-                    lists = self._by_name(given_to[1], ("source_macro",), repository) if given_to else []
-                    got = {word for one in lists for word in WORD.findall(self._code(one))}
-                words |= got
-                if inside and got and inside != macro:
-                    above = self._gets(repository, inside)
-                    if above is None:
-                        words = None
-                        break
-                    words |= above
-            if words is None:
-                break
-        self._given[repository, macro] = words if len(rows) < 3000 else None
+        if (repository, macro) not in self._given:
+            words, macros = set(), [macro]
+            for one in macros:
+                got, inside = self._gets_itself(repository, one)
+                words = None if got is None or len(macros) > MAX_MACROS else words | got
+                if words is None:
+                    break
+                # What passes on what it gets.
+                macros += [other for other in inside if other not in macros]
+            # A word can be the name of a macro in turn, which stands for the word that is meant.
+            fresh = words
+            while fresh:
+                bodies = [one for word in fresh for one in self._by_name(word, ("source_macro",), repository)]
+                fresh = {word for one in bodies for word in WORD.findall(self._code(one))} - words
+                words = words | fresh if len(words) + len(fresh) <= 20_000 else None
+                if words is None:
+                    break
+            self._given[repository, macro] = words
         return self._given[repository, macro]
+
+    def _gets_itself(self, repository, macro):
+        """The words next to the uses of one macro, or None if there are too many, and the macros that use it."""
+        if (repository, macro) not in self._direct:
+            words, inside = set(), {}
+            rows = self._db.execute(
+                "SELECT r.id FROM words w CROSS JOIN record r ON r.id = w.rowid WHERE words MATCH ? AND r.program = ? AND r.kind IN "
+                "('source_function', 'source_macro', 'source_text', 'source_variable') LIMIT 3000", (self._phrase("code", macro), repository)).fetchall()
+            for number, in rows if len(rows) < 3000 else ():
+                record, code = self.record(number)[2], self._code(number)
+                for use in re.finditer(rf"(?<!\w){re.escape(macro)}(?!\w)(?:\s*\(([^;{{}}]*))?", code):
+                    if re.search(r"#\s*(?:define|undef|ifdef|ifndef)\s+$", code[max(0, use.start() - 40):use.start()]):
+                        continue
+                    if use[1] is not None:
+                        got = WORD.findall(use[1])
+                    else:
+                        # Without a bracket it is no use of the macro, unless a list of things to do gets it, as in ALL_BELLS(RUN).
+                        given_to = re.search(r"(\w+)\s*\([^()]*$", code[max(0, use.start() - 200):use.start()])
+                        lists = self._by_name(given_to[1], ("source_macro",), repository) if given_to else []
+                        got = [word for one in lists for word in WORD.findall(self._code(one))]
+                    words.update(got)
+                    if got and record["kind"] == "source_macro" and record["name"] != macro:
+                        inside[record["name"]] = None
+            self._direct[repository, macro] = words if len(rows) < 3000 else None, list(inside)
+        return self._direct[repository, macro]
 
     def _together(self, other):
         """The source files that are compiled together with the one of this function, because one includes the other. The first one is its own."""
@@ -843,7 +858,7 @@ class Links:
         start = "the program has no name for it, so this rests on what both contain and on who calls it"
         if not tops:
             unclear = self._unclear[number, repository]
-            return {one: ("possible", [start, f"a check in it, of {file} line {line}, has a text that several functions of that file in {where} have"], "content")
+            return {one: ("possible", [start, f"a check in it, of {file} line {line}, has a text that is in {self.record(one)[2]['name']} in {where}, but it does not say its function"], "content")
                     for one, (file, line) in list(unclear.items())[:3]}, False
 
         def because(one):

@@ -790,7 +790,9 @@ def _reasons(world, name, source=None):
 def test_a_check_says_which_function_it_is(world, name):
     # store_packet() has the same text, and was listed with the same rating.
     waits = "packet %d waits in the queue"
-    _stations(world, _with_checks("00110000", _check(name, "packet->size != 0"), strings=[waits]), _with_checks("00120000", strings=[waits]))
+    _stations(world, _with_checks("00110000", _check(name, "packet->size != 0"), strings=[waits]), _with_checks("00120000", strings=[waits]),
+              # Without the name, the checks before and behind it show that the lines are the same.
+              _with_checks("00130000", _check(name and "ring_bell", "packet->bell > 2")), _with_checks("00140000", _check(name and "count_packets", "packet->count < 900")))
     assert _sources(world, "FUN_00110000") == [("station", "push_packet", "strong")]
     assert f"names ../src/queue.c line {_at(QUEUE, 'packet->size != 0')}, which is in push_packet" in _reasons(world, "FUN_00110000")
     back = [(row["name"], row["certainty"]) for row in world.open("push_packet", kind="source_function")["links"] if row["kind"] == "function"]
@@ -806,8 +808,8 @@ def test_a_check_of_another_version_is_not_sure(world):
               _with_checks("00130000", _check(None, "packet->colour", line=_at(QUEUE, "packet->size != 0"))))
     assert _sources(world, "FUN_00110000") == [("station", "push_packet", "likely")]
     assert "another version of that file" in _reasons(world, "FUN_00110000")
-    # Without a name the text has to be the only one like it in the file.
-    assert _sources(world, "FUN_00120000") == [("station", "push_packet", "likely")]
+    # Without a name another version can have the text in another function.
+    assert _sources(world, "FUN_00120000") == [("station", "push_packet", "possible")]
     assert _sources(world, "FUN_00130000") == []
 
 
@@ -821,6 +823,17 @@ def test_a_check_without_a_name_can_be_that_of_the_next_function_in_another_vers
     world.look()
     found = _sources(world, "FUN_00110000")
     assert ("station", "open_queue", "possible") in found and {certainty for _, _, certainty in found} == {"possible"}
+
+
+@pytest.mark.parametrize("top", [0, 5])
+def test_a_newer_version_can_have_the_same_check_in_another_function(world, top):
+    old = ("void open_queue(struct queue *q)\n{\n    q->open = 1;\n}\n\n"
+           "void close_queue(struct queue *q)\n{\n    CHECK(q != NULL);\n    q->open = 0;\n}\n")
+    new = "\n" * top + old.replace("    q->open = 1;", "    CHECK(q != NULL);\n    q->open = 1;")
+    commit(world.projects / "station", {"src/queue.c": old})
+    export(world.exports / "built", [_with_checks("00110000", _check(None, "q != NULL", new)), _file_text("../src/queue.c")], name="built", sha="b" * 64)
+    world.look()
+    assert _sources(world, "FUN_00110000") == [("station", "close_queue", "possible")]
 
 
 def _same_text(name):
@@ -907,10 +920,17 @@ def test_a_part_of_a_caller_does_not_show_that_the_caller_is_somewhere_else(worl
      "int push_far(struct packet *packet)\n{\n    return RUN(alarm, packet);\n}\n", "possible"),
     ({}, "#define ALL_BELLS(V) V(alarm) V(clock)\n#define ADD(what) sum += ring_##what(packet);\n" + ALARM.split("int push_alarm")[0] +
      "int push_far(struct packet *packet)\n{\n    int sum = 0;\n    ALL_BELLS(ADD)\n    return sum;\n}\n", "possible"),
+    ({}, "#define JOIN(a, b) a##b\n#define USUAL alarm\n" + ALARM.split("int push_alarm")[0] +
+     "int push_far(struct packet *packet)\n{\n    return JOIN(ring_, USUAL)(packet);\n}\n", "possible"),
+    ({}, "#define RUN(what, p) ring_ \\\n    ## what(p)\n" + ALARM.split("int push_alarm")[0] +
+     "int push_far(struct packet *packet)\n{\n    return RUN(alarm, packet);\n}\n", "possible"),
+    ({}, "#define RUN0(what, p) ring_##what(p)\n" + "".join(f"#define RUN{at}(what, p) RUN{at - 1}(what, p)\n" for at in range(1, 1500)) +
+     ALARM.split("int push_alarm")[0] + "int push_far(struct packet *packet)\n{\n    return RUN1499(alarm, packet);\n}\n", "possible"),
     # It puts other names together.
     ({}, "#define RUN(what, p) ring_##what(p)\n" + ALARM.split("int push_alarm")[0] + "int push_far(struct packet *packet)\n{\n    return RUN(clock, packet);\n}\n",
      "strong"),
-], ids=["no caller", "another file", "included", "name put together", "put together by two", "put together from a list", "another name"])
+], ids=["no caller", "another file", "included", "name put together", "put together by two", "put together from a list",
+        "part is a macro", "two lines", "many macros", "another name"])
 def test_callers_are_also_found_where_the_source_hides_them(world, files, code, certainty):
     assert _alarm(world, files=files, code=code) == certainty
 
@@ -1080,4 +1100,8 @@ def test_odd_code_does_not_take_long():
         links._spots_of, links.record = {}, lambda _, code=code: (0, 0, {"decompiled": {"c": code}})
         assert len(links._spots(1)) <= search_links.MAX_SPOTS
         search_links.NO_CODE.sub(" ", code)
+        search_links.PASTED.findall(code)
+    assert not search_links._put_together("a" * 60 + "b", (None,) * 30, {"a" * length for length in range(1, 40)})
+    assert search_links._put_together("ring_the_bell", ("ring_", None, "_", None), {"the", "bell"})
+    search_links.PASTED.findall("a" * 100_000 + " ## ")
     assert time.monotonic() - start < 5
