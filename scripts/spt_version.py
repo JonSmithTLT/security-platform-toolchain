@@ -213,6 +213,13 @@ def save_second(known):
     write(SECOND, json.dumps(known, indent=2) + "\n")
 
 
+def settle(known, theirs):
+    """Write down what a run that was cut off had begun. It can have given a name without doing that."""
+    for key, number in known.pop("planned", {}).items():
+        if theirs.get(key.partition(":")[0], {}).get(key.partition(":")[2]) == number:
+            known["given"][key] = number
+
+
 def follow_name(known):
     """Let the second name point to the same images as SPT's own. Return (what changed, what is another image).
 
@@ -221,10 +228,7 @@ def follow_name(known):
     """
     ours, theirs, given = images(), images(known["name"]), known["given"]
     named = {number for tags in ours.values() for number in tags.values()}
-    # What a run that was cut off had begun. It can have given a name without writing that down.
-    for key, number in known.pop("planned", {}).items():
-        if theirs.get(key.partition(":")[0], {}).get(key.partition(":")[2]) == number:
-            given[key] = number
+    settle(known, theirs)
     save_second(known | {"planned": {f"{name}:{tag}": number for name, tags in ours.items() for tag, number in tags.items()}})
     changed, differ = [], []
     for name, tag in sorted({(name, tag) for found in (ours, theirs) for name, tags in found.items() for tag in tags}):

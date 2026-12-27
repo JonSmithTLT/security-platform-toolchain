@@ -129,6 +129,11 @@ def test_a_stop_halfway_does_not_make_an_own_image_a_strange_one(machine, given)
     assert machine.run().returncode == -9
     docker.write_text(whole)
     assert ("s2" in [number for name, number in machine.images.items() if name.startswith(HUB)]) is given
+    stopped, saved = machine.images, (machine.home / ".config/spt/image-name.json").read_text()
+    machine.run("--name", "none")
+    assert not any(name.startswith(HUB) and number == "s2" for name, number in machine.images.items())
+    machine.images = stopped
+    (machine.home / ".config/spt/image-name.json").write_text(saved)
     # The next build takes SPT's name away from the image of that run.
     machine.images = {name: "s3" if number == "s2" and name.startswith(BASE) else number for name, number in machine.images.items()}
     done = machine.run()
@@ -162,10 +167,10 @@ def test_a_file_that_cannot_be_read_stops_no_way_back(world):  # noqa: F811
 
 @linux
 def test_docker_hub_is_named_as_docker_lists_it(machine):
-    machine.images = machine.images | {"my-group/spt-search:latest": "another"}
+    machine.images = before = machine.images | {"my-group/spt-search:latest": "another"}
     done = machine.run("--name", "docker.io/my-group")
     assert done.returncode == 1 and "two different images" in done.stdout
-    assert machine.images["my-group/spt-search:latest"] == "another" and not any(name.startswith("docker.io") for name in machine.images)
+    assert machine.images == before | {f"my-group/spt-search:{OLD}": "s1"}
 
 
 @linux

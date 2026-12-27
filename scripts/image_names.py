@@ -20,7 +20,9 @@ EXAMPLE = "registry.example.com/security"
 def drop(known):
     """Take away the second names that SPT gave. An image that has no other name keeps it."""
     ours = {number for tags in spt_version.images().values() for number in tags.values()}
-    for name, tags in spt_version.images(known["name"]).items():
+    theirs = spt_version.images(known["name"])
+    spt_version.settle(known, theirs)
+    for name, tags in theirs.items():
         for tag, number in tags.items():
             if known["given"].get(f"{name}:{tag}") == number and number in ours:
                 spt_version.run("docker", "image", "rm", f"{known['name']}/spt-{name}:{tag}")
