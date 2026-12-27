@@ -1,8 +1,8 @@
 # Future Work
 
 What is not built yet, and what is built but does not work or was never shown
-to work. Nothing here is promised or scheduled. The [first part](#in-order-of-priority)
-is in order of priority, the rest is not. What SPT can't do today is in
+to work. Nothing here is promised or scheduled. The [first part](#in-order-of-release)
+is in the order of the releases it is meant for, the rest is not. What SPT can't do today is in
 [Known Limitations](KNOWN_LIMITATIONS.md).
 
 Remove an item only when a test or a real run shows that it works. Code that
@@ -17,83 +17,79 @@ Ghidra export. The site holds the ticket, the decision and the status, and
 tracks SPT's record by its key, so the copy stays current as a verdict changes
 or a bug is merged into another.
 
-## In order of priority
+## In order of release
 
-A fault that shows up in real use comes before everything here.
+A fault that shows up in real use comes before everything here. Each release has one
+objective, and gets its [requirements and tests](docs/ci.md#plan-and-check-a-release)
+before it is built. The order after 2.2 can change.
 
-**First**
+| Release | It is done when |
+|---|---|
+| 2.1 | An agent with SPT answers questions about a program at least as well as one with the plain GhidraMCP server |
+| 2.2 | A question about a function also finds the PDF page and the Confluence page that describe it |
+| 2.3 | One SQLite file holds a whole Ghidra export, and every reader uses it |
+| 2.4 | A person opens a page and sees who calls a function, and which fields change on the way |
+| 2.5 | A capture of valid traffic becomes a protocol campaign without a hand-written script |
+| 2.6 | A site starts, watches and stops any job without running Docker itself |
+| 2.7 | A person sees which bugs are open, what was tested, and what outside input can reach |
+| 2.8 | A Python program is fuzzed, and two different errors count as two |
 
-1. **The last pieces of the one form.** The secret scan writes no `tool-result.json` yet. A Ghidra
-   export in [one SQLite file](docs/tasks/ghidra-sqlite.md) is still
-   [experimental](docs/tasks/answers.md#what-stays-the-same), although sites will want to build on its tables.
-   Every full export writes one, beside the JSON. Still to do: a promise for the tables, and a search
-   server that reads the file instead of keeping a copy.
-2. **One way to start, watch and stop any job.** SPT has no service for that. A
-   site that uses it has to run Docker itself.
-3. **One protocol campaign over several copies of the server.** Several jobs can
-   run side by side today, but they repeat the same cases. SPT has to split them.
-4. **QEMU,** to fuzz a file-reading program whose source you don't have, to test
-   kernel-level code, and to start a system once and restore it from a snapshot
-   for each test. These are three separate pieces of work, and none has been tried.
-
-**Next**
-
-5. **Smaller updates:** an [SPT pack](docs/tasks/testing-pack.md#move-to-a-newer-pack)
-   with only what changed.
-6. **A skill that finds a project's own build and test commands,** for projects
-   that build through scripts or containers, where calling `cmake` directly fails.
-7. **Fuzzing coverage:** show which code a campaign reached and where it is stuck.
-   `qa-native` gives only a count of edges, and `qa-protocol` measures no coverage.
-8. **Ghidra:** open two programs with the same file name at once, export C++
-   virtual tables, and analyze raw firmware, for which `analyze` can't be told
-   the processor or the load address.
-9. **C and C++ libraries copied into a project:** the dependency scan does not see
-   them. For C and C++ it reads only `conan.lock`.
-10. **Keep results that did not change.** A proposal, not decided. An export of
-    a new build or server revision decompiles every function again, a protocol
-    campaign starts at its first case after any edit of its script, source
-    tracing reads the whole project again for each commit, and `cppcheck` and
-    `clang-tidy` check every file again. A stop during a Ghidra analysis loses
-    the analysis, and `run-script` can't use a project that has one.
-
-**After version 2.0.** The place of these among the numbers isn't decided.
-
-- **A page where a person can open what SPT made,** first for programs: who calls
-  what, how the code gets from one function to another, and which struct fields
-  change on the way. Today every site has to build its own view. First a trial on
-  a large project: store the call graph of the source and its links to the
-  program, and measure time, size and right answers. The page also needs a
-  sign-in, a fixed address for each function and field, and a record of each test
-  run, so that an empty list of bugs says what was tested.
-- **The same page for bugs,** for what not to trust, and for the question whether
-  outside input reaches a function. It needs the [finding store](docs/tasks/finding-store.md)
-  over HTTP, and the input and the replay command in each record. The project has
-  to list where outside input enters.
-- **One command from a traffic capture to a fuzzing campaign.** It takes a capture
-  and a list of fields, and writes one starting input per message for `qa-native`
-  and a draft campaign script for `qa-protocol`. Today a `qa-protocol` campaign
-  can't start from a capture, and a person or an agent writes the script. An
-  encrypted capture has to be refused with a reason, and private text in it needs
-  a way to be hidden.
-- **Search over a program's instructions in the Ghidra tools,** by the name of the
-  instruction and by its operands. Today
+- **2.1, questions about a program.** A search over instructions, by name and by operand. Today
   [`find_number`](docs/tasks/ghidra-globals.md#types-and-numbers) finds a number
   in the whole program, and `read_function` finds text in the instructions of
-  functions that you name. For anything else you need a full export.
-- **Python errors in the crash report.** Two different errors in a Python program
-  that is fuzzed with Atheris get the same [crash key](docs/tasks/crash-key.md)
-  today, so they count as one bug.
-- **Fuzzing of Python programs,** also those that call a C library, with Atheris
-  and Hypothesis in the `qa-native` image. No image has a Python fuzzer. It comes
-  after the crash report can tell Python errors apart.
+  functions that you name. For anything else you need a full export. Also the stack size of
+  each function, tables with their texts and pointers, more functions in one request, less time for the same
+  answers, and two programs with the same file name open at once.
+- **2.2, documents.** PDF files with their page numbers, and Confluence pages. Search names what it could not read, such as a scan
+  without text.
+- **2.3, one export file.** Every full export writes [one SQLite file](docs/tasks/ghidra-sqlite.md) beside the JSON
+  today, and it is still [experimental](docs/tasks/answers.md#what-stays-the-same). Still to do: the JSON only on
+  request, a search server that reads the file instead of keeping a copy, C++ virtual tables, entry points, bookmarks
+  and equates, and a promise for the tables.
+- **2.4, a page for programs.** Today every site has to build its own view. First a trial on
+  a large project: store the call graph of the source and its links to the
+  program, and measure time, size and right answers. The page also needs a
+  sign-in and a fixed address for each function and field.
+- **2.5, from a capture to a campaign.** One command takes a capture
+  and a list of fields, and writes one starting input per message for `qa-native`
+  and a draft campaign script for `qa-protocol`. Today a person or an agent writes the script. An
+  encrypted capture has to be refused with a reason, and private text in it needs
+  a way to be hidden. Also one campaign split over several copies of the server, because jobs side by side
+  repeat the same cases today, and a campaign that goes on after an edit that changes no message.
+- **2.6, jobs for a site.** One way to start, watch and stop them, one catalog of jobs, and a record of each run.
+- **2.7, a page for bugs,** for what not to trust, and for the question whether
+  outside input reaches a function. It needs the [finding store](docs/tasks/finding-store.md)
+  over HTTP, and the input and the replay command in each record. The project has
+  to list where outside input enters. Known crashes that a project accepted also become quiet in the summary of a
+  fuzzing run.
+- **2.8, Python programs,** also those that call a C library, with Atheris
+  and Hypothesis in the `qa-native` image. First the crash report has to tell Python errors apart: two different
+  ones get the same [crash key](docs/tasks/crash-key.md) today, so they count as one bug.
 
-**Later**
+**No release yet**
 
-11. **Search by meaning,** and search in PDF files and Confluence.
-12. **Windows without WSL.**
-13. **Upkeep:** sign the SPT pack (see [below](#commands-that-need-a-fix)),
-    make the GitHub checks faster, and let `replay` and `fixtures --mode minimise`
-    use several cores.
+- **QEMU,** to fuzz a file-reading program whose source you don't have, to test
+  kernel-level code, and to start a system once and restore it from a snapshot
+  for each test. These are three separate pieces of work, and none has been tried. A trial comes first.
+- **Raw firmware in Ghidra:** `analyze` can't be told the processor or the load address.
+- **Fuzzing coverage:** show which code a campaign reached and where it is stuck.
+  `qa-native` gives only a count of edges, and `qa-protocol` measures no coverage.
+- **Smaller updates:** an [SPT pack](docs/tasks/testing-pack.md#move-to-a-newer-pack)
+  with only what changed.
+- **Keep results that did not change.** An export of
+  a new build or server revision decompiles every function again, source
+  tracing reads the whole project again for each commit, and `cppcheck` and
+  `clang-tidy` check every file again. A stop during a Ghidra analysis loses
+  the analysis, and `run-script` can't use a project that has one.
+- **A skill that finds a project's own build and test commands,** for projects
+  that build through scripts or containers, where calling `cmake` directly fails.
+- **C and C++ libraries copied into a project:** the dependency scan does not see
+  them. For C and C++ it reads only `conan.lock`.
+- **Upkeep:** sign the SPT pack (see [below](#commands-that-need-a-fix)),
+  make the GitHub checks faster, and let `replay` and `fixtures --mode minimise`
+  use several cores.
+- **Search by meaning.**
+- **Windows without WSL.**
 
 ## Commands that need a fix
 
