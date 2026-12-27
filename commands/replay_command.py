@@ -9,19 +9,28 @@ capitals to replace.
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-IMAGE = "registry.internal/security-platform/spt-qa-native:latest"
+REGISTRY = "registry.internal/security-platform"
+# The same form as in scripts/spt_version.py. What it lets through is one plain word for a shell.
+NAME = re.compile(r"[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*")
 MOUNTINFO = Path("/proc/self/mountinfo")
 ENGINE_FOLDERS = ("/var/lib/docker/containers/", "/var/lib/containers/storage/")
 FUZZED = "/fuzzed"  # where the replay sees the output of the fuzzing job
 CRASHES = "results/fuzzing/evidence/crashes"
 # What a -v option cannot take.
 UNFIT = re.compile(r"[:\x00-\x1f\x7f-\x9f\ud800-\udfff]")  # the last are bytes that are no UTF-8
+
+
+def image(name: str) -> str:
+    """The name of an SPT image in a command for a person. A container can't see its own, so SPT_IMAGES can say it."""
+    prefix = os.environ.get("SPT_IMAGES", "")
+    return f"{prefix if NAME.fullmatch(prefix) else REGISTRY}/spt-{name}:latest"
 
 
 class Mount(NamedTuple):
@@ -94,7 +103,7 @@ def lines(
         'docker run --rm -t --network none --user "$(id -u):$(id -g)" \\',
         f"    -e JOB_ID={shlex.quote(f'{job_id}-replay')} \\",
         *(f"    {volume} \\" for volume in volumes),
-        f"    {IMAGE} \\",
+        f"    {image('qa-native')} \\",
         f"    replay {'--package' if package is not None else '--target'} {shlex.quote(str(program))} \\",
         *([f"    {shlex.join(options)} \\"] if options else []),
         f"    --cases {FUZZED}/{CRASHES}",

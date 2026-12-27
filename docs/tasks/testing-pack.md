@@ -191,7 +191,7 @@ If `check` finds a damaged or missing file, copy that file again.
 
 All paths are in `~/spt`. Each image has the tag `latest`, so the names in the
 guides work: `registry.internal/security-platform/spt-NAME:latest`. The names
-are at the end of `CONTENTS.md`.
+are at the end of `CONTENTS.md`. The images can have [the name of your own registry](image-names.md) too.
 
 | To | Read | Image |
 |---|---|---|

@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "common")]
 import check_docs  # noqa: E402
 import terminal_ui  # noqa: E402
+import spt_version  # noqa: E402
 import testing_pack  # noqa: E402
 
 REGISTRY = testing_pack.REGISTRY
@@ -805,6 +806,15 @@ def plain(markdown):
     return re.sub(r"\[([^\]]+)\]\(([^)]+)\)", place, "\n".join(lines)).replace("**", "")
 
 
+def named(text):
+    """The commands of a page with the second name of the images, if they have one here."""
+    try:
+        second = spt_version.second_name()["name"]
+    except (spt_version.Problem, OSError):
+        second = None
+    return text.replace(f"{REGISTRY}/", f"{second}/") if second else text
+
+
 def indented(text):
     return "\n".join(f"  {line}".rstrip() for line in text.splitlines())
 
@@ -818,7 +828,7 @@ def open_job(job):
     # The last image is the one that the job is about.
     name = JOBS[job][1][-1]
     heading("ON YOUR OWN WORK")
-    say(indented(terminal_ui.markdown(plain(section(name, "Use it on your own work")))))
+    say(indented(terminal_ui.markdown(named(plain(section(name, "Use it on your own work"))))))
     if ask("\nEnter e to run the example now, or Enter to go back: ").lower() == "e":
         for name in JOBS[job][1]:
             example(name, show=True)

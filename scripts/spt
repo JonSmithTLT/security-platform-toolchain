@@ -75,6 +75,7 @@ PROGRAMS = {
     "replace-ghidra": ("scripts/replace_ghidra.py", "Put your own Ghidra into the reader image"),
     "find-fix": ("scripts/find_fix.py", "Find the version and the commit that fixed a crash"),
     "reachability": ("scripts/reachability.py", "Ask whether a saved crash can be reached in your real program"),
+    "images": ("scripts/image_names.py", "Show SPT's images here, or give them the name of your own registry too"),
     "servers": ("mcp-servers/status.py", "Show whether the always-running servers are healthy"),
 }
 
