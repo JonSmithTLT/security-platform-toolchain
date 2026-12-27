@@ -68,6 +68,9 @@
         "all"
       ]
     },
+    "program": {
+      "type": "string"
+    },
     "note": {
       "type": "string"
     },
@@ -775,6 +778,17 @@
                 ]
               }
             }
+          },
+          "programs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "programs_total": {
+            "type": "integer",
+            "minimum": 1
           }
         },
         "required": [

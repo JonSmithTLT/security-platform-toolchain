@@ -1271,7 +1271,7 @@ class Index:
                     seen.add(mark)
                     yield caller, call, pointer
 
-    def routes(self, key, limit=3, depth=12, budget=4_000, skip=lambda path: False, homes=(), strict=False):
+    def routes(self, key, limit=3, depth=12, budget=4_000, skip=lambda path: False, homes=(), strict=False, program=None):
         """Call chains from an entry point down to a function. Return (chains, whether all fit).
 
         Each step of a chain is ((name, file), place of the call to it, whether that goes through a pointer, the
@@ -1279,9 +1279,13 @@ class Index:
         that has this function come first, by different callers, because the nearest entry is often a callback that few
         builds have. Callers in files that `skip` names are left out, and then the answer is not complete.
         Of several programs, those with all `homes` count, such as the file that defines the variable in question.
-        With `strict`, there is no chain if the only ones go through a file of another program.
+        With `strict`, there is no chain if the only ones go through a file of another program. With `program`, the file
+        with its `main`, only chains in that program count, and there is none if it does not have this function.
         """
         skip = functools.cache(skip)        # asked about the same few files many thousand times
+        programs = self.programs(key[1], skip, program)
+        if program and not programs:
+            return [], True
         chains, queue, complete = [], [((key, None, None, ()),)], True
         used, visited, cut = 0, {}, False
         while queue and len(chains) < limit and not cut:
@@ -1317,12 +1321,13 @@ class Index:
                     cut = True
                     continue
                 queue.append(((upper, None, None, ()), (top, f"{caller.path}:{call.line}", pointer, call.when), *chain[1:]))
-        programs = self.programs(key[1], skip)
         for known in (self.firm, programs):         # a program that has them in every build comes first
             fits = {main: files for main, files in programs.items() if known[main].issuperset(homes)}
             if fits:
                 programs = fits
                 break
+        if program:
+            strict, chains = True, [chain for chain in chains if chain[0][0][0] != "main" or chain[0][0][1] == program]
         if not cut and not queue:
             # A chain that starts in another program, or goes through its files, cannot happen.
             ranks = [self._fits(chain, programs) for chain in chains]
@@ -1362,21 +1367,29 @@ class Index:
             self.known = set().union(*(files for main, files in self.linked.items() if not TESTS.search(main)))
         return self.known
 
+    def ranked(self, programs):
+        """The files with `main` of some programs, with those first that people ask about first.
+
+        Examples are programs too, but come last. Of the others the largest is usually the product, and small ones
+        beside it are its clients and tools.
+        """
+        return sorted(programs, key=lambda main: (
+            EXAMPLES.search(main) is not None, main not in self.needs_of[3], -len(programs[main]), main.count("/"), main))
+
     def _chosen(self, key, programs, limit, skip):
         """The chains that say most, if not all can be shown."""
         pool, found = [], []
         direct = [upper for upper in dict.fromkeys((caller.name, caller.path) for caller, _, _ in self.edges(key))
                   if upper[0] and upper != key][:8]
-        # Examples are programs too, but nobody asks about them first.
-        ranked = sorted(programs, key=lambda main: (
-            EXAMPLES.search(main) is not None, main not in self.needs_of[3], main.count("/"), main))[:8]
+        ranked = self.ranked(programs)[:8]
         for main in ranked:
             for caller in (None, *direct):          # with None by any caller, because only some are looked at one by one
                 if caller is None or caller[1] in programs[main]:
                     pool += [(EXAMPLES.search(main) is not None, *way) for way in self._nearest(key, programs[main], skip, main, caller)]
         while pool and len(found) < limit:
             callers, mains = {chain[-2][0] for chain in found}, {chain[0][0] for chain in found}
-            best = min(pool, key=lambda way: (way[2][-2][0] in callers, way[2][0][0] in mains, way[0], way[1]))
+            best = min(pool, key=lambda way: (
+                way[2][-2][0] in callers, way[2][0][0] in mains, way[0], bool(found) or way[2][0][0][1] != ranked[0], way[1]))
             pool.remove(best)
             if best[2] not in found:
                 found.append(best[2])
@@ -1462,8 +1475,15 @@ class Index:
             out.append((length, tuple(chain)))
         return out
 
-    def programs(self, path, skip=lambda path: False):
+    def mains(self):
+        """The files that have the `main` of a program."""
+        self.programs("", lambda path: True)
+        return self.needs_of[2]
+
+    def programs(self, path, skip=lambda path: False, only=None):
         """The programs that a file is linked into: {file with main: files of that program}. Empty if none is known.
+
+        With `only`, just the program with this `main` is looked at.
 
         There is no build to ask. So this takes the file with `main` and, again and again, the files that define what
         the files so far use. If several define a name, one that is already there counts, then one next to `main`,
@@ -1512,7 +1532,7 @@ class Index:
             self.needs_of = needs, homes, mains, alone, {}
         needs, homes, mains, alone, certain = self.needs_of
         found = {}
-        for main in [main for main in mains if not skip(main)][:MAX_PROGRAMS]:
+        for main in [main for main in mains if not skip(main)][:MAX_PROGRAMS] if only is None else [only]:
             if main not in self.linked:
                 self.linked[main], self.firm[main] = self._linked(main, needs, homes, {other for other in alone if not TESTS.search(other)}, certain)
             if path in self.linked[main]:

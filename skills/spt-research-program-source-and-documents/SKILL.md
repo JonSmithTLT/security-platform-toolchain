@@ -52,6 +52,7 @@ Do not pick one. First check whether they are of the same version: a version tex
 
 - Of a repository, `search` and `search_source` read commits, not edits that nobody committed. `search` holds only the commit that was checked out.
 - `search` finds words, not meanings. No hit for `timeout` says nothing about `deadline`. Try three spellings before you say that something is not there. `matched: any_word` means that no record had all your words. Status `empty` means that nothing known stood in the way. With `unknown` something could not be searched, and `gaps` says what: say so in your answer. With `NOT_INDEXED_YET` it is still being read, so ask again later.
+- One repository can hold several programs, such as a server and its clients. If the question is about one of them, give `trace_source` its `program`: the file with its `main()`, from `programs` in `paths`. Without it, a path can go through a client.
 - A call path in `paths` with `if` exists only in builds with that `#if` line. Find out whether this build has it, or say that you do not know.
 - With two versions of a project in the index, cite lines only from the one that the link of the program names first.
 - The same name in two programs or files is not the same thing. Give the path or the program with each name.

@@ -134,7 +134,7 @@ commit, the file and the line.
 | From | To | Because |
 |---|---|---|
 | Function in a program | Function in source, and back | The same name, and strings, calls or numbers in common |
-| Function that Ghidra calls `FUN_...` | Function in source, and back | Rare strings, numbers and calls in common, and who calls it |
+| Function that Ghidra calls `FUN_...` | Function in source, and back | A check such as `assert()` in it that names its file, line or function. Rare strings, numbers and calls in common, and who calls it |
 | Data type | `struct`, `union` or `enum` in source, and back | The same name, and the names of the members |
 | Global | Variable in source, and back | The same name |
 | String in a program | The source or document that has the same text, and back | The text |
@@ -147,6 +147,12 @@ Every link has `because`, which gives the reasons, and one of three levels in `c
 | `strong` | Two independent things agree, such as the name and a string. Or a text of at least 8 characters is the same, and nothing else there has it. Or a document names it and is in the same repository. |
 | `likely` | One thing says so, and nothing else fits as well. |
 | `possible` | Something else fits as well, or something speaks against it. Check it before you use it. |
+
+**Checks name functions.** `assert(x)` and its relatives leave the text `x`, the file, the line and often the function's name in a
+program, also without debug symbols. If the line of that file in the index has that check, the link is `strong`. If only the name
+fits, the file in the index is another version, and the link is at most `likely`. The compiler can
+build a small function into the ones that call it, with its checks and texts. If the function can be such a caller instead,
+the link is `possible`, and `because` names the caller if its own texts are there too.
 
 A function without a name also gets the documents that name its likely source.
 Such a link has `through`, and is only as sure as its weakest step. The place of a
@@ -163,13 +169,18 @@ Links are worked out when you ask, so they always fit what the index holds now.
 They do not prove that a program was built from the commit in the index. If
 the two differ in age, names still match while lines and strings can differ.
 
-How well this works, measured on Redis 7.2.4 without debug symbols: built so that
-it keeps the names of its public functions, 506 functions have no name. 115 of them
-got a likely source, and 98 of those were right. Another 100 have the right function among
-up to three possible ones. In a program without any names, only functions with unusual
-strings or numbers, or next to such a function, get a likely source: 196 of 1,571 on Redis,
-and 178 of those were right. So read a likely source before you rely on it.
-A wrong one is often a function that the compiler built into this one, or one next to it.
+How well this works was measured on eight programs without any names, built from Mosquitto (two ways), libuv (two ways), jq,
+Redis, libevent and lighttpd, with 3,553 functions whose real source is known:
+
+| Links to the program's own repository | Right | Wrong |
+|---|---|---|
+| `strong` | 232 | 0 |
+| `likely` | 393 | 2 |
+
+So most functions of such a program, about four in five, have no sure link. Many have the right one among
+up to three possible ones. It depends on the program: of Mosquitto's broker, which has many checks, 30% have a sure link, and
+of libuv without its checks 5%. In one more case a `likely` link led
+to a repository that the program does not come from. A wrong one is often a function that the compiler built into this one, or one next to it.
 
 ## Use it from a dashboard
 

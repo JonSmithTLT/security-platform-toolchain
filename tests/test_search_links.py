@@ -495,6 +495,8 @@ def _versions(world, *, first="meter-1", second="meter-2"):
         function("FUN_00109000", "00109000", strings=rows, callers=[{"call_site": "00109104", "function": "00109100", "name": "FUN_00109100"}]),
         function("FUN_00109100", "00109100", strings=[{"from": "00109108", "address": "00104300", "value": "starting the station at level %d"}],
                  callees=[dict(call, name="FUN_00109000", target="00109000")]),
+        # The same text is in another function, so it does not say which of them is start_station().
+        function("FUN_00109400", "00109400", strings=[{"from": "00109408", "address": "00104300", "value": "starting the station at level %d"}]),
         # A number that a file of quite another project has too.
         function("FUN_00109200", "00109200", constants=[{"hex": "0x1093", "signed": 4243, "count": 1}]),
         # And one that is in both versions.
@@ -548,10 +550,11 @@ def test_a_neighbour_without_a_name_confirms_a_source_but_does_not_make_one(worl
         function("FUN_00109000", "00109000", strings=[
             {"from": f"001013{number:02x}", "address": f"001041{number:02x}", "value": value} for number, value in enumerate(TEXTS)]),
         function("FUN_00109300", "00109300", callees=[
-            {"call_site": "00109304", "is_external": False, "is_thunk": False, "name": "FUN_00109000", "target": "00109000"}])],
+            {"call_site": "00109304", "is_external": False, "is_thunk": False, "name": "FUN_00109000", "target": "00109000"}]),
+        function("FUN_00109400", "00109400", strings=[{"from": "00109408", "address": "00104300", "value": "starting the station at level %d"}])],
         name="alone", sha="f" * 64)
     world.look()
-    # One text without the call is not enough, and the call without anything else is nothing.
+    # A text that two functions have is not enough without the call, and the call without anything else is nothing.
     rows = {name: [row["certainty"] for row in world.open(name, kind="function", collection="alone")["links"] if row["kind"] == "source_function"]
             for name in ("FUN_00109100", "FUN_00109300")}
     assert set(rows["FUN_00109100"]) == {"possible"} and rows["FUN_00109300"] == []
@@ -660,14 +663,15 @@ def test_a_neighbor_that_says_little_does_not_make_a_link_sure(world):
         return [{"call_site": "00103004", "is_external": False, "is_thunk": False, "name": f"FUN_{target}", "target": target} for target in targets]
 
     # Forty functions call write_log(). And one function that the compiler made two of is still one witness.
-    own = "one text of its own is here"
+    own = "one text of its own is here"         # another function of the program has it as well
     _made_of(world, {"app": "".join(_c(f"user_{at}", [value], calls=["write_log"]) for at, value in enumerate(FAULTS[:40]))
                      + _c("write_log", FOUR[:2]) + _c("wanted", [own], [79191], ["write_log"]) + _c("other", numbers=[79191])
                      + _c("helper", FOUR[2:]) + _c("wrong_one", numbers=[65521], calls=["helper"])},
              [function("FUN_00110000", "00110000", strings=_strings(own), constants=_number(79191), callees=call("00120000")),
               function("FUN_00120000", "00120000", strings=_strings(*FOUR[:2])),
               function("FUN_00110100", "00110100", constants=_number(65521), callees=call("00130000", "00140000")),
-              function("FUN_00130000", "00130000", strings=_strings(*FOUR[2:])), function("FUN_00140000", "00140000", strings=_strings(*FOUR[2:]))],
+              function("FUN_00130000", "00130000", strings=_strings(*FOUR[2:])), function("FUN_00140000", "00140000", strings=_strings(*FOUR[2:])),
+              function("FUN_00150000", "00150000", strings=_strings(own))],
              FAULTS[:40])
     assert _sources(world, "FUN_00110000")[0] == ("app", "wanted", "possible")
     assert _sources(world, "FUN_00110100")[0] == ("app", "wrong_one", "possible")
@@ -692,3 +696,163 @@ def test_more_documents_than_are_common_are_all_counted(world):
     world.look()
     rows = world.open("check_battery", kind="source_function")["links"]
     assert sum(row["kind"] == "document" for row in rows) == 36
+
+
+# --- What a check such as assert() leaves in a program: the file, the line and often the function ---
+
+QUEUE = '''#include <assert.h>
+
+static int ring_bell(struct packet *packet)
+{
+    assert(packet->bell > 2);
+    return packet->bell;
+}
+
+int push_packet(struct packet *packet)
+{
+    assert(packet->size != 0);
+    write_log("packet %d waits in the queue", packet->size);
+    return 0;
+}
+
+int push_loudly(struct packet *packet)
+{
+    write_log("packet %d is a loud one", packet->size);
+    return ring_bell(packet);
+}
+
+int push_quietly(struct packet *packet)
+{
+    return ring_bell(packet);
+}
+
+int count_packets(struct packet *packet)
+{
+    assert(packet->count < 900);
+    return packet->count;
+}
+'''
+STORE = '''#include <assert.h>
+
+int store_packet(struct packet *packet)
+{
+    write_log("packet %d waits in the queue", packet->size);
+    return 0;
+}
+
+int count_all(struct packet *packet)
+{
+    return count_packets(packet) * 2;
+}
+
+int drop_packet(struct packet *packet)
+{
+    assert(packet->age > 70);
+    return 0;
+}
+'''
+
+
+def _at(code, text):
+    return code[:code.index(text)].count("\n") + 1
+
+
+def _check(name, text, code=QUEUE, file="../src/queue.c", line=None):
+    """What Ghidra shows for assert(text) in this function. Without a name it is a check of the project's own."""
+    end = f',"{name}");' if name else ");"
+    return f'__assert_fail("{text}","{file}",{line or _at(code, text):#x}{end}'
+
+
+def _with_checks(address, *checks, strings=(), **changes):
+    code = "{\n  " + "\n  ".join(checks) + "\n}"
+    return function(f"FUN_{address}", address, code, strings=_strings(*strings, *dict.fromkeys(re.findall(r'"([^"]+)"', code))), **changes)
+
+
+def _stations(world, *functions):
+    commit(world.projects / "station", {"src/queue.c": QUEUE, "src/store.c": STORE})
+    values = dict.fromkeys(row["value"] for one in functions for row in one["strings"])
+    export(world.exports / "built", [*functions, *(text(value, f"{0x900000 + 64 * at:08x}") for at, value in enumerate(values))], name="built", sha="b" * 64)
+    world.look()
+
+
+def _reasons(world, name, source=None):
+    return "; ".join(next(row for row in world.open(name, kind="function")["links"]
+                          if row["kind"] == "source_function" and source in (None, row["name"]))["because"])
+
+
+@pytest.mark.parametrize("name", ["push_packet", None], ids=["with the name", "without the name"])
+def test_a_check_says_which_function_it_is(world, name):
+    # store_packet() has the same text, and was listed with the same rating.
+    waits = "packet %d waits in the queue"
+    _stations(world, _with_checks("00110000", _check(name, "packet->size != 0"), strings=[waits]), _with_checks("00120000", strings=[waits]))
+    assert _sources(world, "FUN_00110000") == [("station", "push_packet", "strong")]
+    assert f"names ../src/queue.c line {_at(QUEUE, 'packet->size != 0')}, which is in push_packet" in _reasons(world, "FUN_00110000")
+    back = [(row["name"], row["certainty"]) for row in world.open("push_packet", kind="source_function")["links"] if row["kind"] == "function"]
+    assert back[0] == ("FUN_00110000", "strong") and {certainty for _, certainty in back[1:]} <= {"possible"}
+    # The other function with that text can be either of the two, as far as this shows.
+    assert {certainty for _, _, certainty in _sources(world, "FUN_00120000")} == {"possible"}
+
+
+def test_a_check_of_another_version_is_not_sure(world):
+    _stations(world, _with_checks("00110000", _check("push_packet", "packet->size != 0", line=700)),
+              _with_checks("00120000", _check(None, "packet->size != 0", line=700)),
+              # The line is there, but it is about something else.
+              _with_checks("00130000", _check(None, "packet->colour", line=_at(QUEUE, "packet->size != 0"))))
+    assert _sources(world, "FUN_00110000") == [("station", "push_packet", "likely")]
+    assert "another version of that file" in _reasons(world, "FUN_00110000")
+    assert _sources(world, "FUN_00120000") == _sources(world, "FUN_00130000") == []
+
+
+def test_a_check_of_a_helper_does_not_name_the_function_that_it_is_built_into(world):
+    bell = _check("ring_bell", "packet->bell > 2")
+    _stations(world, _with_checks("00110000", bell, strings=["packet %d is a loud one"]), _with_checks("00120000", bell))
+    for name in ("FUN_00110000", "FUN_00120000"):
+        assert ("station", "ring_bell", "possible") in _sources(world, name)
+        assert not any(certainty != "possible" and source != "push_loudly" for _, source, certainty in _sources(world, name))
+    assert "push_loudly has, so ring_bell may be built into that one" in _reasons(world, "FUN_00110000", "ring_bell")
+
+
+def test_checks_of_two_functions_that_do_not_call_each_other_settle_nothing(world):
+    _stations(world, _with_checks("00110000", _check("push_packet", "packet->size != 0"), _check("count_packets", "packet->count < 900")))
+    assert sorted(_sources(world, "FUN_00110000")) == [("station", "count_packets", "possible"), ("station", "push_packet", "possible")]
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_where_the_linker_mixes_files_a_caller_in_another_file_can_have_the_check(world, mixed):
+    both = [_with_checks("00120000", _check("push_packet", "packet->size != 0"), _check("drop_packet", "packet->age > 70", STORE, "../src/store.c"))]
+    _stations(world, _with_checks("00110000", _check("count_packets", "packet->count < 900")), *(both if mixed else ()))
+    assert _sources(world, "FUN_00110000")[0] == ("station", "count_packets", "possible" if mixed else "strong")
+
+
+def test_a_function_with_its_name_in_the_program_is_not_found_a_second_time(world):
+    _stations(world, _with_checks("00110000", _check("count_packets", "packet->count < 900")), function("count_packets", "00120000"))
+    assert _sources(world, "FUN_00110000")[0] == ("station", "count_packets", "possible")
+    assert "the program has another function with the name count_packets" in _reasons(world, "FUN_00110000")
+
+
+def test_a_few_numbers_of_a_long_table_do_not_make_a_link_likely(world):
+    shared = [79191, 65521, 54321, 70001]
+    numbers = [value for each in shared for value in _number(each)]
+    _made_of(world, {"app": _bulk("app", FAULTS) + _c("long_table", numbers=[*shared, *range(90001, 90101, 5)]) + _c("short_one", numbers=[80021, 80023, 80029, 80033])},
+             [function("FUN_00110000", "00110000", constants=numbers),
+              function("FUN_00120000", "00120000", constants=[value for each in (80021, 80023, 80029, 80033) for value in _number(each)])], FAULTS)
+    assert _sources(world, "FUN_00110000") == [("app", "long_table", "possible")]
+    assert _sources(world, "FUN_00120000") == [("app", "short_one", "likely")]
+
+
+def test_masks_that_code_everywhere_uses_are_no_link_to_an_unrelated_repository(world):
+    masks = [0xff00, 0xff0000, 0xff000000]
+    _made_of(world, {"app": _bulk("app", FAULTS), "far": _bulk("far", LIBRARY) + _c("swap_bytes", numbers=masks)},
+             [function("FUN_00110000", "00110000", constants=[value for each in masks for value in _number(each)])], FAULTS)
+    assert _sources(world, "FUN_00110000") in ([], [("far", "swap_bytes", "possible")])
+
+
+def test_a_text_that_only_two_functions_have_is_enough_unless_it_can_be_built_in(world):
+    code = ('static int inner(int a)\n{\n    log_event("the inner pump is slow");\n    return a;\n}\n'
+            'int outer(int a)\n{\n    return inner(a);\n}\n' + _c("alone", ["the outer pump is slow"]))
+    commit(world.projects / "app", {"a.c": code})
+    export(world.exports / "built", [function("FUN_00110000", "00110000", strings=_strings("the outer pump is slow")),
+                                     function("FUN_00120000", "00120000", strings=_strings("the inner pump is slow"))], name="built", sha="b" * 64)
+    world.look()
+    assert _sources(world, "FUN_00110000") == [("app", "alone", "likely")]
+    assert _sources(world, "FUN_00120000")[0] == ("app", "inner", "possible")

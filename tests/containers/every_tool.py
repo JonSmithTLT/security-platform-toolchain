@@ -52,6 +52,12 @@ void count_reset(int wanted, int locked)
     resets++;
 }
 """
+# Two programs that share a file. The viewer is nearer to it, and the station has more files.
+PROGRAMS = {
+    "programs/shared.c": "int send_level(int level)\n{\n    return level;\n}\n",
+    "programs/viewer.c": "int send_level(int level);\nint main(void)\n{\n    return send_level(1);\n}\n",
+    "programs/station.c": "int run_station(void);\nint main(void)\n{\n    return run_station();\n}\n",
+    "programs/run.c": "int send_level(int level);\nint run_station(void)\n{\n    return send_level(2);\n}\n"}
 TYPE = {"name": "int", "path": "/int", "size": 4}
 GLOBAL = {"format": export_sample.STATION[0]["format"], "kind": "global", "id": "global:00103000", "name": "g_stats", "status": "complete",
           "address": "00103000", "namespace": "Global", "label": "g_stats", "length": 4, "value": None, "data_type": TYPE, "comments": {}, "references": []}
@@ -74,6 +80,9 @@ def samples(projects, exports, documents):
     (gauge / "src/gauge.c").write_text(GAUGE)
     (gauge / "tools").mkdir()
     (gauge / "tools/reset.c").write_text(RESET)
+    (gauge / "programs").mkdir()
+    for name, code in PROGRAMS.items():
+        (gauge / name).write_text(code)
     (gauge / "tool.py").write_text("print('sensor lost')  # lostness\nlostness = 1\n")
     (gauge / "logo.bin").write_bytes(b"lost\0lost")
     source_sample.git(gauge, "init", "-q")
@@ -278,6 +287,11 @@ async def source(client, http, commits, url, token):
         assert (found["function"]["line"], found["function"]["end"]) == (11, 17), found
         assert found["callers"] == [{"at": "src/gauge.c:21", "arguments": ["3"], "function": "station_report"}], found
         assert [row["text"] for row in found["returns"]] == ["channel * SENSOR_SCALE"], found
+    station, viewer = ["main", "run_station", "send_level"], ["main", "send_level"]
+    for options, wanted in (({}, [station, viewer]), ({"program": "programs/station.c"}, [station]), ({"program": "programs/viewer.c"}, [viewer])):
+        path, = (await trace(function="send_level", **options))["paths"]
+        assert [[step["function"] for step in chain] for chain in path["chains"]] == wanted, (options, path)
+        assert path["programs"] == ["programs/station.c", "programs/viewer.c"], path
     found = await trace(at="src/gauge.c:14")
     assert [told(point) for point in found["points"]] == [more], found
     channel, = found["points"][0]["when"][0]["reads"]
@@ -310,6 +324,7 @@ async def source(client, http, commits, url, token):
     await ask.refuses("search_source", "COMMIT_UNAVAILABLE", **gauge, query="lost", commit="0" * 40)
     await ask.refuses("trace_source", "INVALID_REQUEST", **gauge)
     await ask.refuses("trace_source", "INVALID_REQUEST", **gauge, name="g_stats.lost", at="src/gauge.c:14")
+    await ask.refuses("trace_source", "PROGRAM_NOT_FOUND", **gauge, function="send_level", program="programs/run.c")
     await ask.refuses("source_history", "LINE_NOT_FOUND", **gauge, at="src/gauge.c:9000")
     await ask.refuses("source_history", "CHANGE_NOT_FOUND", **gauge, change="0" * 40)
     done = await ask.complete()

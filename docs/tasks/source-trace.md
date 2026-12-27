@@ -66,6 +66,11 @@ comes from which file defines what the others use, and it can be wrong. A path t
 another program is left out, and then `complete` is `false`. One through files that no program is known to have,
 such as a plugin, comes last.
 
+`programs` in each entry of `paths` lists the programs that have the function, each by the file with its `main()`. The largest one
+comes first there, and so does its path, because small ones beside it are often clients and tools. **If you ask about one program, name it:**
+`trace --function send_packet --program src/server.c` shows only paths in that one. If `chains` is then empty, no path was found
+in it, although the function can be linked into it. With another file, the answer is the error `PROGRAM_NOT_FOUND`.
+
 **What was not counted.** The answer lists code that changes a counter. A case
 that should count but leaves earlier changes nothing, so no list shows it. Read
 `may_exit` at each site. Then ask with `function` for the functions in `paths` and for what

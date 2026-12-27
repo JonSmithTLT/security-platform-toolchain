@@ -25,6 +25,8 @@ TRACE_DESCRIPTION = (
     "may_exit lists earlier code that can leave from inside a statement, so that the place is not always reached. "
     "at (path:line): every condition around one line, and where the values in each condition come from. "
     "function: its callers, calls, returns and field uses. "
+    "A path starts in one of several programs, the largest first; paths.programs lists those that have the function. "
+    "If you ask about one program, give program, or a path can go through another one. "
     "NAME_AMBIGUOUS needs another name from data.candidates. `empty` means that everything was read and no use was "
     "found. It lists what changes a counter, not what should have counted and did not. With `partial` and `unknown`, gaps says what could hide one; LISTS_CUT names lists here that end early. sure=false is a possible use, with the reason in why. A list that was cut has its "
     "full size in the same key plus _total. For more sites, send the arguments in next. "
@@ -107,7 +109,8 @@ def _trace_output():
                           **{"if": text}))
     hop = _some(("function", "file"), function=text, file=text, calls_at=text, through_pointer=yes, **_lists(**{"if": text}))
     route = _some(("function", "file", "complete", "chains"), function=text, file=text, complete={"type": "boolean"},
-                  only_from_tests=yes, chains={"type": "array", "items": {"type": "array", "items": hop}})
+                  only_from_tests=yes, chains={"type": "array", "items": {"type": "array", "items": hop}},
+                  **_lists(programs=text))
     field = _some(("name",), name=text, type=text, declared=text, note=text,
                   **_lists(printed_as=_object(key=text, at=text), members=text))
     caller = _some(("at", "arguments"), at=text, arguments={"type": "array", "items": text}, function=text,
@@ -121,7 +124,7 @@ def _trace_output():
         ("source", "coverage", "gaps"), source=_object(repository=text, commit=commit), name=text, at=text,
         # A request for a function echoes its name. The answer then describes that function.
         function={"anyOf": [text, _object(name=text, file=text, line=line, end=line, static={"type": "boolean"})]},
-        kinds={"enum": list(source_trace.KINDS)}, note=text,
+        kinds={"enum": list(source_trace.KINDS)}, program=text, note=text,
         counts=_object(changes=number, reads=number, not_sure=number), sites={"type": "array", "items": site},
         line=_some(("at", "code"), at=text, code=text, function=text), paths={"type": "array", "items": route},
         page=_object(offset=number, returned=number, total=number, next_cursor={"anyOf": [NULL, TRACE_CURSOR]}),
@@ -152,6 +155,8 @@ TRACE_INPUT = {
                "description": "path:line, such as src/tcp_in.c:432."},
         "kinds": {"enum": list(source_trace.KINDS), "description": "With name only. Omit for changes."},
         "path": dict(PATH, description="Read only the C code in this directory. Omit unless TRACE_LIMIT says so."),
+        "program": dict(PATH, description="With name or function: show only paths in the program whose main() is in this file, such as "
+                                          "src/server.c. paths.programs lists them. Set it when the question is about one program."),
         "limit": dict(LIMIT, default=10), "cursor": TRACE_CURSOR,
     },
 }

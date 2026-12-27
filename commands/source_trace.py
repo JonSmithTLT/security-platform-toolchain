@@ -65,7 +65,7 @@ SUFFIXES = tuple(suffix.encode() for suffix in
 DATABASES = ("compile_commands.json", "build/compile_commands.json")
 MESSAGES = {
     "INVALID_REQUEST": "Give exactly one of name, function or at. Check the repository ID, full commit ID, kinds, "
-                       "path and limit.",
+                       "path, program and limit.",
     "INVALID_CURSOR": source_search.MESSAGES["INVALID_CURSOR"],
     "BUILD_CHANGED": "compile_commands.json is not the one of the previous page. Start again without the cursor.",
     "REPOSITORY_UNAVAILABLE": source_search.MESSAGES["REPOSITORY_UNAVAILABLE"],
@@ -73,6 +73,7 @@ MESSAGES = {
     "COMMIT_UNAVAILABLE": source_search.MESSAGES["COMMIT_UNAVAILABLE"],
     "PATH_NOT_FOUND": source_search.MESSAGES["PATH_NOT_FOUND"],
     "SOURCE_READ_FAILED": source_search.MESSAGES["SOURCE_READ_FAILED"],
+    "PROGRAM_NOT_FOUND": "No main() was read in the file that program names. Leave program out: programs in paths lists the files to choose from.",
     "TRACE_LIMIT": "The project has more C code than one trace can read, or than fits in memory. Set path to the directory that matters.",
     "TRACE_NOT_READY": "The project is not read yet. Send the same call again to go on.",
 }
@@ -1076,14 +1077,21 @@ class Answer:
 
     # -- calls
 
-    def routes(self, functions, homes=()):
-        """How execution gets to each function, from the nearest entry points. `homes` are files that the program needs."""
+    def routes(self, functions, homes=(), program=None):
+        """How execution gets to each function, from the nearest entry points. `homes` are files that the program needs.
+
+        With `program`, only the paths in the program with this file with `main`.
+        """
         out = []
         for name, path in functions:
-            chains, complete = self.index.routes((name, path), ROUTES, skip=source_index.TESTS.search, homes=homes, strict=True)
+            skip = (lambda path: False) if program and source_index.TESTS.search(program) else source_index.TESTS.search
+            chains, complete = self.index.routes((name, path), ROUTES, skip=skip, homes=homes, strict=True, program=program)
             # A caller can also be in what was not read.
             entry = {"function": name, "file": path, "complete": complete and self.project.whole, "chains": []}
-            if not chains:
+            programs = self.index.ranked(self.index.programs(path, source_index.TESTS.search))
+            if programs:
+                cut(entry, "programs", programs, 8)
+            if not chains and not program:
                 chains, _ = self.index.routes((name, path), ROUTES, strict=True)
                 if any(source_index.TESTS.search(hop[0][1]) for chain in chains for hop in chain):
                     entry["only_from_tests"] = True
@@ -1318,7 +1326,7 @@ class Answer:
 # ---------------------------------------------------------------- the call
 
 
-def _request(repo, repository, commit, name, function, at, kinds, path, limit):
+def _request(repo, repository, commit, name, function, at, kinds, path, limit, program=None):
     source_search._request(repo, repository, commit, "x", path, limit)
     given = {key: value for key, value in (("name", name), ("function", function), ("at", at)) if value is not None}
     check(len(given) == 1 and (kinds is None or type(kinds) is str and kinds in KINDS), "INVALID_REQUEST")
@@ -1332,6 +1340,9 @@ def _request(repo, repository, commit, name, function, at, kinds, path, limit):
     request = {"source": {"repository": repository, "commit": commit}, key: value}
     if key == "name":
         request["kinds"] = kinds or KINDS[0]
+    if program is not None:
+        check(key != "at" and type(program) is str and program.strip() and len(program) <= source_git.MAX_PATH and program.isprintable(), "INVALID_REQUEST")
+        request["program"] = program
     return request
 
 
@@ -1361,7 +1372,8 @@ def _adds(row):
 
 
 def _trace(project, request, offset, limit, path):
-    answer = Answer(project)
+    answer, program = Answer(project), request.get("program")
+    check(program is None or program in project.index.mains(), "PROGRAM_NOT_FOUND")
     if "name" in request:
         status, out, groups = answer.field(request["name"], request["kinds"])
     elif "function" in request:
@@ -1378,11 +1390,11 @@ def _trace(project, request, offset, limit, path):
                           "next_cursor": _cursor(request, limit, end, path, project.database) if end < len(groups) else None}
         if "function" in request:
             key = out["function"]["name"], out["function"]["file"]
-            result["paths"] = answer.routes([key])
+            result["paths"] = answer.routes([key], program=program)
         else:
             where = dict.fromkeys((rows[0].function.name, rows[0].path) for rows, _ in page if rows[0].function.name)
             homes = {field["declared"].rpartition(":")[0] for field in out.get("fields", ()) if field.get("declared")}
-            result["paths"] = answer.routes(where, homes if len(homes) == 1 else ())
+            result["paths"] = answer.routes(where, homes if len(homes) == 1 else (), program)
             if request["kinds"] == "changes" and any(_adds(rows[0]) for rows, _ in groups) and not any(
                     "*" in field.get("type", "") for field in out.get("fields", ())):
                 result.setdefault("note", COUNTED)
@@ -1397,14 +1409,14 @@ def _error(code, message=None):
     return {"status": "error", "result": None, "error": {"code": code, "message": message or MESSAGES[code]}}
 
 
-def trace_source(repo, commit, *, repository, name=None, function=None, at=None, kinds=None, path=None,
+def trace_source(repo, commit, *, repository, name=None, function=None, at=None, kinds=None, path=None, program=None,
                  limit=10, cursor=None, compile_commands=None):
     """Return one JSON-compatible answer. The caller binds the ID to an authorized root.
 
     `compile_commands` names a compile database. Without it, one in the checkout is used if it is there.
     """
     try:
-        request = _request(repo, repository, commit, name, function, at, kinds, path, limit)
+        request = _request(repo, repository, commit, name, function, at, kinds, path, limit, program)
         database = _database(repo, compile_commands)
         offset = _start(request, limit, cursor, path, database)
         deadline = time.monotonic() + SECONDS
@@ -1442,6 +1454,7 @@ def main():
     parser.add_argument("--at", action=once, help="path:line, for every condition there and where its values come from")
     parser.add_argument("--kinds", action=once, help="with --name: changes (default), reads or all")
     parser.add_argument("--path", action=once, help="read only the C code in this directory")
+    parser.add_argument("--program", action=once, help="show only paths in the program whose main() is in this file")
     parser.add_argument("--limit", type=int, action=once, help="1 to 20 places, default 10")
     parser.add_argument("--cursor", action=once, help="cursor in next of the page before")
     parser.add_argument("--compile-commands", action=once,
