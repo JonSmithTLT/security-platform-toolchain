@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -768,6 +769,11 @@ def _with_checks(address, *checks, strings=(), **changes):
     return function(f"FUN_{address}", address, code, strings=_strings(*strings, *dict.fromkeys(re.findall(r'"([^"]+)"', code))), **changes)
 
 
+def _file_text(value):
+    """The record that Ghidra makes for a text."""
+    return text(value, "00900000")
+
+
 def _stations(world, *functions):
     commit(world.projects / "station", {"src/queue.c": QUEUE, "src/store.c": STORE})
     values = dict.fromkeys(row["value"] for one in functions for row in one["strings"])
@@ -850,9 +856,98 @@ def test_masks_that_code_everywhere_uses_are_no_link_to_an_unrelated_repository(
 def test_a_text_that_only_two_functions_have_is_enough_unless_it_can_be_built_in(world):
     code = ('static int inner(int a)\n{\n    log_event("the inner pump is slow");\n    return a;\n}\n'
             'int outer(int a)\n{\n    return inner(a);\n}\n' + _c("alone", ["the outer pump is slow"]))
-    commit(world.projects / "app", {"a.c": code})
-    export(world.exports / "built", [function("FUN_00110000", "00110000", strings=_strings("the outer pump is slow")),
-                                     function("FUN_00120000", "00120000", strings=_strings("the inner pump is slow"))], name="built", sha="b" * 64)
-    world.look()
+    _made_of(world, {"app": _bulk("app", FAULTS) + code, "far": _bulk("far", LIBRARY) + _c("stranger", ["out of memory"])},
+             [function("FUN_00110000", "00110000", strings=_strings("the outer pump is slow")),
+              function("FUN_00120000", "00120000", strings=_strings("the inner pump is slow")),
+              function("FUN_00130000", "00130000", strings=_strings("out of memory")),
+              function("FUN_00140000", "00140000", strings=_strings("the outer pump is slow, not", "two more texts", "that nothing there has"))], FAULTS)
     assert _sources(world, "FUN_00110000") == [("app", "alone", "likely")]
     assert _sources(world, "FUN_00120000")[0] == ("app", "inner", "possible")
+    # Many projects have a text such as this one, and the program is not from that one.
+    assert _sources(world, "FUN_00130000") == [("far", "stranger", "possible")]
+
+
+BELL = '''#include <assert.h>
+%s
+static int ring_bell(struct packet *packet)
+{
+    assert(packet->bell > 2);
+    return packet->bell;
+}
+
+int push_loudly(struct packet *packet)
+{
+    int size = packet->size;
+%s
+}
+'''
+
+
+@pytest.mark.parametrize("above, inside", [
+    ("#define RING(p) ring_bell(p)", "    return RING(packet) * size;"),
+    ("", '#ifdef DEBUG_QUEUE\n    write_log("packet %d is a loud one", size);\n#endif\n    return ring_bell(packet) * size;'),
+    # The compiler knows that this one holds, because the line above it read from there.
+    ("", "    assert(packet != 0);\n    return ring_bell(packet) * size;"),
+    ("static int each(int (*what)(struct packet *), struct packet *packet)\n{\n    return what(packet);\n}", "    return each(ring_bell, packet) * size;"),
+], ids=["by a macro", "with a text that is not built", "with a check that is always true", "by its address"])
+def test_a_helper_is_not_sure_if_its_caller_can_have_it_inside(world, above, inside):
+    code = BELL % (above, inside)
+    commit(world.projects / "station", {"src/queue.c": code})
+    export(world.exports / "built", [_with_checks("00110000", _check("ring_bell", "packet->bell > 2", code))], name="built", sha="b" * 64)
+    world.look()
+    assert ("station", "ring_bell", "possible") in _sources(world, "FUN_00110000")
+    assert {certainty for _, _, certainty in _sources(world, "FUN_00110000")} == {"possible"}
+
+
+def test_a_helper_that_other_files_can_call_is_not_sure_either(world):
+    """The linker can remove the separate copy, so that only the caller has the check."""
+    code = BELL.replace("static int ring_bell", "int ring_bell") % ("", "    return ring_bell(packet) * size;")
+    commit(world.projects / "station", {"src/queue.c": code})
+    check = _check("ring_bell", "packet->bell > 2", code)
+    call = {"call_site": "00130004", "is_external": False, "is_thunk": False, "name": "FUN_00120000", "target": "00120000"}
+    export(world.exports / "built", [_with_checks("00110000", check)], name="built", sha="b" * 64)
+    # Here the caller has its name in the program, and calls it.
+    export(world.exports / "other", [
+        _with_checks("00120000", check, callers=[{"call_site": "00130004", "function": "00130000", "name": "push_loudly"}]),
+        function("push_loudly", "00130000", callees=[call])], name="other", sha="c" * 64)
+    world.look()
+    assert _sources(world, "FUN_00110000")[0] == ("station", "ring_bell", "possible")
+    assert _sources(world, "FUN_00120000") == [("station", "ring_bell", "likely")]
+
+
+def test_a_file_name_and_a_function_name_without_the_check_are_not_enough(world):
+    long, other = "    step();\n" * 60, "\n" * 100
+    commit(world.projects / "station", {
+        "client/util.c": f"static int init(int a)\n{{\n{long}    assert(a > 1);\n    return 0;\n}}\n",
+        "server/util.c": f"{other}static int init(int a)\n{{\n    assert(level != 77);\n    return 0;\n}}\n",
+        "net.c": 'int connect_now(int a)\n{\n    return step(a);\n}\nint do_all(int a)\n{\n    trace_event("connect_now", __FILE__, __LINE__);\n    return 0;\n}\n'})
+    export(world.exports / "built", [
+        _with_checks("00110000", _check("init", "level != 77", file="util.c", line=32)),
+        _with_checks("00120000", _check("init", "loop != NULL", file="util.c", line=32)),
+        _with_checks("00130000", 'trace_event("connect_now","net.c",7);')], name="built", sha="b" * 64)
+    world.look()
+    where = [(row["where"], row["certainty"]) for row in world.open("FUN_00110000", kind="function")["links"] if row["kind"] == "source_function"]
+    assert where == [("server/util.c:101", "likely")]
+    assert not any(certainty != "possible" for name in ("FUN_00120000", "FUN_00130000") for _, _, certainty in _sources(world, name))
+
+
+@pytest.mark.parametrize("text", ["s", "a != 7"])
+def test_short_and_common_checks_lead_back_to_the_program(world, text):
+    code = f"#include <assert.h>\n\nint pop(struct stack *s, int a)\n{{\n    assert({text});\n    return a;\n}}\n"
+    commit(world.projects / "station", {"src/stack.c": code})
+    export(world.exports / "built", [_with_checks("00110000", "if (c == '\"') " + _check("pop", text, code, "../src/stack.c", 5), strings=["../src/stack.c", "pop"]), *(
+        function(f"FUN_00{number:x}0000", f"00{number:x}0000", strings=_strings("pop", text)) for number in range(0x30, 0x58)),
+        _file_text("../src/stack.c")], name="built", sha="b" * 64)
+    world.look()
+    assert _sources(world, "FUN_00110000") == [("station", "pop", "strong")]
+    assert [(row["name"], row["certainty"]) for row in world.open("pop", kind="source_function")["links"]] == [("FUN_00110000", "strong")]
+
+
+def test_odd_code_does_not_take_long():
+    start = time.monotonic()
+    for code in ('"' + '\\"' * 50_000, "'" * 100_000, "f(" + ",".join(f'"x{number}.c",{number}' for number in range(20_000)) + ");"):
+        links = search_links.Links.__new__(search_links.Links)
+        links._spots_of, links.record = {}, lambda _, code=code: (0, 0, {"decompiled": {"c": code}})
+        assert len(links._spots(1)) <= search_links.MAX_SPOTS
+        search_links.NO_CODE.sub(" ", code)
+    assert time.monotonic() - start < 5

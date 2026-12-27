@@ -142,7 +142,7 @@ class Index:
         self.texts, self.build = texts, build
         self.other = {path: text for path, text in texts.items() if path.endswith(OTHER_C)}
         # File with main -> files of that program, and those that it has in every build. Made when first asked for.
-        self.linked, self.firm, self.needs_of, self.known = {}, {}, None, None
+        self.linked, self.firm, self.needs_of, self.known, self.asked = {}, {}, None, None, None
         self.above = {}         # function -> what _above() found
         self.reader = None      # the processes that read files, while there are any
         self.work = self._work()
@@ -1331,13 +1331,16 @@ class Index:
         if not cut and not queue:
             # A chain that starts in another program, or goes through its files, cannot happen.
             ranks = [self._fits(chain, programs) for chain in chains]
+            order = {main: place for place, main in enumerate(self.ranked(programs))}
             fits = [chain for _, chain in sorted(zip(ranks, chains), key=lambda row: (
-                row[0], row[1][0][0][0] != "main", row[1][0][0][1] not in self.needs_of[3])) if _ < 2]
+                row[0], row[1][0][0][0] != "main", order.get(row[1][0][0][1], len(order)), row[1][0][0][1] not in self.needs_of[3])) if _ < 2]
             return fits or ([] if strict else chains), complete and 2 not in ranks
-        found = self._chosen(key, programs, limit, skip)
+        found = self._chosen(key, programs, limit, skip, program)
         for more in (chains, None):         # what the search above met by chance, and then whatever there is
             if more is None:
                 more = [] if found else [chain for _, chain in self._nearest(key, None, skip)]
+            if program:
+                more = [chain for chain in more if chain[0][0][0] != "main" or chain[0][0][1] == program]
             for chain in sorted(more, key=lambda chain: self._fits(chain, programs)):
                 if len(found) < limit and chain not in found and self._fits(chain, programs) < (2 if strict or found else 3):
                     found.append(chain)
@@ -1349,7 +1352,7 @@ class Index:
             return 0
         ranks, (start, first) = [2], chain[0][0]
         known = self._in_programs()
-        if start == "main" and first not in self.linked:
+        if start == "main" and first not in programs and first not in self._worked_out():
             return 1                # one of so many that its program was not worked out
         for main, files in programs.items():
             if start != "main" or first == main:
@@ -1364,8 +1367,15 @@ class Index:
         """
         if self.known is None:
             self.programs("", TESTS.search)
-            self.known = set().union(*(files for main, files in self.linked.items() if not TESTS.search(main)))
+            self.known = set().union(*(self.linked[main] for main in [main for main in self.needs_of[2] if not TESTS.search(main)][:MAX_PROGRAMS]))
         return self.known
+
+    def _worked_out(self):
+        """The files with `main` whose program is worked out for a question, whatever was asked before."""
+        if self.asked is None:
+            mains = self.mains()
+            self.asked = {*[main for main in mains if not TESTS.search(main)][:MAX_PROGRAMS], *mains[:MAX_PROGRAMS]}
+        return self.asked
 
     def ranked(self, programs):
         """The files with `main` of some programs, with those first that people ask about first.
@@ -1376,7 +1386,7 @@ class Index:
         return sorted(programs, key=lambda main: (
             EXAMPLES.search(main) is not None, main not in self.needs_of[3], -len(programs[main]), main.count("/"), main))
 
-    def _chosen(self, key, programs, limit, skip):
+    def _chosen(self, key, programs, limit, skip, program=None):
         """The chains that say most, if not all can be shown."""
         pool, found = [], []
         direct = [upper for upper in dict.fromkeys((caller.name, caller.path) for caller, _, _ in self.edges(key))
@@ -1407,6 +1417,8 @@ class Index:
         for main in ranked:
             for start in (main, None) if len(found) < limit else ():
                 for _, chain in self._nearest(key, programs[main], skip, start, known=known):
+                    if program and chain[0][0][0] == "main" and chain[0][0][1] != program:
+                        continue
                     if len(found) < limit and len(chain) > 1 and self._fits(chain, programs) == 1 and chain not in found:
                         found.append(chain)
         return found

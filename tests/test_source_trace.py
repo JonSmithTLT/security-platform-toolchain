@@ -605,6 +605,26 @@ def test_a_path_says_its_program_and_one_program_can_be_chosen(tmp_path):
     assert set(starts(function="read_one", program="tests/tests.c")[0]) == {"tests/tests.c"}
 
 
+def test_the_largest_program_comes_first_also_if_all_paths_fit(tmp_path):
+    where = project(tmp_path / "app", {
+        "a/viewer.c": "int go(void);\nint main(void) { return go(); }\n", "go.c": GO,
+        "src/station.c": "int run(void);\nint main(void) { return run(); }\n", "src/run.c": "int go(void);\nint run(void) { return go(); }\n"})
+    path, = result(where, function="go")["paths"]
+    assert path["complete"] and [chain[0]["file"] for chain in path["chains"]] == path["programs"] == ["src/station.c", "a/viewer.c"]
+
+
+@pytest.mark.parametrize("folder, count", [("tests", 4), ("part", 60)], ids=["tests", "more programs than are worked out"])
+def test_a_chosen_program_never_shows_a_path_of_another_one(tmp_path, folder, count):
+    names = [f"{folder}/p{number:02}.c" for number in range(count)]
+    where = project(tmp_path / "app", {"go.c": GO, **{name: CALL_GO for name in names}})
+    before = {}
+    for name in (names[2], names[-1], names[0], names[2]):
+        path, = result(where, function="go", program=name)["paths"]
+        assert [chain[0]["file"] for chain in path["chains"]] == [name] and name in path["programs"]
+        # What was asked before changes nothing.
+        assert before.setdefault(name, path) == path
+
+
 def test_a_program_that_is_not_there_or_not_asked_for_is_refused(tmp_path):
     where = project(tmp_path / "app", PROGRAMS)
     for program in ("src/none.c", "lib/read.c"):

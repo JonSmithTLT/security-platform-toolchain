@@ -67,7 +67,7 @@ another program is left out, and then `complete` is `false`. One through files t
 such as a plugin, comes last.
 
 `programs` in each entry of `paths` lists the programs that have the function, each by the file with its `main()`. The largest one
-comes first there, and so does its path, because small ones beside it are often clients and tools. **If you ask about one program, name it:**
+comes first there, because small ones beside it are often clients and tools. If it has a path to the function, that is the first path. **If you ask about one program, name it:**
 `trace --function send_packet --program src/server.c` shows only paths in that one. If `chains` is then empty, no path was found
 in it, although the function can be linked into it. With another file, the answer is the error `PROGRAM_NOT_FOUND`.
 

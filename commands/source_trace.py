@@ -73,7 +73,7 @@ MESSAGES = {
     "COMMIT_UNAVAILABLE": source_search.MESSAGES["COMMIT_UNAVAILABLE"],
     "PATH_NOT_FOUND": source_search.MESSAGES["PATH_NOT_FOUND"],
     "SOURCE_READ_FAILED": source_search.MESSAGES["SOURCE_READ_FAILED"],
-    "PROGRAM_NOT_FOUND": "No main() was read in the file that program names. Leave program out: programs in paths lists the files to choose from.",
+    "PROGRAM_NOT_FOUND": "No main() was read in the file that program names. Give its path as the repository has it. Without program, programs in paths lists files to choose from.",
     "TRACE_LIMIT": "The project has more C code than one trace can read, or than fits in memory. Set path to the directory that matters.",
     "TRACE_NOT_READY": "The project is not read yet. Send the same call again to go on.",
 }
@@ -1089,6 +1089,8 @@ class Answer:
             # A caller can also be in what was not read.
             entry = {"function": name, "file": path, "complete": complete and self.project.whole, "chains": []}
             programs = self.index.ranked(self.index.programs(path, source_index.TESTS.search))
+            if program and program not in programs and self.index.programs(path, skip, program):
+                programs.insert(0, program)     # one of many, or a test
             if programs:
                 cut(entry, "programs", programs, 8)
             if not chains and not program:
