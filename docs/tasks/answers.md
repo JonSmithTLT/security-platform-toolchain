@@ -99,8 +99,8 @@ def read(answer):
 ```
 
 - A question or a command that is wrong has the code `INVALID_ARGUMENTS` everywhere. A command that
-  needs `--json` for an answer needs it for this one too, and ends with 2, or with 1 for the install commands
-  and 20 for a scan.
+  needs `--json` for an answer needs it for this one too. The exit code is 2, but 1 for the install commands
+  and the source commands, and 20 for a scan.
 - Decide by `status`, by the codes and by `retry`, never by the text of a `message`.
 - Accept codes and fields that you do not know.
 - The HTTP status says whether the server could answer the question. Asking for an

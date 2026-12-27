@@ -109,7 +109,7 @@ def test_work_that_goes_on_can_ask_the_same_question_again():
     made("error", data={"rows": []}, data_schema=None), made("error", data_schema=5), made("error", next={"a": 1}), made("running", next={"a": 1}),
     made("partial", gaps=["NOT_SEARCHED"]), made("partial", gaps=[{**GAP, "percent": "half"}]), made("error", error="BUSY"),
     made("running", data={"progress": {"text": "Reading", "done": "one", "total": None, "percent": None}}), made("ok", data={"job": {}})])
-def test_what_the_guide_does_not_allow_is_refused(answer):
+def test_a_broken_part_of_an_answer_is_refused(answer):
     with pytest.raises(one_reader.Unreadable):
         one_reader.read(answer)
 
