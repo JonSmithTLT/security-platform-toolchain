@@ -87,7 +87,7 @@ What the log cannot show:
 - **Which process a line is from, if several wrote at once.** `ctest -V`, `docker compose`, `docker build` and
   `gh run view --log` put a number or a name in front of each line, and SPT uses it to put the reports together again. It
   also takes off a date and time. With something else in front, each error stays apart and has no stack, and
-  `limitations` says so. An error of UBSan then has what stands in front in the name of its place.
+  `limitations` says so. Only UBSan's errors stay as they are, with what stands in front as a part of their place.
   Without anything in front, reports that are mixed get cut stacks, and `limitations` says so. Then run the tests one at
   a time, or give each process a file of its own with `log_path=` in the options of the sanitizer.
 - **An error at the same place again.** AddressSanitizer reports each place only once in a process, so a later test
@@ -345,8 +345,8 @@ SPT runs up to three inputs of each bug once more under gdb, on the same new bui
 - **`not_known` is common.** SPT says `did_not_run` only if nothing speaks against it. A changed file that is not in this
   build is enough for `not_known`. So is a program that starts another process, or one that ends in another way under gdb.
 - **Some changes act without a line that runs**, and are always `not_known` unless another changed line ran: a
-  declaration, a `#define`, a constant or `constexpr`, a `case`, a label, an `else`, a brace that moved, or a line that
-  begins a function.
+  declaration, a `#define`, a constant or `constexpr`, a `case`, a label, an `else`, a `catch`, a macro that can stand for
+  one of them, a brace that moved, code that was put into a comment, or a line that begins a function.
 - **An optimized build hides lines.** If the function around a changed line ran, but the line was not seen, the answer is
   `not_known`. Build with GCC, `-g` and `-O0` for the most answers. Clang does not record how it optimized, so with Clang
   `did_not_run` needs a function that never ran.
@@ -354,7 +354,8 @@ SPT runs up to three inputs of each bug once more under gdb, on the same new bui
   when they would have. If the diff does not show that, the answer is `not_known`. Leave the usual three lines around each
   change in the diff, because SPT needs them for this.
 - If the program has several files that fit a name in the diff, and a line ran in one of them, the answer is `not_known`.
-- If a `constexpr` function is long, the word can be outside the diff. Then SPT does not notice it.
+- **What SPT does not notice:** that a `constexpr` function is long and the word is outside the diff, that a changed header
+  is also used by a file that was built without `-g`, and that new variables moved others to another place in memory.
 - `files_not_in_build` names changed files that this program does not contain, or that were built without `-g`.
 - Only C and C++ files are watched, and the first 1,000 changed lines.
 - Give the diff between the two versions that you built. SPT does not see the source, so it can't notice a wrong diff.

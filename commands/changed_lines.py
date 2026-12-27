@@ -26,9 +26,11 @@ TEXT_SUFFIXES = (".md", ".rst", ".html", ".png", ".svg", ".pdf", ".1", ".3", ".g
 TEXT_NAMES = ("AUTHORS", "CHANGELOG", "CHANGES", "COPYING", "ChangeLog", "LICENSE", "NEWS", "README", "TODO")
 HUNK_RE = re.compile(r"@@ -\d{1,9}(?:,(\d{1,9}))? \+(\d{1,9})(?:,(\d{1,9}))? @@")
 # The start of a line that does not run exactly when the line before it does.
-OTHER_BRANCH_RE = re.compile(r"(?:}|else\b|case\b|default\b|\w+\s*:(?!:))")
+OTHER_BRANCH_RE = re.compile(r"(?:}|else\b|catch\b|case\b|default\b|\w+\s*:(?!:))")
 # The same anywhere in a line.
-BRANCH_RE = re.compile(r"\bcase\b|\bdefault\s*:|^\s*\w+\s*:(?!:)|[;{}]\s*(?!public\b|private\b|protected\b)\w+\s*:(?!:)")
+BRANCH_RE = re.compile(r"\bcase\b|\bcatch\b|\bdefault\s*:|^\s*\w+\s*:(?!:)|[;{}]\s*(?!public\b|private\b|protected\b)\w+\s*:(?!:)")
+# A macro that can stand for one of them, such as CASE(x), alone on its line or with a statement behind it.
+MACRO_BRANCH_RE = re.compile(r"\s*(?!(?:if|while|for|switch|return|sizeof)\b)\w+\s*\((?:[^;]*\)$|[^()]*\)\s*\w)")
 JUMP_RE = re.compile(r"\b(?:return|break|continue|goto|throw|exit|_exit|abort|longjmp|siglongjmp)\b")
 # What acts while the program is built, also in lines that never run.
 CONSTANT_RE = re.compile(r"\b(?:constexpr|consteval|constinit|static_assert|_Static_assert)\b")
@@ -96,7 +98,9 @@ def _code(bodies: Sequence[str]) -> list[str]:
             if token[0] == "/*":
                 comment, first = True, False
             elif token[0] == "*/":
-                if first:
+                if first:  # the hunk starts in a comment, if nothing above looks like code
+                    if any(line.endswith((";", "{", "}")) for line in kept):
+                        return [body.rstrip() for body in bodies]
                     kept, text = [""] * len(kept), ""
                 first = False
             elif token[1] or token[2]:
@@ -124,6 +128,11 @@ def _holds(body: str) -> bool:
     return bool(body.strip("{}(); \t\r"))
 
 
+def _decides(body: str) -> bool:
+    """Whether a line can decide what runs without running itself."""
+    return bool(OTHER_BRANCH_RE.match(body.lstrip("} ")) or BRANCH_RE.search(body) or MACRO_BRANCH_RE.match(body))
+
+
 def _stands_for(gone: list[str], added: list[tuple[int, str]], before: list[tuple[int, str]], after: tuple[int, str] | None) -> int | None:
     """The line of the new file that runs exactly when the first of the removed lines would have, if all of them ran only after it.
 
@@ -133,20 +142,21 @@ def _stands_for(gone: list[str], added: list[tuple[int, str]], before: list[tupl
     # An if without braces above them has only the first statement in it, however the lines are indented.
     sequence = bool(before) and before[-1][1].endswith((";", "{", "}"))
     whole = gone[-1].endswith((";", "}")) and bool(added) and added[-1][1].endswith((";", "}"))
-    if (not (alone and whole) and not sequence) or any(_indent(line) < level or BRANCH_RE.search(line) for line in gone) or gone[0].lstrip().startswith(("}", "else")):
+    if (not (alone and whole) and not sequence) or any(_indent(line) < level or BRANCH_RE.search(line) or MACRO_BRANCH_RE.match(line) for line in gone) \
+            or OTHER_BRANCH_RE.match(gone[0].lstrip()):
         return None
     if not alone and _braces(gone)[1] < 0:
         return None
     if added:
         at, body = added[0]
-        return at if _indent(body) == level and not OTHER_BRANCH_RE.match(body.lstrip()) and not BRANCH_RE.search(body) else None
+        return at if _indent(body) == level and not body.lstrip().startswith("}") and not _decides(body) else None
     if not level or not sequence:
         return None
-    if after is not None and _indent(after[1]) == level and _holds(after[1]) and not OTHER_BRANCH_RE.match(after[1].lstrip()):
+    if after is not None and _indent(after[1]) == level and _holds(after[1]) and not after[1].lstrip().startswith("}") and not _decides(after[1]):
         return after[0]
     at, body = before[-1]
     if len(before) > 1 and before[0][1].endswith((";", "{", "}")) and _indent(body) == level and body.endswith(";") and body.count(";") == 1 \
-            and _holds(body) and not OTHER_BRANCH_RE.match(body.lstrip()) and not JUMP_RE.search(body):
+            and _holds(body) and not body.lstrip().startswith("}") and not _decides(body) and not JUMP_RE.search(body):
         return at
     return None
 
@@ -184,6 +194,8 @@ def _changes(lines: list[tuple[str, str]], number: int, title: str) -> list[dict
     at = 0
     while at < len(lines):
         if lines[at][0] == " ":
+            if new[at] != old[at]:
+                unclear(at, "is in a comment on one side of the change only")
             above = [*above, at][-2:] if new[at].strip() else above
             at += 1
             continue
@@ -197,8 +209,8 @@ def _changes(lines: list[tuple[str, str]], number: int, title: str) -> list[dict
         for one in added:
             if one in macro[0]:
                 unclear(one, "acts where it is used, which was not watched")
-            elif BRANCH_RE.search(new[one]) or OTHER_BRANCH_RE.match(new[one].lstrip("} ")):
-                unclear(one, "decides what runs, such as a case, a label or an else, and does not show it")
+            elif _decides(new[one]):
+                unclear(one, "can decide what runs, such as a case, a label, an else or a catch, and does not show it")
             elif not _holds(new[one]) and new[one].strip("{} \t"):
                 unclear(one, "has nothing that runs, but can end a statement")
         if any(one in macro[1] for one in removed) and not any(one in macro[0] for one in added):
@@ -208,6 +220,9 @@ def _changes(lines: list[tuple[str, str]], number: int, title: str) -> list[dict
         braces = [_braces([side[one] for one in some]) for side, some in ((new, added), (old, removed))]
         if braces[0] != braces[1] and any(count != (0, 0) for count in braces):
             unclear(first, "is where a brace moved, which changes what belongs to an if or a loop")
+        if at < len(lines) and at - 1 in below and re.match(r"\s*else\b", new[below[at - 1]]) and any(
+                re.search(r"\bif\b", side[one]) for side, some in ((new, added), (old, removed)) for one in some):
+            unclear(below[at - 1], "is an else that can belong to another if now")
         stand = None
         if watched and not gone and not (above and above[-1] not in macro[0] and new[above[-1]].endswith((";", "{", "}"))) and (above or number > 1):
             unclear(first, "is below the start of a statement, which it can take apart")
@@ -217,10 +232,17 @@ def _changes(lines: list[tuple[str, str]], number: int, title: str) -> list[dict
                 [old[one] for one in gone], [(one, new[one]) for one in watched],
                 [(one, new[one]) for one in above] if not any(one in macro[0] for one in above) else [],
                 (after, new[after]) if after is not None and after not in macro[0] and lines[after][0] == " " else None)
+            if braces[1][1] < 0 or braces[0][1] < 0:  # another block of the program begins in between
+                stand = None
             if stand is None:
                 unclear(first, "is beside removed lines, and does not show whether they would have run")
         for one in sorted({*watched, *([] if stand is None else [stand])}):
             changes.append({"line": numbers[one], "why": "", "stands": one == stand})
+        for before, one in zip([*above[-1:], *added] if above else [-1, *added], added):
+            # gdb knows the start of the line only. Its second statement can run without the first one, here.
+            several = new[one].count(";") - 2 * bool(re.match(r"\s*for\b", new[one])) > 1
+            if several and one in watched and (before < 0 or not new[before].endswith((";", "{", "}"))):
+                unclear(one, "has several statements, and the first one can belong to an if")
         above = [*above, *added][-2:]
     if changes and (CONSTANT_RE.search(title) or any(CONSTANT_RE.search(body) for side in code for body in side.values())):
         changes.append({"line": number, "why": "is beside constexpr or the like, which acts when the program is built", "stands": False})

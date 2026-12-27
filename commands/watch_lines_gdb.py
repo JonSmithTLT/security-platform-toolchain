@@ -76,9 +76,10 @@ def scan():
                 lines.append(line)
             around = []
             for _line, address, statement in own:
-                note(address, "ran" if statement else "near", path, line)
+                # Without optimization, a second statement on the line is marked as no start of one, and is still the line.
+                note(address, "ran" if statement or unoptimized(address) else "near", path, line)
                 inside = functions(address)
-                if any(block.function.line == line for block in inside) and (path, line) not in ANSWER["begins"]:
+                if any(line in (block.function.line, gdb.find_pc_line(block.start).line) for block in inside) and (path, line) not in ANSWER["begins"]:
                     ANSWER["begins"].append((path, line))
                 here = [block for block in inside if block.function.symtab.fullname() == path and block.function.line <= line]
                 if here:

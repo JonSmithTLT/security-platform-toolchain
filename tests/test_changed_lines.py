@@ -58,6 +58,16 @@ A = "@@ -3,9 +3,9 @@ int f(void)\n"
     (A + "   one();\n+  two(8);\n   say(\"Accept: */*\");\n+  three();\n", [(4, True), (6, True)]),
     (A + "   say(\"/tmp/*\");\n+  two(8);\n", [(4, True)]),
     (A + "   say(\"one \\\n */\");\n+  two(8);\n", [(5, False), (5, True)]),
+    (A + "   say(\"end\");\n+  two(8);\n   three();\n   n = a */*twice*/b;\n", [(4, True)]),
+    # A catch decides like a case, and a macro can be one.
+    (A + "   }\n-  catch (const Old &e) {\n+  catch (const New &e) {\n     two();\n", [(4, False), (4, True)]),
+    (A + "   one();\n-  CASE('F') two(); NEXT;\n+  CASE('f') two(); NEXT;\n", [(4, False), (4, True)]),
+    (A + "   one();\n-  CASE('F')\n-  two();\n+  three();\n", [(4, False), (4, True)]),
+    (A + "   if (a)\n-    two();\n+    if (b) { two(); }\n   else\n     three();\n", [(4, True), (5, False)]),
+    (A + "   if (a)\n     two();\n   else\n-    three();\n+    four(); five();\n", [(6, False), (6, True)]),
+    (A + "     one();\n-  }\n-  two();\n+  three();\n+  }\n   four();\n", [(4, False), (4, True)]),
+    # Code that went into a comment.
+    (A + "   one();\n+  /*\n   two();\n+  */\n   three();\n", [(5, False)]),
     # A macro acts somewhere else, with the lines that go on with it.
     ("@@ -3 +3,4 @@\n one();\n-old\n+#define A(x) \\\n+  ((x) + 1)\n+go();\n", [(4, False), (5, False), (6, True)]),
     ("@@ -3,2 +3 @@\n-#define A 1\n go();\n", [(3, False)]),
