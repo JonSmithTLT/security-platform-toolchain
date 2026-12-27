@@ -51,6 +51,11 @@ MAX_LINKS = 500
 MAX_FOLLOWED = 300
 MAX_CALLERS = 8
 MAX_AROUND = 24
+# What begins the name of something that checks its argument.
+CHECK = r"\w*(?:assert|check|verify|require|expect|ensure|insist|panic|bug_on)\w*"
+# In a macro: names that are put together.
+PASTED = re.compile(r"\w+(?:\s*##\s*\w+)+")
+INCLUDED = re.compile(r"^[ \t]*#[ \t]*include[ \t]*[\"<]([^\">\n]+)[\">]", re.MULTILINE)
 MAX_SPOTS = 200
 # More functions than this that use one name are not looked at one by one.
 MAX_USERS = 300
@@ -103,9 +108,18 @@ def _unescaped(text):
 
 
 def _says(code, text):
-    """Whether source code without its spaces has this text, a short one only as an argument, as in assert(p)."""
+    """Whether source code without its spaces has this text, a short one only as what is checked, as in assert(p)."""
     text = "".join(text.split())
-    return len(text) > 3 and text in code or bool(text) and (f"({text})" in code or f"({text}," in code)
+    return bool(text) and text in code and (len(text) > 3 or re.search(rf"(?<!\w){CHECK}\({re.escape(text)}[),]", code, re.IGNORECASE) is not None)
+
+
+def _put_together(name, parts, words):
+    """Whether a name consists of these parts, where None stands for any of the words."""
+    if not parts:
+        return not name
+    if parts[0] is not None:
+        return name.startswith(parts[0]) and _put_together(name[len(parts[0]):], parts[1:], words)
+    return any(name[:end] in words and _put_together(name[end:], parts[1:], words) for end in range(1, len(name) + 1))
 
 
 def _mask(value):
@@ -159,6 +173,8 @@ class Links:
         self._first_look, self._closeness, self._hits = {}, {}, {}
         self._files, self._spots_of, self._spoken, self._reached, self._mixes = {}, {}, {}, {}, {}
         self._codes, self._uses, self._around_of, self._holds, self._named_files = {}, {}, {}, {}, {}
+        self._tight, self._glued, self._inside, self._elsewheres, self._names, self._given, self._sayers = {}, {}, {}, {}, {}, {}, {}
+        self._unclear, self._steps = {}, {}
         self._programs = {number: (name, type_, json.loads(details)) for number, name, type_, details in db.execute(
             "SELECT id, name, type, details FROM program")}
 
@@ -185,6 +201,12 @@ class Links:
 
     def _by_name(self, name, kinds, program=None, copies=False):
         """Records with exactly this name. The index knows it in small letters."""
+        asked = name, kinds, program, copies
+        if asked not in self._names:
+            self._names[asked] = self._with_name(*asked)
+        return self._names[asked]
+
+    def _with_name(self, name, kinds, program, copies):
         self._in_time()
         where, values = "", []
         if program is not None:
@@ -420,31 +442,68 @@ class Links:
     def _named_places(self, number, repository):
         """The source functions whose checks are in a function of a program: {source: [(file, line)]}, and whether the lines fit."""
         if (number, repository) not in self._spoken:
-            exact, moved = {}, {}
+            exact, moved, unclear = {}, {}, {}
             for file, line, texts in self._spots(number):
-                at_line, by_name, said_name = [], [], False
-                for other in self._in_file(repository, file):
+                # Beside the text of the check there can be the name of its function.
+                named_ones = [other for other in self._in_file(repository, file) if self.record(other)[2]["name"] in texts]
+                saying = {other: None for text in texts if text != file for other in self._saying(repository, file, text)
+                          if self.record(other)[2]["name"] != text and (not named_ones or other in named_ones)}
+                near = []
+                for other in saying:
+                    # The name alone is not enough: many files are called util.c, and have an init().
                     source = self.record(other)[2]
-                    said = [text for text in texts if text not in (file, source["name"])]
+                    at = line - source["first"]
                     if source["line"] <= line <= source["last"]:
-                        at = line - source["first"]
-                        # The name alone is not enough: many files are called util.c, and have an init().
-                        near = "".join("".join(source["text"][max(0, at - 5):at + 6]).split())
-                        if any(_says(near, text) for text in said):
-                            at_line.append(other)
-                    if source["name"] in texts:
-                        said_name = True
-                        code = "".join("".join(source["text"]).split())
-                        if any(_says(code, text) for text in said):
-                            by_name.append(other)
-                # If the check names another function of the file, that contradicts the line. It can be another version.
-                named_too = [other for other in at_line if self.record(other)[2]["name"] in texts]
-                for other in named_too if said_name else at_line:
+                        around = "".join("".join(source["text"][max(0, at - 5):at + 6]).split())
+                        if any(_says(around, text) for text in texts if text not in (file, source["name"])):
+                            near.append(other)
+                if not named_ones and len(saying) > 1:
+                    # Without a name, several functions of the file have this text. In another version of the file the lines moved,
+                    # so the line says which one it is only if the checks before and behind it are on the lines of this source.
+                    near = [other for other in near if self._on_line(other, line, texts)]
+                    if len(near) != 1 or not self._in_step(self.record(number)[0], repository, file, line):
+                        unclear |= dict.fromkeys([*near, *(other for other in saying if other not in near)][:4], (file, line))
+                        continue
+                for other in near:
                     exact.setdefault(other, []).append((file, line))
-                for other in by_name if not named_too else ():
+                for other in () if near else saying:
                     moved.setdefault(other, []).append((file, line))
+            self._unclear[number, repository] = unclear
             self._spoken[number, repository] = (exact, True) if exact else (moved, False)
         return self._spoken[number, repository]
+
+    def _on_line(self, other, line, texts, more=0):
+        """Whether a source function has the text of a check on exactly this line, or up to `more` lines away."""
+        source = self.record(other)[2]
+        at = line - source["first"]
+        code = "".join("".join(source["text"][max(0, at - more):at + more + 1]).split()) if at >= 0 else ""
+        return any(_says(code, text) for text in texts if text != source["name"] and not SOURCE_FILE.fullmatch(text))
+
+    def _in_step(self, program, repository, file, line):
+        """Whether the checks of the program next to this line, before and behind it, are on the same lines in the source."""
+        if (program, repository, file) not in self._steps:
+            steps = {}
+            for number in self._naming(program, file):
+                for place, at, texts in self._spots(number):
+                    if place != file:
+                        continue
+                    saying = list(dict.fromkeys(other for text in texts if text != file for other in self._saying(repository, file, text)))
+                    saying = [other for other in saying if self.record(other)[2]["name"] in texts] or saying
+                    if len(saying) == 1:
+                        if self._on_line(saying[0], at, texts):
+                            steps.setdefault(at, True)
+                        elif not self._on_line(saying[0], at, texts, 3):        # a check can be several lines long
+                            steps[at] = False
+            self._steps[program, repository, file] = sorted(steps.items())
+        steps = self._steps[program, repository, file]
+        before, behind = [fits for at, fits in steps if at < line], [fits for at, fits in steps if at > line]
+        return bool(before and behind) and before[-1] and behind[0]
+
+    def _saying(self, repository, file, text):
+        """The functions of a source file that have the text of a check."""
+        if (repository, file, text) not in self._sayers:
+            self._sayers[repository, file, text] = [other for other in self._in_file(repository, file) if _says(self._dense(other), text)]
+        return self._sayers[repository, file, text]
 
     def _files_named(self, program, name=None):
         """The texts of a program that are the path of a source file, of any one or of the one with this name."""
@@ -490,6 +549,12 @@ class Links:
             self._codes[number] = NO_CODE.sub(" ", "\n".join(self.record(number)[2]["text"]))
         return self._codes[number]
 
+    def _dense(self, number):
+        """A piece of source without its spaces."""
+        if number not in self._tight:
+            self._tight[number] = "".join("".join(self.record(number)[2]["text"]).split())
+        return self._tight[number]
+
     def _users(self, other):
         """What uses a function in any way: a call, a macro that calls it, or its address.
 
@@ -497,7 +562,11 @@ class Links:
         """
         if other not in self._uses:
             repository, _, record = self.record(other)
-            found, files, names, level, whole = {}, set(), {record["name"]}, [record["name"]], True
+            # Nobody has to write the name of an operator or a destructor to use it.
+            found, files, names, level, whole = {}, set(), {record["name"]}, [record["name"]], re.fullmatch(r"\w+", record["name"]) is not None
+            for macro in self._pasting(repository, record["name"]):
+                names.add(macro)
+                level.append(macro)
             while level:
                 name = level.pop()
                 self._in_time()
@@ -524,6 +593,85 @@ class Links:
                     break
             self._uses[other] = [one for one in found if self.record(one)[2]["name"] != record["name"]][:MAX_USERS], files, whole
         return self._uses[other]
+
+    def _pasting(self, repository, name):
+        """The macros that put this name together, as ring_##what does for RUN(bell)."""
+        if repository not in self._glued:
+            self._glued[repository] = []
+            for number, in self._db.execute("SELECT id FROM record WHERE program = ? AND kind = 'source_macro'", (repository,)).fetchall():
+                record = self.record(number)[2]
+                text = "\n".join(record["text"])
+                head = re.search(rf"\b{re.escape(record['name'])}\(([^)]*)\)", text) if "##" in text else None
+                if head:
+                    given = set(WORD.findall(head[1]))
+                    for glued in PASTED.findall(text):
+                        parts = [(part.strip(), part.strip() in given) for part in glued.split("##")]
+                        self._glued[repository].append((record["name"], tuple(None if gets else part for part, gets in parts)))
+        found = {}
+        for macro, parts in self._glued[repository]:
+            if macro not in found and all(part is None or part in name for part in parts):
+                words = self._gets(repository, macro)
+                if words is None or _put_together(name, parts, words):
+                    found[macro] = None
+        return found
+
+    def _gets(self, repository, macro):
+        """The words that a macro can get wherever it is used, or None if that is not clear."""
+        if (repository, macro) in self._given:
+            return self._given[repository, macro]
+        self._given[repository, macro] = words = set()      # for macros that use each other
+        rows = self._db.execute(
+            "SELECT r.id FROM words w CROSS JOIN record r ON r.id = w.rowid WHERE words MATCH ? AND r.program = ? AND r.kind IN "
+            "('source_function', 'source_macro', 'source_text', 'source_variable') LIMIT 3000", (self._phrase("code", macro), repository)).fetchall()
+        for number, in rows if len(rows) < 3000 else ():
+            record, code = self.record(number)[2], self._code(number)
+            inside = record["name"] if record["kind"] == "source_macro" else None
+            for use in re.finditer(rf"(?<!\w){re.escape(macro)}(?!\w)(?:\s*\(([^;{{}}]*))?", code):
+                if re.search(r"#\s*(?:define|undef|ifdef|ifndef)\s+$", code[max(0, use.start() - 40):use.start()]):
+                    continue
+                if use[1] is not None:
+                    got = set(WORD.findall(use[1]))
+                else:
+                    # Without a bracket it is no use of the macro, unless a list of things to do gets it, as in ALL_BELLS(RUN).
+                    given_to = re.search(r"(\w+)\s*\([^()]*$", code[max(0, use.start() - 200):use.start()])
+                    lists = self._by_name(given_to[1], ("source_macro",), repository) if given_to else []
+                    got = {word for one in lists for word in WORD.findall(self._code(one))}
+                words |= got
+                if inside and got and inside != macro:
+                    above = self._gets(repository, inside)
+                    if above is None:
+                        words = None
+                        break
+                    words |= above
+            if words is None:
+                break
+        self._given[repository, macro] = words if len(rows) < 3000 else None
+        return self._given[repository, macro]
+
+    def _together(self, other):
+        """The source files that are compiled together with the one of this function, because one includes the other. The first one is its own."""
+        repository, _, record = self.record(other)
+        path = record["path"]
+        if (repository, path) not in self._inside:
+            found = [path]
+            for file in found:
+                name = file.rpartition("/")[2]
+                for number, in self._db.execute("SELECT r.id FROM words w CROSS JOIN record r ON r.id = w.rowid WHERE words MATCH ? AND r.program = ? "
+                                                "AND r.kind = 'source_text' LIMIT 1000", (self._phrase("code", name), repository)).fetchall():
+                    text = self.record(number)[2]
+                    names = [one.rpartition("/")[2] for one in INCLUDED.findall("\n".join(text["text"]))]
+                    if name in names and text["path"] not in found:
+                        found.append(text["path"])
+                        # What it includes beside this one is there too.
+                        found += [one for one in self._sources_named(repository, {one for one in names if C_FILE.search(one)}) if one not in found]
+                if len(found) > MAX_AROUND:
+                    break
+            self._inside[repository, path] = found
+        return self._inside[repository, path]
+
+    def _sources_named(self, repository, names):
+        return sorted({path for path, in self._db.execute(
+            "SELECT path FROM file WHERE program = ?", (repository,)) if path.rpartition("/")[2] in names}) if names else []
 
     @staticmethod
     def _declares(code, match):
@@ -563,16 +711,18 @@ class Links:
         return self._mixes[program, repository]
 
     def _checks_mixed(self, program, repository):
-        homes, checked = {}, set()
+        homes = {}
         for file in self._files_named(program):
             for number in self._naming(program, file) if not HEADER.search(file) else ():
                 homes.setdefault(number, set()).add(file)
                 if len(homes[number]) > 1 and len({name for name, _, _ in self._spots(number) if name in homes[number]}) > 1:
                     return True
-                if len(checked) < 10 and self._spots(number):
-                    checked.add(number)
-        # A few checks prove nothing, so then the other texts say it.
-        return len(checked) < 10 and self._texts_mixed(program, repository)
+        # Checks of one file alone cannot show that nothing is mixed.
+        return len(set().union(*homes.values())) == 1 or self._texts_mixed(program, repository)
+
+    def _texts_in(self, other):
+        """The texts of a source function, short ones too."""
+        return {_unescaped(match[1]) for match in TOKEN.finditer("\n".join(self.record(other)[2]["text"])) if match[2]}
 
     def _texts_mixed(self, program, repository):
         """The same, by texts that only one source function has. Looks at a part of the program."""
@@ -589,8 +739,10 @@ class Links:
                     for other, more in self._known(number):
                         if other == "string" and len(more) >= 12 and " " in more and more != value:
                             homes = self._sharing(other, more, ("source_function", "source_macro", "source_variable"), repository) or ()
-                            if len(homes) == 1 and (there := self.record(homes[0])[2]["path"]) != path and not HEADER.search(there):
-                                # One can be chance, because the linker lets a text end inside another one.
+                            # The linker lets a text be the end of another one, so "bell" can look like "no such bell".
+                            if len(homes) == 1 and (there := self.record(homes[0])[2]["path"]) != path and not HEADER.search(there) and not any(
+                                    more.endswith(text) for text in self._texts_in(home[0])):
+                                # One can still be chance.
                                 found.add(number)
                                 break
             if len(found) > 2:
@@ -606,34 +758,55 @@ class Links:
         """The functions that the compiler can have built this one into, up to three calls away, and whether that is all of them."""
         repository, _, record = self.record(other)
         # Without link-time optimization it does that only within one source file.
-        file = None if HEADER.search(record["path"]) or self._mixed(program, repository) else record["path"]
-        if (other, file) not in self._around_of:
+        together = None if HEADER.search(record["path"]) or self._mixed(program, repository) else self._together(other)
+        if (other, together is None) not in self._around_of:
             found, level, whole = {}, [other], True
             for _ in range(3):
                 above = {}
                 for one in level:
                     users, files, all_ = self._users(one)
-                    whole = whole and all_ and not (files if file is None else file in files)
+                    whole = whole and all_ and not (files if together is None else files.intersection(together))
                     above |= {user: None for user in users if user != other and user not in found and (
-                        file is None or self.record(user)[2]["path"] == file)}
+                        together is None or self.record(user)[2]["path"] in together)}
                 level = list(above)[:max(0, MAX_USERS - len(found))]
                 whole = whole and len(level) == len(above)
                 found |= dict.fromkeys(level)
-            self._around_of[other, file] = list(found), whole
-        return self._around_of[other, file]
+            self._around_of[other, together is None] = list(found), whole
+        return self._around_of[other, together is None]
 
     def _elsewhere(self, number, other):
         """Whether the program has this source function in other functions than this one, as its own texts and checks show."""
-        program, repository = self.record(number)[0], self.record(other)[0]
-        holders = self._holders(other, program)
-        if holders:
-            return number not in holders
-        for role, value in sorted(self._known(other)):
-            if role == "string" and len(value) >= 8 and ("string", value) not in self._known(number) and self._sharing(
-                    "string", value, ("source_function", "source_macro", "source_variable"), repository) == [other] and self._sharing(
-                    "string", value, ("function",), program):
-                return True
-        return False
+        if (number, other) not in self._elsewheres:
+            program, repository = self.record(number)[0], self.record(other)[0]
+            holders, there = self._holders(other, program), False
+            if holders:
+                there = number not in holders and any(self._apart(number, holder) for holder in holders)
+            else:
+                for role, value in sorted(self._known(other)):
+                    if role == "string" and len(value) >= 8 and ("string", value) not in self._known(number) and self._sharing(
+                            "string", value, ("source_function", "source_macro", "source_variable"), repository) == [other] and any(
+                            self._apart(number, holder) for holder in self._sharing("string", value, ("function",), program) or ()):
+                        there = True
+                        break
+            self._elsewheres[number, other] = there
+        return self._elsewheres[number, other]
+
+    def _apart(self, number, holder):
+        """Whether these are two functions, and not two parts of one: the compiler moves rare code behind a jump."""
+        return not self._jumps(number, holder) and not self._jumps(holder, number) and self._begins(holder) and self._begins(number)
+
+    def _begins(self, number):
+        """Whether something calls this function, or it at least begins as one. Ghidra does not see every jump to rare code."""
+        record = self.record(number)[2]
+        first = next(iter(record.get("disassembly") or ()), {"text": ""})["text"]
+        return bool(record.get("callers")) or re.match(r"(?i)(?:ENDBR64|PUSH|SUB [RE]SP,|stp |stmdb |paciasp|bti )", first) is not None
+
+    def _jumps(self, start, target):
+        """Whether a function goes to another one without a call, and nothing else does. A last call can be a jump too."""
+        callers, address = self.record(target)[2].get("callers") or (), self.record(start)[2].get("address")
+        sites = {row.get("call_site") for row in callers if row.get("function") == address}
+        return bool(sites) and all(row.get("function") == address for row in callers) and not any(
+            row["text"].startswith(("CALL", "call")) for row in self.record(start)[2].get("disassembly") or () if row["address"] in sites)
 
     def _held(self, *others):
         """The texts and calls of source functions."""
@@ -666,9 +839,12 @@ class Links:
         """What the checks in a function of a program say about its source: ({source: match}, whether that settles it)."""
         inside, exact = self._named_places(number, repository)
         tops = self._tops(number, repository)
-        if not tops:
-            return {}, False
         where = self._programs[repository][0]
+        start = "the program has no name for it, so this rests on what both contain and on who calls it"
+        if not tops:
+            unclear = self._unclear[number, repository]
+            return {one: ("possible", [start, f"a check in it, of {file} line {line}, has a text that several functions of that file in {where} have"], "content")
+                    for one, (file, line) in list(unclear.items())[:3]}, False
 
         def because(one):
             file, line = inside[one][0]
@@ -677,7 +853,6 @@ class Links:
                 return f"a check in it names {file} line {line}, which is in {name} in {where}"
             return f"a check in it names {name} in {file}, but line {line}, so {path} in {where} is another version of that file"
 
-        start = "the program has no name for it, so this rests on what both contain and on who calls it"
         if len(tops) > 1:
             return {one: ("possible", [start, because(one), f"checks of {len(tops)} functions are in it that do not call each other"], "content")
                     for one in tops[:3]}, False
@@ -908,6 +1083,7 @@ class Links:
             if hidden:
                 return f"but {record['name']} can be built into the functions that call it"
         inside, _ = self._named_places(number, repository)
+        inside = inside or self._unclear[number, repository]
         if inside and other not in inside and not any(one in self._reach(other) for one in inside):
             return "but the checks in it are from other functions"
         rivals, whole = self._rivals(number, other)
@@ -926,16 +1102,19 @@ class Links:
         found, near = {}, {}
         for other in self._by_name(record["name"], ("function",), copies=True):
             near[other] = None
-        weights = {}
-        for program in self._collections("program"):
+        # Beside the one with its name, a program can still have a copy that the compiler made. That one shares more than a few calls.
+        done = {self.record(other)[0] for other in near if self._source_of(other, repository).get(number, ("",))[0] == "strong"}
+        weights, programs = {}, self._collections("program")
+        for program in programs:
             near |= {other: None for other in self._holders(number, program) if not named(self.record(other)[2]["name"])}
         for role, value in self._known(number):
-            for program in self._collections("program"):
+            for program in programs:
                 for other in self._sharing(role, value, ("function",), program) or ():
                     weights[other] = weights.get(other, 0) + {"string": 3, "number": 1.5, "call": 1}[role]
-        # What is known only by its callers is found through them too.
-        for caller in (self._sharing("call", record["name"], ("source_function",), repository) or ())[:MAX_CALLERS]:
-            for program in self._collections("program"):
+        # What is known only by its callers is found through them too, if the program does not have the name.
+        without = [program for program in programs if not self._by_name(record["name"], ("function",), program, copies=True)]
+        for caller in (self._sharing("call", record["name"], ("source_function",), repository) or ())[:MAX_CALLERS] if without else ():
+            for program in without:
                 for above in self._by_name(self.record(caller)[2]["name"], ("function",), program)[:1]:
                     for row in (self.record(above)[2].get("callees") or ())[:MAX_AROUND]:
                         if not named(row["name"]) and not row.get("is_external") and not row.get("is_thunk"):
@@ -943,7 +1122,7 @@ class Links:
                                 "SELECT id FROM record WHERE program = ? AND address = ? AND kind = 'function' LIMIT 1",
                                 (program, row["target"].lower().zfill(16)))}
         for other in sorted(weights, key=lambda other: (-weights[other], other))[:12]:
-            if not named(self.record(other)[2]["name"]):
+            if not named(self.record(other)[2]["name"]) and (weights[other] >= 4 or self.record(other)[0] not in done):
                 near[other] = None
         for other in near:
             match = self._source_of(other, repository).get(number)

@@ -806,7 +806,136 @@ def test_a_check_of_another_version_is_not_sure(world):
               _with_checks("00130000", _check(None, "packet->colour", line=_at(QUEUE, "packet->size != 0"))))
     assert _sources(world, "FUN_00110000") == [("station", "push_packet", "likely")]
     assert "another version of that file" in _reasons(world, "FUN_00110000")
-    assert _sources(world, "FUN_00120000") == _sources(world, "FUN_00130000") == []
+    # Without a name the text has to be the only one like it in the file.
+    assert _sources(world, "FUN_00120000") == [("station", "push_packet", "likely")]
+    assert _sources(world, "FUN_00130000") == []
+
+
+@pytest.mark.parametrize("moved", [0, 6, 13])
+def test_a_check_without_a_name_can_be_that_of_the_next_function_in_another_version(world, moved):
+    opened = "void open_queue(struct queue *q)\n{\n    CHECK(q != NULL);\n    q->open = 1;\n}\n\n"
+    code = opened + opened.replace("open_queue", "close_queue") + opened.replace("open_queue", "clear_queue")
+    commit(world.projects / "station", {"src/queue.c": code})
+    export(world.exports / "built", [_with_checks("00110000", _check(None, "q != NULL", code, line=3 + moved)), _file_text("../src/queue.c")],
+           name="built", sha="b" * 64)
+    world.look()
+    found = _sources(world, "FUN_00110000")
+    assert ("station", "open_queue", "possible") in found and {certainty for _, _, certainty in found} == {"possible"}
+
+
+def _same_text(name):
+    return f"int {name}(struct queue *q)\n{{\n    CHECK(q != NULL);\n    return q->{name};\n}}\n\n"
+
+
+@pytest.mark.parametrize("moved, last, certainty", [(0, True, "strong"), (0, False, "possible"), (1, True, "possible"), (6, True, "possible"), (12, True, "possible")])
+def test_other_checks_of_the_file_can_show_that_its_lines_are_the_same(world, moved, last, certainty):
+    first, end = ("int {0}(struct queue *q)\n{{\n    CHECK(q->{0} > 7);\n    return 0;\n}}\n\n".format(name) for name in ("first_one", "last_one"))
+    code = first + "".join(map(_same_text, ("opened", "closed", "cleared", "counted"))) + end
+    checks = [_with_checks("00110000", _check(None, "q != NULL", code, line=_at(code, "return q->closed") - 1 + moved)),
+              _with_checks("00120000", _check(None, "q->first_one > 7", code, line=_at(code, "q->first_one > 7") + moved))]
+    if last:
+        checks.append(_with_checks("00130000", _check(None, "q->last_one > 7", code, line=_at(code, "q->last_one > 7") + moved)))
+    # A second file, because the checks of one alone do not show whether the linker mixes files.
+    checks.append(_with_checks("00170000", _check("drop_packet", "packet->age > 70", STORE, "../src/store.c")))
+    commit(world.projects / "station", {"src/queue.c": code, "src/store.c": STORE})
+    export(world.exports / "built", [*checks, _file_text("../src/queue.c"), text("../src/store.c", "00900040")], name="built", sha="b" * 64)
+    world.look()
+    found = _sources(world, "FUN_00110000")
+    if certainty == "strong":
+        assert found == [("station", "closed", "strong")]
+    else:
+        assert len(found) > 1 and {certainty for _, _, certainty in found} == {"possible"}
+
+
+ALARM = '''static int ring_alarm(struct packet *packet)
+{
+    assert(packet->alarm > 2);
+    return packet->alarm;
+}
+
+int push_alarm(struct packet *packet)
+{
+    if (packet->size > 900)
+        die("packet %d is much too large for the queue", packet->size);
+    return ring_alarm(packet) * 3;
+}
+'''
+
+
+def _alarm(world, *functions, files=None, code=ALARM):
+    commit(world.projects / "station", {"src/alarm.c": code, "src/store.c": STORE, **(files or {})})
+    export(world.exports / "built", [
+        _with_checks("00110000", _check("ring_alarm", "packet->alarm > 2", code, "../src/alarm.c")),
+        # The checks of two files, each in its own function.
+        _with_checks("00170000", _check("drop_packet", "packet->age > 70", STORE, "../src/store.c")),
+        *functions, _file_text("../src/alarm.c"), text("../src/store.c", "00900040")], name="built", sha="b" * 64)
+    world.look()
+    return next(certainty for _, name, certainty in _sources(world, "FUN_00110000") if name == "ring_alarm")
+
+
+@pytest.mark.parametrize("caller, jump, first, certainty", [
+    ("00120000", "CALL 0x00190000", "PUSH RBP", "strong"),
+    (None, None, "PUSH RBP", "strong"),
+    # Rare code of a function, which the compiler put somewhere else. The function itself can still be this one.
+    ("00110000", "JMP 0x00190000", "MOV RDI,RBX", "possible"),
+    (None, None, "MOV RDI,RBX", "possible"),
+], ids=["called", "used by its address", "jumped to", "nothing known"])
+def test_a_part_of_a_caller_does_not_show_that_the_caller_is_somewhere_else(world, caller, jump, first, certainty):
+    row = [{"address": "00110004", "bytes": "", "text": jump}] if jump and caller == "00110000" else []
+    calls = [{"call_site": f"{caller[:-1]}4", "function": caller, "name": f"FUN_{caller}"}] if caller else []
+    part = function("FUN_00190000", "00190000", strings=_strings("packet %d is much too large for the queue"), callers=calls,
+                    disassembly=[{"address": "00190000", "bytes": "", "text": first}])
+    commit(world.projects / "station", {"src/alarm.c": ALARM, "src/store.c": STORE})
+    others = [function("FUN_00120000", "00120000", disassembly=[{"address": "00120004", "bytes": "", "text": jump}])] if caller == "00120000" else []
+    export(world.exports / "built", [
+        _with_checks("00110000", _check("ring_alarm", "packet->alarm > 2", ALARM, "../src/alarm.c"), disassembly=[
+            {"address": "00110000", "bytes": "", "text": "PUSH RBX"}, *row]),
+        _with_checks("00170000", _check("drop_packet", "packet->age > 70", STORE, "../src/store.c")), part, *others,
+        _file_text("../src/alarm.c"), text("../src/store.c", "00900040")], name="built", sha="b" * 64)
+    world.look()
+    assert _sources(world, "FUN_00110000")[0] == ("station", "ring_alarm", certainty)
+
+
+@pytest.mark.parametrize("files, code, certainty", [
+    ({}, ALARM.split("int push_alarm")[0], "strong"),
+    ({"src/loud.c": "int push_far(struct packet *packet)\n{\n    return ring_alarm(packet) * 3;\n}\n"}, ALARM.split("int push_alarm")[0], "strong"),
+    ({"src/loud.c": '#include "alarm.c"\nint push_far(struct packet *packet)\n{\n    return ring_alarm(packet) * 3;\n}\n'},
+     ALARM.split("int push_alarm")[0], "possible"),
+    ({}, "#define RUN(what, p) ring_##what(p)\n" + ALARM.split("int push_alarm")[0] + "int push_far(struct packet *packet)\n{\n    return RUN(alarm, packet);\n}\n",
+     "possible"),
+    ({}, "#define JOIN(a, b) a##b\n#define RUN(what, p) JOIN(ring_, what)(p)\n" + ALARM.split("int push_alarm")[0] +
+     "int push_far(struct packet *packet)\n{\n    return RUN(alarm, packet);\n}\n", "possible"),
+    ({}, "#define ALL_BELLS(V) V(alarm) V(clock)\n#define ADD(what) sum += ring_##what(packet);\n" + ALARM.split("int push_alarm")[0] +
+     "int push_far(struct packet *packet)\n{\n    int sum = 0;\n    ALL_BELLS(ADD)\n    return sum;\n}\n", "possible"),
+    # It puts other names together.
+    ({}, "#define RUN(what, p) ring_##what(p)\n" + ALARM.split("int push_alarm")[0] + "int push_far(struct packet *packet)\n{\n    return RUN(clock, packet);\n}\n",
+     "strong"),
+], ids=["no caller", "another file", "included", "name put together", "put together by two", "put together from a list", "another name"])
+def test_callers_are_also_found_where_the_source_hides_them(world, files, code, certainty):
+    assert _alarm(world, files=files, code=code) == certainty
+
+
+def test_an_operator_and_a_destructor_can_be_used_without_their_name(world):
+    code = ("Queue::~Queue()\n{\n    assert(size_ == 0);\n}\n\nMoney operator+(Money a, Money b)\n{\n    assert(a.unit == b.unit);\n    return Money(a.cents + b.cents);\n}\n\n"
+            "int run_all(int size)\n{\n    Queue queue(size);\n    return queue.push(size);\n}\n")
+    commit(world.projects / "station", {"src/queue.cpp": code, "src/store.c": STORE})
+    export(world.exports / "built", [
+        _with_checks("00110000", _check("Queue::~Queue()", "size_ == 0", code, "../src/queue.cpp")),
+        _with_checks("00120000", _check("Money operator+(Money, Money)", "a.unit == b.unit", code, "../src/queue.cpp")),
+        _with_checks("00170000", _check("drop_packet", "packet->age > 70", STORE, "../src/store.c")),
+        _file_text("../src/queue.cpp"), text("../src/store.c", "00900040")], name="built", sha="b" * 64)
+    world.look()
+    for name in ("FUN_00110000", "FUN_00120000"):
+        assert {certainty for _, _, certainty in _sources(world, name)} == {"possible"}
+
+
+def test_a_short_check_of_another_project_is_no_match(world):
+    code = "int main(int argc, char **argv)\n{\n" + "    step();\n" * 20 + "    free(s);\n    return 0;\n}\n"
+    commit(world.projects / "station", {"src/main.c": code})
+    export(world.exports / "built", [_with_checks("00110000", _check("main", "s", file="../src/main.c", line=23)), _file_text("../src/main.c")],
+           name="built", sha="b" * 64)
+    world.look()
+    assert _sources(world, "FUN_00110000") == []
 
 
 def test_a_check_of_a_helper_does_not_name_the_function_that_it_is_built_into(world):
@@ -825,8 +954,9 @@ def test_checks_of_two_functions_that_do_not_call_each_other_settle_nothing(worl
 
 @pytest.mark.parametrize("mixed", [False, True])
 def test_where_the_linker_mixes_files_a_caller_in_another_file_can_have_the_check(world, mixed):
-    both = [_with_checks("00120000", _check("push_packet", "packet->size != 0"), _check("drop_packet", "packet->age > 70", STORE, "../src/store.c"))]
-    _stations(world, _with_checks("00110000", _check("count_packets", "packet->count < 900")), *(both if mixed else ()))
+    push, drop = _check("push_packet", "packet->size != 0"), _check("drop_packet", "packet->age > 70", STORE, "../src/store.c")
+    _stations(world, _with_checks("00110000", _check("count_packets", "packet->count < 900")), *(
+        [_with_checks("00120000", push, drop)] if mixed else [_with_checks("00120000", push), _with_checks("00130000", drop)]))
     assert _sources(world, "FUN_00110000")[0] == ("station", "count_packets", "possible" if mixed else "strong")
 
 

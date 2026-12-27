@@ -149,14 +149,16 @@ Every link has `because`, which gives the reasons, and one of three levels in `c
 | `possible` | Something else fits as well, or something speaks against it. Check it before you use it. |
 
 **Checks name functions.** `assert(x)` and its relatives leave the text `x`, the file, the line and often the function's name in a
-program, also without debug symbols. If the source in the index has that check at that line, the link can be `strong`. If only the
-name and the check fit, the source is another version, and the link is at most `likely`.
+program, also without debug symbols. If the source in the index has that check at that line, the link can be `strong`. If the line does
+not fit, the source is another version, and the link is at most `likely`. Some projects leave no function name. If several functions
+of the file then have the same check, the line decides only if the checks before and behind it are on the lines of this source too. Otherwise
+the link is `possible`.
 
 **Small functions disappear in others.** The compiler can build a function into the ones that call it, with its checks and
-texts, and the linker can then remove the function itself. So a link is only sure if the search can rule those callers out: they have their names
-in the program, their own checks or texts are elsewhere in it, or a function calls this one that would not call them. Otherwise the link
-is `possible`, and `because` says why. A function that nothing in its own file calls has no such callers, except in a program with
-link-time optimization.
+texts, and the linker can then remove the function itself. So a link is only sure if the search finds a reason against those callers: they have their names
+in the program, their own checks or texts are in another function of it, or a function calls this one that would not call them. Otherwise the link
+is `possible`, and `because` says why. Only callers that are compiled together with it count: those in its own file or in one that
+includes it, and all of them if the program shows signs of link-time optimization.
 
 A function without a name also gets the documents that name its likely source.
 Such a link has `through`, and is only as sure as its weakest step. The place of a
@@ -178,12 +180,12 @@ Redis, libevent and lighttpd, with 3,553 functions whose real source is known:
 
 | Links to the program's own repository | Right | Wrong |
 |---|---|---|
-| `strong` | 151 | 0 |
-| `likely` | 348 | 0 |
+| `strong` | 131 | 0 |
+| `likely` | 337 | 0 |
 
 So most functions of such a program, about six in seven, have no sure link. Many have the right one among
 up to three possible ones. It depends on the program: of Mosquitto's broker, which has many checks, 26% have a sure link, and
-of libuv without its checks 3%. In one more case a `likely` link led to a repository that the program does not come from.
+of libuv without its checks 3%. With source that is 13 lines longer at the top of each file, three of them still had no wrong sure link in their own repository. In one more case a `likely` link led to a repository that the program does not come from.
 These programs were also used to improve the rules, so expect some wrong ones in others.
 
 ## Use it from a dashboard
