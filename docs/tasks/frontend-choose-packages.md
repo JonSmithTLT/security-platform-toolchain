@@ -7,6 +7,10 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 [a check](../contributing/documentation.md#when-a-package-changes) compares them. An app that still has the
 [lockfile of SPT 1.0](../../MIGRATING-2.0.md#frontend-packages) gets the older versions.
 
+**Examples on the web are often for older versions.** The names in `@tanstack/react-table`, `@xyflow/react` and
+`react-resizable-panels` have changed. Copy from the examples linked here, and see
+[what changed since 1.0](../../MIGRATING-2.0.md#frontend-packages).
+
 ## Find it by job
 
 | You want | Take |
@@ -25,10 +29,18 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 | Source code in color | `prismjs` |
 | CSV or YAML, in or out | `papaparse`, `yaml` |
 | A dialog, menu, tab or tooltip | The [Radix package](#dialogs-menus-and-controls) of that name |
-| Ctrl-K to find a command or a page | `cmdk` |
+| Ctrl-K to find a command or a page | `cmdk`, and a key handler of your own that opens it |
+| Several pages, each with its own address | `react-router-dom` |
+| One broken part that must not take down the page | `react-error-boundary` |
+| "2 hours ago" | `date-fns` |
+| Icons | `lucide-react` |
+| Colors, sizes and spacing | `tailwindcss` |
+| To save what the page made as a file | `file-saver` |
 | A short message, such as "Saved" | `sonner` |
 | Panes that the user can resize | `react-resizable-panels` |
 | Unit tests, and tests in a real browser | `vitest` with `@testing-library/react`, and `@playwright/test` |
+| An API that is not there yet, or not in tests | `msw` |
+| Screenshots from a script | `playwright` |
 
 ## Where two fit
 
@@ -36,11 +48,15 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 |---|---|---|
 | `@tanstack/react-query` or `zustand` | The server owns the data, such as a list of findings | Only the page knows it, such as an open sidebar or the chosen theme |
 | `zustand` or `react-hook-form` | Several parts of the page use the value | It is what someone types before pressing Save |
-| `openapi-fetch` or plain `fetch` with `zod` | The API has an OpenAPI file. TypeScript finds a wrong path or field, but nothing checks the answer at run time | The API has none, or you don't trust its answers |
+| `openapi-fetch` or the browser's fetch with `zod` | The API has an OpenAPI file. TypeScript finds a wrong path or field, but nothing checks the answer at run time | The API has none, or you don't trust its answers |
 | `sonner` or `@radix-ui/react-toast` | Nearly always: one `<Toaster />`, then `toast("Saved")` from anywhere | You need to build each part of the message yourself |
 | `@radix-ui/react-dialog` or `@radix-ui/react-alert-dialog` | The user fills in or reads something | The user must answer first, such as "Delete this?". A click outside does not close it |
 | `@radix-ui/react-popover` or `@radix-ui/react-tooltip` | It has something to click | It is a few words about a button |
-| `@radix-ui/react-select` or `cmdk` | The list is short | The user should type to find an entry |
+| `@radix-ui/react-select` or `cmdk` | The list is short | The user should type to find an entry. Put it inside `@radix-ui/react-popover` |
+| `@radix-ui/react-select` or `@radix-ui/react-dropdown-menu` | The user chooses a value, such as a severity | The user starts an action, such as "Copy" or "Delete" |
+| `clsx` or `tailwind-merge` | A class depends on a condition | A component takes classes from outside, and those must win over its own |
+| `clsx` or `class-variance-authority` | There are one or two conditions | A component has named looks, such as a small, a large and a red button |
+| `msw` or `page.route` of `@playwright/test` | Unit tests, or the live page while you work, need the API | Only browser tests need it, as in [the sample](../../examples/react-app/app.browser.cjs) |
 | `prismjs` or `react-json-view-lite` | It is code, or a short piece of JSON | It is JSON with parts to open and close |
 | `recharts` or `@xyflow/react` | You show amounts | You show what is connected to what |
 | `@tailwindcss/vite` or `@tailwindcss/postcss` | The app is built with Vite, as here | Another tool builds it, through PostCSS |
@@ -52,7 +68,7 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 |---|---|---|---|
 | `react` | 19.3.1 | Every page and component | |
 | `react-dom` | 19.3.1 | Putting React on the page, once in `main.tsx` | |
-| `react-router-dom` | 7.18.8 | More than one page, with addresses that can be shared, such as `/findings/12` | For one page with tabs, take `@radix-ui/react-tabs` |
+| `react-router-dom` | 7.18.8 | More than one page, with addresses that can be shared, such as `/findings/12` | The server must answer `index.html` for addresses that it does not know. Otherwise a reload or a shared link gives 404. For one page with tabs, take `@radix-ui/react-tabs` |
 | `react-error-boundary` | 6.1.7 | Keeping the rest of the page when one part crashes, such as a chart with odd data | It catches errors while React draws, not those in a click handler |
 | `zustand` | 5.1.0 | Values that many parts share, such as the filters of a dashboard | Not for data of the server: `@tanstack/react-query` keeps that fresh |
 | `nanoid` | 5.1.16 | Short random IDs, such as for a new row before it is saved | The browser's own `crypto.randomUUID()` works only on HTTPS and localhost |
@@ -83,9 +99,9 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 | `dagre` | 0.8.5 | Placing the boxes of a graph in layers, from top to bottom or left to right | [Example](../../examples/react-app/src/Overview.tsx). It only gives positions and draws nothing |
 | `react-markdown` | 10.1.0 | Showing Markdown, such as notes or an agent's report | It does not draw HTML in the text, so that is safe as it is |
 | `remark-gfm` | 4.0.1 | Tables, task lists and bare links in that Markdown | Without it, a table stays plain text |
-| `rehype-sanitize` | 6.0.0 | Removing unsafe HTML when another plugin lets HTML in | Not needed for `react-markdown` alone |
+| `rehype-sanitize` | 6.0.0 | Removing unsafe HTML when another plugin lets HTML in | Not needed for `react-markdown` alone. The usual plugin that lets HTML in, `rehype-raw`, is not in the image |
 | `react-json-view-lite` | 2.5.0 | JSON as a tree to open and close, such as an answer of an SPT server | Import `react-json-view-lite/dist/index.css` too |
-| `prismjs` | 1.30.0 | Coloring source code | Import each language, such as `prismjs/components/prism-c`. It is no editor |
+| `prismjs` | 1.30.0 | Coloring source code | Import each language, such as `prismjs/components/prism-c`. Some need another one first: C++ needs C before it. It is no editor |
 
 ## Dialogs, menus and controls
 
@@ -112,7 +128,7 @@ Tailwind. The [sample app](../../examples/react-app/src/App.tsx) has a dialog.
 | `@radix-ui/react-toast` | 1.3.6 | Short messages that you build yourself | `sonner` is less work |
 | `cmdk` | 1.1.1 | A list that filters as you type, such as a command menu | |
 | `sonner` | 2.0.8 | "Saved", or "Export failed" with a button | |
-| `react-resizable-panels` | 4.27.6 | Panes with a border to drag, such as a list beside its details | |
+| `react-resizable-panels` | 4.27.6 | Panes with a border to drag, such as a list beside its details | The parts are `Group`, `Panel` and `Separator`. Older examples say `PanelGroup` and `PanelResizeHandle` |
 
 ## Look
 
@@ -139,7 +155,7 @@ Tailwind. The [sample app](../../examples/react-app/src/App.tsx) has a dialog.
 | `typescript` | 5.9.3 | Finding wrong types, with `npm run typecheck` | Vite does not check types |
 | `@types/react` | 19.3.4 | Types of `react` | |
 | `@types/react-dom` | 19.3.0 | Types of `react-dom` | |
-| `@types/node` | 26.6.12 | Types of Node, for scripts and configuration files | |
+| `@types/node` | 26.6.12 | Types of Node, for scripts and configuration files | They are for a newer Node than the 22 of the image. So a type can be there and the function not, such as `URLPattern` |
 | `@types/dagre` | 0.7.54 | Types of `dagre` | |
 | `@types/file-saver` | 2.0.7 | Types of `file-saver` | |
 | `@types/papaparse` | 5.5.3 | Types of `papaparse` | |
@@ -149,7 +165,7 @@ Tailwind. The [sample app](../../examples/react-app/src/App.tsx) has a dialog.
 | `@testing-library/react` | 16.3.3 | Drawing a component in a test, and finding things as a user does | |
 | `@testing-library/user-event` | 14.6.15 | Typing and clicking in such a test | |
 | `@testing-library/jest-dom` | 8.0.0 | Checks such as `toBeVisible()` | |
-| `msw` | 3.0.12 | Playing the API in tests, or while the real one is missing | In a browser it needs HTTPS or localhost, and the file that `npx msw init public` makes |
+| `msw` | 3.0.12 | Playing the API in tests, or while the real one is missing | In a browser it needs HTTPS or localhost, and the file that `npx msw init public --no-save` makes |
 | `@playwright/test` | 1.66.1 | Tests in Chromium and Firefox | [Example](../../examples/react-app/app.browser.cjs). The browsers are in [their own image](../images/frontend-browser.md) |
 | `playwright` | 1.66.1 | Driving a browser from a script, such as for screenshots | For tests, take `@playwright/test` |
 | `eslint` | 9.39.5 | Finding mistakes, with `npm run lint` | [Example](../../examples/react-app/eslint.config.mjs), with all the parts below |

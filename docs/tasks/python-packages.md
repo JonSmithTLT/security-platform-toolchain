@@ -10,6 +10,8 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PW
     registry.internal/security-platform/spt-search:latest python3 MY_SCRIPT.py
 ```
 
+If the script calls an API, leave out `--network none`.
+
 The names are those of [`core-python.in`](../../requirements/py312/core-python.in), and the versions those of its
 [lockfile](../../requirements/py312/core-python.lock). [A check](../contributing/documentation.md#when-a-package-changes)
 compares them. To install the wheels elsewhere, [fetch them](offline-search-image.md#on-a-connected-host).
@@ -23,9 +25,9 @@ compares them. To install the wheels elsewhere, [fetch them](offline-search-imag
 | `tomli` | 2.5.0 | Reading TOML | Python 3.12 has the same as `tomllib`. Neither can write |
 | `python-dotenv` | 1.2.4 | Reading a `.env` file | |
 | `requests` | 2.34.2 | Calling an API from a script | |
-| `httpx` | 0.29.0 | The same, also with `async` | |
+| `httpx` | 0.29.0 | The same, also with `async` | It follows a redirect only with `follow_redirects=True` |
 | `urllib3` | 2.8.1 | The layer below `requests`, such as for its `Retry` | Take `requests` first |
-| `certifi` | 2026.11.20 | The list of public certificate authorities | It does not know the authority of an internal site. Give `requests` that file with `verify` |
+| `certifi` | 2026.11.20 | The list of public certificate authorities | It does not know the authority of an internal site. For that, give `requests` the file of your own authority: `verify="MY_CA.pem"` |
 | `idna` | 3.22 | Domain names with other letters, such as `münchen.de` | `requests` does it by itself |
 | `charset-normalizer` | 3.5.3 | Guessing the encoding of a text file | A guess: a short text can come out wrong |
 | `tenacity` | 9.2.1 | Trying again after a failure, with a wait between | |
@@ -33,9 +35,9 @@ compares them. To install the wheels elsewhere, [fetch them](offline-search-imag
 | `click` | 8.5.1 | A command line with more control | For two or three options, Python's `argparse` is enough |
 | `rich` | 15.0.0 | Color, tables and progress bars in a terminal | |
 | `tabulate` | 0.10.0 | A plain table, such as for Markdown | For a terminal, `rich` does more |
-| `structlog` | 26.1.0 | Logs as JSON, for a program to read | For a person's log, Python's `logging` is enough |
+| `structlog` | 26.1.0 | Logs with fields, for a program to read | It writes JSON only with `JSONRenderer` in `structlog.configure`. For a person's log, Python's `logging` is enough |
 | `jinja2` | 3.1.6 | Filling in a template, such as an HTML report | Set `autoescape=True` for HTML. It is off by default |
-| `python-dateutil` | 4.0.0 | Reading dates in many forms, such as `27 Dec 2026` | `datetime.fromisoformat` reads the ISO form |
+| `python-dateutil` | 4.0.0 | Reading dates in many forms, such as `27 Dec 2026` | It reads `01/02/2026` as 2 January, unless you set `dayfirst=True`. `datetime.fromisoformat` reads the ISO form |
 | `packaging` | 26.4 | Comparing versions, such as 1.9 and 1.10 | |
 | `typing-extensions` | 4.16.0 | Type hints of newer Python versions | |
 | `six` | 1.17.0 | Old code that also runs on Python 2 | Not for new code |
@@ -45,3 +47,4 @@ The other packages of the lockfile are there because these need them. Your scrip
 and it goes away.
 
 There is no `pandas`, `numpy` or database driver. Python's own `sqlite3` and `csv` work.
+Scapy and boofuzz are in the image [`spt-qa-protocol`](../images/qa-protocol.md).

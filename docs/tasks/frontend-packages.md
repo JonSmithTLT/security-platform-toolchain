@@ -82,7 +82,8 @@ A wildcard permits a major update. Return to the repository root and run the
 build and offline checks before submitting the lockfile.
 
 Then run `python3.12 scripts/package_guides.py --write`. It writes the new versions into the
-[package guide](frontend-choose-packages.md) and names each package that has no line there yet.
+[package guide](frontend-choose-packages.md) and names each package that has no line there yet. A new package also goes into one group of `x-spt-package-groups` in
+`package.json`.
 
 Read the actual Node version, lockfile SHA-256 and package count from
 `frontend-npm-manifest.json`. It describes the current lockfile only. The count includes optional packages for

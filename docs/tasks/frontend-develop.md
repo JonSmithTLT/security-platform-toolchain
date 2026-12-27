@@ -57,6 +57,9 @@ web --network host $node npx vite --host 127.0.0.1
 `npm run build` writes `dist/` into your project. The files belong to you and everyone may read them, so an API or a web
 server can serve that folder directly. Nothing has to be copied out of a container.
 
+If your app uses `react-router-dom`, let the server answer `index.html` for every address that is neither a file nor part
+of the API. Otherwise a reload of a page such as `/findings/12` gives 404.
+
 If `dist/` or `node_modules/` belongs to root, an earlier run had no `--user`. Give the folder back to yourself once:
 
 ```bash

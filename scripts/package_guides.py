@@ -24,36 +24,52 @@ ALSO = ("pydantic", "httpx")
 ROW = re.compile(r"^(\| `([^` ]+)` \| )([^ |]+)(?= \|)", re.MULTILINE)
 
 
+# In the tables before the first row, a name such as `zod` or `@radix-ui/react-tabs` recommends that package.
+ADVICE = re.compile(r"`((?:@[\w-]+/)?[a-z][a-z0-9-]*)`")
+
+
 def packages(root):
     """Each guide, with the packages that need a line there and their locked versions."""
     manifest = json.loads((root / NPM / "package.json").read_text(encoding="utf-8"))
     lock = json.loads((root / NPM / "package-lock.json").read_text(encoding="utf-8"))["packages"]
     names = {**manifest["dependencies"], **manifest["devDependencies"]}
-    yield FRONTEND_GUIDE, {name: lock[f"node_modules/{name}"]["version"] for name in names}
+    yield FRONTEND_GUIDE, {name: lock.get(f"node_modules/{name}", {}).get("version") for name in names}
     lines = (root / PYTHON / "core-python.in").read_text(encoding="utf-8").splitlines()
-    names = [re.match(r"[\w.-]+", line)[0] for line in lines if line.strip() and not line.startswith("#")]
-    pins = dict(re.findall(r"^([\w.-]+)==([^\s;]+)", (root / PYTHON / "core-python.lock").read_text(encoding="utf-8"), re.MULTILINE))
-    yield PYTHON_GUIDE, {name: pins[name] for name in [*names, *ALSO]}
+    names = [plain(re.match(r"[\w.-]+", line)[0]) for line in lines if line.strip() and not line.startswith("#")]
+    pins = re.findall(r"^([\w.-]+)==([^\s;]+)", (root / PYTHON / "core-python.lock").read_text(encoding="utf-8"), re.MULTILINE)
+    pins = {plain(name): version for name, version in pins}
+    yield PYTHON_GUIDE, {name: pins.get(name) for name in [*names, *ALSO]}
+
+
+def plain(name):
+    """A Python package has one name in all its spellings: PyJWT, pyjwt."""
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def check(root):
     for page, versions in packages(root):
-        rows = [(name, version) for _, name, version in ROW.findall((root / page).read_text(encoding="utf-8"))]
+        text = (root / page).read_text(encoding="utf-8")
+        rows = [(name, version) for _, name, version in ROW.findall(text)]
         count = Counter(name for name, _ in rows)
-        for name in versions:
-            if count[name] != 1:
+        for name in dict.fromkeys(ADVICE.findall(ROW.split(text, maxsplit=1)[0])):
+            if name not in versions and page == FRONTEND_GUIDE:
+                yield f"{page}: the first tables name {name}, which the image does not offer"
+        for name, version in versions.items():
+            if version is None:
+                yield f"{page}: {name} is not in the lockfile. Update that first"
+            elif count[name] != 1:
                 yield f"{page}: {name} is in the image and needs one line that says what it is for, not {count[name]}"
         for name, version in rows:
             if name not in versions:
                 yield f"{page}: the image does not offer {name}, so remove its line"
-            elif version != versions[name]:
+            elif versions[name] and version != versions[name]:
                 yield f"{page}: {name} is {versions[name]} now, not {version}. Run {Path(__file__).name} --write"
 
 
 def write(root):
     for page, versions in packages(root):
         text = (root / page).read_text(encoding="utf-8")
-        (root / page).write_text(ROW.sub(lambda row, new=versions: row[1] + new.get(row[2], row[3]), text), encoding="utf-8")
+        (root / page).write_text(ROW.sub(lambda row, new=versions: row[1] + (new.get(row[2]) or row[3]), text), encoding="utf-8")
 
 
 def main():

@@ -93,6 +93,7 @@ The guides for the packages of the [frontend image](../tasks/frontend-choose-pac
 [search image](../tasks/python-packages.md) have one line for each package, with its version. The unit tests fail when a
 package has no line, or another version there. `python3.12 scripts/package_guides.py --write` writes the versions of
 the lockfiles into both. What a package is for, you write yourself.
+A new npm package also needs a place in one group of `x-spt-package-groups` in its `package.json`.
 
 ## When a page changes
 
