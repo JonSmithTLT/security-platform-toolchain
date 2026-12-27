@@ -54,6 +54,10 @@ def whole(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def number(value):
+    return whole(value) or isinstance(value, float)
+
+
 def read(answer):
     """What an answer says. `answer` is the object, or its text.
 
@@ -66,7 +70,11 @@ def read(answer):
     need(status in WITH_ANSWER | {"running", "error"}, f"another status: {status!r}")
     need(data is None or isinstance(data, dict), "data is no object")
     need(after is None or isinstance(after, dict) and after, "next is no arguments")
-    need(isinstance(gaps, list), "gaps is no list")
+    need(after is None or status not in ("running", "error"), f"{status} with a next")
+    need(isinstance(gaps, list) and all(isinstance(gap, dict) for gap in gaps), "gaps is no list of objects")
+    need(error is None or isinstance(error, dict), "error is no object")
+    need(answer["data_schema"] is None or words(answer["data_schema"]), "data_schema is no name")
+    need(data is None or answer["data_schema"], "data without its data_schema")
     read_as = Reading(status, answer["data_schema"], data, next=after)
 
     if status in ("ok", "empty", "running"):
@@ -82,6 +90,7 @@ def read(answer):
         places, count = gap.get("at", []), gap.get("count")
         need(isinstance(places, list) and len(places) <= 20 and all(map(words, places)), f"at of {gap['code']}")
         need(count is None or whole(count) and count >= max(1, len(places)), f"count of {gap['code']}")
+        need(gap.get("percent") is None or number(gap["percent"]) and 0 <= gap["percent"] <= 100, f"percent of {gap['code']}")
         known = read_as.lacks.get(gap["code"], 0)
         read_as.lacks[gap["code"]] = None if count is None or known is None else known + count
     if error is not None:
@@ -91,11 +100,12 @@ def read(answer):
         step = data.get("progress")
         need(isinstance(step, dict) and words(step.get("text")) and {"done", "total", "percent"} <= step.keys(), f"running without its progress: {step}")
         done, total, percent = step["done"], step["total"], step["percent"]
+        need(all(value is None or number(value) for value in (done, total, percent)), f"progress: {step}")
         need(percent is None or 0 <= percent <= 100 and (total is None or done is not None), f"progress: {step}")
         read_as.progress = step["text"], done, total, percent
     job = (data or {}).get("job")
-    if isinstance(job, dict) and "exit_code" in job:
-        need(whole(job["exit_code"]), "a job without its exit code")
+    if isinstance(job, dict):
+        need(whole(job.get("exit_code")), "a job without its exit code")
         read_as.exit_code = job["exit_code"]
 
     if error:
@@ -119,8 +129,9 @@ def pages(ask, arguments, limit=1000):
         if page.next is None:
             return found
         if (page.data or {}).get("unfinished") is True and "cursor" not in page.next:
-            found.clear()
-        need(page.next != arguments, "next asks for the same page again")
+            found.clear()                     # The same question can be the way on, so only the limit ends this.
+        else:
+            need(page.next != arguments, "next asks for the same page again")
         arguments = page.next
     raise Unreadable(f"no last page after {limit}")
 
@@ -136,14 +147,19 @@ def options(after):
 
 
 def kept(places):
-    """Every answer in these files and folders, with its file. One can be the whole file, or a line of it."""
+    """Every answer in these files and folders, with its file. One can be the whole file, or a line of it.
+
+    A file that names the form and has no answer, such as one that was cut off, comes with None."""
     for place in places:
+        if not place.exists():
+            yield place, None
         for file in sorted(place.rglob("*")) if place.is_dir() else [place]:
             if file.is_symlink() or not file.is_file() or file.suffix not in (".json", ".jsonl", ".log"):
                 continue
             text = file.read_text(encoding="utf-8", errors="replace")
             if '"spt.answer/1"' not in text:
                 continue
+            answers = 0
             for part in ([text] if file.suffix == ".json" else []) + text.splitlines():
                 try:
                     found = json.loads(part)
@@ -151,14 +167,18 @@ def kept(places):
                     continue
                 if isinstance(found, dict) and found.get("schema") == "spt.answer/1":
                     yield file, found
+                    answers += 1
                     if part is text:
                         break
+            if not answers:
+                yield file, None
 
 
 def main():
     seen, wrong = Counter(), []
     for file, answer in kept(map(Path, sys.argv[1:])):
         try:
+            need(answer is not None, "not there, or cut off")
             said = read(answer)
             seen[said.holds or "refused before", said.status] += 1
         except Unreadable as error:

@@ -9,6 +9,7 @@ on:
     paths:
       - .dockerignore
       - .gitattributes
+      - .github/ci/requirements.txt
       - .github/workflows/reader-qualification.yml
       - .github/ci/qualify-reader.sh
       - .github/ci/qualify-reader-globals.sh
@@ -129,10 +130,15 @@ jobs:
         run: |
           docker tag "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")" registry.internal/security-platform/spt-ghidra-reader:latest
           python3.12 scripts/check_docs.py --run ghidra-reader
+      - name: Install the pinned libraries of the checks
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/ci"
+          "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
+            --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
       - name: Read answers of the reader's commands with the one reader and compare them with known right ones
         env:
           DOCKER_CONTEXT: spt-reader-receiver
-        run: python3.12 -B tests/containers/qualify_answers.py --ghidra-reader "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"
+        run: '"$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_answers.py --ghidra-reader "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"'
       - name: Find every field of a large global and the functions that use it
         env:
           DOCKER_CONTEXT: spt-reader-receiver

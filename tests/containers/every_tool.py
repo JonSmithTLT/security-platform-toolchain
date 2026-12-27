@@ -161,7 +161,7 @@ async def check_health(ask, name, url, token, details):
     ask.used["server_status"] = set()
     # One call that is refused must show in the numbers, the codes and the last error.
     wrong = "get_evidence" if name == "spt-search" else "search_source"
-    code = "INVALID_ARGUMENTS" if name == "spt-search" else "INVALID_ARGUMENTS"
+    code = "INVALID_ARGUMENTS"
     await ask.refuses(wrong, code, nothing="s3cret-argument", **({} if name == "spt-search" else {"repository": "gauge"}))
     async with httpx.AsyncClient(trust_env=False) as web:
         reply = await web.get(url, headers={"Authorization": f"Bearer {token}"})

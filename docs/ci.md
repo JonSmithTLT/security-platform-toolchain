@@ -79,7 +79,8 @@ exit codes of the guides. Each answer is compared with what is right by the samp
 MCP server, reader and scanners workflows each run the part of their images, which takes about a minute. The checks of
 the servers read each tool's answer with the same reader.
 
-To run it yourself as a normal user who may use Docker, name the images that you have:
+To run it yourself as a normal user who may use Docker, name the images that you have. In the
+[CI environment](#reproduce-locally) it also compares `data` with its schema:
 
 ```bash
 python3.12 -B tests/containers/qualify_answers.py --search registry.internal/security-platform/spt-search:latest

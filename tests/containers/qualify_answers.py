@@ -61,7 +61,7 @@ def compare(name, text, code, status, holds, lacks=(), failed=None, facts=None, 
                 found[path] = look(said.data, path)
             except (KeyError, IndexError, TypeError):
                 found[path] = "not there"
-            wanted[path] = value(found[path]) and found[path] if callable(value) else value
+            wanted[path] = value
         wrong = [f"{key}: {found[key]!r}, and not {wanted[key]!r}" for key in wanted if found[key] != wanted[key]]
         # The report of a job has its exit code too.
         if said.exit_code not in (None, exit_code):
@@ -130,9 +130,9 @@ def job(work, name, image, *command, mounts=(), env=(), code=0, options=(), **wa
     done = run(container(image, *command, mounts=[*mounts, f"{out}:/artifacts"], env=[*env, "JOB_ID=answers"], options=options))
     said = compare(name, done.stdout, code, exit_code=done.returncode, **wanted)
     report = out / "job-report.json"
-    if said and report.is_file() and json.loads(report.read_bytes()) != json.loads(done.stdout):
+    if said and not (report.is_file() and json.loads(report.read_bytes()) == json.loads(done.stdout)):
         FAILED.append(name)
-        print(f"FAIL {name}: job-report.json differs from standard output")
+        print(f"FAIL {name}: job-report.json is not there, or differs from standard output")
     if not said:
         print(done.stderr[-1500:])
     return out
@@ -213,7 +213,7 @@ def native(work, images, pool):
             ("own command that cannot run", [f"-v{folder}:{folder}", f"-w{folder}"], ["/etc/passwd"], 126),
             ("no project mounted", [], ["true"], 78)):
         pool.submit(plain, f"native {name}", container(image, "build", "--", *command, options=options), code)
-    pool.submit(plain, "native wrong option", container(image, "plain", "--nothing", mounts=[good], env=["JOB_ID=x"]), 2)
+    pool.submit(wrong_option, "native", container(image, "plain", "--nothing", mounts=[good], env=["JOB_ID=x"]))
 
 
 def qa_native(work, images, pool):
@@ -252,10 +252,20 @@ def qa_native(work, images, pool):
                 status="error", holds=form, failed="ENGINE_DEFERRED")
     pool.submit(job, work, "qa-native fuzzing without a target", image, "fuzz", "--engine", "afl", "--target", "nothing", "--corpus", "good", mounts=mounts,
                 code=1, status="error", holds=form, failed="TARGET_MISSING")
-    pool.submit(plain, "qa-native wrong option", container(image, "replay", "--nothing", env=["JOB_ID=x"]), 2)
+    pool.submit(wrong_option, "qa-native", container(image, "replay", "--nothing", env=["JOB_ID=x"]))
     pool.submit(watched, work, image, mounts)
     done = run(container(image, "doctor"))
     compare("qa-native doctor", done.stdout, 0, "ok", "spt.installed-tools/1", exit_code=done.returncode)
+
+
+def beating(name, lines, holds):
+    """The answers of work that goes on. There are several, and what is done never gets less within a step."""
+    beats = [compare(f"{name} heartbeat", line, None, "running", holds) for line in lines]
+    steps = [beat.progress for beat in beats if beat]
+    back = [(one, two) for one, two in zip(steps, steps[1:]) if one[0] == two[0] and None not in (one[1], two[1]) and two[1] < one[1]]
+    if len(beats) < 2 or back:
+        FAILED.append(f"{name} heartbeats")
+        print(f"FAIL {name} heartbeats: {len(beats)} of them, and these go back: {back}")
 
 
 def watched(work, image, mounts):
@@ -263,10 +273,10 @@ def watched(work, image, mounts):
     folder = work.new("heartbeat")
     out = job(work, "qa-native fuzzing for some seconds", image, "fuzz", "--engine", "afl", "--target", "fuzzed", "--corpus", "good", "--timeout", "15",
               "--heartbeat-file", "/beat/lines", "--heartbeat-interval", "2", mounts=[*mounts, f"{folder}:/beat"], status=None, holds="spt.fuzzing/1")
-    beats = [line for line in (folder / "lines").read_text().splitlines()]
-    for beat in beats[:-1]:
-        compare("qa-native heartbeat", beat, None, "running", "spt.job-progress/1")
-    compare("qa-native last heartbeat", (out / "heartbeat.json").read_text(), None, "ok", "spt.job-progress/1")
+    lines = (folder / "lines").read_text().splitlines()
+    beating("qa-native", lines[:-1], "spt.job-progress/1")
+    for text in (lines[-1], (out / "heartbeat.json").read_text()):
+        compare("qa-native last heartbeat", text, None, "ok", "spt.job-progress/1")
 
 
 def qa_protocol(work, images, pool):
@@ -276,10 +286,10 @@ def qa_protocol(work, images, pool):
     pool.submit(job, work, "qa-protocol all cases", image, "run", "--campaign", f"{samples}/campaign_template.py", "--target-script",
                 f"{samples}/stateful_target.py", "--max-cases", "0", "--timeout", "120", status="partial", holds=form, lacks=["STATE_CHECKS_OFF"], facts={"stop_reason": "completed"})
     pool.submit(job, work, "qa-protocol some cases", image, "run", "--campaign", f"{samples}/campaign_template.py", "--target-script",
-                f"{samples}/stateful_target.py", "--max-cases", "5", "--timeout", "120", status="partial", holds=form, lacks=["STATE_CHECKS_OFF"], facts={})
+                f"{samples}/stateful_target.py", "--max-cases", "5", "--timeout", "120", status="partial", holds=form, lacks=["STATE_CHECKS_OFF"], facts={"campaign.test_case_count": 5})
     pool.submit(job, work, "qa-protocol no campaign", image, "run", "--campaign", "/nothing.py", "--target-script", f"{samples}/stateful_target.py", code=1,
                 status="error", holds=form, failed="SCRIPT_MISSING")
-    pool.submit(plain, "qa-protocol wrong option", container(image, "run", "--nothing", env=["JOB_ID=x"]), 2)
+    pool.submit(wrong_option, "qa-protocol", container(image, "run", "--nothing", env=["JOB_ID=x"]))
     done = run(container(image, "doctor"))
     compare("qa-protocol doctor", done.stdout, 0, "ok", "spt.installed-tools/1", exit_code=done.returncode)
 
@@ -303,6 +313,10 @@ def scanners(work, images, pool):
     pool.submit(job, work, "vulnerabilities without the data", image, "run-image-scanner", mounts=[f"{lock}:/workspace:ro"], code=20, status="error",
                 holds="spt.vulnerability-scan/1", failed="NOT_SCANNED")
     pool.submit(plain, "scanners without a command", container(image), 20)
+    for scan, form in (("run-secrets", "spt.secret-scan/1"), ("run-sbom", "spt.package-list/1"), ("run-osv-scanner", "spt.lockfile-scan/1"),
+                       ("run-image-scanner", "spt.vulnerability-scan/1")):
+        pool.submit(job, work, f"{scan} with a wrong option", image, scan, "--nothing", mounts=[f"{clean}:/workspace:ro"], code=20, status="error",
+                    holds=form, failed="INVALID_ARGUMENTS")
 
 
 def answered(name, command, code, status, holds, **wanted):
@@ -312,6 +326,10 @@ def answered(name, command, code, status, holds, **wanted):
     if not said:
         print(done.stderr[-1500:])
     return said
+
+
+def wrong_option(name, command):
+    answered(f"{name} wrong option", command, 2, "error", None, failed="INVALID_ARGUMENTS")
 
 
 def every_page(name, command, first, holds, rows, wanted):
@@ -362,7 +380,7 @@ def search(work, images, pool):
                ("hits", ["readSensorValue", "station_report"]))
     answered("evidence", index("evidence", evidence), 0, None, "spt.evidence/1", lacks=None, facts={"record.address": "00101000"})
     answered("evidence that is not there", index("evidence", evidence[:-16] + "0" * 16), 1, "error", "spt.evidence/1", failed="EVIDENCE_UNKNOWN")
-    plain("search with a wrong option", index("search", "--nothing"), 2)
+    wrong_option("search", index("search", "--nothing"))
     form = "spt.source-search/1"
     where = ["--repo", "/projects/original", "--repository", "meter", "--commit"]
 
@@ -414,6 +432,7 @@ def reader(work, images, pool):
     answered("reader version", command(none, "version"), 0, "ok", "spt.reader-version/1")
     answered("reader doctor", command(none, "doctor"), 0, "ok", "spt.reader-doctor/1")
     answered("describe a program", command(none, "describe", "/sample/temperature"), 0, "ok", "spt.program-description/1", facts={"sha256": digest})
+    wrong_option("ghidra-reader", command(none, "describe", "--nothing"))
     answered("describe nothing", command(none, "describe", "/sample/nothing"), 1, "error", "spt.program-description/1",
              failed="IMPORT_FAILED")
     answered("export without a server", command(none, "export", "--repository", "R", "--path", "/p", "--revision", "1", "--output", "/artifacts/x"), 1, "error",
@@ -427,8 +446,7 @@ def reader(work, images, pool):
         compare("export of a program", done.stdout, 0, "ok", "spt.program-export/1", exit_code=done.returncode,
                 facts={"timeouts": 0, "errors": 0, "counts.function.total": 2, "check.percent_of_code": 100.0})
         lines = [line for line in done.stderr.splitlines() if line.startswith("{")]
-        for line in lines[:-1]:
-            compare("heartbeat of an export", line, None, "running", "spt.program-progress/1")
+        beating("export", lines[:-1], "spt.program-progress/1")
         compare("last heartbeat of an export", (out / "t/heartbeat.json").read_text(), None, "ok", "spt.program-progress/1")
         part, = (out / "t").rglob("function-*.jsonl")
         found = {row["name"]: row["entry"] for row in map(json.loads, part.read_text().splitlines())}
@@ -467,13 +485,16 @@ def main():
         parser.add_argument(f"--{name}", metavar="IMAGE")
     parser.add_argument("--only", nargs="+", choices=PARTS)
     args = vars(parser.parse_args())
+    asked = [name for name in PARTS if args[name.replace("-", "_")] is not None and name in (args["only"] or PARTS)]
+    if not asked or not all(args[name.replace("-", "_")] for name in asked):
+        parser.error("name at least one image, and none without a name")
     if os.getuid() == 0:
         raise SystemExit("Run as a normal user.")
     images = {name: args[name.replace("-", "_")] for name in PARTS}
     work = Path(tempfile.mkdtemp(prefix="spt-answers-", dir=Path.home()))
     with Pool(4) as pool:
         for name, part in PARTS.items():
-            if images[name] and name in (args["only"] or PARTS):
+            if name in asked:
                 try:
                     (work / name).mkdir()
                     part(Work(work / name), images, pool)

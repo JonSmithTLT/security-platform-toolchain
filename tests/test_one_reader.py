@@ -95,3 +95,32 @@ def test_a_command_with_a_wrong_option_still_prints_one_answer(command, code):
     done = subprocess.run([sys.executable, *command, "--no-such-option"], cwd=ROOT, capture_output=True, text=True)
     said = one_reader.read(done.stdout)
     assert (done.returncode, said.status, said.failed, said.retry) == (code, "error", "INVALID_ARGUMENTS", "no"), done.stderr
+
+
+def test_work_that_goes_on_can_ask_the_same_question_again():
+    """As the Ghidra tools do. A page that is whole must not."""
+    replies = [made("partial", data={"rows": [1], "unfinished": True}, gaps=[GAP], next={"name": "a"}), made("ok", data={"rows": [1, 2]})]
+    assert [page.data["rows"] for page in one_reader.pages(lambda _: replies.pop(0), {"name": "a"})] == [[1, 2]]
+    with pytest.raises(one_reader.Unreadable, match="same page"):
+        one_reader.pages(lambda _: made("ok", next={"name": "a"}), {"name": "a"})
+
+
+@pytest.mark.parametrize("answer", [
+    made("error", data={"rows": []}, data_schema=None), made("error", data_schema=5), made("error", next={"a": 1}), made("running", next={"a": 1}),
+    made("partial", gaps=["NOT_SEARCHED"]), made("partial", gaps=[{**GAP, "percent": "half"}]), made("error", error="BUSY"),
+    made("running", data={"progress": {"text": "Reading", "done": "one", "total": None, "percent": None}}), made("ok", data={"job": {}})])
+def test_what_the_guide_does_not_allow_is_refused(answer):
+    with pytest.raises(one_reader.Unreadable):
+        one_reader.read(answer)
+
+
+def test_the_command_does_not_pass_over_an_answer_that_was_cut_off(tmp_path):
+    def reads(*places):
+        return subprocess.run([sys.executable, "-I", ROOT / "tests/one_reader.py", *places], capture_output=True, text=True)
+
+    (tmp_path / "good.json").write_text(json.dumps(made("ok")))
+    assert reads(tmp_path).returncode == 0
+    assert reads(tmp_path, tmp_path / "nothing").returncode == 1
+    (tmp_path / "job-report.json").write_text(json.dumps(made("ok"), indent=1)[:-20])
+    done = reads(tmp_path)
+    assert done.returncode == 1 and "job-report.json: not there, or cut off" in done.stdout

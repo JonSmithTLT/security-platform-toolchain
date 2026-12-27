@@ -186,5 +186,5 @@ run empty-database 20 "$findings" "$empty" '(.reason | test("is empty: expected 
     and (has("osv_scanner_exit_code") | not)'
 run nothing-mounted 20 - "$db" '(.reason | test("nothing is mounted at /workspace"))
     and (has("osv_scanner_exit_code") | not)'
-python3 -I tests/one_reader.py "$work/out"
+python3.12 -I tests/one_reader.py "$work/out"
 echo "All osv-scanner checks passed"

@@ -169,7 +169,7 @@ The report excludes raw traffic and error text.
 | `program_mismatch`, `revision_mismatch`, `unsafe_working_copy` | Verify the saved identity and working copy. Use a new capture if inputs changed. |
 | `repository_not_found` | List repositories using the same account. Check the exact name and access before choosing a saved program. |
 | `unsupported_address_space` | Stop the export. Check whether the program uses multiple address spaces. This reader requires a single address space. |
-| `invalid_argument` | Check the repository name, absolute saved path and positive revision against the browse result. |
+| `invalid_arguments` | Check the repository name, absolute saved path and positive revision against the browse result. |
 | `unexpected_session`, `session_ended`, `session_failed` | Verify the previous session has stopped and the reader starts disconnected in its own container. |
 | `other_repository`, `duplicate_name`, `program_limit`, `unknown_program`, `unknown_tool` | Check the selected reader and bridge. A checkpointed export expects one program in a fresh session. |
 | `invalid_destination`, `output_unwritable`, `target_exists` | Check the mapped UID, mount permissions and unused output names. |

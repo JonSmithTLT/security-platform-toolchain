@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -150,8 +151,17 @@ def answer(data=None, error=None):
             "gaps": [], "next": None, "data": data, "error": error}
 
 
+class Parser(argparse.ArgumentParser):
+    """Wrong options give a program an answer too, as in commands/answer.py."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(json.dumps(answer(error={"code": "INVALID_ARGUMENTS", "message": f"{self.prog}: {message}", "retry": "no"})))
+        self.exit(2)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(description=__doc__)
     parser.add_argument("--engine", choices=("docker", "podman"), required=True)
     parser.add_argument("--output", required=True, type=Path, help="new build directory or retained browser inputs")
     parser.add_argument("carrier", nargs="?", help="local frontend carrier, omit to check an existing build")

@@ -167,6 +167,12 @@ if ! WORK=$(mktemp -d 2>/dev/null); then
     not_scanned "cannot create a temporary folder in ${TMPDIR:-/tmp} (with --read-only, mount a tmpfs at /tmp)"
     finish
 fi
+# A mistyped option must not look like a clean scan.
+if (( $# )); then
+    ERROR_CODE=INVALID_ARGUMENTS
+    not_scanned "unknown word after the command: $(printf '%s' "${1//[^A-Za-z0-9_.=-]/?}" | cut -c 1-40) (it takes settings with -e, such as -e NAME=value)"
+    finish
+fi
 
 # ── Tools ──────────────────────────────────────────────────────────────────
 IFS=',' read -ra ITEMS <<< "${SECRETS_TOOLS}"

@@ -44,7 +44,7 @@ These answer in this form now:
 | `data_schema` | What `data` holds. Null if the request was refused before that was known |
 | `status` | One of the six words below |
 | `gaps` | What the answer lacks. Each has a `code` and a `message`, and where they are known `count`, `percent` and `at`, which names the first 20 places. Without `count`, there can be more than `at` names |
-| `next` | All arguments of the call that reads the next page, or null. Send them as they are. For a command they are its options, beside those that name a file, such as `--index`: `true` is the option alone, and a list is the option once for each item |
+| `next` | All arguments of the call that reads the next page, or null. Send them as they are. For a command they are its options, beside those that name a file, such as `--index`: `true` is the option alone, and a list is the option once for each item. `running` and `error` have none |
 | `data` | The answer |
 | `error` | Null, or a `code`, a `message` and `retry` |
 
@@ -54,7 +54,7 @@ These answer in this form now:
 | `partial` | An answer that lacks something | At least one |
 | `empty` | There is nothing, and SPT knows of nothing in the way that it could not look at | Empty |
 | `unknown` | Nothing was found, but not everything could be looked at. Do not read it as "there is none" | At least one |
-| `running` | Work that goes on. `data.progress` has the step, `done`, `total` and `percent`. Ask again | Empty |
+| `running` | Work that goes on. `data.progress` has the step as `text`, and `done`, `total` and `percent`, which are null if nobody knows. Ask again | Empty |
 | `error` | No answer. `data` can still have what was done before | Any |
 
 `ok` is about the answer, not about the thing that you asked for. The health of a
@@ -99,7 +99,8 @@ def read(answer):
 ```
 
 - A question or a command that is wrong has the code `INVALID_ARGUMENTS` everywhere. A command that
-  needs `--json` for an answer needs it for this one too, and ends with 2, or with 1 for the install commands.
+  needs `--json` for an answer needs it for this one too, and ends with 2, or with 1 for the install commands
+  and 20 for a scan.
 - Decide by `status`, by the codes and by `retry`, never by the text of a `message`.
 - Accept codes and fields that you do not know.
 - The HTTP status says whether the server could answer the question. Asking for an
