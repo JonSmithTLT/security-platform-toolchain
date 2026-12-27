@@ -180,7 +180,7 @@
   },
   "right": [
    "packet__cleanup",
-   "close(",
+   " close(",
    "db__msg_store_ref_dec",
    "db__msg_store_ref_inc"
   ]
@@ -369,7 +369,7 @@
    "type": "mosquitto_db"
   },
   "right": [
-   "db"
+   "\"name\":\"db\""
   ]
  },
  {

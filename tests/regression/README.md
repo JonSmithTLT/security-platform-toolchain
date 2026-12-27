@@ -43,7 +43,8 @@ The exit code is 0 if nothing needs a person. It is 1 if one of these is not 0:
 | Parts that failed | A part did not get to its end |
 | Runs that did not get to their end | A run was cut off, so parts are missing. Run it again |
 
-Parts that `--only` or a missing `--private` left out are named, and don't change the exit code. A release needs a run with all parts.
+Parts that `--only` or a missing `--private` left out are named. Compare only results that left out the same parts: questions that
+only one of the two was asked can change the exit code. A release needs a run with all parts.
 
 Time, memory and size are listed when they differ clearly. They don't change the exit code. Two different machines compare
 only sizes. `--show 50 --width 2000` shows more of each difference, and `list` shows what is stored. `check 2.0.0-rc.1` compares a version
@@ -71,7 +72,7 @@ An entry covers no more than it says:
   value, is still a difference. `compare` shows the places.
 
 An answer that changes when one version runs twice says nothing. Run the version again under another name and compare the two to find
-such lines. An entry with `varies`, a regular expression, then leaves them out for all versions. It works for answers with many lines. Name as little as possible. A line that is gone from one of the two still shows.
+such lines. An entry with `varies`, a regular expression, then leaves them out for all versions. It works for answers with many lines. Name as little as possible. If one of the two results has fewer of these lines, they are compared after all.
 
 ## What it asks
 
@@ -93,7 +94,7 @@ such lines. An entry with `varies`, a regular expression, then leaves them out f
 Fuzzing finds things by luck, so what a campaign finds is not compared. Its crashes are a fixed set. The two short
 campaigns start one byte away from each planted bug, so every run finds them.
 
-It compares facts, not the form of an answer. Version 2.0 and later say with codes what may be missing in an answer of `source` and `search`.
+It compares facts, not the form of an answer. Version 2.0 and later say with codes what may be missing in a trace of `source` or an answer of `search`.
 They are stored as `QUESTION, gaps`, and 1.0 has none. [`job.py`](job.py) reads the form of each version. It does not test the guided setup,
 the move from one version to the next, or a night of fuzzing.
 

@@ -70,7 +70,7 @@ def source(kit):
                 extra, whole = {"error": error}, "\n".join(lines)
             kit.lines(row["id"], set(lines), extra=extra, revision=row.get("revision", 1))
             if gaps is not None:
-                kit.gaps(row["id"], gaps)
+                kit.gaps(row["id"], gaps, revision=row.get("revision", 1))
             kit.measure(row["id"], {"seconds": round(kit.clock() - start, 2)})
             if "right" in row:
                 kit.score(row["id"], [sum(part in whole for part in row["right"]), len(row["right"])])

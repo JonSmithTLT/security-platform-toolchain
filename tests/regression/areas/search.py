@@ -54,7 +54,7 @@ def questions_of(kit, exports, wanted, prefix):
                     lines.append(f"{number:02} {hit.get('name')} => {link['kind']} {link['collection']} {link['name']} {link['where']} {link['certainty']}: {'; '.join(link['because'])}")
             kit.lines(f"{prefix}{row['id']}", lines, extra={"error": reply["error"], "matched": reply["data"].get("matched")}, revision=row.get("revision", 1))
             if reply["codes"]:
-                kit.gaps(f"{prefix}{row['id']}", set(reply["gaps"]))
+                kit.gaps(f"{prefix}{row['id']}", set(reply["gaps"]), revision=row.get("revision", 1))
             kit.measure(f"{prefix}{row['id']}", {"seconds": took}, small=True)
             if "right" in row:
                 # The right record must be the first, or among the first few if the question says so.
@@ -67,7 +67,7 @@ def questions_of(kit, exports, wanted, prefix):
                 body = dict(record["data"].get("record") or {})
                 body["links"] = sorted(f"{link['kind']} {link['name']} {link['where']} {link['certainty']}" for link in body.get("links") or [])
                 kit.lines(f"{prefix}{row['id']}, record", {f"{key} {short(value)}" for key, value in body.items()},
-                          extra={"omitted": sorted(record["data"].get("omitted") or {}), "error": record["error"]})
+                          extra={"omitted": sorted(record["data"].get("omitted") or {}), "error": record["error"]}, revision=row.get("revision", 1))
         kit.measure(f"{prefix}server", {"peak_mb": round((server.memory.peak or 0) / 2**20)})
     finally:
         server.close()

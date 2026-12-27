@@ -99,7 +99,7 @@ def test_new_questions_and_changed_ones_keep_old_results_useful(tmp_path, capsys
     assert "| Questions that changed, so not compared | 1 |" in said
 
 
-@pytest.mark.parametrize("score", [[0, 3], [2, 3], 1])
+@pytest.mark.parametrize("score", [[0, 3], [2, 3], [0, 0], 1])
 def test_a_new_feature_has_to_give_all_its_right_answers(tmp_path, capsys, monkeypatch, score):
     """There is no older score to compare it with."""
     store(tmp_path, "1")
@@ -190,6 +190,9 @@ def test_codes_for_gaps_are_an_answer_since_2_0(tmp_path):
     kit = regress.Kit(argparse.Namespace(version="2.0", tag="2.0", keep=None), tmp_path, tmp_path, None)
     kit.gaps("trace", {"B", "A"})
     assert kit.facts == {"trace, gaps": {"revision": 1, "value": ["A", "B"]}}
+    kit.gaps("other", set(), revision=2)
+    assert kit.facts["other, gaps"]["revision"] == 2
+    assert kit.about.pop("other, gaps")
     assert kit.about == {"trace, gaps": {"since": "2.0"}}
 
 
@@ -349,6 +352,30 @@ def test_a_line_that_varies_is_still_missed_when_it_is_gone(tmp_path, capsys, mo
     code, said = compare(tmp_path, capsys, monkeypatch, [varies])
     assert code == 1
     assert "- b 2" in said
+
+
+def test_a_loss_among_several_lines_that_vary_shows(tmp_path, capsys, monkeypatch):
+    varies = {"question": "part: calls", "varies": "^b ", "why": "two forms"}
+    store(tmp_path, "1", ["a 1", "b 2", "b 3"])
+    store(tmp_path, "2", ["a 1", "b 4"])
+    assert compare(tmp_path, capsys, monkeypatch, [varies])[0] == 1
+
+
+def test_a_result_in_an_older_form_is_refused(tmp_path, capsys, monkeypatch):
+    store(tmp_path, "1")
+    store(tmp_path, "2")
+    path = tmp_path / "1/result.json"
+    path.write_text(path.read_text().replace(regress.FORMAT, "spt.regression/1"))
+    with pytest.raises(SystemExit, match="has the format spt.regression/1"):
+        compare(tmp_path, capsys, monkeypatch)
+
+
+def test_a_folder_for_raw_exports_is_refused_before_the_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(regress.os, "getuid", lambda: 1000)
+    monkeypatch.setattr(sys, "argv", ["regress.py", "--results", str(tmp_path / "results"), "run", "1", "--tag", "1", "--inputs", str(tmp_path), "--keep", str(tmp_path)])
+    with pytest.raises(SystemExit, match="is there already"):
+        regress.main()
+    assert not (tmp_path / "results").exists()
 
 
 def test_every_entry_says_where_it_is_named():

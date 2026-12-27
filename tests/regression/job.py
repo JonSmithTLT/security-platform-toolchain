@@ -175,7 +175,7 @@ class Session:
         try:
             self._ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "regression", "version": "1"}}, 180)
             self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        except (Failed, OSError):
+        except Exception:
             self.close()
             raise
 

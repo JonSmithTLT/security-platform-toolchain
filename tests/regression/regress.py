@@ -31,7 +31,7 @@ sys.path.insert(0, str(HERE))
 
 import job  # noqa: E402
 
-FORMAT = "spt.regression/1"
+FORMAT = "spt.regression/2"
 EXPLAINED = HERE / "explained.json"
 AREAS = ("images", "build", "fuzz", "protocol", "scan", "commands", "source", "search", "web", "ghidra")
 REGISTRY = "registry.internal/security-platform"
@@ -59,8 +59,8 @@ def comes_later(one, other):
 
 
 def all_right(score):
-    """Has a score, for itself, nothing that is missing or wrong?"""
-    return score[0] == score[1] if isinstance(score, list) else score == 0
+    """Has a score, for itself, nothing that is missing or wrong? Nothing out of nothing proves nothing."""
+    return score[0] == score[1] > 0 if isinstance(score, list) else score == 0
 
 
 class Kit:
@@ -122,10 +122,10 @@ class Kit:
         self.facts[name] = {"revision": revision, "count": len(lines), "sha256": hashlib.sha256(text.encode()).hexdigest(), "file": file,
                             **({"extra": extra} if extra else {})}
 
-    def gaps(self, name, codes):
+    def gaps(self, name, codes, revision=1):
         """What an answer says may be missing. Only 2.0 and later have codes for it."""
         self.about[f"{name}, gaps"] = {**self.about.get(name, {}), "since": "2.0"}
-        self.fact(f"{name}, gaps", sorted(codes))
+        self.fact(f"{name}, gaps", sorted(codes), revision)
 
     def score(self, name, value):
         """How many of the right answers were given, as [given, all], or a count of wrong ones."""
@@ -177,6 +177,8 @@ def run(args):
     left_out = sorted(parts.keys() - chosen.keys())
     if not chosen:
         raise SystemExit(f"{', '.join(args.only)} needs --private")
+    if args.keep and Path(args.keep).exists():
+        raise SystemExit(f"{args.keep} is there already. Name a new folder for each run, or two versions get mixed.")
     inputs = {"public": digests(args.inputs), **({"private": digests(args.private)} if args.private else {})}
     out = args.results / args.name
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -188,6 +190,7 @@ def run(args):
     result = {"format": FORMAT, "name": args.name, "version": args.version or args.tag, "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
               "kit": {"commit": commit or None, "sha256": job.digest("".join(job.digest(path.read_text()) for path in sorted(HERE.rglob("*")) if path.suffix in (".py", ".json", ".sh")))},
               "inputs": inputs, "machine": machine(), "complete": False, "left_out": left_out, "parts": {}, "facts": {}, "scores": {}, "measures": {}, "about": {}}
+    (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
     if left_out:
         print(f"Left out: {', '.join(left_out)}", flush=True)
     for part, work in chosen.items():
@@ -284,7 +287,7 @@ def compare(args):
                 for one in varies:
                     p, q = ({line for line in lines if one.search(line)} for lines in (x, y))
                     # Only a line that both have can vary. One that is gone is a loss.
-                    if p and q:
+                    if len(p) == len(q):
                         x, y = x - p, y - q
                 if x == y and a.get("extra") == b.get("extra"):
                     same += 1
@@ -309,6 +312,8 @@ def compare(args):
             if b is not None and not all_right(b):
                 short += 1
                 scores.append((name, a, b, "NOT ALL RIGHT"))
+            elif b is None:
+                scores.append((name, a, b, "no longer scored"))
         elif b is None:
             gone += 1
             scores.append((name, a, b, "GONE"))
