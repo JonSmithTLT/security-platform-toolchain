@@ -16,6 +16,8 @@ on:
       - .github/ci/see.sh
       - .github/workflows/scanners-qualification.yml
       - commands/replay_command.py
+      - commands/answer.py
+      - commands/job_answers.py
       - common/**
       - data-bundles/fetch/fetch-grype-db.sh
       - data-bundles/fetch/fetch-lib.sh

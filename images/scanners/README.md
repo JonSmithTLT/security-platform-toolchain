@@ -30,13 +30,15 @@ command, so the files and the exit code are the same. `LOG_LEVEL=debug` gives th
 lines in a terminal too.
 
 Give each command its own artifacts folder, because each writes a
-`job-report.json`. Without a command the image lists its commands and exits 20.
+`job-report.json`. It has the [form of every SPT answer](../../docs/tasks/answers.md), and
+standard output has the same as one line, if it is no terminal. What a scan could not check is in `gaps`.
+Without a command the image lists its commands and exits 20.
 
 | Exit | Meaning |
 |---|---|
 | 0 | Scanned, and nothing found. For `run-sbom`: the list was written. |
 | 10 | Scanned, with findings. `run-sbom` never gives 10. |
-| 20 | Did not scan. `reason` in the job report says why. |
+| 20 | Did not scan. `error.message` in the job report says why. |
 
 ## Vulnerability data
 

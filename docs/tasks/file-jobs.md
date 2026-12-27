@@ -78,7 +78,7 @@ plan=$(jq -er --slurpfile approved "$tools/receipt.json" '
     | .plan_sha256' "$tools/preview.json")
 "${spt[@]}" "${request[@]}" --apply "$plan" | tee "$tools/applied.json"
 "${spt[@]}" status --root "$root" --json > "$tools/selection.json"
-deps=$(jq -er '.result.active.reporting | select(.version==3) | .path' "$tools/selection.json")
+deps=$(jq -er '.result.active.reporting | select(.version==4) | .path' "$tools/selection.json")
 profile_sha=$(trusted profile_sha256)
 printf '%s  %s\n' "$profile_sha" "$deps/profile/wheel-profile.json" | sha256sum --strict --check -
 python3.12 -I -m venv "$tools/env"
@@ -112,7 +112,7 @@ printf '%s  %s\n' "$runner_sha" "$runner" | sha256sum --strict --check -
 jobs=("$tools/env/bin/python" -I -B "$runner" --root "$root" --launcher "$launcher" --receipt "$receipt")
 "${jobs[@]}" check | tee "$tools/checked.json"
 "${spt[@]}" status --root "$root" --json > "$tools/selection.json"
-jq -r '.result.commands | to_entries[] | [.key,.value.guide] | @tsv' "$tools/checked.json"
+jq -r '.data.commands | to_entries[] | [.key,.value.guide] | @tsv' "$tools/checked.json"
 ```
 
 Open the printed guide for your command. Keep `jobs` defined in
@@ -143,16 +143,18 @@ guides from `check` for worked examples.
 
 Set `JOB_ID` to the request identity. Give each attempt a new
 `--artifacts` directory outside all inputs and installed components.
-A batch command emits one JSON object with `status`, `result` and
-`error`. A successful result names the report and manifest with its
-SHA-256. A completed failed job returns nonzero with these paths in
-`error`. Check the process exit, the manifest and the report status.
+A command prints one line in the form of every SPT answer: `schema`,
+`data_schema`, `status`, `gaps`, `next`, `data` and `error`. It is the same
+as `job-report.json`, and `data.files` also names the report and the manifest
+with its SHA-256. A completed failed job returns nonzero with the error
+`JOB_FAILED` and the same paths. A job that did not start has no `data`.
+Check the process exit, the manifest and the report status.
 A missing or incomplete manifest is an incomplete attempt. Never use
 partial output as a successful replacement.
 
 Read `job-report.json`, `logs/<tool>.log` and
-`results/<tool>/tool-result.json`. Job reports keep the original tool
-IDs and add typed counts and exit codes. In particular, a failed conversion
+`results/<tool>/tool-result.json`. The `data` of a report keeps the original tool
+IDs and has typed counts and the exit code. In particular, a failed conversion
 exits nonzero even when its report was written.
 
 ## Add another job and roll back
@@ -191,7 +193,7 @@ applying it. An earlier plan cannot authorize a different selection.
 
 ```bash
 plan=$(jq -er --slurpfile approved "$added_receipt" '
-    .result | select(.changes=={"file-inventory":[null,4]}) | .proposed as $items |
+    .result | select(.changes=={"file-inventory":[null,5]}) | .proposed as $items |
     select(["reporting","job-output","file-inventory"] |
         all($items[.].sha256 == $approved[0].result.component_sha256[.])) |
     .plan_sha256' "$tools/add.json")

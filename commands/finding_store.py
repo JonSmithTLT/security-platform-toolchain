@@ -40,6 +40,10 @@ HISTORY = "spt.finding-history/1"
 MATCH = "spt.finding-match/1"
 STORE_VERSION = 2
 SCHEMA_SQL = Path(__file__).with_name("finding_store.sql")
+# How long a writer waits for the lock before it gives up (milliseconds). Several jobs can write findings at
+# once, so a writer should WAIT, not fail at once with "database is locked". A test can lower this to make the
+# give-up path quick. (Verified on SQLite 3.26, Rocky 8.)
+BUSY_TIMEOUT_MS = 30000
 # Most urgent first, for listing and sorting.
 HASTE_ORDER = {"emergency": 0, "soon": 1, "normal": 2, "none": 3}
 
@@ -57,10 +61,9 @@ def connect(path: str, *, create: bool = False) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    # Several jobs can write findings at once. A writer should WAIT for the lock, not fail at once with
-    # "database is locked". Set the busy timeout explicitly rather than lean on Python connect()'s implicit
-    # 5 s default, and give it more room for many concurrent jobs. (Verified on SQLite 3.26, Rocky 8.)
-    conn.execute("PRAGMA busy_timeout = 30000")
+    # Set the busy timeout explicitly rather than lean on Python connect()'s implicit 5 s default, so many
+    # concurrent jobs get room to wait. Read BUSY_TIMEOUT_MS at call time so a test can lower it.
+    conn.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_MS)}")
     if create and not exists:
         conn.executescript(SCHEMA_SQL.read_text(encoding="utf-8"))
         conn.execute("INSERT INTO store (version, created) VALUES (?, ?)", (STORE_VERSION, _now()))

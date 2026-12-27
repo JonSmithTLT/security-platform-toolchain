@@ -31,6 +31,10 @@ SCHEMA_BY_NAME = {
 }
 
 
+# Every job writes its report as the one form of every SPT answer (docs/tasks/answers.md). Before 1.0 it was job-report.schema.json.
+ANSWER = "answers/spt.answer.1.json"
+
+
 def load_json(path: Path) -> Any:
     with path.open("r", encoding="utf-8") as handle:
         return json.load(handle)
@@ -55,6 +59,24 @@ def schema_for(path: Path) -> str | None:
     if path.name in SCHEMA_BY_NAME:
         return SCHEMA_BY_NAME[path.name]
     return None
+
+
+def schema_of(path: Path) -> str | None:
+    """The schema for this file. For a job report it depends on what is in it."""
+    schema = schema_for(path)
+    if path.name == "job-report.json":
+        try:
+            told = load_json(path)
+        except (OSError, ValueError, RecursionError):
+            return schema
+        if isinstance(told, dict) and "schema" in told:
+            return ANSWER
+    return schema
+
+
+def schema_of_data(told: dict[str, Any]) -> str:
+    """The answer names the form of its data. The pattern in the schema of the answer leaves no way out of this folder."""
+    return f"answers/{str(told['data_schema']).replace('/', '.')}.json"
 
 
 def candidate_files(target: Path) -> list[Path]:
@@ -84,13 +106,22 @@ def make_finding(path: Path, schema_name: str, message: str, index: int) -> dict
 
 
 def validate_file(path: Path, schemas_dir: Path) -> tuple[str, list[str]]:
-    schema_name = schema_for(path)
+    schema_name = schema_of(path)
     if schema_name is None:
         return "skipped", []
 
-    schema_path = schemas_dir / schema_name
     instance = load_json(path)
-    schema = load_json(schema_path)
+    errors = check(instance, schemas_dir, schema_name)
+    if schema_name == ANSWER and not errors:
+        name = schema_of_data(instance)
+        if not (schemas_dir / name).is_file():
+            return schema_name, [f"Unknown data schema {instance['data_schema']}. Check it with the SPT that made the job."]
+        errors = check(instance["data"], schemas_dir, name)
+    return schema_name, errors
+
+
+def check(instance: Any, schemas_dir: Path, schema_name: str) -> list[str]:
+    schema = load_json(schemas_dir / schema_name)
     resolver = jsonschema.RefResolver(
         base_uri=schemas_dir.resolve().as_uri() + "/",
         referrer=schema,
@@ -98,7 +129,7 @@ def validate_file(path: Path, schemas_dir: Path) -> tuple[str, list[str]]:
     )
     validator = jsonschema.Draft7Validator(schema, resolver=resolver)
     errors = sorted(validator.iter_errors(instance), key=lambda err: list(err.path))
-    return schema_name, [error.message for error in errors]
+    return [error.message for error in errors]
 
 
 def main() -> int:

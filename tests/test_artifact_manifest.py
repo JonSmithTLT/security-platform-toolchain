@@ -2,8 +2,10 @@
 
 import json
 import mimetypes
+import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 
 
@@ -32,3 +34,9 @@ def test_types_do_not_depend_on_the_host_or_the_python_release(tmp_path, monkeyp
         mimetypes.init()
     rows = json.loads((tmp_path / "manifest.json").read_text())["artifacts"]
     assert {row["path"]: row["mime_type"] for row in rows} == EXPECTED
+
+
+def test_an_empty_job_id_is_an_unknown_one(tmp_path):
+    subprocess.run([sys.executable, SCRIPT, "--artifacts-dir", tmp_path], env={**os.environ, "JOB_ID": ""},
+                   check=True, capture_output=True, timeout=20)
+    assert json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))["job_id"] == "unknown"

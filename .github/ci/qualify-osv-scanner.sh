@@ -112,16 +112,12 @@ run() {
     docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" \
         --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \
         -e JOB_ID="osv-scanner-ci-$name" -e GODEBUG=netdns=go+2 "${mounts[@]}" -v "$out:/artifacts" "$image" run-osv-scanner \
-        > "$work/out/$name.console" 2>&1 || rc=$?
-    local report="$out/job-report.json"
-    if [[ ! -s $report ]]; then
-        fail "$name: exit $rc and no job-report.json"
-    fi
-    if [[ $rc != "$expected" ]] || ! jq -e --arg job "osv-scanner-ci-$name" --argjson rc "$rc" '
-            .schema_version and .timestamp and .tool == "osv-scanner" and .job_id == $job
-            and .exit_code == $rc and .offline == true
-            and (.status == {"0": "success", "10": "failure", "20": "error"}[$rc | tostring])
-            and ((.reason // "") != "") == ($rc == 20)
+        > "$work/out/$name.answer" 2> "$work/out/$name.console" || rc=$?
+    [[ -s $out/job-report.json ]] || fail "$name: exit $rc and no job-report.json"
+    local report="$work/out/$name.facts"
+    facts "$name" "$rc" spt.lockfile-scan/1 "$work/out/$name.answer" "$out/job-report.json" > "$report" || fail "$name: exit $rc"
+    if [[ $rc != "$expected" ]] || ! jq -e --arg job "osv-scanner-ci-$name" '
+            .job.tool == "osv-scanner" and .job.id == $job and .offline == true
         ' "$report" > /dev/null; then
         jq . "$report" >&2
         fail "$name: expected exit $expected with a matching job report, got exit $rc"
@@ -139,7 +135,7 @@ run() {
     if grep -l hostLookupOrder "$work/out/$name.console" "$out/logs/osv-scanner.log" 2> /dev/null; then
         fail "$name: osv-scanner looked up a host name in the files listed above"
     fi
-    echo "PASS $name: exit $rc, $(jq -r '.status + (if .reason then ": " + .reason else "" end)
+    echo "PASS $name: exit $rc, $(jq -r '(.reason // "scanned")
         + (if has("package_count") then ", \(.package_count) packages, \(.vulnerability_count) vulnerabilities"
            else "" end)
         + (if .db_layout then ", data in the \(.db_layout) layout" else "" end)
@@ -170,7 +166,8 @@ see screen 10 'LOCKFILE SCANNER' 'Read and compare the lockfiles 1 file' '1 KNOW
     'Update requests 2.31.0 to 2.32.0 fixes the only one' -- \
     -v "$findings:/workspace:ro" -v "$db:/osv-db:ro" -v "$work/out/screen:/artifacts" "$image" run-osv-scanner
 
-run some-not-compared 0 "$some" "$db" '.package_count == 1 and .not_compared_count == 2 and .vulnerability_count == 0'
+run some-not-compared 0 "$some" "$db" '.package_count == 1 and .not_compared_count == 2 and .vulnerability_count == 0
+    and [.gaps[] | {code, count}] == [{"code": "PACKAGES_NOT_COMPARED", "count": 2}]'
 none='.osv_scanner_exit_code == 0 and .package_count == 0 and .not_compared_count == 1
     and (.reason | test("^none of the packages .* can be compared with the database \\(1 found\\)"))'
 run generic-not-compared 20 "$generic" "$db" "$none"

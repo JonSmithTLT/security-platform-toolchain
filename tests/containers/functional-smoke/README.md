@@ -28,7 +28,7 @@ cat "$out/validation/re-lightweight/job-report.json"
 cat "$out/validation/re-lightweight/results/schema-validator/raw/validation-summary.json"
 ```
 
-The first report must name `functional-re-lightweight`, and report `success`. The raw output must list the expected files with their digests. The second report belongs to `functional-re-lightweight-validator`. Its summary must show successful checks for the job report, manifest and tool result.
+The first report must name `functional-re-lightweight`, and have the `status` `ok`. The raw output must list the expected files with their digests. The second report belongs to `functional-re-lightweight-validator`. Its summary must show successful checks for the job report, manifest and tool result.
 
 ## Interpret the checks
 

@@ -15,9 +15,8 @@ SMOKE = (
     "re-lightweight", "diff-impact",
 )
 
-ANSWER = "answers/spt.answer.1.json"
 # The errors of an answer with which the job itself worked. tool-result.json then says failure.
-FAILURES = ("TESTS_FAILED", "CONFIGURE_FAILED", "BUILD_FAILED", "TEST_RUN_FAILED", "STOPPED", "LOG_MALFORMED", "CRASH_NOT_REPRODUCED")
+FAILURES = ("JOB_FAILED", "TESTS_FAILED", "CONFIGURE_FAILED", "BUILD_FAILED", "TEST_RUN_FAILED", "STOPPED", "LOG_MALFORMED", "CRASH_NOT_REPRODUCED")
 
 
 def configure(parser, command):
@@ -85,21 +84,12 @@ def _folder(schema, job):
     return job.schemas if (job.schemas / schema).is_file() else job.path("schemas")
 
 
-def _schema_of_report(path, schema):
-    """Fuzzing, replays, builds and tests write their report as the one form of every SPT answer. Other jobs do not yet."""
-    try:
-        return ANSWER if _read(path).get("schema") == "spt.answer/1" else schema
-    except (OSError, ValueError, AttributeError, RecursionError):
-        return schema
-
-
-def _validate(path, schema, job):
+def _validate(path, schema, job, worker):
     try:
         value = _read(path)
         job.emitter._validate(value, _folder(schema, job) / schema)
-        if schema == ANSWER:
-            # The answer names the form of its data. The pattern in the schema of the answer leaves no way out of this folder.
-            schema = f"answers/{str(value['data_schema']).replace('/', '.')}.json"
+        if schema == worker.ANSWER:
+            schema = worker.schema_of_data(value)
             if not (_folder(schema, job) / schema).is_file():
                 return [f"Unknown data schema {value['data_schema']}. Check it with the SPT that made the job."]
             job.emitter._validate(value["data"], _folder(schema, job) / schema)
@@ -124,10 +114,11 @@ def _producer(report, result):
         raise ValueError("The report has an error, and says that the command ended without one.")
     status = "error" if error else "failure" if job["exit_code"] else "success"
     # Failed tests are an error of the answer, and a failure of a job that worked.
-    if error and error["code"] in FAILURES and result.get("status") == "failure" and job["exit_code"]:
+    # Without a status in tool-result.json, JOB_FAILED is a failure only of a file job: another tool can mean any error by it.
+    unsaid = "error" if error and error["code"] == "JOB_FAILED" and report["data_schema"] != "spt.file-job/1" else "failure"
+    if error and error["code"] in FAILURES and job["exit_code"] and result and result.get("status", unsaid) == "failure":
         status = "failure"
-    return dict(job_id=job["id"], tool=job["tool"], status=status, exit_code=job["exit_code"],
-                **{name: data[name] for name in ("results", "artifact_manifest") if name in data})
+    return {**data, "job_id": job["id"], "tool": job["tool"], "status": status, "exit_code": job["exit_code"]}
 
 
 def _expectations(args, mode, smoke):
@@ -219,10 +210,8 @@ def execute(args, job):
             raise ValueError("No supported SPT JSON files. Check the filename and job layout.")
         for path in candidates:
             name = path.relative_to(source).as_posix() if directory else str(path)
-            schema = worker.schema_for(path)
-            if path.name == "job-report.json":
-                schema = _schema_of_report(path, schema)
-            errors = _validate(path, schema, job)
+            schema = worker.schema_of(path)
+            errors = _validate(path, schema, job, worker)
             validations.append(dict(path=name, schema=schema, valid=not errors, errors=errors))
             for message in errors:
                 findings.append(worker.make_finding(name, schema, message, len(findings) + 1))
@@ -251,4 +240,9 @@ def execute(args, job):
                   summary=dict(total=len(findings), critical=0, high=len(findings), medium=0, low=0, info=0))
     job.log.write_text(" ".join(f"{k}={v}" for k, v in counts.items()) + "\n", encoding="utf-8")
     message = findings[0]["message"] + " See validation-summary.json." if findings else ""
-    return job.finish(int(bool(findings)), source, result=result, message=message, **counts, **details)
+    # In a whole job, files that SPT has no schema for, such as a tool's own report, are normal: the manifest covers them.
+    gaps = []
+    if skipped and mode == "schemas":
+        gaps.append(job.emitter.job_answers.gap(
+            "FILES_NOT_CHECKED", "JSON files that SPT has no schema for. validation-summary.json names them in skipped", count=len(skipped)))
+    return job.finish(int(bool(findings)), source, result=result, message=message, gaps=gaps, **counts, **details)

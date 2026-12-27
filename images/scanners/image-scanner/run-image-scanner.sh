@@ -38,6 +38,8 @@ DB_STATUS_OUT="${RAW_DIR}/grype-db-status.json"
 RESULT="${RESULTS_DIR}/tool-result.json"
 FINDING_COUNT=""
 REASON=""
+ERROR_CODE=NOT_SCANNED
+ENDING=""
 WARNING=""
 # The database as the tool result shows it, and the same facts as job report fields.
 DATABASE='null'
@@ -54,27 +56,36 @@ not_scanned() {
         '{schema_version: "1.0.0", tool: "image-scanner", target: $target,
           status: "error", reason: $reason, findings: []}
          + (if $database == null then {} else {database: $database} end)' > "${RESULT}"
-    if ! emit-job-report \
+    SPT_REPORT=""
+    if emit-job-report \
         --tool image-scanner \
         --status error \
         --results-file "${RESULT}" \
         --extra "duration_seconds=$(( $(date +%s) - START_TIME ))" \
         --extra "exit_code=${EXIT_NOT_SCANNED}" \
-        --extra-string "reason=${REASON}" \
+        --error "${ERROR_CODE}" "${REASON}" \
         "${DB_FIELDS[@]}"; then
+        SPT_REPORT=written
+    else
         log_error "Could not write the job report"
     fi
+    [[ -z "${ENDING}" ]] || spt_answer image-scanner "${EXIT_NOT_SCANNED}"
     exit "${EXIT_NOT_SCANNED}"
 }
 
 # An unexpected stop means the scan cannot be trusted: exit 20, never 0 or 10.
 on_exit() {
     local rc=$?
+    # First: a signal here must not start this again. A reader of standard error that went away must not end it.
+    trap "" HUP INT TERM PIPE
     trap - EXIT
-    trap "" HUP INT TERM
+    set +e
+    ENDING=1
     if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED )); then
+        [[ "${SPT_ENDED}" != "was stopped" ]] || ERROR_CODE=STOPPED
         not_scanned "the wrapper ${SPT_ENDED} with exit code ${rc} (see logs/image-scanner.log)"
     fi
+    spt_answer image-scanner "${rc}"
     exit "${rc}"
 }
 trap on_exit EXIT
@@ -83,6 +94,7 @@ if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
     || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${RESULTS_DIR}" "${RAW_DIR}"; then
     trap - EXIT
     log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
+    spt_answer image-scanner "${EXIT_NOT_SCANNED}"
     exit "${EXIT_NOT_SCANNED}"
 fi
 # Never leave results from an earlier run in place.
@@ -217,7 +229,7 @@ if [[ "${FRESHNESS}" == too_old ]]; then
 fi
 if [[ "${FRESHNESS}" == warn ]]; then
     WARNING="the vulnerability database was built ${DB_BUILT}, more than ${WARN_DAYS} days ago. Request a new database now. The scanner stops using it after ${MAX_DAYS} days"
-    DB_FIELDS+=(--extra-string "warning=${WARNING}")
+    DB_FIELDS+=(--gap DATA_OLD "${WARNING}" "")
     log_warn "${WARNING}"
 fi
 
@@ -248,7 +260,7 @@ grype "${IMAGE_SCAN_TARGET}" \
     -v \
     -o json \
     --file "${RAW_OUT}" \
-    2>&1 | tee -a "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d'
+    2>&1 | tee -a "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d' >&2
 GRYPE_RC=${PIPESTATUS[0]}
 log_watch_stop
 set -e
@@ -304,6 +316,7 @@ fi
 
 log_step_end
 log_tool_said "${LOG_FILE}"
+mapfile -t GAPS < <(gaps_of grype "${LOG_FILE}")
 jq -n --arg target "${IMAGE_SCAN_TARGET}" --argjson count "${FINDING_COUNT}" \
     --argjson severities "${SEVERITIES}" --argjson database "${DATABASE}" \
     '$severities.by_severity as $s
@@ -337,9 +350,10 @@ if ! emit-job-report \
     --extra "exit_code=${CODE}" \
     --extra "finding_count=${FINDING_COUNT}" \
     --extra "fixable_count=${FIXABLE_COUNT}" \
-    "${DB_FIELDS[@]}"; then
+    "${GAPS[@]}" "${DB_FIELDS[@]}"; then
     log_error "Could not write the job report"
     exit "${EXIT_NOT_SCANNED}"
 fi
+SPT_REPORT=written
 log_info "Image scanning finished: status ${STATUS}, exit code ${CODE}"
 exit "${CODE}"

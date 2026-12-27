@@ -31,11 +31,11 @@ request=(init "$PWD" --root "$device/components" --select reporting --sha256 "$c
 "${spt[@]}" "${request[@]}" | tee "$device/preview.json"
 ```
 
-Confirm the destination and that `reporting` version 3 is the only
+Confirm the destination and that `reporting` version 4 is the only
 change. Stop if the plan differs. Then approve that exact preview.
 
 ```bash
-plan=$(jq -er 'select(.result.changes == {"reporting":[null,3]}) | .result.plan_sha256' "$device/preview.json")
+plan=$(jq -er 'select(.result.changes == {"reporting":[null,4]}) | .result.plan_sha256' "$device/preview.json")
 "${spt[@]}" "${request[@]}" --apply "$plan"
 launcher="$device/spt"
 root="$device/components"
@@ -75,7 +75,7 @@ check_report() {
         --target "$report" --schemas-dir "$deps/schemas" \
         --summary-out "$out/summary.json" --tool-result-out "$out/tool-result.json" || code=$?
     jq -e --arg path "$report" '.validated_count == 1 and .validations[0].path == $path
-        and .validations[0].schema == "job-report.schema.json"' "$out/summary.json" >/dev/null || return 2
+        and .validations[0].schema == "answers/spt.answer.1.json"' "$out/summary.json" >/dev/null || return 2
     jq -c '.validations[0] | {valid,errors}' "$out/summary.json" || return 2
     if [[ $code == 0 ]] && jq -e '.error_count == 0 and .validations[0].valid' "$out/summary.json" >/dev/null; then
         return 0
@@ -102,8 +102,8 @@ Check the recorded job status separately.
 In the same shell, call `check_report "/absolute/path/to/job-report.json"`.
 Keep the exact file name. The function prints a fresh directory containing
 `summary.json` and `tool-result.json`. It requires one validation against
-the job report schema. The two related schemas resolve optional inline
-`results` and `artifact_manifest` locally. Treat every nonzero exit as a
+the schema of every SPT answer and then of its `data`. The component has the one for a job without a
+schema of its own, `spt.job/1`. The others come with `report-directory`. Treat every nonzero exit as a
 failed check. Inspect the reported path and errors before retrying.
 This exercise covers job reports only. Use the full source distribution
 for other artifact types.

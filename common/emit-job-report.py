@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 common/emit-job-report.py
-Validate and write a JSON job-report that conforms to schemas/job-report.schema.json.
+Write job-report.json: what became of a job, in the one form of every SPT answer (docs/tasks/answers.md).
+The facts are checked against schemas/job-report.schema.json before they become an answer.
 
 Usage:
     emit-job-report.py [OPTIONS]
@@ -18,6 +19,9 @@ Options:
     --manifest-file PATH  Path to an artifact-manifest JSON file to embed
     --extra KEY=VALUE     Extra top-level fields (may be repeated)
     --extra-string KEY=VALUE  Preserve label text including leading zeros
+    --error CODE MESSAGE  Why the job failed. With --status error only
+    --gap CODE MESSAGE COUNT  What the job could not do (may be repeated). COUNT can be empty
+    --only-print          Print it as one line, and write no file: for a job that can't write
 
 Environment variables (all overridable by CLI flags):
     JOB_ID        — unique identifier for this pipeline run
@@ -47,6 +51,26 @@ try:
     _HAS_JSONSCHEMA = True
 except ImportError:
     _HAS_JSONSCHEMA = False
+
+
+# In the repository, a file delivery and the Ghidra reader they lie in commands/, in the other images beside logging.sh.
+for _place in (str(Path(__file__).resolve().parents[1] / "commands"), "/usr/local/lib/spt"):
+    if (Path(_place) / "job_answers.py").is_file():
+        sys.path.insert(0, _place)
+        break
+import job_answers  # noqa: E402
+
+
+def _text(value: str) -> str:
+    return value.encode(errors="replace").decode()
+
+
+def _say(text: str) -> None:
+    """A line on standard error. If nobody reads it any more, the report is still written."""
+    try:
+        os.write(2, (text + "\n").encode(errors="backslashreplace"))
+    except OSError:
+        pass
 
 
 def _load_json(path: Path) -> Any:
@@ -143,6 +167,15 @@ def build_report(
     return report
 
 
+def as_answer(report: dict[str, Any], *, gaps: list[dict[str, Any]] = (), error: tuple[str, str] | None = None) -> dict[str, Any]:
+    """The answer for this report. Its tool is its stage, because such a job has only one."""
+    if seconds := report.setdefault("duration_seconds", None):  # The report has the time of its end, the answer that of its start.
+        began = datetime.datetime.fromisoformat(report["timestamp"].replace("Z", "+00:00")) - datetime.timedelta(seconds=seconds)
+        report = {**report, "timestamp": began.isoformat(timespec="seconds").replace("+00:00", "Z")}
+    failed = {"error_code": error[0], "message": error[1]} if error else {}
+    return job_answers.of({"stage": report["tool"], "exit_code": 0 if report["status"] == "success" else 1, **report, **failed, "gaps": gaps})
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Validate and write a JSON job-report.",
@@ -162,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Output path for job-report.json (default: $ARTIFACTS_DIR/job-report.json)",
     )
     parser.add_argument("--tool", default=os.environ.get("SPT_TOOL", ""))
-    parser.add_argument("--job-id", default=os.environ.get("JOB_ID", "unknown"))
+    parser.add_argument("--job-id", default=os.environ.get("JOB_ID") or "unknown")
     parser.add_argument(
         "--status",
         default=os.environ.get("SPT_STATUS", "success"),
@@ -186,7 +219,17 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="Extra text labels, preserving the exact value (repeatable)",
     )
+    parser.add_argument("--error", nargs=2, metavar=("CODE", "MESSAGE"), default=None, help="Why the job failed")
+    parser.add_argument("--gap", nargs=3, action="append", metavar=("CODE", "MESSAGE", "COUNT"), default=[],
+                        help="What the job could not do (repeatable). COUNT can be empty")
+    parser.add_argument("--only-print", action="store_true", help="Print the answer for a program, and write no file")
     args = parser.parse_args(argv)
+    # A file name or a cut text need not be UTF-8, but an answer is.
+    args.gap = [[_text(part) for part in gap] for gap in args.gap]
+    args.error = [_text(part) for part in args.error] if args.error else None
+    args.extra, args.extra_string = [_text(pair) for pair in args.extra], [_text(pair) for pair in args.extra_string]
+    if args.error and args.status != "error":
+        parser.error("--error needs --status error")
 
     # ── Resolve output path ────────────────────────────────────────────────
     if args.output:
@@ -194,8 +237,6 @@ def main(argv: list[str] | None = None) -> int:
     else:
         artifacts_dir = os.environ.get("ARTIFACTS_DIR", "/artifacts")
         output_path = Path(artifacts_dir) / "job-report.json"
-
-    output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # ── Load optional embedded files ───────────────────────────────────────
     results = _load_json(Path(args.results_file)) if args.results_file else None
@@ -215,6 +256,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest=manifest,
         extra=extra,
     )
+    gaps = [job_answers.gap(code, message, count=int(count) if count else None) for code, message, count in args.gap]
 
     # ── Validate against schema ────────────────────────────────────────────
     schema_path = Path(args.schema)
@@ -227,11 +269,20 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     # ── Write output ───────────────────────────────────────────────────────
+    told = as_answer(report, gaps=gaps, error=args.error)
+    if args.only_print:
+        try:
+            os.write(1, (json.dumps(told) + "\n").encode())
+        except OSError as exc:
+            _say(f"[ERROR] Could not write the answer to standard output: {exc.strerror}")
+            return 1
+        return 0
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8") as fh:
-        json.dump(report, fh, indent=2)
+        json.dump(told, fh, indent=2)
         fh.write("\n")
 
-    print(f"[INFO] Job report written to {output_path}", file=sys.stderr)
+    _say(f"[INFO] Job report written to {output_path}")
     return 0
 
 

@@ -63,7 +63,8 @@ timeout; a read waits the same way while a write commits. So a site should open
 the file read-only (`sqlite3` with `?mode=ro`), set a busy timeout of a few
 seconds, and read the rows it wants in one query and close it rather than hold a
 query open while it works; then neither side is kept waiting long. SPT's own
-writer uses Python's default five-second timeout. The reader cannot write.
+writer sets a thirty-second busy timeout, so a batch of jobs waits rather than
+fails. The reader cannot write.
 Serving the findings over the search server at `/v1/finding` is a later
 addition; until then a site reads the file or runs these commands.
 

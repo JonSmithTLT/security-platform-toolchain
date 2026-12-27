@@ -68,7 +68,7 @@ mkdir "$findings"
 printf 'requests==2.31.0\n' > "$findings/requirements.txt"
 
 # ── Runs ───────────────────────────────────────────────────────────────────
-# run CASE EXPECTED_EXIT TARGET JQ_FILTER [ENV...]. The filter reads the job report.
+# run CASE EXPECTED_EXIT TARGET JQ_FILTER [ENV...]. The filter reads the facts of the answer.
 run() {
     local name=$1 expected=$2 target=$3 filter=$4 out="$work/out/$1" rc=0 env=() setting
     shift 4
@@ -80,16 +80,12 @@ run() {
     docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" \
         --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \
         -e JOB_ID="image-scanner-ci-$name" "${env[@]}" -v "$target:/workspace:ro" -v "$db:/grype-db:ro" -v "$out:/artifacts" "$image" run-image-scanner \
-        > "$work/out/$name.console" 2>&1 || rc=$?
-    local report="$out/job-report.json"
-    if [[ ! -s $report ]]; then
-        fail "$name: exit $rc and no job-report.json"
-    fi
+        > "$work/out/$name.answer" 2> "$work/out/$name.console" || rc=$?
+    [[ -s $out/job-report.json ]] || fail "$name: exit $rc and no job-report.json"
+    local report="$work/out/$name.facts"
+    facts "$name" "$rc" spt.vulnerability-scan/1 "$work/out/$name.answer" "$out/job-report.json" > "$report" || fail "$name: exit $rc"
     if [[ $rc != "$expected" ]] || ! jq -e --arg job "image-scanner-ci-$name" --argjson rc "$rc" '
-            .schema_version and .timestamp and .tool == "image-scanner" and .job_id == $job
-            and .exit_code == $rc
-            and (.status == {"0": "success", "10": "failure", "20": "error"}[$rc | tostring])
-            and ((.reason // "") != "") == ($rc == 20)
+            .job.tool == "image-scanner" and .job.id == $job
             and has("finding_count") == ($rc != 20)
             and .results.tool == "image-scanner"
         ' "$report" > /dev/null; then
@@ -108,7 +104,7 @@ run() {
     else
         jq -e '.matches | type == "array"' "$raw" > /dev/null || fail "$name: raw/grype.json is not a Grype report"
     fi
-    echo "PASS $name: exit $rc, $(jq -r '.status + (if .reason then ": " + .reason else "" end)
+    echo "PASS $name: exit $rc, $(jq -r '(.reason // "scanned")
         + (if has("finding_count") then ", \(.finding_count) matches, \(.fixable_count) with a fix" else "" end)
         + (if .grype_db_built then ", database built \(.grype_db_built) (\(.grype_db_freshness))" else "" end)
         ' "$report")"
@@ -121,7 +117,7 @@ database='(.grype_db_built | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T")) and .grype_db
     and .results.database.built == .grype_db_built and .results.database.max_age_days == 90'
 
 run clean 0 "$clean" "$database"' and .finding_count == 0 and .fixable_count == 0
-    and .results.summary.total == 0 and .results.fixable.total == 0 and (has("warning") | not)'
+    and .results.summary.total == 0 and .results.fixable.total == 0 and .gaps == []'
 [[ $(jq '.matches | length' "$work/out/clean/results/image-scanner/raw/grype.json") == 0 ]] \
     || fail "clean: the raw report has matches"
 
@@ -134,7 +130,17 @@ jq -e 'any(.matches[]; .artifact.name == "requests" and .artifact.version == "2.
     || fail "findings: the raw report has no fixable match for requests 2.31.0"
 echo "PASS findings: requests 2.31.0 is in the matches, with a fix"
 
-count=$(jq .finding_count "$work/out/findings/job-report.json")
+# What Grype cannot know or is told to leave out is in gaps: a distribution without support, and an ignore rule in the target.
+left_out="$work/left-out"
+mkdir -p "$left_out/etc" "$left_out/var/lib/dpkg"
+printf 'ID=debian\nVERSION_ID="8"\nPRETTY_NAME="Debian 8"\n' > "$left_out/etc/os-release"
+printf 'Package: sample\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1.0-1\nMaintainer: Sample\n\n' > "$left_out/var/lib/dpkg/status"
+cp "$findings/requirements.txt" "$left_out/"
+printf 'ignore: [{package: {name: requests}}]\n' > "$left_out/.grype.yaml"
+run left-out 0 "$left_out" '.finding_count == 0 and ([.gaps[].code] == ["TOOL_WARNED", "SETTINGS_IN_TARGET"])
+    and (.gaps[0].message | test("EOL")) and (.gaps[1].message | test("[.]grype[.]yaml"))'
+
+count=$(jq .finding_count "$work/out/findings.facts")
 mkdir "$work/out/screen"
 see screen 10 'IMAGE SCANNER' 'Read and compare the packages 1 package' "$count KNOWN VULNERABILIT" 'Fix now' \
     'Update requests 2.31.0 to 2.' -- \
@@ -160,7 +166,7 @@ run cut-image 20 "$saved/target" '(.reason | test("^grype failed")) and (has("fi
     IMAGE_SCAN_TARGET=docker-archive:/workspace/image.tar
 
 # A zero warning limit makes the database old enough to warn, but it still scans.
-run warn 10 "$findings" '.grype_db_freshness == "warn" and (.warning | test("more than 0 days ago"))
+run warn 10 "$findings" '.grype_db_freshness == "warn" and .gaps[0].code == "DATA_OLD" and (.gaps[0].message | test("more than 0 days ago"))
     and .finding_count >= 1 and .results.database.warn_after_days == 0' \
     IMAGE_SCAN_DB_WARN_DAYS=0
 

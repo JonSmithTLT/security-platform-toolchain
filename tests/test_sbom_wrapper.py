@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 
+import jobs
 import pytest
 
 pytestmark = pytest.mark.skipif(
@@ -12,7 +13,8 @@ pytestmark = pytest.mark.skipif(
 
 # syft TARGET --output FORMAT=FILE
 FAKE_SYFT = r"""#!/bin/sh
-echo "fake syft: $*"
+echo "[0000]  INFO fake syft: $*"
+[ -z "${FAKE_SAID:-}" ] || echo "$FAKE_SAID"
 [ -z "${FAKE_STOP:-}" ] || kill -TERM "$PPID"
 [ "$FAKE_LIST" = none ] || printf '%s' "$FAKE_LIST" > "${3#*=}"
 exit "${FAKE_RC:-0}"
@@ -28,16 +30,16 @@ def sbom(tmp_path, installed):
     (fake / "syft").chmod(0o755)
     out = tmp_path / "out"
 
-    def run(**settings):
+    def run(raw=False, cwd=tmp_path, **settings):
         path = os.pathsep.join((str(fake), str(tmp_path / "runtime"), os.environ["PATH"]))
         target = tmp_path / "target"
         target.mkdir(exist_ok=True)
         (target / "requirements.txt").write_text("requests==2.31.0\n", encoding="utf-8")
-        proc = installed("run-sbom", out, "sbom-test", check=False,
+        proc = installed("run-sbom", out, "sbom-test", cwd=cwd, check=False,
                          **{"PATH": path, "TARGET_REPO": str(target), "FAKE_LIST": LIST, **settings})
-        read = [json.loads((out / name).read_text(encoding="utf-8"))
-                for name in ("job-report.json", "results/sbom/tool-result.json")]
-        return proc, *read
+        if raw:
+            return proc
+        return proc, jobs.scanned(proc, out / "job-report.json"), json.loads((out / "results/sbom/tool-result.json").read_text(encoding="utf-8"))
 
     run.out = out
     return run
@@ -50,6 +52,28 @@ def test_a_written_list_is_counted_and_copied(sbom):
     assert "reason" not in job and result["target"].endswith("/target") and result["findings"] == []
     for name in ("sbom/sbom.cyclonedx.json", "results/sbom/raw/sbom.cyclonedx.json"):
         assert (sbom.out / name).read_text(encoding="utf-8") == LIST
+
+
+def test_what_syft_leaves_out_is_a_gap(sbom, tmp_path):
+    for harmless in ("no explicit name and version provided for directory source", "unable to get filesystem cache at /.cache/syft: read-only"):
+        assert jobs.lacks(sbom(FAKE_SAID=f"[0000]  WARN {harmless}")[1]) == []
+    _, job, _ = sbom(FAKE_SAID="[0000]  WARN cannot read a catalog")
+    assert jobs.lacks(job) == [("TOOL_WARNED", 1)] and "WARN cannot read a catalog" in job["gaps"][0]["message"]
+    # A long text is cut, also inside a character, and there can be more files than fit in one argument.
+    message = sbom(FAKE_SAID="[0000]  WARN " + "x" * 294 + "é")[1]["gaps"][0]["message"]
+    message.encode()
+    (tmp_path / "target/.syft.yaml").write_text('exclude: ["**/requirements.txt"]\n', encoding="utf-8")
+    assert jobs.lacks(sbom(cwd=tmp_path / "target")[1]) == [("SETTINGS_IN_TARGET", None)]
+    for number in range(900):
+        (tmp_path / "target" / f".syft.{number}{'n' * 190}").touch()
+    (tmp_path / "target" / os.fsdecode(b".syft.\xff")).touch()
+    proc, job, _ = sbom(cwd=tmp_path / "target")
+    assert proc.returncode == 0 and jobs.lacks(job) == [("SETTINGS_IN_TARGET", None)] and len(job["gaps"][0]["message"]) < 1000
+
+
+def test_an_empty_job_id_still_gives_an_answer(sbom):
+    proc, job, _ = sbom(JOB_ID="")
+    assert proc.returncode == 0 and job["job_id"] == "unknown"
 
 
 def test_other_formats_have_no_count(sbom):
@@ -110,3 +134,8 @@ def test_an_unreadable_path_is_an_error(sbom, tmp_path, kind):
         path.chmod(0o700)
     assert proc.returncode == 20 and "not readable" in job["reason"]
     assert not list(sbom.out.glob("sbom/*"))
+
+
+def test_a_report_that_cannot_be_written_is_told_to_the_program(sbom, tmp_path):
+    jobs.unwritable_report(tmp_path)
+    jobs.not_written(sbom(raw=True), sbom.out, "sbom")

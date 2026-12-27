@@ -26,11 +26,11 @@ REPORT="${RAW_DIR}/gitleaks.json"
 START_TIME=$(date +%s)
 WORK=""
 LOG_READY=0
-REPORTED=0
 
 REQUESTED=()
 UNKNOWN=()
 REASONS=()
+ERROR_CODE=NOT_SCANNED
 declare -A STATE=()
 DIR_STATE=skipped
 GIT_STATE=skipped
@@ -97,9 +97,15 @@ write_job_report() {
         args+=(--extra-string "source_gitleaksignore=${IGNORE_FILE}")
         args+=(--extra "source_gitleaksignore_entries=${IGNORE_ENTRIES}")
     fi
-    (( ${#REASONS[@]} )) && args+=(--extra-string "reason=$(join_reasons)")
-    REPORTED=1
-    emit-job-report "${args[@]}"
+    (( UNCHECKED )) && args+=(--gap ARCHIVES_NOT_CHECKED
+        "Archives that are damaged or of a kind that can't be checked. Gitleaks may not have read all of them. The log names them" "${UNCHECKED}")
+    (( IGNORE_ENTRIES )) && args+=(--gap FINDINGS_IGNORED
+        "Entries in the .gitleaksignore of the target. Gitleaks leaves out the findings that they name" "${IGNORE_ENTRIES}")
+    [[ "${SECRETS_MAX_ARCHIVE_DEPTH}" =~ ^0+$ ]] && args+=(--gap ARCHIVES_NOT_OPENED
+        "SECRETS_MAX_ARCHIVE_DEPTH is 0, so files inside archives were not read" "")
+    if (( ${#REASONS[@]} )); then args+=(--error "${ERROR_CODE}" "$(join_reasons)"); fi
+    emit-job-report "${args[@]}" || return
+    SPT_REPORT=written
 }
 
 finish() {
@@ -125,20 +131,22 @@ finish() {
 # An unexpected stop means the scan cannot be trusted: exit 20, never 0 or 10.
 on_exit() {
     local rc=$?
+    # First: a signal here must not start this again. A reader of standard error that went away must not end it.
+    trap "" HUP INT TERM PIPE
     trap - EXIT
-    trap "" HUP INT TERM
     set +e
     [[ -n "${WORK}" ]] && rm -rf -- "${WORK}"
     if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED )); then
         rc=${EXIT_NOT_SCANNED}
-        # A signal can come while the report of a finished scan is being written.
-        if (( ! REPORTED )) || [[ "${SPT_ENDED}" == "was stopped" ]]; then
-            REASONS+=("the wrapper ${SPT_ENDED}")
-            log_error "Did not scan: the wrapper ${SPT_ENDED}"
-            rm -f -- "${REPORT}"
-            write_job_report error "${rc}" >/dev/null 2>&1
-        fi
+        # Also if a finished scan has written its report: something went wrong after that.
+        REASONS+=("the wrapper ${SPT_ENDED}")
+        [[ "${SPT_ENDED}" != "was stopped" ]] || ERROR_CODE=STOPPED
+        log_error "Did not scan: the wrapper ${SPT_ENDED}"
+        rm -f -- "${REPORT}"
+        SPT_REPORT=""
+        write_job_report error "${rc}" 2>/dev/null
     fi
+    spt_answer secrets "${rc}"
     exit "${rc}"
 }
 trap on_exit EXIT
@@ -146,7 +154,6 @@ trap on_exit EXIT
 if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
     || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${RESULTS_DIR}" "${RAW_DIR}"; then
     log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
-    REPORTED=1
     exit "${EXIT_NOT_SCANNED}"
 fi
 LOG_READY=1

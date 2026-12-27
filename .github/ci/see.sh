@@ -21,3 +21,18 @@ see() {
     [[ $rc == "$expected" ]] || { printf 'FAIL %s: expected exit %s, got %s:\n%s\n' "$name" "$expected" "$rc" "$shown" >&2; exit 1; }
     echo "PASS $name: exit $rc, and a terminal shows the result"
 }
+
+# facts NAME EXIT DATA_SCHEMA ANSWER REPORT: what a scan told a program on standard output (ANSWER) must be one line, the
+# same as its job-report.json (REPORT), and say what the exit code says. Prints its facts for the checks: its data, its
+# `gaps`, and as `reason` the message of its error.
+facts() {
+    if [[ $(wc -l < "$4") != 1 ]] || ! jq -e -s --argjson rc "$2" --arg schema "$3" '
+            .[0] as $told | select($told == .[1]) | $told
+            | select(.schema == "spt.answer/1" and .data_schema == $schema and .next == null and .data.job.exit_code == $rc
+                and (.error == null) == ($rc != 20)
+                and .status == (if $rc == 20 then "error" elif .gaps == [] then "ok" else "partial" end))
+            | .data + {gaps: .gaps, reason: .error.message}' "$4" "$5"; then
+        printf 'FAIL %s: these are not the same answer, or not one for exit %s:\n%s\n%s\n' "$1" "$2" "$(< "$4")" "$(< "$5")" >&2
+        return 1
+    fi
+}

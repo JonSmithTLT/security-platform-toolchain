@@ -216,4 +216,10 @@ def execute(args, job):
     if verifying:
         fields["verified"] = True
     job.log.write_text(f"{args.command} completed for {len(files)} file(s).\n", encoding="utf-8")
-    return job.finish(0, str(args.input), **fields)
+    gaps = []
+    if not verifying and args.inspect:
+        cut = sum(json.loads(line)["strings_truncated"] for line in (job.raw / "inventory.jsonl").open(encoding="utf-8"))
+        if cut:
+            gaps.append(job.emitter.job_answers.gap(
+                "STRINGS_LEFT_OUT", "Files with more strings than were kept. strings_truncated in inventory.jsonl names them", count=cut))
+    return job.finish(0, str(args.input), gaps=gaps, **fields)

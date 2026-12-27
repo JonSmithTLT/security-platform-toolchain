@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 
+import jobs
 import pytest
 
 from commands.file_jobs.validate import SMOKE
@@ -38,15 +39,9 @@ def validate(source, out, *options, job_id="review", code=0, cwd=None):
         env={**os.environ, "JOB_ID": job_id},
     )
     assert proc.returncode == code, (proc.stdout, proc.stderr)
-    receipt = json.loads(proc.stdout)
-    assert receipt["status"] == ("error" if code else "ok")
-    info = receipt["error" if code else "result"]
-    if code:
-        assert info["code"] == "JOB_FAILED" and "validation-summary.json" in info["message"]
-    assert info["report"] == str(out / "job-report.json")
-    assert info["manifest_sha256"] == digest(out / "manifest.json")
+    report = jobs.file_job(proc.stdout, out, code)
+    assert not code or "validation-summary.json" in report["message"]
     smoke.check_manifest(out, job_id)
-    report = smoke.read(out / "job-report.json")
     smoke.expect(report, job_id=job_id, tool="schema-validator", exit_code=code,
                  status="failure" if code else "success")
     assert report["results"] == smoke.read(out / RESULTS / "tool-result.json")
@@ -59,6 +54,9 @@ def validate(source, out, *options, job_id="review", code=0, cwd=None):
         for key, value in summary["expectations"].items():
             assert report[f"producer_{key}"] == summary[f"producer_{key}"] == value
     assert bool(summary["error_count"]) == bool(code)
+    # In a whole job the manifest covers what no schema does.
+    skipped = [("FILES_NOT_CHECKED", summary["skipped_count"])] if summary["skipped"] and summary["mode"] == "schemas" else []
+    assert jobs.lacks(report) == skipped
     return summary
 
 
@@ -326,6 +324,18 @@ def test_a_job_with_the_one_form_of_answer(tmp_path, status, code, more):
     assert {row["path"]: row["schema"] for row in summary["validations"]}["job-report.json"] == "answers/spt.answer.1.json"
     for number, other in enumerate({"success", "failure", "error"} - {status}):
         assert validate(root, tmp_path / f"wrong-{number}", *expect, other, code=1)["contract_errors"]
+
+
+def test_an_error_of_another_tool_without_a_code_stays_an_error(tmp_path, installed):
+    """emit-job-report --status error writes JOB_FAILED, and the tool-result.json of such a tool need not say more."""
+    root = tmp_path / "job"
+    producer(root)
+    subprocess.run([sys.executable, ROOT / "common/emit-job-report.py", "--schema", ROOT / "schemas/job-report.schema.json",
+                    "--output", root / "job-report.json", "--job-id", "job-03", "--tool", "sample", "--status", "error"],
+                   check=True, capture_output=True, timeout=20)
+    installed("emit-artifact-manifest", root, "job-03")
+    validate(root, tmp_path / "right", *EXPECTED, "--expect-status", "error")
+    validate(root, tmp_path / "wrong", *EXPECTED, "--expect-status", "failure", code=1)
 
 
 @pytest.mark.parametrize("change", [
