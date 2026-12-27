@@ -140,6 +140,11 @@ def _listed(result, asked):
         following = {**asked, "offset": page["next_offset"]}
     elif page.get("next_cursor") is not None:
         following = {**asked, "cursor": page["next_cursor"]}
+    if result["tool"] in ("defined_data", "struct_layout"):
+        fields = [item for row in rows for item in row.get("fields", [row])]
+        if short := [item.get("address") or item["name"] for item in fields if "shortened" in item]:
+            gaps.append(answer.gap("TEXT_SHORTENED", "A name or type is too long for this answer, so only its beginning is here. "
+                                   "data.rows has its full length and its SHA-256 in shortened.", count=len(short), at=short))
     if result["tool"] == "struct_layout":
         for row in rows:
             gaps += _gaps(row.pop("unknown", ()))

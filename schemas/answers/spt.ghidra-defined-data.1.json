@@ -70,6 +70,63 @@
               "size": {
                 "type": "integer",
                 "minimum": 1
+              },
+              "shortened": {
+                "type": "object",
+                "properties": {
+                  "block": {
+                    "type": "object",
+                    "properties": {
+                      "length": {
+                        "type": "integer",
+                        "minimum": 1025
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+                      }
+                    },
+                    "required": [
+                      "length",
+                      "sha256"
+                    ]
+                  },
+                  "label": {
+                    "type": "object",
+                    "properties": {
+                      "length": {
+                        "type": "integer",
+                        "minimum": 1025
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+                      }
+                    },
+                    "required": [
+                      "length",
+                      "sha256"
+                    ]
+                  },
+                  "type": {
+                    "type": "object",
+                    "properties": {
+                      "length": {
+                        "type": "integer",
+                        "minimum": 1025
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+                      }
+                    },
+                    "required": [
+                      "length",
+                      "sha256"
+                    ]
+                  }
+                },
+                "minProperties": 1
               }
             },
             "required": [
@@ -162,6 +219,63 @@
               "size": {
                 "type": "integer",
                 "minimum": 1
+              },
+              "shortened": {
+                "type": "object",
+                "properties": {
+                  "block": {
+                    "type": "object",
+                    "properties": {
+                      "length": {
+                        "type": "integer",
+                        "minimum": 1025
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+                      }
+                    },
+                    "required": [
+                      "length",
+                      "sha256"
+                    ]
+                  },
+                  "label": {
+                    "type": "object",
+                    "properties": {
+                      "length": {
+                        "type": "integer",
+                        "minimum": 1025
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+                      }
+                    },
+                    "required": [
+                      "length",
+                      "sha256"
+                    ]
+                  },
+                  "type": {
+                    "type": "object",
+                    "properties": {
+                      "length": {
+                        "type": "integer",
+                        "minimum": 1025
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+                      }
+                    },
+                    "required": [
+                      "length",
+                      "sha256"
+                    ]
+                  }
+                },
+                "minProperties": 1
               }
             },
             "required": [
