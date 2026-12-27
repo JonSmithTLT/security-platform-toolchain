@@ -13,7 +13,7 @@ from .responses import response
 
 
 # Input or handle errors. Nothing upstream changed, so the session goes on.
-_SOFT = {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM",
+_SOFT = {"INVALID_ARGUMENTS", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM",
          "OTHER_REPOSITORY", "REPOSITORY_NOT_FOUND", "PATH_NOT_FOUND", "NOT_A_PROGRAM", "SESSION_ENDED"}
 # Errors in one answered reply. The session goes on if a recheck of every
 # open program passes afterwards.

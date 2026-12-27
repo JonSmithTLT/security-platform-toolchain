@@ -41,7 +41,7 @@ def test_every_reason_and_error_has_words():
                    if path.stem in ("session", "definitions", "saved", "shared", "research", "research_find", "research_read",
                                     "research_data", "research_fields", "routes", "transport", "config", "local_project", "service"))
     codes = set(re.findall(r'(?:ReaderError|_Refused|_fail|error=|, )\(?"([A-Z]+(?:_[A-Z]+)+)"\)', text))
-    assert {"INVALID_ARGUMENT", "CURSOR_STALE", "REVISION_MISMATCH"} <= codes
+    assert {"INVALID_ARGUMENTS", "CURSOR_STALE", "REVISION_MISMATCH"} <= codes
     # What Ghidra's bridge says inside never leaves the reader.
     assert codes - {"TOOL_ERROR"} <= responses.MESSAGES.keys() | answers.MESSAGES.keys() | job_answers.MESSAGES.keys()
     assert not responses.MESSAGES.keys() & answers.MESSAGES.keys()
@@ -124,7 +124,7 @@ def test_an_answer_that_cannot_be_told_is_an_error_in_the_same_form(monkeypatch,
 
 def test_every_error_of_the_server_has_its_http_status():
     # The caller can change something about these. Every other code is a failure on this side, or a thing that is not there.
-    wrong = {"INVALID_ARGUMENT", "NOT_A_PROGRAM", "REVISION_MISMATCH", "PROGRAM_RENAMED", "PROGRAM_MISMATCH", "UNSUPPORTED_ADDRESS_SPACE",
+    wrong = {"INVALID_ARGUMENTS", "NOT_A_PROGRAM", "REVISION_MISMATCH", "PROGRAM_RENAMED", "PROGRAM_MISMATCH", "UNSUPPORTED_ADDRESS_SPACE",
              "DUPLICATE_NAME", "PROGRAM_LIMIT", "OTHER_REPOSITORY", "CURSOR_STALE", "UNKNOWN_TOOL", "NAME_MISMATCH", "TYPE_MATCH_LIMIT",
              "AMBIGUOUS_TYPE", "UNSUPPORTED_TYPE", "UNSUPPORTED_LAYOUT"}
     commands = {"CANCELLED", "INVALID_DESTINATION", "TARGET_EXISTS", "OUTPUT_UNWRITABLE"}
@@ -181,7 +181,7 @@ def test_a_layout_says_what_ghidra_did_not_report():
     assert [(gap["code"], gap["at"]) for gap in gaps] == [("AMBIGUOUS_NAME", ["inner"])]
 
 
-@pytest.mark.parametrize("code, retry", [("BUSY", "same"), ("CURSOR_STALE", "restart"), ("INVALID_ARGUMENT", "no")])
+@pytest.mark.parametrize("code, retry", [("BUSY", "same"), ("CURSOR_STALE", "restart"), ("INVALID_ARGUMENTS", "no")])
 def test_an_error_says_what_helps_and_keeps_its_details(code, retry):
     error = {"code": code, "reason": "timeout_exception", "session": "open", "argument": "query"}
     reply = forms.check(answers.failed("find_function", error))
@@ -218,7 +218,7 @@ def test_a_program_that_speaks_no_mcp_gets_the_same_answers():
         assert [row["program_id"] for row in reply["data"]["rows"]] == [handle]
         for body in (b"[]", b"5", b"{", {"offset": 0}):
             status, reply = await ask("functions", body)
-            assert (status, reply["error"]["code"], reply["data_schema"]) == (400, "INVALID_ARGUMENT", "spt.ghidra-functions/1")
+            assert (status, reply["error"]["code"], reply["data_schema"]) == (400, "INVALID_ARGUMENTS", "spt.ghidra-functions/1")
         status, reply = await ask("functions", {"program_id": "0" * 32, "offset": 0, "limit": 5})
         assert (status, reply["error"]["code"], reply["error"]["retry"]) == (404, "UNKNOWN_PROGRAM", "restart")
         assert (await ask("open_program", {**program, "revision": 3}))[0] == 400

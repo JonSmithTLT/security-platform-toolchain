@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -48,9 +49,9 @@ MESSAGES = {
 OTHER = "The check could not end. Check the engine, the local image and the folder."
 
 
-def answer(data=None, code=None):
+def answer(data=None, code=None, message=None):
     """The one form of every SPT answer, as in commands/answer.py. This file can travel alone."""
-    error = {"code": code, "message": MESSAGES.get(code, OTHER), "retry": "no"} if code else None
+    error = {"code": code, "message": message or MESSAGES.get(code, OTHER), "retry": "no"} if code else None
     return {"schema": "spt.answer/1", "data_schema": "spt.file-access/1", "status": "error" if code else "ok",
             "gaps": [], "next": None, "data": data, "error": error}
 
@@ -125,8 +126,17 @@ def check(engine, image, mode, parent, details):
     return {**details, "owner_matches": True, "reopened": True, "deleted": True, "file_mode": "0600"}
 
 
+class Parser(argparse.ArgumentParser):
+    """Wrong options give a program an answer too, as in commands/answer.py."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(json.dumps(answer(code="INVALID_ARGUMENTS", message=f"{self.prog}: {message}")))
+        self.exit(2)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(description=__doc__)
     parser.add_argument("--engine", choices=("docker", "podman"), required=True)
     parser.add_argument("--mode", choices=("image", "mapped", "host"), required=True)
     parser.add_argument("--parent", type=Path, required=True, help="existing directory on the receiving filesystem")

@@ -59,6 +59,8 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | Standard output of a scan, if it is no terminal | The table of Grype or Syft | The same answer as one line. The table is on standard error and in the log |
 | Standard output of `file_jobs.py` | `status`, `result`, `error` | The seven keys. The paths in `result` or `error` are in `data.files`, and those of `list` and `check` in `data` |
 | `spt status --json` and the other install commands, and the receipt of `file_job_pack.py` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data`. `status` is `empty` if nothing is installed or offered |
+| Code of a wrong question or a wrong option | `INVALID_ARGUMENTS`, `INVALID_ARGUMENT`, `INVALID_REQUEST` or `USAGE`, by product | `INVALID_ARGUMENTS` everywhere, also from `finding_report.py`, `finding_store.py`, and `spt find-fix` and `spt replace-ghidra` with `--json`, which gave none |
+| The next page of `program_search search` and `evidence` | The question as a word | The question as a word, or as `--query` or `--evidence`, so that `next` can be sent as options |
 | `check_runtime_mounts.py`, `qualify_frontend.py`, `examples/frontend-browser-smoke/run.cjs` and `common/spt_export.py` | `status`, `result`, `error` | The seven keys, and codes in capitals, such as `MISSING_BROWSER` |
 | `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 17, `job-output` 7 and `reporting` 5 |
 | File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 10, `report-directory` 17, `reporting` 5, and the others 7. `spt update` offers them |

@@ -84,7 +84,7 @@ async function exercise(browser, stale) {
 
 async function run(args) {
   if (args.length > 1 || (args.length && args[0] !== "--stale")) {
-    throw new CheckError("USAGE", "Usage: node examples/frontend-browser-smoke/run.cjs [--stale]");
+    throw new CheckError("INVALID_ARGUMENTS", "Usage: node examples/frontend-browser-smoke/run.cjs [--stale]");
   }
   const executablePath = process.env.SPT_CHROMIUM_PATH || "";
   try {
@@ -123,6 +123,6 @@ run(process.argv.slice(2)).then(
     const { code, message } = failure instanceof CheckError
       ? failure : new CheckError("INTERACTION_FAILED", "Check the fixture and its completion marker.");
     console.log(answer(null, { code, message, retry: "no" }));
-    process.exitCode = code === "USAGE" ? 2 : 1;
+    process.exitCode = code === "INVALID_ARGUMENTS" ? 2 : 1;
   },
 );

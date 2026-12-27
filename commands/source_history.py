@@ -26,7 +26,7 @@ REF = re.compile(rb"refs/(?:tags|heads|remotes)/[^\x00-\x20\x7f~^:?*\[\\]+")
 OBJECT = re.compile(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 MESSAGES = {
     **{code: source_search.MESSAGES[code] for code in ("REPOSITORY_UNAVAILABLE", "COMMIT_UNAVAILABLE", "PATH_NOT_FOUND", "SOURCE_READ_FAILED")},
-    "INVALID_REQUEST": "Give exactly one of at (path:line), change (a commit ID of 7 or more digits) and text (one line, up to 256 bytes). "
+    "INVALID_ARGUMENTS": "Give exactly one of at (path:line), change (a commit ID of 7 or more digits) and text (one line, up to 256 bytes). "
                        "path goes with change or text, limit and skip with text.",
     "CHANGE_NOT_FOUND": "The repository has no such commit, or several that start like this. Give more of its ID.",
     "IN_SUBMODULE": "This path is in a submodule, which has a history of its own. Ask in the repository of that submodule.",
@@ -402,19 +402,19 @@ class _History:
 
 def _request(at, change, text, path, limit, skip):
     check(sum(one is not None for one in (at, change, text)) == 1 and type(limit) is int and 1 <= limit <= MAX_CHANGES
-          and type(skip) is int and 0 <= skip <= 100_000 and (text is not None or limit == 5 and skip == 0) and (at is None or path is None), "INVALID_REQUEST")
+          and type(skip) is int and 0 <= skip <= 100_000 and (text is not None or limit == 5 and skip == 0) and (at is None or path is None), "INVALID_ARGUMENTS")
     for value in (at, change, text, path):
-        check(value is None or type(value) is str and value and "\0" not in value and "\n" not in value and "\r" not in value, "INVALID_REQUEST")
+        check(value is None or type(value) is str and value and "\0" not in value and "\n" not in value and "\r" not in value, "INVALID_ARGUMENTS")
     try:
-        check(text is None or len(text.encode()) <= 256, "INVALID_REQUEST")
-        check(change is None or re.fullmatch(CHANGE, change), "INVALID_REQUEST")
+        check(text is None or len(text.encode()) <= 256, "INVALID_ARGUMENTS")
+        check(change is None or re.fullmatch(CHANGE, change), "INVALID_ARGUMENTS")
         if at is not None:
             path, _, line = at.rpartition(":")
-            check(path and re.fullmatch(r"[1-9][0-9]{0,8}", line), "INVALID_REQUEST")
+            check(path and re.fullmatch(r"[1-9][0-9]{0,8}", line), "INVALID_ARGUMENTS")
         if path is not None:
             source_search._path(path)
     except UnicodeError:
-        raise SourceError("INVALID_REQUEST") from None
+        raise SourceError("INVALID_ARGUMENTS") from None
     return (path, int(line)) if at is not None else (path, None)
 
 

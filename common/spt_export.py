@@ -200,8 +200,17 @@ def run_cli(operation, *args, **kwargs):
     return 1
 
 
+class Parser(argparse.ArgumentParser):
+    """Wrong options give a program an answer too, as in commands/answer.py."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(json.dumps(answer(error={"code": "INVALID_ARGUMENTS", "message": f"{self.prog}: {message}", "retry": "no"})))
+        self.exit(2)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--manifest-sha256", help="Expected digest supplied independently")
     args = parser.parse_args()

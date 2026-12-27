@@ -84,7 +84,7 @@ SPT_RUN_BROWSER=1 python3 -m pytest -q tests/test_frontend_browser.py
 | `LAUNCH_FAILED` or `BROWSER_MISMATCH` | Restore the matching offline browser and libraries. Check write access to the temporary directory. |
 | `INTERACTION_FAILED` or `UNEXPECTED_REQUEST` | Inspect the local fixture and completion markers. Keep it self-contained. |
 | `STALE_RELEASE` during the normal run | Check which release populated the details before accepting the build. |
-| `USAGE` | Remove unknown arguments. This is exit 2. Other failures exit 1. |
+| `INVALID_ARGUMENTS` | Remove unknown arguments. This is exit 2. Other failures exit 1. |
 
 A pass covers this fixture, runner and browser pair. Verify the transferred
 image and the target application separately before claiming support.

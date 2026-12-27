@@ -98,6 +98,8 @@ def read(answer):
     return text + (" There is another page." if answer["next"] else "")
 ```
 
+- A question or a command that is wrong has the code `INVALID_ARGUMENTS` everywhere. A command that
+  needs `--json` for an answer needs it for this one too, and ends with 2, or with 1 for the install commands.
 - Decide by `status`, by the codes and by `retry`, never by the text of a `message`.
 - Accept codes and fields that you do not know.
 - The HTTP status says whether the server could answer the question. Asking for an
@@ -147,11 +149,11 @@ the seven keys. The tests check the real answers against them.
 | `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |
 | `spt.ghidra-replacement/1` | `spt replace-ghidra --json` |
 | `spt.reachability/2` | `spt reachability --json` |
-| `spt.finding/1` | `finding-report`, and a row of the finding store |
-| `spt.finding-store/1` | `finding-store init` |
-| `spt.finding-list/1` | `finding-store list` |
-| `spt.finding-history/1` | `finding-store history` |
-| `spt.finding-match/1` | `finding-store match` |
+| `spt.finding/1` | `finding_report.py answer`, and `get` and `put` of the finding store. `build` prints only the record itself, which the other commands read |
+| `spt.finding-store/1` | `finding_store.py init` |
+| `spt.finding-list/1` | `finding_store.py list` |
+| `spt.finding-history/1` | `finding_store.py history` |
+| `spt.finding-match/1` | `finding_store.py match` |
 
 ## What stays the same
 

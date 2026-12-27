@@ -58,7 +58,7 @@ class Parser(argparse.ArgumentParser):
         self.register("type", Path, path_argument)
 
     def error(self, message):
-        raise Problem("USAGE", f"{message}. See {self.prog} --help.")
+        raise Problem("INVALID_ARGUMENTS", f"{message}. See {self.prog} --help.")
 
 
 def load(path):
@@ -79,7 +79,7 @@ def write(path, data):
 def installed(options):
     """Authenticate before loading any selected module. Skip unrelated large components."""
     require(all((options.root, options.launcher, options.receipt)),
-            "Use --root, --launcher and the independent --receipt together.", "USAGE")
+            "Use --root, --launcher and the independent --receipt together.", "INVALID_ARGUMENTS")
     receipt = load(options.receipt)
     trusted = receipt["data"]
     require(receipt["status"] == "ok" and trusted["kind"] == "file-jobs"
@@ -259,7 +259,7 @@ def execute():
     if receiving:
         paths, roles = installed(options)
     else:
-        require((BASE / "scripts/spt").is_file(), "Use --root, --launcher and --receipt after transfer.", "USAGE")
+        require((BASE / "scripts/spt").is_file(), "Use --root, --launcher and --receipt after transfer.", "INVALID_ARGUMENTS")
         roles = load(BASE / "catalog/file-jobs.json")["roles"]
         paths = dict.fromkeys(roles, BASE)
     commands = {name: role for role, info in roles.items() for name in info.get("commands", {})}

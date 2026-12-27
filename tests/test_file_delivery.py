@@ -94,7 +94,7 @@ def test_command_map_is_scoped_to_approved_task_bytes(tmp_path, sender):
     args = [runner, "--root", root, "--receipt", receipt, "--launcher", media / "spt"]
     assert cli(*args, "list")["commands"].keys() == {"validate"}
     cli(*args, "convert", error="NOT_INSTALLED")
-    cli(*args, "typo", error="USAGE")
+    cli(*args, "typo", error="INVALID_ARGUMENTS")
     original = receipt.read_bytes()
     for field, replacement in [("module", "scripts/check_smoke_job.py"), ("commands", {"check": "sample"}),
                                ("commands", {"validate": "other"}), ("guide", "LICENSE")]:
@@ -165,13 +165,13 @@ def test_reopen_without_media_then_detect_damage_in_scope(tmp_path, sender):
     assert selected["mode"] == "installed" and not selected["reporting_versions_checked"]
     assert set(selected["commands"]) == {"convert", "diff"}
     assert all(Path(row["guide"]).is_file() for row in selected["commands"].values())
-    cli(installed, "list", error="USAGE")
+    cli(installed, "list", error="INVALID_ARGUMENTS")
     cli(*args, "validate", "--help", error="NOT_INSTALLED")
     Path(active["source-diff"]["guide"]).write_text("changed")
     cli(*args, "list", error="DAMAGED_STATE")
     cli(*args, "diff", error="DAMAGED_STATE")
     # Input validation can still run for the conversion, before any real wheels are needed.
-    cli(*args, "convert", error="USAGE")
+    cli(*args, "convert", error="INVALID_ARGUMENTS")
     launcher.write_text("changed")
     cli(*args, "list", error="TRUST_MISMATCH")
 
@@ -246,8 +246,8 @@ def test_cli_rejects_link_loop_blank_and_missing_validation_before_writing(tmp_p
     out = tmp_path / "job"
     link = tmp_path / "loop"
     link.symlink_to(link)
-    for source, reason in [(link, "UNSAFE_PATH"), ("   ", "USAGE")]:
+    for source, reason in [(link, "UNSAFE_PATH"), ("   ", "INVALID_ARGUMENTS")]:
         cli(RUNNER, "diff", "--input", source, "--artifacts", out, error=reason)
-    cli(RUNNER, "diff", "--input", "one", "--input", "two", "--artifacts", out, error="USAGE")
+    cli(RUNNER, "diff", "--input", "one", "--input", "two", "--artifacts", out, error="INVALID_ARGUMENTS")
     cli(RUNNER, "diff", "--input", tmp_path / "files", "--artifacts", out, flags=["-S"], error="RUNTIME")
     assert not out.exists()

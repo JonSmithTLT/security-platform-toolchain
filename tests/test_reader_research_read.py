@@ -567,5 +567,5 @@ def test_a_name_that_no_function_can_have_is_an_input_error(name):
         arguments = {"program_id": "0" * 32, key: [name] if key == "functions" else name}
         if tool == "calls":
             arguments["direction"] = "callers"
-        with pytest.raises(ReaderError, match="^INVALID_ARGUMENT$"):
+        with pytest.raises(ReaderError, match="^INVALID_ARGUMENTS$"):
             research.validate(tool, arguments)

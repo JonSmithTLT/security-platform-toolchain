@@ -6,7 +6,6 @@ the one you have. It is tried on a small program, and what does not work is told
 docs/tasks/ghidra-replace.md is the guide.
 """
 
-import argparse
 import contextlib
 import io
 import json
@@ -266,9 +265,9 @@ def advise(name):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="spt replace-ghidra", description=__doc__.split("\n\n")[0],
-                                     epilog="Exit code 0: everything works. 3: the image is there, but a part of it does not "
-                                            "work. 1: there is no new image. 130: you stopped it.")
+    parser = answer.parser(prog="spt replace-ghidra", description=__doc__.split("\n\n")[0],
+                           epilog="Exit code 0: everything works. 3: the image is there, but a part of it does not "
+                                  "work. 1: there is no new image. 130: you stopped it.")
     parser.add_argument("package", type=Path, help="zip or tar of Ghidra, or its unpacked folder")
     parser.add_argument("--image", default=USED, help="SPT image to start from (default: %(default)s)")
     parser.add_argument("--without-plugins", action="store_true", help="leave out plugins that were added to the package")

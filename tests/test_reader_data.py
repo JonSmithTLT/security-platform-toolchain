@@ -164,8 +164,8 @@ def test_refuse_ambiguous_or_missing_names_before_requesting_layout():
         async with Reader(meter, "example", research=True) as reader:
             handle = await open_saved(reader, FIRST)
             for name, code in (("Duplicate", "AMBIGUOUS_TYPE"), ("Scalar", "UNSUPPORTED_TYPE"),
-                               ("Broad", "TYPE_MATCH_LIMIT"), ("a/b", "INVALID_ARGUMENT"),
-                               ("Reading\n", "INVALID_ARGUMENT"), (".*", "INVALID_ARGUMENT")):
+                               ("Broad", "TYPE_MATCH_LIMIT"), ("a/b", "INVALID_ARGUMENTS"),
+                               ("Reading\n", "INVALID_ARGUMENTS"), (".*", "INVALID_ARGUMENTS")):
                 result = await reader.dispatch("struct_layout", layout(handle, name))
                 rejected(result)
                 # Every refusal says the session goes on, so a caller never reopens for nothing.
@@ -251,7 +251,7 @@ def test_refuse_malformed_paging_arguments(arguments):
             handle = await open_saved(reader, FIRST)
             result = await reader.dispatch("struct_layout", {**layout(handle), **arguments})
             rejected(result)
-            assert result["error"]["code"] == "INVALID_ARGUMENT" and not reader.stopped
+            assert result["error"]["code"] == "INVALID_ARGUMENTS" and not reader.stopped
     asyncio.run(run())
 
 

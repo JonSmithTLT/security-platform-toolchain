@@ -202,7 +202,7 @@ async def run(home, args, spool=None, *, journal=None):
     if args.task == "browse":
         routes.validate("browse", {"repository": args.repository, "path": args.path})
     heap = getattr(args, "heap_mb", None)
-    config.require(heap is None or 512 <= heap <= 32768, "INVALID_ARGUMENT")
+    config.require(heap is None or 512 <= heap <= 32768, "INVALID_ARGUMENTS")
     directory = getattr(args, "local_project", None)
     if directory is None:
         settings = config.load()
@@ -237,7 +237,7 @@ async def run(home, args, spool=None, *, journal=None):
                     return await reader.dispatch("browse", {"repository": args.repository, "path": args.path})
                 if args.task == "repositories":
                     return await reader.dispatch("repositories", {})
-                raise config.ReaderError("INVALID_ARGUMENT")
+                raise config.ReaderError("INVALID_ARGUMENTS")
     finally:
         if directory is not None:
             # Before the handler goes, so that a second stop signal cannot end this too.
@@ -293,15 +293,15 @@ def execute(home, args):
         config.require(log_path is None or log_path not in (target, directory, report_path),
                        "INVALID_DESTINATION")
         if operation_id is not None:
-            config.require(report_path is not None and re.fullmatch(r"[0-9a-f]{32}", operation_id), "INVALID_ARGUMENT")
+            config.require(report_path is not None and re.fullmatch(r"[0-9a-f]{32}", operation_id), "INVALID_ARGUMENTS")
         if report_path is not None:
-            config.require(directory is not None, "INVALID_ARGUMENT")
+            config.require(directory is not None, "INVALID_ARGUMENTS")
             config.require(report_path not in (target, directory), "INVALID_DESTINATION")
             snapshot.destination(report_path, new=True)
         with tempfile.TemporaryFile(dir=home) as spool:
             if directory is None:
                 config.require(getattr(args, "resume_sha256", None) is None
-                               and getattr(args, "timeout_seconds", None) is None, "INVALID_ARGUMENT")
+                               and getattr(args, "timeout_seconds", None) is None, "INVALID_ARGUMENTS")
                 selected = asyncio.run(run(home, args, spool))
                 return snapshot.publish(target, selected, spool)
             from .supervisor import collect
@@ -309,7 +309,7 @@ def execute(home, args):
             config.require(target != directory, "INVALID_DESTINATION")
             snapshot.destination(directory, new=args.resume_sha256 is None)
             seconds = MAX_EXPORT_SECONDS if args.timeout_seconds is None else args.timeout_seconds
-            config.require(1 <= seconds <= MAX_EXPORT_SECONDS, "INVALID_ARGUMENT")
+            config.require(1 <= seconds <= MAX_EXPORT_SECONDS, "INVALID_ARGUMENTS")
             with diagnostics.recording(report_path, operation_id, error_code) as report:
                 selected = collect(home, args, spool, directory, seconds)
                 if report is not None:

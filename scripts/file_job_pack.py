@@ -127,7 +127,7 @@ def compose(args):
 
 class Parser(spt.Parser):
     def error(self, message):
-        raise spt.Problem("USAGE", f"{message}. See file_job_pack.py --help.")
+        raise spt.Problem("INVALID_ARGUMENTS", f"{message}. See file_job_pack.py --help.")
 
 
 def main():

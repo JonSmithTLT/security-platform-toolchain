@@ -1225,8 +1225,17 @@ def check_record(record: Any) -> None:
         raise ValueError("not_known must be a list, and each item needs a code and a message")
 
 
+class Parser(argparse.ArgumentParser):
+    """Wrong options give a program an answer too, as commands/answer.py does. This file needs no other one."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(_error("INVALID_ARGUMENTS", f"{self.prog}: {message}"))
+        self.exit(2)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="finding_report.py", description=__doc__)
+    parser = Parser(prog="finding_report.py", description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
     build = sub.add_parser("build")
     build.add_argument("finding")

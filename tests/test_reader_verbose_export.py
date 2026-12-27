@@ -528,7 +528,7 @@ def test_kinds_filter_keeps_a_fixed_order():
     for bad in ("", "functions,", "structs", "all,functions"):
         with pytest.raises(ve.ExportError) as exc:
             ve.parse_kinds(bad)
-        assert exc.value.code == "INVALID_ARGUMENT"
+        assert exc.value.code == "INVALID_ARGUMENTS"
 
 
 def test_defaults_allow_an_unattended_run_of_many_days():
@@ -574,7 +574,7 @@ def test_an_analysis_cut_for_lack_of_memory_is_kept_and_told(env):
 def test_out_of_range_options_are_refused(env, option, value):
     with pytest.raises(ve.ExportError) as exc:
         ve.check_options(args(env, **{option: value}))
-    assert exc.value.code == "INVALID_ARGUMENT"
+    assert exc.value.code == "INVALID_ARGUMENTS"
 
 
 def test_identity_covers_content_but_not_budgets():
@@ -1141,7 +1141,7 @@ def test_the_raw_output_of_a_copy_is_kept_only_on_request(server):
     path = server.tmp / "copy.log"
     with pytest.raises(ve.ExportError) as exc:
         ve.run(args(server, backend_log=path))
-    assert exc.value.code == "INVALID_ARGUMENT"
+    assert exc.value.code == "INVALID_ARGUMENTS"
     ve.run(saved(server, backend_log=path))
     assert path.stat().st_mode & 0o777 == 0o600 and "copy.log" not in str(snapshot(server.tmp / "export").keys())
     with pytest.raises(ve.ExportError) as exc:
@@ -1242,7 +1242,7 @@ def test_program_search_takes_a_marked_up_program_for_the_same_one_as_its_binary
 
 
 @pytest.mark.parametrize("path,code,said", [
-    (None, "INVALID_ARGUMENT", "it has /a, /b"), ("/c", "PATH_NOT_FOUND", "it has /a, /b"), ("a", "INVALID_ARGUMENT", "starts with /")])
+    (None, "INVALID_ARGUMENTS", "it has /a, /b"), ("/c", "PATH_NOT_FOUND", "it has /a, /b"), ("a", "INVALID_ARGUMENTS", "starts with /")])
 def test_a_wrong_path_names_the_programs_and_leaves_nothing(local, path, code, said):
     local.script.programs = ["/a", "/b"]
     with pytest.raises(ve.ExportError) as exc:
@@ -1268,7 +1268,7 @@ def test_the_message_about_a_project_with_many_or_no_programs_stays_short(local)
 def test_a_local_project_goes_with_no_other_program(local, change):
     with pytest.raises(ve.ExportError) as exc:
         ve.run(marked(local, **change))
-    assert exc.value.code == "INVALID_ARGUMENT" and not (local.tmp / "export").exists()
+    assert exc.value.code == "INVALID_ARGUMENTS" and not (local.tmp / "export").exists()
 
 
 def test_a_project_that_cannot_be_copied_leaves_nothing_and_says_why(local, monkeypatch):
@@ -1331,7 +1331,7 @@ def test_a_wrong_path_does_not_stick_to_an_export_that_has_nothing_yet(local):
     local.script.copy_outcome = "failed java.io.IOException"
     with pytest.raises(ve.ExportError):
         ve.run(marked(local, path="/a"))
-    for path, code in (("/typo", "PATH_NOT_FOUND"), (None, "INVALID_ARGUMENT")):
+    for path, code in (("/typo", "PATH_NOT_FOUND"), (None, "INVALID_ARGUMENTS")):
         with pytest.raises(ve.ExportError) as exc:
             ve.run(marked(local, resume=True, path=path))
         assert exc.value.code == code and (local.tmp / "export").is_dir()
@@ -1455,7 +1455,7 @@ def test_a_scratch_folder_that_ghidra_refuses_is_named_before_the_copy(local):
     (local.tmp / ".cache").mkdir()
     with pytest.raises(ve.ExportError) as exc:
         ve.run(marked(local, scratch_dir=local.tmp / ".cache"))
-    assert exc.value.code == "INVALID_ARGUMENT" and "--scratch-dir" in exc.value.message
+    assert exc.value.code == "INVALID_ARGUMENTS" and "--scratch-dir" in exc.value.message
     assert not (local.tmp / "export").exists() and not local.commands
 
 
@@ -1489,7 +1489,7 @@ def test_a_resume_of_another_saved_program_is_refused(server, change):
 def test_an_incomplete_or_mixed_selection_is_refused(server, change):
     with pytest.raises(ve.ExportError) as exc:
         ve.run(saved(server, **change))
-    assert exc.value.code == "INVALID_ARGUMENT" and not (server.tmp / "export").exists()
+    assert exc.value.code == "INVALID_ARGUMENTS" and not (server.tmp / "export").exists()
 
 
 def test_bad_server_settings_leave_no_output(env, monkeypatch):
@@ -3123,7 +3123,7 @@ def test_a_full_disk_names_the_right_command(env, monkeypatch):
 
 @pytest.mark.parametrize("change, code", [
     ("ghidra", "CHECKPOINT_MISMATCH"), ("project", "INVALID_CHECKPOINT"), ("part", "INVALID_CHECKPOINT"),
-    ("analysis", "CHECKPOINT_MISMATCH"), ("file", "INVALID_ARGUMENT"), ("manifest", "INVALID_CHECKPOINT")])
+    ("analysis", "CHECKPOINT_MISMATCH"), ("file", "INVALID_ARGUMENTS"), ("manifest", "INVALID_CHECKPOINT")])
 def test_a_refused_refill_changes_no_record(env, monkeypatch, change, code):
     with_gaps(env)
     root, more = env.tmp / "export", {}

@@ -43,7 +43,7 @@ def invoke(node, *args, env=None, exit_code=1, script=CHECK):
 
 def test_browser_must_be_selected_explicitly(node, tmp_path):
     env = {"PATH": os.defpath}
-    assert invoke(node, "--unknown", env=env, exit_code=2) == "USAGE"
+    assert invoke(node, "--unknown", env=env, exit_code=2) == "INVALID_ARGUMENTS"
     assert invoke(node, env=env) == "MISSING_BROWSER"
     env["SPT_CHROMIUM_PATH"] = str(tmp_path)
     assert invoke(node, env=env) == "MISSING_BROWSER"

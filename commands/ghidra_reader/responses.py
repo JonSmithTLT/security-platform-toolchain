@@ -63,7 +63,7 @@ MESSAGES = {
     "STARTING": "Ghidra is not ready yet. Make the same call again in some seconds.",
     "BUSY": "Another call is still running, and nothing was read. Make the same call again in some seconds.",
     "STILL_WORKING": "This call is not finished, and it goes on. Make the same call again to get its answer.",
-    "INVALID_ARGUMENT": "An argument is wrong. Compare the call with the schema of the tool.",
+    "INVALID_ARGUMENTS": "An argument is wrong. Compare the call with the schema of the tool.",
     "UNKNOWN_PROGRAM": "No open program has this program_id. Open the program again with open_program.",
     "REPOSITORY_NOT_FOUND": "The account sees no repository with this name. Call repositories for the names.",
     "PATH_NOT_FOUND": "There is no such folder or program. Take the path from browse. If it worked before, somebody moved or deleted it.",
