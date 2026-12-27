@@ -11,6 +11,7 @@ first lines.
 | `fuzz_package.py` | `native-rocky8`, `qa-native` | Pack a fuzz build in one image, and check it in the other |
 | `qa_native.py`, `fuzz_cores.py`, `engine_options.py`, `crash_report.py`, `changed_lines.py`, `watch_lines_gdb.py` | `qa-native` | Fuzz a program, sort its crashes |
 | `finding_report.py` | `qa-native` | [Judge whether a found bug matters](../docs/tasks/finding-report.md): join it into a verdict and a pasteable report |
+| `finding_rules.py` | `qa-native` | [Project rules for findings](../docs/tasks/finding-rules.md): name, rate, or accept-and-quiet a known crash pattern |
 | `finding_store.py`, `finding_store.sql` | `qa-native` | [Keep one versioned record per bug](../docs/tasks/finding-store.md), with its history |
 | `replay_command.py` | `qa-native`, `qa-protocol`, `scanners`, `native-rocky8`, `ghidra-reader` | Find what a folder is called on the host, and write the command that replays a crash |
 | `spt_settings.py` | `native-rocky8`, `qa-native`, `qa-protocol`, `ghidra-reader` | Reads times such as `3d`, and the [`spt.toml`](../docs/tasks/settings.md) of a project |

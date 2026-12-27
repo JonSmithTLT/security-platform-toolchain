@@ -278,7 +278,58 @@ Run the same check on a pack of your own with
 Docker, on a machine that allows privileged containers.
 A pack without the vulnerability data also needs the folder with the fetched data, as a second argument.
 
+### Plan and check a release
+
+Write a short plan before the work starts. A release with only fixes needs no plan, and starts at **Freeze**.
+
+**Plan**
+
+- One sentence says what the release is for. Lists say what is in and what is out.
+- For each part, "done" is something that a user does with it, not "it is merged".
+- A new idea goes to a later release. If it must go in, something else comes out.
+- The [version number](architecture/repository.md#version-numbers) fits the change that asks the most of a user.
+
+**Freeze**
+
+- Everything on the list is merged, or moved to a later release in writing.
+- The branch has all fixes from `main`, and its last checks are green.
+- From now on only fixes go in. After a fix, repeat the checks of the parts that it touches.
+
+**Write it down**
+
+- The release notes name the new features, the known limitations and what was not tried.
+- The migration guide has every change that a user must act on.
+- [Future work](../FUTURE_WORK.md) no longer lists what is done.
+
+**Prove it on the frozen commit**
+
+- All [qualification workflows](#nightly-qualification) are green on the same commit. Start them by hand.
+- A new user can install the pack on an empty machine without a network, with only its own guide.
+- The move from the last release works, and so does the way back. Compare results and settings before and after.
+- Fuzzing runs for a whole night, and a large project for hours.
+- Every command, option and exit code in the guides matches the program.
+- One reader understands the answers of every server and job, as [the one form](tasks/answers.md) promises.
+- What the merged pull requests call "not tested" is tested now, or stands in the [known limitations](../KNOWN_LIMITATIONS.md).
+
+**Build, try and publish**
+
+- [Make the release](#make-a-release). If a merge into `main` made a new commit, run the workflows again on that one first. The commit is the same in the workflow runs, in the contents of the pack and in the draft.
+- The draft is the newest one and no rehearsal. Its title, files, checksums and limitations match the pack.
+- Keep `file-jobs-receipt.json` of the pack, to compare the versions of the file jobs with the next release.
+- Before a person gets a test to do by hand, someone else follows its steps in order on an empty machine.
+- Install the draft and pass that test before you publish it.
+- Use a candidate for real work, and check every "done" of the plan. The final version differs from the last candidate only in its version and notes.
+
+**Afterwards**
+
+- The tag points to the tested commit, and the published checksums match.
+- Old drafts and rehearsals are deleted.
+- Fixes on `main` are merged into the branch of the next version.
+- What went wrong has changed this list.
+
 ### Make a release
+
+This is the build itself. [Plan and check a release](#plan-and-check-a-release) says what comes before and after it.
 
 1. Write its notes in `docs/releases/vVERSION.md`, and merge them. In
    [the latest ones](releases/v2.0.0-rc.1.md), the first block of commands checks and unpacks the

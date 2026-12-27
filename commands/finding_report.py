@@ -855,6 +855,10 @@ def render(record: dict[str, Any]) -> str:
     out.append("## So what")
     out.append(record["so_what"]["line"])
     out.append("")
+    if record.get("project"):
+        out.append("## Project rule")
+        out.extend(_project_lines(record["project"], record["so_what"]))
+        out.append("")
     out.append("## Triage")
     where = triage["what"]["where"]
     kind_text = triage["what"]["kind"]
@@ -893,6 +897,47 @@ def render(record: dict[str, Any]) -> str:
 
 def _mark(scale: dict[str, Any]) -> str:
     return {"guess": " [guess]", "asked": " [you set this]"}.get(scale["basis"], "")
+
+
+_REASON_PHRASE = {
+    "intentional": "Intentional",
+    "environment": "Environment (the test rig cannot reach this)",
+    "test-stand-in": "Caused by the test's stand-in (the rig feeds wrong data) \u2014 not a false alarm",
+}
+
+
+def _project_lines(project: dict[str, Any], so_what: dict[str, Any]) -> list[str]:
+    """The Project rule section: the project's name and reason for this pattern, who set it and when, its
+    own rating alongside SPT's, and whether it is accepted and quiet. SPT's own verdict always stays above."""
+    lines: list[str] = []
+    names = project.get("names") or [project["name"]]
+    others = [n for n in names if n != project["name"]]
+    head = f'- Named "{project["name"]}"' + (f' (also: {", ".join(others)})' if others else "") + " by a project rule"
+    if project.get("ticket"):
+        head += f" ({project['ticket']})"
+    lines.append(head)
+    lines.append(f"- {_REASON_PHRASE.get(project['reason_kind'], project['reason_kind'])}: {project['reason']}")
+    when = f"- By {project['who']}, since {project['since']}"
+    if project.get("until"):
+        when += f", until {project['until']}"
+    lines.append(when)
+    if project.get("rating"):
+        lines.append(f"- Project rating: {project['rating']}  (SPT's own: {so_what['haste']})")
+    if project.get("accepted"):
+        wide = " This is a wide rule (a whole kind, no function/file/program)." if project.get("wide") else ""
+        lines.append(f"- Accepted and quiet: kept and replayable, not counted as new.{wide}")
+        if project.get("not_production"):
+            lines.append("  The function is not exercised as it would be in production, so this is not a clean bill of health.")
+    elif project.get("shown_despite_accept"):
+        why = project.get("shown_reason") or "it is worse than what the rule accepts"
+        lines.append(f"- Shown despite the accept: {why}, so it is rated by SPT, not accepted.")
+    elif project.get("accept_expired"):
+        lines.append("- The accept on this rule has expired, so the finding is shown again.")
+    if project.get("leaned_on_log"):
+        lines.append("- This match used log text, which an input can influence.")
+    if project.get("tainted"):
+        lines.append("- The run was kept going past the crash, so treat everything after it as tainted \u2014 even where it passed.")
+    return lines
 
 
 def _mib(n: int) -> str:
@@ -1075,6 +1120,41 @@ def answer(record: dict[str, Any]) -> dict[str, Any]:
             "gaps": gaps, "next": None, "data": record, "error": None}
 
 
+def apply_project_rules(record: dict[str, Any], path: str, *, frames: list[str] | None = None,
+                        program: str | None = None) -> dict[str, Any]:
+    """Match the record against the project's finding-rules.toml at `path`. Attach record["project"] when a
+    rule matched (SPT's own rating in so_what always stands too), and add the rule gaps - a broken rules
+    file, an accept that lapsed, a worse bug shown despite an accept, a field not checked - to not_known.
+
+    `path` is the file named with --rules: if it does not exist, that is a RULES_FILE_MISSING gap (a mistyped
+    path must not look like "no rule matched"), not a silent no-op. RULE_UNUSED is NOT raised here: a single
+    build is one finding, and a rule that does not match this finding is not unused. A caller that processes a
+    whole run calls finding_rules.unused_gaps once, over every finding, instead.
+
+    finding_rules is imported here, not at module load, so build/render/answer stay pure standard library
+    and run under `python -I` (which drops the script's directory from sys.path); the directory is restored
+    only when a project actually passes --rules."""
+    from pathlib import Path
+    commands_dir = str(Path(__file__).resolve().parent)
+    if commands_dir not in sys.path:
+        sys.path.insert(0, commands_dir)
+    import finding_rules  # noqa: E402  (sibling module; needs the line above under `python -I`)
+    if not Path(path).exists():
+        record["not_known"].append({
+            "code": "RULES_FILE_MISSING",
+            "message": f"--rules named {path}, which does not exist, so no project rule was applied; "
+                       "check the path (a project with no rules simply omits --rules)"})
+        return record
+    rules, broken = finding_rules.load_rules(Path(path))
+    facts = finding_rules.facts_from(record, frames=frames, program=program,
+                                     log_text=record["what"].get("message") or "")
+    project, gaps = finding_rules.apply_rules(record, rules, facts)
+    if project is not None:
+        record["project"] = project
+    record["not_known"].extend(broken + gaps)
+    return record
+
+
 # --------------------------------------------------------------------------- cli
 
 def _load(path: str) -> dict[str, Any]:
@@ -1167,6 +1247,11 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--find-fix", default=None, dest="find_fix",
                        help="a spt.find-fix/1 answer (from `spt find-fix`); fills the versions block and can "
                             "lower the haste when the bug is already fixed")
+    build.add_argument("--rules", default=None,
+                       help="a project finding-rules.toml (beside spt.toml); names, rates or accepts a known "
+                            "crash pattern. SPT's own rating is always kept too")
+    build.add_argument("--program", default=None,
+                       help="the program this crash is in, for a rule scoped to a program (match.program)")
     for name in ("render", "answer"):
         sub.add_parser(name).add_argument("record")
     args = parser.parse_args(argv)
@@ -1196,6 +1281,8 @@ def main(argv: list[str] | None = None) -> int:
                 record["versions"] = block
         if reach_answer is not None or fix_answer is not None:
             record = score(record)
+        if args.rules:
+            apply_project_rules(record, args.rules, frames=frames, program=args.program)
         print(json.dumps(record, indent=2))
     elif args.cmd in ("render", "answer"):
         try:

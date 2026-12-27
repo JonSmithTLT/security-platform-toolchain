@@ -178,6 +178,35 @@
     "provenance": {
       "type": ["object", "null"],
       "description": "Who last changed the verdict and when. The store keeps old verdicts; this is the current head."
+    },
+    "project": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "A project rule (finding-rules.toml) that matched this finding: a name, maybe a project rating, and maybe accepted-and-quiet. SPT's own rating in `so_what` always stands alongside it. Absent (or null) when no rule matched.",
+      "required": ["name", "reason", "reason_kind", "accepted"],
+      "properties": {
+        "name": {"type": "string", "description": "The project's name for this pattern (the primary matched rule)."},
+        "names": {"type": "array", "items": {"type": "string"}, "description": "All rule names that matched; several rules can share one name to group a cause's symptoms."},
+        "reason": {"type": "string"},
+        "reason_kind": {"enum": ["intentional", "environment", "test-stand-in"]},
+        "not_production": {"type": "boolean", "description": "True for environment or test-stand-in: the code is not exercised as it would be in production, so a quiet here is not a clean bill of health."},
+        "ticket": {"type": ["string", "null"]},
+        "who": {"type": "string"},
+        "since": {"type": "string"},
+        "until": {"type": ["string", "null"]},
+        "version": {"type": ["string", "null"]},
+        "rating": {"enum": ["none", "normal", "soon", "emergency", null], "description": "The project's own haste for this pattern, or null. SPT's own rating is always kept in so_what."},
+        "accepted": {"type": "boolean", "description": "True when a rule marked it accepted and quiet. The record and its first reproducer are always kept; accepted only collapses it out of the new list."},
+        "shown_despite_accept": {"type": "boolean", "description": "True when a type accept with no match.access matched but the finding is shown anyway because a read was not confirmed: it is a write (or a read that also writes), or the log does not say read or write for a kind where a write is worse. SPT's own rating stands."},
+        "shown_reason": {"type": ["string", "null"], "description": "When shown_despite_accept is true, a short phrase saying why the accept did not cover this crash."},
+        "accept_expired": {"type": "boolean", "description": "True when an accept lapsed (its `until` is past), so the finding is shown again."},
+        "continue_run": {"type": "boolean"},
+        "wide": {"type": "boolean", "description": "True for a type accept with no function/file/program narrowing: allowed, but always shown as wide."},
+        "leaned_on_log": {"type": "boolean", "description": "True when a match used log text, which an input can influence."},
+        "tainted": {"type": "boolean", "description": "True when the run was kept going past the crash, so its later output rests on bad data and cannot be trusted even if it passed."},
+        "matched_crash_keys": {"type": "array", "items": {"type": "string"}},
+        "crash_keys_in_rule": {"type": "integer", "minimum": 0}
+      }
     }
   },
   "definitions": {

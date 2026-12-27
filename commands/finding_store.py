@@ -82,6 +82,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "merged_into" not in columns:
         conn.execute("ALTER TABLE finding ADD COLUMN merged_into TEXT")
         conn.commit()
+    if "accepted" not in columns:
+        conn.execute("ALTER TABLE finding ADD COLUMN accepted INTEGER NOT NULL DEFAULT 0")
+        conn.commit()
 
 
 # --------------------------------------------------------------------------- write
@@ -103,15 +106,18 @@ def put(conn: sqlite3.Connection, record: dict[str, Any], *, who: str,
 
     run = conn.execute("INSERT INTO finding_run (at, who, why, label) VALUES (?, ?, ?, ?)",
                        (now, who, why, label)).lastrowid
+    # A project rule can mark a finding accepted and quiet (finding-rules.toml). The flag is indexed so a
+    # site can filter or collapse on it; the rule, reason and who/since/until live in the record itself.
+    accepted = 1 if (record.get("project") or {}).get("accepted") else 0
     conn.execute(
-        "INSERT INTO finding (key, title, haste, bad, easy, where_, kind, private, created, updated, record) "
-        "VALUES (?,?,?,?,?,?,?,COALESCE((SELECT private FROM finding WHERE key=?),1),?,?,?) "
+        "INSERT INTO finding (key, title, haste, bad, easy, where_, kind, private, accepted, created, updated, record) "
+        "VALUES (?,?,?,?,?,?,?,COALESCE((SELECT private FROM finding WHERE key=?),1),?,?,?,?) "
         # A fresh put reactivates a finding that had been merged away, so clear merged_into.
         "ON CONFLICT(key) DO UPDATE SET title=excluded.title, haste=excluded.haste, bad=excluded.bad, "
-        "easy=excluded.easy, where_=excluded.where_, kind=excluded.kind, updated=excluded.updated, "
-        "record=excluded.record, merged_into=NULL",
+        "easy=excluded.easy, where_=excluded.where_, kind=excluded.kind, accepted=excluded.accepted, "
+        "updated=excluded.updated, record=excluded.record, merged_into=NULL",
         (key, record["what"]["title"], new_haste, record["scores"]["bad"]["score"], record["scores"]["easy"]["score"],
-         record["triage"]["what"]["where"], record["what"]["kind"], key, created, now,
+         record["triage"]["what"]["where"], record["what"]["kind"], key, accepted, created, now,
          json.dumps(record, separators=(",", ":"))))
     conn.execute(
         "INSERT INTO change (run, key, what, old_haste, new_haste, old) VALUES (?,?,?,?,?,?)",
@@ -202,7 +208,7 @@ def get(conn: sqlite3.Connection, key: str) -> dict[str, Any]:
 
 
 def list_findings(conn: sqlite3.Connection, *, haste: str | None = None,
-                  since: int | None = None) -> dict[str, Any]:
+                  since: int | None = None, accepted: bool | None = None) -> dict[str, Any]:
     """List the findings, most urgent first. With `since`, list only the findings that changed after that
     cursor — for a site that keeps its own copy and pulls new work. The cursor is the change log's run number
     (finding_run.id): one per write, so no two writes share it and a tie can never hide a change. The answer
@@ -210,13 +216,19 @@ def list_findings(conn: sqlite3.Connection, *, haste: str | None = None,
     each with its `merged_into`, so a site learns a bug was folded into another instead of just seeing it
     vanish. A plain list (no `since`) leaves merged keys out, since they are redirects, not live bugs."""
     cursor = conn.execute("SELECT COALESCE(MAX(id), 0) FROM finding_run").fetchone()[0]
-    cols = "key, title, haste, bad, easy, where_, kind, updated, merged_into"
+    cols = "key, title, haste, bad, easy, where_, kind, accepted, updated, merged_into"
     args: list[Any] = []
+    accept_clause = ""
+    if accepted is not None:
+        accept_clause = " AND accepted = ?"
     if since is None:
         sql = f"SELECT {cols} FROM finding WHERE merged_into IS NULL"
         if haste:
             sql += " AND haste = ?"
             args.append(haste)
+        if accepted is not None:
+            sql += accept_clause
+            args.append(1 if accepted else 0)
         rows = conn.execute(sql, args).fetchall()
     else:
         # Everything touched by a run after the cursor: new findings, changed verdicts, and merges (both the
@@ -227,13 +239,16 @@ def list_findings(conn: sqlite3.Connection, *, haste: str | None = None,
         if haste:
             sql += " AND haste = ?"
             args.append(haste)
+        if accepted is not None:
+            sql += accept_clause
+            args.append(1 if accepted else 0)
         rows = conn.execute(sql, args).fetchall()
     # Most urgent first; within one haste band, most recently updated first.
     rows = sorted(rows, key=lambda r: r["updated"], reverse=True)
     rows = sorted(rows, key=lambda r: HASTE_ORDER.get(r["haste"], 9))
     findings = [{"key": r["key"], "title": r["title"], "haste": r["haste"],
                  "bad": r["bad"], "easy": r["easy"], "where": r["where_"], "kind": r["kind"],
-                 "updated": r["updated"], "merged_into": r["merged_into"]} for r in rows]
+                 "accepted": bool(r["accepted"]), "updated": r["updated"], "merged_into": r["merged_into"]} for r in rows]
     return answer.found(LIST, {"findings": findings, "count": len(findings), "cursor": cursor},
                         anything=bool(findings))
 
@@ -300,6 +315,10 @@ def main(argv: list[str] | None = None) -> int:
     p_list.add_argument("--since", type=int, metavar="CURSOR",
                         help="only findings changed after this cursor (the `cursor` from an earlier list); "
                              "includes merged-away keys with their merged_into")
+    p_list.add_argument("--accepted", dest="accepted", action="store_const", const=True, default=None,
+                        help="only findings a project rule accepted and quieted")
+    p_list.add_argument("--not-accepted", dest="accepted", action="store_const", const=False,
+                        help="only findings not accepted by a project rule")
     p_match = sub.add_parser("match")
     p_match.add_argument("db")
     p_match.add_argument("--crash-key", required=True, type=_crash_key, dest="crash_key")
@@ -369,7 +388,7 @@ def _run(args: argparse.Namespace) -> int:
         if args.cmd == "get":
             return _tell(get(conn, args.key))
         if args.cmd == "list":
-            return _tell(list_findings(conn, haste=args.haste, since=args.since))
+            return _tell(list_findings(conn, haste=args.haste, since=args.since, accepted=args.accepted))
         if args.cmd == "history":
             return _tell(history(conn, args.key))
         if args.cmd == "match":
