@@ -28,6 +28,7 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `misread.c` | A program with five functions that Ghidra misreads, for the check of [`check-export`](../../docs/tasks/ghidra-verbose-export.md#see-what-an-export-really-contains) |
 | `caught.cc` | A C++ program with code that runs after an exception, which Ghidra does not read, for the same check |
 | `read_twice.c` | A program with switches whose number GCC reads twice, so that Ghidra can't follow them, for the check of every case in the C of an export |
+| `check_read_twice.py` | Compares each case in the C of that export with the source of `read_twice.c` |
 | `switches.c` | A program with five functions that Ghidra ends at a switch, for the check of the [repair](../../docs/tasks/ghidra-verbose-export.md#functions-that-end-at-a-switch) |
 | `export_sample.py`, `source_sample.py` | Make the small exports and the Git history that the checks and tests read |
 | `__init__.py` | Lets these files and the tests import each other |
