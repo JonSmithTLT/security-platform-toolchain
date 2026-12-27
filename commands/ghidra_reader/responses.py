@@ -1,5 +1,6 @@
 """Typed, transport-independent results for the read-only Ghidra tools."""
 
+import hashlib
 import re
 from copy import deepcopy
 
@@ -51,7 +52,26 @@ for _record in (_PROGRAM, _LOCAL_PROGRAM):
     _record["properties"]["converted"] = {"const": True}
 _ADDRESS = {"type": "string", "pattern": r"^[A-Fa-f0-9]{1,64}(?![\s\S])"}
 _NAME = {"type": "string", "pattern": r"^[A-Za-z_][A-Za-z_0-9]*(?![\s\S])", "maxLength": 128}
-_LABEL = {**_TEXT, "maxLength": 1024}
+MAX_LABEL = 1024
+_LABEL = {**_TEXT, "maxLength": MAX_LABEL}
+_FULL_TEXT = _object(length={"type": "integer", "minimum": MAX_LABEL + 1}, sha256=_SHA256)
+
+
+def _shortened(*keys):
+    """What a row says about its texts that are not whole: how long each one is, and its SHA-256 to compare it."""
+    return {"type": "object", "properties": dict.fromkeys(keys, _FULL_TEXT), "minProperties": 1, "additionalProperties": False}
+
+
+def shorten(row, *keys):
+    """Cut the texts of a row that are too long for an answer, such as C++ names with many templates, and say so in it."""
+    long = {key: row[key] for key in keys if type(row.get(key)) is str and len(row[key]) > MAX_LABEL}
+    if not long:
+        return row
+    return {**row, **{key: text[:MAX_LABEL] for key, text in long.items()},
+            "shortened": {key: {"length": len(text), "sha256": hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()}
+                          for key, text in long.items()}}
+
+
 _DATA_PAGE = _object(offset=_NUMBER, limit={**_POSITIVE, "maximum": 20}, returned=_NUMBER,
                      total=_NUMBER, next_offset={"type": ["integer", "null"], "minimum": 0})
 FIELD_PAGE = 256
@@ -111,7 +131,7 @@ _FIELD = _optional(["name", "offset", "type", "size"], name=_LABEL, offset=_NUMB
                    unnamed={"const": True},
                    view=_object(offset=_NUMBER, size=_NUMBER, members={"type": "integer", "minimum": 2}),
                    bit_offset={"type": ["integer", "null"], "minimum": 0},
-                   bit_size={"type": ["integer", "null"], "minimum": 0}, nested=_NESTED)
+                   bit_size={"type": ["integer", "null"], "minimum": 0}, nested=_NESTED, shortened=_shortened("type"))
 # Every layout record says how many fields the whole layout has and whether
 # this record holds them all. A union's member count is unknown, so it is null.
 LAYOUT_KEYS = ("field_total", "fields_complete")
@@ -127,7 +147,8 @@ _LAYOUT = _optional(["name", "type_path", "size", "alignment", "fields", *LAYOUT
                         _object(fact={"const": "alignment"}, reason={"const": "not_read"})]}})
 _LAYOUT_PAGE = _object(offset=_NUMBER, returned=_NUMBER, total=_NUMBER,
                        next_cursor={"anyOf": [_NULL, {"type": "string", "pattern": _CURSOR}]})
-_DATA = _object(block=_LABEL, address=_ADDRESS, label=_LABEL, type=_LABEL, size=_POSITIVE)
+_DATA = _optional(["block", "address", "label", "type", "size"], block=_LABEL, address=_ADDRESS, label=_LABEL, type=_LABEL,
+                  size=_POSITIVE, shortened=_shortened("block", "label", "type"))
 _PAGES = {"functions": _PAGE, "defined_data": _DATA_PAGE}
 _TOOLS = {
     "repositories": ("repository", _object(repository=_TEXT)),
@@ -291,7 +312,8 @@ def validate_result(tool, result, local=False):
                     or bits != ("bit_size" in field) or (bits and view is None and width is None)
                     or (view is not None and not bits)
                     or (width is not None and (width > 8 * field["size"]
-                                               or not field["type"].endswith(f":{width}")))
+                                               # A type that was shortened has lost its end.
+                                               or "shortened" not in field and not field["type"].endswith(f":{width}")))
                     or (field.get("unnamed") and not generated)
                     # Only a followed structure or union has a next call; the others say why not.
                     or nested.get("reason") not in _NESTED_REASONS[nested["kind"]]
@@ -349,7 +371,8 @@ def advance_blocks(previous, rows):
     """Listing addresses can restart at zero in another block."""
     high = previous.copy()
     for row in rows:
-        block = row["block"]
+        # Two long names can begin alike.
+        block = row["block"], row.get("shortened", {}).get("block", {}).get("sha256")
         address = int(row["address"], 16)
         if (address <= high.get(block, -1)
                 or not all(row[key].isprintable() for key in ("label", "type", "block"))):

@@ -80,6 +80,7 @@ same as in 1.0, which has candidate `0.12.0-dev.1`.
 | What is not known | `unknown` with a `fact` and a `reason`, and `answer` | `gaps` with a `code`, which is the reason in capitals, and `status`: `empty` for `none`, and `unknown` or `partial` with gaps |
 | A list that Ghidra cut short | `truncated` | `partial` with the gap `UPSTREAM_CAP` |
 | `error` | A `message` on some | Always a `message` and `retry` |
+| A label, type or block of over 1,024 characters in `defined_data`, or such a type of a field in `struct_layout` | The whole answer was refused | The text is cut there, `shortened` in the row has its length and SHA-256, and `gaps` has `TEXT_SHORTENED` |
 | A tool that does not exist | Only the text `UNKNOWN_TOOL` | An answer with this code |
 | Tools without MCP | Not available | [`/v1/TOOL`](docs/tasks/ghidra-server.md#ask-from-a-program) on the always-running server |
 

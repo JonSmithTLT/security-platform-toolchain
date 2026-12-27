@@ -61,6 +61,15 @@ the same `data.total`, and that the offset in `next` is the last one plus
 the number of rows. Stop if any check fails. Verify
 the final row count against the total, including an empty first page.
 
+A `label`, `type` or `block` of more than 1,024 characters, as long C++
+names can be, is cut there. The row then has `shortened` with the full
+`length` in characters and the `sha256` of each cut text in UTF-8, so you can
+still tell whether two of them are equal. `gaps` has `TEXT_SHORTENED` with the
+first 20 addresses and the `count` of all, and `status` is `partial`. No row is
+missing for that reason. `struct_layout` does the same for the `type` of a
+field, and `gaps` names the fields. A cut type of a bitfield has lost its
+`:<bits>`, so take the width from `bit_size`.
+
 The reader checks repeated or decreasing numeric addresses separately
 for each block across consecutive pages. Changing the offset out of
 sequence starts a new ordering check. The reader keeps one address

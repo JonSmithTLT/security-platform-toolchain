@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 from copy import deepcopy
 from posixpath import basename
@@ -11,7 +12,9 @@ from unittest.mock import AsyncMock
 import pytest
 from jsonschema import Draft7Validator
 
-from commands.ghidra_reader import responses, routes, service, transport
+import answers as forms
+
+from commands.ghidra_reader import answers, responses, routes, service, transport
 from commands.ghidra_reader.config import ReaderError
 from commands.ghidra_reader.session import Reader
 from commands.ghidra_reader.research_routes import Reply
@@ -297,6 +300,64 @@ def test_malformed_repeated_or_drifting_page_returns_no_rows(change):
                 meter.change = None
                 retry = await reader.dispatch("defined_data", page(handle, 2))
                 assert retry["status"] == "ok" and retry["page"]["next_offset"] is None
+    asyncio.run(run())
+
+
+def test_a_very_long_name_is_shortened_and_takes_no_other_row_with_it():
+    label, kind = "std::map<" + "std::pair<int," * 100, "Holder<" + "x" * 1018   # 1,409 and 1,025 characters
+    blocks = ["b" * 1100 + end for end in "12"]
+
+    def change(result):
+        first, second = result["items"]
+        first.update(label=label, type=kind, block=blocks[0])
+        second.update(address="0ff0", label="l" * 1024, block=blocks[1])   # 1,024 still fit
+
+    async def run():
+        async with Reader(Meter(change), "example", research=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            result = await reader.dispatch("defined_data", page(handle, 2))
+            assert result["status"] == "ok", result
+            full = {"label": label, "type": kind, "block": blocks[0]}
+            first, second = result["records"]
+            assert {key: first[key] for key in full} == {key: text[:1024] for key, text in full.items()}
+            assert first["shortened"] == {key: {"length": len(text), "sha256": hashlib.sha256(text.encode()).hexdigest()}
+                                          for key, text in full.items()}
+            # Blocks that begin alike stay two blocks, so the second address may be lower.
+            assert second["label"] == "l" * 1024 and second["block"] == first["block"] and list(second["shortened"]) == ["block"]
+            told = forms.check(answers.told("defined_data", page(handle, 2), result))
+            assert told["status"] == "partial" and told["data"]["rows"] == [first, second]
+            gap, = told["gaps"]
+            assert (gap["code"], gap["count"], gap["at"]) == ("TEXT_SHORTENED", 2, [first["address"], "0ff0"])
+            # A page without such a name says nothing of it.
+            plain = await reader.dispatch("defined_data", page(handle))
+            assert answers.told("defined_data", page(handle), plain)["gaps"] == []
+            assert not any("shortened" in row for row in plain["records"])
+    asyncio.run(run())
+
+
+def test_a_field_with_a_very_long_type_is_shortened():
+    kind = "Holder<" + "x" * 2000
+
+    def change(result):
+        result["fields"][0].update(type="word2 *")   # nested looks up no pointer
+        result["fields"][1].update(type=kind)
+
+    async def run():
+        nonlocal kind
+        async with Reader(Meter(change), "example", research=True) as reader:
+            handle = await open_saved(reader, FIRST)
+            for more in ({}, {"nested": True}):
+                result = await reader.dispatch("struct_layout", layout(handle) | more)
+                row, column = result["records"][0]["fields"]
+                assert "shortened" not in row and column["type"] == kind[:1024]
+                assert column["shortened"] == {"type": {"length": 2007, "sha256": hashlib.sha256(kind.encode()).hexdigest()}}
+                gap, = forms.check(answers.told("struct_layout", layout(handle), result))["gaps"]
+                assert (gap["code"], gap["at"]) == ("TEXT_SHORTENED", ["column"])
+            # A bitfield keeps its width, which is at the end of the whole type.
+            kind = "Holder<" + "x" * 2000 + ":3"
+            result = await reader.dispatch("struct_layout", layout(handle))
+            column = result["records"][0]["fields"][1]
+            assert (column["type"], column["bit_size"], column["shortened"]["type"]["length"]) == (kind[:1024], 3, 2009)
     asyncio.run(run())
 
 
