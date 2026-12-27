@@ -1,0 +1,123 @@
+"""One reader for every answer of SPT, written from docs/tasks/answers.md alone.
+
+It knows no server, no command and no `data_schema`: a rule for one product here would mean that the form is not one form.
+The tests and the checks in the real images read every answer with it, so an answer that needs more than the guide says fails.
+"""
+
+import json
+from dataclasses import dataclass, field
+
+KEYS = {"schema", "data_schema", "status", "gaps", "next", "data", "error"}
+WITH_ANSWER = {"ok", "partial", "empty", "unknown"}
+
+
+class Unreadable(ValueError):
+    """An answer that is not as the guide says."""
+
+
+@dataclass
+class Reading:
+    status: str
+    holds: str | None                                      # what `data` is, such as spt.search/1
+    data: dict | None
+    lacks: dict = field(default_factory=dict)              # the code of each gap, with its count, or None if nobody counted
+    failed: str | None = None                              # the code of the error
+    retry: str | None = None
+    next: dict | None = None
+    progress: tuple | None = None                          # step, done, total, percent
+    exit_code: int | None = None                           # of a job
+    text: str = ""                                         # for a person
+
+    @property
+    def is_none(self):
+        """Nothing is there. `unknown` must not be read like this."""
+        return self.status == "empty"
+
+
+def need(condition, what):
+    if not condition:
+        raise Unreadable(what)
+
+
+def words(value):
+    return isinstance(value, str) and value.strip()
+
+
+def whole(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def read(answer):
+    """What an answer says. `answer` is the object, or its text."""
+    if isinstance(answer, (str, bytes)):
+        answer = json.loads(answer)
+    need(isinstance(answer, dict) and answer.keys() == KEYS, f"not the seven keys: {sorted(answer) if isinstance(answer, dict) else type(answer)}")
+    need(answer["schema"] == "spt.answer/1", f"another form: {answer['schema']!r}")
+    status, gaps, data, error, after = (answer[key] for key in ("status", "gaps", "data", "error", "next"))
+    need(status in WITH_ANSWER | {"running", "error"}, f"another status: {status!r}")
+    need(data is None or isinstance(data, dict), "data is no object")
+    need(after is None or isinstance(after, dict) and after, "next is no arguments")
+    need(isinstance(gaps, list), "gaps is no list")
+    read_as = Reading(status, answer["data_schema"], data, next=after)
+
+    if status in ("ok", "empty", "running"):
+        need(not gaps, f"{status} with gaps")
+    if status in ("partial", "unknown"):
+        need(gaps, f"{status} without gaps")
+    if status != "error":
+        need(data is not None and words(answer["data_schema"]), f"{status} without data, or without its data_schema")
+    need((status == "error") == (error is not None), "status and error do not agree")
+
+    for gap in gaps:
+        need(words(gap.get("code")) and words(gap.get("message")), f"a gap without a code or a message: {gap}")
+        places, count = gap.get("at", []), gap.get("count")
+        need(isinstance(places, list) and len(places) <= 20 and all(map(words, places)), f"at of {gap['code']}")
+        need(count is None or whole(count) and count >= max(1, len(places)), f"count of {gap['code']}")
+        known = read_as.lacks.get(gap["code"], 0)
+        read_as.lacks[gap["code"]] = None if count is None or known is None else known + count
+    if error is not None:
+        need(words(error.get("code")) and words(error.get("message")) and error.get("retry") in ("same", "restart", "no"), f"error: {error}")
+        read_as.failed, read_as.retry = error["code"], error["retry"]
+    if status == "running":
+        step = data.get("progress")
+        need(isinstance(step, dict) and words(step.get("text")) and {"done", "total", "percent"} <= step.keys(), f"running without its progress: {step}")
+        done, total, percent = step["done"], step["total"], step["percent"]
+        need(percent is None or 0 <= percent <= 100 and (total is None or done is not None), f"progress: {step}")
+        read_as.progress = step["text"], done, total, percent
+    job = (data or {}).get("job")
+    if isinstance(job, dict) and "exit_code" in job:
+        need(whole(job["exit_code"]), "a job without its exit code")
+        read_as.exit_code = job["exit_code"]
+
+    if error:
+        read_as.text = f"failed: {error['code']}, {error['message']}"
+    else:
+        read_as.text = status + (", but: " + " ".join(gap["message"] for gap in gaps) if gaps else "") + (" There is another page." if after else "")
+    return read_as
+
+
+def pages(ask, arguments, limit=1000):
+    """Every page of an answer. `ask` takes arguments and gives an answer. Each `next` is sent as it is.
+
+    Work that goes on gives all rows again, so its earlier pages are dropped."""
+    found = []
+    for _ in range(limit):
+        page = read(ask(arguments))
+        found.append(page)
+        if page.next is None:
+            return found
+        if (page.data or {}).get("unfinished") is True and "cursor" not in page.next:
+            found.clear()
+        need(page.next != arguments, "next asks for the same page again")
+        arguments = page.next
+    raise Unreadable(f"no last page after {limit}")
+
+
+def options(after):
+    """The arguments in `next` as the options of a command: true is the option alone, and a list is the option once for each item."""
+    out = []
+    for name, value in after.items():
+        option = "--" + name.replace("_", "-")
+        for item in value if isinstance(value, list) else [value]:
+            out += [option] if item is True else [] if item is False or item is None else [f"{option}={item}"]
+    return out

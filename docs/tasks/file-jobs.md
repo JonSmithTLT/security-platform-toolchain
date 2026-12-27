@@ -29,7 +29,7 @@ Obtain the sender's JSON receipt independently. Set `media` to the
 absolute transfer directory and `receipt` to the trusted receipt's
 absolute path outside it. **Before using this transferred guide**,
 compare `sha256sum "$media/START-HERE.md"` against the sender's
-`result.start_sha256`. Stop on any difference. Keep the printed
+`data.start_sha256`. Stop on any difference. Keep the printed
 private directory path.
 
 ```bash
@@ -41,7 +41,7 @@ install -m 0600 "${receipt:?}" "$tools/receipt.json"
 install -m 0600 "${media:?}/spt" "$tools/spt"
 install -m 0600 "$media/START-HERE.md" "$tools/START-HERE.md"
 trusted() {
-    jq -er ".result.$1 | select(test(\"^[0-9a-f]{64}$\"))" "$tools/receipt.json"
+    jq -er ".data.$1 | select(test(\"^[0-9a-f]{64}$\"))" "$tools/receipt.json"
 }
 catalog_sha=$(trusted sha256)
 launcher_sha=$(trusted launcher_sha256)
@@ -73,12 +73,12 @@ These steps require no access to a Python package index.
 
 ```bash
 plan=$(jq -er --slurpfile approved "$tools/receipt.json" '
-    .result | select(.proposed.reporting and .proposed["job-output"] and
-        (.proposed | to_entries | all(.value.sha256 == $approved[0].result.component_sha256[.key])))
+    .data | select(.proposed.reporting and .proposed["job-output"] and
+        (.proposed | to_entries | all(.value.sha256 == $approved[0].data.component_sha256[.key])))
     | .plan_sha256' "$tools/preview.json")
 "${spt[@]}" "${request[@]}" --apply "$plan" | tee "$tools/applied.json"
 "${spt[@]}" status --root "$root" --json > "$tools/selection.json"
-deps=$(jq -er '.result.active.reporting | select(.version==4) | .path' "$tools/selection.json")
+deps=$(jq -er '.data.active.reporting | select(.version==5) | .path' "$tools/selection.json")
 profile_sha=$(trusted profile_sha256)
 printf '%s  %s\n' "$profile_sha" "$deps/profile/wheel-profile.json" | sha256sum --strict --check -
 python3.12 -I -m venv "$tools/env"
@@ -92,7 +92,7 @@ pip=("$tools/env/bin/python" -I -m pip --isolated --disable-pip-version-check --
 
 Disconnect the media. In a fresh Bash session set `tools` to the
 saved absolute path. It retains `START-HERE.md`. Check its hash against
-the receipt's `result.start_sha256` before following it offline.
+the receipt's `data.start_sha256` before following it offline.
 Keep this directory, its original receipt and
 your inputs and data private. Repeat these checks after any change.
 
@@ -102,11 +102,11 @@ umask 077
 root="${tools:?}/components"
 receipt="$tools/receipt.json"
 launcher="$tools/spt"
-launcher_sha=$(jq -er '.result.launcher_sha256 | select(test("^[0-9a-f]{64}$"))' "$receipt")
-runner_sha=$(jq -er '.result.runner_sha256 | select(test("^[0-9a-f]{64}$"))' "$receipt")
+launcher_sha=$(jq -er '.data.launcher_sha256 | select(test("^[0-9a-f]{64}$"))' "$receipt")
+runner_sha=$(jq -er '.data.runner_sha256 | select(test("^[0-9a-f]{64}$"))' "$receipt")
 printf '%s  %s\n' "$launcher_sha" "$launcher" | sha256sum --strict --check -
 spt=(python3.12 -I "$launcher")
-common=$(jq -er '.result.active["job-output"].path | select(type=="string")' "$tools/applied.json")
+common=$(jq -er '.data.active["job-output"].path | select(type=="string")' "$tools/applied.json")
 runner="$common/scripts/file_jobs.py"
 printf '%s  %s\n' "$runner_sha" "$runner" | sha256sum --strict --check -
 jobs=("$tools/env/bin/python" -I -B "$runner" --root "$root" --launcher "$launcher" --receipt "$receipt")
@@ -178,7 +178,7 @@ receipt. Stop if the proposal changes anything else.
 added_receipt="$receipt"
 if [[ -f "$tools/added.json" ]]; then added_receipt="$tools/added.json"; fi
 catalog_sha=$(jq -er --slurpfile old "$receipt" '
-    select(.status=="ok") | .result | $old[0].result as $before |
+    select(.status=="ok") | .data | $old[0].data as $before |
     select(.kind=="file-jobs" and .launcher_sha256==$before.launcher_sha256 and
            .runner_sha256==$before.runner_sha256 and .profile_sha256==$before.profile_sha256 and
            .component_sha256.reporting==$before.component_sha256.reporting and
@@ -193,9 +193,9 @@ applying it. An earlier plan cannot authorize a different selection.
 
 ```bash
 plan=$(jq -er --slurpfile approved "$added_receipt" '
-    .result | select(.changes=={"file-inventory":[null,6]}) | .proposed as $items |
+    .data | select(.changes=={"file-inventory":[null,7]}) | .proposed as $items |
     select(["reporting","job-output","file-inventory"] |
-        all($items[.].sha256 == $approved[0].result.component_sha256[.])) |
+        all($items[.].sha256 == $approved[0].data.component_sha256[.])) |
     .plan_sha256' "$tools/add.json")
 "${spt[@]}" "${add[@]}" --apply "$plan"
 added_jobs=("$tools/env/bin/python" -I -B "$runner" --root "$root" --launcher "$launcher" --receipt "$added_receipt")
@@ -209,13 +209,13 @@ mismatched digest or stale plan. If interrupted, inspect `spt status`
 before reviewing a fresh plan. To undo this last selection, pause work
 and review `"${spt[@]}" rollback --root "$root" --json`. Compare
 the proposed paths to the saved prior selection. Only after approval
-repeat with `--apply` and that preview's `result.plan_sha256`. Return
+repeat with `--apply` and that preview's `data.plan_sha256`. Return
 using the prior receipt and compatible environment. Rollback affects one
 component selection. Environments and jobs retain their own state.
 
 ## Upgrade an earlier installation
 
-This delivery has `reporting` 4 and `job-output` 6, so every file job and the
+This delivery has `reporting` 5 and `job-output` 7, so every file job and the
 launcher change together. Deliveries with `reporting` 1 also have wheels and an
 environment for CPython 3.11, not 3.12. Install the new delivery beside the old
 one. Do not update the old root.
@@ -284,10 +284,10 @@ roles=(report-convert source-diff report-directory file-inventory)
         --select "${roles[@]}" > "${receipt:?}"
 )
 jq -e --argjson count "${#roles[@]}" '
-    .status=="ok" and (.result.component_sha256 | length)==($count+2)' "$receipt"
+    .status=="ok" and (.data.component_sha256 | length)==($count+2)' "$receipt"
 ```
 
-Compare `result.component_sha256.reporting` with any earlier approved
+Compare `data.component_sha256.reporting` with any earlier approved
 reporting installation before reuse. Preserve exact bytes and version
 numbers. Assign a new component revision before distributing changed
 materials. A task and its prerequisites must name each other's new revisions. Retain the original source, licenses, receipt and any required

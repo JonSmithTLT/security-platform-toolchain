@@ -16,14 +16,13 @@ These answer in this form now:
 | [File jobs](file-jobs.md) | `convert`, `diff`, `validate`, `inventory` and `verify`: the same, and `data.files` on the line names the report and its manifest. Also `list` and `check` |
 | The progress of an export or analysis | The [heartbeat](ghidra-verbose-export.md#heartbeat): `heartbeat.json`, and the lines on standard error |
 | The progress of fuzzing, replays and triage | [`heartbeat.json`](qa-rocky8.md#progress-for-a-program), and the lines of `--heartbeat-file` |
+| `spt status --json` and the other [install commands](component-setup.md#scripted-use), and `file_job_pack.py` | What is installed, what a delivery offers, and the plan before a change |
+| [`check_runtime_mounts.py`](linux-container-access.md), and the checks of a [frontend](frontend-build.md) and a [browser](frontend-browser-smoke.md) | Whether they passed |
 | [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
 | [`spt replace-ghidra --json`](ghidra-replace.md#read-the-result) | The new image, and which of its parts work |
 | [`spt reachability --json`](reachability.md) | Whether a real program has the same crash as the fuzzing run |
 | The health of every server | `/v1/health`, the tool `server_status` and [`spt servers --json`](server-status.md) |
 | A request that a server refuses | Every address, such as one without the right token |
-
-Two programs that only install and pack have an older form, with `status`, `result` and `error`:
-`spt` itself, except where the table names it, and `file_job_pack.py`. A receipt keeps its form, because it is compared by checksum.
 
 ## The seven keys
 
@@ -139,6 +138,12 @@ the seven keys. The tests check the real answers against them.
 | `spt.installed-tools/1` | `doctor` of `qa-native` and `qa-protocol` |
 | `spt.server-health/2` | `/v1/health`, `server_status` |
 | `spt.servers/1` | `spt servers --json` |
+| `spt.installed-tasks/1` | `spt status --json`, and `init`, `update` and `rollback` with `--apply` |
+| `spt.task-choices/1` | `spt tasks --json`, and `init` and `update` without `--select` |
+| `spt.task-plan/1` | `spt init`, `update` and `rollback` before `--apply` |
+| `spt.task-delivery/1` | `spt pack --json` and `file_job_pack.py`. The receipt of a delivery is this answer |
+| `spt.file-access/1`, `spt.frontend-check/1`, `spt.browser-check/1` | `check_runtime_mounts.py`, `qualify_frontend.py`, and `run.cjs` of the browser check |
+| `spt.snapshot/1` | `common/spt_export.py`, for the [draft export](../contributing/evidence-export.md) |
 | `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |
 | `spt.ghidra-replacement/1` | `spt replace-ghidra --json` |
 | `spt.reachability/2` | `spt reachability --json` |
@@ -171,7 +176,6 @@ experimental. New ones can come any time, such as an option, a field or a file.
 | Files of a job | The [places](../../common/artifact-layout.md) and fields of `job-report.json`, `heartbeat.json`, `manifest.json`, `artifact-manifest.json` and `tool-result.json`, and, in `normalized/`, of the SARIF files and of those that have a form in [`schemas/`](../../schemas/) |
 | [`export-verbose`](ghidra-verbose-export.md) | The command with its options, its answer and its heartbeat. Not the files of the export, see below |
 | The list of [`inventory`](file-inventory.md) | `verify` of any SPT 2 reads an `inventory.jsonl` of an earlier one |
-| The commands of `spt` for file jobs, such as `spt status`, and `file_job_pack.py` | The older form of their JSON, with `status`, `result` and `error` |
 | [Crash keys](crash-key.md) | A key keeps its meaning. Another way to make keys gets another name, such as `sptCrashKey/v2` |
 
 These can change in any version, so do not build on them:

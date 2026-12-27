@@ -147,9 +147,9 @@ def main():
     except (RuntimeError, OSError) as exc:
         code, message = "IO_ERROR", f"Check source files, space and atomic publication support. {exc}"
     else:
-        print(json.dumps({"status": "ok", "result": result, "error": None}))
+        print(json.dumps(spt.answer(result)))
         return 0
-    print(json.dumps({"status": "error", "result": None, "error": {"code": code, "message": message}}))
+    print(json.dumps(spt.answer(error=(code, message))))
     return 1
 
 

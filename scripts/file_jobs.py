@@ -81,7 +81,7 @@ def installed(options):
     require(all((options.root, options.launcher, options.receipt)),
             "Use --root, --launcher and the independent --receipt together.", "USAGE")
     receipt = load(options.receipt)
-    trusted = receipt["result"]
+    trusted = receipt["data"]
     require(receipt["status"] == "ok" and trusted["kind"] == "file-jobs"
             and options.launcher.is_file() and not options.launcher.is_symlink()
             and sha(options.launcher) == trusted["launcher_sha256"]

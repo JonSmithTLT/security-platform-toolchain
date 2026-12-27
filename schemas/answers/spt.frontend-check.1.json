@@ -1,0 +1,64 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of qualify_frontend.py",
+  "type": "object",
+  "required": [
+    "engine",
+    "uid",
+    "gid",
+    "build",
+    "browser"
+  ],
+  "properties": {
+    "engine": {
+      "enum": [
+        "docker",
+        "podman"
+      ]
+    },
+    "uid": {
+      "type": "integer"
+    },
+    "gid": {
+      "type": "integer"
+    },
+    "build": {
+      "type": "object",
+      "required": [
+        "tests",
+        "stamp"
+      ],
+      "properties": {
+        "tests": {
+          "type": "integer"
+        },
+        "stamp": {
+          "type": "string"
+        }
+      },
+      "description": "What build.json has: versions, checksums and times"
+    },
+    "browser": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "ok",
+            "unavailable"
+          ]
+        },
+        "views": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Each page that the browser saw"
+        }
+      },
+      "description": "unavailable: no image was given with --browser"
+    }
+  }
+}

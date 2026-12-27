@@ -25,7 +25,7 @@ function loadRunner() {
       throw new Error();
     }
     if (typeof expected !== "string" || !expected || version !== expected || require(core).version !== expected) {
-      throw new CheckError("runner_mismatch", "Check the selected Playwright and playwright-core versions.");
+      throw new CheckError("RUNNER_MISMATCH", "Check the selected Playwright and playwright-core versions.");
     }
     const entry = require.resolve(client);
     if (!fs.realpathSync(entry).startsWith(modules) ||
@@ -36,7 +36,7 @@ function loadRunner() {
     return { chromium: require(entry).chromium, version, browserVersion };
   } catch (error) {
     if (error instanceof CheckError) throw error;
-    throw new CheckError("missing_runner", "Set SPT_PLAYWRIGHT_DIR to the absolute project directory containing the staged node_modules.");
+    throw new CheckError("MISSING_RUNNER", "Set SPT_PLAYWRIGHT_DIR to the absolute project directory containing the staged node_modules.");
   }
 }
 
@@ -68,42 +68,42 @@ async function exercise(browser, stale) {
     const identity = await details.getAttribute("data-release-id");
     const text = await details.innerText();
     const selected = await release.inputValue();
-    if (requests) throw new CheckError("unexpected_request", "The fixture attempted a network request.");
+    if (requests) throw new CheckError("UNEXPECTED_REQUEST", "The fixture attempted a network request.");
     const previous = verified.at(-1);
     if (selected === item.id && previous && identity === previous.id && text === previous.text) {
-      throw new CheckError("stale_release", "The completed update still shows the previous release and build.");
+      throw new CheckError("STALE_RELEASE", "The completed update still shows the previous release and build.");
     }
     if (selected !== item.id || identity !== item.id || text !== item.label + " / build " + item.build) {
-      throw new CheckError("interaction_failed", "The selected release, returned ID and visible build must agree.");
+      throw new CheckError("INTERACTION_FAILED", "The selected release, returned ID and visible build must agree.");
     }
     verified.push({ id: identity, text });
   }
-  if (requests) throw new CheckError("unexpected_request", "The fixture attempted a network request.");
+  if (requests) throw new CheckError("UNEXPECTED_REQUEST", "The fixture attempted a network request.");
   return verified;
 }
 
 async function run(args) {
   if (args.length > 1 || (args.length && args[0] !== "--stale")) {
-    throw new CheckError("usage", "Usage: node examples/frontend-browser-smoke/run.cjs [--stale]");
+    throw new CheckError("USAGE", "Usage: node examples/frontend-browser-smoke/run.cjs [--stale]");
   }
   const executablePath = process.env.SPT_CHROMIUM_PATH || "";
   try {
     if (!path.isAbsolute(executablePath) || !fs.statSync(executablePath).isFile()) throw new Error();
     fs.accessSync(executablePath, fs.constants.X_OK);
   } catch {
-    throw new CheckError("missing_browser", "Set SPT_CHROMIUM_PATH to an absolute, executable Chromium file supplied offline.");
+    throw new CheckError("MISSING_BROWSER", "Set SPT_CHROMIUM_PATH to an absolute, executable Chromium file supplied offline.");
   }
   const runner = loadRunner();
   let browser;
   try {
     browser = await runner.chromium.launch({ executablePath, headless: true, timeout: 15000 });
   } catch {
-    throw new CheckError("launch_failed", "Check Chromium's shared libraries, user permissions and writable temporary directory.");
+    throw new CheckError("LAUNCH_FAILED", "Check Chromium's shared libraries, user permissions and writable temporary directory.");
   }
   try {
     const chromium = browser.version();
     if (chromium !== runner.browserVersion) {
-      throw new CheckError("browser_mismatch", `Expected Chromium ${runner.browserVersion}, launched ${chromium}.`);
+      throw new CheckError("BROWSER_MISMATCH", `Expected Chromium ${runner.browserVersion}, launched ${chromium}.`);
     }
     const releases = await exercise(browser, args[0] === "--stale");
     return { playwright: runner.version, chromium, releases };
@@ -112,12 +112,17 @@ async function run(args) {
   }
 }
 
+// The one form of every SPT answer.
+const answer = (data, error) => JSON.stringify({
+  schema: "spt.answer/1", data_schema: data && "spt.browser-check/1", status: error ? "error" : "ok", gaps: [], next: null, data, error,
+});
+
 run(process.argv.slice(2)).then(
-  result => console.log(JSON.stringify({ status: "ok", result, error: null })),
+  result => console.log(answer(result, null)),
   failure => {
     const { code, message } = failure instanceof CheckError
-      ? failure : new CheckError("interaction_failed", "Check the fixture and its completion marker.");
-    console.log(JSON.stringify({ status: "error", result: null, error: { code, message } }));
-    process.exitCode = code === "usage" ? 2 : 1;
+      ? failure : new CheckError("INTERACTION_FAILED", "Check the fixture and its completion marker.");
+    console.log(answer(null, { code, message, retry: "no" }));
+    process.exitCode = code === "USAGE" ? 2 : 1;
   },
 );

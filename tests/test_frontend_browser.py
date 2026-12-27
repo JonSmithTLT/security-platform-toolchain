@@ -6,6 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import answers
 import pytest
 
 
@@ -31,23 +32,23 @@ def invoke(node, *args, env=None, exit_code=1, script=CHECK):
         text=True, timeout=60, stdin=subprocess.DEVNULL,
     )
     assert process.returncode == exit_code, process.stdout
-    response = json.loads(process.stdout)
+    response = answers.check(json.loads(process.stdout))
     if exit_code:
-        assert response["status"] == "error" and response["result"] is None
+        assert response["status"] == "error" and response["data"] is None
         assert response["error"]["message"]
         return response["error"]["code"]
     assert response["status"] == "ok" and response["error"] is None
-    return response["result"]
+    return response["data"]
 
 
 def test_browser_must_be_selected_explicitly(node, tmp_path):
     env = {"PATH": os.defpath}
-    assert invoke(node, "--unknown", env=env, exit_code=2) == "usage"
-    assert invoke(node, env=env) == "missing_browser"
+    assert invoke(node, "--unknown", env=env, exit_code=2) == "USAGE"
+    assert invoke(node, env=env) == "MISSING_BROWSER"
     env["SPT_CHROMIUM_PATH"] = str(tmp_path)
-    assert invoke(node, env=env) == "missing_browser"
+    assert invoke(node, env=env) == "MISSING_BROWSER"
     env["SPT_CHROMIUM_PATH"] = node
-    assert invoke(node, env=env) == "missing_runner"
+    assert invoke(node, env=env) == "MISSING_RUNNER"
 
 
 @pytest.mark.parametrize("different", ["playwright", "playwright-core", "override"])
@@ -61,7 +62,7 @@ def test_reject_mismatched_runner_before_loading_code(node, tmp_path, different)
     env = {"PATH": os.defpath, "SPT_CHROMIUM_PATH": node, "SPT_PLAYWRIGHT_DIR": str(tmp_path)}
     if different == "override":
         env["SPT_PLAYWRIGHT_VERSION"] = "0.0.0"
-    assert invoke(node, env=env) == "runner_mismatch"
+    assert invoke(node, env=env) == "RUNNER_MISMATCH"
 
 
 def test_reject_unstaged_parent_dependency(node, tmp_path):
@@ -74,7 +75,7 @@ def test_reject_unstaged_parent_dependency(node, tmp_path):
     (external / "browsers.json").write_text(json.dumps({"browsers": [{"name": "chromium", "browserVersion": "1"}]}))
     (client / "index.js").write_text("console.log('unexpected client import');")
     env = {"PATH": os.defpath, "SPT_CHROMIUM_PATH": node, "SPT_PLAYWRIGHT_DIR": str(root)}
-    assert invoke(node, env=env) == "missing_runner"
+    assert invoke(node, env=env) == "MISSING_RUNNER"
 
 
 @pytest.mark.skipif(not LIVE, reason="Set SPT_RUN_BROWSER=1 with a staged runner and browser")
@@ -86,7 +87,7 @@ def test_real_browser_detects_stale_release(node):
         {"id": "compass-18", "text": "Compass 1.8 / build 41"},
         {"id": "gauge-18", "text": "Gauge 1.8 / build 73"},
     ]
-    assert invoke(node, "--stale") == "stale_release"
+    assert invoke(node, "--stale") == "STALE_RELEASE"
 
 
 @pytest.mark.skipif(not LIVE, reason="Set SPT_RUN_BROWSER=1 with a staged runner and browser")
@@ -102,7 +103,7 @@ def test_blank_completed_result_cannot_pass_the_stale_control(node, tmp_path):
     lock.parent.mkdir(parents=True)
     shutil.copyfile(LOCK, lock)
     script.with_name("release.html").write_text(fixture.replace(marker, blank + "\n      " + marker), encoding="utf-8")
-    assert invoke(node, "--stale", script=script) == "interaction_failed"
+    assert invoke(node, "--stale", script=script) == "INTERACTION_FAILED"
 
 
 def test_linked_client_checks_its_own_core_version(node, tmp_path):
@@ -115,4 +116,4 @@ def test_linked_client_checks_its_own_core_version(node, tmp_path):
         (package / "package.json").write_text(json.dumps({"version": version}))
     (modules / "playwright").symlink_to(client, target_is_directory=True)
     env = {"PATH": os.defpath, "SPT_CHROMIUM_PATH": node, "SPT_PLAYWRIGHT_DIR": str(tmp_path)}
-    assert invoke(node, env=env) == "runner_mismatch"
+    assert invoke(node, env=env) == "RUNNER_MISMATCH"

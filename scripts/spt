@@ -79,10 +79,27 @@ PROGRAMS = {
 }
 
 
+# What `data` of an answer holds. The interactive "cancelled" never comes with --json.
+FORMS = {"active": "spt.installed-tasks/1", "tasks": "spt.task-choices/1", "available": "spt.task-choices/1",
+         "plan": "spt.task-plan/1", "packed": "spt.task-delivery/1", "file-jobs": "spt.task-delivery/1"}
+
+
 class Problem(Exception):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
+
+
+def answer(result=None, error=None):
+    """The one form of every SPT answer, as commands/answer.py makes it. This file travels alone, so it cannot import that one."""
+    if error is not None:
+        code, message = error
+        retry = {"BUSY": "same", "STALE_PLAN": "restart"}.get(code, "no")
+        status, form, error = "error", None, {"code": code, "message": message, "retry": retry}
+    else:
+        nothing = result["kind"] in ("active", "tasks", "available") and not (result.get("active") or result.get("available"))
+        status, form = "empty" if nothing else "ok", FORMS[result["kind"]]
+    return {"schema": "spt.answer/1", "data_schema": form, "status": status, "gaps": [], "next": None, "data": result, "error": error}
 
 
 def require(condition, code="INVALID_CATALOG", message=BAD):
@@ -821,12 +838,12 @@ def main():
         message = f"Check paths, permissions and capacity, then run status. ({type(exc).__name__})"
     else:
         if args.json:
-            print(json.dumps({"status": "ok", "result": result, "error": None}))
+            print(json.dumps(answer(result)))
         else:
             display(result)
         return 0
     if "--json" in sys.argv[1:]:
-        print(json.dumps({"status": "error", "result": None, "error": {"code": code, "message": message}}))
+        print(json.dumps(answer(error=(code, message))))
     else:
         print(f"{code}  {message}", file=sys.stderr)
     return 1

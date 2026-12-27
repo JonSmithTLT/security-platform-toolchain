@@ -58,8 +58,10 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | Warnings of Grype and Syft, settings that they find in the target, and archives that nobody opened | Only in the log | In `gaps`: `TOOL_WARNED`, `SETTINGS_IN_TARGET` and `ARCHIVES_NOT_OPENED` |
 | Standard output of a scan, if it is no terminal | The table of Grype or Syft | The same answer as one line. The table is on standard error and in the log |
 | Standard output of `file_jobs.py` | `status`, `result`, `error` | The seven keys. The paths in `result` or `error` are in `data.files`, and those of `list` and `check` in `data` |
-| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 16, `job-output` 6 and `reporting` 4 |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 9, `report-directory` 16, `reporting` 4, and the others 6. `spt update` offers them |
+| `spt status --json` and the other install commands, and the receipt of `file_job_pack.py` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data`. `status` is `empty` if nothing is installed or offered |
+| `check_runtime_mounts.py`, `qualify_frontend.py`, `examples/frontend-browser-smoke/run.cjs` and `common/spt_export.py` | `status`, `result`, `error` | The seven keys, and codes in capitals, such as `MISSING_BROWSER` |
+| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 17, `job-output` 7 and `reporting` 5 |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 10, `report-directory` 17, `reporting` 5, and the others 7. `spt update` offers them |
 | Files of an export | JSON | The same, and also `export.sqlite` with its checksum. `--no-sqlite` leaves them out |
 
 HTTP status codes and the other exit codes are as before.

@@ -144,6 +144,12 @@ def check_browser(engine, image, output, receipt):
     return {"status": "ok", **result}
 
 
+def answer(data=None, error=None):
+    """The one form of every SPT answer, as in commands/answer.py. The receiver has only this file."""
+    return {"schema": "spt.answer/1", "data_schema": "spt.frontend-check/1", "status": "error" if error else "ok",
+            "gaps": [], "next": None, "data": data, "error": error}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", choices=("docker", "podman"), required=True)
@@ -171,9 +177,10 @@ def main():
         result = dict(engine=args.engine, uid=os.getuid(), gid=os.getgid(), build=receipt, browser=browser)
     except (OSError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as err:
         code = str(err) if type(err) is ValueError and re.fullmatch("[a-z_]+", str(err)) else "check_prerequisites"
-        print(json.dumps({"status": "error", "result": None, "error": {"stage": phase, "code": code}}))
+        print(json.dumps(answer(error={"code": code.upper(), "message": f"The check stopped at the stage {phase}. The guide says what each code means.",
+                                       "retry": "no", "stage": phase})))
         return 1
-    print(json.dumps({"status": "ok", "result": result, "error": None}))
+    print(json.dumps(answer(result)))
     return 0
 
 
