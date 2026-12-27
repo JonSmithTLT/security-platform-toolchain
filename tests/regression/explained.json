@@ -1,0 +1,20 @@
+[
+ {"question": "ghidra-export-large: redis/c-code", "varies": " geohashDecode ", "why": "Ghidra writes the C of this function in one of two forms, also when one version runs twice"},
+ {"question": "build: compilers", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "lost": 1, "why": "Git comes with the shared base image. The compilers are the same", "named_in": "MIGRATING-2.0.md, Building images"},
+ {"question": "build: preset/*", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "why": "Every job that failed has an error code now. In 1.0, builds had none", "named_in": "MIGRATING-2.0.md, One form for all answers"},
+ {"question": "images: ghidra-reader/commands", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "lost": 4, "why": "Python 3.11 is gone, and the tools of the shared base came in", "named_in": "MIGRATING-2.0.md"},
+ {"question": "images: ghidra-reader/package*", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "lost": 7, "why": "Python 3.11 is gone, and the packages of the shared base came in", "named_in": "MIGRATING-2.0.md"},
+ {"question": "images: qa-protocol/commands", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "lost": 4, "why": "Python 3.11 is gone, and the tools of the shared base came in", "named_in": "MIGRATING-2.0.md"},
+ {"question": "images: qa-protocol/package*", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "lost": 7, "why": "Python 3.11 is gone, and the packages of the shared base came in", "named_in": "MIGRATING-2.0.md"},
+ {"question": "images: */commands", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "why": "All images have the tools of the shared base now", "named_in": "MIGRATING-2.0.md, Building images"},
+ {"question": "images: */package*", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "why": "All images have the packages of the shared base now", "named_in": "MIGRATING-2.0.md, Building images"},
+ {"question": "images: frontend-node-toolchain/start", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "why": "The base names the user root. Without a name it was root too", "named_in": "MIGRATING-2.0.md, Building images"},
+ {"question": "images: tools-base/start", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "why": "VOLUME /artifacts is gone", "named_in": "MIGRATING-2.0.md"},
+ {"question": "ghidra-export: mosquitto/global-access", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "lost": 71, "why": "Texts and constant tables of programs linked on Rocky Linux 8 are listed. A function that a row had by its address alone can now have a better kind, and two addresses that looked certain are one of several", "named_in": "docs/releases/v2.0.0-rc.1.md, Better than in 1.0"},
+ {"question": "ghidra-export: mosquitto-stripped/global-access", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "lost": 3, "why": "Texts and constant tables of programs linked on Rocky Linux 8 are listed. A function that a row had by its address alone can now have a better kind, and two addresses that looked certain are one of several", "named_in": "docs/releases/v2.0.0-rc.1.md, Better than in 1.0"},
+ {"question": "ghidra-export: mosquitto*/check", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "why": "The export marks a function whose switch the C may not have right. This one is right: Ghidra wrote the last case as default", "named_in": "docs/tasks/ghidra-verbose-export.md"},
+ {"question": "ghidra-export: mosquitto*/not-finished", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "why": "The same function as in check", "named_in": "docs/tasks/ghidra-verbose-export.md"},
+ {"question": "search-own-export: own export: address-stripped, record", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "lost": 1, "why": "A record has the source of a name now. This one is cut to a fixed length, so one more part is left out, and the answer says which", "named_in": "docs/tasks/ghidra-verbose-export.md"},
+ {"question": "search-own-export: own export: *, record", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "why": "A record says who gave a function its name", "named_in": "docs/tasks/ghidra-verbose-export.md"},
+ {"question": "source: tools", "from": ["1.0.0-rc.1"], "to": ["2.0*"], "why": "source_history is new", "named_in": "docs/releases/v2.0.0-rc.1.md, Source code"}
+]

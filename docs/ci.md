@@ -309,12 +309,16 @@ Write a short plan before the work starts. A release with only fixes needs no pl
 - Fuzzing runs for a whole night, and a large project for hours.
 - Every command, option and exit code in the guides matches the program.
 - One reader understands the answers of every server and job, as [the one form](tasks/answers.md) promises.
+- [The regression test](../tests/regression/README.md) ran on the frozen commit and was compared with every stored version, not only the last.
+  Each difference is a fault to repair, or meant, with the reason or the requirement of the plan behind it. No score got worse.
+- Each new requirement has its question in that test. What the test calls right changes only with proof that it was wrong.
 - What the merged pull requests call "not tested" is tested now, or stands in the [known limitations](../KNOWN_LIMITATIONS.md).
 
 **Build, try and publish**
 
 - [Make the release](#make-a-release). If a merge into `main` made a new commit, run the workflows again on that one first. The commit is the same in the workflow runs, in the contents of the pack and in the draft.
 - The draft is the newest one and no rehearsal. Its title, files, checksums and limitations match the pack.
+- Run [the regression test](../tests/regression/README.md) once more on the images of the draft, and store the result. The next versions are compared with it.
 - Keep `file-jobs-receipt.json` of the pack, to compare the versions of the file jobs with the next release.
 - Before a person gets a test to do by hand, someone else follows its steps in order on an empty machine.
 - Install the draft and pass that test before you publish it.
