@@ -559,10 +559,47 @@ def _bad(record: dict[str, Any]) -> dict[str, Any]:
         return _scale(1, "an allocation request; whether it is really committed was not measured (reserve-only is low)", "guess")
     if kind == "hang":
         return _scale(2, "a stall; the real cost depends on timeouts and restarts", "guess")
-    # Not recognised (e.g. a bare fatal signal, an integer overflow): never low-and-certain, but not
-    # assumed memory corruption either. The upstream severity label (a fuzzer calling every crash "high")
-    # is deliberately not used; the uncertainty travels as a guess with a gap.
-    return _scale(2, "a crash of a kind SPT does not classify; memory corruption is not ruled out", "guess")
+    # Kinds a sanitizer names but that are not a wild read/write: give each its own reason instead of the
+    # generic fallback. None is ever low-and-certain (no low rating is computed from a crash log); each is a
+    # guess with a reason that says when it turns into a memory bug.
+    if kind == "data-race":
+        return _scale(2, "a data race the tool found: two threads touch the same memory without "
+                      "synchronisation. It can corrupt shared state or tear a value, or be benign on this run \u2014 "
+                      "the effect depends on the object, so it is not assumed harmless", "guess")
+    if kind == "lock-order":
+        return _scale(1, "a lock-order inversion (two locks taken in opposite orders on different threads): a "
+                      "possible deadlock. The cost is a hang, not memory corruption", "guess")
+    if kind == "memory-leak":
+        return _scale(1, "a memory leak: memory is not freed. No direct corruption; the risk is growth over a "
+                      "long run, worse where an attacker can drive the leak", "guess")
+    if kind == "integer-overflow":
+        return _scale(2, "an integer overflow (undefined behaviour): often just a wrong value, but worse where the "
+                      "result feeds an allocation size or an array index, where it becomes a memory bug", "guess")
+    if kind == "pointer-overflow":
+        return _scale(2, "pointer arithmetic went out of bounds: the pointer is now invalid, a likely precursor to "
+                      "an out-of-bounds read or write", "guess")
+    if kind == "bad-shift":
+        return _scale(1, "a shift past the width of the type (undefined behaviour): usually a wrong value, worse "
+                      "only where it feeds a size or an index", "guess")
+    if kind == "float-cast":
+        return _scale(1, "a float-to-integer cast outside the integer's range (undefined behaviour): usually a "
+                      "wrong number, rarely a safety bug on its own", "guess")
+    if kind == "function-type":
+        return _scale(3, "a call through a function pointer of the wrong type (a control-flow integrity "
+                      "violation): the pointer is not the function it should be \u2014 a type confusion or a hijacked "
+                      "call", "guess")
+    if kind == "index":
+        return _scale(2, "an array index out of bounds (the tool flagged the index itself): a read or write past "
+                      "the array is likely, worse where it is a write", "guess")
+    if kind == "illegal-instruction":
+        return _scale(2, "an illegal instruction or trap: often a compiler-inserted check firing on purpose, but a "
+                      "corrupted code pointer landing on non-code cannot be ruled out from the log", "guess")
+    # Point 2: a useful "unknown". Name the kind, say the worst is not ruled out, and leave the rating open
+    # for a person to set (the report marks a person-set value). The upstream severity label (a fuzzer
+    # calling every crash "high") is deliberately not used; the uncertainty travels as a guess with a gap.
+    return _scale(2, f"a crash of a kind SPT does not classify ({kind or 'unknown'}); memory corruption is not "
+                  "ruled out. Read the raw log and the stack \u2014 if you can tell what it is, set the rating "
+                  "yourself", "guess")
 
 
 # "Not in the build" only covers what the program links at load time. A program that loads code at

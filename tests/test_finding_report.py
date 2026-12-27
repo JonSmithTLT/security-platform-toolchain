@@ -999,3 +999,37 @@ def test_a_file_that_is_no_record_is_an_answer_too(tmp_path, capsys, name, wrong
     record.write_text(wrong, encoding="utf-8")
     assert finding_report.main([name, str(record)]) == 2
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "CANNOT_READ_RECORD"
+
+
+# --- point 1: real rules for kinds that used to fall to the generic "2" ----------------------------
+
+def _crash(kind: str) -> dict:
+    return {
+        "id": f"{kind}-sample",
+        "title": f"A {kind} crash",
+        "kind": kind,
+        "cwe": [],
+        "message": f"A sample {kind}.",
+        "location": {"file": "lib/sample.c", "line": 10},
+        "partial_fingerprints": {"sptCrashKey/v1": f"{kind}-key"},
+        "raw": {"tool": "sample-checker", "kind": kind},
+    }
+
+
+@pytest.mark.parametrize("kind,score", [
+    ("data-race", 2), ("lock-order", 1), ("memory-leak", 1), ("integer-overflow", 2),
+    ("pointer-overflow", 2), ("bad-shift", 1), ("float-cast", 1), ("function-type", 3),
+    ("index", 2), ("illegal-instruction", 2),
+])
+def test_a_sanitizer_kind_gets_its_own_rule_not_the_generic_two(kind, score):
+    bad = finding_report.build_record(_crash(kind), where="library")["scores"]["bad"]
+    assert bad["score"] == score
+    assert bad["basis"] == "guess"                       # no low rating is ever computed from a crash log
+    assert "does not classify" not in bad["why"]         # it is no longer the generic fallback
+
+
+def test_an_unclassified_kind_names_itself_and_leaves_the_rating_to_a_person():
+    bad = finding_report.build_record(_crash("some-new-signal"), where="library")["scores"]["bad"]
+    assert bad["score"] == 2 and bad["basis"] == "guess"
+    assert "some-new-signal" in bad["why"]               # point 2: say what it is
+    assert "set the rating yourself" in bad["why"]       # and leave the rating to a person
