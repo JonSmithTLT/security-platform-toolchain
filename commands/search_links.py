@@ -523,7 +523,8 @@ class Links:
     @staticmethod
     def _phrase(field, text):
         """A question to the word index for a text with a letter or digit."""
-        return f'{field} : "{" ".join(re.findall(r"[^\W_]+", text)) or "0"}"'
+        words = " ".join(re.findall(r"[^\W_]+", text)) or "0"
+        return f'{field} : "{words}"'
 
     def _naming(self, program, file):
         """The functions of a program that have this name of a file."""
