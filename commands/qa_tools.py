@@ -2877,7 +2877,7 @@ def run_fuzz_native(
                 if ran["status"] == "execution_error":
                     forget_log(name)
                     raise OSError(ran["detail"])
-                report = crash_report.read_report(log)
+                report = crash_report.read_report(log, ended_signal=ran.get("signal") or "")
                 if not any(event["fatal"] for event in report["events"]) or report["crash_key"] is None:
                     forget_log(name)
                     if ran["status"] == "timeout" and saved_as == "crash":

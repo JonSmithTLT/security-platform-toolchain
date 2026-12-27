@@ -59,7 +59,7 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | Standard output of a scan, if it is no terminal | The table of Grype or Syft | The same answer as one line. The table is on standard error and in the log |
 | Standard output of `file_jobs.py` | `status`, `result`, `error` | The seven keys. The paths in `result` or `error` are in `data.files`, and those of `list` and `check` in `data` |
 | `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 16, `job-output` 6 and `reporting` 4 |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 8, `report-directory` 16, `reporting` 4, and the others 6. `spt update` offers them |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 9, `report-directory` 16, `reporting` 4, and the others 6. `spt update` offers them |
 | Files of an export | JSON | The same, and also `export.sqlite` with its checksum. `--no-sqlite` leaves them out |
 
 HTTP status codes and the other exit codes are as before.

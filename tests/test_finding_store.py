@@ -112,6 +112,7 @@ def test_what_goes_wrong_is_an_answer_too(tmp_path, capsys, monkeypatch):
 
     connect = finding_store.sqlite3.connect
     monkeypatch.setattr(finding_store.sqlite3, "connect", lambda path: connect(path, timeout=0.05))
+    monkeypatch.setattr(finding_store, "BUSY_TIMEOUT_MS", 50)  # else the PRAGMA busy_timeout overrides the short connect timeout
     writer = connect(str(db), isolation_level=None)
     writer.execute("BEGIN EXCLUSIVE")
     told = ask("get", db, "bug-a")
@@ -353,3 +354,80 @@ def test_merge_unknown_key_raises(store):
 def test_connect_missing_without_create_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         finding_store.connect(str(tmp_path / "absent.db"))
+
+
+# --- several jobs writing at once ---------------------------------------------------------------
+
+def test_connect_sets_a_busy_timeout_so_writers_wait(store):
+    # Several jobs can write findings at once; a writer must wait for the lock, not fail at once with
+    # "database is locked". The busy timeout is set explicitly, not left to Python's implicit default.
+    assert store.execute("PRAGMA busy_timeout").fetchone()[0] >= 30000
+
+
+def test_many_writers_at_once_all_land(tmp_path):
+    # Tried for the first time: many jobs putting findings to one store concurrently. Every write must
+    # land and none may raise "database is locked". (Also run in the real qa-native image, SQLite 3.26.)
+    import threading
+
+    db = str(tmp_path / "many.db")
+    finding_store.connect(db, create=True).close()
+    errors: list[Exception] = []
+
+    def job(n: int) -> None:
+        try:
+            for i in range(5):
+                conn = finding_store.connect(db)
+                finding_store.put(conn, _record(f"bug-{n}-{i}"), who=f"job{n}")
+                conn.close()
+        except Exception as exc:  # noqa: BLE001 - the test records any failure, locks included
+            errors.append(exc)
+
+    threads = [threading.Thread(target=job, args=(n,)) for n in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors, errors
+    conn = finding_store.connect(db)
+    assert conn.execute("SELECT COUNT(*) FROM finding").fetchone()[0] == 6 * 5
+    conn.close()
+
+
+# --- opening an older-version store -------------------------------------------------------------
+
+def test_opening_an_older_version_store_migrates_and_reads(tmp_path):
+    # Tried for the first time: open a store written by an earlier version. v1 had no `merged_into`
+    # column and version 1 in `store`. connect must add the column without rewriting data, and reads work.
+    import json
+    import sqlite3
+
+    db = str(tmp_path / "old.db")
+    schema = finding_store.SCHEMA_SQL.read_text(encoding="utf-8")
+    v1_lines, skip = [], 0
+    for line in schema.splitlines():                       # drop the merged_into column + its comment lines
+        if "merged_into TEXT," in line:
+            skip = 2
+            continue
+        if skip and line.strip().startswith("-- "):
+            skip -= 1
+            continue
+        v1_lines.append(line)
+    old = sqlite3.connect(db)
+    old.executescript("\n".join(v1_lines))
+    old.execute("INSERT INTO store (version, created) VALUES (1, '2026-01-01T00:00:00+00:00')")
+    rec = _record("old-bug")
+    old.execute(
+        "INSERT INTO finding (key,title,haste,bad,easy,where_,kind,private,created,updated,record) "
+        "VALUES (?,?,?,?,?,?,?,1,?,?,?)",
+        ("old-bug", rec["what"]["title"], rec["so_what"]["haste"], rec["scores"]["bad"]["score"],
+         rec["scores"]["easy"]["score"], rec["triage"]["what"]["where"], rec["what"]["kind"],
+         "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00", json.dumps(rec)))
+    old.commit()
+    assert "merged_into" not in {r[1] for r in old.execute("PRAGMA table_info(finding)")}
+    old.close()
+
+    conn = finding_store.connect(db)                       # current code opens the v1 store
+    assert "merged_into" in {r["name"] for r in conn.execute("PRAGMA table_info(finding)")}
+    got = finding_store.get(conn, "old-bug")
+    assert got["data"]["key"] == "old-bug"                 # the old record reads back
+    conn.close()

@@ -276,6 +276,78 @@ def test_a_fortify_abort_is_recorded_as_a_stopped_overflow():
     assert ev["bp"] == 0x6 and ev["sp"] == 0x7
 
 
+def test_a_stack_protector_abort_in_a_gdb_backtrace_is_not_mislabeled_fortify():
+    # Real Rocky 8 (glibc 2.28) shape: a stack smash aborts through the SHARED helper
+    # __fortify_fail_abort, which stands ABOVE __stack_chk_fail in the backtrace. The generic helper
+    # must not win over the specific __stack_chk_fail frame. gdb log format, addresses blanked,
+    # invented program symbols only.
+    seg = (b"\nProgram received signal SIGABRT, Aborted.\n"
+           b"0x1 in raise () from /lib64/libc.so.6\n"
+           b"#0  0x1 in raise () from /lib64/libc.so.6\n"
+           b"#1  0x2 in abort () from /lib64/libc.so.6\n"
+           b"#2  0x3 in __libc_message () from /lib64/libc.so.6\n"
+           b"#3  0x4 in __fortify_fail_abort () from /lib64/libc.so.6\n"
+           b"#4  0x5 in __stack_chk_fail () from /lib64/libc.so.6\n"
+           b"#5  0x6 in fill_name (src=<optimized out>) at smash.c:7\n"
+           b"#6  0x7 in main (argc=<optimized out>, argv=<optimized out>) at smash.c:11\n")
+    ev = crash_report.parse_log(seg)["events"][0]
+    assert ev["abort_cause"] == "stack-protector"
+
+
+def test_a_fortify_abort_in_a_gdb_backtrace_is_read_from_its_frames():
+    # Same real shape for a FORTIFY_SOURCE catch: the gdb log carries no "*** buffer overflow ***"
+    # message (gdb keeps the target's output out of its log), so the cause comes from __chk_fail.
+    seg = (b"\nProgram received signal SIGABRT, Aborted.\n"
+           b"0x1 in raise () from /lib64/libc.so.6\n"
+           b"#0  0x1 in raise () from /lib64/libc.so.6\n"
+           b"#1  0x2 in abort () from /lib64/libc.so.6\n"
+           b"#2  0x3 in __libc_message () from /lib64/libc.so.6\n"
+           b"#3  0x4 in __fortify_fail_abort () from /lib64/libc.so.6\n"
+           b"#4  0x5 in __fortify_fail () from /lib64/libc.so.6\n"
+           b"#5  0x6 in __chk_fail () from /lib64/libc.so.6\n"
+           b"#6  0x7 in __strcpy_chk () from /lib64/libc.so.6\n"
+           b"#7  0x8 in copy_label (src=<optimized out>) at fortify.c:5\n"
+           b"#8  0x9 in main (argc=<optimized out>, argv=<optimized out>) at fortify.c:9\n")
+    ev = crash_report.parse_log(seg)["events"][0]
+    assert ev["abort_cause"] == "fortify"
+
+
+def test_a_bare_fortify_message_with_sigabrt_becomes_a_stopped_overflow_abort():
+    # A program built WITHOUT a sanitizer prints only glibc's message and aborts: no ASan report, no stack.
+    # When the process really ended with SIGABRT that has to be recorded as an abort with its cause, not
+    # left as an unclassified crash (which would score 2 instead of the guide's 3). (Invented name only.)
+    log = b"*** buffer overflow detected ***: ./sample_app terminated\n"
+    report = crash_report.parse_log(log, ended_signal="SIGABRT")
+    assert report["events_total"] == 1
+    ev = report["events"][0]
+    assert ev["kind"] == "abort" and ev["abort_cause"] == "fortify"
+
+
+def test_a_bare_stack_smash_message_with_sigabrt_becomes_an_abort():
+    log = b"*** stack smashing detected ***: <unknown> terminated\n"
+    report = crash_report.parse_log(log, ended_signal="SIGABRT")
+    assert report["events_total"] == 1
+    assert report["events"][0]["abort_cause"] == "stack-protector"
+
+
+def test_a_printed_corruption_line_without_a_sigabrt_makes_no_event():
+    # A program can print "*** stack smashing detected ***" itself, for example by echoing its input, and
+    # exit normally or die with another signal. The bare-message abort is synthesized ONLY when the process
+    # really ended with SIGABRT, so the line alone (no signal, or another signal) must make no event.
+    line = b"*** stack smashing detected ***: ./echo_app terminated\n"
+    assert crash_report.parse_log(line)["events_total"] == 0                       # exited normally
+    assert crash_report.parse_log(line, ended_signal="")["events_total"] == 0      # no known signal
+    assert crash_report.parse_log(line, ended_signal="SIGSEGV")["events_total"] == 0  # a different signal
+
+
+def test_a_bare_assertion_line_alone_makes_no_synthetic_event():
+    # "Assertion ... failed" can be printed from input, so a bare assertion line (no libc __assert_fail
+    # frame, no other report) must NOT be turned into an abort event even on SIGABRT; only a real
+    # corruption message is (assert is not in the corruption-cause set).
+    report = crash_report.parse_log(b"app: a.c:7: do_it: Assertion `safe' failed.\n", ended_signal="SIGABRT")
+    assert report["events_total"] == 0
+
+
 def test_a_programs_own_assertion_is_recorded_as_the_abort_cause():
     seg = (b"app: lib/a.c:7: do_it: Assertion `n > 0' failed.\n"
            b"==1==ERROR: AddressSanitizer: ABRT on unknown address 0x0 (pc 0x1 bp 0x2 sp 0x3 T0)\n"

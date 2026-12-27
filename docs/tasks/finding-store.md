@@ -61,8 +61,8 @@ journal mode a held lock makes the other side wait. A write waits for open
 reads to finish and fails with "database is locked" if that outlasts its
 timeout; a read waits the same way while a write commits. So a site should run
 these commands and not read the file itself, because the tables are
-[experimental](answers.md#what-stays-the-same). They wait five seconds.
-Serving the findings over the search server at `/v1/finding` is a later addition.
+[experimental](answers.md#what-stays-the-same). They wait thirty seconds for the
+lock. Serving the findings over the search server at `/v1/finding` is a later addition.
 
 | Exit code | Meaning |
 |---|---|
@@ -73,7 +73,7 @@ Serving the findings over the search server at `/v1/finding` is a later addition
 | `error.code` | Meaning |
 |---|---|
 | `NO_STORE` | There is no file with this name. `init` makes one |
-| `STORE_BUSY` | Another program was writing for longer than five seconds. Ask the same again |
+| `STORE_BUSY` | Another program was writing for longer than thirty seconds. Ask the same again |
 | `STORE_FAILED` | The file is not a store, or it cannot be read or written |
 | `NO_SUCH_FINDING` | Nobody saved this key |
 | `NOT_A_RECORD` | The file for `put` is not a record of `finding-report`. Nothing was saved |
@@ -119,6 +119,10 @@ a hint, and a person decides.
 The tables of the store are [experimental](answers.md#what-stays-the-same). A store made by an older
 build is upgraded in place the first time this command opens it, adding only
 what is missing and never rewriting data.
+
+Several jobs can write to one store at once. A writer waits for the lock rather
+than failing with "database is locked", so a batch of triage jobs can all record
+their findings into the same store without getting in each other's way.
 
 ## What this is not
 
