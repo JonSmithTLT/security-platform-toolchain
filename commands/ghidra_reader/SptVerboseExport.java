@@ -118,6 +118,7 @@ import java.util.TreeSet;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -1392,6 +1393,15 @@ public class SptVerboseExport extends HeadlessScript {
                 });
                 keep(stage, r, best, tried, result.getErrorMessage(), LOST);
             }
+            Map<Address, SptSwitchDecompiler.Known> known = SptSwitchDecompiler.known(f);
+            List<String> unproved = SptSwitchDecompiler.unproved(f, known);
+            if (!unproved.isEmpty()) {
+                r.put(UNPROVED, unproved);
+            }
+            sayWrong(r, f, known, best);
+            keep(stage, r, best, tried, result.getErrorMessage(), LOST);
+            best = switches(f, known, best, stage, monitor, tried);
+            sayWrong(r, f, known, best);
             if (best.c == null) {
                 best = better(best, "no_types", stage, monitor, tried, () -> withoutTypes(f, stage, monitor));
             } else if (best.high != null) {
@@ -1404,6 +1414,7 @@ public class SptVerboseExport extends HeadlessScript {
                     uses = best == whole ? uses : null;
                 }
             }
+            sayWrong(r, f, known, best);
             stage.name = "memory";
             if (uses == null) {
                 keep(stage, r, best, tried, result.getErrorMessage(), LOST);
@@ -1415,6 +1426,45 @@ public class SptVerboseExport extends HeadlessScript {
             return;
         }
         r.put("decompiled", decompiled);
+    }
+
+    // What the decompilers are told about the switches of a function, by its start.
+    final Map<String, Map<Address, List<Address>>> told = new ConcurrentHashMap<>();
+
+    /** The C of a function with all of its proved switches, for which the decompiler is told about them if it has to be. */
+    Second switches(Function f, Map<Address, SptSwitchDecompiler.Known> known, Second first, Stage stage, TaskMonitor monitor, List<Object> tried)
+            throws CancelledException, InterruptedException {
+        List<String> wrong = SptSwitchDecompiler.wrong(f, known, first.c, first.high);
+        if (wrong.isEmpty()) {
+            return first;
+        }
+        String key = SptSwitchDecompiler.key(f);
+        told.put(key, SptSwitchDecompiler.tables(f, known, first.high));
+        Second next = better(first, null, stage, monitor, tried, () -> second(first.way, stage.lane.decompiler(stage.lane.forLarge), f, stage, monitor),
+                other -> {
+                    // A case with a wrong number shows its code at least.
+                    int less = SptSwitchDecompiler.amiss(known, first.high) - SptSwitchDecompiler.amiss(known, other.high);
+                    return first.c == null || less > 0
+                            || less == 0 && SptSwitchDecompiler.wrong(f, known, other.c, other.high).size() < wrong.size();
+                });
+        if (next == first) {
+            told.remove(key);
+        }
+        return next;
+    }
+
+    // Move to "decompiled" with the rest of what is said about the C.
+    static final String WRONG = "wrong_switches", UNPROVED = "unproved_switches";
+
+    /** Say in the record which switches the C does not have right. */
+    static void sayWrong(Map<String, Object> r, Function f, Map<Address, SptSwitchDecompiler.Known> known, Second best)
+            throws CancelledException {
+        List<String> wrong = best.c == null ? List.of() : SptSwitchDecompiler.wrong(f, known, best.c, best.high);
+        if (wrong.isEmpty()) {
+            r.remove(WRONG);
+        } else {
+            r.put(WRONG, wrong);
+        }
     }
 
     /** Keep the record as it is now, for when the time of the item ends during what follows. */
@@ -1447,6 +1497,12 @@ public class SptVerboseExport extends HeadlessScript {
     void finish(Map<String, Object> r, Second best, List<Object> tried, String message, boolean late, boolean outOfMemory,
             Map<String, Object> uses) {
         Map<String, Object> decompiled = new TreeMap<>();
+        for (String about : List.of(WRONG, UNPROVED)) {
+            Object switches = r.remove(about);
+            if (switches != null) {
+                decompiled.put(about, switches);
+            }
+        }
         if (!tried.isEmpty()) {
             decompiled.put("tried", new ArrayList<>(tried));
             decompiled.put("way", best.way);
@@ -1480,6 +1536,16 @@ public class SptVerboseExport extends HeadlessScript {
      */
     Second better(Second first, String way, Stage stage, TaskMonitor monitor, List<Object> tried, Callable<Second> next)
             throws CancelledException, InterruptedException {
+        return better(first, way, stage, monitor, tried, next,
+                other -> first.c == null || other.high != null && said(other.high) > said(first.high));
+    }
+
+    interface Better {
+        boolean test(Second other) throws CancelledException;
+    }
+
+    Second better(Second first, String way, Stage stage, TaskMonitor monitor, List<Object> tried, Callable<Second> next, Better more)
+            throws CancelledException, InterruptedException {
         if (secondsLeft(stage) < 1) {
             stage.late = true;
             return first;
@@ -1490,9 +1556,7 @@ public class SptVerboseExport extends HeadlessScript {
         try {
             Second other = next.call();
             check(monitor);
-            boolean more = other != null && other.c != null
-                    && (first.c == null || other.high != null && said(other.high) > said(first.high));
-            return more ? other : first;
+            return other != null && other.c != null && more.test(other) ? other : first;
         } catch (CancelledException | InterruptedException stopped) {
             throw stopped;
         } catch (Exception | OutOfMemoryError fault) {
@@ -4380,7 +4444,8 @@ public class SptVerboseExport extends HeadlessScript {
     }
 
     DecompInterface openDecompiler(Program program, boolean forLarge, boolean keepUnreachable) {
-        DecompInterface decompiler = new DecompInterface();
+        // Most programs of other processors, and those of a server, have no proved switches.
+        DecompInterface decompiler = SptSwitchProof.tables(program) == null ? new DecompInterface() : new SptSwitchDecompiler(told);
         DecompileOptions options = new DecompileOptions();
         options.grabFromProgram(program);
         if (MAX_BAD_DATA != null) {

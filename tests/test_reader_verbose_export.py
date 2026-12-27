@@ -1768,7 +1768,8 @@ def test_an_export_of_an_older_reader_goes_on_with_its_own_program(env):
 
 def test_packaging_and_compatibility_declaration():
     for name in ("commands/ghidra_reader/SptVerboseExport.java", "commands/ghidra_reader/SptCopyProgram.java",
-                 "commands/ghidra_reader/SptFindFunctions.java", "commands/ghidra_reader/SptRepairSwitches.java", "commands/ghidra_reader/pointer_access.py",
+                 "commands/ghidra_reader/SptFindFunctions.java", "commands/ghidra_reader/SptRepairSwitches.java", "commands/ghidra_reader/SptSwitchProof.java",
+                 "commands/ghidra_reader/SptSwitchDecompiler.java", "commands/ghidra_reader/pointer_access.py",
                  "schemas/ghidra-pointer-access.schema.json",
                  "commands/ghidra_reader/verbose_export.py", "commands/ghidra_reader/global_access.py",
                  "schemas/ghidra-global-access.schema.json",

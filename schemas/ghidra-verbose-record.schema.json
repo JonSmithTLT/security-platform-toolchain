@@ -417,6 +417,18 @@
               "description": "The one of `tried` that this C comes from. Null if it did not help and this is the first C, or none.",
               "enum": ["larger_limits", "keep_unreachable", "no_types", null]
             },
+            "wrong_switches": {
+              "description": "The jumps of switches that this C does not have right, as far as the export can tell: a proved case is missing or has another number, its number can't be compared, or Ghidra shows only one case of a table. Absent if there are none.",
+              "type": "array",
+              "minItems": 1,
+              "items": {"$ref": "#/definitions/address"}
+            },
+            "unproved_switches": {
+              "description": "The jumps to several places for which the export found no proof that these are all. Absent if there are none, and in a program where it did not look for proofs, such as one for ARM.",
+              "type": "array",
+              "minItems": 1,
+              "items": {"$ref": "#/definitions/address"}
+            },
             "limit_seconds": {
               "description": "The time limit, if it ran out during another try. The record has the best C until then.",
               "type": "number",
