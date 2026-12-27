@@ -196,6 +196,11 @@ public class SptRepairSwitches extends GhidraScript {
         }
         // A jump that nobody knows can be one more way to another one, for example past its check.
         boolean any = false, all = found.keySet().containsAll(SptSwitchProof.jumps(currentProgram, function));
+        // So is one that was left alone with its proof: the code of its cases is not there either.
+        for (Map.Entry<Instruction, SptSwitchProof.Cases> one : found.entrySet()) {
+            all &= new HashSet<>(List.of(one.getKey().getFlows()))
+                    .containsAll(SptSwitchProof.addresses(one.getKey(), one.getValue().places.values()));
+        }
         for (Map.Entry<Instruction, SptSwitchProof.Cases> one : found.entrySet()) {
             Instruction jump = one.getKey();
             Set<Address> places = SptSwitchProof.addresses(jump, one.getValue().places.values());

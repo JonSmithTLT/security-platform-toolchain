@@ -18,7 +18,7 @@ SAYS = {
     "shorter": [0, 1, 2, 3, 4, 5],
 }
 # Here the C has the right cases, or the record says that it hasn't. Ghidra alone can get neither.
-HARD = {"two_ways": range(7), "from_two": range(2, 7), "asks": range(6), "open_way": range(6), "either": range(8), "hidden_way": range(6)}
+HARD = {"two_ways": range(7), "from_two": range(2, 7), "asks": range(6), "open_way": range(6), "either": range(8), "hidden_way": range(6), "left_alone": range(6)}
 TOKEN = re.compile(r"\b(switch)\b|\bcase (0x[0-9a-f]+|\d+):|\((0x[0-9a-f]+|\d+)\)")
 
 
@@ -58,6 +58,9 @@ def main() -> None:
         found = says(c["c"])
         if found != [(case, 1000 + case) for case in cases] and not (c.get("wrong_switches") or c.get("unproved_switches")):
             wrong.append(f"{name} has {found}, and nothing says that this is wrong")
+    for name in ("open_way", "hidden_way", "left_alone"):
+        if not records[symbols[name] + base]["decompiled"].get("unproved_switches"):
+            wrong.append(f"{name} counts as proved, although code of it is missing")
     for name in ("two_ways", "either"):
         if [number for _, number in says(records[symbols[name] + base]["decompiled"]["c"])] != [1000 + case for case in HARD[name]]:
             wrong.append(f"{name} lacks the cases of one of its ways")

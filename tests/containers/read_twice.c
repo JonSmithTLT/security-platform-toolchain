@@ -6,10 +6,11 @@
    table has six entries and there is no check. In checked_call, a call through a table of functions follows a check, as a switch
    does, and its functions must stay functions of their own.
 
-   The six functions in assembly are ones where a proof is easily wrong. In two_ways, one way to the jump goes through a function
+   The seven functions in assembly are ones where a proof is easily wrong. In two_ways, one way to the jump goes through a function
    that ends with a jump to another one, and has more cases. In from_two, the first entry of the table is case 2. In asks, the
    number is what a system call returned. In open_way, a jump that nobody knows leads to the switch with more numbers, and in
-   hidden_way that jump is the only sign of them. In either, a conditional move takes one of two numbers with their own limits. */
+   hidden_way that jump is the only sign of them. In left_alone it could also be a call through a table of functions, so the export
+   leaves it as it is. In either, a conditional move takes one of two numbers with their own limits. */
 #include <stdio.h>
 #include <string.h>
 struct kinds { int more; unsigned char of[256]; };
@@ -70,6 +71,7 @@ __attribute__((noinline)) static int checked_call(const struct kinds *kinds, con
 int two_ways(const struct kinds *, const unsigned char *), from_two(const struct kinds *, const unsigned char *);
 int asks(const struct kinds *, const unsigned char *), open_way(const struct kinds *, const unsigned char *);
 int either(const struct kinds *, const unsigned char *), hidden_way(const struct kinds *, const unsigned char *);
+int left_alone(const struct kinds *, const unsigned char *);
 #define TEXT(x) #x
 #define CASE(name, n) "." #name TEXT(n) ": movl $1000+" #n ", %edi\n call say\n jmp ." #name "end\n"
 #define ENTRY(name, table, n) ".long ." #name TEXT(n) " - ." #table "\n"
@@ -122,7 +124,17 @@ __asm__(".section .rodata\n.quad 0\n.text\n"
     CASE(hidden_way, 0) CASE(hidden_way, 1) CASE(hidden_way, 2) CASE(hidden_way, 3) CASE(hidden_way, 4) CASE(hidden_way, 5)
     END(hidden_way) TABLE(late) ENTRY(hidden_late, late, 0) ENTRY(hidden_late, late, 1)
     TABLE(hidden) ENTRY(hidden_way, hidden, 0) ENTRY(hidden_way, hidden, 1) ENTRY(hidden_way, hidden, 2) ENTRY(hidden_way, hidden, 3)
-    ENTRY(hidden_way, hidden, 4) ENTRY(hidden_way, hidden, 5) ".text\n");
+    ENTRY(hidden_way, hidden, 4) ENTRY(hidden_way, hidden, 5) ".text\n"
+
+    START(left_alone) " cmpb $9, 5(%rdi)\n je 1f\n movzbl (%rsi), %ebx\n cmpl $3, %ebx\n ja .left_aloneend\n"
+    "2: movl %ebx, %eax\n" JUMP(left)
+    "1: movzbl 1(%rsi), %eax\n cmpl $1, %eax\n ja .left_aloneend\n movzbl 2(%rsi), %ecx\n cmpl $1, %ecx\n ja .left_aloneend\n"
+    " cmpl $7, (%rdi)\n cmovel %ecx, %eax\n" JUMP(pick)
+    ".left_pick0: endbr64\n movl $4, %ebx\n jmp 2b\n.left_pick1: endbr64\n movl $5, %ebx\n jmp 2b\n"
+    CASE(left_alone, 0) CASE(left_alone, 1) CASE(left_alone, 2) CASE(left_alone, 3) CASE(left_alone, 4) CASE(left_alone, 5)
+    END(left_alone) TABLE(pick) ENTRY(left_pick, pick, 0) ENTRY(left_pick, pick, 1) ".long 0, 0, 0\n"
+    TABLE(left) ENTRY(left_alone, left, 0) ENTRY(left_alone, left, 1) ENTRY(left_alone, left, 2) ENTRY(left_alone, left, 3)
+    ENTRY(left_alone, left, 4) ENTRY(left_alone, left, 5) ".text\n");
 
 /* An earlier check leaves fewer numbers than the one that GCC puts before the jump. */
 static volatile int seen;
@@ -137,11 +149,11 @@ HERE earlier(const struct kinds *kinds, const unsigned char *text) {
 static const struct { const char *name; int (*run)(const struct kinds *, const unsigned char *); } table[] = {
     {"a", plain}, {"b", nested}, {"c", shorter}, {"d", checked_call},
     {"e", two_ways}, {"f", from_two}, {"g", asks}, {"h", open_way},
-    {"i", either}, {"j", hidden_way}, {"k", earlier}};
+    {"i", either}, {"j", hidden_way}, {"k", earlier}, {"l", left_alone}};
 int main(int count, char **words) {
     static struct kinds kinds;
     int sum = 0;
     for (int i = 0; i < 256; i++) kinds.of[i] = words[0][i % 3] % 15;
-    for (int i = 0; i < 11; i++) if (!strcmp(words[0], table[i].name)) sum += table[i].run(&kinds, (const unsigned char *) words[count - 1]);
+    for (int i = 0; i < 12; i++) if (!strcmp(words[0], table[i].name)) sum += table[i].run(&kinds, (const unsigned char *) words[count - 1]);
     return sum;
 }
