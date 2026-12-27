@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jobs
 import pytest
 from jsonschema import Draft7Validator
 
@@ -81,16 +82,18 @@ def scan(tmp_path, installed):
         value.update(fields)
         return json.dumps({k: v for k, v in value.items() if v is not None})
 
-    def run(**env):
+    def run(raw=False, cwd=tmp_path, **env):
         settings = {"PATH": path, "IMAGE_SCAN_TARGET": str(target), "FAKE_LOG": str(calls),
                     "GRYPE_DB_CACHE_DIR": str(db), "FAKE_RC": "0", "FAKE_REPORT": report(0),
                     "FAKE_DB_STATUS": status()}
         settings.update(env)
-        proc = installed("run-image-scanner", out, "image-scanner-test", check=False, **settings)
+        proc = installed("run-image-scanner", out, "image-scanner-test", cwd=cwd, check=False, **settings)
+        if raw:
+            return proc
         # Every report file must be valid JSON, whatever happened.
         for path_ in out.rglob("*.json"):
             json.loads(path_.read_text(encoding="utf-8"))
-        job = smoke.read(out / "job-report.json")
+        job = jobs.scanned(proc, out / "job-report.json")
         result = smoke.read(out / "results/image-scanner/tool-result.json")
         tool_schema.validate(result)
         assert job["results"] == result
@@ -102,15 +105,41 @@ def scan(tmp_path, installed):
     return run
 
 
+def old_data(job):
+    """What the gap about an old database says."""
+    return next(gap["message"] for gap in job["gaps"] if gap["code"] == "DATA_OLD")
+
+
 def log(scan):
     return (scan.out / "logs/image-scanner.log").read_text(encoding="utf-8")
+
+
+def test_what_grype_leaves_out_is_a_gap(scan):
+    """Grype says so of a distribution without support, and takes .grype.yaml from the folder that it runs in."""
+    said = '1 packages from EOL distro "sample 8" - vulnerability data may be incomplete or outdated'
+    _, job, _, _ = scan(FAKE_STDERR=said)
+    assert jobs.lacks(job) == [("TOOL_WARNED", 1)] and said in job["gaps"][0]["message"]
+    assert scan(cwd=scan.target)[1]["gaps"] == []
+    (scan.target / ".grype.yaml").write_text("ignore: [{package: {name: requests}}]\n", encoding="utf-8")
+    (scan.target / ".grype").mkdir()
+    (scan.target / ".grype/config.yaml").write_text("", encoding="utf-8")
+    proc, job, _, _ = scan(cwd=scan.target)
+    assert proc.returncode == 0 and jobs.lacks(job) == [("SETTINGS_IN_TARGET", None)]
+    assert f"from .grype.yaml .grype/config.yaml in {scan.target}." in job["gaps"][0]["message"]
+
+
+def test_a_threshold_of_grype_leaves_nothing_out(scan):
+    said = "[0001] ERROR discovered vulnerabilities at or above the severity threshold"
+    proc, job, _, _ = scan(FAKE_RC="2", FAKE_REPORT=report(2, "High"), FAKE_STDERR=said)
+    assert proc.returncode == 10 and job["gaps"] == []
 
 
 def test_the_steps_of_grype_go_to_the_log_and_its_warnings_to_the_screen(scan):
     said = ("[0003]  INFO loaded DB status=valid\n[0017]  INFO gathered packages packages=445\n"
             "[0018]  WARN something odd")
-    proc, _, _, _ = scan(FAKE_STDERR=said)
-    assert proc.returncode == 0 and "WARN something odd" in proc.stdout and "INFO loaded DB" not in proc.stdout + proc.stderr
+    proc, job, _, _ = scan(FAKE_STDERR=said)
+    assert jobs.lacks(job) == [("TOOL_WARNED", 1)] and "WARN something odd" in job["gaps"][0]["message"]
+    assert proc.returncode == 0 and "WARN something odd" in proc.stderr and "INFO loaded DB" not in proc.stdout + proc.stderr
     assert said in log(scan)
     # A step is no reason for a failure.
     _, job, _, _ = scan(FAKE_RC="1", FAKE_REPORT="", FAKE_STDERR="killed\n[0018]  INFO gathered packages packages=445")
@@ -229,10 +258,10 @@ def test_a_database_over_35_days_warns_and_still_scans(scan):
     assert proc.returncode == 10, proc.stderr
     smoke.expect(job, status="failure", exit_code=10, finding_count=1, grype_db_age_days=36,
                  grype_db_freshness="warn")
-    assert "more than 35 days ago. Request a new database now" in job["warning"]
-    assert "after 90 days" in job["warning"]
+    assert "more than 35 days ago. Request a new database now" in old_data(job)
+    assert "after 90 days" in old_data(job)
     assert result["database"]["freshness"] == "warn"
-    assert job["warning"] in proc.stderr and job["warning"] in log(scan)
+    assert old_data(job) in proc.stderr and old_data(job) in log(scan)
 
 
 def test_a_database_over_90_days_is_not_used(scan):
@@ -256,7 +285,7 @@ def test_limits_are_whole_days(scan):
     smoke.expect(job, status="success", grype_db_age_days=35, grype_db_freshness="warn")
     _, job, _, _ = scan(FAKE_DB_STATUS=scan.status(built=built(89, hours=23)))
     smoke.expect(job, status="success", grype_db_age_days=89, grype_db_freshness="warn")
-    assert "more than 35 days ago" in job["warning"]
+    assert "more than 35 days ago" in old_data(job)
     _, job, _, _ = scan(FAKE_DB_STATUS=scan.status(built=built(34, hours=23)))
     smoke.expect(job, status="success", grype_db_freshness="ok")
 
@@ -394,7 +423,7 @@ def test_without_an_error_line_the_last_output_line_is_the_detail(scan):
     _, job, _, _ = scan(FAKE_RC="1", FAKE_REPORT="", FAKE_STDERR="first\nsegmentation fault\n\n",
                         FAKE_DB_STATUS=scan.status(40))
     assert job["reason"] == "grype failed with exit code 1: segmentation fault (see logs/image-scanner.log)"
-    assert "Request a new database now" in job["warning"]
+    assert "Request a new database now" in old_data(job)
 
 
 def test_the_log_starts_fresh(scan):
@@ -495,3 +524,8 @@ def test_an_unexpected_stop_is_did_not_scan(scan, installed, tmp_path):
     assert proc.returncode == 20, proc.stderr
     assert f"Cannot write to ARTIFACTS_DIR={blocked / 'out'}" in proc.stderr
     assert not (tmp_path / "calls.log").exists(), "Grype must not run"
+
+
+def test_a_report_that_cannot_be_written_is_told_to_the_program(scan, tmp_path):
+    jobs.unwritable_report(tmp_path)
+    jobs.not_written(scan(raw=True), scan.out, "image-scanner")

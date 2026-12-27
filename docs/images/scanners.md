@@ -110,8 +110,8 @@ its folder with `-v "$PWD:/target:ro"`, and add
 | Exit code | Meaning |
 |---|---|
 | 0 | It scanned and found nothing. For `run-sbom`: the list is written |
-| 10 | It scanned and found something. The job report calls this `failure` |
-| 20 | It did not scan, or was stopped. The last lines and `reason` in `job-report.json` say why |
+| 10 | It scanned and found something. The job report is still `ok` or `partial`: findings are no error |
+| 20 | It did not scan, or was stopped. The last lines and `error.message` in `job-report.json` say why |
 | Any other | It did not scan |
 
 In CI, treat 20 as an error and never as clean. The result folder has:

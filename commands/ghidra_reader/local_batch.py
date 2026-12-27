@@ -22,7 +22,7 @@ from jsonschema import Draft7Validator, FormatChecker
 
 from commands import spt_settings
 
-from . import batch, cores, local_mcp, profile, runtime
+from . import batch, cores, job_answers, local_mcp, profile, runtime
 
 
 PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -233,6 +233,8 @@ def _write_outputs(
     timeout_seconds: int,
     max_cpu: int,
     job_id: str,
+    gaps: list[dict],
+    began: float,
 ) -> dict[str, str]:
     norm_dir = output_dir / "normalized"
     report_dir = output_dir / "reports"
@@ -323,6 +325,9 @@ def _write_outputs(
             f"project_state={project_state}",
             "--extra",
             f"analysis_timed_out={'true' if program['analysis_timed_out'] else 'false'}",
+            "--extra",
+            f"duration_seconds={int(time.monotonic() - began)}",
+            *(word for item in gaps for word in ("--gap", item["code"], item["message"], str(item.get("count", "")))),
         ],
         check=True,
         capture_output=True,
@@ -434,6 +439,8 @@ def _run_headless(
     export_mode = "run-script" if is_run_script else "analyze"
     project_state = "persistent_local_project" if persistent_project else "fresh_headless_analysis"
     effective_job_id = job_id.strip() if job_id is not None else f"ghidra-{export_mode}-{int(time.time())}"
+
+    started = time.monotonic()
 
     raw_dir = output_dir / "raw"
     _check_not_symlink(raw_dir, "raw output directory")
@@ -597,6 +604,8 @@ def _run_headless(
         timeout_seconds=timeout_seconds,
         max_cpu=max_cpu,
         job_id=effective_job_id,
+        gaps=job_answers.unanalyzed({"program": program, "repair": repair}),
+        began=started,
     )
     return {
         "program": program,

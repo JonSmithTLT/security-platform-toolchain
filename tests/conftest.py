@@ -50,7 +50,8 @@ def installed(tmp_path):
     """Stage the image commands with only the installed library path relocated."""
     lib = tmp_path / "runtime"
     lib.mkdir()
-    shutil.copy(ROOT / "common/logging.sh", lib)
+    for module in ("common/logging.sh", "commands/answer.py", "commands/job_answers.py"):
+        shutil.copy(ROOT / module, lib)
     for program in ("emit-job-report", "emit-artifact-manifest"):
         shutil.copy(ROOT / f"common/{program}.py", lib / program)
         (lib / program).chmod(0o700)

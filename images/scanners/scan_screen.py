@@ -258,7 +258,7 @@ def lockfile_scan(folder):
         findings.append({"id": finding.get("cve") or finding["rule_id"], "level": level_of(finding["severity"]),
                          "package": package["name"], "installed": installed, "kind": package.get("ecosystem"),
                          "fixes": fixes, "spans": spans, "every": every, "versions": versions})
-    job = load(folder / "job-report.json")
+    job = load(folder / "job-report.json")["data"]
     vulnerabilities(findings, f"{many(job['package_count'], 'package')} checked", checked=True)
     if left := job.get("not_compared_count"):
         fact("Note", f"{many(left, 'more package was', 'more packages were')} found but not compared: without a version, "

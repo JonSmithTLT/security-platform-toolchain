@@ -1,4 +1,4 @@
-"""Give the jobs for fuzzing, replay, builds and tests the one form of every SPT answer, see commands/answer.py.
+"""Give the jobs for fuzzing, replay, builds, tests and scans the one form of every SPT answer, see commands/answer.py.
 
 A job keeps its own `report` while it works: `status` (success, failure, error), `exit_code`, `message` and its facts. Only
 where it is written to job-report.json and printed, here it becomes an answer. A person's screen reads the report itself.
@@ -28,7 +28,11 @@ SCHEMAS = {
     "corpus-tools": "spt.corpus-files/1", "protocol-fuzzing": "spt.protocol-fuzzing/1", "protocol-replay": "spt.protocol-replay/1",
     "preset": "spt.native-build/1", "analyze-source": "spt.source-analysis/1", "collect-coverage": "spt.coverage/1",
     "package-fixture": "spt.fuzz-fixture/1",
+    "secrets": "spt.secret-scan/1", "osv-scanner": "spt.lockfile-scan/1", "image-scanner": "spt.vulnerability-scan/1",
+    "sbom": "spt.package-list/1",
+    **dict.fromkeys(("result-normalizers", "diff-impact", "schema-validator", "re-lightweight"), "spt.file-job/1"),
 }
+OTHER_JOB = "spt.job/1"  # a job with no more than the facts of every job, or with a tool that SPT does not know
 PROGRESS = "spt.job-progress/1"
 DOCTOR = "spt.installed-tools/1"
 # These are in the `job` of an answer, under these names, or in its status, error and gaps.
@@ -48,7 +52,7 @@ gap = answer.gap
 
 def data_schema(report: dict[str, Any]) -> str:
     mode = report["metadata"]["mode"] if report["tool"] == "native-ci" else report["stage"]
-    return SCHEMAS.get(mode) or SCHEMAS[report["tool"]]
+    return SCHEMAS.get(mode) or SCHEMAS.get(report["tool"], OTHER_JOB)
 
 
 def of(report: dict[str, Any]) -> dict[str, Any]:

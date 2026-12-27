@@ -158,16 +158,12 @@ run() {
     docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" \
         --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \
         -e JOB_ID="secrets-ci-$name" "${mount[@]}" -v "$out:/artifacts" "$image" run-secrets \
-        > "$work/out/$name.console" 2>&1 || rc=$?
-    local report="$out/job-report.json"
-    if [[ ! -s $report ]]; then
-        fail "$name: exit $rc and no job-report.json"
-    fi
-    if [[ $rc != "$expected" ]] || ! jq -e --arg job "secrets-ci-$name" --argjson rc "$rc" --arg pin "$pin" '
-            .schema_version and .timestamp and .tool == "secrets" and .job_id == $job
-            and .exit_code == $rc and .tools_requested == "gitleaks"
-            and (.status == {"0": "success", "10": "failure", "20": "error"}[$rc | tostring])
-            and ((.reason // "") != "") == ($rc == 20)
+        > "$work/out/$name.answer" 2> "$work/out/$name.console" || rc=$?
+    [[ -s $out/job-report.json ]] || fail "$name: exit $rc and no job-report.json"
+    local report="$work/out/$name.facts"
+    facts "$name" "$rc" spt.secret-scan/1 "$work/out/$name.answer" "$out/job-report.json" > "$report" || fail "$name: exit $rc"
+    if [[ $rc != "$expected" ]] || ! jq -e --arg job "secrets-ci-$name" --arg pin "$pin" '
+            .job.tool == "secrets" and .job.id == $job and .tools_requested == "gitleaks"
             and (if .gitleaks_version then (.gitleaks_version | ltrimstr("v")) == $pin else true end)
         ' "$report" > /dev/null; then
         jq . "$report" >&2
@@ -177,7 +173,7 @@ run() {
         jq . "$report" >&2
         fail "$name: the job report does not match: $filter"
     fi
-    echo "PASS $name: exit $rc, $(jq -r '.status + (if .reason then ": " + .reason else "" end)' "$report")"
+    echo "PASS $name: exit $rc, $(jq -r '.reason // "scanned"' "$report")"
 }
 
 ran='.gitleaks_state == "ran" and .gitleaks_dir_state == "ran" and .gitleaks_version != null'
@@ -191,7 +187,7 @@ run findings 10 "$findings" "$ran"' and .gitleaks_git_state == "ran"
     and .gitleaks_dir_bytes > 0 and .gitleaks_git_bytes > 0'
 # grep exits 0 on a match and 1 on none. Anything else means it could not search.
 leak=0
-grep -rlF -f "$planted/values" "$work/out/findings" "$work/out/findings.console" || leak=$?
+grep -rlF -f "$planted/values" "$work/out/findings" "$work/out/findings."{console,answer} || leak=$?
 (( leak != 0 )) || fail "findings: a planted secret value is in the files listed above"
 (( leak == 1 )) || fail "findings: the leak search failed with grep exit $leak"
 echo "PASS findings: no planted value in the console, log, job report or raw report"

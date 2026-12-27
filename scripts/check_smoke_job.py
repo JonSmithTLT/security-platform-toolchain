@@ -43,8 +43,18 @@ def expected_exit_code(name):
     return 10 if name in FINDINGS_EXIT else 0
 
 
+def read_report(path):
+    """The facts of a job, from its answer. commands/job_answers.py says what an answer is made of."""
+    told = read(path)
+    if told.get("schema") != "spt.answer/1":
+        return told
+    job, error = told["data"]["job"], told["error"]
+    return {**told["data"], "job_id": job["id"], "tool": job["tool"], "exit_code": job["exit_code"],
+            "status": "error" if error else "success" if job["exit_code"] == 0 else "failure"}
+
+
 def check_report(path, job_id, tool, status, exit_code=0):
-    report = read(path)
+    report = read_report(path)
     expect(report, job_id=job_id, tool=tool, status=status)
     if "exit_code" in report:
         expect(report, exit_code=exit_code)
@@ -113,10 +123,18 @@ def check_manifest(root, job_id):
             raise ValueError(f"{name}: {exc}") from exc
 
 
+def report_schema(path):
+    """The scans and the file jobs write their report as an answer. Before 1.0 a report had a schema of its own."""
+    try:
+        return "answers/spt.answer.1.json" if "schema" in read(path) else "job-report.schema.json"
+    except (OSError, ValueError, TypeError):
+        return "job-report.schema.json"
+
+
 def required_validations(root, name, *schema_dirs):
     """Coverage is independent of the validator's decision to include a file."""
     required = {
-        "job-report.json": "job-report.schema.json",
+        "job-report.json": report_schema(root / "job-report.json"),
         "manifest.json": "artifact-manifest.schema.json",
     }
     # A missing file must not silently reduce the minimum coverage.

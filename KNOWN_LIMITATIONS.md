@@ -116,7 +116,7 @@ built yet is in [Future Work](FUTURE_WORK.md).
 
 - `run-image-scanner` exits 10 on any Grype match, whatever its severity
   and whether it has a fix. A build image nearly always gives 10. For an
-  answer on fixable rows only, read `results.fixable`, or run Grype directly
+  answer on fixable rows only, read `data.results.fixable` in the job report, or run Grype directly
   with `--only-fixed --fail-on` as in
   [Check a build image for fixes offline](docs/tasks/vulnerability-check.md).
 - `run-image-scanner` exits 0 when Grype finds no packages, for example

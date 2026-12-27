@@ -18,11 +18,13 @@ set -euo pipefail
 umask 077
 work=$(mktemp -d)
 echo "$work"
-jq -n '{schema_version:"1.0.0",job_id:"example",tool:"sample",
-        status:"failure",timestamp:"2026-01-01T00:00:00Z"}' > "$work/job-report.json"
+jq -n '{schema:"spt.answer/1", data_schema:"spt.job/1", status:"error", gaps:[], next:null,
+        data:{job:{id:"example", tool:"sample", stage:"sample", state:"finished",
+                   started_at:"2026-01-01T00:00:00Z", seconds:1, exit_code:1, message:"The sample failed"}},
+        error:{code:"JOB_FAILED", message:"The sample failed", retry:"no"}}' > "$work/job-report.json"
 JOB_ID=shape "${jobs[@]}" validate --input "$work/job-report.json" \
     --artifacts "$work/shape" > "$work/receipt.json"
-jq -e '.mode=="schemas" and .validated_count==1 and .error_count==0' \
+jq -e '.data | .mode=="schemas" and .validated_count==1 and .error_count==0' \
     "$work/shape/job-report.json"
 ```
 
@@ -32,7 +34,7 @@ the expected tool and job ID from the original request and the manifest
 digest from the producer's independently retained receipt.
 
 ```bash
-hash=$(jq -er '.result.manifest_sha256' "$work/receipt.json")
+hash=$(jq -er '.data.files.manifest_sha256' "$work/receipt.json")
 expect=(--expect-job-id shape --expect-tool schema-validator --manifest-sha256 "$hash")
 JOB_ID=review "${jobs[@]}" validate --input "$work/shape" "${expect[@]}" \
     --artifacts "$work/review"
@@ -80,7 +82,7 @@ Inspect `contract_errors` for identity, coverage and integrity failures.
 Inspect each `validations` row for its path, schema and first validation
 error. Report paths in the summary are relative to the directory checked.
 A completed failure returns nonzero with the validator's report and
-manifest paths in `error`. Keep the original for diagnosis, obtain a
+manifest paths in `data.files`. Keep the original for diagnosis, obtain a
 fresh verified copy and use a new output path. An incomplete output
 cannot establish a pass.
 
@@ -89,10 +91,11 @@ cannot establish a pass.
 Use `--mode schemas` explicitly for an incomplete directory. This checks
 recognized files without claiming job completion. It accepts no producer
 expectations. The file name selects the schema, for one file as for a directory. A `job-report.json`
-whose `schema` is `spt.answer/1` names the schema of its data itself.
+is checked as an SPT answer, and names the schema of its `data` itself. A report from
+before SPT 1.0 has no `schema`, and is checked against `job-report.schema.json`.
 Directory selection includes the top-level report and manifest, tool results in `results/*/` and supported
 JSON under `results/*/normalized/`. The `skipped` list names other JSON,
-including raw data. A skipped file still participates in whole-job hashes.
+including raw data, and the answer says so with the gap `FILES_NOT_CHECKED`. A skipped file still participates in whole-job hashes.
 An unknown single filename, an empty selection or any invalid selected
 file fails. Preserve original names when copying artifacts. A structural
 check cannot establish that a timestamp or URI identifies a real event

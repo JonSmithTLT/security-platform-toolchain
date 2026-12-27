@@ -1,0 +1,176 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of a file job",
+  "type": "object",
+  "required": [
+    "job"
+  ],
+  "properties": {
+    "job": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "The job itself",
+      "required": [
+        "id",
+        "tool",
+        "stage",
+        "state",
+        "started_at",
+        "seconds",
+        "exit_code",
+        "message"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The name that the job got in JOB_ID"
+        },
+        "tool": {
+          "enum": [
+            "result-normalizers",
+            "diff-impact",
+            "schema-validator",
+            "re-lightweight"
+          ],
+          "description": "convert, diff, validate, and inventory with verify"
+        },
+        "stage": {
+          "type": "string",
+          "description": "What the job did, or how far it came"
+        },
+        "state": {
+          "const": "finished"
+        },
+        "started_at": {
+          "type": "string",
+          "description": "UTC"
+        },
+        "seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "exit_code": {
+          "type": "integer",
+          "description": "The exit code of the command"
+        },
+        "message": {
+          "type": "string",
+          "description": "How it ended, for a person"
+        }
+      }
+    },
+    "results": {
+      "type": "object",
+      "description": "The same as tool-result.json. Its form is in schemas/tool-result.schema.json"
+    },
+    "files": {
+      "type": "object",
+      "description": "Where the job left its files. Only on standard output, not in job-report.json",
+      "required": [
+        "report",
+        "manifest",
+        "manifest_sha256"
+      ],
+      "properties": {
+        "report": {
+          "type": "string",
+          "description": "job-report.json"
+        },
+        "manifest": {
+          "type": "string",
+          "description": "manifest.json"
+        },
+        "manifest_sha256": {
+          "type": "string",
+          "description": "The checksum of manifest.json. Hand it to whoever checks the job",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "normalized_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "convert: reports that were converted"
+    },
+    "finding_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "convert: findings in them"
+    },
+    "error_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "convert: reports that could not be converted. validate: mistakes that it found"
+    },
+    "mode": {
+      "type": "string",
+      "description": "diff: commits, working-tree or inventory. validate: schemas or job"
+    },
+    "changed_file_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "diff: files that differ"
+    },
+    "validated_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "validate: files that were checked"
+    },
+    "skipped_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "validate: JSON files without a schema, which were not checked"
+    },
+    "receipt_checked": {
+      "type": "boolean",
+      "description": "validate: whether the manifest has the checksum of --manifest-sha256"
+    },
+    "operation": {
+      "enum": [
+        "inventory",
+        "verify"
+      ]
+    },
+    "file_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "inventory and verify: files"
+    },
+    "total_bytes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "inventory and verify: their size"
+    },
+    "inspected": {
+      "type": "boolean",
+      "description": "inventory: whether --inspect was used"
+    },
+    "verified": {
+      "type": "boolean",
+      "description": "verify: whether all files are as in the inventory"
+    },
+    "inventory_sha256": {
+      "type": "string",
+      "description": "The checksum of inventory.jsonl"
+    },
+    "scope": {
+      "enum": [
+        "file",
+        "directory"
+      ],
+      "description": "inventory and verify: what the input is"
+    },
+    "producer_job_id": {
+      "type": "string",
+      "description": "validate: of the job that it checked, the name"
+    },
+    "producer_tool": {
+      "type": "string",
+      "description": "validate: of that job, the tool"
+    },
+    "producer_status": {
+      "type": "string",
+      "description": "validate: how that job ended"
+    }
+  }
+}

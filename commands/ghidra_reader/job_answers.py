@@ -131,10 +131,10 @@ def done(task: str, result) -> dict:
         return exported(result)
     if task == "check-export":
         return checked(result)
-    return answer.found(SCHEMAS[task], result, gaps=_unanalyzed(result) if task in ("analyze", "run-script") else ())
+    return answer.found(SCHEMAS[task], result, gaps=unanalyzed(result) if task in ("analyze", "run-script") else ())
 
 
-def _unanalyzed(result: dict) -> list[dict]:
+def unanalyzed(result: dict) -> list[dict]:
     """What the analysis of analyze and run-script left out. An export has the same codes, but judges each function by its C and not by its jumps."""
     program, repair, gaps = result["program"], result["repair"], []
     if program["analysis"] == "disabled":

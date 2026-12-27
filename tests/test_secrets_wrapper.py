@@ -10,6 +10,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+import jobs
 import pytest
 
 from images.scanners.secrets import archive_names
@@ -63,14 +64,16 @@ def scan(tmp_path, installed):
     # The installed fixture stages the wrapper and its helpers in tmp_path/runtime.
     path = os.pathsep.join((str(fake), str(tmp_path / "runtime"), str(Path(sys.executable).parent), os.defpath))
 
-    def run(cwd=None, **env):
+    def run(cwd=None, raw=False, **env):
         settings = {
             "PATH": path, "TARGET_REPO": str(target), "SECRETS_CONFIG": str(ROOT / "images/scanners/secrets/gitleaks.toml"),
             "FAKE_LOG": str(calls), "FAKE_RC": "0", "FAKE_REPORT": "[]",
         }
         settings.update(env)
         proc = installed("run-secrets", out, "secrets-test", check=False, **({"cwd": cwd} if cwd else {}), **settings)
-        job = smoke.read(out / "job-report.json")
+        if raw:
+            return proc
+        job = jobs.scanned(proc, out / "job-report.json")
         assert job["exit_code"] == proc.returncode, proc.stderr
         lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
         calls.unlink(missing_ok=True)
@@ -91,7 +94,7 @@ def test_clean_folder_scan_uses_the_pinned_options(scan):
     assert proc.returncode == 0
     smoke.expect(job, status="success", finding_count=0, gitleaks_state="ran", gitleaks_dir_state="ran",
                  gitleaks_git_state="skipped", tools_requested="gitleaks", gitleaks_version="8.30.1")
-    assert "reason" not in job and "trufflehog_state" not in job
+    assert "reason" not in job and "trufflehog_state" not in job and job["gaps"] == []
     (call,) = calls
     cwd, args = call.split("|", 1)
     assert cwd == str(scan.target.resolve())
@@ -268,7 +271,7 @@ def test_archives_that_cannot_be_checked_are_named(scan):
     (scan.target / "a.tar.zst").write_bytes(b"\x28\xb5\x2f\xfd\0")
     (scan.target / "damaged.zip").write_bytes(b"PK\3\4\0\0")
     proc, job, _ = scan()
-    assert proc.returncode == 0 and job["unchecked_archives"] == 2
+    assert proc.returncode == 0 and job["unchecked_archives"] == 2 and jobs.lacks(job) == [("ARCHIVES_NOT_CHECKED", 2)]
     log = (scan.out / "logs/secrets.log").read_text(encoding="utf-8")
     assert "a.tar.zst" in log and "damaged.zip" in log
 
@@ -378,6 +381,7 @@ def test_source_gitleaksignore_is_named(scan):
     proc, job, _ = scan()
     assert proc.returncode == 0
     smoke.expect(job, source_gitleaksignore=".gitleaksignore", source_gitleaksignore_entries=1)
+    assert jobs.lacks(job) == [("FINDINGS_IGNORED", 1)]
     assert ".gitleaksignore" in (scan.out / "logs/secrets.log").read_text(encoding="utf-8")
 
 
@@ -450,6 +454,47 @@ def test_no_temporary_folder_is_not_a_clean_result(scan, tmp_path):
     assert proc.returncode == 20 and calls == []
     smoke.expect(job, status="error")
     assert "cannot create a temporary folder" in job["reason"]
+
+
+def test_archives_that_nobody_opened_are_a_gap(scan):
+    assert jobs.lacks(scan(SECRETS_MAX_ARCHIVE_DEPTH="0")[1]) == [("ARCHIVES_NOT_OPENED", None)]
+
+
+@pytest.mark.parametrize("command", ["run-secrets", "run-sbom"])
+def test_a_reader_of_standard_error_that_went_away_leaves_one_answer(scan, tmp_path, command):
+    """The end of a pipe that nobody reads stops a program that writes to it."""
+    (tmp_path / "fake-bin/syft").write_text("#!/bin/sh\nprintf '{}' > \"${3#*=}\"\n", encoding="utf-8")
+    (tmp_path / "fake-bin/syft").chmod(0o700)
+    reader, writer = os.pipe()
+    os.close(reader)
+    out = tmp_path / "unread"
+    proc = subprocess.run([tmp_path / "runtime" / command], cwd=tmp_path, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=writer,
+                          text=True, timeout=20, env={
+        "PATH": os.pathsep.join((str(tmp_path / "fake-bin"), str(tmp_path / "runtime"), str(Path(sys.executable).parent), os.defpath)),
+        "SPT_LIB": str(tmp_path / "runtime"), "SPT_SCHEMA": str(ROOT / "schemas/job-report.schema.json"), "ARTIFACTS_DIR": str(out),
+        "TARGET_REPO": str(scan.target), "SECRETS_CONFIG": str(ROOT / "images/scanners/secrets/gitleaks.toml"),
+        "FAKE_LOG": str(tmp_path / "unread.log"), "FAKE_RC": "0", "FAKE_REPORT": "[]"})
+    os.close(writer)
+    job = jobs.scanned(proc, out / "job-report.json")
+    assert proc.returncode == 20 == job["exit_code"] and "stopped unexpectedly" in job["reason"]
+
+
+def test_an_answer_that_nobody_can_take_is_one_line_of_error(scan):
+    emit = scan.out.parent / "runtime/emit-job-report"
+    with open("/dev/full", "wb", buffering=0) as full:
+        proc = subprocess.run([emit, "--only-print", "--tool", "sample"], stdout=full, stderr=subprocess.PIPE, text=True, timeout=20,
+                              env={"PATH": os.environ["PATH"], "SPT_SCHEMA": str(ROOT / "schemas/job-report.schema.json")})
+    assert proc.returncode == 1 and proc.stderr.count("\n") == 1 and "No space left" in proc.stderr
+
+
+def test_a_report_that_cannot_be_written_is_told_to_the_program(scan, tmp_path):
+    jobs.unwritable_report(tmp_path)
+    jobs.not_written(scan(raw=True), scan.out, "secrets")
+
+
+def test_the_answer_is_only_for_a_program_that_reads_it(scan):
+    """SPT's own screen starts the same scan and reads its files."""
+    assert "spt.answer" not in scan(raw=True, SPT_STEPS="1").stdout and jobs.report(scan.out / "job-report.json")["finding_count"] == 0
 
 
 def test_a_stop_while_the_report_is_written_leaves_no_clean_report(scan, tmp_path):

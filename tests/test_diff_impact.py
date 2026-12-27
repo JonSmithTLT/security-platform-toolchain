@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jobs
 import pytest
 
 from scripts import check_smoke_job as smoke
@@ -28,7 +29,7 @@ def run(tmp_path):
         out = tmp_path / name
         p = diff(repo, out, name, *refs)
         assert p.returncode == int(fail), p.stdout
-        report = smoke.read(out / "job-report.json")
+        report = jobs.file_job(p.stdout, out, p.returncode)
         result = smoke.read(out / "results/diff-impact/tool-result.json")
         assert report["job_id"] == name and result["target"] == str(repo)
         assert report["results"] == result and report["tool"] == result["tool"] == "diff-impact"
@@ -90,7 +91,7 @@ def test_non_git_inventory_is_explicit_and_checked_by_smoke(tmp_path, run):
     listing = run(repo, "inventory")
     assert listing["mode"] == "inventory" and listing["changed_files"] == ["app.py", "requirements.txt"]
     out = tmp_path / "inventory"
-    report = smoke.read(out / "job-report.json")
+    report = smoke.read_report(out / "job-report.json")
     smoke.check_fixture("diff-impact", out, report)
     path = out / "results/diff-impact/raw/impact.json"
     path.write_text(json.dumps({**listing, "changed_files": ["requirements.txt", "unrelated"]}))

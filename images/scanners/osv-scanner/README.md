@@ -50,12 +50,13 @@ the top-level `examples/` only), `g:` globs (`g:**/fixtures` skips every
 
 ## Exit codes
 
-| Code | Job report `status` | Meaning |
+| Code | `status` in the job report | Meaning |
 |------|---------------------|---------|
-| `0` | `success` | Scanned; no known vulnerabilities |
-| `10` | `failure` | Scanned; vulnerabilities found |
-| `20` | `error` | Did not scan, or the scan is incomplete. `reason` says why. |
+| `0` | `ok` or `partial` | Scanned; no known vulnerabilities |
+| `10` | `ok` or `partial` | Scanned; vulnerabilities found |
+| `20` | `error` | Did not scan, or the scan is incomplete. `error.message` says why. |
 
+`partial` means that some packages or folders were not checked, and `gaps` names them.
 Gate on the exit code. Treat any other non-zero code, such as Docker's 125, as
 "did not scan".
 
@@ -112,7 +113,7 @@ example `ConanCenter` for a `conan.lock`.
 
 ```
 $ARTIFACTS_DIR/
-├── job-report.json            # status, exit_code, reason, counts, database
+├── job-report.json            # the answer: status, gaps, error, and data with the counts and the database
 ├── logs/osv-scanner.log       # OSV Scanner's log and the findings
 └── results/osv-scanner/
     ├── tool-result.json       # one finding per lockfile, package and vulnerability
@@ -123,19 +124,19 @@ $ARTIFACTS_DIR/
 `tool-result.json` is written only when the scan completed (0 or 10). On 20,
 `raw/osv-scanner.json` may hold a partial report. Do not read it as a result.
 
-The job report records:
+The `data` of the job report records:
 
-- `exit_code` and, when the status is `error`, `reason`;
+- `job.exit_code`;
 - `osv_scanner_exit_code` and `osv_scanner_version`;
 - `package_count`: packages compared with the database;
-- `not_compared_count`: packages found but not compared. They have no version or
+- `not_compared_count`: packages found but not compared, also the gap `PACKAGES_NOT_COMPARED`. They have no version or
   no package manager that OSV Scanner knows, or are local Go modules. The Go
   version that a `go.mod` names counts here too. A package that a
   `package-lock.json` takes from a local file isn't compared either, but OSV
   Scanner doesn't say so: it counts in `package_count`, unless nothing else was
   compared. On 20, both counts can be wrong;
 - `extra_lockfile_count` and `excluded`, when `OSV_LOCKFILES` or `OSV_EXCLUDE`
-  is set;
+  is set. What `OSV_EXCLUDE` leaves out is also the gap `FOLDERS_LEFT_OUT`;
 - `affected_package_count` and `vulnerability_count`. A vulnerability and its
   aliases count once per package;
 - `offline_db_cache`, `db_layout`, `db_ecosystem_count`, `db_ecosystems` and
@@ -175,7 +176,7 @@ option that its wrapper passed.
 | OSV Scanner | 2.3.0, not verified | 2.8.0, checked against its sha256 |
 | Scan | Never ran | Runs offline with `--offline` |
 | Exit code | Always 0 | 0 clean, 10 findings, 20 did not scan |
-| Did not scan | `failure`, 0 vulnerabilities | `error`, a `reason`, exit 20 |
+| Did not scan | `failure`, 0 vulnerabilities | `error` with a message, exit 20 |
 | Database layout | `osv-scanner/` only, which 2.8.0 cannot read | `osv-scalibr/` or `osv-scanner/` |
 | `vulnerability_count` | Each alias counted | Each vulnerability once per package |
 | `tool-result.json` | No findings; every count "high" | One finding per lockfile, package and vulnerability, severity from CVSS |
