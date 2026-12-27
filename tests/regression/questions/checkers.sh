@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Which checker of which compiler reports which planted bug, and at which line. Prints one line for each pair.
 set -u
 cd /tmp

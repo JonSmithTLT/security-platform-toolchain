@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # What each compiler is, and what it does when nobody asks for anything. One line for each fact.
 cd /tmp
 echo 'int main(void){return 0;}' > a.c

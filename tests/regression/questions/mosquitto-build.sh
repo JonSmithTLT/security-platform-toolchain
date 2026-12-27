@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Mosquitto, built by its own Makefile. The code of each program must not depend on the version of SPT.
 set -eu
 cp -r /in/mosquitto /tmp/build
