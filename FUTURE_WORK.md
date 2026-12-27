@@ -8,9 +8,14 @@ is in order of priority, the rest is not. What SPT can't do today is in
 Remove an item only when a test or a real run shows that it works. Code that
 exists is not enough. Git history keeps the record.
 
-SPT produces evidence: artifacts, normalized results and candidates. Which
-finding is real, which ones are the same, and what each is called belongs to
-the platform that imports them, not here.
+SPT produces evidence: artifacts, normalized results and candidates. It keeps
+its own portion of each bug — the key that names it, the evidence, the computed
+verdict and the history — in an optional store. A site that imports findings
+keeps a copy and does its own work on it, such as resolving relationships
+between bugs and building embeddings, the way a site keeps its own index of a
+Ghidra export. The site holds the ticket, the decision and the status, and
+tracks SPT's record by its key, so the copy stays current as a verdict changes
+or a bug is merged into another.
 
 ## In order of priority
 
