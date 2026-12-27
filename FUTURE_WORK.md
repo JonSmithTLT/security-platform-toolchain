@@ -56,6 +56,20 @@ A fault that shows up in real use comes before everything here.
     `clang-tidy` check every file again. A stop during a Ghidra analysis loses
     the analysis, and `run-script` can't use a project that has one.
 
+**After version 2.0.** The place of these two among the numbers isn't decided.
+
+- **A page where a person can open what SPT made,** first for programs: who calls
+  what, how the code gets from one function to another, and which struct fields
+  change on the way. Today every site has to build its own view. First a trial on
+  a large project: store the call graph of the source and its links to the
+  program, and measure time, size and right answers. The page also needs a
+  sign-in, a fixed address for each function and field, and a record of each test
+  run, so that an empty list of bugs says what was tested.
+- **The same page for bugs,** for what not to trust, and for the question whether
+  outside input reaches a function. It needs the [finding store](docs/tasks/finding-store.md)
+  over HTTP, and the input and the replay command in each record. The project has
+  to list where outside input enters.
+
 **Later**
 
 11. **Search by meaning,** and search in PDF files and Confluence.

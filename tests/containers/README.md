@@ -14,6 +14,7 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `qualify_chain.py` | A build goes through `native-rocky8`, `qa-native` and the file jobs, and so does a job of `qa-protocol` |
 | `qualify_find_fix.py` | [`spt find-fix`](../../docs/tasks/find-fix.md) names the right commit, line and releases in a small project, which it builds at each version |
 | `qualify_research_chain.py` | One program goes through build, crash, Ghidra, search and source |
+| `qualify_results_site.py` | [A web site](../../examples/results-site/README.md) shows the bugs, the export and the search of one program with planted bugs, and shows them right |
 | `qualify_mcp_servers.py` | The always-running search servers: each tool, several clients, a restart |
 | `check_ghidra_login.py` | The hidden password of a Ghidra Server, and that a program of the same user cannot read it without Docker |
 | `check_shared_reader.py`, `check_stdio_reader.py` | The Ghidra tools, on the always-running server and started by one agent |
