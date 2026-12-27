@@ -75,6 +75,11 @@ A fault that shows up in real use comes before everything here.
   can't start from a capture, and a person or an agent writes the script. An
   encrypted capture has to be refused with a reason, and private text in it needs
   a way to be hidden.
+- **Search over a program's instructions in the Ghidra tools,** by the name of the
+  instruction and by its operands. Today
+  [`find_number`](docs/tasks/ghidra-globals.md#types-and-numbers) finds a number
+  in the whole program, and `read_function` finds text in the instructions of
+  functions that you name. For anything else you need a full export.
 - **Python errors in the crash report.** Two different errors in a Python program
   that is fuzzed with Atheris get the same [crash key](docs/tasks/crash-key.md)
   today, so they count as one bug.
