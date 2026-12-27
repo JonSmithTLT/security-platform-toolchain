@@ -364,9 +364,16 @@ since = 2026-11-02
     assert project["accepted"] is True and set(project["names"]) == {"accept-the-read", "rate-oob-soon"}
     assert project["rating"] == "soon"
 
-    # A write at the same place is NOT quieted by the read-only accept - it is shown, with a gap.
+    # A write at the same place is NOT quieted by the read-only accept - it is shown, with a gap, and the
+    # separate rating rule's value still stands (a team's rating never vanishes without a word).
     project, gaps = run("write")
-    assert project["accepted"] is False
+    assert project["accepted"] is False and project["rating"] == "soon"
+    assert any(g["code"] == "SHOWN_DESPITE_ACCEPT" for g in gaps)
+
+    # A read-that-also-writes escalates the accept, but the separate rating rule's value still stands - the
+    # same as the pure-write case, so a team's rating is consistent whichever way the crash is shown.
+    project, gaps = run("read", also_writes=True)
+    assert project["accepted"] is False and project["rating"] == "soon"
     assert any(g["code"] == "SHOWN_DESPITE_ACCEPT" for g in gaps)
 
     # A crash the accept does not match (different function) is shown by the rating rule, not quieted.

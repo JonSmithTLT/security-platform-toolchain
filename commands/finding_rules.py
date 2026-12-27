@@ -468,7 +468,10 @@ def apply_rules(record: dict[str, Any], rules: list[Rule], facts: Facts, *,
                                     'accept did not name match.access = "write"; it is shown, rated by SPT, not '
                                     "accepted. Scope the rule with match.access to accept one and not the other"})
 
-    rating_rule = next((r for r, _ in matched if r.rating), None)
+    # A rating from any matched rule stands, so a team's rating never vanishes without a word. The one
+    # exception is the accept rule's OWN rating when that accept was escalated (shown despite): its rating
+    # went with the accept that no longer holds, so it is dropped - but another rule's rating still stands.
+    rating_rule = next((r for r, _ in matched if r.rating and not (shown_despite_accept and r is accept_rule)), None)
     source = accept_rule or primary
     # The run is kept going past this crash only if an accept that actually held asked for it, or some
     # non-accept rule did. A refused accept (shown-despite / expired) does not keep the run going, so accept
@@ -487,8 +490,7 @@ def apply_rules(record: dict[str, Any], rules: list[Rule], facts: Facts, *,
         "since": str(_as_date(source.since)),
         "until": str(_as_date(source.until)) if _as_date(source.until) else None,
         "version": source.version,
-        # When a write is shown despite an accept, SPT's own rating stands alone (no project rating).
-        "rating": rating_rule.rating if rating_rule and not shown_despite_accept else None,
+        "rating": rating_rule.rating if rating_rule else None,
         "accepted": accepted,
         "shown_despite_accept": shown_despite_accept,
         "shown_reason": shown_reason or None,
