@@ -179,6 +179,18 @@ docker run --rm -i --pull=never --network=container:spt-headless \
   "$image" bridge --url http://127.0.0.1:8089 --auth-token-file /run/token
 ```
 
+These two commands give an agent the tools of GhidraMCP, also those that change
+a program. Give them a copy of your project. Tools that run scripts need
+`headless --allow-scripts`.
+
+- **Open the project first.** `headless` does not do it. Tell the agent to call
+  `open_project` once with `{"path":"/project/NAME.gpr"}`. Until then other
+  tools can answer `No program loaded`.
+- **Use one agent at a time.** `open_project` closes the project and opens it
+  again. If another agent is asking at that moment, all calls can keep failing,
+  with `Project locked by another Ghidra instance` or `Program not found`. Then
+  stop both containers, start them again, and call `open_project` once.
+
 ## Read a local project with an agent
 
 `mcp --local-project DIR` lets an agent read programs from a
