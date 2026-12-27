@@ -59,16 +59,28 @@ same second can never hide a change behind a shared timestamp.
 A site can read the store while SPT writes to it, but in SQLite's default
 journal mode a held lock makes the other side wait. A write waits for open
 reads to finish and fails with "database is locked" if that outlasts its
-timeout; a read waits the same way while a write commits. So a site should open
-the file read-only (`sqlite3` with `?mode=ro`), set a busy timeout of a few
-seconds, and read the rows it wants in one query and close it rather than hold a
-query open while it works; then neither side is kept waiting long. SPT's own
-writer sets a thirty-second busy timeout, so a batch of jobs waits rather than
-fails. The reader cannot write.
-Serving the findings over the search server at `/v1/finding` is a later
-addition; until then a site reads the file or runs these commands.
+timeout; a read waits the same way while a write commits. So a site should run
+these commands and not read the file itself, because the tables are
+[experimental](answers.md#what-stays-the-same). They wait thirty seconds for the
+lock. Serving the findings over the search server at `/v1/finding` is a later addition.
 
-`get` and `list` answer in the [one form](answers.md): `data_schema`
+| Exit code | Meaning |
+|---|---|
+| 0 | An answer, also when nothing was found |
+| 1 | No answer. `error` says why, see below |
+| 2 | The command is wrong |
+
+| `error.code` | Meaning |
+|---|---|
+| `NO_STORE` | There is no file with this name. `init` makes one |
+| `STORE_BUSY` | Another program was writing for longer than thirty seconds. Ask the same again |
+| `STORE_FAILED` | The file is not a store, or it cannot be read or written |
+| `NO_SUCH_FINDING` | Nobody saved this key |
+| `NOT_A_RECORD` | The file for `put` is not a record of `finding-report`. Nothing was saved |
+| `CANNOT_MERGE_INTO_SELF` | Both keys are the same |
+| `INVALID_ARGUMENTS` | A number is too large, or a text is not UTF-8 |
+
+Every command answers in the [one form](answers.md): `data_schema`
 `spt.finding/1` for one record, `spt.finding-list/1` for the list, sorted most
 urgent first, `spt.finding-history/1` for the log and `spt.finding-match/1` for
 a crash-key match. The record's "not known" items travel as the answer's gaps,
@@ -104,7 +116,7 @@ seeing "no finding". `list` leaves the redirect out. A fresh `put` on the old
 key brings it back as its own bug. There is no automatic dedup: the crash key is
 a hint, and a person decides.
 
-The store format is experimental until SPT 1.0.0. A store made by an older
+The tables of the store are [experimental](answers.md#what-stays-the-same). A store made by an older
 build is upgraded in place the first time this command opens it, adding only
 what is missing and never rewriting data.
 

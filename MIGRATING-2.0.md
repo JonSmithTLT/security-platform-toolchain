@@ -40,6 +40,7 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | Wrong options of the reader | Only a usage text | Also an answer with `INVALID_ARGUMENTS`, if standard output is no terminal |
 | `/v1/health` and `server_status` | `spt.server-health/1`, the fields at the top | `spt.server-health/2`, the same fields in `data`, and `details_problem` |
 | `spt servers --json` | The servers by name | The servers by name in `data.servers` |
+| `spt replace-ghidra --json` | `image`, `ghidra` and `parts` at the top, and `error` as a text | The same in `data`. `status` is `partial` if a part does not work, and `error` has a code |
 | A request that a server refuses, such as one without the token | `{"error": "text"}` | The seven keys, with a code such as `WRONG_TOKEN` |
 | `job-report.json` of fuzzing, replays, builds and tests, and its line on standard output | The facts at the top | The seven keys. The facts are in `data`, under the same names |
 | `job_id`, `stage`, `timestamp`, `duration_seconds`, `exit_code`, `message` there | At the top | In `data.job`: `id`, `stage`, `started_at`, `seconds`, `exit_code`, `message` |
@@ -57,8 +58,8 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | Warnings of Grype and Syft, settings that they find in the target, and archives that nobody opened | Only in the log | In `gaps`: `TOOL_WARNED`, `SETTINGS_IN_TARGET` and `ARCHIVES_NOT_OPENED` |
 | Standard output of a scan, if it is no terminal | The table of Grype or Syft | The same answer as one line. The table is on standard error and in the log |
 | Standard output of `file_jobs.py` | `status`, `result`, `error` | The seven keys. The paths in `result` or `error` are in `data.files`, and those of `list` and `check` in `data` |
-| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 15, `job-output` 5 and `reporting` 4 |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 8, `report-directory` 15, `reporting` 4, and the others 5. `spt update` offers them |
+| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 16, `job-output` 6 and `reporting` 4 |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 9, `report-directory` 16, `reporting` 4, and the others 6. `spt update` offers them |
 | Files of an export | JSON | The same, and also `export.sqlite` with its checksum. `--no-sqlite` leaves them out |
 
 HTTP status codes and the other exit codes are as before.

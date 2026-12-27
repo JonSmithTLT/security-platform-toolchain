@@ -1,4 +1,4 @@
-# Export everything about a program (experimental)
+# Export everything about a program
 
 `export-verbose` writes one JSON Lines record per function, data type,
 string and global of a program. It also lists which functions read and
@@ -10,8 +10,9 @@ a program's analysis that other tools can read later without Ghidra.
 [Program search](program-search.md) makes such exports searchable for agents
 and dashboards.
 
-This is an **experimental** command of the Ghidra reader image.
-Its format is `spt.ghidra-verbose/1-draft`. It is separate from the
+The files of the export are **experimental**: their format is
+`spt.ghidra-verbose/1-draft`. The command itself, its answer and its heartbeat
+[stay the same](answers.md#what-stays-the-same). The format is separate from the
 saved-program listing export, which keeps `spt.export/1-draft`, its
 limits and its verifier unchanged. It connects to a server only when you
 name a repository, and then only reads. Like `analyze`, it refuses to

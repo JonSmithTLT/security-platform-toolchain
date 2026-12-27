@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from commands.ghidra_reader import profile, replace, runtime, try_out
+from tests import answers
 
 
 def application(version="12.1.4", least="21", most=""):
@@ -300,7 +301,7 @@ class Lab:
             out, self.said = child.communicate(timeout=60)
         self.images = json.loads((self.home / "images").read_text())
         assert not any("replaced" in name for name in self.images), "a temporary image is left"
-        return child.returncode, json.loads(out)
+        return child.returncode, answers.check(json.loads(out))
 
 
 @pytest.fixture
@@ -310,7 +311,7 @@ def lab(tmp_path):
 
 def test_the_command_makes_an_image_and_keeps_the_old_one(lab):
     code, answer = lab.run()
-    assert code == 0 and answer["status"] == "ok" and answer["image"] == f"{READER}:ghidra-12.1.4"
+    assert code == 0 and answer["status"] == "ok" and answer["data"]["image"] == f"{READER}:ghidra-12.1.4"
     assert lab.images == {f"{READER}:latest": "0" * 64, f"{READER}:ghidra-12.1.4": "a" * 64}
     assert f"docker tag {READER}:latest {READER}:before-{'0' * 12}" in lab.said
 
@@ -331,7 +332,8 @@ def test_a_second_run_never_reuses_the_name_that_keeps_the_first_image(lab):
 ])
 def test_the_try_without_plugins(lab, plan, code, left_out, image):
     found, answer = lab.run(plugins=True, **plan)
-    assert found == code and bool(answer["left_out"]) is left_out
+    assert found == code and bool(answer["data"]["left_out"]) is left_out
+    assert [gap["code"] for gap in answer["gaps"]] == (["PART_DOES_NOT_WORK"] if code else [])
     assert lab.images[f"{READER}:ghidra-12.1.4"] == image * 64
     assert ("no space" in lab.said) is ("stop_without" in plan)
 
@@ -344,7 +346,7 @@ def test_the_try_without_plugins(lab, plan, code, left_out, image):
 ])
 def test_a_stop_says_why_and_makes_nothing(lab, plan, reason):
     code, answer = lab.run(**plan)
-    assert code == 1 and answer["status"] == "error" and reason in answer["error"]
+    assert code == 1 and answer["error"]["code"] == "NOT_REPLACED" and reason in answer["error"]["message"]
     assert lab.images == {f"{READER}:latest": "0" * 64}
 
 
@@ -362,7 +364,7 @@ def test_a_stop_during_the_build_ends_docker_first(lab, signum, plan):
         child.send_signal(signum)
         out, said = child.communicate(timeout=20)
         assert time.monotonic() - started < 3
-    assert child.returncode == 130 and json.loads(out) == {"status": "error", "error": "stopped"}
+    assert child.returncode == 130 and answers.check(json.loads(out))["error"]["code"] == "STOPPED"
     assert "Traceback" not in said and "Exception" not in said
     # The build would have made its image by now.
     time.sleep(max(0, started + 5 - time.monotonic()))
@@ -387,7 +389,7 @@ def test_a_stop_in_the_middle_leaves_nothing(lab, signum):
             time.sleep(0.05)
         child.send_signal(signum)
         out, _ = child.communicate(timeout=20)
-    assert child.returncode == 130 and json.loads(out) == {"status": "error", "error": "stopped"}
+    assert child.returncode == 130 and answers.check(json.loads(out))["error"]["code"] == "STOPPED"
     assert json.loads((lab.home / "images").read_text()) == {f"{READER}:latest": "0" * 64}
     calls = [json.loads(line) for line in (lab.home / "calls").read_text().splitlines()]
     names = [call[call.index("--name") + 1] for call in calls if "--name" in call]

@@ -103,7 +103,8 @@ that stopped halfway has to finish with the image that started it.
 | 2 | The command has a word that SPT does not know |
 | 130 | You stopped it. Nothing is left behind |
 
-`--json` prints the result for a program. `docker run --rm IMAGE doctor` shows
+`--json` prints [an answer](answers.md) for a program. A part that doesn't work is a gap, and `data` has
+`image`, `ghidra`, `parts` and `warnings`. `docker run --rm IMAGE doctor` shows
 later which Ghidra an image has, under `replaced`, with the same warnings.
 
 ## When it goes wrong

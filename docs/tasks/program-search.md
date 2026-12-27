@@ -208,7 +208,7 @@ python3.12 -m commands.program_search evidence 'temperature@0123456789ab#0123456
 ```
 
 The command prints [an answer](answers.md). The module gives Python the plain result, without
-the seven keys:
+the seven keys. It is for code inside SPT and [can change](answers.md#what-stays-the-same):
 
 ```python
 from commands import search_index

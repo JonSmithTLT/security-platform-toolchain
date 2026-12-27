@@ -1,0 +1,20 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "spt.finding-store/1 - a store that was made",
+  "description": "The `data` of the answer to `init` of the finding store.",
+  "type": "object",
+  "required": [
+    "store",
+    "version"
+  ],
+  "properties": {
+    "store": {
+      "type": "string",
+      "description": "the path as it was given"
+    },
+    "version": {
+      "type": "integer",
+      "description": "the layout of the tables, which are experimental"
+    }
+  }
+}

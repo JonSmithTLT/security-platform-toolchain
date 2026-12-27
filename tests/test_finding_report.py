@@ -109,6 +109,14 @@ def test_memory_safety_write_is_three():
     assert "write" in record["scores"]["bad"]["why"]
 
 
+def test_a_write_after_a_wild_read_counts_as_a_guess():
+    finding = _memory_safety()
+    finding["raw"].update(access="read", also_writes=True)
+    record = finding_report.build_record(finding, where="library")
+    assert (record["scores"]["bad"]["score"], record["scores"]["bad"]["basis"]) == (3, "guess")
+    assert record["what"]["access"] == "read" and "then write there too" in finding_report._consequence(record)
+
+
 def test_memory_safety_read_is_two_and_soon():
     finding = _memory_safety()
     finding["raw"]["access"] = "read"
@@ -981,3 +989,13 @@ def test_build_accepts_a_real_finding(tmp_path, capsys):
     assert code == 0
     assert out["key"] == "oob-sample"
     assert out["schema"] == "spt.finding/1"
+
+
+@pytest.mark.parametrize("name", ["render", "answer"])
+@pytest.mark.parametrize("wrong", ["[]", '{"a": 1}', '{"schema": "spt.finding/1"}',
+                                   '{"schema": "spt.finding/1", "key": "a", "what": {"title": "b", "kind": "c"}, "not_known": []}'])
+def test_a_file_that_is_no_record_is_an_answer_too(tmp_path, capsys, name, wrong):
+    record = tmp_path / "record.json"
+    record.write_text(wrong, encoding="utf-8")
+    assert finding_report.main([name, str(record)]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "CANNOT_READ_RECORD"

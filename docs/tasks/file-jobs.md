@@ -193,7 +193,7 @@ applying it. An earlier plan cannot authorize a different selection.
 
 ```bash
 plan=$(jq -er --slurpfile approved "$added_receipt" '
-    .result | select(.changes=={"file-inventory":[null,5]}) | .proposed as $items |
+    .result | select(.changes=={"file-inventory":[null,6]}) | .proposed as $items |
     select(["reporting","job-output","file-inventory"] |
         all($items[.].sha256 == $approved[0].result.component_sha256[.])) |
     .plan_sha256' "$tools/add.json")
@@ -215,7 +215,7 @@ component selection. Environments and jobs retain their own state.
 
 ## Upgrade an earlier installation
 
-This delivery has `reporting` 3 and `job-output` 4, so every file job and the
+This delivery has `reporting` 4 and `job-output` 6, so every file job and the
 launcher change together. Deliveries with `reporting` 1 also have wheels and an
 environment for CPython 3.11, not 3.12. Install the new delivery beside the old
 one. Do not update the old root.

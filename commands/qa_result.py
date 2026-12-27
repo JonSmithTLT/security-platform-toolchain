@@ -369,7 +369,7 @@ def show_section(name: str, lines: list[str]) -> None:
     title(name)
     rows = [[cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", line)[1:-1]] for line in lines if line.startswith("|")]
     for row in rows[2:2 + ROWS]:
-        role = {"reproduced": "bad", "not reproduced": "good"}.get(row[0], "warn")
+        role = {"reproduced": "bad", "still crashes": "bad", "not reproduced": "good", "no longer crashes": "good"}.get(row[0], "warn")
         out(f"  {paint(sign('point'), role)} {paint(row[0], 'bold')}  " + cut("  ".join(filter(None, row[1:])), max(width() - len(row[0]) - 8, 1)))
     rest(len(rows) - 2 - ROWS, "rows, in the summary")
     for line in lines:
