@@ -135,8 +135,8 @@ the seven keys. The tests check the real answers against them.
 
 ## What stays the same
 
-This promise starts with version 2.0.0. Its release candidates can still change the forms,
-and [the migration guide](../../MIGRATING-2.0.md) says how.
+This promise starts with version 2.0.0. Its release candidates can still change the forms
+to fix a fault, and [the migration guide](../../MIGRATING-2.0.md) says how.
 
 | Change | When it can happen |
 |---|---|

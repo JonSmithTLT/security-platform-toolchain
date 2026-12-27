@@ -59,7 +59,7 @@ A version has three numbers, such as 1.0.0. The change that asks the most of a u
 - **What users rely on** is commands and their options, exit codes, the form of answers and results, settings, and
   the names of images. [What stays the same](../tasks/answers.md#what-stays-the-same) lists it for answers.
 - **A release candidate**, such as 2.0.0-rc.1, is a version to try before the real one. After the first one, the next
-  ones hold only fixes. A new feature waits for the next version.
+  ones hold only fixes. A new feature waits for a later version, and something changes its form only to fix a fault.
 - **A version that people downloaded never changes.** A fix gets the next number.
 - File job components and the Ghidra reader have numbers of their own.
 
@@ -77,7 +77,8 @@ branch named after that version, such as `2.0`:
 - After fixes land on `main`, merge `main` into the branch with a pull request,
   so that the branch has them too. Don't repeat a fix by hand on both.
 - When the release on `main` is out without `-rc` in its version, the branch is merged into `main` and
-  deleted. If no such branch exists, everything goes to `main`.
+  deleted. The older version then gets no more releases, because they are made only from `main`.
+- If no such branch exists, and no release candidate is being finished, everything goes to `main`.
 - The nightly runs cover only `main`. Before the branch is merged, start the
   [qualification workflows](../ci.md#nightly-qualification) on it by hand.
 

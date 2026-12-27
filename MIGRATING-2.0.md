@@ -1,8 +1,12 @@
 # Moving from 1.0 to 2.0
 
-**Bottom line:** the jobs and their commands stay, and your files, results and settings stay where they are. A
-program that reads what SPT answers has to change once, and so do you if you build SPT's images yourself.
+**Bottom line:** the jobs and their commands stay. A program that reads what SPT answers has to change
+once, and so do you if you build SPT's images yourself.
 The table of [version numbers](docs/architecture/repository.md#version-numbers) says why this is 2.0 and not 1.1.
+
+- **To move,** follow [Move to a newer pack](docs/tasks/testing-pack.md#move-to-a-newer-pack).
+- **To go back,** keep the pack of 1.0, and the results that each version wrote apart. A program that you changed for
+  2.0 needs its old reader again.
 
 If you come from version 0.1, read [moving from v0.1.2 to 1.0](MIGRATING-1.0.md) first.
 
@@ -22,7 +26,7 @@ the scans and the file jobs are as before.
 | Result of `program_search import` and `remove` | One collection | `data.collections`, a list with one, as with `import-files` |
 | Answers of `trace_source`, `source_trace` and `source_search` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data`, and `result.gaps` in `gaps` |
 | `result.page` there | `offset`, `returned`, `total`, `next_cursor` | `data.total`, and `next` with all arguments of the next page |
-| Status `ambiguous` of a trace | A status | The error `NAME_AMBIGUOUS`, with the `candidates` in `data` |
+| Status `ambiguous` of a trace | A status, and exit code 0 of `source_trace` | The error `NAME_AMBIGUOUS`, with the `candidates` in `data`, and exit code 1 |
 | Status `ok` of a trace with gaps, or of a search that left files out | `ok` | `partial` |
 | Status `empty` of a search that left files out, such as binary ones | `empty` | `unknown`. `empty` now means that everything was searched |
 | `list_repositories` | `repositories` and `skipped` at the top | In `data` |
@@ -49,8 +53,13 @@ the scans and the file jobs are as before.
 | `qa_protocol_target.py` if the report of the fuzzer cannot be read | Exit code 0 | Exit code 1 and the error `REPORT_UNREADABLE` |
 | `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 13 |
 | File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 5, `report-directory` 13. `spt update` offers both |
+| Files of an export | JSON | The same, and also `export.sqlite` with its checksum. `--no-sqlite` leaves them out |
 
 HTTP status codes and the other exit codes are as before.
+
+If you installed file jobs from an earlier build and `update` ends in
+`VERSION_CONFLICT`, choose a new folder with `--root`, or move `~/.spt` away,
+and run `init` again.
 
 ## Ghidra reader results
 
