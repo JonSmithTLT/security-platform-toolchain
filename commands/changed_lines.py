@@ -29,8 +29,9 @@ HUNK_RE = re.compile(r"@@ -\d{1,9}(?:,(\d{1,9}))? \+(\d{1,9})(?:,(\d{1,9}))? @@"
 OTHER_BRANCH_RE = re.compile(r"(?:}|else\b|catch\b|case\b|default\b|\w+\s*:(?!:))")
 # The same anywhere in a line.
 BRANCH_RE = re.compile(r"\bcase\b|\bcatch\b|\bdefault\s*:|^\s*\w+\s*:(?!:)|[;{}]\s*(?!public\b|private\b|protected\b)\w+\s*:(?!:)")
-# A macro that can stand for one of them, such as CASE(x), alone on its line or with a statement behind it.
-MACRO_BRANCH_RE = re.compile(r"\s*(?!(?:if|while|for|switch|return|sizeof)\b)\w+\s*\((?:[^;]*\)$|[^()]*\)\s*\w)")
+# The start of a line with a call, and what follows a macro such as CASE(x) that stands for a label, but no call.
+CALL_RE = re.compile(r"\s*(?!(?:if|while|for|switch|return|sizeof)\b)\w+\s*\(")
+AFTER_LABEL_RE = re.compile(r"\s*(?:$|[\w{:*(\"']|\+\+|--)")
 JUMP_RE = re.compile(r"\b(?:return|break|continue|goto|throw|exit|_exit|abort|longjmp|siglongjmp)\b")
 # What acts while the program is built, also in lines that never run.
 CONSTANT_RE = re.compile(r"\b(?:constexpr|consteval|constinit|static_assert|_Static_assert)\b")
@@ -128,9 +129,20 @@ def _holds(body: str) -> bool:
     return bool(body.strip("{}(); \t\r"))
 
 
+def _macro_label(body: str) -> bool:
+    """Whether a line can start with a macro that stands for a label, such as CASE(x)."""
+    call = CALL_RE.match(body)
+    depth = 0
+    for at in range(call.end() - 1, len(body)) if call else ():
+        depth += (body[at] == "(") - (body[at] == ")")
+        if not depth:
+            return AFTER_LABEL_RE.match(body, at + 1) is not None
+    return False
+
+
 def _decides(body: str) -> bool:
     """Whether a line can decide what runs without running itself."""
-    return bool(OTHER_BRANCH_RE.match(body.lstrip("} ")) or BRANCH_RE.search(body) or MACRO_BRANCH_RE.match(body))
+    return bool(OTHER_BRANCH_RE.match(body.lstrip("} ")) or BRANCH_RE.search(body) or _macro_label(body))
 
 
 def _stands_for(gone: list[str], added: list[tuple[int, str]], before: list[tuple[int, str]], after: tuple[int, str] | None) -> int | None:
@@ -142,7 +154,7 @@ def _stands_for(gone: list[str], added: list[tuple[int, str]], before: list[tupl
     # An if without braces above them has only the first statement in it, however the lines are indented.
     sequence = bool(before) and before[-1][1].endswith((";", "{", "}"))
     whole = gone[-1].endswith((";", "}")) and bool(added) and added[-1][1].endswith((";", "}"))
-    if (not (alone and whole) and not sequence) or any(_indent(line) < level or BRANCH_RE.search(line) or MACRO_BRANCH_RE.match(line) for line in gone) \
+    if (not (alone and whole) and not sequence) or any(_indent(line) < level or BRANCH_RE.search(line) or _macro_label(line) for line in gone) \
             or OTHER_BRANCH_RE.match(gone[0].lstrip()):
         return None
     if not alone and _braces(gone)[1] < 0:

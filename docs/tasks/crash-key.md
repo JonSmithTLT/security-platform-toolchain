@@ -354,8 +354,9 @@ SPT runs up to three inputs of each bug once more under gdb, on the same new bui
   when they would have. If the diff does not show that, the answer is `not_known`. Leave the usual three lines around each
   change in the diff, because SPT needs them for this.
 - If the program has several files that fit a name in the diff, and a line ran in one of them, the answer is `not_known`.
-- **What SPT does not notice:** that a `constexpr` function is long and the word is outside the diff, that a changed header
-  is also used by a file that was built without `-g`, and that new variables moved others to another place in memory.
+- **What SPT does not notice:** that a macro without brackets stands for a `case`, that a `constexpr` function is long
+  and the word is outside the diff, that a changed header is also used by a file that was built without `-g`, and that
+  new variables moved others to another place in memory.
 - `files_not_in_build` names changed files that this program does not contain, or that were built without `-g`.
 - Only C and C++ files are watched, and the first 1,000 changed lines.
 - Give the diff between the two versions that you built. SPT does not see the source, so it can't notice a wrong diff.

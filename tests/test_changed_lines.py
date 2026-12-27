@@ -83,6 +83,14 @@ def test_the_lines_of_a_diff(tmp_path, hunk, expected):
     assert _lines(tmp_path, _file("src/x.c", hunk)) == [("src/x.c", *item) for item in expected]
 
 
+@pytest.mark.parametrize("line, label", [
+    ("  CASE(1) go();", True), ("  CASE('F') {", True), ("  CASE(x): go();", True), ("  CASE(OP(1)) go();", True), ("  CASE(x) *p = 1;", True), ("  CASE(x) ++n;", True),
+    ("  CASE(x)", True), ("  go(f(1), 2);", False), ("  if (a) go();", False), ("  go(1) ? a() : b();", False), ("  go(a,", False), ("  n = f(1);", False), ("  p->go(1);", False),
+])
+def test_a_macro_that_can_be_a_label(line, label):
+    assert changed_lines._decides(line) is label
+
+
 @pytest.mark.parametrize("old, new, expected", [
     ("a/src/x.c", "b/src/x.c", "src/x.c"), ("src/x.c", "src/x.c", "src/x.c"),
     ("app-1.0/src/x.c\t2026-01-01", "app-1.1/src/x.c\t2026-01-02", "src/x.c"), ("/dev/null", "b/src/x.c", "src/x.c"),
