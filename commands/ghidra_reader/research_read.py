@@ -490,7 +490,7 @@ async def _facts(call, handle, item, code):
 async def _new(call, handle, route, fact, address, /, **arguments):
     """Read something that is not kept yet, or say in `unknown` that a call with a cursor does not."""
     if call.paging and (route, json.dumps(arguments, sort_keys=True)) not in call.refused(handle):
-        call.miss(fact, "time_budget", address=address, program=await call.program(handle))
+        call.miss(fact, "time_budget", program=await call.program(handle), **({} if address is None else {"address": address}))
         return Reply(None, call.unknown[-1:])
     return await call.read(handle, route, **arguments)
 
@@ -1009,7 +1009,7 @@ TOOLS = {
         ("sections", "match", "around", "context", "detail", "cursor"),
         row(["name"], id=_TEXT, name=_TEXT, signature=_TEXT, size=_NUMBER, comment={"type": "string"}, is_thunk=_FLAG,
             body_sha256=_TEXT, caller_total=_NUMBER, callee_total=_NUMBER, c_matches=_NUMBER, disassembly_matches=_NUMBER,
-            c=_PART, disassembly=_PART, callers=_OTHERS, callees=_OTHERS,
+            c_warning=_TEXT, c=_PART, disassembly=_PART, callers=_OTHERS, callees=_OTHERS,
             comments={"type": "array", "items": _optional(["address", "kind", "text"], address=_TEXT, kind=_TEXT,
                                                           text={"type": "string"})},
             variables={"type": "array", "items": _optional([], name=_TEXT, type=_TEXT, storage=_TEXT)}),

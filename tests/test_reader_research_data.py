@@ -430,6 +430,39 @@ def test_saved_values_are_shown_by_their_type(monkeypatch):
     session(monkeypatch, work, app=app)
 
 
+def test_bytes_that_are_only_blanks_are_shown(monkeypatch):
+    app = pair([("table", 48, "char[48]")], memory={0x5000: b" " * 48})
+
+    async def work(go, lab):
+        row, = (await go("read_data", target="0x5000", length=4))["rows"]
+        assert (row["value"], row["text"]) == ("20202020", "    ")
+    session(monkeypatch, work, app=app)
+
+
+def test_pointers_are_shown_also_if_there_was_no_time_to_follow_them(monkeypatch):
+    app = pair([("table", 16, "char *[2]"), ("s1", 6, "string"), ("s2", 6, "string")],
+               memory={0x5000: struct.pack("<QQ", 0x5100, 0x5200), 0x5100: b"hello\0", 0x5200: b"world\0"})
+
+    async def work(go, lab):
+        lab.slow["/v2/app", "read_memory"] = 21
+        first = await go("read_data", target="table")
+        assert [row["value"] for row in first["rows"]] == ["0x5100", "0x5200"] and gaps(first) == {("data", "time_budget")}
+        lab.slow.clear()
+        whole = await go("read_data", target="table")
+        assert [row["to"]["text"] for row in whole["rows"]] == ["hello", "world"]
+    session(monkeypatch, work, app=app)
+
+
+def test_bytes_at_the_end_of_the_address_space_are_shown(monkeypatch):
+    app = pair([], memory={(1 << 64) - 256: b"\1" * 256})
+    app.segments.append(block(".top", (1 << 64) - 256, 256))
+
+    async def work(go, lab):
+        row, = (await go("read_data", target="0xffffffffffffff00", length=512))["rows"]
+        assert row["value"] == "01" * 256
+    session(monkeypatch, work, app=app)
+
+
 def test_data_that_is_not_in_the_file_is_not_zero(monkeypatch):
     async def work(go, lab):
         record = await go("read_data", target="g_mod")
