@@ -271,6 +271,13 @@ one path marked `proven: true`.
 | `--output FOLDER` | Where the logs and the full answer go (default: `./reachability-out`). |
 | `--json` | Print the answer as JSON only, with no progress lines. |
 
+| Exit code | Meaning |
+|---|---|
+| 0 | An answer, also when that is `no_path_found` |
+| 1 | No answer. `error` says why |
+| 2 | The command is wrong |
+| 130 | You stopped it |
+
 ## What it cannot tell you
 
 - The same crash is not proof of the same cause, and a different one is not proof

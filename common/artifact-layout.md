@@ -15,6 +15,9 @@ $ARTIFACTS_DIR/                         # e.g. /artifacts  (Docker volume)
 ├── results/
 │   └── <tool-name>/
 │       ├── tool-result.json            # Structured results (tool-result.schema.json)
+│       ├── normalized/                 # The same in SPT's own forms, and SARIF
+│       │   └── <file>.json, <file>.sarif
+│       ├── reports/                    # Summaries for a person
 │       ├── raw/                        # Raw tool output (SARIF, JSON, text, etc.)
 │       │   └── <tool-specific-files>
 │       └── evidence/                  # Supporting files (binaries, pcaps, logs…)
@@ -26,6 +29,13 @@ $ARTIFACTS_DIR/                         # e.g. /artifacts  (Docker volume)
 └── sbom/
     └── sbom.<format>                   # e.g. sbom.cyclonedx.json, sbom.spdx.json
 ```
+
+A job writes only the files that it has something for. The scans write no `manifest.json`, and the secret scan no
+`tool-result.json`.
+
+`analyze` and `run-script` of the Ghidra reader have one tool, so their `tool-result.json`, `normalized/`, `reports/` and `raw/`
+are at the top of the folder, and their manifest is `artifact-manifest.json`.
+[`export-verbose`](../docs/tasks/ghidra-verbose-export.md) has files of its own, and its `manifest.json` has another form.
 
 ## Field Descriptions
 
@@ -44,8 +54,13 @@ archived, with SHA-256 checksums and MIME types.
 ### `results/<tool-name>/tool-result.json`
 
 Normalised findings in a common schema regardless of which tool produced them.
-Downstream consumers read only this file; they do not need to understand each
-tool's native output format.
+A program that reads findings needs only this file, and not each tool's native output format.
+
+### `results/<tool-name>/normalized/`
+
+Files in SPT's own forms, such as `fuzz-campaign.json` and `replay-result.json`, with a `schema_version`. Most have their form in
+[`schemas/`](../schemas/). `ghidra-export.json`, `stacktrace.json`, `crash-signature.json` and `corpus-delta.json` do not, so their
+fields can change. Here is also the SARIF file of the findings, such as `fuzzing.sarif`.
 
 ### `results/<tool-name>/raw/`
 

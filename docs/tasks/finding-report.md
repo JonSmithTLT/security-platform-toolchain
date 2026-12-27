@@ -166,6 +166,11 @@ record with any gap answers `partial`, not `ok`.
 }
 ```
 
+| Exit code | Meaning |
+|---|---|
+| 0 | It printed what you asked for |
+| 2 | The command is wrong, or a file cannot be read |
+
 ## What SPT cannot do here
 
 - The library half of a call path (the crash stack) and the consumer half

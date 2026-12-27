@@ -22,13 +22,15 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "common"))
+sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands")]
+import answer  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
 READER = "registry.internal/security-platform/spt-ghidra-reader"
 USED = f"{READER}:latest"      # what all SPT commands start
 RECIPE = ROOT / "images/ghidra-reader/Dockerfile.replace"
 PYTHON = "/opt/reader/bin/python"
+SCHEMA = "spt.ghidra-replacement/1"
 SAID = re.compile(r"SPT: (.*)")
 
 
@@ -308,19 +310,23 @@ def main():
             ui.note("dim", f"An earlier image had this name. It is still there as {earlier}.")
         advise(name)
         if args.json:
-            print(json.dumps({**result["replaced"], **tried, "image": name, "ghidra": result["ghidra"]}), file=out)
+            gaps = [answer.gap("PART_DOES_NOT_WORK", f"{part['text']}: {part['problem']}", at=[part["part"]])
+                    for part in tried["parts"] if not part["works"]]
+            print(json.dumps(answer.found(SCHEMA, {
+                "image": name, "ghidra": result["ghidra"], **result["replaced"], "parts": tried["parts"],
+                "plugin_errors": tried["plugin_errors"]}, gaps=gaps)), file=out)
         return 0 if good else 3
     except (Problem, OSError) as exc:
         print()
         ui.note("bad", f"{exc}\n" + (f"The new image is there: {name}" if name else "No new image was made.")
                 + " The one you have is as it was.")
         if args.json:
-            print(json.dumps({"status": "error", "error": str(exc)}), file=out)
+            print(json.dumps(answer.failed(SCHEMA, "NOT_REPLACED", str(exc))), file=out)
         return 1
     except KeyboardInterrupt:
         print("\nStopped. " + (f"The new image is there: {name}. " if name else "") + "The image you have is as it was.")
         if args.json:
-            print(json.dumps({"status": "error", "error": "stopped"}), file=out)
+            print(json.dumps(answer.failed(SCHEMA, "STOPPED", "Stopped.", retry=answer.SAME)), file=out)
         return 130
     finally:
         deaf()

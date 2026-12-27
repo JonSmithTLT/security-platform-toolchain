@@ -57,7 +57,7 @@ A version has three numbers, such as 1.0.0. The change that asks the most of a u
 | **2**.0.0 | Something that users rely on changed or went away | Follow the guide for the move, such as [MIGRATING-2.0.md](../../MIGRATING-2.0.md) |
 
 - **What users rely on** is commands and their options, exit codes, the form of answers and results, settings, and
-  the names of images. [What stays the same](../tasks/answers.md#what-stays-the-same) lists it for answers.
+  the names of images. [What stays the same](../tasks/answers.md#what-stays-the-same) has the list.
 - **A release candidate**, such as 2.0.0-rc.1, is a version to try before the real one. After the first one, the next
   ones hold only fixes. A new feature waits for a later version, and something changes its form only to fix a fault.
 - **A version that people downloaded never changes.** A fix gets the next number.

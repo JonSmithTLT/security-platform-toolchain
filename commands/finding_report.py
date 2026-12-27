@@ -1063,6 +1063,23 @@ def _as_finding(data: Any) -> dict[str, Any]:
     return data
 
 
+def check_record(record: Any) -> None:
+    """Raise ValueError if this is not a record that `build` wrote, as far as its readers need it."""
+    if not isinstance(record, dict) or record.get("schema") != SCHEMA:
+        raise ValueError(f"it is not in the form {SCHEMA} that `build` writes")
+    for name in ("triage", "what", "scores", "so_what", "reachability", "versions", "known_as"):
+        if not isinstance(record.get(name), dict):
+            raise ValueError(f"{name} must be an object")
+    what = record["what"]
+    for name, value in (("key", record.get("key")), ("what.title", what.get("title")), ("what.kind", what.get("kind"))):
+        if not isinstance(value, str):
+            raise ValueError(f"{name} must be a text")
+    gaps = record.get("not_known")
+    if not isinstance(gaps, list) or not all(isinstance(gap, dict) and isinstance(gap.get("code"), str)
+                                             and isinstance(gap.get("message"), str) for gap in gaps):
+        raise ValueError("not_known must be a list, and each item needs a code and a message")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="finding_report.py", description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1118,13 +1135,15 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd in ("render", "answer"):
         try:
             record = _load(args.record)
+            check_record(record)
+            told = render(record) if args.cmd == "render" else json.dumps(answer(record), indent=2) + "\n"
         except ValueError as exc:
-            print(_error("CANNOT_READ_RECORD", str(exc)))
+            print(_error("CANNOT_READ_RECORD", f"{args.record}: {exc}"))
             return 2
-        if args.cmd == "render":
-            print(render(record), end="")
-        else:
-            print(json.dumps(answer(record), indent=2))
+        except (KeyError, TypeError, AttributeError) as exc:
+            print(_error("CANNOT_READ_RECORD", f"{args.record} lacks a field, or has a wrong one: {exc}"))
+            return 2
+        print(told, end="")
     return 0
 
 
