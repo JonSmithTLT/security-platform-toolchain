@@ -35,6 +35,7 @@ on:
       - docs/tasks/ghidra-*.md
       - docs/tasks/linux-container-access.md
       - tests/containers/local_session.py
+      - tests/containers/CheckTypeFinder.java
       - tests/containers/caught.cc
       - tests/containers/misread.c
       - tests/containers/switches.c
@@ -88,7 +89,8 @@ jobs:
   docker-reader:
     name: Linux Docker reader
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # It takes 21 to 29 minutes, and a slow runner needs more.
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:

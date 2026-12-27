@@ -498,6 +498,24 @@ cc -g -O0 -fPIE -pie -o "$work/settings/settings" "$work/settings.c"
     --project-name sample > "$work/settings/made.json"
 jq -e '.status == "ok" and .result.program.analysis_timed_out == false' "$work/settings/made.json"
 nm "$work/settings/settings" > "$work/settings/nm.txt"
+
+echo "Checking that the server's search for the users of a type gives one result at a time"
+# Ghidra's own search is second, and shows that the check can find two at once.
+cp -R "$work/settings/project" "$work/settings/finder"
+cp "$root/tests/containers/CheckTypeFinder.java" "$work"
+"${runner[@]}" --user "$operator" -v "$work/settings/finder:/project:rw,Z" \
+    -v "$work/CheckTypeFinder.java:/run/CheckTypeFinder.java:ro,Z" --entrypoint /opt/reader/bin/python "$image" -c '
+import os
+from commands.ghidra_reader import runtime
+java = str(runtime.JDK / "bin/java")
+os.execv(java, [java, "-XX:ActiveProcessorCount=2", "-Djava.awt.headless=true", "-Duser.home=/tmp", "-cp", runtime.classpath(),
+                "/run/CheckTypeFinder.java", "/project", "sample", "/settings", "/DWARF/settings.c/endpoint", "timeout_ms"])
+' > "$work/settings/finder.log" 2>&1 || { cat "$work/settings/finder.log" >&2; exit 1; }
+sed -n "s/^RESULT //p" "$work/settings/finder.log" | diff - <(
+    users=clear_backup,main,raise_backup,read_backup,read_primary
+    echo "SptDataTypeReferenceFinder one-at-a-time $users"
+    echo "DecompilerDataTypeReferenceFinder together $users") || { cat "$work/settings/finder.log" >&2; exit 1; }
+
 # 61937 is not in the program: the log line has it in the place of the %u.
 calls=$(jq -nc '[
     ["open_program", {program_path: "/settings"}],

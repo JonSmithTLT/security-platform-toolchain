@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from commands.ghidra_reader import build, profile
+from commands.ghidra_reader import build, profile, runtime
 
 
 def test_reader_inputs_survive_windows_git_export(tmp_path):
@@ -118,3 +118,26 @@ def test_build_from_local_inputs(tmp_path, monkeypatch, engine, pull):
     assert {"--network=none", pull, "READER_BASE=" + base_image,
             "PROFILE_SHA256=" + result["profile_sha256"]} <= set(calls[1])
     assert not Path(calls[1][-1]).parent.exists()
+
+
+def test_ghidra_finds_the_search_of_the_reader_before_its_own(tmp_path, monkeypatch):
+    """Ghidra searches a folder of the class path, but not a jar outside its own modules."""
+    ghidra, classes = tmp_path / "ghidra", tmp_path / "classes"
+    for group in profile.GROUPS:
+        jar = ghidra / "Ghidra" / group / "One/lib/One.jar"
+        jar.parent.mkdir(parents=True)
+        jar.touch()
+    monkeypatch.setattr(runtime, "GHIDRA", ghidra)
+    monkeypatch.setattr(runtime, "CLASSES", classes)
+    with pytest.raises(profile.Incompatible, match="missing reader classes"):
+        runtime.classpath()
+    calls = []
+
+    def javac(command, check):
+        calls.append(command)
+        (classes / "SptDataTypeReferenceFinder.class").touch()
+
+    monkeypatch.setattr(runtime.subprocess, "run", javac)
+    runtime.compile_finder()
+    assert calls[0][-1].endswith("commands/ghidra_reader/SptDataTypeReferenceFinder.java")
+    assert runtime.classpath() == f"{classes}:{calls[0][calls[0].index('-cp') + 1]}"

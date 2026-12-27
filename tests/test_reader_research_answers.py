@@ -404,6 +404,63 @@ def test_an_access_outside_the_struct_is_not_sure(monkeypatch, offset, possible)
     session(monkeypatch, work, app=app)
 
 
+def test_a_pointer_from_behind_the_struct_does_not_stop_the_answer(monkeypatch):
+    app = pair([("g_node", 16, "node")])
+    # node[1].next is only possible, so nothing is known about the struct that it points to.
+    body(app, "00002000 uniq:100:8 = INT_ADD reg:38:8 const:10:8", "00002000 uniq:200:8 = LOAD const:1:8 uniq:100:8",
+         "00002000 uniq:300:8 = INT_ADD uniq:200:8 const:8:8", "00002000 uniq:400:4 = LOAD const:1:8 uniq:300:8",
+         "00002000 CALL ram:2100:8 uniq:300:8",
+         "00002000 uniq:500:8 = INT_ADD reg:38:8 const:8:8", "00002000 STORE const:1:8 uniq:500:8 const:5:4")
+
+    async def work(go, lab):
+        for field in ("node.count", "g_node.count"):
+            assert seen(await go("field_accesses", field=field), "function", "kind") == {("touch", "write")}
+        assert ("node.count", "write", None) in seen(await go("field_accesses", function="touch"), "path", "kind", "possible")
+    session(monkeypatch, work, app=app)
+
+
+def test_a_store_that_the_p_code_leaves_out_is_possible(monkeypatch):
+    # Ghidra drops code that it takes for unreachable. The instruction still has its reference.
+    app = pair([("g_node", 16, "node")], pointers=[(0x2000, 0x5008, "WRITE")])
+    body(app, "00002000 reg:0:4 = COPY ram:5008:4")
+
+    async def work(go, lab):
+        found = await go("field_accesses", field="g_node.count")
+        assert seen(found, "function", "kind", "possible") == {("touch", "read", None), ("touch", "write", True)}
+    session(monkeypatch, work, app=app)
+
+
+@pytest.mark.parametrize(("use", "code", "wanted"), [
+    # The comparison takes the value from a join of older values of the field.
+    ("READ", ["00002000 ram:5008:4 = INDIRECT ram:5008:4 const:1:4", "00002000 uniq:100:4 = MULTIEQUAL ram:5008:4 ram:5008:4",
+              "00002000 uniq:200:1 = INT_EQUAL uniq:100:4 const:7:4"], {("read", None)}),
+    ("READ", ["00002000 reg:0:4 = COPY const:1:4"], {("read", None)}),
+    ("READ_WRITE", ["00002000 reg:0:4 = COPY const:1:4"], {("rmw", True)}),
+    ("READ_WRITE", ["00002000 ram:5008:4 = COPY const:1:4"], {("rmw", None)}),
+    ("READ_WRITE", ["00002000 uniq:100:4 = INT_ADD ram:5008:4 const:1:4", "00002000 ram:5008:4 = COPY uniq:100:4"], {("rmw", None)}),
+    # One instruction with a reference for each.
+    ("READ WRITE", ["00002000 reg:0:4 = COPY const:1:4"], {("rmw", True)}),
+    ("WRITE READ", ["00002000 reg:0:4 = COPY const:1:4"], {("rmw", True)}),
+    ("DATA", ["00002000 reg:0:4 = COPY const:1:4"], set())])
+def test_a_read_that_the_p_code_leaves_out_is_listed(monkeypatch, use, code, wanted):
+    app = pair([("g_node", 16, "node")], pointers=[(0x2000, 0x5008, one) for one in use.split()])
+    monkeypatch.setattr(Typed, "exported", {"0x2000", "0x5008"})
+    body(app, *code)
+
+    async def work(go, lab):
+        assert seen(await go("field_accesses", field="g_node.count"), "kind", "possible") == wanted
+    session(monkeypatch, work, app=app)
+
+
+def test_a_copy_that_comes_back_is_only_a_possible_write(monkeypatch):
+    app = pair([("g_node", 16, "node")], pointers=[(0x2000, 0x5008, "READ")])
+    body(app, "00002000 uniq:100:4 = COPY ram:5008:4", "00002000 ram:5008:4 = COPY uniq:100:4")
+
+    async def work(go, lab):
+        assert seen(await go("field_accesses", field="g_node.count"), "kind", "possible") == {("read", None), ("write", True)}
+    session(monkeypatch, work, app=app)
+
+
 def test_a_pointer_into_a_table_can_be_any_element(monkeypatch):
     async def work(go, lab):
         assert seen(await go("field_accesses", field="g_nodes[2].count"), "path", "possible") == {("g_nodes[2].count", True)}

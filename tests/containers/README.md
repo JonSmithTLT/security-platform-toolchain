@@ -23,6 +23,7 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `trace_bench.py` | Builds and scores the [trace questions](../fixtures/trace-bench/README.md). By hand |
 | `every_tool.py`, `local_session.py` | Parts of the checks above: the questions for each search tool, and a client for the Ghidra reader |
 | `change_ghidra_package.py` | Makes a Ghidra zip as a team could have packed it, for the check of [`replace-ghidra`](../../docs/tasks/ghidra-replace.md) |
+| `CheckTypeFinder.java` | The Ghidra server's search for the functions that use a type gives one result at a time |
 | `misread.c` | A program with five functions that Ghidra misreads, for the check of [`check-export`](../../docs/tasks/ghidra-verbose-export.md#see-what-an-export-really-contains) |
 | `caught.cc` | A C++ program with code that runs after an exception, which Ghidra does not read, for the same check |
 | `switches.c` | A program with five functions that Ghidra ends at a switch, for the check of the [repair](../../docs/tasks/ghidra-verbose-export.md#functions-that-end-at-a-switch) |

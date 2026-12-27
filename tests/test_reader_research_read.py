@@ -98,6 +98,9 @@ def library():
 class Ghidra(Shelf):
     """Answers each route from the instructions of the program."""
 
+    # What the file exports has a reference from no instruction.
+    exported = frozenset({"0x2000"})
+
     def around(self, program, place):
         for row in self.programs[program].functions:
             start = int(row["address"], 16)
@@ -119,8 +122,7 @@ class Ghidra(Shelf):
         for place, target, kind in self.links(program):
             if f"0x{target:x}" in found:
                 found[f"0x{target:x}"].append(self.reference(program, place, kind))
-        entry = "0x2000"
-        if entry in found:
+        for entry in self.exported & found.keys():
             found[entry].append({"from_address": "Entry Point", "type": "EXTERNAL"})
         return self.answer(program, "get_xrefs_to") or {
             "program": basename(program), "references_by_address": found, "count": len(found)}
@@ -151,13 +153,19 @@ class Ghidra(Shelf):
             return {"error": f"Function not found: '{address}' (no function at or containing that address, or by name)"}
         start, size = int(row["address"], 16), row["size"]
         note = self.programs[program].notes.get(row["name"], {})
-        body = [f"  line_{number}();" for number in range(note.get("lines", 3))]
+        body = note.get("body") or [f"  line_{number}();" for number in range(note.get("lines", 3))]
         known = {"signature": f"void {row['name']}(int a)", "body_start": row["address"],
                  "body_end": f"{note.get('end', start + size - 1):08x}", "comments": note.get("comments", []),
                  "parameters": [{"ordinal": 0, "name": "a", "type": "int", "storage": "EDI:4"}],
                  "locals": [{"name": "n", "type": "long", "is_phantom": False, "in_decompiled_code": True}],
                  "decompiled_code": "\n".join([f"void {row['name']}(int a)", "{", *body, "}"])}
         asked = [field for field in fields.split(",") if field in known]
+        if "decompiled_code" in asked and note.get("late"):
+            # Ghidra passed its time limit for this function.
+            return {"name": row["name"], "size": size, "address": row["address"], "language_id": "x86:LE:64:default",
+                    "variant": "default", "revision": {**REVISION, "decompiled": False}, "decompile_failed": True,
+                    "decompile_error": f"Exception while decompiling {row['address']}: process: timeout",
+                    **{key: known[key] for key in asked if key != "decompiled_code"}}
         compiled = {"language_id": "x86:LE:64:default", "variant": "default"} if "decompiled_code" in asked else {}
         return {"name": row["name"], "size": size, "address": row["address"], **compiled,
                 "revision": {**REVISION, "decompiled": bool(compiled)}, **{key: known[key] for key in asked},
@@ -387,6 +395,24 @@ def test_each_level_and_section_of_a_function(monkeypatch):
     session(monkeypatch, work, app=noted)
 
 
+def test_c_that_nobody_can_trust_comes_with_a_warning(monkeypatch):
+    app_ = app()
+    app_.notes.update(work={"late": True}, main={"body": [
+        "  /* WARNING: Bad instruction - Truncating control flow here */", "  halt_baddata();"]})
+
+    async def work(go, lab, _):
+        # One such function must not take the others with it.
+        late, cut, whole = (await go("read_function", functions=["work", "main", "finish"]))["rows"]
+        assert late["c_warning"].startswith("Ghidra gave no C") and "c" not in late and late["callee_total"] == 3
+        assert "could not read as instructions" in cut["c_warning"] and "halt_baddata" in cut["c"]["text"]
+        assert "c_warning" not in whole and whole["c"]["total"] == 6
+        record = await go("read_function", functions=["work"])
+        assert ("decompiled_code", "timed_out") in gaps(record)
+        listed, = (await go("read_function", functions=["work"], sections=["disassembly"]))["rows"]
+        assert "c_warning" not in listed and listed["disassembly"]["total"] == 7
+    session(monkeypatch, work, app=app_)
+
+
 def test_match_and_around_show_only_the_lines_that_were_asked_for(monkeypatch):
     long = app()
     long.notes["work"] = {"lines": 1000}
@@ -483,6 +509,20 @@ def test_a_text_that_ghidra_did_not_mark_is_found_in_the_bytes(monkeypatch):
         # A short text would be found by chance, so that search is not made, and the answer says so.
         assert gaps(await go("find_string", query="mag")) == {("raw_bytes", "not_searched")}
     session(monkeypatch, work, liba_so=library())
+
+
+def test_the_next_page_of_strings_comes_also_if_the_bytes_were_not_searched_in_time(monkeypatch):
+    many = app(strings=[(0x3000 + 16 * n, f"closed door {n}") for n in range(research_read.ROWS + 5)])
+
+    async def work(go, lab, at):
+        lab.slow["/v2/app", "search_strings"] = 60
+        first = await go("find_string", query="closed door", detail="brief")
+        assert ("matches", "time_budget") in gaps(first)
+        lab.slow.clear()
+        second = await ask(at.reader, "find_string", **first["more"]["next"]["arguments"])
+        assert len(first["rows"]) + len(second["rows"]) == research_read.ROWS + 5
+        assert ("raw_bytes", "time_budget") in gaps(second)
+    session(monkeypatch, work, app=many)
 
 
 @pytest.mark.parametrize("text, line, fits", [
