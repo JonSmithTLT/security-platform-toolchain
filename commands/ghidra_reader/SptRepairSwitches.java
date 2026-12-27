@@ -207,7 +207,7 @@ public class SptRepairSwitches extends GhidraScript {
             SptSwitchProof.Table table = proof.table(one.getValue(), all);
             // Ghidra itself can have taken a call through a table of functions for a switch.
             if (table != null && !proof.cut(table) && new HashSet<>(List.of(jump.getFlows())).containsAll(places)
-                    && allowed(function, jump, places)) {
+                    && (allowed(function, jump, places) || shared(function, jump, places))) {
                 tables.add(jump.getAddress(), table.text());
                 any = true;
             }
@@ -275,6 +275,23 @@ public class SptRepairSwitches extends GhidraScript {
             CreateFunctionCmd.fixupFunctionBody(currentProgram, function, monitor);
         }
         return changed;
+    }
+
+    /**
+     * Whether this is a switch that Ghidra has with all of its cases, although it takes some of them for functions of their own.
+     * The others are in this function, so it is no table of functions. A place inside of another function is no case: the
+     * table is shorter then. And a jump in one of them that nobody knows could lead back here.
+     */
+    boolean shared(Function function, Instruction jump, Set<Address> cases) throws CancelledException {
+        for (Address place : cases) {
+            Function own = currentProgram.getFunctionManager().getFunctionAt(place);
+            if (!fits(function, jump, place)
+                    && (own == null || currentProgram.getListing().getInstructionAt(place) == null || !jumps(own).isEmpty())) {
+                return false;
+            }
+        }
+        return cases.size() > 1 && cases.stream().anyMatch(place -> function.getBody().contains(place))
+                && surelySwitch(function, jump, cases);
     }
 
     /** Whether these places can be the cases of this jump. One place is a call at the end through a constant pointer, and no switch. */
