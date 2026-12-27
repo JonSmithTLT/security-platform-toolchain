@@ -3983,8 +3983,8 @@ def fix_check(earlier: dict[str, list[dict[str, Any]]], results: list[dict[str, 
 
 def _watch_run(target: Path, case: Path, change: dict[str, Any], exit_code: int | None, *, gdb: str, timeout: int,
                target_args: Sequence[str], library_dir: Path | None, limit_env: dict[str, str], answer: Path,
-               waiting: Callable[[], None]) -> dict[str, Any]:
-    """Run an input once under gdb and say whether it reaches one of the changed lines."""
+               waiting: Callable[[], None], keep_going: bool = False) -> dict[str, Any]:
+    """Run an input once under gdb and say whether it reaches one of the changed lines. keep_going is that of the replay."""
     import changed_lines
 
     def unknown(why: str) -> dict[str, Any]:
@@ -4002,7 +4002,7 @@ def _watch_run(target: Path, case: Path, change: dict[str, Any], exit_code: int 
         cmd += ["-ex", f"python PLAN = {str(plan)!r}", "-ex", f"source {Path(__file__).with_name('watch_lines_gdb.py')}"]
         cmd += ["--args", *target_command(str(target), target_args, str(case))]
         # Without symbolize=0, clang's sanitizers start llvm-symbolizer, which would count as a process of the program.
-        env = clean_env(Path(tmp), {"ASAN_OPTIONS": f"{REPLAY_ASAN_OPTIONS}:symbolize=0", "UBSAN_OPTIONS": "abort_on_error=1:symbolize=0"})
+        env = clean_env(Path(tmp), {"ASAN_OPTIONS": f"{KEEP_GOING if keep_going else ''}{REPLAY_ASAN_OPTIONS}:symbolize=0", "UBSAN_OPTIONS": "abort_on_error=1:symbolize=0"})
         try:
             _rc, timed_out, _sig = run_bounded(cmd, cwd=Path(tmp), env=env, timeout=timeout, waiting=waiting, own_group=True, stdout_path=log)
         except OSError as exc:
@@ -4551,7 +4551,8 @@ def replay_cases(
                 return {"answer": "not_known", "why": "gdb was not found", "ran": []}
             return _watch_run(
                 target_path, case, change, exit_code, gdb=gdb, timeout=timeout_seconds + CHANGE_EXTRA_SECONDS, target_args=target_args,
-                library_dir=library_dir, limit_env=limit_env, answer=raw_dir / f"changed-{number:04d}.json", waiting=_while_it_runs)
+                library_dir=library_dir, limit_env=limit_env, answer=raw_dir / f"changed-{number:04d}.json", waiting=_while_it_runs,
+                keep_going=keep_going)
 
         if not _watch_change(check, results, change, change_path, cases_dir, watch, log_stream):
             cancelled = True

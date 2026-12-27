@@ -18,6 +18,8 @@ from typing import Any
 
 MAX_DIFF_BYTES = 16 * 1024 * 1024
 MAX_LINES = 1000
+MAX_LINE = 2000  # characters of a line, and
+MAX_STARTS = 20  # places in it where a statement can start. A line with more counts as one that can decide
 # The lines and files that an answer lists by name.
 MAX_LISTED = 20
 CODE_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".c++", ".C", ".h", ".hh", ".hpp", ".hxx", ".inl", ".inc", ".ipp", ".tcc", ".l", ".y")
@@ -140,9 +142,15 @@ def _macro_label(body: str) -> bool:
     return False
 
 
+def _macro_labels(body: str) -> bool:
+    """Whether a macro on this line can stand for a case, at its start or after another statement. A very long line can."""
+    starts = [0, *(mark.end() for mark in re.finditer("[;{}]", body))]
+    return len(body) > MAX_LINE or len(starts) > MAX_STARTS or any(_macro_label(body[at:]) for at in starts)
+
+
 def _decides(body: str) -> bool:
     """Whether a line can decide what runs without running itself."""
-    return bool(OTHER_BRANCH_RE.match(body.lstrip("} ")) or BRANCH_RE.search(body) or _macro_label(body))
+    return bool(OTHER_BRANCH_RE.match(body.lstrip("} ")) or BRANCH_RE.search(body) or _macro_labels(body))
 
 
 def _stands_for(gone: list[str], added: list[tuple[int, str]], before: list[tuple[int, str]], after: tuple[int, str] | None) -> int | None:
@@ -154,7 +162,7 @@ def _stands_for(gone: list[str], added: list[tuple[int, str]], before: list[tupl
     # An if without braces above them has only the first statement in it, however the lines are indented.
     sequence = bool(before) and before[-1][1].endswith((";", "{", "}"))
     whole = gone[-1].endswith((";", "}")) and bool(added) and added[-1][1].endswith((";", "}"))
-    if (not (alone and whole) and not sequence) or any(_indent(line) < level or BRANCH_RE.search(line) or _macro_label(line) for line in gone) \
+    if (not (alone and whole) and not sequence) or any(_indent(line) < level or BRANCH_RE.search(line) or _macro_labels(line) for line in gone) \
             or OTHER_BRANCH_RE.match(gone[0].lstrip()):
         return None
     if not alone and _braces(gone)[1] < 0:

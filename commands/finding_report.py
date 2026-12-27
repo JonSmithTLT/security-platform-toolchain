@@ -1080,7 +1080,7 @@ def main(argv: list[str] | None = None) -> int:
                        help="a source tree to read a few lines around the fix site from")
     build.add_argument("--source-context", type=int, default=3, dest="source_context")
     build.add_argument("--reachability", default=None,
-                       help="a spt.reachability/1 answer (from `spt reachability`); fills the reachability block "
+                       help="a spt.reachability/1 or /2 answer (from `spt reachability`); fills the reachability block "
                             "and the how-easy score for this bug")
     build.add_argument("--find-fix", default=None, dest="find_fix",
                        help="a spt.find-fix/1 answer (from `spt find-fix`); fills the versions block and can "

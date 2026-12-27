@@ -1946,7 +1946,8 @@ def qualify_change(engine: str, image: str, ws: Path, bin_dir: Path, out_root: P
     changed = CHANGE_SOURCE.replace("row[8] = 1;", "row[0] = 1;").replace("sink = row[9];", "sink = row[1];")
     (ws / "change2.c").write_text(changed, encoding="utf-8")
     diffs = {"lines": changed, "elsewhere": CHANGE_SOURCE.replace("free((void *)row); sink", "free((void *)row);  sink"),
-             "constant": CHANGE_SOURCE.replace("SPARE = 8 }", "SPARE = 8  }"), "branch": CHANGE_SOURCE.replace("sink = 5;", "sink =  5;")}
+             "constant": CHANGE_SOURCE.replace("SPARE = 8 }", "SPARE = 8  }"), "branch": CHANGE_SOURCE.replace("sink = 5;", "sink =  5;"),
+             "later": CHANGE_SOURCE.replace("row[9] = 2;", "row[9] =  2;")}
     for name, text in diffs.items():
         file = "change2.c" if name == "lines" else "change.c"
         diffs[name] = "".join(difflib.unified_diff(CHANGE_SOURCE.splitlines(True), text.splitlines(True), f"a/{file}", f"b/{file}"))
@@ -2025,6 +2026,11 @@ def qualify_change(engine: str, image: str, ws: Path, bin_dir: Path, out_root: P
             bug = new["fix_check"]["bugs"][0]
             require((bug["verdict"], bug["changed_lines"]["answer"]) == ("stopped", expected), f"{compiler}: {name}: {bug}")
             require(any("Something else stopped it" in text for text in new["fix_check"]["warnings"]) == (expected == "did_not_run"), f"{compiler}: {new['fix_check']['warnings']}")
+        # A changed line that runs only after the first error of an input: whether it ran depends on whether the program goes on.
+        for options, expected in (([], "did_not_run"), (["--keep-going"], "ran")):
+            _out, _report, new = replay(f"change-{compiler}-later-{expected}", f"change_old_{compiler}", *given, *options, "--change", "change-later.diff")
+            bug = new["fix_check"]["bugs"][1]
+            require((bug["verdict"], bug["changed_lines"]["answer"]) == ("still", expected), f"{compiler}: a change after the first error, {options}: {bug}")
         _out, report, _new = replay(f"change-{compiler}-refuses", f"change_refuses_{compiler}", *given)
         require(report["error_code"] == "CONTROL_FAILED", f"{compiler}: a program that refuses every file: {report}")
     summary["change"] = {"compilers": ["gcc", "clang"], "bugs": 3}

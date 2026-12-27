@@ -85,7 +85,7 @@ def test_the_lines_of_a_diff(tmp_path, hunk, expected):
 
 @pytest.mark.parametrize("line, label", [
     ("  CASE(1) go();", True), ("  CASE('F') {", True), ("  CASE(x): go();", True), ("  CASE(OP(1)) go();", True), ("  CASE(x) *p = 1;", True), ("  CASE(x) ++n;", True),
-    ("  CASE(x)", True), ("  go(f(1), 2);", False), ("  if (a) go();", False), ("  go(1) ? a() : b();", False), ("  go(a,", False), ("  n = f(1);", False), ("  p->go(1);", False),
+    ("  CASE(x)", True), ("  NEXT; CASE(x) go();", True), ("a(;" * 600, True), ("  go(1); go(2);", False), ("  for (i = 0; i < 3; i++) go(i);", False), ("  go(f(1), 2);", False), ("  if (a) go();", False), ("  go(1) ? a() : b();", False), ("  go(a,", False), ("  n = f(1);", False), ("  p->go(1);", False),
 ])
 def test_a_macro_that_can_be_a_label(line, label):
     assert changed_lines._decides(line) is label
