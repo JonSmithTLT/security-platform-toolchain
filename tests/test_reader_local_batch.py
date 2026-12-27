@@ -280,12 +280,12 @@ def test_a_program_that_the_project_already_has_is_named(tmp_path, fake_headless
 
 
 @pytest.mark.parametrize("bad_script", [
-    "../escape.java", "sub/Probe.java", "bad.sh", "missing.java", ".java", "SptDescribe.java",
+    "../escape.java", "sub/Probe.java", "bad.sh", "missing.java", ".java", "SptDescribe.java", "SptSwitchProof.java",
 ])
 def test_run_script_rejects_disallowed_scripts(tmp_path, fake_headless, bad_script):
     script_dir = tmp_path / "scripts"
     script_dir.mkdir()
-    if bad_script in (".java", "SptDescribe.java"):
+    if bad_script in (".java", "SptDescribe.java", "SptSwitchProof.java"):
         (script_dir / bad_script).write_text("// bad\n", encoding="utf-8")
     args = _make_args(tmp_path, task="run-script", script_dir=script_dir, post_script=bad_script)
     with pytest.raises(batch.BatchError):

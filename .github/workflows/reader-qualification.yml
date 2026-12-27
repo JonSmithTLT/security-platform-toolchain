@@ -43,6 +43,8 @@ on:
       - tests/containers/local_session.py
       - tests/containers/caught.cc
       - tests/containers/misread.c
+      - tests/containers/read_twice.c
+      - tests/containers/check_read_twice.py
       - tests/containers/switches.c
       - examples/ghidra-reader/settings.c
       - examples/ghidra-reader/temperature.c
