@@ -208,4 +208,22 @@ as_user 'guide() { python3.12 /home/guide.py ~/spt-pack-guide.md "$1"; }
     bash -euo pipefail ~/rebuild.sh
     docker image ls --format "{{.Repository}}:{{.Tag}} {{.Size}}" | grep ":mine "'
 
+step "Remove the images of an older version, and nothing else"
+# There is only one pack here, so two images with one more layer stand for the older version.
+as_user 'images=registry.internal/security-platform
+    for name in native-rocky8 scanners; do
+        printf "FROM $images/spt-$name:latest\nLABEL older=yes\n" | docker build --quiet --network=none -t "$images/spt-$name:0.0.1" -
+    done
+    docker create --name still-here "$images/spt-scanners:0.0.1"
+    list() { docker image ls --format "{{.Repository}}:{{.Tag}} {{.ID}}" | sort; }
+    list > ~/images.before
+    bash /media/pack/spt-pack.sh remove
+    bash /media/pack/spt-pack.sh remove 0.0.1 | tee ~/removed
+    grep "^removed .*native-rocky8" ~/removed
+    grep "^kept .*scanners: used by the container still-here" ~/removed
+    list | diff <(grep -v "spt-native-rocky8:0.0.1 " ~/images.before) -
+    docker rm still-here
+    bash /media/pack/spt-pack.sh remove 0.0.1
+    list | diff <(grep -v ":0.0.1 " ~/images.before) -'
+
 step "Every step of the guide worked"
