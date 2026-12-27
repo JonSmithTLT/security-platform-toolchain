@@ -1126,9 +1126,10 @@ def apply_project_rules(record: dict[str, Any], path: str, *, frames: list[str] 
     rule matched (SPT's own rating in so_what always stands too), and add the rule gaps - a broken rules
     file, an accept that lapsed, a worse bug shown despite an accept, a field not checked - to not_known.
 
-    A missing file changes nothing. RULE_UNUSED is NOT raised here: a single build is one finding, and a rule
-    that does not match this finding is not unused. A caller that processes a whole run calls
-    finding_rules.unused_gaps once, over every finding, instead.
+    `path` is the file named with --rules: if it does not exist, that is a RULES_FILE_MISSING gap (a mistyped
+    path must not look like "no rule matched"), not a silent no-op. RULE_UNUSED is NOT raised here: a single
+    build is one finding, and a rule that does not match this finding is not unused. A caller that processes a
+    whole run calls finding_rules.unused_gaps once, over every finding, instead.
 
     finding_rules is imported here, not at module load, so build/render/answer stay pure standard library
     and run under `python -I` (which drops the script's directory from sys.path); the directory is restored
@@ -1138,6 +1139,12 @@ def apply_project_rules(record: dict[str, Any], path: str, *, frames: list[str] 
     if commands_dir not in sys.path:
         sys.path.insert(0, commands_dir)
     import finding_rules  # noqa: E402  (sibling module; needs the line above under `python -I`)
+    if not Path(path).exists():
+        record["not_known"].append({
+            "code": "RULES_FILE_MISSING",
+            "message": f"--rules named {path}, which does not exist, so no project rule was applied; "
+                       "check the path (a project with no rules simply omits --rules)"})
+        return record
     rules, broken = finding_rules.load_rules(Path(path))
     facts = finding_rules.facts_from(record, frames=frames, program=program,
                                      log_text=record["what"].get("message") or "")

@@ -1123,11 +1123,13 @@ since = 2026-11-02
     assert "RULE_BROKEN" in codes
 
 
-def test_no_rules_file_changes_nothing(tmp_path):
+def test_a_missing_rules_path_named_with_rules_is_a_gap(tmp_path):
+    # --rules naming a file that does not exist must not look like "no rule matched": it is a gap, so a
+    # mistyped path is visible. No project block is attached.
     record = finding_report.build_record(_crash("data-race"), where="library")
-    before = len(record["not_known"])
     finding_report.apply_project_rules(record, str(tmp_path / "finding-rules.toml"))
-    assert record.get("project") is None and len(record["not_known"]) == before
+    codes = {g["code"] for g in record["not_known"]}
+    assert record.get("project") is None and "RULES_FILE_MISSING" in codes
 
 
 def test_build_runs_under_python_isolated_mode_with_and_without_rules(tmp_path):

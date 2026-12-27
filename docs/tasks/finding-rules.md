@@ -75,7 +75,9 @@ any of those is shown with SPT's own rating, since a write cannot be ruled out.
 To accept one and not the other, name `match.access`. A broken rule, or one that
 uses a field SPT does not evaluate yet, is reported as a gap (`RULE_BROKEN`,
 `RULE_FIELD_UNSUPPORTED`, `RULE_NOT_CHECKED`) — never skipped — and never allowed
-to quiet anything on its other conditions alone.
+to quiet anything on its other conditions alone. A `--rules` path that does not
+exist is reported as `RULES_FILE_MISSING`, so a mistyped path cannot look like
+“no rule matched”; a project with no rules simply omits `--rules`.
 
 ## Use it
 
