@@ -135,12 +135,12 @@ the seven keys. The tests check the real answers against them.
 
 ## What stays the same
 
-This promise starts with version 1.0.0. Release candidates can still change the forms,
-and [the migration guide](../../MIGRATING-1.0.md) says how.
+This promise starts with version 2.0.0. Its release candidates can still change the forms,
+and [the migration guide](../../MIGRATING-2.0.md) says how.
 
 | Change | When it can happen |
 |---|---|
 | A new field in `data`, a new code | Any time |
 | The words of a `message` | Any time |
-| A field of `data` goes away, gets another name or another meaning | Only with a new number in its `data_schema`, and a line in the migration guide |
-| The seven keys, the six words of `status`, the three of `retry` | Only with SPT 2 |
+| A field of `data` goes away, gets another name or another meaning | Only with a new number in its `data_schema`, a new [first number of SPT](../architecture/repository.md#version-numbers) and a line in the migration guide |
+| The seven keys, the six words of `status`, the three of `retry` | Only with SPT 3 |

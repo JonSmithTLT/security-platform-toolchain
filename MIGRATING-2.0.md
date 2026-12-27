@@ -1,0 +1,97 @@
+# Moving from 1.0 to 2.0
+
+**Bottom line:** the jobs and their commands stay, and your files, results and settings stay where they are. A
+program that reads what SPT answers has to change once, and so do you if you build SPT's images yourself.
+The table of [version numbers](docs/architecture/repository.md#version-numbers) says why this is 2.0 and not 1.1.
+
+If you come from version 0.1, read [moving from v0.1.2 to 1.0](MIGRATING-1.0.md) first.
+
+## One form for all answers
+
+A site or a script that reads these answers has to change its reader once. 2.0 gives them in
+[one form with seven keys](docs/tasks/answers.md), and no longer in the old one. The answers of
+the scans and the file jobs are as before.
+
+| What | 1.0 | 2.0 |
+|---|---|---|
+| Answers of `spt-search`, its HTTP paths and `program_search` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data` |
+| `status` of a good answer there | `ok` | `ok`, `partial`, `empty`, `unknown` or `running` |
+| `next_cursor`, `next_offset` | In `result` | Gone. `next` has all arguments of the next page |
+| `incomplete`, `links_incomplete`, `not_indexed_yet`, `not_checked` | In `result` | Gone. `gaps` has `TOO_MANY_HITS`, `LINKS_LEFT_OUT`, `NOT_INDEXED_YET` and `NOT_CHECKED` |
+| `done`, `total` and `error` of `/v1/import` and `/v1/job` | In `result` | `data.progress` while the import waits or runs, and `error` of the answer |
+| Result of `program_search import` and `remove` | One collection | `data.collections`, a list with one, as with `import-files` |
+| Answers of `trace_source`, `source_trace` and `source_search` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data`, and `result.gaps` in `gaps` |
+| `result.page` there | `offset`, `returned`, `total`, `next_cursor` | `data.total`, and `next` with all arguments of the next page |
+| Status `ambiguous` of a trace | A status | The error `NAME_AMBIGUOUS`, with the `candidates` in `data` |
+| Status `ok` of a trace with gaps, or of a search that left files out | `ok` | `partial` |
+| Status `empty` of a search that left files out, such as binary ones | `empty` | `unknown`. `empty` now means that everything was searched |
+| `list_repositories` | `repositories` and `skipped` at the top | In `data` |
+| Questions to `spt-source` from a program | Only MCP | Also `/v1/search_source`, `/v1/trace_source` and `/v1/list_repositories` |
+| Answers of `spt-ghidra`, and of `repositories`, `browse` and `read` | `spt.tool-result/2`: `records`, `page`, `unknown`, `more` | The seven keys. [What went where](#ghidra-reader-results) |
+| Questions to `spt-ghidra` from a program | Only MCP | Also each tool at `/v1/TOOL` |
+| Answers of the other commands of the reader image, such as `export-verbose`, `analyze` and `doctor` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data` |
+| `status` of an export that lacks something, or of an `analyze` that left something out | `ok` | `partial`. An export that ran to its end has `error` null and exit code 0 |
+| `result.check.findings` of an export, and `result.findings` of `check-export` | `level`, `code`, `count`, `text` | In `gaps`, with the code in capitals and `text` as `message`. `check.json` in the export is as before |
+| `heartbeat.json` of an export, and its lines on standard error | `spt.ghidra-verbose-heartbeat/1-draft`: `phase`, `step` and `progress` at the top | The seven keys with `status` `running`. `phase` is in `data`, `step` is `data.progress`, and `progress` is `data.records`. The last one has the end of the export |
+| Codes `import_failed`, `batch_failed` and `runtime_failed` of the reader | Small letters | Capitals |
+| Wrong options of the reader | Only a usage text | Also an answer with `INVALID_ARGUMENTS`, if standard output is no terminal |
+| `/v1/health` and `server_status` | `spt.server-health/1`, the fields at the top | `spt.server-health/2`, the same fields in `data`, and `details_problem` |
+| `spt servers --json` | The servers by name | The servers by name in `data.servers` |
+| A request that a server refuses, such as one without the token | `{"error": "text"}` | The seven keys, with a code such as `WRONG_TOKEN` |
+| `job-report.json` of fuzzing, replays, builds and tests, and its line on standard output | The facts at the top | The seven keys. The facts are in `data`, under the same names |
+| `job_id`, `stage`, `timestamp`, `duration_seconds`, `exit_code`, `message` there | At the top | In `data.job`: `id`, `stage`, `started_at`, `seconds`, `exit_code`, `message` |
+| `status` there | `success`, `failure` or `error` | `ok` or `partial`, or `error`. A replay whose inputs still crash has `error` null and exit code 1. Failed tests are the error `TESTS_FAILED` |
+| `error_code` there | At the top, and missing for builds | `error.code`, for every job that failed |
+| What such a job could not do | Only in words, or in its other files | Also in `gaps`, each with a code |
+| Wrong options, or an output folder that is not empty | Only a text | Also an answer on standard output, if that is no terminal |
+| `heartbeat.json` and `--heartbeat-file` of these jobs | The numbers at the top, and `finished` | The numbers in `data`. `finished` is gone: `status` is `running` until the end. `data.progress` has the step and how far it is |
+| `doctor` of `qa-native` and `qa-protocol` | The facts at the top | In `data` |
+| `qa_protocol_target.py` if the report of the fuzzer cannot be read | Exit code 0 | Exit code 1 and the error `REPORT_UNREADABLE` |
+| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 13 |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 5, `report-directory` 13. `spt update` offers both |
+
+HTTP status codes and the other exit codes are as before.
+
+## Ghidra reader results
+
+The reader answers in [the one form](docs/tasks/answers.md) from candidate `0.13.0-dev.1` on. Its tools are the
+same as in 1.0, which has candidate `0.12.0-dev.1`.
+
+| What | 1.0 | 2.0 |
+|---|---|---|
+| Form of every answer | `spt.tool-result/2`, and `result` for the other commands | [`spt.answer/1`](docs/tasks/answers.md), for the tools and for every command. `records` is `data.rows`, and `source` is `data.source`. In a research tool, `records[0].rows` is `data.rows`, and the other keys are in `data` too. `query`, `basis`, `tool` and `kind` are gone |
+| The next page | `page.next_offset`, `page.next_cursor` or `more.next.arguments` | `next` has all arguments. The totals are in `data.total` |
+| What is not known | `unknown` with a `fact` and a `reason`, and `answer` | `gaps` with a `code`, which is the reason in capitals, and `status`: `empty` for `none`, and `unknown` or `partial` with gaps |
+| A list that Ghidra cut short | `truncated` | `partial` with the gap `UPSTREAM_CAP` |
+| `error` | A `message` on some | Always a `message` and `retry` |
+| A tool that does not exist | Only the text `UNKNOWN_TOOL` | An answer with this code |
+| Tools without MCP | Not available | [`/v1/TOOL`](docs/tasks/ghidra-server.md#ask-from-a-program) on the always-running server |
+
+What a caller must do:
+
+- **Read [the one form of all answers](docs/tasks/answers.md)** in place of
+  `spt.tool-result/2`.
+- **Check `status`, not only `isError`.** A `partial` list is not
+  complete. Never treat it as complete.
+- **Read `error.session`.** Reopen programs only when it is `ended`, or when
+  `retry` is `restart`.
+- **Check `fields_complete` on `struct_layout`.** On a large structure,
+  an `ok` reply holds one page of fields. To read it all, follow
+  `next` until it is null. See
+  [compare data in two saved programs](docs/tasks/ghidra-data.md#more-than-256-fields).
+
+## Building images
+
+This is only for people who build SPT's images themselves. The finished images are used as before.
+All of them now start from one updated Rocky Linux 8, [`tools-base`](images/tools-base/README.md).
+
+| What | 1.0 | 2.0 |
+|---|---|---|
+| Build one image from its recipe | `docker build -f images/native-rocky8/Dockerfile .` | `make native-rocky8`. It first builds the images that this one starts from |
+| Another Rocky base for `native-rocky8` or `qa-native` | `--build-arg ROCKY_IMAGE=...` | `--build-arg COMPILERS_IMAGE=...`, with [the image `spt-compilers`](docs/tasks/offline-image-maintenance.md#put-the-compilers-in-the-local-registry) |
+| Image in the pack for rebuilding those two | `rockylinux` | `compilers` |
+| Python that builds the Ghidra reader | `python3.11` | `python3.12`. Nothing needs 3.11 any more |
+| Python inside `ghidra-reader` and `qa-protocol` | 3.11 | 3.12 |
+| Base of the Ghidra reader | `images/ghidra-reader/Dockerfile.base` | `images/tools-base/Dockerfile`. `make ghidra-reader` builds it |
+| Lists in the Ghidra reader | `/opt/spt/rocky8-base-rpms.txt` and `rocky8-base-repos.txt` | `/opt/spt/tools-base-rpms.txt` and `tools-base-repos.txt` |
+| `VOLUME /artifacts` in `spt-tools-base` | Yes | No. Add the line to your own image if you rely on it. `search` and `scanners` still have it |

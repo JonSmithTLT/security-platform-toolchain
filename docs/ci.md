@@ -1,6 +1,6 @@
 # Pull request checks
 
-[SPT CI](../.github/workflows/ci.yml) runs on pull requests, pushes to `main` and to `rc.*` branches, merge groups and manual dispatches. The proposed merge is checked on a GitHub-hosted Ubuntu runner. The jobs have read-only access to the repository. They do not use registry credentials, build images, publish artifacts or contact a running SPT service.
+[SPT CI](../.github/workflows/ci.yml) runs on pull requests, pushes to `main` and to branches named after a version, such as `2.0`, merge groups and manual dispatches. The proposed merge is checked on a GitHub-hosted Ubuntu runner. The jobs have read-only access to the repository. They do not use registry credentials, build images, publish artifacts or contact a running SPT service.
 
 | Check | What makes it fail |
 |---|---|
@@ -265,10 +265,10 @@ A pack without the vulnerability data also needs the folder with the fetched dat
 ### Make a release
 
 1. Write its notes in `docs/releases/vVERSION.md`, and merge them. In
-   [the latest ones](releases/v1.0.0-rc.2.md), the first block of commands checks and unpacks the
+   [the latest ones](releases/v2.0.0-rc.1.md), the first block of commands checks and unpacks the
    files, because the check below runs it.
 2. Run all [qualification workflows](#nightly-qualification) on `main`. They must be green.
-3. Run the Testing pack workflow on `main` with `version`, such as `1.0.0-rc.1`. It
+3. Run the Testing pack workflow on `main` with `version`, such as `2.0.0-rc.1`. It
    packs without the vulnerability data and makes each archive of the pack a file of its own, below
    GitHub's limit of 2 GiB, with `scripts/release_files.py`. Then it unpacks and installs those files, as
    the notes say. Last, it makes a draft of the release with the notes, the checksums and
@@ -276,7 +276,8 @@ A pack without the vulnerability data also needs the folder with the fetched dat
 4. Read the draft on the releases page. Only people who can write to the repository see it.
    **Publish release** makes the tag and shows it to everyone. A version that people downloaded never
    changes: a fix gets the next number.
-5. If work for the next release waited on a branch, such as `rc.2`, merge that branch into `main`. See
+5. If this release is no candidate, and work for a later version waited on a branch, such as `2.0`, merge that
+   branch into `main`. See
    [which branch a change goes to](architecture/repository.md#which-branch-a-change-goes-to).
 
 On another branch the draft is called a rehearsal. Delete it when you are done. As with

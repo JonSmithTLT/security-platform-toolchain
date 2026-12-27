@@ -19,7 +19,7 @@ resume from.
 2. Read the output of the `version` command, which step 3 runs. Every reader
    from `0.1.0-dev.1` on can resume. The versions of the reader do not depend on
    those of MCP or of an export. What changed in each one is in the
-   [migration guide](../../MIGRATING-1.0.md#ghidra-reader-results).
+   migration guides, [up to 1.0](../../MIGRATING-1.0.md#ghidra-reader-results) and [after it](../../MIGRATING-2.0.md#ghidra-reader-results).
 3. Check the declaration without a connection. If the image has no `version`
    command or the check below fails, it cannot resume a read. Use the
    [ordinary export](ghidra-export.md) or a newer image.

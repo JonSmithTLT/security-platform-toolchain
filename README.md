@@ -63,6 +63,7 @@ images.
 - [Security notes](SECURITY_NOTES.md), also on antivirus programs and the
   vulnerability data
 - [Moving from version 0.1](MIGRATING-1.0.md): what replaces each old image and command
+- [Moving from 1.0 to 2.0](MIGRATING-2.0.md): what a program that reads SPT's answers has to change
 
 ## Change SPT
 

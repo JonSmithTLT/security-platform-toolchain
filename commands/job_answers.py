@@ -160,7 +160,7 @@ def _step(fields: dict[str, Any]) -> tuple[str, int | None, int | None]:
 def fields_of(told: Any) -> dict[str, Any]:
     """The numbers of a heartbeat that another process wrote, as they were before beat(). ValueError if it is none.
 
-    An image of rc.1 wrote them without the form around them."""
+    An image of 1.0 wrote them without the form around them."""
     if isinstance(told, dict) and isinstance(told.get("state"), str):
         return {key: value for key, value in told.items() if key != "finished"}
     if not isinstance(told, dict) or not isinstance(told.get("data"), dict):
