@@ -591,13 +591,18 @@ public class SptSwitchProof {
             }
         }
 
-        /** Do one instruction. `taken` is null, or for a conditional branch whether this way takes it. */
+        /**
+         * Do one instruction. `taken` is null, or for a conditional branch whether this way takes it. One that only does its work
+         * if a condition holds, such as CMOVNE, takes a branch to the next one if not. With null it can do both.
+         */
         void run(Instruction instruction, Boolean taken) {
             inner.clear();
             PcodeOp[] ops = code(instruction);
+            boolean choice = choice(instruction), maybe = false;
             for (PcodeOp op : ops) {
-                // A loop or a condition inside of one instruction.
-                if ((op.getOpcode() == PcodeOp.CBRANCH || op.getOpcode() == PcodeOp.BRANCH) && op.getInput(0).isConstant()) {
+                // A loop or another condition inside of one instruction, as in REP STOSQ.
+                if ((op.getOpcode() == PcodeOp.CBRANCH || op.getOpcode() == PcodeOp.BRANCH)
+                        && (op.getInput(0).isConstant() || !choice && instruction.getFlowType().isFallthrough())) {
                     memory = ++writes;
                     for (PcodeOp each : ops) {
                         if (each.getOutput() != null) {
@@ -619,7 +624,11 @@ public class SptSwitchProof {
                         if (taken != null) {
                             Node condition = read(op.getInput(1));
                             facts.add(taken ? condition : not(condition));
+                            if (choice && taken) {
+                                return;
+                            }
                         }
+                        maybe = choice && taken == null;
                         break;
                     case PcodeOp.BRANCHIND:
                         target = read(op.getInput(0));
@@ -650,7 +659,7 @@ public class SptSwitchProof {
                         value = out == null ? null : result(op, size);
                 }
                 if (out != null) {
-                    write(out, value == null || value.size != size ? unknown(size) : value);
+                    write(out, maybe || value == null || value.size != size ? unknown(size) : value);
                 }
             }
         }
@@ -911,8 +920,6 @@ public class SptSwitchProof {
         final TreeMap<Long, Long> places = new TreeMap<>();
         // Whether a check says so. Without one, the form of the number does, such as a mask, and a check further back can say more.
         boolean checked;
-        // Whether there is only one way from the check to the jump.
-        boolean straight = true;
         // How many bytes an entry has.
         int width;
 
@@ -1307,6 +1314,77 @@ public class SptSwitchProof {
     /** One instruction of a way, and for a conditional branch whether the way takes it. */
     record Step(Instruction instruction, Boolean taken) { }
 
+    /** Whether this does its work only if a condition holds, and then goes on with the next instruction like the others. */
+    boolean choice(Instruction instruction) {
+        if (!instruction.getFlowType().isFallthrough()) {
+            return false;
+        }
+        int branches = 0;
+        for (PcodeOp op : code(instruction)) {
+            if (op.getOpcode() == PcodeOp.BRANCH || op.getOpcode() == PcodeOp.CBRANCH) {
+                branches++;
+                if (op.getOpcode() == PcodeOp.BRANCH || !op.getInput(0).getAddress().equals(instruction.getMaxAddress().next())) {
+                    return false;
+                }
+            }
+        }
+        return branches == 1;
+    }
+
+    /** Whether it makes a difference for the jump at the end of this way if the instruction before it does its work. */
+    boolean matters(Instruction choice, List<Step> way) {
+        State state = ran(way);
+        Set<Node> parts = new HashSet<>();
+        for (Node fact : state.facts) {
+            collect(fact, parts);
+        }
+        if (state.target != null) {
+            collect(state.target, parts);
+        }
+        for (PcodeOp op : code(choice)) {
+            Varnode out = op.getOutput();
+            if (out != null && out.isRegister()) {
+                for (Node one : parts) {
+                    if (one.op.equals("register") && one.value < out.getOffset() + out.getSize() && out.getOffset() < one.value + one.size) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The state after a way, whose steps are in the order from its end to its start. */
+    State ran(List<Step> way) {
+        State state = new State();
+        for (int i = way.size() - 1; i >= 0; i--) {
+            state.run(way.get(i).instruction, way.get(i).taken);
+        }
+        return state;
+    }
+
+    // Whether to go back past the first check that bounds the number, because an earlier one can leave fewer cases.
+    boolean deep;
+
+    /** The entries of a proved table that no value gets to, as far as the whole way from the start of the function shows it. */
+    Set<Integer> never(Instruction jump, Function function, Table table) throws CancelledException {
+        Set<Integer> out = new TreeSet<>(table.idle);
+        deep = true;
+        try {
+            Cases cases = prove(jump, function);
+            if (cases != null && cases.checked) {
+                for (int i = 0; i < table.count; i++) {
+                    if (!cases.places.containsKey(table.first + (long) i * table.width)) {
+                        out.add(i);
+                    }
+                }
+            }
+        } finally {
+            deep = false;
+        }
+        return out;
+    }
+
     // How many ways back from the present jump were tried.
     int tries;
 
@@ -1339,7 +1417,8 @@ public class SptSwitchProof {
         try {
             while (true) {
                 List<Before> ways = starts(at, function) ? null : before(at);
-                if (ways != null && ways.size() == 1 && !ways.get(0).jumped && ways.get(0).from.getFlowType().isFallthrough()) {
+                if (ways != null && ways.size() == 1 && !ways.get(0).jumped && ways.get(0).from.getFlowType().isFallthrough()
+                        && !(choice(ways.get(0).from) && matters(ways.get(0).from, way))) {
                     // Straight back to where the block starts.
                     Instruction above = ways.get(0).from;
                     if (!on.add(above.getAddress())) {
@@ -1352,12 +1431,8 @@ public class SptSwitchProof {
                 if (++tries > WAYS) {
                     return null;
                 }
-                State state = new State();
-                for (int i = way.size() - 1; i >= 0; i--) {
-                    state.run(way.get(i).instruction, way.get(i).taken);
-                }
-                Cases here = solve(state, at, function);
-                if (here != null && here.checked) {
+                Cases here = solve(ran(way), at, function);
+                if (here != null && here.checked && !deep) {
                     return here;
                 }
                 if (ways != null && ways.isEmpty() && dead(at)) {
@@ -1371,21 +1446,30 @@ public class SptSwitchProof {
                 }
                 Cases all = new Cases();
                 all.checked = true;
-                all.straight = ways.size() == 1;
                 for (Before one : ways) {
                     Address from = one.from.getAddress();
                     if (!on.add(from)) {
                         return here;
                     }
-                    way.add(new Step(one.from, one.from.getFlowType().isConditional() ? one.jumped : null));
-                    Cases found = back(from, way, on, function);
-                    way.remove(way.size() - 1);
+                    List<Boolean> each = new ArrayList<>();
+                    if (choice(one.from) && matters(one.from, way)) {
+                        each.addAll(List.of(true, false));
+                    } else {
+                        each.add(one.from.getFlowType().isConditional() ? one.jumped : null);
+                    }
+                    boolean known = true;
+                    for (Boolean taken : each) {
+                        way.add(new Step(one.from, taken));
+                        Cases found = known ? back(from, way, on, function) : null;
+                        way.remove(way.size() - 1);
+                        known = found != null && join(all, found);
+                    }
                     on.remove(from);
-                    if (found == null || !join(all, found)) {
+                    if (!known) {
                         return here;
                     }
                 }
-                return all;
+                return here != null && here.checked && !all.checked ? here : all;
             }
         } finally {
             while (way.size() > before) {
@@ -1407,7 +1491,6 @@ public class SptSwitchProof {
         }
         all.width = Math.max(all.width, more.width);
         all.checked &= more.checked;
-        all.straight &= more.straight;
         return true;
     }
 
@@ -1430,7 +1513,7 @@ public class SptSwitchProof {
             if (base != 0 && Long.compareUnsigned(base, first) < 0 && (first - base) % width == 0 && (first - base) / width <= 64) {
                 first = base;
             }
-            Table table = new Table(first, width, base, (int) ((last - first) / width) + 1, cases.straight || sure, new TreeSet<>());
+            Table table = new Table(first, width, base, (int) ((last - first) / width) + 1, sure, new TreeSet<>());
             // The entries of an array of structs are apart, and what is between them leads nowhere.
             long step = cases.places.keySet().stream().mapToLong(at -> at - cases.places.firstKey()).reduce(0, SptSwitchProof::divisor);
             if (step > width) {
@@ -1461,7 +1544,7 @@ public class SptSwitchProof {
      * ways to it meet if `meet`. Null if the instructions between there and the jump don't tell.
      */
     Boolean agrees(Instruction jump, Function function, Varnode number, Address from, boolean meet, Integer[] numbers, Address[] places,
-            int count, Table table) throws CancelledException {
+            int count, Table table, Set<Integer> never) throws CancelledException {
         if (!able || number.getSize() > 8 || !number.isRegister() && !number.isUnique()) {
             return null;
         }
@@ -1541,7 +1624,7 @@ public class SptSwitchProof {
             return null;
         }
         for (int i = 0; i < table.count; i++) {
-            if (!table.idle.contains(i) && !used.contains(i)) {
+            if (!never.contains(i) && !used.contains(i)) {
                 return false;
             }
         }

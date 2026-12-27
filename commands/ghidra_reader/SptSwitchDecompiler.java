@@ -46,8 +46,20 @@ public class SptSwitchDecompiler extends DecompInterface {
     // The cases of a function in the C can count from another number than its table. Look at so many differences.
     static final int SHIFTS = 256;
 
-    /** The proved table of one jump. */
-    record Known(SptSwitchProof.Table table, List<Address> places) { }
+    /** The proved table of one jump, where each entry leads to, and the entries that no value gets to. */
+    static final class Known {
+        final SptSwitchProof.Table table;
+        final List<Address> places;
+        Set<Integer> never;
+        // Whether `never` comes from all that the function checks. That takes longer, so only a table that needs it gets it.
+        boolean deep;
+
+        Known(SptSwitchProof.Table table, List<Address> places) {
+            this.table = table;
+            this.places = places;
+            never = table.idle();
+        }
+    }
 
     // By the start of the function, for each of its jumps where each entry of the table leads to.
     final Map<String, Map<Address, List<Address>>> told;
@@ -173,6 +185,12 @@ public class SptSwitchDecompiler extends DecompInterface {
             JumpTable table = has.get(one.getKey());
             Boolean right = table == null || c == null ? Boolean.FALSE : null;
             try {
+                if (right == null && !one.getValue().deep && table.getCases().length < one.getValue().places.size()) {
+                    // An earlier check can rule out entries that the last one before the jump lets through, and Ghidra knows that.
+                    one.getValue().deep = true;
+                    one.getValue().never = proof.never(function.getProgram().getListing().getInstructionAt(one.getKey()), function,
+                            one.getValue().table);
+                }
                 right = right == null ? agrees(proof, function, one.getKey(), one.getValue(), table, high) : right;
             } catch (SptSwitchProof.Late | StackOverflowError tooMuch) {
                 right = null;
@@ -188,12 +206,13 @@ public class SptSwitchDecompiler extends DecompInterface {
         return table.getLabelValues().length > 0 && table.getLabelValues()[0] == 0;
     }
 
-    /** How many of the proved switches lack a case, whatever the numbers are. */
-    static int lacking(Map<Address, Known> known, HighFunction high) {
+    /** How many of the proved switches lack a case or go to a place that is none of them, whatever the numbers are. */
+    static int amiss(Map<Address, Known> known, HighFunction high) {
         int out = known.size();
         for (JumpTable table : high == null ? new JumpTable[0] : high.getJumpTables()) {
             Known one = known.get(table.getSwitchAddress());
-            if (one != null && whole(one, new HashSet<>(List.of(table.getCases())))) {
+            Set<Address> reached = new HashSet<>(List.of(table.getCases()));
+            if (one != null && whole(one, reached) && new HashSet<>(one.places).containsAll(reached)) {
                 out--;
             }
         }
@@ -202,7 +221,7 @@ public class SptSwitchDecompiler extends DecompInterface {
 
     static boolean whole(Known known, Set<Address> reached) {
         for (int i = 0; i < known.places.size(); i++) {
-            if (!known.table.idle().contains(i) && !reached.contains(known.places.get(i))) {
+            if (!known.never.contains(i) && !reached.contains(known.places.get(i))) {
                 return false;
             }
         }
@@ -231,7 +250,7 @@ public class SptSwitchDecompiler extends DecompInterface {
         PcodeOp from = number.getDef();
         int count = Math.min(table.getCases().length, table.getLabelValues().length);
         return proof.agrees(jump, function, number, from == null ? function.getEntryPoint() : from.getSeqnum().getTarget(),
-                from == null || from.getOpcode() == PcodeOp.MULTIEQUAL, table.getLabelValues(), table.getCases(), count, known.table);
+                from == null || from.getOpcode() == PcodeOp.MULTIEQUAL, table.getLabelValues(), table.getCases(), count, known.table, known.never);
     }
 
     /** Whether a switch in the C has the cases of the table. The numbers can all differ by the same, as in `switch (x - 5)`. */
@@ -258,7 +277,7 @@ public class SptSwitchDecompiler extends DecompInterface {
                 named.add(entry);
             }
             for (int i = 0; right && i < known.places.size(); i++) {
-                right = named.contains(i) || known.table.idle().contains(i);
+                right = named.contains(i) || known.never.contains(i);
             }
             if (right) {
                 return true;

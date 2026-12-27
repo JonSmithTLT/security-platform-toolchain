@@ -1443,7 +1443,7 @@ public class SptVerboseExport extends HeadlessScript {
         Second next = better(first, null, stage, monitor, tried, () -> second(first.way, stage.lane.decompiler(stage.lane.forLarge), f, stage, monitor),
                 other -> {
                     // A case with a wrong number shows its code at least.
-                    int less = SptSwitchDecompiler.lacking(known, first.high) - SptSwitchDecompiler.lacking(known, other.high);
+                    int less = SptSwitchDecompiler.amiss(known, first.high) - SptSwitchDecompiler.amiss(known, other.high);
                     return first.c == null || less > 0
                             || less == 0 && SptSwitchDecompiler.wrong(f, known, other.c, other.high).size() < wrong.size();
                 });
