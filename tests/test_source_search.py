@@ -188,7 +188,7 @@ def test_bad_requests_never_launch_git(monkeypatch):
         for value, mode in itertools.product(values, source_search.MODES):
             request = dict(repo="unused", repository="test", commit="0" * 40, query="word", mode=mode)
             request[key] = value
-            error(source_search.search_source(**request), "INVALID_CURSOR" if key == "cursor" else "INVALID_REQUEST")
+            error(source_search.search_source(**request), "INVALID_CURSOR" if key == "cursor" else "INVALID_ARGUMENTS")
 
 
 def limit(monkeypatch, **changes):
@@ -287,7 +287,7 @@ def test_a_search_that_runs_out_of_time_gives_what_it_has_and_names_the_rest(wid
     assert coverage["bytes"] == sum(path.stat().st_size for path in root.glob("[abc]/*.txt") if path.stem >= "30")
     assert "Only from b/30.txt on." in source_search.plain_search(root, commit, "x", repository="wide", start="b/30.txt")[1]
     error(lookup(root, commit, query="needle", mode=mode, start="b/99.txt"), "PATH_NOT_FOUND")
-    error(lookup(root, commit, query="needle", mode=mode, start="../b"), "INVALID_REQUEST")
+    error(lookup(root, commit, query="needle", mode=mode, start="../b"), "INVALID_ARGUMENTS")
     monkeypatch.setattr(source_git, "read", lambda part, deadline: source_git.check(False, "SEARCH_TIMEOUT"))
     error(lookup(root, commit, query="needle", mode=mode), "SEARCH_TIMEOUT")
     monkeypatch.setattr(source_git, "read", lambda part, deadline: source_git.check(False))
@@ -338,18 +338,18 @@ def test_transferred_cli_matches_python_and_rejects_invalid_selection(meter, tmp
     cursor = first_page["next"]["cursor"]
     assert same(call(*args, "--cursor", cursor), limit=1, cursor=cursor)
     assert call("--query=--absent")["status"] == "empty"
-    told(call("--query", expected=1), "INVALID_REQUEST")
-    told(call(*args, "--commit", first, expected=1), "INVALID_REQUEST")
+    told(call("--query", expected=1), "INVALID_ARGUMENTS")
+    told(call(*args, "--commit", first, expected=1), "INVALID_ARGUMENTS")
     told(call(*args, "--cursor", "malformed", expected=1), "INVALID_CURSOR")
     # A repeated --query sends a list. Flags and mode map to the same Python options.
     many = ("--query", "METER_REPORT", "--query=-x", "--mode", "regex", "--ignore-case", "--word")
     assert same(call(*many), query=["METER_REPORT", "-x"], mode="regex", ignore_case=True, word=True)
     assert call(*many)["data"]["total"] == 2
     for repeated in ("--word", "--ignore-case", "--mode=regex"):
-        told(call(*many, repeated, expected=1), "INVALID_REQUEST")
+        told(call(*many, repeated, expected=1), "INVALID_ARGUMENTS")
     told(call("--query", "(", "--mode", "regex", expected=1), "INVALID_PATTERN")
-    told(call(*[f"--query=q{n}" for n in range(9)], expected=1), "INVALID_REQUEST")
-    told(call("--query", "x", "--word=yes", expected=1), "INVALID_REQUEST")
+    told(call(*[f"--query=q{n}" for n in range(9)], expected=1), "INVALID_ARGUMENTS")
+    told(call("--query", "x", "--word=yes", expected=1), "INVALID_ARGUMENTS")
 
 
 # Digests of today's exact literal answers, taken before the other modes were added.

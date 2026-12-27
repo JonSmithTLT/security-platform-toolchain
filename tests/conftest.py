@@ -67,9 +67,9 @@ def installed(tmp_path):
             target.write_text(script, encoding="utf-8")
             target.chmod(0o700)
 
-    def run(command, out, job_id, *, cwd=tmp_path, check=True, **env):
+    def run(command, out, job_id, *words, cwd=tmp_path, check=True, **env):
         return RUN(
-            [str(lib / command)], cwd=cwd, check=check, timeout=20, text=True, capture_output=True,
+            [str(lib / command), *words], cwd=cwd, check=check, timeout=20, text=True, capture_output=True,
             env={
                 "PATH": os.pathsep.join((str(lib), str(Path(sys.executable).parent), os.defpath)),
                 "SPT_LIB": str(lib), "SPT_SCHEMA": str(ROOT / "schemas/job-report.schema.json"),

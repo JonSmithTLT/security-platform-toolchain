@@ -123,7 +123,7 @@ def _env_token() -> str | None:
         return None
     token = os.environ["GHIDRA_MCP_AUTH_TOKEN"].strip()
     if not token or any(ord(ch) < 32 or ord(ch) == 127 for ch in token):
-        raise LocalMcpError("INVALID_ARGUMENT", "GHIDRA_MCP_AUTH_TOKEN must not be blank or contain control chars.")
+        raise LocalMcpError("INVALID_ARGUMENTS", "GHIDRA_MCP_AUTH_TOKEN must not be blank or contain control chars.")
     return token
 
 
@@ -187,18 +187,18 @@ def run_headless(args, home: Path) -> int:
     ensure_no_server_env()
     project_dir = _require_dir(args.project_dir, "project directory")
     if not args.bind or args.bind.startswith("-") or any(ch.isspace() for ch in args.bind):
-        raise LocalMcpError("INVALID_ARGUMENT", "Invalid --bind address.")
+        raise LocalMcpError("INVALID_ARGUMENTS", "Invalid --bind address.")
     if args.bind not in LOOPBACK_BIND_ADDRS and not args.allow_non_loopback:
         raise LocalMcpError(
             "LOCAL_ENDPOINT_ONLY",
             "Refusing non-loopback bind address without --allow-non-loopback.",
         )
     if not (1024 <= args.port <= 65535):
-        raise LocalMcpError("INVALID_ARGUMENT", "Port must be between 1024 and 65535.")
+        raise LocalMcpError("INVALID_ARGUMENTS", "Port must be between 1024 and 65535.")
     if not (512 <= args.heap_mb <= 32768):
-        raise LocalMcpError("INVALID_ARGUMENT", "Heap size must be between 512 and 32768 MiB.")
+        raise LocalMcpError("INVALID_ARGUMENTS", "Heap size must be between 512 and 32768 MiB.")
     if args.max_cpu < 1:
-        raise LocalMcpError("INVALID_ARGUMENT", "max-cpu must be at least 1.")
+        raise LocalMcpError("INVALID_ARGUMENTS", "max-cpu must be at least 1.")
 
     env_token = _env_token()
     if args.auth_token_file is not None:
@@ -264,4 +264,4 @@ def execute(home: Path, args) -> int:
         return run_headless(args, home)
     if args.task == "bridge":
         return run_bridge(args, home)
-    raise LocalMcpError("INVALID_ARGUMENT", "Unknown local analyst task.")
+    raise LocalMcpError("INVALID_ARGUMENTS", "Unknown local analyst task.")

@@ -312,10 +312,19 @@ def run(args):
         # The command does not know which folders the server has.
         return listed(status(index), known | ({"folders_unknown": True} if known else {}))
     if args.command == "search":
+        args.query = args.query_option or args.query
         asked = {key: getattr(args, key) for key in ("query", "collection", "kind", "field", "limit", "cursor") if getattr(args, key) is not None}
         return search(index, asked)
+    args.evidence = args.evidence_option or args.evidence
     asked = {"evidence": args.evidence, **({"field": args.field} if args.field is not None else {})}
     return opened(search_index.evidence(index, args.evidence, field=args.field, offset=args.offset), asked)
+
+
+def _named(command, name, text):
+    """What is asked, as the word after the command or as an option. `next` of an answer gives every argument by its name."""
+    group = command.add_mutually_exclusive_group(required=True)
+    group.add_argument(name, nargs="?", help=text)
+    group.add_argument(f"--{name}", dest=f"{name}_option", help="the same, as next of an answer gives it")
 
 
 def main(argv=None):
@@ -329,14 +338,14 @@ def main(argv=None):
     command.add_argument("--documents", type=Path, help="folder with text documents")
     commands.add_parser("status", help="show the indexed collections and what is missing from them", allow_abbrev=False)
     command = commands.add_parser("search", help="find code, strings, types and text", allow_abbrev=False)
-    command.add_argument("query", help="words, a number, an address or \"a phrase\"; a final * matches any ending")
+    _named(command, "query", "words, a number, an address or \"a phrase\"; a final * matches any ending")
     command.add_argument("--collection", help="a name from status, or a part of one")
     command.add_argument("--kind", choices=search_index.GROUPS)
     command.add_argument("--field", choices=search_index.FIELDS, help="search only this part of each record")
     command.add_argument("--limit", type=int, default=10, help="1 to 50, default: %(default)s")
     command.add_argument("--cursor", help="the cursor in next of the page before")
     command = commands.add_parser("evidence", help="open one result in full", allow_abbrev=False)
-    command.add_argument("evidence", help="the evidence value of a search result")
+    _named(command, "evidence", "the evidence value of a search result")
     command.add_argument("--field", help="read only this field, such as disassembly")
     command.add_argument("--offset", type=int, default=0, help="the offset in next of the page before")
     command = commands.add_parser("remove", help="take one collection out of the index", allow_abbrev=False)

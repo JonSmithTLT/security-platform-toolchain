@@ -38,7 +38,7 @@ Without a command the image lists its commands and exits 20.
 |---|---|
 | 0 | Scanned, and nothing found. For `run-sbom`: the list was written. |
 | 10 | Scanned, with findings. `run-sbom` never gives 10. |
-| 20 | Did not scan. `error.message` in the job report says why. |
+| 20 | Did not scan. `error.message` in the job report says why. So does a scan that gets an option: it takes settings only, with `-e NAME=value`. |
 
 ## Vulnerability data
 

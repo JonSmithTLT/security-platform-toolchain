@@ -1,0 +1,107 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of spt pack and of file_job_pack.py, which is also the receipt",
+  "type": "object",
+  "required": [
+    "kind",
+    "delivery",
+    "sha256",
+    "launcher_sha256",
+    "payload_bytes"
+  ],
+  "properties": {
+    "kind": {
+      "enum": [
+        "packed",
+        "file-jobs"
+      ]
+    },
+    "delivery": {
+      "type": "string",
+      "description": "The new folder"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Of catalog.json"
+    },
+    "launcher_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Of spt"
+    },
+    "payload_bytes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "description": "By ID"
+    },
+    "profile_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "component_sha256": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "description": "The identity of each part, by ID"
+    },
+    "versions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "description": "By ID"
+    },
+    "runner_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Of file_jobs.py"
+    },
+    "start_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Of START-HERE.md"
+    },
+    "tasks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "commands",
+          "module",
+          "guide"
+        ],
+        "properties": {
+          "commands": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The tool of each command"
+          },
+          "module": {
+            "type": "string"
+          },
+          "guide": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "By ID"
+    },
+    "known_commands": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Every command, also those that are not in this delivery"
+    },
+    "transfer_bytes": {
+      "type": "integer"
+    }
+  }
+}

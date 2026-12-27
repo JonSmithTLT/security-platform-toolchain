@@ -38,7 +38,6 @@ FOLDER, OLD_FOLDER = "gaps", "gaps-done"
 READY = "ready.json"
 RUN = re.compile(r"run-[0-9]{5}")
 MAX_MANIFEST_BYTES = 4 * ve.MAX_CHECKPOINT_BYTES
-IMAGE = "registry.internal/security-platform/spt-ghidra-reader:latest"
 # An item that ran out of time gets this many times its last limit in the printed command.
 MORE = 5
 MAX_ITEM_SECONDS = ve.DAY
@@ -140,7 +139,7 @@ def command(output: Path, words: list[str], mounts=None) -> tuple[list[str], str
         '    --security-opt no-new-privileges --user "$(id -u):$(id -g)" \\',
         "    --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g \\",
         f"    -v {shlex.quote(f'{folder}:{mount.place}')} \\",
-        f"    {IMAGE} \\",
+        f"    {replay_command.image('ghidra-reader')} \\",
         f"    {shlex.join(words)}",
     ], note + "If your image has another name, put it in.")
 
@@ -151,7 +150,7 @@ def fill(args) -> dict:
     ve.check_options(args)
     ve.require(args.file is None and args.local_project is None and args.repository is None and args.path is None and args.revision is None
                and args.backend_log is None and not args.resume and not args.no_analysis and args.kinds == "all",
-               "INVALID_ARGUMENT", "--fill-gaps reads the saved analysis in --output, so give it no program, and no "
+               "INVALID_ARGUMENTS", "--fill-gaps reads the saved analysis in --output, so give it no program, and no "
                                    "--kinds, --resume or --no-analysis")
     if args.scratch_dir is not None:
         local_batch._require_dir(args.scratch_dir, "scratch directory")

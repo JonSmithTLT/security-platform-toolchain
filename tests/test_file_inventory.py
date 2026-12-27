@@ -100,7 +100,7 @@ def test_single_file_rejects_wrong_digest_scope_name_and_changes(tmp_path):
     run("verify", renamed, tmp_path / "name", *args, failure="Missing file")
     proc = subprocess.run([sys.executable, "-I", "-B", RUNNER, "verify", "--input", source, *args[:2],
                            "--artifacts", tmp_path / "unapproved"], capture_output=True, timeout=20)
-    assert proc.returncode == 2 and json.loads(proc.stdout)["error"]["code"] == "USAGE"
+    assert proc.returncode == 2 and json.loads(proc.stdout)["error"]["code"] == "INVALID_ARGUMENTS"
     assert not (tmp_path / "unapproved").exists()
 
 

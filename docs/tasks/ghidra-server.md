@@ -264,7 +264,7 @@ The answer is the same as that of the tool, in [the one form of all answers](ans
 Use [the export command](ghidra-export.md) for a whole saved listing.
 For interactive reads, start SPT `functions` at offset zero. Keep one
 position per open program. The limit is **1–20**. A request for 5,000
-rows returns `INVALID_ARGUMENT` and no page.
+rows returns `INVALID_ARGUMENTS` and no page.
 
 | Request for 41 listed functions | Rows received | `next` |
 |---|---:|---|
@@ -383,7 +383,7 @@ short diagnostic on stderr and exits before exposing tools.
 | `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. |
 | `SERVER_VERSION_UNSUPPORTED` | The Ghidra in the image cannot connect to a Ghidra Server of this version. Ghidra 12.2 needs a server of 12.1 or newer. [Put the Ghidra of the server into the image](ghidra-replace.md): exports need 12.0 or newer, and agents were also tried with 11.4.3. Or copy the programs in Ghidra into a project that is not shared, and [read it as a local project](ghidra-local.md#read-a-local-project-with-an-agent). |
 | `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network, and that `ca.crt` holds a PEM certificate. `--backend-log` keeps Ghidra's own message. |
-| `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. A research tool names the wrong `argument`, or lists the `arguments` that it takes. With neither, two arguments do not go together, or the tool needs one of two. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
+| `INVALID_ARGUMENTS`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. A research tool names the wrong `argument`, or lists the `arguments` that it takes. With neither, two arguments do not go together, or the tool needs one of two. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
 | `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is four programs per reader. Open programs need different file names, because upstream names a program in its replies by the file name only. |
 | `PATH_NOT_FOUND`, `NOT_A_PROGRAM` | The repository has no such program. Use a path from `browse`. If it worked before, somebody moved or deleted the program. |
 | `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | Recheck the saved revision and checkout state with the owner. Never silently substitute the latest revision. |

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-OWN = {"settings", "replace-ghidra", "find-fix", "reachability", "servers"}
+OWN = {"images", "settings", "replace-ghidra", "find-fix", "reachability", "servers"}
 COMPONENTS = {"pack", "init", "update", "tasks", "status", "rollback"}
 
 
@@ -45,7 +45,7 @@ def test_the_pages_name_only_commands_that_exist():
 
 def test_a_command_in_another_place_is_refused():
     refused = run("--", "settings")
-    assert refused.returncode == 1 and refused.stderr.startswith("USAGE") and "Traceback" not in refused.stderr
+    assert refused.returncode == 1 and refused.stderr.startswith("INVALID_ARGUMENTS") and "Traceback" not in refused.stderr
 
 
 def test_a_launcher_that_travels_alone_lists_only_what_it_can_do(tmp_path):
@@ -54,7 +54,7 @@ def test_a_launcher_that_travels_alone_lists_only_what_it_can_do(tmp_path):
     shutil.copyfile(ROOT / "scripts/spt", alone)
     assert listed(alone) == COMPONENTS
     refused = run("reachability", "--help", launcher=alone)
-    assert refused.returncode == 1 and refused.stderr.startswith("USAGE")
+    assert refused.returncode == 1 and refused.stderr.startswith("INVALID_ARGUMENTS")
 
 
 def test_reachability_answers_through_the_launcher(tmp_path):

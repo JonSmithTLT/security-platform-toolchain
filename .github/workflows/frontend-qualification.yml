@@ -32,6 +32,7 @@ on:
       - schemas/**
       - requirements/frontend/**
       - scripts/check_docs.py
+      - tests/one_reader.py
       - scripts/image_config_id.py
       - tests/containers/qualify_frontend.py
       - tests/test_frontend_receiver.cjs

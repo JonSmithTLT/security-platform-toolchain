@@ -74,7 +74,7 @@ def test_stdio_round_trip_lists_the_tool_and_cites_a_committed_line(tmp_path):
     blob = sample.git(repo, "rev-parse", f"{first}:src/meter.c")
     assert sample.git(repo, "cat-file", "blob", blob).splitlines()[10] == rows[0][2]
     assert [row[1] for row in lines(guesses)[0]] == [2, 6, 10, 11]
-    for reply, code in ((bad, "INVALID_REQUEST"), (pattern, "INVALID_PATTERN")):
+    for reply, code in ((bad, "INVALID_ARGUMENTS"), (pattern, "INVALID_PATTERN")):
         assert reply.isError and reply.content[0].text == f"{code}: {source_search.PLAIN_MESSAGES[code]}"
 
     point, = answers.check(answer(trace))["data"]["points"]

@@ -87,6 +87,11 @@ if ! mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
 fi
 # Never leave a list from an earlier run in place, in any format.
 rm -f -- "${SBOM_DIR}"/sbom.* "${RAW_DIR}"/sbom.* "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
+# A mistyped option must not look like a clean scan.
+if (( $# )); then
+    ERROR_CODE=INVALID_ARGUMENTS
+    not_scanned "unknown word after the command: $(printf '%s' "${1//[^A-Za-z0-9_.=-]/?}" | cut -c 1-40) (it takes settings with -e, such as -e NAME=value)"
+fi
 
 log_info "Generating SBOM"
 log_about "Syft, offline"

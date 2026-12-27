@@ -64,8 +64,8 @@ SUFFIXES = tuple(suffix.encode() for suffix in
                  (*source_index.C_FILES, *source_index.TEXTUAL, *source_index.OTHER_C))
 DATABASES = ("compile_commands.json", "build/compile_commands.json")
 MESSAGES = {
-    "INVALID_REQUEST": "Give exactly one of name, function or at. Check the repository ID, full commit ID, kinds, "
-                       "path, program and limit.",
+    "INVALID_ARGUMENTS": "Give exactly one of name, function or at. Check the repository ID, full commit ID, kinds, "
+                         "path, program and limit.",
     "INVALID_CURSOR": source_search.MESSAGES["INVALID_CURSOR"],
     "BUILD_CHANGED": "compile_commands.json is not the one of the previous page. Start again without the cursor.",
     "REPOSITORY_UNAVAILABLE": source_search.MESSAGES["REPOSITORY_UNAVAILABLE"],
@@ -430,7 +430,7 @@ def _database(repo, chosen):
                     return file.read(MAX_BUILD + 1)
         except (OSError, RuntimeError, ValueError):
             pass
-        check(chosen is None, "INVALID_REQUEST")
+        check(chosen is None, "INVALID_ARGUMENTS")
     return None
 
 
@@ -1331,19 +1331,19 @@ class Answer:
 def _request(repo, repository, commit, name, function, at, kinds, path, limit, program=None):
     source_search._request(repo, repository, commit, "x", path, limit)
     given = {key: value for key, value in (("name", name), ("function", function), ("at", at)) if value is not None}
-    check(len(given) == 1 and (kinds is None or type(kinds) is str and kinds in KINDS), "INVALID_REQUEST")
+    check(len(given) == 1 and (kinds is None or type(kinds) is str and kinds in KINDS), "INVALID_ARGUMENTS")
     (key, value), = given.items()
     check(type(value) is str and value.strip() and len(value) <= (source_git.MAX_PATH if key == "at" else MAX_NAME)
-          and value.isprintable(), "INVALID_REQUEST")
+          and value.isprintable(), "INVALID_ARGUMENTS")
     if key == "at":
-        check(re.fullmatch(r"[^:]+:[1-9][0-9]{0,8}", value) and kinds is None, "INVALID_REQUEST")
+        check(re.fullmatch(r"[^:]+:[1-9][0-9]{0,8}", value) and kinds is None, "INVALID_ARGUMENTS")
     if key == "function":
-        check(kinds is None, "INVALID_REQUEST")
+        check(kinds is None, "INVALID_ARGUMENTS")
     request = {"source": {"repository": repository, "commit": commit}, key: value}
     if key == "name":
         request["kinds"] = kinds or KINDS[0]
     if program is not None:
-        check(key != "at" and type(program) is str and program.strip() and len(program) <= source_git.MAX_PATH and program.isprintable(), "INVALID_REQUEST")
+        check(key != "at" and type(program) is str and program.strip() and len(program) <= source_git.MAX_PATH and program.isprintable(), "INVALID_ARGUMENTS")
         request["program"] = program
     return request
 

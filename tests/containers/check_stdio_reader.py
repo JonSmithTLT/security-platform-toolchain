@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from check_shared_reader import every_tool  # noqa: E402
+from check_shared_reader import every_tool, read  # noqa: E402
 
 
 class Client:
@@ -42,7 +42,7 @@ class Client:
         raise SystemExit(f"FAIL: the reader ended during {method}, exit {self.process.wait()}")
 
     def __call__(self, tool, **arguments):
-        return self.request("tools/call", {"name": tool, "arguments": arguments})["structuredContent"]
+        return read(self.request("tools/call", {"name": tool, "arguments": arguments})["structuredContent"])
 
     def open(self, repository, path, revision):
         result = self("open_program", repository=repository, program_path=path, revision=revision)

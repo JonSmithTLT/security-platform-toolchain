@@ -72,3 +72,8 @@ class Parser(argparse.ArgumentParser):
     def refused(self, code, message):
         """Say to a program why nothing was started. spt_settings.py calls it too."""
         print(json.dumps(failed(None, code, message)), flush=True)
+
+
+def parser(argv=None, **options):
+    """The options of a command that answers a program only with --json: without it, a mistake gives a person the usage alone."""
+    return (Parser if "--json" in (sys.argv[1:] if argv is None else argv) else argparse.ArgumentParser)(**options)

@@ -103,17 +103,17 @@ class WrongArgument(ReaderError):
     """An argument that is valid alone, but not with the others."""
 
     def __init__(self, argument):
-        super().__init__("INVALID_ARGUMENT")
+        super().__init__("INVALID_ARGUMENTS")
         self.argument = argument
 
 
 def validate(name, arguments):
-    require(_Validator(input_schema(name)).is_valid(arguments), "INVALID_ARGUMENT")
+    require(_Validator(input_schema(name)).is_valid(arguments), "INVALID_ARGUMENTS")
     for key in _WRITTEN:
         value = arguments.get(key, [])
         # Upstream cannot find what has no visible character, and it refuses a control character.
         require(all(text.strip() and min(text) >= " " for text in ([value] if type(value) is str else value)),
-                "INVALID_ARGUMENT")
+                "INVALID_ARGUMENTS")
 
 
 def wrong(name, arguments):
@@ -140,7 +140,7 @@ def refusal(name, arguments, exc):
     """Return what failure() can say about the input of a call that ended with this error."""
     if isinstance(exc, WrongArgument):
         return {"argument": exc.argument}
-    return wrong(name, arguments) if str(exc) == "INVALID_ARGUMENT" else {}
+    return wrong(name, arguments) if str(exc) == "INVALID_ARGUMENTS" else {}
 
 
 def strict_schema(name, local=False):
@@ -596,7 +596,7 @@ class Call:
         A::run the functions called run are candidates.
         Only the reader's own list is searched. Never send the text upstream, where add is also an address.
         """
-        require(not _OTHER_ID.fullmatch(text), "INVALID_ARGUMENT")
+        require(not _OTHER_ID.fullmatch(text), "INVALID_ARGUMENTS")
         label = await self.program(handle)
         if _IMPORT_ID.fullmatch(text):
             self.miss("function", "external_library", subject=text, program=label)

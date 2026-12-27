@@ -24,7 +24,7 @@ SERVERS = ("mcp", "headless", "bridge", "serve")
 BUSY = {"EXPORT_BUSY", "CHECKPOINT_BUSY"}
 # What the short codes of `export` and `verify-export` mean. Nothing starts such a job again by itself. docs/tasks/ghidra-recovery.md says more about each.
 MESSAGES = {
-    "INVALID_ARGUMENT": "An option is wrong or does not fit the others. See --help.",
+    "INVALID_ARGUMENTS": "An option is wrong or does not fit the others. See --help.",
     "INVALID_DESTINATION": "The output needs a full path in an existing folder, and no two outputs can have the same one.",
     "INVALID_EXPORT": "The export is not valid, is larger than this format takes, or does not have the checksum that was given.",
     "INVALID_CHECKPOINT": "The checkpoint is damaged, or its checksum is not the one that was given.",

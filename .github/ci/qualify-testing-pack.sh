@@ -221,10 +221,13 @@ as_user 'images=registry.internal/security-platform
     done
     python3.12 ~/spt/mcp-servers/setup.py --projects ~/code --no-clients
     echo mine > ~/spt/my-notes.txt
+    second=registry.example.com/security
+    ~/spt/scripts/spt images --name $second
     in_use() { # in_use VERSION: the names, the servers and the folders are all of this version
         local name server
         for name in search scanners; do
             [[ $(docker image inspect --format "{{.Id}}" "$images/spt-$name:latest") == $(docker image inspect --format "{{.Id}}" "$images/spt-$name:$1") ]]
+            [[ $(docker image inspect --format "{{.Id}}" "$second/spt-$name:latest") == $(docker image inspect --format "{{.Id}}" "$images/spt-$name:$1") ]]
         done
         for server in $(docker compose --project-directory ~/.config/spt-mcp ps --quiet); do
             [[ $(docker inspect --format "{{.Image}} {{.State.Health.Status}}" "$server") == "$(docker image inspect --format "{{.Id}}" "$images/spt-search:$1") healthy" ]]

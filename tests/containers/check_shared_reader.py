@@ -9,15 +9,26 @@ import json
 import re
 import shlex
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import one_reader  # noqa: E402
+
 
 def run(*command):
     return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def read(answer):
+    """The one reader of all answers has to understand it."""
+    one_reader.read(answer)
+    return answer
 
 
 class Client:
@@ -40,7 +51,7 @@ class Client:
             return json.load(reply)["result"]
 
     def __call__(self, tool, **arguments):
-        return self.request("tools/call", {"name": tool, "arguments": arguments})["structuredContent"]
+        return read(self.request("tools/call", {"name": tool, "arguments": arguments})["structuredContent"])
 
     def path(self, tool, **arguments):
         """Ask the same as a program that does not speak MCP. The name of the client counts there too."""
@@ -48,9 +59,9 @@ class Client:
                                          {**self.headers, "Mcp-Session-Id": self.name})
         try:
             with self.opener.open(request, timeout=150) as reply:
-                return reply.status, json.load(reply)
+                return reply.status, read(json.load(reply))
         except urllib.error.HTTPError as reply:
-            return reply.status, json.load(reply)
+            return reply.status, read(json.load(reply))
 
     def open(self, repository, path, revision):
         result = self("open_program", repository=repository, program_path=path, revision=revision)
@@ -231,12 +242,12 @@ def every_tool(connect, repository, paths, revisions, binaries):
             ("at_address", {"frames": [{"module": "a", "offset": "1000"}]},
              lambda handle: {"modules": [{"name": "a", **one}, {"name": "b", "program_id": handle}]}),
             ("close_program", {}, lambda handle: {"program_id": handle})):
-        for handle, code in (("nothing", "UNKNOWN_PROGRAM"), (second, "UNKNOWN_PROGRAM"), (7, "INVALID_ARGUMENT")):
+        for handle, code in (("nothing", "UNKNOWN_PROGRAM"), (second, "UNKNOWN_PROGRAM"), (7, "INVALID_ARGUMENTS")):
             result = alone(tool, **more, **name(handle))
             assert result["status"] == "error" and result["error"]["code"] == code and result["data"] is None, (tool, handle, result)
     for change, code in (({"revision": 1}, "REVISION_MISMATCH"), ({"revision": 99}, "REVISION_MISMATCH"), ({"program_path": folder + "/none"}, "PATH_NOT_FOUND"),
                          ({"program_path": "/none/station"}, "PATH_NOT_FOUND"), ({"program_path": folder}, "NOT_A_PROGRAM"),
-                         ({"repository": "None"}, "REPOSITORY_NOT_FOUND"), ({"revision": "2"}, "INVALID_ARGUMENT")):
+                         ({"repository": "None"}, "REPOSITORY_NOT_FOUND"), ({"revision": "2"}, "INVALID_ARGUMENTS")):
         result = connect()("open_program", **{"repository": repository, "program_path": paths[0], "revision": 2, **change})
         assert result["status"] == "error" and result["error"]["code"] == code, (change, result)
 

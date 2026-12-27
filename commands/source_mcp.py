@@ -200,15 +200,15 @@ def dispatch(target, name, arguments, plain=True):
     fine = type(arguments) is dict and not arguments.keys() - known and None not in arguments.values()
     if name == TRACE:
         if not fine:
-            return source_trace._error("INVALID_REQUEST")
+            return source_trace._error("INVALID_ARGUMENTS")
         return source_trace.trace_source(target.repo, target.commit, repository=target.repository, **arguments)
     if name == HISTORY:
         if not fine:
-            return source_history._error("INVALID_REQUEST")
+            return source_history._error("INVALID_ARGUMENTS")
         return source_history.source_history(target.repo, target.commit, repository=target.repository, **arguments)
     if name != TOOL or not fine or "query" not in arguments:
-        return failed("INVALID_REQUEST") if plain else {
-            "status": "error", "result": None, "error": {"code": "INVALID_REQUEST", "message": source_search.PLAIN_MESSAGES["INVALID_REQUEST"]}}
+        return failed("INVALID_ARGUMENTS") if plain else {
+            "status": "error", "result": None, "error": {"code": "INVALID_ARGUMENTS", "message": source_search.PLAIN_MESSAGES["INVALID_ARGUMENTS"]}}
     search = source_search.plain_search if plain else source_search.search_page
     return search(target.repo, target.commit, repository=target.repository, **arguments)
 

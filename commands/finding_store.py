@@ -295,7 +295,7 @@ def _tell(reply: dict[str, Any]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="finding_store.py", description=__doc__)
+    parser = answer.Parser(prog="finding_store.py", description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init").add_argument("db")
     p_put = sub.add_parser("put")

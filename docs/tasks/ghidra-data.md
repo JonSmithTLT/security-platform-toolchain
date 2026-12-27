@@ -135,7 +135,7 @@ end inside a view, so its members can span two pages.
 The cursor is bound to the layout it came from. A cursor from another
 type gives the error `CURSOR_STALE`: start again without a cursor. A
 handle reads one saved revision, so its layout does not change between
-pages. A cursor past the end is `INVALID_ARGUMENT`. Each page reads the
+pages. A cursor past the end is `INVALID_ARGUMENTS`. Each page reads the
 whole layout again from the provider.
 
 #### Nested structures

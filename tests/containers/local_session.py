@@ -30,10 +30,10 @@ async def ask(calls):
                     arguments = json.loads(json.dumps(arguments).replace("HANDLE", handle))
                 result = await client.call_tool(tool, arguments=arguments)
                 # The answer does not repeat the question, so this adds the tool.
-                reply = {"tool": tool, **result.structuredContent}
+                reply = result.structuredContent
                 if tool == "open_program" and reply["status"] == "ok":
                     handle = reply["data"]["rows"][0]["program_id"]
-                replies.append(reply)
+                replies.append({"tool": tool, "answer": reply})
     return replies
 
 

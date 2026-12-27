@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import answers
 import pytest
 
 from common import spt_export
@@ -39,19 +40,21 @@ def refresh(root):
     save(root / "manifest.json", manifest)
 
 
+def said(data=None, error=None):
+    return answers.check({"schema": "spt.answer/1", "data_schema": "spt.snapshot/1" if data else None, "status": "error" if error else "ok",
+                          "gaps": [], "next": None, "data": data, "error": error})
+
+
 @pytest.fixture(scope="module")
 def original(tmp_path_factory):
     path = tmp_path_factory.mktemp("example") / "snapshot"
     command = [sys.executable, "-m", "examples.evidence_export", str(path)]
     run = subprocess.run(command, cwd=ROOT, check=True, timeout=15, capture_output=True)
     expected = verify(path)
-    assert json.loads(run.stdout) == {"status": "ok", "result": expected, "error": None}
+    assert json.loads(run.stdout) == said(data=expected)
     again = subprocess.run(command, cwd=ROOT, timeout=15, capture_output=True)
     assert again.returncode == 1 and not again.stderr
-    assert json.loads(again.stdout) == {
-        "status": "error", "result": None,
-        "error": {"code": "target_exists", "message": "select a new output directory"},
-    }
+    assert json.loads(again.stdout) == said(error={"code": "TARGET_EXISTS", "message": "select a new output directory", "retry": "no"})
     assert verify(path) == expected
     return path
 
@@ -84,13 +87,10 @@ def test_example_and_verifier_cli(snapshot):
         assert process.stderr == ""
         if selected == digest:
             assert process.returncode == 0
-            assert response == {"status": "ok", "result": expected, "error": None}
+            assert response == said(data=expected)
         else:
             assert process.returncode == 1
-            assert response == {
-                "status": "error", "result": None,
-                "error": {"code": "invalid_export", "message": "unexpected manifest digest"},
-            }
+            assert response == said(error={"code": "INVALID_EXPORT", "message": "unexpected manifest digest", "retry": "no"})
 
 
 def test_unfamiliar_producer_and_type(tmp_path):

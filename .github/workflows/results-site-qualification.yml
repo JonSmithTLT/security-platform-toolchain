@@ -34,6 +34,7 @@ on:
       - schemas/**
       - scripts/fetch_wheelhouse.py
       - tests/answers.py
+      - tests/one_reader.py
       - tests/containers/__init__.py
       - tests/containers/every_tool.py
       - tests/containers/export_sample.py

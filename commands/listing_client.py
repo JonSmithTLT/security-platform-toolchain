@@ -95,7 +95,7 @@ async def complete_listing(session, *, server, repository, program_path, revisio
     if type(server) is not str or not server.strip() or not all(
         type(n) is int and n > 0 for n in (call_seconds, walk_seconds)
     ):
-        raise ListingError("INVALID_ARGUMENT", 0)
+        raise ListingError("INVALID_ARGUMENTS", 0)
     selected = dict(repository=repository, program_path=program_path, revision=revision)
     reader = _Session(session, server, call_seconds)
     with ExitStack() as stack:
