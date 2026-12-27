@@ -106,7 +106,7 @@ def test_stale_cache_stops_before_docker(repo, goal, name):
 
 
 @pytest.mark.parametrize("name", INPUTS)
-def test_fetch_requires_both_inputs(repo, name):
+def test_fetch_requires_every_input(repo, name):
     (repo / "requirements/frontend" / name).unlink()
     result = make(repo, "frontend-npm-fetch")
     assert result.returncode != 0

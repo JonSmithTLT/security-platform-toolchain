@@ -75,7 +75,7 @@ trap cleanup EXIT
 touch "$stage/.spt-fetch"
 mkdir "$stage/new" "$stage/inputs"
 # Relabel disposable copies for SELinux without changing the checkout's labels.
-cp -- "${INPUTS[@]/#/$FRONTEND_REQ/}" "$stage/inputs/"
+for name in "${INPUTS[@]}"; do cp -- "$FRONTEND_REQ/$name" "$stage/inputs/"; done
 
 engine="${FRONTEND_ENGINE:-docker}"
 userns=()

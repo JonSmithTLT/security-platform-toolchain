@@ -175,7 +175,7 @@ cmp -s requirements/frontend/package-lock-1.0.json "$(FRONTEND_NPM_DIR)/package/
     { printf 'ERROR: stale or incomplete frontend cache. Run make frontend-npm-fetch DATA_DIR="%s"\n' "$(DATA_DIR)" >&2; exit 2; }
 endef
 
-frontend-npm-fetch: ## Populate an offline npm cache from the committed frontend lockfile
+frontend-npm-fetch: ## Populate an offline npm cache from the committed frontend lockfiles
 	@NODE_IMAGE="$(NODE_IMAGE)" bash data-bundles/fetch/fetch-frontend-npm-cache.sh "$(DATA_DIR)"
 
 # A stale cache stops here, before a build.
@@ -203,7 +203,7 @@ frontend-browser: node ## Build spt-frontend-browser, Chromium and Firefox for P
 frontend-npm-smoke: ## Offline npm install/import smoke for frontend dependency cache
 	@bash tests/containers/frontend-npm-smoke.sh "$(REGISTRY)" "$(TAG)"
 
-frontend-npm-verify: ## Match both frontend inputs and verify cache checksums
+frontend-npm-verify: ## Match the frontend inputs and verify cache checksums
 	@$(check_frontend_cache)
 	@$(FRONTEND_ENGINE) run --rm --network none \
 	    -v "$(abspath $(DATA_DIR))/frontend-npm/node22:/frontend-npm:ro,z" \

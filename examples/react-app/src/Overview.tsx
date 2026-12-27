@@ -13,7 +13,6 @@ import {
   useTable,
 } from "@tanstack/react-table";
 import { Controls, type Edge, type Node, type NodeChangeset, ReactFlow } from "@xyflow/react";
-import "@xyflow/react/style.css";
 import dagre from "dagre";
 import { useCallback, useState } from "react";
 import { Bar, BarChart, Tooltip, XAxis, YAxis } from "recharts";
@@ -102,6 +101,7 @@ function layout(parts: Part[]) {
   return { nodes, edges };
 }
 
+/** Keeps the places that a person drags the parts to. A new key gives it other parts to lay out. */
 function PartGraph({ parts }: { parts: Part[] }) {
   const [{ nodes, edges }, setGraph] = useState(() => layout(parts));
   const onNodesChange = useCallback(
@@ -129,7 +129,7 @@ export default function Overview({ parts }: { parts: Part[] }) {
           <Bar dataKey="stock" fill="var(--color-brand)" isAnimationActive={false} />
         </BarChart>
       </section>
-      <PartGraph parts={parts} />
+      <PartGraph key={JSON.stringify(parts.map(({ name, needs }) => [name, needs]))} parts={parts} />
     </div>
   );
 }

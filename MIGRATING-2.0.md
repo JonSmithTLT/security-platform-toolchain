@@ -99,7 +99,7 @@ What a caller must do:
 
 ## Frontend packages
 
-**An app from 1.0 builds as before.** The image `frontend-node-toolchain` has the package versions of 1.0 and the
+**An app from 1.0 installs and builds as before.** The image `frontend-node-toolchain` has the package versions of 1.0 and the
 new ones, and your `package-lock.json` decides. When you want the new ones,
 [take the new lockfile](docs/tasks/frontend-develop.md#move-an-app-to-newer-packages). If a script copies
 `/opt/spt-frontend/package/package-lock.json` out of the image, it gets the new ones right away. Let it copy
@@ -117,16 +117,18 @@ The [sample app](examples/react-app/src/Overview.tsx) has a table, a chart and a
 
 ### React Flow 13
 
-`npm run typecheck` finds most of these. The dark graph it does not find.
+`npm run typecheck` finds what has another name. It does not find the last four rows, so look at the graph too.
 
 | 1.0 | 2.0 |
 |---|---|
 | `applyNodeChanges(changes, nodes)`, `applyEdgeChanges(changes, edges)` | `changes.applyTo(nodes)`, `changes.applyTo(edges)` |
 | Type `NodeChange[]` or `EdgeChange[]` of a handler | `NodeChangeset` or `EdgeChangeset` |
-| The graph is light unless you set `colorMode` | It follows the page or the system, so it turns dark on a dark desktop. `forceColorMode="light"` keeps it light |
 | `useStore`, `useStoreApi` | A hook for each part, such as `useNodesStore`, and `useReactFlowStoreApi` |
 | `useHandleConnections` | `useNodeConnections` |
-| Your own CSS had to outweigh that of React Flow | Its CSS is in the layer `xyflow`, so plain rules of yours win |
+| The graph is light unless you set `colorMode` | It follows the page or the system, so it turns dark on a dark desktop. `forceColorMode="light"` keeps it light |
+| Its CSS is imported anywhere | Its CSS is in the layer `xyflow`. With Tailwind, nodes can lose their borders and padding. Import it [in your main stylesheet, with the order of the layers](examples/react-app/src/app.css) |
+| `fitViewOptions={{ padding: 0.2 }}` | A number is in pixels now. Write `"10%"` or another share, and compare the picture: the same share leaves more room than before |
+| `onConnectEnd` gives `to` in screen coordinates, and a selected edge stays where it is | `to` is in flow coordinates, and a selected edge comes to the front unless you set `elevateEdgesOnSelect={false}` |
 
 [React Flow's own guide](https://reactflow.dev/learn/troubleshooting/migrate-to-v13) has the full list.
 
@@ -152,7 +154,8 @@ helper into `helper.columns([...])`. It is meant for the time of the move, and i
 | `row.getVisibleCells()` | `row.getAllCells()`, or add `columnVisibilityFeature` |
 | `sortingFn` of a column | `sortFn` |
 
-The package brings its full guide along, in `node_modules/@tanstack/react-table/skills/migrate-v8-to-v9/`.
+The packages bring the full guide along: the checklist in `node_modules/@tanstack/table-core/skills/migrate-v8-to-v9/`,
+and the React part in the same folder of `@tanstack/react-table`.
 
 ## Building images
 

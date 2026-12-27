@@ -1,8 +1,10 @@
 // The built app in both browsers. The tests answer its requests, so it needs no server of its own.
 const { test, expect } = require("@playwright/test");
 
+let parts;
+
 test.beforeEach(async ({ page }) => {
-  const parts = [
+  parts = [
     { name: "Bolt", stock: 4 },
     { name: "Gear", stock: 9, needs: ["Bolt"] },
   ];
@@ -76,5 +78,12 @@ test("the overview sorts, filters, draws the stock and links the parts", async (
   await page.mouse.move(before.x + 120, before.y + 10, { steps: 5 });
   await page.mouse.up();
   await expect.poll(async () => (await node("Bolt").boundingBox()).x - before.x).toBeGreaterThan(50);
+
+  // New data from the server reaches the table and the graph.
+  parts.push({ name: "Nut", stock: 1, needs: ["Bolt"] });
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await page.getByLabel("Filter").fill("");
+  await expect(names).toHaveCount(3);
+  await expect(page.locator(".react-flow__node")).toHaveCount(3);
   expect(problems).toEqual([]);
 });
