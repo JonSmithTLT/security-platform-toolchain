@@ -98,6 +98,9 @@ def library():
 class Ghidra(Shelf):
     """Answers each route from the instructions of the program."""
 
+    # What the file exports has a reference from no instruction.
+    exported = frozenset({"0x2000"})
+
     def around(self, program, place):
         for row in self.programs[program].functions:
             start = int(row["address"], 16)
@@ -119,8 +122,7 @@ class Ghidra(Shelf):
         for place, target, kind in self.links(program):
             if f"0x{target:x}" in found:
                 found[f"0x{target:x}"].append(self.reference(program, place, kind))
-        entry = "0x2000"
-        if entry in found:
+        for entry in self.exported & found.keys():
             found[entry].append({"from_address": "Entry Point", "type": "EXTERNAL"})
         return self.answer(program, "get_xrefs_to") or {
             "program": basename(program), "references_by_address": found, "count": len(found)}

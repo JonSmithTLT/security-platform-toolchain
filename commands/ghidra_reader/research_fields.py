@@ -485,23 +485,37 @@ async def _field_rows(call, handle, found, opened, rows):
                 # Such as a copy of the struct around the field with memcpy.
                 rows.add(entry, around, known[0], one.base, one.site, _handed(one, callee), possible=True, **named)
     if found.item is not None and not call.unfinished:
-        await _stores(call, handle, found, looked, rows)
+        await _instructions(call, handle, found, looked, rows)
     rows.settle()
     return len(looked)
 
 
-async def _stores(call, handle, found, looked, rows):
-    """Add the instructions that write to the field, for functions whose p-code shows no write.
+async def _instructions(call, handle, found, looked, rows):
+    """Add the instructions that read or write the field, for functions whose p-code doesn't show it.
 
     Ghidra leaves out code that it takes for unreachable, such as what depends on a local variable that a call fills.
+    It also leaves out a read whose value it takes from a join of older values of the field.
     """
-    written = {one["entry"] for one in rows.rows.values() if "write" in one["kinds"]}
+    reads = {one["entry"] for one in rows.rows.values() if "read" in one["kinds"] and "possible" not in one}
+    writes = {one["entry"] for one in rows.rows.values() if "write" in one["kinds"]}
     refs = await _refs(call, handle, range(found.address, found.address + min(found.field.size, SPAN)))
-    stores = [one for all_ in refs.values() for one in all_ if _kind(one["type"]) in ("write", "rmw") and "from_function" in one]
-    for site, user in (await _users(call, handle, stores)).items():
-        if type(user) is dict and _entry(user) in looked - written:
-            rows.add(_entry(user), found.field.path, "direct", ("global",), site, "write", possible=True,
-                     **({"shares_bytes": True} if ":" in found.field.type else {}))
+    direct = [one for all_ in refs.values() for one in all_
+              if _kind(one["type"]) in ("read", "write", "rmw") and "from_function" in one]
+    kinds = defaultdict(set)
+    for one in direct:
+        kind = _kind(one["type"])
+        # One instruction can have a reference for its read and another for its write.
+        kinds[int(one["from_address"], 16)].update(("read", "write") if kind == "rmw" else (kind,))
+    more = {"shares_bytes": True} if ":" in found.field.type else {}
+    for site, user in (await _users(call, handle, direct)).items():
+        entry = _entry(user) if type(user) is dict else None
+        if entry not in looked:
+            continue
+        if "write" in kinds[site] and entry not in writes:
+            for kind in kinds[site]:
+                rows.add(entry, found.field.path, "direct", ("global",), site, kind, possible=True, **more)
+        elif "read" in kinds[site] and entry not in reads:
+            rows.add(entry, found.field.path, "direct", ("global",), site, "read", **more)
 
 
 async def _starts(call, handle, found, one, known, callee, levels, types):
