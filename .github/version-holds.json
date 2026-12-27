@@ -13,7 +13,7 @@
       "pin": "TypeScript 5.x",
       "where": "requirements/frontend/package-lock.json",
       "below": "6",
-      "reason": "openapi-typescript 7.13.0 accepts only TypeScript ^5, and typescript-eslint 8.75.0 needs a version below 6.1.",
+      "reason": "openapi-typescript 7.13.0 accepts only TypeScript ^5, and typescript-eslint 8.76.0 needs a version below 6.1.",
       "review_by": "2027-03-31"
     },
     {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Take a TypeScript and Tailwind app through both frontend images without a network,
-# as docs/images/frontend-node-toolchain.md says. Then leave out Tailwind's plugin, which
-# still builds, and check that the browser tests notice.
+# as docs/images/frontend-node-toolchain.md says. Build an app with the package versions of SPT 1.0 too.
+# Then leave out Tailwind's plugin, which still builds, and check that the browser tests notice.
 # Usage: check-react-app.sh NODE_IMAGE BROWSER_IMAGE
 set -euo pipefail
 node_image=$1 browser_image=$2
@@ -17,7 +17,22 @@ in_image() {
 in_image "$node_image" 'npm ci --offline --ignore-scripts
 npm run typecheck && npm run lint && npx prettier --check --print-width 110 . && npm test && npm run build'
 in_image "$browser_image" 'npx playwright test --reporter=list' | tee "$work/browsers.log"
-grep -q '^ *4 passed' "$work/browsers.log"
+grep -q '^ *6 passed' "$work/browsers.log"
+
+# An app that keeps the lockfile of SPT 1.0 gets the versions of 1.0.
+mkdir "$work/old"
+cp -R examples/frontend-build/. requirements/frontend/package.json "$work/old"
+cp requirements/frontend/package-lock-1.0.json "$work/old/package-lock.json"
+in_image "$node_image" 'cd old
+npm ci --offline --ignore-scripts
+npm test
+npm run build
+for name in @xyflow/react @tanstack/react-table @hookform/resolvers; do
+    installed=$(node -p "require(\"./node_modules/$name/package.json\").version")
+    locked=$(node -p "require(\"./package-lock.json\").packages[\"node_modules/$name\"].version")
+    echo "SPT 1.0: $name $installed"
+    [[ $installed == "$locked" ]]
+done'
 
 sed -i 's/, tailwindcss()//; /import tailwindcss/d' "$work/vite.config.mts"
 in_image "$node_image" 'npm run build' > "$work/unstyled.log" 2>&1
@@ -29,4 +44,4 @@ if ! grep -q '^ *2 failed' "$work/unstyled.log" || ! grep -q 'unexpected value "
     cat "$work/unstyled.log" >&2
     exit 1
 fi
-echo 'React app: passed in Chromium and Firefox, and missing styles were noticed.'
+echo 'React app: passed in Chromium and Firefox, an app of SPT 1.0 still builds, and missing styles were noticed.'

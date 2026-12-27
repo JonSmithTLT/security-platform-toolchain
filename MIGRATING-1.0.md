@@ -135,8 +135,8 @@ The rest matters only if you build on this image or start other programs in it:
 Its parent is `spt-tools-base`, not `spt-base`. `make` takes
 its name from `TOOLS_BASE_IMAGE`.
 
-`frontend-node-toolchain` also runs on Rocky Linux 8.10. In v0.1.2 it ran on
-Debian. It has Node 22 and npm from Rocky's packages. If you build on it or
+`frontend-node-toolchain` also runs on Rocky Linux 8.10. The release v0.1.2 did not have it.
+If you built it from `main` before 1.0, that one ran on Debian. It has Node 22 and npm from Rocky's packages. If you build on it or
 start other programs in it:
 
 - Install packages with `dnf`, not `apt-get`.
@@ -146,6 +146,9 @@ start other programs in it:
 - There is no entrypoint, so write `node script.js`, not `script.js`.
 - glibc is 2.28. A prebuilt native npm module that needs a newer one does
   not load.
+- The npm packages are newer. An app that keeps its own older `package-lock.json` stops with
+  `ENOTCACHED`. [Take the old packages along](docs/tasks/frontend-develop.md#move-an-app-to-newer-packages),
+  or move to the new lockfile.
 
 The optional browser image for the saved UI is now built from
 `images/frontend-browser` on Rocky Linux 8.10. It replaces Microsoft's

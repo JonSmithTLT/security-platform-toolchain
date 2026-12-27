@@ -18,7 +18,7 @@ ENV SPT_FRONTEND_NPM_CACHE=/opt/spt-frontend/npm-cache \
 
 COPY data-bundles/sources/frontend-npm/node22/npm-cache/ /opt/spt-frontend/npm-cache/
 # Check the reviewed inputs against the fetcher's checksums, even for a direct build.
-COPY requirements/frontend/package.json requirements/frontend/package-lock.json /opt/spt-frontend/package/
+COPY requirements/frontend/package.json requirements/frontend/package-lock.json requirements/frontend/package-lock-1.0.json /opt/spt-frontend/package/
 COPY data-bundles/sources/frontend-npm/node22/frontend-npm-manifest.json /opt/spt-frontend/frontend-npm-manifest.json
 COPY data-bundles/sources/frontend-npm/node22/SHA256SUMS /opt/spt-frontend/SHA256SUMS
 
@@ -27,7 +27,7 @@ COPY data-bundles/sources/frontend-npm/node22/SHA256SUMS /opt/spt-frontend/SHA25
 RUN --network=none node --version \
     && npm --version \
     && cd /opt/spt-frontend \
-    && chmod 0644 package/package.json package/package-lock.json frontend-npm-manifest.json SHA256SUMS \
+    && chmod 0644 package/*.json frontend-npm-manifest.json SHA256SUMS \
     && find npm-cache -type d ! -perm -055 -exec chmod 0755 {} + \
     && find npm-cache -type f ! -perm -044 -exec chmod 0644 {} + \
     && sha256sum --check --quiet SHA256SUMS

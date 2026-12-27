@@ -1,27 +1,12 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as Dialog from "@radix-ui/react-dialog";
-import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import { lazy, Suspense, useState } from "react";
 import { useForm } from "react-hook-form";
 import { BrowserRouter, Link, Route, Routes, useParams } from "react-router-dom";
-import { z } from "zod";
+import { Part, useParts } from "./parts";
 
-const Part = z.object({
-  name: z.string().min(1, "Give the part a name"),
-  stock: z.coerce.number().int().min(0, "Stock can't be negative"),
-});
-type Part = z.output<typeof Part>;
-
-function useParts() {
-  return useQuery({
-    queryKey: ["parts"],
-    queryFn: async () => {
-      const reply = await fetch("/api/parts");
-      if (!reply.ok) throw new Error(`The server answered ${reply.status}`);
-      return z.array(Part).parse(await reply.json());
-    },
-  });
-}
+const Overview = lazy(() => import("./Overview"));
 
 function AddPart() {
   const [open, setOpen] = useState(false);
@@ -78,7 +63,7 @@ function List() {
           </li>
         ))}
       </ul>
-      <AddPart />
+      <AddPart /> <Link to="/overview">Overview</Link>
     </>
   );
 }
@@ -87,6 +72,11 @@ function Detail() {
   const { name } = useParams();
   const part = useParts().data?.find((row) => row.name === name);
   return part ? <h2>{`${part.name}, ${part.stock} in stock`}</h2> : <p>No such part</p>;
+}
+
+function OverviewPage() {
+  const parts = useParts().data;
+  return <Suspense fallback={<p>Loading</p>}>{parts && <Overview parts={parts} />}</Suspense>;
 }
 
 export function App() {
@@ -98,6 +88,7 @@ export function App() {
           <h1 className="text-2xl font-bold text-brand">Parts</h1>
           <Routes>
             <Route path="/" element={<List />} />
+            <Route path="/overview" element={<OverviewPage />} />
             <Route path="/parts/:name" element={<Detail />} />
           </Routes>
         </main>

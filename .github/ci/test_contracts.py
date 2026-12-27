@@ -110,11 +110,12 @@ def test_normalizer_fixtures_and_sarif():
 def test_frontend_lock_matches_manifest():
     root = ROOT / "requirements/frontend"
     package = read_json(root / "package.json")
-    lock = read_json(root / "package-lock.json")["packages"][""]
     assert package["dependencies"]
-    for key in ("name", "version", "dependencies", "devDependencies",
-                "peerDependencies", "optionalDependencies"):
-        assert package.get(key) == lock.get(key), key
+    for name in ("package-lock.json", "package-lock-1.0.json"):
+        lock = read_json(root / name)["packages"][""]
+        for key in ("name", "version", "dependencies", "devDependencies",
+                    "peerDependencies", "optionalDependencies"):
+            assert package.get(key) == lock.get(key), (name, key)
 
 
 def recipe_files(recipe, tracked):
