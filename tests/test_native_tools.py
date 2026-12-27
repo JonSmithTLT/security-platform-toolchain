@@ -1192,10 +1192,10 @@ def test_packages_are_upgraded_first_and_listed_without_credentials(packages):
     done, calls = packages("install", "native", "--module", "nodejs:22", "--enablerepo=powertools", "gcc", "make")
     assert done.returncode == 0, done.stderr
     weak = "--setopt=install_weak_deps=False"
-    assert calls == [["-y", "--enablerepo=powertools", weak, "upgrade"],
-                     ["-y", "--enablerepo=powertools", "module", "enable", "nodejs:22"],
-                     ["-y", "--enablerepo=powertools", weak, "install", "gcc", "make"],
-                     ["-q", "--enablerepo=powertools", "repolist", "--enabled", "-v"], ["clean", "all"]]
+    options = ["--setopt=minrate=20k", "--setopt=timeout=15", "--enablerepo=powertools"]
+    assert calls == [["-y", *options, weak, "upgrade"], ["-y", *options, "module", "enable", "nodejs:22"],
+                     ["-y", *options, weak, "install", "gcc", "make"], ["-q", *options, "repolist", "--enabled", "-v"],
+                     ["clean", "all"]]
     assert (packages.made / "native-rpms.txt").read_text() == "bash-4\nzlib-1\n"
     assert (packages.made / "native-repos.txt").read_text().splitlines() == [
         "appstream https://mirrors.rockylinux.org/mirrorlist",
@@ -1224,7 +1224,8 @@ def test_packages_come_only_from_the_site_when_it_gives_repositories(packages):
     assert done.returncode == 0 and len(calls) == 5
     for call in calls[:-1]:
         assert {f"--setopt=reposdir={packages.site}", "--setopt=*.gpgcheck=1", "--setopt=cachedir=/run/site-dnf/cache",
-                "--setopt=logdir=/run/site-dnf/log"} <= set(call) and "--enablerepo=powertools" not in call, call
+                "--setopt=logdir=/run/site-dnf/log"} <= set(call), call
+        assert not {"--enablerepo=powertools", "--setopt=minrate=20k", "--setopt=timeout=15"} & set(call), call
     # Neither may a folder that cannot be listed.
     (packages.tools / "ls").write_text("#!/bin/sh\nexit 2\n")
     (packages.tools / "ls").chmod(0o755)
