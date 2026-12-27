@@ -20,14 +20,14 @@ from areas import ghidra, source  # noqa: E402
 MACHINE = {"cpu": "one", "cores": 4}
 
 
-def store(results, name, lines=("a 1", "b 2"), *, facts=None, scores=None, measures=None, machine=MACHINE, failed=None, revision=1, about=None):
+def store(results, name, lines=("a 1", "b 2"), *, facts=None, scores=None, measures=None, machine=MACHINE, failed=None, revision=1, about=None, complete=True, left_out=()):
     folder = results / name
     (folder / "lines").mkdir(parents=True)
     text = "".join(f"{line}\n" for line in sorted(lines))
     (folder / "lines/calls.txt.gz").write_bytes(gzip.compress(text.encode(), mtime=0))
     result = {
         "format": regress.FORMAT, "name": name, "version": name, "started_at": f"2026-01-01T00:00:0{len(list(results.iterdir()))}+00:00",
-        "inputs": {"public": "x"}, "machine": machine, "parts": {"part": {"seconds": 1, "failed": failed}},
+        "inputs": {"public": "x"}, "machine": machine, "complete": complete, "left_out": list(left_out), "parts": {"part": {"seconds": 1, "failed": failed}},
         "facts": {"part: calls": {"revision": revision, "count": len(lines), "sha256": hashlib.sha256(text.encode()).hexdigest(), "file": "lines/calls.txt.gz"},
                   **(facts or {})},
         "scores": scores or {}, "measures": measures or {}, "about": about or {}}
@@ -92,11 +92,113 @@ def test_a_score_that_got_worse_fails(tmp_path, capsys, monkeypatch, old, new, c
 def test_new_questions_and_changed_ones_keep_old_results_useful(tmp_path, capsys, monkeypatch):
     more = {"part: more": {"revision": 1, "value": 3}}
     store(tmp_path, "1", scores={"part: calls": [2, 2], "part: calls, links": [1, 1]})
-    store(tmp_path, "2", ["z"], facts=more, revision=2, scores={"part: calls": [1, 2], "part: calls, links": [0, 1]})
+    store(tmp_path, "2", ["z"], facts=more, revision=2, scores={"part: calls": [3, 3], "part: calls, links": [2, 2]})
     code, said = compare(tmp_path, capsys, monkeypatch)
     assert code == 0
     assert "| Other questions that only the new one has | 1 |" in said
     assert "| Questions that changed, so not compared | 1 |" in said
+
+
+@pytest.mark.parametrize("score", [[0, 3], [2, 3], 1])
+def test_a_new_feature_has_to_give_all_its_right_answers(tmp_path, capsys, monkeypatch, score):
+    """There is no older score to compare it with."""
+    store(tmp_path, "1")
+    store(tmp_path, "2", facts={"part: page": {"revision": 1, "value": 3}}, scores={"part: page": score}, about={"part: page": {"since": "2"}})
+    code, said = compare(tmp_path, capsys, monkeypatch)
+    assert code == 1
+    assert "| Scores that are new, and not all right | 1 |" in said
+    assert "NOT ALL RIGHT" in said
+
+
+def test_a_raised_revision_does_not_hide_a_wrong_answer(tmp_path, capsys, monkeypatch):
+    store(tmp_path, "1", scores={"part: calls, links": [2, 2]})
+    store(tmp_path, "2", ["z"], revision=2, scores={"part: calls, links": [1, 2]})
+    assert compare(tmp_path, capsys, monkeypatch)[0] == 1
+
+
+def test_a_score_that_is_gone_fails(tmp_path, capsys, monkeypatch):
+    store(tmp_path, "1", scores={"part: calls": [2, 2]})
+    store(tmp_path, "2")
+    code, said = compare(tmp_path, capsys, monkeypatch)
+    assert code == 1
+    assert "| part: calls | 2 of 2 | - | GONE |" in said
+
+
+def small(value):
+    return {"part: check": {"revision": 1, "value": value}}
+
+
+@pytest.mark.parametrize(("now", "code"), [({"error": "NO_TESTS"}, 0), (None, 1), ({"error": "OTHER"}, 1), ({"exit_code": 0}, 1)])
+def test_a_small_answer_is_explained_only_with_its_new_value(tmp_path, capsys, monkeypatch, now, code):
+    store(tmp_path, "1", facts=small({"error": None, "exit_code": 1}))
+    store(tmp_path, "2", facts=small({"error": "NO_TESTS", "exit_code": 1}))
+    assert compare(tmp_path, capsys, monkeypatch, [rule(**({"now": now} if now else {}))])[0] == code
+
+
+def test_an_explained_place_does_not_cover_another(tmp_path, capsys, monkeypatch):
+    store(tmp_path, "1", facts=small({"error": None, "exit_code": 1}))
+    store(tmp_path, "2", facts=small({"error": "NO_TESTS", "exit_code": 0}))
+    assert compare(tmp_path, capsys, monkeypatch, [rule(now={"error": "NO_TESTS"})])[0] == 1
+
+
+def test_an_entry_can_say_how_many_lines_are_new(tmp_path, capsys, monkeypatch):
+    store(tmp_path, "1")
+    store(tmp_path, "2", ["a 1", "b 2", "c 3", "d 4"])
+    assert compare(tmp_path, capsys, monkeypatch, [rule(added=2)])[0] == 0
+    assert compare(tmp_path, capsys, monkeypatch, [rule(added=1)])[0] == 1
+
+
+def test_a_run_that_was_cut_off_is_never_a_pass(tmp_path, capsys, monkeypatch):
+    store(tmp_path, "1", complete=False)
+    store(tmp_path, "2")
+    code, said = compare(tmp_path, capsys, monkeypatch)
+    assert code == 1
+    assert "NOT COMPLETE: 1" in said
+
+
+def test_parts_that_nobody_asked_are_named(tmp_path, capsys, monkeypatch):
+    store(tmp_path, "1", left_out=["web"])
+    store(tmp_path, "2", left_out=["web"])
+    code, said = compare(tmp_path, capsys, monkeypatch)
+    assert code == 0
+    assert "Not asked in 1: web" in said
+    assert "Not asked in 2: web" in said
+
+
+@pytest.mark.parametrize(("only", "said"), [("ghidar-*", "No part has the name ghidar-*"), ("fuzz-private", "needs --private")])
+def test_a_run_without_any_part_is_refused_and_leaves_nothing(tmp_path, monkeypatch, only, said):
+    monkeypatch.setattr(regress.os, "getuid", lambda: 1000)
+    monkeypatch.setattr(sys, "argv", ["regress.py", "--results", str(tmp_path / "results"), "run", "1", "--tag", "1", "--inputs", str(tmp_path), "--only", only])
+    with pytest.raises(SystemExit) as stopped:
+        regress.main()
+    assert said in str(stopped.value)
+    assert not (tmp_path / "results").exists()
+
+
+def test_an_answer_with_too_many_pages_is_no_answer(monkeypatch):
+    monkeypatch.setattr(job, "answer", lambda reply: reply)
+
+    class Session:
+        def call(self, tool, arguments):
+            return {"status": "ok", "error": None, "gaps": [], "data": {"rows": [arguments["offset"]]}, "next": {"offset": arguments["offset"] + 1}}
+
+    with pytest.raises(job.Failed, match="more than 5 pages"):
+        ghidra.everything(Session(), "functions", {"offset": 0}, most=5)
+
+
+def test_codes_for_gaps_are_an_answer_since_2_0(tmp_path):
+    kit = regress.Kit(argparse.Namespace(version="2.0", tag="2.0", keep=None), tmp_path, tmp_path, None)
+    kit.gaps("trace", {"B", "A"})
+    assert kit.facts == {"trace, gaps": {"revision": 1, "value": ["A", "B"]}}
+    assert kit.about == {"trace, gaps": {"since": "2.0"}}
+
+
+def test_a_folder_of_raw_exports_is_not_mixed(tmp_path):
+    (tmp_path / "export").mkdir()
+    kit = regress.Kit(argparse.Namespace(version="1", tag="1", keep=str(tmp_path / "keep")), tmp_path, tmp_path, None)
+    kit.keep_folder("export", tmp_path / "export")
+    with pytest.raises(FileExistsError):
+        kit.keep_folder("export", tmp_path / "export")
 
 
 def test_a_question_that_is_no_longer_answered_fails(tmp_path, capsys, monkeypatch):
@@ -173,6 +275,13 @@ def test_the_number_of_a_version(version, number):
     assert regress.number_of("trial") > number
 
 
+@pytest.mark.parametrize(("one", "other", "later"), [
+    ("2.0.0", "1.9.9", True), ("2.0.0", "2.0.0-rc.2", True), ("2.0.0-rc.10", "2.0.0-rc.2", True), ("2.0.0-rc.1", "2.0.0-rc.1", False),
+    ("2.0.0-rc.1", "2.0.0", False), ("2.0-abc1234", "2.0.0-rc.1", False), ("2.0.0-rc.1", "2.0-abc1234", False)])
+def test_which_version_comes_later(one, other, later):
+    assert regress.comes_later(one, other) == later
+
+
 def test_a_feature_that_came_later_is_no_loss_of_the_old_version(tmp_path, capsys, monkeypatch):
     new = {"part: page": {"revision": 1, "value": 3}, "part: page, record": {"revision": 1, "value": 4}}
     store(tmp_path, "1")
@@ -200,6 +309,13 @@ def test_check_compares_with_all_but_later_versions(tmp_path, capsys, monkeypatc
     assert "| 1 | needs a person |\n| 2 | nothing open |" in said
 
 
+def test_check_leaves_out_later_release_candidates(tmp_path, capsys, monkeypatch):
+    for version in ("1.0.0", "2.0.0-rc.1", "2.0.0-rc.2", "2.0.0"):
+        store(tmp_path, version)
+    said = compare(tmp_path, capsys, monkeypatch, command=("check", "2.0.0-rc.2"))[1]
+    assert said.endswith("| 1.0.0 | nothing open |\n| 2.0.0-rc.1 | nothing open |\n")
+
+
 def test_an_old_version_is_not_asked_about_a_later_feature(tmp_path):
     (tmp_path / "questions").mkdir()
     (tmp_path / "questions/x.json").write_text(json.dumps([{"id": "old"}, {"id": "new", "since": "2.0", "requirement": "R1"}]))
@@ -224,3 +340,18 @@ def test_a_line_that_varies_by_itself_does_not_hide_another(tmp_path, capsys, mo
     store(tmp_path / "lost", "1")
     store(tmp_path / "lost", "2", ["b 3"])
     assert compare(tmp_path / "lost", capsys, monkeypatch, [varies])[0] == 1
+
+
+def test_a_line_that_varies_is_still_missed_when_it_is_gone(tmp_path, capsys, monkeypatch):
+    varies = {"question": "part: calls", "varies": "^b ", "why": "two forms"}
+    store(tmp_path, "1")
+    store(tmp_path, "2", ["a 1"])
+    code, said = compare(tmp_path, capsys, monkeypatch, [varies])
+    assert code == 1
+    assert "- b 2" in said
+
+
+def test_every_entry_says_where_it_is_named():
+    for entry in json.loads(regress.EXPLAINED.read_text()):
+        assert entry["why"]
+        assert "varies" in entry or (entry["from"] and entry["to"] and entry["named_in"])

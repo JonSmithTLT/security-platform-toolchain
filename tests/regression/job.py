@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 HARDENED = ["--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pull=never", "--init"]
@@ -95,16 +96,16 @@ def bash(image, script, *words, **options):
 
 
 def answer(value):
-    """One form for the answers of every version: {status, data, gaps, next, error, complete}.
+    """One form for the answers of every version: {status, data, gaps, next, error, codes}.
 
-    Version 1.0 has three older forms, and version 2.0 has the seven keys. `complete` is the promise that nothing is
-    missing. It is None if the answer says nothing about it.
+    Version 1.0 has three older forms, and version 2.0 has the seven keys. `codes` says whether the form has a code for
+    everything that may be missing. 1.0 says that in sentences, in some tools, so nothing in `gaps` is no promise there.
     """
     if isinstance(value, str):
         value = json.loads(value)
     if value.get("schema") == "spt.answer/1":
         return {"status": value["status"], "data": value["data"] or {}, "gaps": [gap["code"] for gap in value["gaps"]],
-                "next": value["next"], "error": (value["error"] or {}).get("code")}
+                "next": value["next"], "error": (value["error"] or {}).get("code"), "codes": True}
     if value.get("schema") == "spt.tool-result/2" or "records" in value:
         form = ("records", "page", "unknown", "more", "error", "status")
         page = value.get("page") or {}
@@ -121,16 +122,16 @@ def answer(value):
         if after is None and page.get("next_offset") is not None:
             after = {"offset": page["next_offset"]}
         return {"status": value.get("status"), "data": data, "gaps": [str(row.get("reason", "")).upper() for row in unknown],
-                "next": after, "error": _code(value.get("error"))}
+                "next": after, "error": _code(value.get("error")), "codes": False}
     if "result" in value:
         data = value["result"] or {}
         after = {"cursor": data["next_cursor"]} if isinstance(data, dict) and data.get("next_cursor") else None
         page = data.get("page") if isinstance(data, dict) else None
         if after is None and isinstance(page, dict) and page.get("next_cursor"):
             after = {"cursor": page["next_cursor"]}
-        return {"status": value.get("status"), "data": data, "gaps": [], "next": after, "error": _code(value.get("error"))}
+        return {"status": value.get("status"), "data": data, "gaps": [], "next": after, "error": _code(value.get("error")), "codes": False}
     # A report of a job of 1.0: the facts are at the top.
-    return {"status": value.get("status"), "data": value, "gaps": [], "next": None, "error": value.get("error_code") or None}
+    return {"status": value.get("status"), "data": value, "gaps": [], "next": None, "error": value.get("error_code") or None, "codes": False}
 
 
 def _code(error):
@@ -163,15 +164,20 @@ class Session:
     """A client for a server that speaks MCP over its standard input and output."""
 
     def __init__(self, image, *command, mounts=(), options=()):
-        line = ["docker", "run", "--rm", "-i", *HARDENED, "--user", f"{os.getuid()}:{os.getgid()}"]
+        self.name = f"spt-regress-{uuid.uuid4().hex}"
+        line = ["docker", "run", "--rm", "-i", "--name", self.name, *HARDENED, "--user", f"{os.getuid()}:{os.getgid()}"]
         for source, target in mounts:
             line += ["-v", f"{source}:{target}"]
         self.errors = tempfile.TemporaryFile("w+", errors="replace")
         self.process = subprocess.Popen([*line, *options, image, *command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, text=True, bufsize=1)
         self.lines, self.number = queue.Queue(), 0
         threading.Thread(target=self._read, daemon=True).start()
-        self._ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "regression", "version": "1"}}, 180)
-        self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        try:
+            self._ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "regression", "version": "1"}}, 180)
+            self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        except (Failed, OSError):
+            self.close()
+            raise
 
     def _read(self):
         for line in self.process.stdout:
@@ -208,11 +214,14 @@ class Session:
         return tool_result(reply["result"], tool)
 
     def close(self):
-        self.process.stdin.close()
         try:
+            self.process.stdin.close()
             self.process.wait(30)
-        except subprocess.TimeoutExpired:
+        except (OSError, subprocess.TimeoutExpired):
+            # Ending the client would leave the container behind.
+            docker("rm", "--force", self.name)
             self.process.kill()
+            self.process.wait()
         self.errors.close()
 
 

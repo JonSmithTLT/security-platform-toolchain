@@ -164,7 +164,7 @@ def large(kit):
     export(kit, "redis", key_of(kit, "r2"), key_of(kit, "ra"))
 
 
-def everything(session, tool, arguments, most=60):
+def everything(session, tool, arguments, most=3000):
     """All pages of an answer. Return its rows, what it says is missing, and how it ended."""
     found, gaps, pages, status = [], set(), 0, []
     ask = dict(arguments)
@@ -180,7 +180,9 @@ def everything(session, tool, arguments, most=60):
         gaps |= set(reply["gaps"])
         if reply["error"]:
             return found, gaps, reply["error"]
-        if not reply["next"] or pages >= most:
+        if reply["next"] and pages >= most:
+            raise job.Failed(f"{tool} has more than {most} pages")
+        if not reply["next"]:
             # Version 1.0 says none and incomplete with other words than 2.0. Rows and gaps are the facts.
             return found, gaps, None
         ask = {**arguments, **reply["next"]}

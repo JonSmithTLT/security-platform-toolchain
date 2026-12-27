@@ -47,6 +47,22 @@ def number_of(version):
     return tuple(numbers + [0] * (3 - len(numbers)))
 
 
+def comes_later(one, other):
+    """Is one version later than the other? A trial, such as 2.0-abc1234, has no order among those of its number."""
+    if number_of(one) != number_of(other):
+        return number_of(one) > number_of(other)
+    ends = [re.fullmatch(r"v?[\d.]+(?:-rc\.(\d+))?", version) for version in (one, other)]
+    if not all(ends):
+        return False
+    candidates = [int(end[1]) if end[1] else 10**9 for end in ends]
+    return candidates[0] > candidates[1]
+
+
+def all_right(score):
+    """Has a score, for itself, nothing that is missing or wrong?"""
+    return score[0] == score[1] if isinstance(score, list) else score == 0
+
+
 class Kit:
     """What a part of the test gets: the images, the inputs, a work folder, and where facts go."""
 
@@ -106,6 +122,11 @@ class Kit:
         self.facts[name] = {"revision": revision, "count": len(lines), "sha256": hashlib.sha256(text.encode()).hexdigest(), "file": file,
                             **({"extra": extra} if extra else {})}
 
+    def gaps(self, name, codes):
+        """What an answer says may be missing. Only 2.0 and later have codes for it."""
+        self.about[f"{name}, gaps"] = {**self.about.get(name, {}), "since": "2.0"}
+        self.fact(f"{name}, gaps", sorted(codes))
+
     def score(self, name, value):
         """How many of the right answers were given, as [given, all], or a count of wrong ones."""
         self._new(self.scores, name)
@@ -118,7 +139,8 @@ class Kit:
         self.measures[name] = {**kept, **({"size": size} if size is not None else {}), **({"small": True} if small else {})}
 
     def keep_folder(self, name, folder):
-        shutil.copytree(folder, Path(self.keep) / name, dirs_exist_ok=True)
+        """Two versions in one folder would get mixed, so a folder that is there already stops the part."""
+        shutil.copytree(folder, Path(self.keep) / name)
 
 
 def machine():
@@ -145,6 +167,16 @@ def run(args):
     os.umask(0o022)
     if os.getuid() == 0:
         raise SystemExit("Run this as a normal user who may use Docker.")
+    parts = {part: work for area in AREAS if (HERE / f"areas/{area}.py").exists()
+             for part, work in importlib.import_module(f"areas.{area}").PARTS.items()}
+    unknown = [wanted for wanted in args.only or [] if not fnmatch.filter(parts, wanted)]
+    if unknown:
+        raise SystemExit(f"No part has the name {' or '.join(unknown)}. There are: {', '.join(parts)}")
+    chosen = {part: work for part, work in parts.items() if any(fnmatch.fnmatch(part, wanted) for wanted in args.only or ["*"])
+              and (args.private or not part.endswith("-private"))}
+    left_out = sorted(parts.keys() - chosen.keys())
+    if not chosen:
+        raise SystemExit(f"{', '.join(args.only)} needs --private")
     inputs = {"public": digests(args.inputs), **({"private": digests(args.private)} if args.private else {})}
     out = args.results / args.name
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -152,17 +184,13 @@ def run(args):
         out.mkdir()
     except FileExistsError:
         raise SystemExit(f"{out} is there already, and a result is never changed. Choose another name.") from None
-    chosen = [(area, part, work) for area in AREAS if (HERE / f"areas/{area}.py").exists()
-              for part, work in importlib.import_module(f"areas.{area}").PARTS.items()
-              if any(fnmatch.fnmatch(part, wanted) for wanted in args.only or ["*"])]
     commit = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     result = {"format": FORMAT, "name": args.name, "version": args.version or args.tag, "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-              "kit": {"commit": commit or None, "sha256": job.digest("".join(job.digest(path.read_text()) for path in sorted(HERE.rglob("*")) if path.suffix in (".py", ".json", ".c")))},
-              "inputs": inputs, "machine": machine(), "parts": {}, "facts": {}, "scores": {}, "measures": {}, "about": {}}
-    for _, part, work in chosen:
-        if part.endswith("-private") and not args.private:
-            print(f"{part} ... left out, because --private names no folder", flush=True)
-            continue
+              "kit": {"commit": commit or None, "sha256": job.digest("".join(job.digest(path.read_text()) for path in sorted(HERE.rglob("*")) if path.suffix in (".py", ".json", ".sh")))},
+              "inputs": inputs, "machine": machine(), "complete": False, "left_out": left_out, "parts": {}, "facts": {}, "scores": {}, "measures": {}, "about": {}}
+    if left_out:
+        print(f"Left out: {', '.join(left_out)}", flush=True)
+    for part, work in chosen.items():
         begin = time.monotonic()
         print(f"{part} ...", end=" ", flush=True)
         folder = Path(tempfile.mkdtemp(prefix=f"spt-regress-{part}-", dir=args.work))
@@ -179,7 +207,10 @@ def run(args):
             for name, value in new.items():
                 result[key][f"{part}: {name}"] = value
         result["parts"][part] = {"seconds": round(time.monotonic() - begin, 1), "failed": problem}
-        print(f"{result['parts'][part]['seconds']} s, {len(kit.facts)} answers" + (f"\n  FAILED: {problem}" if problem else ""), flush=True)
+        short = "".join(f"\n  not all right: {name}, {told(score)}" for name, score in kit.scores.items() if not all_right(score))
+        print(f"{result['parts'][part]['seconds']} s, {len(kit.facts)} answers" + short + (f"\n  FAILED: {problem}" if problem else ""), flush=True)
+        # Without its last part, a result says that it is not complete, and compare never passes it.
+        result["complete"] = result["parts"].keys() == chosen.keys()
         (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
     return 1 if any(part["failed"] for part in result["parts"].values()) else 0
 
@@ -195,10 +226,14 @@ def read_lines(folder, fact):
     return set(gzip.decompress((folder / fact["file"]).read_bytes()).decode().splitlines())
 
 
-def explanation(rules, name, old, new, lost):
-    """The first entry of explained.json for this question and these versions. It covers lines that went away only up to its `lost`."""
+def explanation(rules, name, old, new, lost, added, places):
+    """The first entry of explained.json for this question and these versions. It covers no more than it says: lines that went away
+    up to its `lost`, new lines up to its `added` if it has one, and a place in a small answer only with the new value in its `now`."""
     for rule in rules:
-        if "varies" in rule or lost > rule.get("lost", 0):
+        if "varies" in rule or lost > rule.get("lost", 0) or added > rule.get("added", added):
+            continue
+        now = rule.get("now", {})
+        if any(place not in now or now[place] != value for place, _, value in places):
             continue
         if fnmatch.fnmatch(name, rule["question"]) and any(fnmatch.fnmatch(old, wanted) for wanted in rule["from"]) \
                 and any(fnmatch.fnmatch(new, wanted) for wanted in rule["to"]):
@@ -242,33 +277,47 @@ def compare(args):
         elif a == b or ("sha256" in a and a["sha256"] == b.get("sha256") and a.get("extra") == b.get("extra")):
             same += 1
         else:
-            about, lost = [], 0
+            about, lost, added = [], 0, 0
             if "file" in a and "file" in b:
                 x, y = read_lines(folders[0], a), read_lines(folders[1], b)
                 varies = [re.compile(rule["varies"]) for rule in rules if "varies" in rule and fnmatch.fnmatch(name, rule["question"])]
-                x, y = ({line for line in lines if not any(one.search(line) for one in varies)} for lines in (x, y))
+                for one in varies:
+                    p, q = ({line for line in lines if one.search(line)} for lines in (x, y))
+                    # Only a line that both have can vary. One that is gone is a loss.
+                    if p and q:
+                        x, y = x - p, y - q
                 if x == y and a.get("extra") == b.get("extra"):
                     same += 1
                     continue
-                lost = len(x - y)
+                lost, added = len(x - y), len(y - x)
+                places = small_changes(a.get("extra"), b.get("extra"))
                 about.append(f"{len(x & y)} the same, {len(x - y)} only in the old one, {len(y - x)} only in the new one")
                 about += [f"- {line[:args.width]}" for line in sorted(x - y)[:args.show]] + [f"+ {line[:args.width]}" for line in sorted(y - x)[:args.show]]
-                about += [f"{place}: {p} -> {q}" for place, p, q in small_changes(a.get("extra"), b.get("extra"))]
+                about += [f"{place}: {p} -> {q}" for place, p, q in places]
             else:
-                rows = small_changes(a.get("value"), b.get("value"))
-                about += [f"{place}: {json.dumps(p)[:args.width]} -> {json.dumps(q)[:args.width]}" for place, p, q in rows[:args.show * 2]]
-                if len(rows) > args.show * 2:
-                    about.append(f"and {len(rows) - args.show * 2} more")
-            rule = explanation(rules, name, old["version"], new["version"], lost)
+                places = small_changes(a.get("value"), b.get("value"))
+                about += [f"{place}: {json.dumps(p)[:args.width]} -> {json.dumps(q)[:args.width]}" for place, p, q in places[:args.show * 2]]
+                if len(places) > args.show * 2:
+                    about.append(f"and {len(places) - args.show * 2} more")
+            rule = explanation(rules, name, old["version"], new["version"], lost, added, places)
             (explained if rule else open_ones).append((name, about, rule))
-    scores, worse = [], 0
+    scores, worse, short, gone = [], 0, 0, 0
     for name in sorted(old["scores"].keys() | new["scores"].keys()):
         a, b = old["scores"].get(name), new["scores"].get(name)
-        if a != b and name not in changed and name.rpartition(", ")[0] not in changed:
+        if a is None or name in changed or name.rpartition(", ")[0] in changed:
+            # Nothing to compare it with, so it has to be right by itself.
+            if b is not None and not all_right(b):
+                short += 1
+                scores.append((name, a, b, "NOT ALL RIGHT"))
+        elif b is None:
+            gone += 1
+            scores.append((name, a, b, "GONE"))
+        elif a != b:
             fewer_good = isinstance(a, list) and isinstance(b, list) and b[0] / max(b[1], 1) < a[0] / max(a[1], 1)
             more_wrong = isinstance(a, int) and isinstance(b, int) and b > a
             worse += fewer_good or more_wrong
             scores.append((name, a, b, "WORSE" if fewer_good or more_wrong else ""))
+    unfinished = [result["name"] for result in (old, new) if not result["complete"]]
     left = sum(name in new["scores"] and new["scores"][name] == value for name, value in old["scores"].items())
     like = old["machine"] == new["machine"]
     slower = []
@@ -280,10 +329,15 @@ def compare(args):
                 slower.append((name, key, a[key], b[key]))
     print("| | |\n|---|---|")
     for label, count in (("Answers that are the same", same), ("Different, and nobody said why", len(open_ones)), ("Different, and explained", len(explained)),
-                         ("Scores against known right answers that got worse", worse), ("Scores that are the same", left),
+                         ("Scores against known right answers that got worse", worse), ("Scores that are new, and not all right", short), ("Scores that only the old one has", gone), ("Scores that are the same", left),
                          ("Questions about features that the old one did not have yet", len(not_yet)), ("Other questions that only the new one has", len(only_new)), ("**Questions that only the old one has**", len(only_old)),
-                         ("Questions that changed, so not compared", len(changed)), ("Parts that failed", len(failed))):
+                         ("Questions that changed, so not compared", len(changed)), ("Parts that failed", len(failed)), ("Runs that did not get to their end", len(unfinished))):
         print(f"| {label} | {count} |")
+    for result in (old, new):
+        if result["left_out"]:
+            print(f"\nNot asked in {result['name']}: {', '.join(result['left_out'])}")
+    for name in unfinished:
+        print(f"\nNOT COMPLETE: {name}. Run it again under another name.")
     for part in sorted(failed):
         print(f"\nFAILED {part}: {' / '.join(str(result['parts'].get(part, {}).get('failed'))[:600] for result in (old, new))}")
     for title, listed in (("Different, and nobody said why", open_ones), ("Different, and explained", explained)):
@@ -308,15 +362,15 @@ def compare(args):
             print(f"| {name} | {key} | {a:,} | {b:,} | {(b - a) / a if a else 0:+.0%} |")
     else:
         print("No clear difference.")
-    # Only what nobody explained, got worse or did not run needs a person.
-    return 1 if open_ones or worse or only_old or failed else 0
+    # Only what nobody explained, is not right, got lost or did not run needs a person.
+    return 1 if open_ones or worse or short or gone or only_old or failed or unfinished else 0
 
 
 def check(args):
     """Compare one version with every other stored result, but not with those of later versions. When they ran does not matter."""
-    number = number_of(load(args.results / args.new)["version"])
+    version = load(args.results / args.new)["version"]
     others = [load(path.parent) | {"name": path.parent.name} for path in args.results.glob("*/result.json") if path.parent.name != args.new]
-    older = sorted((number_of(result["version"]), result["started_at"], result["name"]) for result in others if number_of(result["version"]) <= number)
+    older = sorted((number_of(result["version"]), result["started_at"], result["name"]) for result in others if not comes_later(result["version"], version))
     if not older:
         raise SystemExit(f"{args.results} has no other result that {args.new} can be compared with")
     codes = {}
@@ -337,7 +391,8 @@ def show(args):
     for path in sorted(args.results.glob("*/result.json"), key=lambda path: json.loads(path.read_text())["started_at"]):
         result = load(path.parent)
         bad = [part for part, about in result["parts"].items() if about["failed"]]
-        print(f"{result['name']:32} {result['started_at'][:16]}  {len(result['facts'])} answers, {len(result['parts'])} parts" + (f", failed: {', '.join(bad)}" if bad else ""))
+        print(f"{result['name']:32} {result['started_at'][:16]}  {len(result['facts'])} answers, {len(result['parts'])} parts" + (f", failed: {', '.join(bad)}" if bad else "")
+              + (f", not asked: {', '.join(result['left_out'])}" if result["left_out"] else "") + ("" if result["complete"] else ", NOT COMPLETE"))
     return 0
 
 

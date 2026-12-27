@@ -53,6 +53,8 @@ def questions_of(kit, exports, wanted, prefix):
                 for link in hit.get("links") or []:
                     lines.append(f"{number:02} {hit.get('name')} => {link['kind']} {link['collection']} {link['name']} {link['where']} {link['certainty']}: {'; '.join(link['because'])}")
             kit.lines(f"{prefix}{row['id']}", lines, extra={"error": reply["error"], "matched": reply["data"].get("matched")}, revision=row.get("revision", 1))
+            if reply["codes"]:
+                kit.gaps(f"{prefix}{row['id']}", set(reply["gaps"]))
             kit.measure(f"{prefix}{row['id']}", {"seconds": took}, small=True)
             if "right" in row:
                 # The right record must be the first, or among the first few if the question says so.

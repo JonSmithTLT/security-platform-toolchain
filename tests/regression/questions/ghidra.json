@@ -143,7 +143,11 @@
    "detail": "full"
   },
   "right": [
-   "db__message_insert"
+   "handle__publish",
+   "mosquitto_main_loop",
+   "retain__process",
+   "subs__send",
+   "db__ready_for_queue"
   ]
  },
  {
@@ -175,9 +179,10 @@
    ]
   },
   "right": [
-   "packet__queue",
-   "net__socket_close",
-   "retain__store"
+   "packet__cleanup",
+   "close(",
+   "db__msg_store_ref_dec",
+   "db__msg_store_ref_inc"
   ]
  },
  {
@@ -238,7 +243,6 @@
    "reach": "db__message_store"
   },
   "right": [
-   "handle__packet",
    "handle__publish"
   ]
  },
@@ -378,7 +382,7 @@
    "query": "msg_store_count"
   },
   "right": [
-   "msg_store_count"
+   "\"offset\":108"
   ]
  },
  {
@@ -391,7 +395,7 @@
    "query": "mosquitto_msg_store"
   },
   "right": [
-   "mosquitto_msg_store"
+   "\"size\":112"
   ]
  },
  {

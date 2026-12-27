@@ -29,17 +29,17 @@ def ready(server, name):
 
 
 def ask_trace(server, arguments):
-    """All pages of one trace."""
+    """All pages of one trace: its lines, how it ended, and the codes of what may be missing, or None if this version has none."""
     lines, after, gaps = set(), {}, set()
     for _ in range(50):
         reply = job.answer(server.call("trace_source", {**arguments, **after}))
-        # 1.0 has the gaps as sentences in the result, 2.0 as codes. Whether there are any is the fact.
         gaps |= set(reply["gaps"])
+        codes = gaps if reply["codes"] else None
         lines |= trace_lines(reply["data"])
         if reply["status"] == "ambiguous" or reply["error"] == "NAME_AMBIGUOUS":
-            return lines, "NAME_AMBIGUOUS"
+            return lines, "NAME_AMBIGUOUS", codes
         if reply["error"] or not reply["next"]:
-            return lines, reply["error"]
+            return lines, reply["error"], codes
         after = reply["next"]
     raise job.Failed(f"no end of the pages of {arguments}")
 
@@ -54,7 +54,7 @@ def source(kit):
         for row in questions:
             start, ask = kit.clock(), row["arguments"]
             if row["tool"] == "search_source":
-                lines, offset, text = [], 0, ""
+                lines, offset, text, gaps = [], 0, "", None
                 while True:
                     text = server.call("search_source", {**ask, "limit": 200, "offset": offset})["text"]
                     *found, note = text.split("\n")
@@ -66,9 +66,11 @@ def source(kit):
                 extra = {"files_left_out": note.partition("Files not searched: ")[2] or None}
                 whole = "\n".join(lines)
             else:
-                lines, error = ask_trace(server, ask)
+                lines, error, gaps = ask_trace(server, ask)
                 extra, whole = {"error": error}, "\n".join(lines)
             kit.lines(row["id"], set(lines), extra=extra, revision=row.get("revision", 1))
+            if gaps is not None:
+                kit.gaps(row["id"], gaps)
             kit.measure(row["id"], {"seconds": round(kit.clock() - start, 2)})
             if "right" in row:
                 kit.score(row["id"], [sum(part in whole for part in row["right"]), len(row["right"])])

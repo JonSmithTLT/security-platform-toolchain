@@ -19,6 +19,7 @@ python3.12 tests/regression/regress.py --results RESULTS run 2.0.0-rc.1 \
 - `CHECKOUT` is a checkout of that version, because protocol fuzzing starts from a program outside the images.
 - `--private FOLDER` adds inputs that must not be published. Without it, `fuzz-private` is left out. Then compare
   only with results that were made without it too.
+- `--version 2.0.0` is needed if the tag is no version, such as `trial-3`. The entries of `explained.json` go by it.
 - `--only 'ghidra-*'` runs only the parts with such a name. It can be given again.
 
 It says how long each part took. A part that could not run is marked `FAILED`, the others go on, and the exit code is 1.
@@ -37,12 +38,16 @@ The exit code is 0 if nothing needs a person. It is 1 if one of these is not 0:
 |---|---|
 | Different, and nobody said why | A fact changed. Find out which version is right |
 | Scores … that got worse | Fewer right answers than before, or more wrong ones |
-| Questions that only the old one has | Something is no longer answered |
-| Parts that failed | One of the two did not get to the end |
+| Scores that are new, and not all right | A new question, or one with a new `revision`, has no older score, so all its answers have to be right |
+| Questions, or scores, that only the old one has | Something is no longer answered |
+| Parts that failed | A part did not get to its end |
+| Runs that did not get to their end | A run was cut off, so parts are missing. Run it again |
+
+Parts that `--only` or a missing `--private` left out are named, and don't change the exit code. A release needs a run with all parts.
 
 Time, memory and size are listed when they differ clearly. They don't change the exit code. Two different machines compare
 only sizes. `--show 50 --width 2000` shows more of each difference, and `list` shows what is stored. `check 2.0.0-rc.1` compares a version
-with every other result, except those of later versions.
+with every other result, except those of later versions. `2.0.0-rc.2` is later than `2.0.0-rc.1`, and `2.0.0` later than both.
 
 **For each difference, look at the code or the input itself**, not only at the two answers: the older one can be the wrong one.
 Then one of these is true:
@@ -58,11 +63,15 @@ An entry looks like this:
  "why": "Python 3.11 is gone", "named_in": "MIGRATING-2.0.md"}
 ```
 
-`lost` is how many lines may be missing. Without it, an entry covers only what is new, so a later loss still shows. This holds for
-answers with many lines. For a small answer, such as an exit code, an entry covers every change, so name the question exactly.
+An entry covers no more than it says:
+
+- `lost` is how many lines may be missing. Without it, an entry covers only new lines, so a later loss still shows.
+- `added` is how many lines may be new. Without it, there is no limit. Give it where a flood of wrong lines would be a fault.
+- `now` has the new value of each place that changed in a small answer, such as `{"error": "TESTS_FAILED"}`. Another place, or another
+  value, is still a difference. `compare` shows the places.
 
 An answer that changes when one version runs twice says nothing. Run the version again under another name and compare the two to find
-such lines. An entry with `varies`, a regular expression, then leaves them out for all versions. It works for answers with many lines. Name as little as possible.
+such lines. An entry with `varies`, a regular expression, then leaves them out for all versions. It works for answers with many lines. Name as little as possible. A line that is gone from one of the two still shows.
 
 ## What it asks
 
@@ -84,7 +93,8 @@ such lines. An entry with `varies`, a regular expression, then leaves them out f
 Fuzzing finds things by luck, so what a campaign finds is not compared. Its crashes are a fixed set. The two short
 campaigns start one byte away from each planted bug, so every run finds them.
 
-It compares facts, not the form of an answer. [`job.py`](job.py) reads the form of each version. It does not test the guided setup,
+It compares facts, not the form of an answer. Version 2.0 and later say with codes what may be missing in an answer of `source` and `search`.
+They are stored as `QUESTION, gaps`, and 1.0 has none. [`job.py`](job.py) reads the form of each version. It does not test the guided setup,
 the move from one version to the next, or a night of fuzzing.
 
 ## Add a question
@@ -105,6 +115,7 @@ The rows for `ghidra`, `search` and `source` take both keys too, and store the w
 
 1. Add a row to a file in [`questions/`](questions/), or work to a part in [`areas/`](areas/). Give it a name of its own.
 2. Add what is right. It must come from somewhere other than SPT: the source, `nm`, `objdump`, a planted bug.
+   A text that the question has already proves nothing, because an answer can repeat it.
 3. Run the part twice on one version. The two results must be equal. A path or a time that changes is not a fact.
 4. Break the program on purpose in a copy of its image, and see that `compare` shows it.
 
@@ -141,7 +152,7 @@ If the folder is ever lost, make a new one from the public sources below. Its ch
   Rocky Linux 8 with `-g -O2`. The stripped ones went through `strip`.
 - `keys/` come from `nm`, `objdump` and the debug data of those programs, never from Ghidra.
 - `exports/` and `jobs/` come from a run on 1.0.0-rc.1 with `--keep FOLDER`, which saves the Ghidra exports and the protocol job
-  under other names.
+  under other names. Use a new folder for each version.
 - `documents/`, `examples/planted/`, `protocol/mosquitto/` and `crash_campaign.py` in `protocol/stateful/` were written for this test and
   have no other source, so keep a copy.
 - The rest of `examples/`, `fuzz/` and `protocol/` are copies from the tag `v1.0.0-rc.1`, and the lockfiles and packages in `scan/` are from its own images.

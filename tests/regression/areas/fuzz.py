@@ -55,6 +55,7 @@ clang -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all /sour
 AFL_USE_ASAN=1 afl-gcc-fast $flags -DSPT_FIXED -fsanitize=fuzzer /source/campaign_libfuzzer.c -o /built/afl-fixed
 clang -g -O1 -DSPT_FIXED -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all /source/campaign_libfuzzer.c -o /built/libfuzzer-fixed
 for case in /source/planted/*; do
+    rm -f /tmp/map
     # The numbers of the edges are drawn at each build. How many there are does not depend on it.
     afl-showmap -q -t 1000 -m none -o /tmp/map -- /built/fixed "$case" > /dev/null 2>&1 || true
     echo "edges ${case##*/} $(wc -l < /tmp/map)"
