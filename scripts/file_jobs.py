@@ -194,7 +194,7 @@ class Job:
     def validate_result(self, value):
         self.validate("tool-result", value)
 
-    def finish(self, code, target, *, result=None, message="", **extra):
+    def finish(self, code, target, *, result=None, message="", gaps=(), **extra):
         status = "failure" if code else "success"
         if result is None:
             result = {
@@ -215,7 +215,9 @@ class Job:
         self.validate("job-report", report)
         write(self.results / "tool-result.json", result)
         receipt = self.artifacts / "job-report.json"
-        write(receipt, report)
+        # Something that a job did not accept, such as an invalid report, is its result, and an error for the program that asked.
+        told = self.emitter.as_answer(report, gaps=gaps, error=("JOB_FAILED", message or f"Check {self.log}.") if code else None)
+        write(receipt, told)
 
         # Publish the checked manifest last. An interrupted directory is not a completed job.
         manifest = self.artifacts / "manifest.json"
@@ -229,19 +231,19 @@ class Job:
                     "INCOMPLETE_JOB")
             self.validate("artifact-manifest", load(staged))
             staged.replace(manifest)
-        paths = {"tool": self.tool, "job_id": self.job_id, "report": str(receipt),
-                 "manifest": str(manifest), "manifest_sha256": sha(manifest)}
-        if code:
-            return code, failure("JOB_FAILED", message or f"Check {self.log}.", **paths)
-        return 0, success(paths)
+        # The report cannot name the manifest, which has the checksum of the report.
+        files = {"report": str(receipt), "manifest": str(manifest), "manifest_sha256": sha(manifest)}
+        return code, {**told, "data": {**told["data"], "files": files}}
 
 
-def success(result):
-    return {"status": "ok", "result": result, "error": None}
+def answer(data=None, error=None):
+    """The one form of every SPT answer, as in commands/answer.py. That file is not checked yet when these are given."""
+    return {"schema": "spt.answer/1", "data_schema": "spt.file-jobs/1" if data else None, "status": "error" if error else "ok",
+            "gaps": [], "next": None, "data": data, "error": error}
 
 
-def failure(code, message, **details):
-    return {"status": "error", "result": None, "error": {"code": code, "message": message, **details}}
+def failure(code, message):
+    return answer(error={"code": code, "message": message, "retry": "no"})
 
 
 def execute():
@@ -270,7 +272,7 @@ def execute():
                 "NO_SELECTED_JOB")
         if name == "check" and receiving:
             check_runtime(paths["reporting"] / "profile")
-        return 0, success({
+        return 0, answer({
             "mode": "installed" if receiving else "checkout",
             "reporting_versions_checked": receiving and name == "check",
             "commands": {key: {"component": role, "guide": str(paths[role] / roles[role]["guide"])}

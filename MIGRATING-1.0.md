@@ -12,6 +12,9 @@ Python 3.12 in the images, wheels and file jobs, and the Ghidra reader's
 changed results. A file job is a command that runs on ordinary files with
 CPython 3.12 and the reporting wheels. It needs no container.
 
+Its right-hand column and its commands are those of 1.0. If you go straight to 2.0, read
+[moving from 1.0 to 2.0](MIGRATING-2.0.md) next: it says what is different again.
+
 ## Before you start
 
 - Keep the v0.1.2 media, images and data until 1.0 passes your own
@@ -239,7 +242,7 @@ work. `make qa-native` builds it on a connected host, and the
 commands below use a shorter name for it:
 
 ```bash
-docker tag registry.internal/security-platform/spt-qa-native:latest spt-qa-native
+docker build -t spt-qa-native -f images/qa-native/Dockerfile .
 ```
 
 | v0.1.2 command | 1.0 command |
@@ -285,8 +288,8 @@ What changes for each:
   300 seconds. In a script, always give a time. An empty or missing corpus is an error unless you give
   `--allow-default-seed`. Your corpus is not changed: libFuzzer wrote new
   inputs into it, and they are now in `results/fuzzing/evidence/seeds/`. A
-  libFuzzer job that finds a crash has not failed, so read
-  `data.campaign.crash_count` in `job-report.json`. AFL++ needs no
+  libFuzzer job that finds a crash reports `success`, not `failure`, so read
+  `campaign.crash_count` in `job-report.json`. AFL++ needs no
   `--privileged` and no `seccomp:unconfined`.
 - **triage-log.** With `--binary` and `--input` it runs the program, and once
   more under gdb if it crashes. The old image only hashed these files. It
@@ -295,7 +298,7 @@ What changes for each:
   also lists every error of the log and has a crash key.
 - **replay.** The exit code is not 0 if an input crashed, ran into the time
   limit or could not be run. The old image exited 0. To see whether an input
-  crashed, read `data.replay.reproduced_count` in `job-report.json`. An input that
+  crashed, read `replay.reproduced_count` in `job-report.json`. An input that
   runs into the time limit is `environment_error`. The old image called it
   `fixed`. The limit is 15 seconds for each input, not 30. A folder with
   no inputs is an error. More counts as a crash: any report of a sanitizer or
@@ -313,10 +316,10 @@ fields need a change:
 
 | File | v0.1.2 | 1.0 |
 |---|---|---|
-| `job-report.json` of a fuzz job | `engine`, `crash_count`, `hang_count`, `duration_seconds` | The same names in `data.campaign`, an object |
+| `job-report.json` of a fuzz job | `engine`, `crash_count`, `hang_count`, `duration_seconds` | The same names in `campaign`, an object |
 | `fuzz-campaign.json` | `target` is a path | It is the file name |
 | `crashes.json` | `replay_command` has full paths | It has file names only |
-| `job-report.json` of a replay | `crashes_total`, `crashes_reproduced` | `data.replay.case_count`, `data.replay.reproduced_count` |
+| `job-report.json` of a replay | `crashes_total`, `crashes_reproduced` | `replay.case_count`, `replay.reproduced_count` |
 | `replay-result.json` | `input` is a path, such as `/crashes/crash-1` | `input` is a name inside `--cases`, such as `crash-1` |
 | `replay-result.json` | `exit_code` of a crash is 128 and the signal, such as 134 | It is the signal with a minus, such as -6 |
 | `replay-result.json` | `status` is `fixed` or `still_repro` | `fixed` is now `not_reproduced`. It can also be `mixed` or `environment_error` |
@@ -324,7 +327,7 @@ fields need a change:
 | `evidence/` of a replay | `crash-1` | `0001-crash-1`, numbered by input |
 | `raw/replay-results.json` of a replay | `crash`, `reproduced` | `case`, `status` |
 | `raw/replay-results.json` of a replay | `output` | The output is in `raw/case-0001.stdout.log` and `raw/case-0001.stderr.log`, numbered by input |
-| `job-report.json` of a corpus job | `corpus_size`, `corpus_mode` | `data.fixtures`, an object |
+| `job-report.json` of a corpus job | `corpus_size`, `corpus_mode` | `fixtures`, an object |
 | Corpus manifests | Text from `sha256sum` | JSON with `files` |
 | Output of the program in a triage job | `logs/reproduce.stdout`, `logs/reproduce.stderr` | `raw/repro.log` |
 | `raw/` of a triage job | `sanitizer.log`, the whole log | `crash.log`, the first 16 MiB and the last 1 MiB of a log over 17 MiB |
@@ -383,7 +386,7 @@ does its work. `make qa-protocol` builds it on a connected host, and the
 commands below use a shorter name for it:
 
 ```bash
-docker tag registry.internal/security-platform/spt-qa-protocol:latest spt-qa-protocol
+docker build -t spt-qa-protocol -f images/qa-protocol/Dockerfile .
 ```
 
 | v0.1.2 command in `spt-protocol-fuzzing` | 1.0 command |
@@ -434,7 +437,7 @@ and tests your project. `make native-rocky8` builds it on a connected host, and 
 commands below use a shorter name for it:
 
 ```bash
-docker tag registry.internal/security-platform/spt-native-rocky8:latest spt-native-rocky8
+docker build -t spt-native-rocky8 -f images/native-rocky8/Dockerfile .
 ```
 
 | v0.1.2 command | 1.0 command |
@@ -629,7 +632,7 @@ If you still need one of them:
   them any more.
 
 If you installed components from a later build, the `report-directory`
-file job without them is revision 11 or higher. `"${jobs[@]}" validate --smoke` no longer
+file job is now revision 11. `"${jobs[@]}" validate --smoke` no longer
 accepts `semgrep`, `yara` or `symbolic`.
 
 ### Images, data and commands that are gone
@@ -680,8 +683,10 @@ and `source_prepared`, and the `--smoke gitnexus` option of
 
 ## Python 3.12
 
-Nothing needs CPython 3.11 any more. Commands that run on your machine without
-an image still accept it.
+Two things still need CPython 3.11: building the Ghidra reader from source,
+and the separate MCP SDK environment of the
+[source search session](docs/tasks/source-agent.md). The host checks of the
+native images still call `python3.11`.
 
 ### Wheelhouse and `python-runtime`
 
@@ -749,7 +754,7 @@ finish running exports with the old image first.
 | Python on the receiving machine | CPython 3.11 | CPython 3.12. Setup with another version stops with the error code `PYTHON` and writes nothing |
 | glibc on the receiving machine | 2.17 or newer | 2.28 or newer, such as Rocky Linux 8 |
 | `reporting` | Revision 1 or 2 | Revision 3, with wheels for 3.12 |
-| File job components | Need `reporting` 1 or 2 | Each has a higher revision (`report-directory` 14, `report-convert` 7, the others 4) and needs `reporting` 3 |
+| File job components | Need `reporting` 1 or 2 | Each has a higher revision (`report-directory` 11, the others 4) and needs `reporting` 3 |
 | `documents`, `qa-checks`, `candidate-lookup`, `saved-jobs`, `source-search`, `ghidra-reader`, `frontend-build`, `frontend-browser`, `runtime-wheels`, `research-wheels`, `rag-wheels` | Components of their own | Gone. The images travel in the [SPT pack](docs/tasks/testing-pack.md) |
 | Type of `.md`, `.rst` and `.js` files in a `manifest.json` | Depended on the Python version and the machine | Always `text/markdown`, `text/x-rst` and `text/javascript` |
 
@@ -762,10 +767,6 @@ finish running exports with the old image first.
   `make python-runtime-offline` and `scripts/build_python_runtime.py` are
   gone. See [the offline build](docs/tasks/offline-search-image.md), which
   is written for Docker only.
-
-If you installed file jobs from an earlier build of 1.0 and `update` ends in
-`VERSION_CONFLICT`, choose a new folder with `--root`, or move `~/.spt` away,
-and run `init` again.
 
 ## The login of a Ghidra Server
 
@@ -785,8 +786,7 @@ preview builds from `main`. Candidate `0.5.0-dev.1` steps the MCP result
 schema from `spt.tool-result/1` to `spt.tool-result/2`. Candidate
 `0.6.0-dev.1` changes `struct_layout` and keeps `/2`. Both can break a caller of an earlier candidate.
 Candidate `0.12.0-dev.1` puts all tools in plain `mcp` and removes the
-options `--research` and `--with-data`. Candidate `0.13.0-dev.1` answers in
-[the one form of all SPT answers](docs/tasks/answers.md).
+options `--research` and `--with-data`.
 See [structured results](docs/contributing/ghidra-results.md).
 
 | Change | From candidate | Earlier candidates | Now |
@@ -808,91 +808,26 @@ See [structured results](docs/contributing/ghidra-results.md).
 | `read_function`, `calls`, `references`, `find_string` | `0.12.0-dev.1` | Not available | Experimental. They [read and follow code](docs/tasks/ghidra-research.md#read-and-follow-code) |
 | `find_global`, `find_field`, `find_type`, `find_number`, `read_data`, `field_accesses` | `0.12.0-dev.1` | Not available | Experimental. They [find data and follow a field of a global](docs/tasks/ghidra-globals.md) |
 | Local project | `0.10.0-dev.1` | Not available | Experimental, with `mcp --local-project`. It [reads a project on disk](docs/tasks/ghidra-local.md#read-a-local-project-with-an-agent) without a server. `source` then has other keys |
-| Form of every answer | `0.13.0-dev.1` | `spt.tool-result/2`, and `result` for the other commands | [`spt.answer/1`](docs/tasks/answers.md), for the tools and for every command. `records` is `data.rows`, and `source` is `data.source`. In a research tool, `records[0].rows` is `data.rows`, and the other keys are in `data` too. `query`, `basis`, `tool` and `kind` are gone |
-| The next page | `0.13.0-dev.1` | `page.next_offset`, `page.next_cursor` or `more.next.arguments` | `next` has all arguments. The totals are in `data.total` |
-| What is not known | `0.13.0-dev.1` | `unknown` with a `fact` and a `reason`, and `answer` | `gaps` with a `code`, which is the reason in capitals, and `status`: `empty` for `none`, and `unknown` or `partial` with gaps |
-| A list that Ghidra cut short | `0.13.0-dev.1` | `truncated` | `partial` with the gap `UPSTREAM_CAP` |
-| `error` | `0.13.0-dev.1` | A `message` on some | Always a `message` and `retry` |
-| A tool that does not exist | `0.13.0-dev.1` | Only the text `UNKNOWN_TOOL` | An answer with this code |
-| Tools without MCP | `0.13.0-dev.1` | Not available | [`/v1/TOOL`](docs/tasks/ghidra-server.md#ask-from-a-program) on the always-running server |
 
 What a caller must do:
 
-- **Read [the one form of all answers](docs/tasks/answers.md)** in place of
-  `spt.tool-result/2`.
-- **Check `status`, not only `isError`.** A `partial` list is not
+- **Accept `/2`.** A caller that only accepts `spt.tool-result/1` stops
+  working.
+- **Check `status`, not only `isError`.** A `truncated` list is not
   complete. Never treat it as complete.
-- **Read `error.session`.** Reopen programs only when it is `ended`, or when
-  `retry` is `restart`.
+- **Read `session`.** Reopen programs only when it is `ended`.
+- **Take `outputSchema` from `tools/list` in every session.** A kept copy
+  of an older schema rejects the new keys and status. That includes
+  every `struct_layout` record.
 - **Check `fields_complete` on `struct_layout`.** On a large structure,
   an `ok` reply holds one page of fields. To read it all, follow
-  `next` until it is null. See
+  `page.next_cursor` until it is null. See
   [compare data in two saved programs](docs/tasks/ghidra-data.md#more-than-256-fields).
 
 To roll back, go back to an earlier reader delivery. Candidate
-`0.12.0-dev.1` returns `spt.tool-result/2` and has the same tools.
-`0.9.0-dev.1` cannot read a local project.
+`0.9.0-dev.1` has the same results, but cannot read a local project.
+`0.8.0-dev.1` has the same results too, but its research mode adds only
+`struct_layout`. In `0.7.0-dev.1` that mode adds no tool.
+`0.6.0-dev.1` has the same results without research mode.
 `0.5.0-dev.1` returns `/2` without the `struct_layout` changes. Earlier
 ones return `/1`.
-
-## From 1.0.0-rc.1 to rc.2: one form for all answers
-
-A site or a script that reads these answers has to change its reader once. rc.2 gives them in
-[one form with seven keys](docs/tasks/answers.md), and no longer in the old one. The answers of
-the scans and the file jobs are as before.
-
-| What | rc.1 | rc.2 |
-|---|---|---|
-| Answers of `spt-search`, its HTTP paths and `program_search` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data` |
-| `status` of a good answer there | `ok` | `ok`, `partial`, `empty`, `unknown` or `running` |
-| `next_cursor`, `next_offset` | In `result` | Gone. `next` has all arguments of the next page |
-| `incomplete`, `links_incomplete`, `not_indexed_yet`, `not_checked` | In `result` | Gone. `gaps` has `TOO_MANY_HITS`, `LINKS_LEFT_OUT`, `NOT_INDEXED_YET` and `NOT_CHECKED` |
-| `done`, `total` and `error` of `/v1/import` and `/v1/job` | In `result` | `data.progress` while the import waits or runs, and `error` of the answer |
-| Result of `program_search import` and `remove` | One collection | `data.collections`, a list with one, as with `import-files` |
-| Answers of `trace_source`, `source_trace` and `source_search` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data`, and `result.gaps` in `gaps` |
-| `result.page` there | `offset`, `returned`, `total`, `next_cursor` | `data.total`, and `next` with all arguments of the next page |
-| Status `ambiguous` of a trace | A status | The error `NAME_AMBIGUOUS`, with the `candidates` in `data` |
-| Status `ok` of a trace with gaps, or of a search that left files out | `ok` | `partial` |
-| Status `empty` of a search that left files out, such as binary ones | `empty` | `unknown`. `empty` now means that everything was searched |
-| `list_repositories` | `repositories` and `skipped` at the top | In `data` |
-| Questions to `spt-source` from a program | Only MCP | Also `/v1/search_source`, `/v1/trace_source` and `/v1/list_repositories` |
-| Answers of `spt-ghidra`, and of `repositories`, `browse` and `read` | `spt.tool-result/2`: `records`, `page`, `unknown`, `more` | The seven keys. [What went where](#ghidra-reader-results) |
-| Questions to `spt-ghidra` from a program | Only MCP | Also each tool at `/v1/TOOL` |
-| Answers of the other commands of the reader image, such as `export-verbose`, `analyze` and `doctor` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data` |
-| `status` of an export that lacks something, or of an `analyze` that left something out | `ok` | `partial`. An export that ran to its end has `error` null and exit code 0 |
-| `result.check.findings` of an export, and `result.findings` of `check-export` | `level`, `code`, `count`, `text` | In `gaps`, with the code in capitals and `text` as `message`. `check.json` in the export is as before |
-| `heartbeat.json` of an export, and its lines on standard error | `spt.ghidra-verbose-heartbeat/1-draft`: `phase`, `step` and `progress` at the top | The seven keys with `status` `running`. `phase` is in `data`, `step` is `data.progress`, and `progress` is `data.records`. The last one has the end of the export |
-| Codes `import_failed`, `batch_failed` and `runtime_failed` of the reader | Small letters | Capitals |
-| Wrong options of the reader | Only a usage text | Also an answer with `INVALID_ARGUMENTS`, if standard output is no terminal |
-| `/v1/health` and `server_status` | `spt.server-health/1`, the fields at the top | `spt.server-health/2`, the same fields in `data`, and `details_problem` |
-| `spt servers --json` | The servers by name | The servers by name in `data.servers` |
-| A request that a server refuses, such as one without the token | `{"error": "text"}` | The seven keys, with a code such as `WRONG_TOKEN` |
-| `job-report.json` of fuzzing, replays, builds and tests, and its line on standard output | The facts at the top | The seven keys. The facts are in `data`, under the same names |
-| `job_id`, `stage`, `timestamp`, `duration_seconds`, `exit_code`, `message` there | At the top | In `data.job`: `id`, `stage`, `started_at`, `seconds`, `exit_code`, `message` |
-| `status` there | `success`, `failure` or `error` | `ok` or `partial`, or `error`. A replay whose inputs still crash has `error` null and exit code 1. Failed tests are the error `TESTS_FAILED` |
-| `error_code` there | At the top, and missing for builds | `error.code`, for every job that failed |
-| What such a job could not do | Only in words, or in its other files | Also in `gaps`, each with a code |
-| Wrong options, or an output folder that is not empty | Only a text | Also an answer on standard output, if that is no terminal |
-| `heartbeat.json` and `--heartbeat-file` of these jobs | The numbers at the top, and `finished` | The numbers in `data`. `finished` is gone: `status` is `running` until the end. `data.progress` has the step and how far it is |
-| `doctor` of `qa-native` and `qa-protocol` | The facts at the top | In `data` |
-| `qa_protocol_target.py` if the report of the fuzzer cannot be read | Exit code 0 | Exit code 1 and the error `REPORT_UNREADABLE` |
-| `file_jobs.py validate` of a job of rc.2 | | Needs `report-directory` 14 |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 7, `report-directory` 14. `spt update` offers both |
-
-HTTP status codes and the other exit codes are as before.
-
-## From 1.0.0-rc.1 to rc.2: building images
-
-This is only for people who build SPT's images themselves. The finished images are used as before.
-All of them now start from one updated Rocky Linux 8, [`tools-base`](images/tools-base/README.md).
-
-| What | rc.1 | rc.2 |
-|---|---|---|
-| Build one image from its recipe | `docker build -f images/native-rocky8/Dockerfile .` | `make native-rocky8`. It first builds the images that this one starts from |
-| Another Rocky base for `native-rocky8` or `qa-native` | `--build-arg ROCKY_IMAGE=...` | `--build-arg COMPILERS_IMAGE=...`, with [the image `spt-compilers`](docs/tasks/offline-image-maintenance.md#put-the-compilers-in-the-local-registry) |
-| Image in the pack for rebuilding those two | `rockylinux` | `compilers` |
-| Python that builds the Ghidra reader | `python3.11` | `python3.12` |
-| Python inside `ghidra-reader` and `qa-protocol` | 3.11 | 3.12 |
-| Base of the Ghidra reader | `images/ghidra-reader/Dockerfile.base` | `images/tools-base/Dockerfile`. `make ghidra-reader` builds it |
-| Lists in the Ghidra reader | `/opt/spt/rocky8-base-rpms.txt` and `rocky8-base-repos.txt` | `/opt/spt/tools-base-rpms.txt` and `tools-base-repos.txt` |
-| `VOLUME /artifacts` in `spt-tools-base` | Yes | No. Add the line to your own image if you rely on it. `search` and `scanners` still have it |

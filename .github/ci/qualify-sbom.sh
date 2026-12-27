@@ -35,12 +35,12 @@ run() {
     docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" \
         --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \
         -e JOB_ID="sbom-ci-$name" "$@" -v "$work/target:/workspace:ro" -v "$out:/artifacts" \
-        "$image" run-sbom > "$work/out/$name.console" 2>&1 || rc=$?
-    if [[ $rc != "$expected" ]] || ! jq -e --arg job "sbom-ci-$name" --argjson rc "$rc" '
-            .tool == "sbom" and .job_id == $job and .exit_code == $rc
-            and .status == {"0": "success", "20": "error"}[$rc | tostring]
-            and ((.reason // "") != "") == ($rc == 20) and ('"$filter"')
-        ' "$out/job-report.json" > /dev/null; then
+        "$image" run-sbom > "$work/out/$name.answer" 2> "$work/out/$name.console" || rc=$?
+    [[ -s $out/job-report.json ]] || fail "$name: exit $rc and no job-report.json"
+    facts "$name" "$rc" spt.package-list/1 "$work/out/$name.answer" "$out/job-report.json" > "$work/out/$name.facts" \
+        || fail "$name: exit $rc"
+    if [[ $rc != "$expected" ]] || ! jq -e --arg job "sbom-ci-$name" \
+            '.job.tool == "sbom" and .job.id == $job and ('"$filter"')' "$work/out/$name.facts" > /dev/null; then
         tail -n 40 -- "$work/out/$name.console" >&2
         cat -- "$out/job-report.json" >&2 || true
         fail "$name: expected exit $expected with a matching job report, got exit $rc"
@@ -48,7 +48,7 @@ run() {
     echo "PASS $name: exit $rc"
 }
 
-run cyclonedx 0 '.component_count >= 1'
+run cyclonedx 0 '.component_count >= 1 and .gaps == []'
 jq -e '[.components[] | select(.name == "requests" and .version == "2.31.0")] | length == 1' \
     "$work/out/cyclonedx/sbom/sbom.cyclonedx.json" > /dev/null || fail "cyclonedx: requests 2.31.0 is not in the list"
 mkdir "$work/out/screen"
@@ -57,6 +57,10 @@ see screen 0 'PACKAGE LIST' 'LISTED' 'Python' 'Results' -- \
 run syft-table 0 'has("component_count") | not' -e SBOM_FORMAT=syft-table
 grep -qE '^requests +2\.31\.0 +python' "$work/out/syft-table/sbom/sbom.syft-table" \
     || fail "syft-table: requests 2.31.0 is not in the table"
+# Syft reads its settings from the target.
+printf 'exclude: ["**/requirements.txt"]\n' > "$work/target/.syft.yaml"
+run left-out 0 '.component_count == 0 and [.gaps[].code] == ["SETTINGS_IN_TARGET"]'
+rm "$work/target/.syft.yaml"
 run empty 20 '.reason | test("target folder is empty")' -e TARGET_REPO=/mnt
 # Offline, an image name cannot be read. The job must say so and leave no list.
 run no-such-target 20 '.reason | test("^syft failed")' -e TARGET_REPO=registry.invalid/none:1

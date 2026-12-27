@@ -18,9 +18,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 # Copy only what the file jobs load in a checkout. Never mount the checkout itself.
 FILES = ("scripts/file_jobs.py", "scripts/spt", "catalog/file-jobs.json",
-         "common/emit-job-report.py", "common/emit-artifact-manifest.py",
+         "common/emit-job-report.py", "common/emit-artifact-manifest.py", "commands/answer.py", "commands/job_answers.py",
          "scripts/check_smoke_job.py")
-FOLDERS = ("commands/file_jobs", "commands/file_jobs/workers", "schemas")
+FOLDERS = ("commands/file_jobs", "commands/file_jobs/workers", "schemas", "schemas/answers")
 SAMPLES = ROOT / "examples/validate-job-report"
 SOURCES = {
     "releases/notes.md": "The cobalt ferry resumes service on Tuesday.",
@@ -56,7 +56,7 @@ def read(path):
     return path.read_bytes()
 
 
-def expect(data, **fields):
+def expect(data, /, **fields):
     for key, expected in fields.items():
         actual = data[key]
         require(type(actual) is type(expected) and actual == expected, f"unexpected {key}")
@@ -136,16 +136,20 @@ class Runner:
         return json.loads(self.start(job_id, *self.program, *arguments, code=code).stdout)
 
     def job(self, job_id, folder, tool, *arguments, fail=False):
-        """Run a job that writes a report, and check the report against its exit code."""
+        """Run a job that writes a report, and check the report against its exit code. Its answer has the same, and the paths."""
         reply = self(job_id, *arguments, "--artifacts", f"/work/{folder}", code=int(fail))
         expect(reply, status="error" if fail else "ok")
         out = self.work / folder
-        report = json.loads(read(out / "job-report.json"))
+        told = json.loads(read(out / "job-report.json"))
         result = json.loads(read(out / "results" / tool / "tool-result.json"))
-        expect(report, job_id=job_id, tool=tool, exit_code=int(fail),
-               status="failure" if fail else "success", results=result)
-        require(read(out / "manifest.json"), "missing manifest")
-        return report, out
+        expect(told, schema="spt.answer/1", data_schema="spt.file-job/1", status="error" if fail else "ok")
+        expect(told["data"], results=result)
+        expect(told["data"]["job"], id=job_id, tool=tool, exit_code=int(fail))
+        require(not fail or told["error"]["code"] == "JOB_FAILED", "expected the error of a failed job")
+        expect(reply["data"].pop("files"), report=f"/work/{folder}/job-report.json",
+               manifest_sha256=sha(read(out / "manifest.json")))
+        expect(reply, **told)
+        return told["data"], out
 
 
 def convert(run, work):
@@ -188,17 +192,17 @@ def check_validation(out, target, bad):
     """Check the evidence for one job report, not only the validator's exit code."""
     folder = out / "results/schema-validator"
     result = json.loads(read(folder / "tool-result.json"))
-    report = json.loads(read(out / "job-report.json"))
+    report = json.loads(read(out / "job-report.json"))["data"]
     raw = json.loads(read(folder / "raw/validation-summary.json"))
     high = int(bad)
     expect(result, schema_version="1.0.0", tool="schema-validator", target=target)
     expect(result["summary"], total=high, critical=0, high=high, medium=0, low=0, info=0)
-    expect(report, schema_version="1.0.0", results=result)
+    expect(report, results=result)
     for counts in (report, raw):
         expect(counts, mode="schemas", validated_count=1, skipped_count=0, error_count=high)
     expect(raw, contract_errors=[])
     row, = raw["validations"]
-    expect(row, path=target, schema="job-report.schema.json", valid=not bad)
+    expect(row, path=target, schema="answers/spt.answer.1.json", valid=not bad)
     if not bad:
         expect(row, errors=[])
         expect(result, findings=[])
@@ -211,7 +215,7 @@ def check_validation(out, target, bad):
 
 
 def validate(run, work):
-    for name, status in (("valid", "failure"), ("invalid", "finished")):
+    for name, status in (("valid", "error"), ("invalid", "finished")):
         bad = name == "invalid"
         source = work / "reports" / name / "job-report.json"
         source.parent.mkdir(parents=True)
@@ -239,8 +243,10 @@ def helpers(run, work):
         if code:
             require(b"finished" in proc.stderr and not report.exists(), "expected a refused job report")
             continue
-        expect(json.loads(read(report)), job_id=name, tool="sample", status="success",
-               results={"schema_version": "1.0.0", "tool": "sample", "findings": []})
+        told = json.loads(read(report))
+        expect(told, schema="spt.answer/1", data_schema="spt.job/1", status="ok")
+        expect(told["data"], results={"schema_version": "1.0.0", "tool": "sample", "findings": []})
+        expect(told["data"]["job"], id=name, tool="sample", exit_code=0)
         files = {row["path"] for row in json.loads(read(work / name / "manifest.json"))["artifacts"]}
         require(files == {"job-report.json", "results/sample/tool-result.json"}, "incomplete manifest")
 

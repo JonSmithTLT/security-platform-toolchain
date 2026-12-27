@@ -208,4 +208,57 @@ as_user 'guide() { python3.12 /home/guide.py ~/spt-pack-guide.md "$1"; }
     bash -euo pipefail ~/rebuild.sh
     docker image ls --format "{{.Repository}}:{{.Tag}} {{.Size}}" | grep ":mine "'
 
+step "Move from an older version to this pack, back, and up again"
+# There is only one pack here, so its images with one more layer stand for the older version. Two jobs are in use.
+as_user 'images=registry.internal/security-platform
+    version=$(awk -F"\t" "NR == 1 { sub(/.*:/, \"\", \$2); print \$2 }" /media/pack/images.tsv)
+    for name in $(cut -f1 /media/pack/images.tsv); do docker image rm "$images/spt-$name:$version" "$images/spt-$name:latest" > /dev/null; done
+    bash /media/pack/spt-pack.sh load search scanners
+    for name in search scanners; do
+        printf "FROM $images/spt-$name:latest\nLABEL older=yes\n" | docker build --quiet --network=none -t "$images/spt-$name:0.0.1" -
+        docker image tag "$images/spt-$name:0.0.1" "$images/spt-$name:latest"
+        docker image rm "$images/spt-$name:$version" > /dev/null
+    done
+    python3.12 ~/spt/mcp-servers/setup.py --projects ~/code --no-clients
+    echo mine > ~/spt/my-notes.txt
+    in_use() { # in_use VERSION: the names, the servers and the folders are all of this version
+        local name server
+        for name in search scanners; do
+            [[ $(docker image inspect --format "{{.Id}}" "$images/spt-$name:latest") == $(docker image inspect --format "{{.Id}}" "$images/spt-$name:$1") ]]
+        done
+        for server in $(docker compose --project-directory ~/.config/spt-mcp ps --quiet); do
+            [[ $(docker inspect --format "{{.Image}} {{.State.Health.Status}}" "$server") == "$(docker image inspect --format "{{.Id}}" "$images/spt-search:$1") healthy" ]]
+        done
+        if [[ $1 == 0.0.1 ]]; then [[ -e ~/spt/my-notes.txt ]]; else [[ ! -e ~/spt/my-notes.txt ]]; fi
+        echo "All of $1 is in use"
+    }
+    in_use 0.0.1
+    bash /media/pack/spt-pack.sh upgrade --yes | tee ~/upgraded
+    grep -E "2 servers are healthy\. Right answers to real questions: ([1-9]) of \1$" ~/upgraded
+    in_use "$version"
+    ~/.local/bin/spt-version back
+    in_use 0.0.1
+    bash /media/pack/spt-pack.sh upgrade --yes
+    in_use "$version"
+    ~/.local/bin/spt-version'
+
+step "Remove the older version, and nothing else"
+as_user 'images=registry.internal/security-platform
+    docker create --name still-here "$images/spt-scanners:0.0.1"
+    list() { docker image ls --format "{{.Repository}}:{{.Tag}} {{.ID}}" | sort; }
+    list > ~/images.before
+    ~/.local/bin/spt-version remove 0.0.1 | tee ~/removed
+    grep "^  removed .*search" ~/removed
+    grep "^  kept .*scanners: used by the container still-here" ~/removed
+    list | diff <(grep -v "spt-search:0.0.1 " ~/images.before) -
+    docker rm still-here
+    ~/.local/bin/spt-version remove 0.0.1 | tee ~/removed
+    grep "my-notes.txt" ~/removed
+    list | diff <(grep -v ":0.0.1 " ~/images.before) -
+    # This older version never had a pack, so nothing can tell what somebody added to its tools.
+    grep "/tools: its pack was not here" ~/removed
+    rm -r ~/.local/share/spt-version/0.0.1/spt/my-notes.txt ~/.local/share/spt-version/0.0.1/spt-pack
+    ~/.local/bin/spt-version remove 0.0.1
+    [[ ! -e ~/.local/share/spt-version/0.0.1 ]]'
+
 step "Every step of the guide worked"

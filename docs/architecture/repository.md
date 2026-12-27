@@ -46,21 +46,40 @@ needs its associated check and guide in the same review. For a breaking
 change include the old and new invocation, data compatibility, migration
 and rollback steps. Record a rename separately from retiring an image.
 
+## Version numbers
+
+A version has three numbers, such as 1.0.0. The change that asks the most of a user decides which one goes up:
+
+| Next after 1.0.0 | What it holds | What a user has to do |
+|---|---|---|
+| 1.0.**1** | Only fixes | Nothing |
+| 1.**1**.0 | New features. Everything that worked still works | Nothing |
+| **2**.0.0 | Something that users rely on changed or went away | Follow the guide for the move, such as [MIGRATING-2.0.md](../../MIGRATING-2.0.md) |
+
+- **What users rely on** is commands and their options, exit codes, the form of answers and results, settings, and
+  the names of images. [What stays the same](../tasks/answers.md#what-stays-the-same) lists it for answers.
+- **A release candidate**, such as 2.0.0-rc.1, is a version to try before the real one. After the first one, the next
+  ones hold only fixes. A new feature waits for a later version, and something changes its form only to fix a fault.
+- **A version that people downloaded never changes.** A fix gets the next number.
+- File job components and the Ghidra reader have numbers of their own.
+
 ## Which branch a change goes to
 
-`main` holds the next release, and releases are made only from `main`. While a
-release candidate is being finished there, work for the one after it goes to a
-branch with that one's name, such as `rc.2`:
+`main` holds the next release, and releases are made only from `main`. Until that
+release is out, `main` takes only fixes, and work for a later version goes to a
+branch named after that version, such as `2.0`:
 
 | Change | Pull request into |
 |---|---|
 | A fix that the release on `main` needs | `main` |
-| Anything for the release after it | its branch, such as `rc.2` |
+| A feature, or anything else for a later version | the branch of that version, such as `2.0` |
 
 - After fixes land on `main`, merge `main` into the branch with a pull request,
   so that the branch has them too. Don't repeat a fix by hand on both.
-- When the release on `main` has its tag, the branch is merged into `main` and
-  deleted. If no such branch exists, everything goes to `main`.
+- The branch is merged into `main` and deleted when two things are true: the release on `main` is out without
+  `-rc` in its version, and the later version is ready for its first release candidate. Until then `main` can
+  still make a 1.0.1. After the merge, the older version gets no more releases, because they are made only from `main`.
+- If no such branch exists, and no release candidate is being finished, everything goes to `main`.
 - The nightly runs cover only `main`. Before the branch is merged, start the
   [qualification workflows](../ci.md#nightly-qualification) on it by hand.
 
@@ -110,7 +129,7 @@ does `@` followed by U+200B in a tracked file.
 
 Editing the title or description does not start a new run, and a re-run
 sees the old text. After fixing them, push again or close and reopen the
-pull request. The push run on `main` or an `rc.*` branch checks the merge commit as well.
+pull request. The push run on `main` or a branch named after a version checks the merge commit as well.
 
 Run `python3 scripts/check_agent_text.py` from the repository root. Run
 `python3 scripts/check_agent_text.py --commits origin/main..HEAD` for your
@@ -127,7 +146,7 @@ The scanners, the fuzzing images and the file jobs write their results in
 | Schema | Purpose |
 |--------|---------|
 | `answers/` | [Every answer to a program](../tasks/answers.md), also the run report of fuzzing, builds and tests |
-| `job-report.schema.json` | Run report of the scans, the file jobs and `analyze` of the Ghidra reader |
+| `job-report.schema.json` | The facts of a scan, a file job or `analyze` of the Ghidra reader, before `emit-job-report` makes them an [answer](../tasks/answers.md) |
 | `artifact-manifest.schema.json` | File manifest with checksums |
 | `tool-result.schema.json` | Normalised findings |
 | `spt-export.schema.json` | Draft evidence snapshot header and records |

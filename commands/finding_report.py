@@ -139,7 +139,7 @@ def build_record(
         "proof": {
             "inputs": inputs or [],
             "logs": logs or ([{"tool": _tool(finding), "file": finding["evidence"]["file"]}]
-                             if finding.get("evidence", {}).get("file") else []),
+                             if (finding.get("evidence") or {}).get("file") else []),
             "replay": replay,
         },
         "not_known": [],
@@ -643,7 +643,7 @@ def _haste(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _input_bytes(record: dict[str, Any]) -> int | None:
-    for item in record.get("proof", {}).get("inputs", []):
+    for item in (record.get("proof") or {}).get("inputs") or []:
         if isinstance(item.get("bytes"), int):
             return item["bytes"]
     return None
@@ -913,7 +913,7 @@ def _where_lines(what: dict[str, Any], reach: dict[str, Any]) -> list[str]:
         lines.append("```")
         lines.append(what["source"].rstrip("\n"))
         lines.append("```")
-    elif what.get("location", {}).get("file"):
+    elif (what.get("location") or {}).get("file"):
         lines.append("(No source or decompilation attached; see the file and line above.)")
     return lines
 

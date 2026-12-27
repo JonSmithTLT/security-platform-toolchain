@@ -47,6 +47,9 @@ import qa_tools
 
 FORMAT = 1
 STATE_VERSION = 2
+# Versions of Python with which every case is the same, byte for byte: the image of 1.0.0-rc.1 had 3.11. Add one only
+# after a comparison of the messages.
+SAME_CASES_PYTHON = {"3.11", "3.12"}
 STATE_NAME = "protocol-state.json"
 LOCK_NAME = "protocol-state.lock"
 SEGMENTS_NAME = "segments"
@@ -2225,6 +2228,8 @@ class CampaignState:
                 if notes else "")
 
     def _same_campaign(self, saved: dict[str, Any], identity: dict[str, Any]) -> None:
+        if {saved.get("python"), identity.get("python")} <= SAME_CASES_PYTHON:
+            identity = {**identity, "python": saved["python"]}
         different = [f"{name} was {saved.get(name)!r} and is now {identity.get(name)!r}"
                      for name in sorted({*saved, *identity}) if saved.get(name) != identity.get(name)]
         if different:

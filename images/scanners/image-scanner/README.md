@@ -29,8 +29,8 @@ scans.
 | Database age | Result |
 |---|---|
 | Up to `IMAGE_SCAN_DB_WARN_DAYS` (35) | Scans. |
-| Over 35 days | Scans. The job report gets a `warning`, and the warning is also printed and written to the log. Request the next database. |
-| Over `IMAGE_SCAN_DB_MAX_AGE_DAYS` (90) | Exit 20. `reason` gives the build date and the limit. Grype does not run. |
+| Over 35 days | Scans. The job report gets the gap `DATA_OLD`, and the warning is also printed and written to the log. Request the next database. |
+| Over `IMAGE_SCAN_DB_MAX_AGE_DAYS` (90) | Exit 20. `error.message` gives the build date and the limit. Grype does not run. |
 | Date missing or unreadable, no database, or a date more than a day in the future | Exit 20. |
 
 The wrapper sets Grype's own limit, `GRYPE_DB_MAX_ALLOWED_BUILT_AGE`, to one day
@@ -47,18 +47,21 @@ gives the commands.
 
 ## Exit codes
 
-| Code | Job report `status` | Meaning |
+| Code | `status` in the job report | Meaning |
 |------|---------------------|---------|
-| `0` | `success` | Scanned; no matches |
-| `10` | `failure` | Scanned; at least one match. `finding_count` says how many. |
-| `20` | `error` | Did not scan. `reason` says why. |
+| `0` | `ok` or `partial` | Scanned; no matches |
+| `10` | `ok` or `partial` | Scanned; at least one match. `finding_count` says how many. |
+| `20` | `error` | Did not scan. `error.message` says why. |
 
-The job report has the same code in `exit_code`. Gate on the exit code, as for
+`partial` means that something may be missing, and `gaps` names it: a database over the warning limit
+(`DATA_OLD`), a warning of Grype itself, such as a distribution without support (`TOOL_WARNED`), or a
+`.grype.yaml` in the folder that Grype runs in, normally the target (`SETTINGS_IN_TARGET`). Grype applies
+that file, and it can leave out packages and matches. The job report has the same code in `data.job.exit_code`. Gate on the exit code, as for
 `run-secrets` and `run-osv-scanner`.
 
 Every match counts, whatever its severity and whether it has a fix: a single
 `Negligible` row, or one with no fix yet, gives 10. To act only on some rows,
-read `results.summary` and `results.fixable`, or run Grype directly with
+read `data.results.summary` and `data.results.fixable`, or run Grype directly with
 `--only-fixed --fail-on high` as the
 [guide](../../../docs/tasks/vulnerability-check.md#run-the-check) does.
 `GRYPE_FAIL_ON_SEVERITY` does not change the exit code or the status.
@@ -74,10 +77,10 @@ cannot tell that from a clean scan.
 The image gives 20 when the database is too old, missing or has no readable
 date, when Grype fails, for example because the target cannot be read, and when
 `raw/grype.json` is missing, empty or not a Grype report. For a Grype failure,
-`reason` starts with the problem and quotes Grype's own error, cut to 300
+`error.message` starts with the problem and quotes Grype's own error, cut to 300
 characters. The full output is in `logs/image-scanner.log`. On 20 there is no
 `finding_count` and no `raw/grype.json`, and `tool-result.json` has
-`"status": "error"` and the same `reason`. An unexpected stop of the wrapper
+`"status": "error"` and the same text as `reason`. An unexpected stop of the wrapper
 also gives 20, never 0 or 10.
 
 Treat any other non-zero code, such as Docker's 125, as "did not scan".
@@ -87,7 +90,7 @@ image and checks these codes on each relevant pull request and every night.
 
 ## Job report
 
-Every job report names the database, once its date could be read, also on 20:
+The `data` of every job report names the database, once its date could be read, also on 20:
 
 | Field | Example | Meaning |
 |---|---|---|
@@ -97,8 +100,7 @@ Every job report names the database, once its date could be read, also on 20:
 | `grype_db_schema` | `v6.1.11` | The database schema |
 | `grype_db_checksum` | `xxh64:31d98b27c9394067` | The checksum Grype recorded when it imported the database. The wrapper does not check it again. |
 | `grype_db_archive_sha256` | `62f8dd...` | The sha256 of the archive it came from, when it was imported with `import-grype-db` |
-| `warning` | | Only over the warning limit |
-| `exit_code` | `10` | The wrapper's exit code: 0, 10 or 20 |
+| `job.exit_code` | `10` | The wrapper's exit code: 0, 10 or 20 |
 | `finding_count`, `fixable_count` | `976`, `0` | All matches, and those with a fix. Only when Grype scanned. |
 
 `results` (also in `results/image-scanner/tool-result.json`) holds the same
@@ -129,20 +131,20 @@ code.
 
 | | Before | Now |
 |---|---|---|
-| Scanned, no matches | 0, `success` | 0, `success` |
-| Scanned, matches | 0, `success` | 10, `failure` |
-| Matches over a `GRYPE_FAIL_ON_SEVERITY` threshold | 0, `failure` | 10, `failure` |
+| Scanned, no matches | 0, `success` | 0, `ok` |
+| Scanned, matches | 0, `success` | 10, `ok` |
+| Matches over a `GRYPE_FAIL_ON_SEVERITY` threshold | 0, `failure` | 10, `ok` |
 | Did not scan | 20, `error` | 20, `error` |
 | `exit_code` in the job report | Only on 20 | Always |
-| The wrapper stops unexpectedly | Usually 1, no report | 20, `error`, a `reason` |
+| The wrapper stops unexpectedly | Usually 1, no report | 20, `error` with a message |
 
 Migration:
 
 - A caller that treats any non-zero code as a failure now fails when Grype
   finds anything. Handle 10 and 20 separately: 10 is a result, 20 is not.
   For example, `case $? in 0|10) ;; *) exit 1 ;; esac`.
-- A caller that read `status` or `finding_count` to find matches can read the
-  exit code instead. Both fields are still written.
+- A caller that read `status` to find matches must read the exit code or
+  `data.finding_count` instead.
 - Remove `GRYPE_FAIL_ON_SEVERITY` if you set it for the wrapper: it no longer
   changes the result.
 
@@ -154,7 +156,7 @@ These changed with the database age check:
   now follows Grype's own severities, with `Negligible` and `Unknown` counted
   as `info`. Use `summary.total` or `finding_count` for the total.
 - New fields: `severity_counts`, `fixable` and `database` in `results`, and
-  `fixable_count`, `warning` and the `grype_db_*` fields in the job report.
+  `fixable_count` and the `grype_db_*` fields in the job report.
 - The wrapper now sets `GRYPE_DB_VALIDATE_AGE` and
   `GRYPE_DB_MAX_ALLOWED_BUILT_AGE` itself, so a caller's values are ignored.
   `-e GRYPE_DB_VALIDATE_AGE=false` no longer lets an old database through: set
@@ -177,7 +179,7 @@ build date, and 1 on any problem.
 - **Every match fails.** `run-image-scanner` exits 10 on any match, also on
   rows with no fix and on `Negligible` rows. A build image nearly always has
   such rows, so expect 10. For a pass or fail answer on fixable rows, read
-  `results.fixable`, or run Grype directly with `--only-fixed --fail-on` as the
+  `data.results.fixable`, or run Grype directly with `--only-fixed --fail-on` as the
   guide does.
 - **Static libraries are not seen.** A library linked into your own files has
   no package record, and Grype prints `No vulnerabilities found`. Check a

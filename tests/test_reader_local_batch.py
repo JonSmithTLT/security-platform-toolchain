@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import answers
+import jobs
 import pytest
 
 from commands.ghidra_reader import batch, local_batch, verbose_export
@@ -117,8 +118,8 @@ def test_analyze_emits_schema_valid_artifacts(tmp_path, fake_headless):
     assert export["target_mode"] == "local_binary"
     assert export["program"]["sha256"] == SHA
     assert export["post_script"] is None
-    job_report = json.loads((args.output / "job-report.json").read_text(encoding="utf-8"))
-    assert job_report["job_id"] == "test-job-1"
+    job_report = jobs.report(args.output / "job-report.json")
+    assert job_report["job_id"] == "test-job-1" and isinstance(job_report["duration_seconds"], int)
     assert job_report["status"] == "success"
     manifest = json.loads((args.output / "artifact-manifest.json").read_text(encoding="utf-8"))
     manifest_paths = {entry["path"] for entry in manifest["artifacts"]}
@@ -137,8 +138,8 @@ def test_analyze_reports_analysis_cut_by_the_time_limit(tmp_path, fake_headless)
     assert export["program"]["analysis_timed_out"] is True
     summary = (args.output / "reports/ghidra-export-summary.md").read_text(encoding="utf-8")
     assert "- Analysis timed out: yes, partial analysis" in summary
-    job_report = json.loads((args.output / "job-report.json").read_text(encoding="utf-8"))
-    assert job_report["analysis_timed_out"] is True
+    job_report = jobs.report(args.output / "job-report.json")
+    assert job_report["analysis_timed_out"] is True and "ANALYSIS_CUT" in [gap["code"] for gap in job_report["gaps"]]
 
 
 def test_analyze_no_analysis_and_persistent_project(tmp_path, fake_headless):
@@ -280,12 +281,12 @@ def test_a_program_that_the_project_already_has_is_named(tmp_path, fake_headless
 
 
 @pytest.mark.parametrize("bad_script", [
-    "../escape.java", "sub/Probe.java", "bad.sh", "missing.java", ".java", "SptDescribe.java",
+    "../escape.java", "sub/Probe.java", "bad.sh", "missing.java", ".java", "SptDescribe.java", "SptSwitchProof.java",
 ])
 def test_run_script_rejects_disallowed_scripts(tmp_path, fake_headless, bad_script):
     script_dir = tmp_path / "scripts"
     script_dir.mkdir()
-    if bad_script in (".java", "SptDescribe.java"):
+    if bad_script in (".java", "SptDescribe.java", "SptSwitchProof.java"):
         (script_dir / bad_script).write_text("// bad\n", encoding="utf-8")
     args = _make_args(tmp_path, task="run-script", script_dir=script_dir, post_script=bad_script)
     with pytest.raises(batch.BatchError):

@@ -18,6 +18,7 @@ on:
       - commands/cores.py
       - commands/ghidra_reader/**
       - commands/ghidra_sqlite.py
+      - commands/job_answers.py
       - commands/ghidra_sqlite.sql
       - commands/listing_client.py
       - commands/answer.py
@@ -41,8 +42,11 @@ on:
       - docs/tasks/ghidra-*.md
       - docs/tasks/linux-container-access.md
       - tests/containers/local_session.py
+      - tests/containers/CheckTypeFinder.java
       - tests/containers/caught.cc
       - tests/containers/misread.c
+      - tests/containers/read_twice.c
+      - tests/containers/check_read_twice.py
       - tests/containers/switches.c
       - examples/ghidra-reader/settings.c
       - examples/ghidra-reader/temperature.c
@@ -91,7 +95,8 @@ jobs:
   docker-reader:
     name: Linux Docker reader
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # It takes 21 to 29 minutes, and a slow runner needs more.
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:

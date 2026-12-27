@@ -32,12 +32,13 @@ Create the artifacts folder first, so that it belongs to you and not to root.
 
 ## Exit codes
 
-| Code | Job report `status` | Meaning |
+| Code | `status` in the job report | Meaning |
 |------|---------------------|---------|
-| `0` | `success` | Scanned; no findings |
-| `10` | `failure` | Scanned; secrets found |
-| `20` | `error` | Did not scan, or the scan is incomplete. `reason` says why. |
+| `0` | `ok` or `partial` | Scanned; no findings |
+| `10` | `ok` or `partial` | Scanned; secrets found |
+| `20` | `error` | Did not scan, or the scan is incomplete. `error.message` says why. |
 
+`partial` means that something was left out, and `gaps` names it.
 Gate on the exit code. Treat any other non-zero code, such as Docker's 125, as
 "did not scan".
 
@@ -61,7 +62,7 @@ The image gives 20 when:
 
 ```
 $ARTIFACTS_DIR/
-├── job-report.json        # status, exit_code, reason and the state of each engine
+├── job-report.json        # the answer: status, gaps, error, and data with the state of each engine
 ├── logs/secrets.log       # gitleaks log and finding locations, values redacted
 └── results/secrets/
     └── raw/
@@ -74,9 +75,9 @@ once from the folder and once from the commit that added it. Gitleaks does not
 redact commit messages, so the image blanks `Message`, `Author` and `Email`.
 Look the commit up in git when you need them.
 
-The job report records:
+The `data` of the job report records:
 
-- `exit_code` and, when the status is `error`, `reason`;
+- `job.exit_code`;
 - `tools_requested`, and `gitleaks_state`: `ran`, `skipped` or `error`;
 - `gitleaks_dir_state` and `gitleaks_git_state`, each `ran`, `skipped` or `error`;
 - `finding_count`, `gitleaks_dir_findings` and `gitleaks_git_findings`;
@@ -84,7 +85,9 @@ The job report records:
   lists them. Run with `--user` as their owner;
 - `gitleaks_dir_bytes` and `gitleaks_git_bytes`: how much each mode read;
 - `gitleaks_version`, `gitleaks_config` and `gitleaks_config_sha256`;
-- `source_gitleaksignore` and its entry count, when the folder has one.
+- `source_gitleaksignore` and its entry count, when the folder has one. Its entries are also
+  the gap `FINDINGS_IGNORED`, archives that could not be checked are
+  `ARCHIVES_NOT_CHECKED`, and with `SECRETS_MAX_ARCHIVE_DEPTH=0` it is `ARCHIVES_NOT_OPENED`.
 
 The image writes no `tool-result.json`. The
 [`convert` file job](../../../docs/tasks/file-conversion.md) creates one from
@@ -176,8 +179,8 @@ This is a breaking change for anyone who reads the result of this image.
 | TruffleHog | 3.79.0, not verified, run by default | Not in the image |
 | Default `SECRETS_TOOLS` | `gitleaks,trufflehog` | `gitleaks` |
 | Exit code | Always 0 | 0 clean, 10 findings, 20 did not scan |
-| Did not scan | `success`, 0 findings | `error`, a `reason`, exit 20 |
-| Files it cannot read | Skipped silently | `error`, a `reason`, exit 20 |
+| Did not scan | `success`, 0 findings | `error` with a message, exit 20 |
+| Files it cannot read | Skipped silently | `error` with a message, exit 20 |
 | Git history | Instead of the folder | Together with the folder |
 | Secret values | In `raw/gitleaks.json` | Redacted everywhere |
 | `raw/trufflehog.jsonl` | Written, often holding log lines only | Never written |

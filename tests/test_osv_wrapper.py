@@ -8,6 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
+import jobs
 import pytest
 
 from scripts import check_smoke_job as smoke
@@ -79,14 +80,16 @@ def scan(tmp_path, installed):
     calls = tmp_path / "calls.log"
     path = os.pathsep.join((str(fake), str(tmp_path / "runtime"), str(Path(sys.executable).parent), os.defpath))
 
-    def run(**env):
+    def run(raw=False, **env):
         settings = {
             "PATH": path, "TARGET_REPO": str(target), "OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY": str(db),
             "FAKE_LOG": str(calls), "FAKE_RC": "0", "FAKE_REPORT": CLEAN,
         }
         settings.update(env)
         proc = installed("run-osv-scanner", out, "osv-test", check=False, **settings)
-        job = smoke.read(out / "job-report.json")
+        if raw:
+            return proc
+        job = jobs.scanned(proc, out / "job-report.json")
         assert job["exit_code"] == proc.returncode, proc.stderr
         lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
         calls.unlink(missing_ok=True)
@@ -154,6 +157,7 @@ def test_extra_lockfiles_and_exclusions_are_passed_to_the_scanner(scan):
                             OSV_EXCLUDE="examples, g:**/fixtures")
     assert proc.returncode == 0, proc.stderr
     smoke.expect(job, status="success", extra_lockfile_count=2, excluded="examples,g:**/fixtures")
+    assert jobs.lacks(job) == [("FOLDERS_LEFT_OUT", None)] and "examples,g:**/fixtures" in job["gaps"][0]["message"]
     (call,) = calls
     target = str(scan.target.resolve())
     assert call.split("|")[0].endswith(
@@ -310,6 +314,7 @@ def test_packages_that_were_not_compared_are_not_counted_as_checked(scan):
     proc, job, _ = scan(FAKE_PACKAGES="5", FAKE_FILTERED="2")
     assert proc.returncode == 0
     smoke.expect(job, status="success", package_count=3, not_compared_count=2)
+    assert jobs.lacks(job) == [("PACKAGES_NOT_COMPARED", 2)]
     assert "Packages checked: 3, not compared: 2" in proc.stderr
 
 
@@ -383,6 +388,11 @@ def test_image_pins_a_checked_release():
     assert re.search(r"^ARG OSV_SCANNER_SHA256=[0-9a-f]{64}$", dockerfile, re.M)
     assert "sha256sum --check --strict" in dockerfile and not re.search(r"\| *(ba)?sh\b", dockerfile)
     assert tuple(int(part) for part in version.split(".")) >= (2, 8, 0)
+
+
+def test_a_report_that_cannot_be_written_is_told_to_the_program(scan, tmp_path):
+    jobs.unwritable_report(tmp_path)
+    jobs.not_written(scan(raw=True), scan.out, "osv-scanner")
 
 
 def test_a_stop_while_the_report_is_written_leaves_no_clean_report(scan, tmp_path):

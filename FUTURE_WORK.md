@@ -23,13 +23,11 @@ A fault that shows up in real use comes before everything here.
 
 **First**
 
-1. **One response format, also for the jobs.** The servers, the search, source and
-   Ghidra commands answer in [one form](docs/tasks/answers.md). Fuzzing, builds, scans
-   and file jobs still answer in their own ways, so a program that uses them needs
-   several parsers, and the secret scan writes no `tool-result.json`. SPT also needs a list of the commands, `/v1` routes and
-   formats that stay stable.
+1. **A list of what stays stable.** Everything answers a program in
+   [one form](docs/tasks/answers.md), but SPT has no list of the commands, `/v1` routes and
+   formats that a site can count on. The secret scan writes no `tool-result.json` yet.
    A Ghidra export in [one SQLite file](docs/tasks/ghidra-sqlite.md) instead of a
-   folder of JSON belongs to this decision, because sites will build on its tables. Every
+   folder of JSON belongs to that list, because sites will build on its tables. Every
    full export writes one now, beside the JSON. Still to do: let the search
    server read it instead of keeping a copy.
 2. **One way to start, watch and stop any job.** SPT has no service for that. A
@@ -43,7 +41,7 @@ A fault that shows up in real use comes before everything here.
 **Next**
 
 5. **Smaller updates:** an [SPT pack](docs/tasks/testing-pack.md#move-to-a-newer-pack)
-   with only what changed, and a setup that upgrades in place.
+   with only what changed.
 6. **A skill that finds a project's own build and test commands,** for projects
    that build through scripts or containers, where calling `cmake` directly fails.
 7. **Fuzzing coverage:** show which code a campaign reached and where it is stuck.
