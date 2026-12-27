@@ -162,7 +162,8 @@ built yet is in [Future Work](FUTURE_WORK.md).
 
 - The setup does not upgrade in place. It stops until you move `~/spt` and
   `~/spt-pack` away. It does not notice an old vulnerability database in
-  `~/grype-db`, so move that too. See [the guide](docs/tasks/testing-pack.md#move-to-a-newer-pack).
+  `~/grype-db`, so move that too. Until you remove the old version, both take
+  space. See [the guide](docs/tasks/testing-pack.md#move-to-a-newer-pack).
 - A pack that is made again on the same day from the same commit has the same
   image versions, so the setup keeps the images that are already loaded.
   `spt-pack.sh load` replaces them.

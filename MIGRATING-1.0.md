@@ -892,7 +892,7 @@ All of them now start from one updated Rocky Linux 8, [`tools-base`](images/tool
 | Another Rocky base for `native-rocky8` or `qa-native` | `--build-arg ROCKY_IMAGE=...` | `--build-arg COMPILERS_IMAGE=...`, with [the image `spt-compilers`](docs/tasks/offline-image-maintenance.md#put-the-compilers-in-the-local-registry) |
 | Image in the pack for rebuilding those two | `rockylinux` | `compilers` |
 | Python that builds the Ghidra reader | `python3.11` | `python3.12` |
-| Python inside `ghidra-reader` and `qa-protocol` | 3.11 | 3.12 |
+| Python inside `ghidra-reader` and `qa-protocol` | 3.11 | 3.12. A protocol campaign from rc.1 goes on in rc.2, but not the other way round |
 | Base of the Ghidra reader | `images/ghidra-reader/Dockerfile.base` | `images/tools-base/Dockerfile`. `make ghidra-reader` builds it |
 | Lists in the Ghidra reader | `/opt/spt/rocky8-base-rpms.txt` and `rocky8-base-repos.txt` | `/opt/spt/tools-base-rpms.txt` and `tools-base-repos.txt` |
 | `VOLUME /artifacts` in `spt-tools-base` | Yes | No. Add the line to your own image if you rely on it. `search` and `scanners` still have it |
