@@ -37,7 +37,8 @@ internet. [Its guide](docs/tasks/testing-pack.md#start-here) has the details.
 **You have internet.** You also need Python 3.12. Clone this repository and run
 `scripts/spt init` in it. It asks the same and builds only the images that you need. Each page also has the
 command to build its image. `registry.internal` in the names is only a local
-name: there is nothing to pull from.
+name: there is nothing to pull from. The images can have
+[the name of your own registry](docs/tasks/image-names.md) too.
 
 **You need to move SPT to a machine without internet.** Download the files of a
 release from 1.0 on, or [make an SPT pack](docs/tasks/testing-pack.md#make-a-pack) yourself. Both have all the

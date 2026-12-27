@@ -725,6 +725,9 @@ def _check_shown(name: str, numbers: dict[str, str], beat: dict, fields: dict[st
     return pairs
 
 
+SECOND_NAME = "registry.example.com/security"  # what `spt images --name` can give
+
+
 def _run_printed_replay(engine: str, image: str, out: Path, said: str) -> dict:
     """Run the replay command at the end of a job as a person would, with only the names replaced that it says to replace."""
     command = said.partition("\n## Replay the crashes\n")[2].partition("\nmkdir -p ")[2]
@@ -733,7 +736,7 @@ def _run_printed_replay(engine: str, image: str, out: Path, said: str) -> dict:
     known = "FOLDER_AT_" not in command
     require(known != ("FOLDER_AT_ARTIFACTS" in note), f"the note does not fit the command: {command}\n{note}")
     # Not a name to replace for a user: the check has an image of its own, another engine and no terminal.
-    standard = "registry.internal/security-platform/spt-qa-native:latest"
+    standard = f"{SECOND_NAME}/spt-qa-native:latest"
     require(command.count(standard) == 1 and command.count("docker run --rm -t ") == 1, f"another command than expected: {command}")
     command = command.replace("FOLDER_AT_ARTIFACTS", str(out)).replace(standard, image).replace("docker run --rm -t ", f"{engine} run --rm ")
     if engine == "podman":
@@ -1116,7 +1119,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
 
     # 14a. A run with a crash ends with the command that replays it, and that command works as printed.
     found_out, _found_rep, found_proc = _run_case(
-        "fuzz-then-replay", engine, image, out_root, [],
+        "fuzz-then-replay", engine, image, out_root, ["-e", f"SPT_IMAGES={SECOND_NAME}"],
         ["fuzz", "--engine", "libfuzzer", "--allow-default-seed", "--timeout", "60", "--stop-at-crash",
          "--build-source", "/opt/spt/examples/qa/native/libfuzzer_target.c"],
         expect_exit=0,

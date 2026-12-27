@@ -262,6 +262,7 @@ def advise(name):
     ui.note("dim", "Nothing uses the new image yet. To make it the one that all SPT commands use:\n"
                    + (f"    docker tag {USED} {before}\n" if now else "") + f"    docker tag {name} {USED}\n"
                    + (f"To go back:\n    docker tag {before} {USED}\n" if now else "")
+                   + "If you gave the images a second name, spt images brings it along.\n"
                    + "Then the always-running servers take it when you run your mcp-servers/setup.py command again.")
 
 

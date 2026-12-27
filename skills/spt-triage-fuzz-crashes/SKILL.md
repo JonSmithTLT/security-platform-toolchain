@@ -18,7 +18,7 @@ Read `reports/` in the results folder first, then `limitations` in the JSON file
 | `qa-native replay` | The place of each crash | Go to step 2 |
 | `qa-protocol` | Leads, already grouped by check, message and field. Nothing was sent again | Replay them, see [below](#findings-of-qa-protocol) |
 
-Replay with the same `--target-arg` and `--max-allocation-mb` as the campaign, and with a build that has AddressSanitizer. Without it the log has no report that starts with `ERROR: AddressSanitizer`. Change the names here:
+Replay with the same `--target-arg` and `--max-allocation-mb` as the campaign, and with a build that has AddressSanitizer. Without it the log has no report that starts with `ERROR: AddressSanitizer`. Change the names here. If Docker does not have the image, look under other names with `docker image ls | grep spt-` before you say that it is missing:
 
 ```bash
 mkdir -p fuzz/replay-1

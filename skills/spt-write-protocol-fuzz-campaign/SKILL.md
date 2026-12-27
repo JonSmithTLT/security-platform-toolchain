@@ -53,7 +53,7 @@ Add a check of the answer with `log_fail`, and start its text with fixed words. 
 
 ## 5. Prove that it reaches the code
 
-Run one or two minutes first. The guide `docs/tasks/qa-rocky8.md` in the SPT repository has the commands. If you cannot start containers, give the person the whole command and ask for `job-report.json` and the target's log.
+Run one or two minutes first. The guide `docs/tasks/qa-rocky8.md` in the SPT repository has the commands. SPT's images are local and named `registry.internal/security-platform/spt-NAME`, and can also have another name: `docker image ls | grep spt-` shows them. If you cannot start containers, give the person the whole command and ask for `job-report.json` and the target's log.
 
 Before you call the campaign ready, check all of these and give the numbers:
 

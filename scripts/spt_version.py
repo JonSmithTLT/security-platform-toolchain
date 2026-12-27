@@ -32,11 +32,17 @@ COMMAND = HOME / ".local/bin/spt-version"
 SAVED = HOME / ".config/spt/setup.json"
 SERVERS = HOME / ".config/spt-mcp"
 REGISTRY = "registry.internal/security-platform"
+# The second name of the images on this machine, and which images SPT gave it to. `spt images --name` writes it.
+SECOND = HOME / ".config/spt/image-name.json"
+SECOND_NAME = re.compile(r"[a-z0-9]+(?:(?:\.|-+)[a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*")
 # What belongs to a version, outside Docker. The vulnerability data beside the tools does not.
 ITEMS = {"spt": HOME / "spt", "spt-pack/tools": HOME / "spt-pack/tools", "spt-pack/rebuild": HOME / "spt-pack/rebuild"}
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?|testing-\d{8}-[0-9a-f]+")
 # An image with another name in a later version. The first is of 1.0.
 RENAMED = {"rockylinux": "compilers"}
+# Only an image with one of these names is SPT's when it comes from another registry.
+NAMES = ("native-rocky8", "qa-native", "qa-protocol", "ghidra-reader", "search", "scanners", "frontend-node-toolchain", "frontend-browser",
+         "tools-base", "compilers", "node")
 # Images that only a rebuild needs. A pack can come without them.
 BASES = ("tools-base", "compilers")
 # What a version before the given one cannot use, once a later one made it.
@@ -153,14 +159,110 @@ def order(version):
 
 # Docker
 
-def images():
-    """{name: {tag: image ID}} for the images of SPT."""
+def all_images():
+    """(repository, tag, image ID) of each name that an image has."""
+    listed = run("docker", "image", "ls", "--no-trunc", "--format", "{{.Repository}}\t{{.Tag}}\t{{.ID}}")
+    return [row for line in listed.splitlines() if (row := line.split("\t"))[1] != "<none>"]
+
+
+def images(prefix=REGISTRY):
+    """{name: {tag: image ID}} for the images of SPT, under its own name or another one."""
     found = {}
-    for line in run("docker", "image", "ls", "--no-trunc", "--format", "{{.Repository}}\t{{.Tag}}\t{{.ID}}").splitlines():
-        repository, tag, number = line.split("\t")
-        if repository.startswith(f"{REGISTRY}/spt-") and tag != "<none>":
-            found.setdefault(repository.removeprefix(f"{REGISTRY}/spt-"), {})[tag] = number
+    for repository, tag, number in all_images():
+        if repository.startswith(f"{prefix}/spt-") and "/" not in repository.removeprefix(f"{prefix}/"):
+            found.setdefault(repository.removeprefix(f"{prefix}/spt-"), {})[tag] = number
     return found
+
+
+@contextlib.contextmanager
+def names_locked():
+    """One change of the second name at a time. `make -j` ends several builds together."""
+    SECOND.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # The folder itself, because a lock file that root made in a sudo would shut you out.
+    folder = os.open(SECOND.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(folder)
+
+
+def second_name():
+    """{"name": the second name or None, "given": {"NAME:TAG": the image ID that SPT gave it to}}."""
+    known = load_json(SECOND, {"name": None, "given": {}})
+    if not (isinstance(known, dict) and isinstance(known.get("given"), dict)
+            and isinstance(known.get("planned", {}), dict) and (known.get("name") is None or isinstance(known["name"], str) and SECOND_NAME.fullmatch(known["name"]))):
+        raise Problem(f"{SECOND} is damaged. Delete it, then run spt images --name again.")
+    return known
+
+
+def follow():
+    """Do what `follow_name` does if there is a second name."""
+    if not second_name()["name"]:
+        return [], []
+    with names_locked():
+        known = second_name()
+        if not known["name"]:
+            return [], []
+        found = follow_name(known)
+        save_second(known)
+        return found
+
+
+def save_second(known):
+    write(SECOND, json.dumps(known, indent=2) + "\n")
+
+
+def settle(known, theirs):
+    """Write down what a run that was cut off had begun. It can have given a name without doing that."""
+    for key, number in known.pop("planned", {}).items():
+        if theirs.get(key.partition(":")[0], {}).get(key.partition(":")[2]) == number:
+            known["given"][key] = number
+
+
+def follow_name(known):
+    """Let the second name point to the same images as SPT's own. Return (what changed, what is another image).
+
+    An image that came with only the second name, as from a pull, gets SPT's name too. One whose SPT name somebody
+    removed does not get it back. No image loses its last name here.
+    """
+    ours, theirs, given = images(), images(known["name"]), known["given"]
+    named = {number for tags in ours.values() for number in tags.values()}
+    settle(known, theirs)
+    save_second(known | {"planned": {f"{name}:{tag}": number for name, tags in ours.items() for tag, number in tags.items()}})
+    changed, differ = [], []
+    for name, tag in sorted({(name, tag) for found in (ours, theirs) for name, tags in found.items() for tag in tags}):
+        if tag != "latest" and not VERSION.fullmatch(tag) or name not in ours and name not in NAMES:
+            continue
+        key, here, there = f"{name}:{tag}", ours.get(name, {}).get(tag), theirs.get(name, {}).get(tag)
+        own, second = f"{REGISTRY}/spt-{key}", f"{known['name']}/spt-{key}"
+        if here and there and here != there and there != given.get(key) and there not in named:
+            differ.append((own, second))
+            continue
+        if here and here != there:
+            run("docker", "image", "tag", own, second)
+            changed.append(second)
+        elif not here and given.get(key) == there:
+            # The version in use has no such image, or somebody removed it. The second name goes if another one keeps the image.
+            if there in named:
+                run("docker", "image", "rm", second)
+                changed.append(second)
+                given.pop(key)
+            continue
+        elif not here:
+            run("docker", "image", "tag", second, own)
+            changed.append(own)
+        given[key] = here or there
+    return changed, differ
+
+
+def follow_quietly():
+    """After a change of the images. The second name is a help, so a fault in it stops nothing."""
+    try:
+        for own, second in follow()[1]:
+            say(f"  LOOK AT THIS: {second} is another image than {own}. spt images says what to do", "33")
+    except FAILURES as exc:
+        say(f"  LOOK AT THIS: the second name of the images is not up to date. {exc}", "33")
 
 
 def in_use(found):
@@ -230,10 +332,21 @@ def known_to_a_client():
     return False
 
 
+def is_second(repository, name, tag):
+    """Whether this is the second name of SPT's image, and not of another image that somebody put there."""
+    with contextlib.suppress(Problem, OSError):
+        known = second_name()
+        if known["name"] and repository == f"{known['name']}/spt-{name}":
+            number = images(known["name"]).get(name, {}).get(tag)
+            return number is not None and (number == known["given"].get(f"{name}:{tag}") or number in images().get(name, {}).values())
+    return False
+
+
 def image_of(now, setting, name):
     """The image that a server is set to, and whether it is one of your own instead of SPT's."""
     usual, chosen = f"{REGISTRY}/spt-{name}", now.get(setting) or "none"
-    ours = chosen == "none" or chosen.rpartition(":")[0] == usual and (chosen.endswith(":latest") or VERSION.fullmatch(chosen.rpartition(":")[2]))
+    repository, _, tag = chosen.rpartition(":")
+    ours = chosen == "none" or (repository == usual or is_second(repository, name, tag)) and (tag == "latest" or VERSION.fullmatch(tag))
     return (f"{usual}:latest", False) if ours else (chosen, True)
 
 
@@ -1008,7 +1121,10 @@ def remove(version, pack):
     kept_folder = DATA / version
     if not there and not kept_folder.exists():
         raise Problem(f"There are no images of {version}. Run this without a version to see which are here.")
-    used, kept = containers(running=False), 0
+    used, kept, second = containers(running=False), 0, None
+    with contextlib.suppress(Problem, OSError):
+        second = second_name()["name"]
+    everything = [(f"{repository}:{tag}", number) for repository, tag, number in all_images()]
     room = attempt("docker", "info", "--format", "{{.DockerRootDir}}") or "/none"
     before = free(room)
     for name, tags in there.items():
@@ -1022,6 +1138,10 @@ def remove(version, pack):
                 continue
             # The version in use has no such image, so nothing replaces it.
             names.append(f"{REGISTRY}/spt-{name}:latest")
+        # Docker frees the space only when the last name is gone.
+        names += [f"{second}/spt-{name}:{tag}" for tag in (version, "latest")
+                  if (f"{second}/spt-{name}:{tag}", number) in everything and (tag == version or not same)]
+        others = [other for other, its in everything if its == number and other not in names and not other.startswith(f"{REGISTRY}/spt-")]
         if users and not same:
             say(f"  kept     {name}: used by the container {' '.join(users)}")
             kept += 1
@@ -1029,7 +1149,7 @@ def remove(version, pack):
             say(f"  kept     {name}: Docker did not remove it")
             kept += 1
         else:
-            say(f"  removed  {name}")
+            say(f"  removed  {name}" + (f", but it still takes space, because you also named it {', '.join(others)}" if others and not same else ""))
     if kept_folder.exists() and not kept:
         changes = own_changes(kept_folder / "spt") + added_files(kept_folder)
         if changes:
@@ -1069,12 +1189,18 @@ def main(argv=None):
     up.add_argument("--pack", type=Path, required=True, help="folder of the new pack")
     up.add_argument("--yes", action="store_true", help="start without a question")
     commands.add_parser("back", help="go back to the version before this one")
+    # For spt-pack.sh, after it loaded images. No help text, so that it is not listed.
+    commands.add_parser("follow")
     commands.add_parser("finish", help="finish a move that was cut off")
     down = commands.add_parser("remove", help="remove a version that is not in use")
     down.add_argument("--pack", type=Path, help=argparse.SUPPRESS)
     down.add_argument("version", nargs="?", help="such as 1.0.0")
     args = parser.parse_args(argv)
     try:
+        if args.command == "follow":
+            # Also for root, who can load and build images.
+            follow_quietly()
+            return 0
         if os.getuid() == 0:
             raise Problem("Run this as yourself and not as root.")
         if attempt("docker", "info") is None:
@@ -1092,6 +1218,9 @@ def main(argv=None):
                 finish()
             else:
                 remove(args.version, args.pack and args.pack.resolve())
+                return 0
+            # Not before a version counts as the one in use: a stop in here must not lead back.
+            follow_quietly()
         return 0
     except KeyboardInterrupt:
         print("\nStopped." + (f" {both_here()}" if pending() else ""), file=sys.stderr)
