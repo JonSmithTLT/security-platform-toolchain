@@ -43,7 +43,7 @@ def test_the_command_has_the_folders_of_the_host():
     assert run == [
         "docker", "run", "--rm", "-t", "--network", "none", "--user", "$(id -u):$(id -g)", "-e", "JOB_ID=n1-replay",
         "-v", "/home/me/tiff:/workspace:ro", "-v", "/home/me/tiff/fuzz/n1:/fuzzed:ro",
-        "-v", "/home/me/tiff/fuzz/n1-replay:/artifacts", replay_command.IMAGE, "replay", "--package", "/workspace/pkg",
+        "-v", "/home/me/tiff/fuzz/n1-replay:/artifacts", replay_command.image("qa-native"), "replay", "--package", "/workspace/pkg",
         "--target-arg=-D", "--settings=none", "--cases", "/fuzzed/results/fuzzing/evidence/crashes"]
     assert lines[-1] == "```" and "FOLDER_AT" not in "\n".join(lines)
 

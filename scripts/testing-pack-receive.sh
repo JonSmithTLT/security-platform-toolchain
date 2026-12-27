@@ -338,6 +338,10 @@ load() {
         loaded=$((loaded + 1))
     done
     [[ $loaded -gt 0 ]] || fail "No image is here."
+    # The second name that `spt images --name` gave the images follows them.
+    if [[ $only == 0 && -f $HOME/.config/spt/image-name.json ]] && command -v python3.12 > /dev/null; then
+        python3.12 -I -B "$pack/spt-version" follow || true
+    fi
 }
 
 # Each test runs as you, without a network, and in a read-only container.

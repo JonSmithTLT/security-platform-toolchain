@@ -75,8 +75,13 @@ $(error build-all needs Docker. Build the two frontend images by themselves with
 endif
 endif
 
+# The second name that `spt images --name` gave the images goes to the new one too.
+FOLLOW = @[ "$(REGISTRY):$(TAG)" != registry.internal/security-platform:latest ] || [ ! -f "$$HOME/.config/spt/image-name.json" ] \
+    || python3.12 -I -B scripts/spt_version.py follow || true
+
 tools-base: ## Build spt-tools-base, the Rocky Linux 8 base of every image
 	$(BASE_BUILD) $(SITE_REPOS_ARG) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
+	$(FOLLOW)
 
 search: tools-base ## Build spt-search (search servers for agents, Rocky Linux 8)
 	@if [ ! -d "$(SEARCH_WHEELS)" ]; then \
@@ -86,9 +91,11 @@ search: tools-base ## Build spt-search (search servers for agents, Rocky Linux 8
 	fi
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) --build-context wheels="$(SEARCH_WHEELS)" \
 	    -t $(REGISTRY)/spt-search:$(TAG) -f images/search/Dockerfile .
+	$(FOLLOW)
 
 scanners: tools-base ## Build spt-scanners (Gitleaks, OSV Scanner, Grype and Syft)
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-scanners:$(TAG) -f images/scanners/Dockerfile .
+	$(FOLLOW)
 
 compilers: tools-base ## Build spt-compilers, which native-rocky8 and qa-native start from
 node: tools-base ## Build spt-node, which the frontend images start from
@@ -100,16 +107,19 @@ node: BASE_BUILD = $(FRONTEND_BUILD)
 compilers node:
 	$(BASE_BUILD) $(SITE_REPOS_ARG) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) \
 	    -t $(SHARED) -f images/tools-base/Dockerfile.$@ .
+	$(FOLLOW)
 
 native-rocky8: compilers ## Build spt-native-rocky8, to build and check C and C++ (needs internet)
 qa-native: compilers ## Build spt-qa-native, to fuzz programs (needs internet)
 native-rocky8 qa-native:
 	$(DOCKER_BUILD) $(SITE_REPOS_ARG) $(AFLPP_SOURCE_ARG) --build-arg COMPILERS_IMAGE=$(COMPILERS_IMAGE) \
 	    -t $(REGISTRY)/spt-$@:$(TAG) -f images/$@/Dockerfile .
+	$(FOLLOW)
 
 qa-protocol: tools-base ## Build spt-qa-protocol, to fuzz network protocols (needs internet)
 	$(DOCKER_BUILD) $(SITE_REPOS_ARG) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) \
 	    -t $(REGISTRY)/spt-$@:$(TAG) -f images/$@/Dockerfile .
+	$(FOLLOW)
 
 # The downloads stay, one folder for each profile. A later build checks them again and needs no download.
 # The wheels are for Python 3.12, and pip picks them with the Python that runs it.
@@ -127,6 +137,7 @@ ghidra-reader: tools-base ## Build spt-ghidra-reader (needs internet and Python 
 	    --base-image $(TOOLS_BASE_IMAGE) "$(READER_INPUTS)" > "$(READER_BUILT)"
 	docker tag "$$(python3.12 -c 'import json, sys; print(json.load(sys.stdin)["tag"])' < "$(READER_BUILT)")" \
 	    $(REGISTRY)/spt-ghidra-reader:$(TAG)
+	$(FOLLOW)
 
 ## ── Lint ────────────────────────────────────────────────────────────────────
 
@@ -194,11 +205,13 @@ frontend-node-toolchain: frontend-npm-cache node ## Build spt-frontend-node-tool
 	$(FRONTEND_BUILD) --build-arg NODE_IMAGE=$(NODE_IMAGE) \
 	    -t $(FRONTEND_NODE_IMAGE) \
 	    -f images/frontend-node-toolchain/Dockerfile .
+	$(FOLLOW)
 
 frontend-browser: node ## Build spt-frontend-browser, Chromium and Firefox for Playwright on Rocky 8 (needs internet)
 	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) --build-arg NODE_IMAGE=$(NODE_IMAGE) \
 	    -t $(REGISTRY)/spt-frontend-browser:$(TAG) \
 	    -f images/frontend-browser/Dockerfile .
+	$(FOLLOW)
 
 frontend-npm-smoke: ## Offline npm install/import smoke for frontend dependency cache
 	@bash tests/containers/frontend-npm-smoke.sh "$(REGISTRY)" "$(TAG)"
