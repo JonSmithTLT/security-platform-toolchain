@@ -77,8 +77,7 @@
                 "type": "string"
               },
               "text": {
-                "type": "string",
-                "pattern": "\\S"
+                "type": "string"
               },
               "length": {
                 "type": "integer",
@@ -333,8 +332,7 @@
                 "type": "string"
               },
               "text": {
-                "type": "string",
-                "pattern": "\\S"
+                "type": "string"
               },
               "length": {
                 "type": "integer",

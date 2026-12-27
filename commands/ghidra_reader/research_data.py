@@ -904,7 +904,9 @@ async def _read_data(call, *, program_id, target, length=None, cursor=None):
             start = _entry(item) + field.offset
         else:
             length = length or 64
-            field = Field(f"0x{start:x}", 0, length, f"undefined1[{length}]", (), ())
+            # No address is behind the last one.
+            size = min(length, (1 << 64) - start)
+            field = Field(f"0x{start:x}", 0, size, f"undefined1[{size}]", (), ())
     elif data is not None and blocks is not None:
         found = await _find_path(call, program_id, target)
         if found is not None and found.item is None:
@@ -963,6 +965,9 @@ async def _read_data(call, *, program_id, target, length=None, cursor=None):
         call.miss("length", "not_read", subject="length works only with an address", program=label)
     asked = _asked(cursor, program_id=program_id, target=target, **({} if length is None else {"length": length}))
     shown, more = await call.finish("read_data", asked, rows, 200, add)
+    for item in shown:
+        # finish() returns the rows as they are if there was no time for the first one.
+        item.pop("pointer", None)
     return {"rows": shown, "searched": [{"program": label, **about}], "more": more}
 
 
@@ -1029,7 +1034,7 @@ TOOLS = {
                  "length": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "Raw bytes from an address"},
                  "cursor": CURSOR}, ("length", "cursor"),
         row(["path", "offset", "type"], path=_TEXT, offset=_NUMBER, type=_TEXT, value={"type": "string"},
-            text=_TEXT, length=_POSITIVE, bitfield=_FLAG,
+            text={"type": "string"}, length=_POSITIVE, bitfield=_FLAG,
             to=_optional([], id=_TEXT, name=_TEXT, text={"type": "string"}, offset=_POSITIVE, is_import=_FLAG)),
         row([], address=_TEXT, size=_NUMBER, type=_TEXT, block=_TEXT, not_found={"type": "array", "items": _TEXT}), {},
         _read_data),

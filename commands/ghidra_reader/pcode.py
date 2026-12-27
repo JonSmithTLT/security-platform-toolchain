@@ -749,7 +749,8 @@ def _writes(op, makers, work):
                         nodes.extend(made.inputs)
                     else:
                         new.add(True)
-        shown.add(None if len(new) == 2 else True in new)
+        # Without any maker outside a circle, the value is what the place held before, or what a call put there.
+        shown.add(None if len(new) == 2 else new != {False})
     return True if True in shown else None if None in shown else False
 
 
@@ -826,7 +827,9 @@ def read(reply, memory, registers=len(_ARGUMENTS)):
             for n in range(1, len(op.inputs)):
                 address(op, "returned", values.handed(k, n))
         if output and output.space == "ram":
-            access(op, [_Place(_GLOBAL, output.offset, False, True)], output.size, "write")
+            # A copy of the global that only comes back can be Ghidra's bookkeeping, or old = g; f(); g = old;
+            certain = name not in ("COPY", "CAST") or _writes(op, makers, work) is not False
+            access(op, [_Place(_GLOBAL, output.offset, False, certain)], output.size, "write")
             if output.size == 8:
                 address(op, "stored", values.addresses(values.make(k)))
         work.spend(len(op.inputs))
