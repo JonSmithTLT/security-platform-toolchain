@@ -7,7 +7,9 @@ sense copied on their own. The reachability-check and version-fix threads fill t
 
     python3 finding_report.py build  CRASH_FINDING.json [--where product|library|harness|environment]
                                       [--found-by fuzzing|sanitizer-test|valgrind|protocol-fuzzing|scan]
-                                      [--committed-bytes N] [--measured-on TEXT]   -> the record (scored)
+                                      [--committed-bytes N] [--measured-on TEXT]
+                                      [--input FILE] [--replay-command TEXT] [--replay-program TEXT]
+                                      [--fix-check REPLAY.json]                    -> the record (scored)
     python3 finding_report.py render RECORD.json          -> the report (Markdown, plain-text friendly)
     python3 finding_report.py answer RECORD.json          -> the record wrapped as spt.answer/1
 
@@ -18,9 +20,12 @@ its `not_known` items travel as the answer's gaps, so no reader mistakes a gap f
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import re
 import sys
+import unicodedata
 from typing import Any
 
 # A crash frame as crash_report writes it, e.g. "#3 <addr> in handle_record lib/example.c:57".
@@ -58,6 +63,12 @@ HASTE_WORDS = {
 }
 
 
+def _plain(text: Any) -> str:
+    """A text from outside, such as a commit's title, on one line and as Markdown shows it. `_` stays, for names of functions."""
+    line = "".join(one if unicodedata.category(one) not in ("Cc", "Cf", "Cs", "Zl", "Zp") else " " if one in "\t\n\r" else "\ufffd" for one in str(text))
+    return re.sub(r"([\\`*\[\]<>])", r"\\\1", line)
+
+
 def _scale(score: int, why: str, basis: str) -> dict[str, Any]:
     return {"score": score, "why": why, "basis": basis}
 
@@ -80,6 +91,7 @@ def build_record(
     source_context: int = 3,
     reachability: dict[str, Any] | None = None,
     versions: dict[str, Any] | None = None,
+    own_fix: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """A finding record from a crash_report finding. Blocks that other threads own start as unknown/empty.
 
@@ -148,10 +160,12 @@ def build_record(
             "inputs": inputs or [],
             "logs": logs or ([{"tool": _tool(finding), "file": finding["evidence"]["file"]}]
                              if (finding.get("evidence") or {}).get("file") else []),
-            "replay": replay,
+            "replay": {**replay, "expect": _expected(finding, crash_key)} if replay else None,
         },
         "not_known": [],
     }
+    if own_fix is not None:
+        record["own_fix"] = own_fix
     return score(record)
 
 
@@ -213,45 +227,195 @@ def reachability_from_answer(answer: dict[str, Any], crash_key_value: str | None
     return best
 
 
-def versions_from_answer(answer: dict[str, Any], *, bug_id: str | None = None,
-                         function: str | None = None) -> dict[str, Any] | None:
-    """Pull this bug's version block out of a spt.find-fix/1 answer and map it to the record's versions
-    block. A find-fix run gives each bug its own id (`bug-N`), which does not match a crash report's id, so
-    match on the crashing function (find-fix lists it in the bug's `functions`); the id is tried too, in
-    case a caller shares one. Only guess the lone bug when there was no identifier to match on; if an
-    identifier was given and did not match, keep "unknown" rather than attach another bug's fix, which would
-    read as a false "already fixed". Returns None when nothing matches."""
-    data = (answer or {}).get("data") or {}
-    bugs = data.get("bugs") or []
-    # An id match is exact; prefer it. Otherwise match on the crashing function, which can fit more than one
-    # bug in the run (two bugs in the same function): keep the first but record how many it fit, so the
-    # uncertainty travels as a gap. Only guess the lone bug when there was nothing to match on at all.
-    fits = 0
-    bug = next((b for b in bugs if bug_id is not None and b.get("id") == bug_id), None)
-    if bug is None and function is not None:
-        # Match by name, tolerant of C++: the crash frame carries a signature/template
-        # ("Shop::put_item(int, int)") while find-fix may hold a bare or normalized name. _same_function
-        # compares exact / whole-name-without-arguments, and the bare name only when one side is unqualified.
-        by_function = [b for b in bugs
-                       if any(_same_function(function, name) for name in (b.get("functions") or []))]
-        if by_function:
-            bug, fits = by_function[0], len(by_function)
-    if bug is None and bug_id is None and function is None and len(bugs) == 1:
-        bug = bugs[0]
-    if bug is None:
+def versions_from_answer(answer: dict[str, Any], *, bug_id: str | None = None, function: str | None = None,
+                         finding: dict[str, Any] | None = None, chosen: str | None = None,
+                         inputs: list[str] | None = None) -> dict[str, Any] | None:
+    """Pull this bug's version block out of a spt.find-fix/1 answer and map it to the record's versions block.
+
+    A find-fix run numbers its bugs itself (`bug-N`), so the bug is found by what crashed: the same crash key,
+    or, if one of the two has no key, the same kind and the same functions in it. Two bugs can crash in one
+    function on different ways to it, and each has its own fix, so the function alone never decides. If several
+    bugs still fit, the one with the finding's input is taken. If that does not decide it either, or if only the
+    function is the same, the verdict stays "unknown" and `candidates` lists them: another bug's fix would read
+    as a false "already fixed". `chosen` is the bug that a person named. None if no bug crashes there.
+
+    A crash key is a hint: it has the innermost functions only, and not the place that freed the memory. So
+    `input_tried` says whether find-fix is seen to have tried an input of this finding, by its name. Without that,
+    the fix does not count as sure. `inputs` has the names that a person gave beside those of the finding: a
+    replay names its inputs in `raw_source`, but a fuzzing campaign has the log or a hash there."""
+    data = answer.get("data") if isinstance(answer, dict) else None
+    bugs = data.get("bugs") if isinstance(data, dict) else None
+    if not isinstance(bugs, list) or not all(isinstance(one, dict) for one in bugs):
+        raise ValueError("the file of --find-fix is no answer of `spt find-fix --json`: it has no list of bugs in `data`")
+    if chosen is not None:
+        bug = next((one for one in bugs if one.get("id") == chosen), None)
+        if bug is None:
+            raise ValueError(f"the find-fix answer has no bug {chosen}. It has: "
+                             + (", ".join(str(one.get("id")) for one in bugs) or "none"))
+        return {**_version_block(bug), "matched_by": "asked"}
+    bug = next((one for one in bugs if bug_id is not None and one.get("id") == bug_id), None)
+    if bug is not None:
+        return {**_version_block(bug), "matched_by": "id"}
+    finding = finding or {}
+    stack = _primary_funcs(finding) or ([function] if function else [])
+    raw = finding.get("raw") or {}
+    key = raw.get("crash_key") or {}
+    value, kind = key.get("value"), key.get("kind") or raw.get("kind")
+    fits, how = [one for one in bugs if value and one.get("crash_key") == value], "crash_key"
+    near = [one for one in bugs if stack and (one.get("functions") or []) and _same_function(stack[0], one["functions"][0])]
+    if not fits:
+        how = "call_stack"
+        fits = [one for one in near if not (value and one.get("crash_key"))
+                and (not kind or not one.get("kind") or one["kind"] == kind)
+                and len(one["functions"]) == len(stack) and all(map(_same_function, stack, one["functions"]))]
+    names = {os.path.basename(str(name)) for name in [finding.get("raw_source"), *(finding.get("raw_sources") or []), *(inputs or [])] if name}
+
+    def tried(one: dict[str, Any]) -> bool:
+        return any(isinstance(name, str) and os.path.basename(name) in names for name in one.get("inputs") or [])
+
+    if len(fits) > 1:
+        with_input = [one for one in fits if tried(one)]
+        if len(with_input) == 1:
+            fits, how = with_input, "input"
+    if len(fits) == 1:
+        return {**_version_block(fits[0]), "matched_by": how, "input_tried": tried(fits[0])}
+    if not (fits or near):
         return None
-    block = {
+    return {**_version_block({}), "candidates": [
+        {"id": one.get("id"), "functions": one.get("functions") or [], **_version_block(one)} for one in fits or near]}
+
+
+def _version_block(bug: dict[str, Any]) -> dict[str, Any]:
+    """What a record keeps of a bug of find-fix. Of an empty one: nothing is known."""
+    return {
         "verdict": bug.get("verdict", "unknown"),
         "newest": bug.get("newest", "unknown"),
         "commit": bug.get("commit"),
+        "checks": bug.get("checks") or [],
         "affected": bug.get("affected", []),
         "releases": bug.get("releases", []),
         "not_known": bug.get("not_known", []),
         "source": None,   # find-fix's answer has no repository field; the record keeps this slot for later
     }
-    if fits > 1:
-        block["fix_match_fits"] = fits
-    return block
+
+
+# --------------------------------------------------------------------------- proof
+
+def input_facts(path: str) -> dict[str, Any]:
+    """The name, size and SHA-256 of an input that crashes. Only the name, because a folder says nothing to a colleague."""
+    digest, size = hashlib.sha256(), 0
+    try:
+        with open(path, "rb") as handle:
+            while part := handle.read(1 << 20):
+                digest.update(part)
+                size += len(part)
+    except OSError as exc:
+        raise ValueError(f"cannot read the input {path}: {exc.strerror or exc}")
+    return {"file": os.path.basename(path), "sha256": digest.hexdigest(), "bytes": size}
+
+
+def _expected(finding: dict[str, Any], crash_key: dict[str, Any] | None) -> str | None:
+    """What a colleague sees if the replay is right."""
+    stack = _primary_funcs(finding)
+    if not stack:
+        return None
+    text = f"a crash in {stack[0]}" + (f", called by {', '.join(stack[1:4])}" if stack[1:] else "")
+    return text + (f". Its crash key ({crash_key['version']}) is {crash_key['value']}" if crash_key else "")
+
+
+def _missing_for_replay(proof: dict[str, Any]) -> list[str]:
+    """What someone else would still need to see the crash."""
+    replay = proof.get("replay") or {}
+    return [name for name, there in (("the input", proof.get("inputs")), ("the replay command", replay.get("spt_command")),
+                                     ("where to get the program", replay.get("program"))) if not there]
+
+
+# --------------------------------------------------------------------------- your own fix
+
+def own_fix_from_replay(replay: dict[str, Any], crash_key_value: str | None) -> dict[str, Any]:
+    """What `qa-native replay --baseline` said about this bug on a changed build, from its replay-result.json or its answer.
+
+    The bug is found by its crash key only. Raise ValueError if the file has no comparison with a baseline."""
+    data = replay if isinstance(replay, dict) else {}
+    data = data.get("data") if isinstance(data.get("data"), dict) else data
+    data = data.get("replay") if isinstance(data.get("replay"), dict) else data
+    check = data.get("fix_check")
+    counts = ("input_count", "no_longer_crash", "still_crash", "crash_elsewhere", "unclear", "not_run")
+    if not isinstance(check, dict) or not isinstance(check.get("bugs"), list) or not isinstance(check.get("change") or {}, dict):
+        raise ValueError("the file of --fix-check has no `fix_check`. Give the replay-result.json of a replay of the changed program with --baseline")
+    if not all(isinstance(one, dict) and isinstance(one.get("verdict"), str) and all(isinstance(one.get(name), int) for name in counts)
+               for one in check["bugs"]):
+        raise ValueError("the `fix_check` in the file of --fix-check is not in the form that `qa-native replay` writes")
+    bug = next((one for one in check["bugs"] if crash_key_value and one.get("crash_key") == crash_key_value), None)
+    lines = (bug or {}).get("changed_lines") or {}
+    return {
+        "verdict": bug["verdict"] if bug else "unknown",
+        "why": "" if bug else "is not in the baseline of the replay of your change" if crash_key_value else "has no crash key, so it cannot be looked up in the replay of your change",
+        **{name: bug[name] if bug else 0 for name in counts},
+        "elsewhere": bug.get("elsewhere") or [] if bug else [],
+        "changed_lines": {"answer": lines.get("answer"), "why": lines.get("why") or ""} if lines else None,
+        "change": {name: check["change"].get(name) for name in ("file", "sha256")} if check.get("change") else None,
+        "control": check.get("control"),
+        "new_crash_count": len(check.get("new_crashes") or []),
+    }
+
+
+def _files(count: int) -> str:
+    return f"{count:,} input" + ("" if count == 1 else "s")
+
+
+def _own_fix_doubts(own: dict[str, Any]) -> list[str]:
+    """Why the answer about your own fix is not sure."""
+    verdict = own["verdict"]
+    if verdict == "unknown":
+        return [f"This bug {own['why']}, so it is not known whether the change helped"]
+    if verdict == "not_run":
+        return ["No input of this bug was replayed on the changed program, so it is not known whether the change helped"]
+    doubts = []
+    if own["unclear"]:
+        doubts.append(f"{_files(own['unclear'])} gave no clear answer on the changed program")
+    if own["not_run"]:
+        doubts.append(f"{_files(own['not_run'])} of this bug {'was' if own['not_run'] == 1 else 'were'} not replayed on the changed program")
+    if own["no_longer_crash"] and not own["control"]:
+        doubts.append("No good file was run beside them. A program that refuses every file looks like a fix")
+    ran = (own["changed_lines"] or {}).get("answer")
+    if verdict in ("still", "elsewhere") and ran == "did_not_run":
+        doubts.append("The changed lines did not run with these inputs, so the change is in another place than the crash")
+    elif verdict in ("stopped", "elsewhere"):
+        if ran == "did_not_run":
+            doubts.append("The changed lines did not run with these inputs, so something else stopped the crash")
+        elif ran == "ran_with_some":
+            doubts.append("The changed lines ran only with some of the inputs that were tried")
+        elif ran != "ran":
+            why = (own["changed_lines"] or {}).get("why")
+            doubts.append("It is not known whether the changed lines ran" + (f": {why}" if why else ""))
+    return doubts
+
+
+def _own_fix_lines(own: dict[str, Any]) -> list[str]:
+    """The section on your own fix."""
+    change = own.get("change")
+    head = f"- The change: {_plain(change['file'])} (SHA-256 {change['sha256']})" if change else "- The change: not named"
+    total, gone, still, moved = (own[name] for name in ("input_count", "no_longer_crash", "still_crash", "crash_elsewhere"))
+    # It helped only if nothing speaks against that: a good file still works, and the changed lines ran.
+    doubts = _own_fix_doubts(own)
+    others = f". {_files(gone)} no longer crash{'es' if gone == 1 else ''}" if gone else ""
+    names = ", ".join(f"{_plain(one['name'])} ({one['input_count']:,})" for one in own["elsewhere"][:3])
+    said = {
+        "stopped": f"{'The' if doubts else 'It helped: the'} program no longer crashes with {gone:,} of {_files(total)} of this bug",
+        "partly": f"It is not enough: {still:,} of {_files(total)} still crash{'es' if still == 1 else ''} this way{others}",
+        "still": f"It did not help: {still:,} of {_files(total)} still crash{'es' if still == 1 else ''} this way",
+        "elsewhere": f"This crash is gone, but {moved:,} of {_files(total)} now crash{'es' if moved == 1 else ''} in another place: {names}{others}",
+    }.get(own["verdict"], "Not known")
+    lines = [head, f"- {said}."]
+    if own["verdict"] in ("stopped", "elsewhere") and (own["changed_lines"] or {}).get("answer") == "ran":
+        lines.append("- The changed lines ran with the inputs that were tried.")
+    lines += [f"- {doubt}." for doubt in doubts]
+    if own["new_crash_count"]:
+        lines.append(f"- {_files(own['new_crash_count'])} without a crash before crash{'es' if own['new_crash_count'] == 1 else ''} on the changed program.")
+    if own["verdict"] == "stopped":
+        lines.append("- This is no proof that the bug is gone: other inputs can still reach it.")
+    return lines
 
 
 def _kind(finding: dict[str, Any], cwe: list[str]) -> str:
@@ -661,10 +825,12 @@ def _haste(record: dict[str, Any]) -> dict[str, Any]:
     what, versions, reach = record["what"], record["versions"], record["reachability"]
     title = what.get("title", "This")
     # Fixed only counts as "no haste" when the newest version is clear of it too.
-    if versions.get("verdict") == "fixed" and versions.get("newest") == "gone":
+    # So does the fix of a bug with the same crash key, if nobody tried an input of this crash.
+    sure = versions.get("input_tried") is not False
+    if versions.get("verdict") == "fixed" and versions.get("newest") == "gone" and sure:
         rels = ", ".join(_fixed_releases(versions)[:4]) or "a later version"
         return {"haste": "none", "line": f"{title}: already fixed ({rels}). No action for an up-to-date build.", "basis": "computed"}
-    if versions.get("verdict") == "gone":
+    if versions.get("verdict") == "gone" and sure:
         return {"haste": "none", "line": f"{title}: no longer reproduces in the versions tested (no fixing commit found). Not proven safe \u2014 worth confirming, no rush.", "basis": "guess"}
     if reach["verdict"] == "not_in_build":
         if _runtime_load_caveat(reach):
@@ -823,12 +989,19 @@ def _gaps(record: dict[str, Any]) -> list[dict[str, Any]]:
         gaps.append({"code": "FIXED_NEWEST_UNCHECKED", "message": "fixed on an old line, but whether the newest version is clear was not determined"})
     if versions.get("verdict") == "gone":
         gaps.append({"code": "GONE_WITHOUT_COMMIT", "message": "no longer reproduces in the versions tested, but no fixing commit was found; the real fix is unknown"})
-    if (versions.get("fix_match_fits") or 0) > 1:
+    if candidates := versions.get("candidates"):
         gaps.append({"code": "FIX_MATCH_AMBIGUOUS",
-                     "message": f"the fix was matched to the crashing function, which fits {versions['fix_match_fits']} bugs in this find-fix run; this version block may belong to another of them"})
+                     "message": f"which bug of the find-fix run this is was not decided, so its fix is not named; it can be {', '.join(str(one['id']) for one in candidates)}"})
+    if versions.get("input_tried") is False:
+        gaps.append({"code": "FIX_NOT_TRIED_WITH_INPUT",
+                     "message": "it was not seen that find-fix tried an input of this crash; the versions are those of a crash with the same crash key or functions, which can be another bug"})
     for item in versions.get("not_known", []):
         rel = item.get("release", "a release") if isinstance(item, dict) else str(item)
         gaps.append({"code": "VERSION_NOT_KNOWN", "message": f"version not checked: {rel} (a missing release is not 'not affected')"})
+    if missing := _missing_for_replay(record["proof"]):
+        gaps.append({"code": "REPLAY_INCOMPLETE", "message": f"nobody can replay the crash from this record alone; it lacks {', '.join(missing)}"})
+    if doubts := _own_fix_doubts(record["own_fix"]) if record.get("own_fix") else []:
+        gaps.append({"code": "OWN_FIX_NOT_SURE", "message": ". ".join(doubts)})
     if not record["known_as"]["cve"]:
         gaps.append({"code": "NO_CVE_MATCH", "message": "no CVE matched; first-party code has none, so the store is the registry"})
     easy_unknown = reach.get("verdict") in ("unknown", None)
@@ -882,7 +1055,17 @@ def render(record: dict[str, Any]) -> str:
     out.append("")
     out.append("## Versions")
     out.append(_versions_line(versions))
+    if (versions.get("fix_match_fits") or 0) > 1:      # a record of an SPT that looked at the crashing function only
+        out.append(f"This may be another bug: {versions['fix_match_fits']} bugs of the find-fix run crash in this function. Build the record again.")
+    if versions.get("input_tried") is False:
+        out.append("This may be another bug: it has the same crash key or functions, but SPT does not see that find-fix tried an input of this crash. "
+                   "Build the record again with --input and the input of this crash. If find-fix did not try that one, run it again with it. "
+                   "Or name the bug with --find-fix-bug if you know that it is the same.")
     out.append("")
+    if record.get("own_fix"):
+        out.append("## Your own fix")
+        out.extend(_own_fix_lines(record["own_fix"]))
+        out.append("")
     out.append("## Known as")
     out.append(_known_as(record["known_as"]))
     out.append("")
@@ -1037,7 +1220,8 @@ def _known_as(known_as: dict[str, Any]) -> str:
 # Gaps already spoken for by a dedicated section; not repeated under "Not known" in the human report.
 _GAPS_SHOWN_ELSEWHERE = {"NO_CVE_MATCH", "REACHABILITY_UNKNOWN", "NO_PATH_FOUND", "VERSIONS_UNKNOWN",
                          "VERSION_NOT_KNOWN", "FIXED_BUT_STILL_IN_NEWEST", "FIXED_NEWEST_UNCHECKED",
-                         "GONE_WITHOUT_COMMIT", "RUNTIME_LOAD_NOT_COVERED"}
+                         "GONE_WITHOUT_COMMIT", "RUNTIME_LOAD_NOT_COVERED", "FIX_MATCH_AMBIGUOUS",
+                         "FIX_NOT_TRIED_WITH_INPUT", "REPLAY_INCOMPLETE", "OWN_FIX_NOT_SURE"}
 
 
 def _not_known_for_reader(record: dict[str, Any]) -> list[str]:
@@ -1055,6 +1239,23 @@ def _commit_id(versions: dict[str, Any]) -> str | None:
     return commit.get("commit") if isinstance(commit, dict) else None
 
 
+def _commit_text(versions: dict[str, Any]) -> str:
+    """`commit ID, "title"`, or "" if there is none."""
+    cid = _commit_id(versions)
+    title = versions["commit"].get("title") if cid else None
+    return (f"commit {cid}" + (f', "{_plain(title)}"' if title else "")) if cid else ""
+
+
+def _failed_checks(versions: dict[str, Any]) -> str:
+    """What find-fix could not confirm about the commit."""
+    checks = versions.get("checks") or []
+    # Adding the commit and taking it out prove the same, so one of them is enough.
+    passed = {check.get("check") for check in checks if check.get("passed") is True}
+    proved = {"added", "removed"} if {"added", "removed"} & passed else set()
+    texts = [_plain(check["text"]) for check in checks if check.get("check") not in passed | proved and check.get("text")]
+    return f" What was not confirmed: {'. '.join(texts)}." if texts else ""
+
+
 def _versions_line(versions: dict[str, Any]) -> str:
     verdict = versions.get("verdict", "unknown")
     affected = [a["release"] for a in versions.get("affected", [])
@@ -1062,8 +1263,10 @@ def _versions_line(versions: dict[str, Any]) -> str:
     if verdict == "fixed":
         fixed = ", ".join(_fixed_releases(versions)) or "a later version"
         line = f"Fixed in {fixed}"
-        cid = _commit_id(versions)
-        line += f" (commit {cid})" if cid else ""
+        commit = _commit_text(versions)
+        line += f" ({commit})" if commit else ""
+        if lists := sorted({name for check in versions.get("checks") or [] for name in check.get("left_out") or []}):
+            line += f", tried without its part for {', '.join(map(_plain, lists))}"
         if versions.get("newest") == "same":
             line += ". Note: the newest version still crashes the same way."
         elif versions.get("newest") in ("unknown", "unclear", "other", None):
@@ -1075,14 +1278,25 @@ def _versions_line(versions: dict[str, Any]) -> str:
         return line
     if verdict == "stopped":
         fixed = ", ".join(_fixed_releases(versions)) or "a later version"
-        return f"The crash stops at {fixed}, but the fix was not confirmed (a check failed). Not shown to be the fix."
+        commit = _commit_text(versions)
+        line = (f"The crash stops at {fixed}" + (f", from {commit}, on" if commit else "") + ", but the fix was not confirmed (a check failed). "
+                "Not shown to be the fix." + _failed_checks(versions))
+        line += " The newest version still crashes the same way." if versions.get("newest") == "same" else ""
+        return line + (f" Still affected: {', '.join(affected)}." if affected else "")
     if verdict in ("still_there", "changed", "between", "not_found"):
         rels = ", ".join(affected) or "the versions tested"
         word = {"still_there": "Still present in", "changed": "Crashes differently in",
                 "between": "Present in some of", "not_found": "Not reproduced on"}[verdict]
-        return f"{word} {rels}."
+        commit = _commit_text(versions) if verdict == "changed" else ""
+        return f"{word} {rels}." + (f" It gives way to another crash with {commit}. Not shown to be the fix." if commit else "")
     if verdict == "gone":
         return "Gone from the versions tested, but no fixing commit was found."
+    if candidates := versions.get("candidates"):
+        lines = ["Not known. The find-fix run has bugs in the same function, and neither the call stack nor the input decides "
+                 "which of them this is:" if len(candidates) > 1 else
+                 "Not known. The find-fix run has a bug in the same function, but its crash key, call stack or kind differs:"]
+        lines += [f"- {_plain(one['id'])}, in {' < '.join(map(_plain, one['functions'][:4]))}: {_versions_line(one)}" for one in candidates]
+        return "\n".join([*lines, "If you know that it is one of them, build the record again with --find-fix-bug and its name."])
     return "Not worked out yet (the version check fills this in)."
 
 
@@ -1091,23 +1305,32 @@ def _proof_lines(proof: dict[str, Any]) -> list[str]:
     for item in proof.get("inputs", []):
         where = item.get("file")
         if where:
-            lines.append(f"- Input: {where}" + (f" ({_mib(item['bytes'])})" if item.get("bytes") else ""))
+            lines.append(f"- Input: {_plain(where)}" + (f" ({_mib(item['bytes'])})" if item.get("bytes") else ""))
+            if item.get("sha256"):
+                lines.append(f"  SHA-256: {item['sha256']}")
     for item in proof.get("logs", []):
         where = item.get("file")
         if where:
             lines.append(f"- {item.get('tool', 'log')} report: {where}")
     replay = proof.get("replay") or {}
     command = replay.get("spt_command")
+    if replay.get("program"):
+        lines.append(f"- Program: {_plain(replay['program'])}")
     if command:
         lines.append("- Replay (with SPT):")
-        lines.append("  ```")
-        lines.append(f"  {command}")
-        lines.append("  ```")
-        if "<" in command and ">" in command:
-            lines.append(f"  (fill in {', '.join(re.findall(r'<[^>]+>', command))} before running)")
+        fence = "  " + "`" * max(3, *(len(run) + 1 for run in re.findall("`+", command) or [""]))
+        lines += [fence, *(f"  {line}".rstrip() for line in command.rstrip("\n").split("\n")), fence]
+        # Names to replace, not a redirection such as `< in > out`. The summary of a job has FOLDER_AT_ names.
+        if names := list(dict.fromkeys(re.findall(r"(?<![<\w])<[A-Za-z](?:[\w .:/-]*\w)?>(?![\w./])|\bFOLDER_AT_\w+", command))):
+            lines.append(f"  (fill in {', '.join(names)} before running)")
+        if replay.get("expect"):
+            lines.append(f"- It is right if you see {_plain(replay['expect'])}.")
     if replay.get("ask"):
         lines.append(f"- Without SPT: {replay['ask']}")
-    return lines or ["- No evidence attached."]
+    lines = lines or ["- No evidence attached."]
+    if missing := _missing_for_replay(proof):
+        lines.append(f"- Someone else cannot replay it from this report alone. It lacks {', '.join(missing)}.")
+    return lines
 
 
 # --------------------------------------------------------------------------- answer envelope
@@ -1256,6 +1479,16 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--find-fix", default=None, dest="find_fix",
                        help="a spt.find-fix/1 answer (from `spt find-fix`); fills the versions block and can "
                             "lower the haste when the bug is already fixed")
+    build.add_argument("--find-fix-bug", default=None, dest="find_fix_bug", metavar="ID",
+                       help="the bug of the --find-fix answer that this is, such as bug-2, if you had to decide it yourself")
+    build.add_argument("--fix-check", default=None, dest="fix_check", metavar="REPLAY",
+                       help="the replay-result.json of `qa-native replay --baseline` on a program with your own fix; says whether it helped")
+    build.add_argument("--input", action="append", default=[], metavar="FILE",
+                       help="an input that crashes, to go with the report; its name, size and SHA-256 are kept. Can be given again")
+    build.add_argument("--replay-command", default=None, dest="replay_command", metavar="TEXT",
+                       help="the whole command that replays the input, as a colleague runs it")
+    build.add_argument("--replay-program", default=None, dest="replay_program", metavar="TEXT",
+                       help="where a colleague gets the program of the replay command, such as a folder beside the report or a version and how to build it")
     build.add_argument("--rules", default=None,
                        help="a project finding-rules.toml (beside spt.toml); names, rates or accepts a known "
                             "crash pattern. SPT's own rating is always kept too")
@@ -1272,24 +1505,28 @@ def main(argv: list[str] | None = None) -> int:
                 frames = [line.rstrip("\n") for line in _lines(args.frames) if line.strip()]
             reach_answer = _load(args.reachability) if args.reachability else None
             fix_answer = _load(args.find_fix) if args.find_fix else None
+            replayed = _load(args.fix_check) if args.fix_check else None
         except ValueError as exc:
             print(_error("NOT_A_FINDING", str(exc)))
             return 2
+        if args.find_fix_bug and fix_answer is None:
+            parser.error("--find-fix-bug names a bug of the answer that --find-fix gives")
+        replay = {"spt_command": args.replay_command, "program": args.replay_program} if args.replay_command or args.replay_program else None
+        value = next(iter((finding.get("partial_fingerprints") or {}).values()), None) or (
+            (finding.get("raw") or {}).get("crash_key") or {}).get("value")
+        try:
+            inputs = [input_facts(path) for path in args.input]
+            own_fix = own_fix_from_replay(replayed, value) if args.fix_check else None
+            versions = None if fix_answer is None else versions_from_answer(
+                fix_answer, bug_id=finding["id"], finding=finding, chosen=args.find_fix_bug, inputs=args.input)
+        except ValueError as exc:
+            print(_error("INVALID_ARGUMENTS", str(exc)))
+            return 2
         record = build_record(finding, where=args.where, found_by=args.found_by,
                               committed_bytes=args.committed, measured_on=args.measured_on, stack_frames=frames,
-                              source_root=args.source_root, source_context=args.source_context)
-        # Fill the reachability and versions blocks from the answers, matching this bug by its own crash key
-        # and crashing function (both already resolved on the record), then score again with them in place.
-        if reach_answer is not None:
-            block = reachability_from_answer(reach_answer, (record["what"].get("crash_key") or {}).get("value"))
-            if block is not None:
-                record["reachability"] = block
-        if fix_answer is not None:
-            block = versions_from_answer(fix_answer, bug_id=record["key"], function=record["what"].get("function"))
-            if block is not None:
-                record["versions"] = block
-        if reach_answer is not None or fix_answer is not None:
-            record = score(record)
+                              source_root=args.source_root, source_context=args.source_context,
+                              inputs=inputs, replay=replay, versions=versions, own_fix=own_fix,
+                              reachability=None if reach_answer is None else reachability_from_answer(reach_answer, value))
         if args.rules:
             apply_project_rules(record, args.rules, frames=frames, program=args.program)
         print(json.dumps(record, indent=2))

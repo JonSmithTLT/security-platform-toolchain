@@ -199,6 +199,7 @@ def test_names_the_commit_the_line_and_the_releases(lab):
     header, body = sorted(data["bugs"], key=lambda bug: bug["functions"][0] != "read_header")
     assert (header["verdict"], header["commit"]["commit"], header["commit"]["title"], header["commit"]["author"]) == ("fixed", fix, "Check the size of the header", "Ada")
     assert header["inputs"] == ["header"] and header["functions"][0] == "read_header"
+    assert len(header["crash_key"]) == 64 and header["crash_key"] != body["crash_key"]
     change = header["changes"][0]
     assert (change["near"], change["before"]["path"], change["before"]["line"], change["before"]["text"]) == ("line", "parser.c", 3, HEADER)
     assert change["after"]["text"] == "return n < 4 ? table[n] : 0;"

@@ -710,7 +710,7 @@ class Hunt:
         for number, inputs in enumerate(sorted(groups.values(), key=lambda one: (-len(one), one)), 1):
             run = first["turns"][0][inputs[0]]
             stack = frames_of(folder / run["log"])
-            self.bugs.append({"id": f"bug-{number}", "kind": run["kind"] or "unknown", "functions": run["functions"], "inputs": inputs,
+            self.bugs.append({"id": f"bug-{number}", "kind": run["kind"] or "unknown", "crash_key": run["key"], "functions": run["functions"], "inputs": inputs,
                               "stack": stack, "verdict": None, "commit": None, "checks": [], "changes": [], "releases": []})
         tracked = self.repository.lines("ls-tree", "-r", "--name-only", self.bad)
         for bug in self.bugs:
@@ -1166,7 +1166,7 @@ def reply(hunt):
     bugs = []
     for bug in hunt.bugs:
         bugs.append({
-            "id": bug["id"], "verdict": bug["verdict"], "kind": bug["kind"], "functions": bug["functions"],
+            "id": bug["id"], "verdict": bug["verdict"], "kind": bug["kind"], "crash_key": bug["crash_key"], "functions": bug["functions"],
             "inputs": [hunt.lab.cases[one] for one in bug["inputs"]],
             "commit": hunt.repository.about(bug["commit"]) if bug["commit"] else None, "merge": bug.get("merge"),
             "changes": [{key: change[key] for key in ("near", "before", "after")} for change in bug["changes"]],

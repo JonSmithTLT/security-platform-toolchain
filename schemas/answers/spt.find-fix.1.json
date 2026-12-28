@@ -54,6 +54,7 @@
           "id",
           "verdict",
           "kind",
+          "crash_key",
           "functions",
           "inputs",
           "commit",
@@ -89,6 +90,10 @@
           },
           "kind": {
             "type": "string"
+          },
+          "crash_key": {
+            "type": ["string", "null"],
+            "description": "The value of the crash key at the bad version. null: the crash has none"
           },
           "functions": {
             "type": "array",
