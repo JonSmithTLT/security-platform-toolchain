@@ -75,6 +75,8 @@ MESSAGES = {
     "SOURCE_READ_FAILED": source_search.MESSAGES["SOURCE_READ_FAILED"],
     "PROGRAM_NOT_FOUND": "No main() was read in the file that program names. Give its path as the repository has it. Without program, programs in paths lists files to choose from.",
     "TRACE_LIMIT": "The project has more C code than one trace can read, or than fits in memory. Set path to the directory that matters.",
+    "TRACE_STOPPED": "A process that read the project was stopped before it was done, most likely because the memory ran out. "
+                     "That can happen when several commits or projects are read at the same time. Wait a minute and send the same call again.",
     "TRACE_NOT_READY": "The project is not read yet. Send the same call again to go on.",
 }
 
@@ -206,11 +208,14 @@ class Project:
         return source.when_line(line) if source else ()
 
     def close(self):
-        """End the processes that still read it. If a call goes on with them now, it ends them after that."""
+        """End the processes that still read it, and let its memory go. If a call goes on with it now, that does it at its end."""
         self.dropped = True
         if self.index is not None and self.lock.acquire(blocking=False):
             try:
                 self.index.stop()
+                # The half-done work and the index hold each other. Nothing would free them while the next project is read,
+                # because the collector is off then.
+                self.index.work = None
             finally:
                 self.lock.release()
 
@@ -256,7 +261,7 @@ class Project:
                     for _ in self.index.work:
                         check(time.monotonic() < deadline, "TRACE_NOT_READY")
                 except source_read.Ended as exc:
-                    check(False, "TRACE_LIMIT" if exc.killed else "SOURCE_READ_FAILED")
+                    check(False, "TRACE_STOPPED" if exc.killed else "SOURCE_READ_FAILED")
                 finally:
                     if collecting:
                         gc.enable()
