@@ -5,7 +5,9 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import resource
+import shlex
 import shutil
 import signal
 import subprocess
@@ -22,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import crash_report  # noqa: E402
+import job_answers  # noqa: E402
 import qa_native  # noqa: E402
 import qa_protocol  # noqa: E402
 import qa_tools  # noqa: E402
@@ -2050,6 +2054,108 @@ def test_a_log_that_grows_too_large_keeps_its_end(tmp_path, monkeypatch):
     assert log.read_bytes() == qa_tools.LOG_TRIMMED + b"\n123456789blater"
     assert qa_tools.log_was_trimmed(log)
     qa_tools.trim_log(tmp_path / "none", 1)
+
+
+def _replay(tmp_path, code: str, names=("one",), **options):
+    target, cases = tmp_path / "target", tmp_path / "cases"
+    _exe(target, "#!/bin/bash\n" + code)
+    cases.mkdir()
+    for name in names:
+        (cases / name).write_bytes(b"x")
+    with (tmp_path / "log").open("w", encoding="utf-8") as log_stream:
+        return qa_tools.replay_cases(
+            target, cases, raw_dir=tmp_path / "raw", evidence_dir=tmp_path / "ev", normalized_dir=tmp_path / "norm",
+            report_dir=tmp_path / "rep", log_stream=log_stream, **options)
+
+
+def test_a_replay_keeps_the_start_and_the_end_of_a_long_output(tmp_path):
+    code = ("[[ $1 == *quiet ]] && { echo few words; exit 0; }\n"
+            "echo first; head -c 30M /dev/zero | tr '\\0' a; echo; echo last\necho short >&2\n")
+    result, status = _replay(tmp_path, code, ("loud", "quiet"))
+    loud, quiet = result["results"]
+    log = tmp_path / "raw/case-0001.stdout.log"
+    written = 30 * 2**20 + len("first\n\nlast\n")
+    assert loud["output_cut"] == [{"file": "raw/case-0001.stdout.log", "size_bytes": written, "kept_bytes": log.stat().st_size}]
+    text = log.read_bytes()
+    assert text.startswith(b"first\naaa") and text.endswith(b"a\nlast\n")
+    left_out = int(re.search(rb"\n\[SPT left out (\d+) bytes here\. --max-output-mb says how much is kept\]\n", text)[1])
+    assert written - left_out == 20 * 2**20 and len(text) < 20 * 2**20 + 200
+    # What fits stays as it was written.
+    assert (tmp_path / "raw/case-0001.stderr.log").read_text() == "short\n" and quiet["output_cut"] == []
+    assert (result["output_cut_count"], result["max_output_mb"], status) == (1, 20, "success")
+    assert "- Output shortened: that of 1 input. " in (tmp_path / "rep/replay-summary.md").read_text()
+    assert [(one["code"], one["count"]) for one in job_answers.replay_gaps(result)] == [("OUTPUT_SHORTENED", 1)]
+
+
+def test_a_replay_can_keep_everything(tmp_path):
+    result, _ = _replay(tmp_path, "head -c 30M /dev/zero\n", max_output_mb=0)
+    assert (tmp_path / "raw/case-0001.stdout.log").stat().st_size == 30 * 2**20
+    assert result["output_cut_count"] == 0 and result["max_output_mb"] is None and not job_answers.replay_gaps(result)
+
+
+@pytest.mark.parametrize("limit", [-1, 1, 17])
+def test_a_limit_that_would_lose_a_crash_report_is_refused(tmp_path, limit):
+    with pytest.raises(qa_tools.QAToolError, match="at least 18") as caught:
+        _replay(tmp_path, "exit 0\n", max_output_mb=limit)
+    assert caught.value.code == "BAD_MAX_OUTPUT"
+
+
+REPORT = Path(__file__).parent / "fixtures/crash-logs/logs/gcc-pie.txt"
+
+
+@pytest.mark.parametrize("before, after, limit", [
+    (40 * 2**20, 0, 20),
+    # At the least limit too: a report that ends just before the part that is left out, while the program goes on printing.
+    (int(15.9 * 2**20), 60 * 2**20, 18),
+])
+def test_a_crash_after_a_long_output_is_still_named(tmp_path, before, after, limit):
+    result, _ = _replay(tmp_path, f"head -c {before} /dev/zero | tr '\\0' a >&2; echo >&2; cat {shlex.quote(str(REPORT))} >&2\n"
+                                  f"head -c {after} /dev/zero | tr '\\0' b >&2; sleep 1.5; kill -ABRT $$\n", max_output_mb=limit)
+    (one,) = result["results"]
+    assert one["status"] == "still_repro" and one["crash_key"]["kind"] == "bad-access" and one["output_cut"]
+    again = crash_report.read_report(tmp_path / "raw/case-0001.stderr.log")
+    assert again["crash_key"] == one["crash_key"]
+
+
+def test_the_output_of_a_control_is_cut_too(tmp_path):
+    good = tmp_path / "good/one"
+    good.parent.mkdir()
+    good.write_bytes(b"x")
+    code = f"[[ $1 == {good} ]] && head -c 30M /dev/zero\nexit $STATUS\n"
+    result, _ = _replay(tmp_path, code.replace("$STATUS", "0"), control_path=good)
+    # The case has the same name, but printed nothing.
+    assert result["results"][0]["output_cut"] == [] and result["output_cut_count"] == 1
+    assert [log["file"] for log in result["control_output_cut"]] == ["raw/control.stdout.log"]
+    again = tmp_path / "again"
+    again.mkdir()
+    with pytest.raises(qa_tools.QAToolError) as caught:
+        _replay(again, code.replace("$STATUS", "3"), control_path=good)
+    assert caught.value.code == "CONTROL_FAILED" and b"[SPT left out" in (again / "raw/control.stdout.log").read_bytes()
+
+
+def test_a_process_that_is_left_over_goes_on_at_the_end_of_the_cut_file(tmp_path):
+    _replay(tmp_path, "head -c 30M /dev/zero | tr '\\0' a\n(sleep 1; echo late) &\n")
+    time.sleep(1.5)
+    text = (tmp_path / "raw/case-0001.stdout.log").read_bytes()
+    assert text.endswith(b"alate\n") and b"\0" not in text and len(text) < 21 * 2**20
+
+
+def test_the_middle_of_a_growing_output_takes_no_space(tmp_path):
+    log = tmp_path / "log"
+    with log.open("wb") as writer:
+        writer.write(b"first" + b"a" * 8_000_000 + b"last")
+        writer.flush()
+        os.fsync(writer.fileno())
+        used = log.stat().st_blocks
+        qa_tools.free_middle(log, 1_000_000)
+        if log.stat().st_blocks == used:
+            pytest.skip("this file system can't free a part of a file")
+        writer.write(b"later")
+    text = log.read_bytes()
+    assert log.stat().st_blocks * 512 < 1_100_000 and len(text) == 8_000_014
+    assert text.startswith(b"first" + b"a" * 800_000) and text.endswith(b"a" * 100_000 + b"lastlater")
+    assert qa_tools.cut_output(log, 1_000_000) == 8_000_014 and b"\0" not in log.read_bytes()
+    qa_tools.free_middle(tmp_path / "none", 1)
 
 
 def afl_status(number: int, second: int) -> bytes:

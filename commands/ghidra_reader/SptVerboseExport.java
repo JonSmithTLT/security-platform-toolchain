@@ -1442,6 +1442,9 @@ public class SptVerboseExport extends HeadlessScript {
         told.put(key, SptSwitchDecompiler.tables(f, known, first.high));
         Second next = better(first, null, stage, monitor, tried, () -> second(first.way, stage.lane.decompiler(stage.lane.forLarge), f, stage, monitor),
                 other -> {
+                    if (SptSwitchDecompiler.spoiled(first.c, other.c)) {
+                        return false;
+                    }
                     // A case with a wrong number shows its code at least.
                     int less = SptSwitchDecompiler.amiss(known, first.high) - SptSwitchDecompiler.amiss(known, other.high);
                     return first.c == null || less > 0
@@ -3066,7 +3069,12 @@ public class SptVerboseExport extends HeadlessScript {
                     local(op, in, "read");
                 } else {
                     Place place = Place.at("global", null, in.getOffset());
-                    access(op, place, in.getSize(), "read", true, null, used(op, in, new Spot(List.of(place), null, op, in), 0));
+                    // The decompiler adds reads whose value only goes back to where it is, as it adds such writes.
+                    Boolean certain = returns(op, in) ? instructed(in, false) : Boolean.TRUE;
+                    if (certain != null) {
+                        access(op, place, in.getSize(), "read", certain, null,
+                                used(op, in, new Spot(List.of(place), null, op, in), 0));
+                    }
                 }
             }
             if (!joins && out != null && out.getAddress().isStackAddress() && out.getSize() == pointerSize
@@ -3119,10 +3127,10 @@ public class SptVerboseExport extends HeadlessScript {
         }
 
         /**
-         * Whether an instruction of this function writes to this part of a global: true, false if the function only
-         * has an address in the global, through which it can write, and null if it has neither.
+         * Whether an instruction of this function writes to this part of a global, or reads it: true, false if the
+         * function only has an address in the global, through which it can do that, and null if it has neither.
          */
-        Boolean stored(Varnode to) {
+        Boolean instructed(Varnode to, boolean write) {
             Address first = to.getAddress(), last = first.add(to.getSize() - 1);
             Data around = currentProgram.getListing().getDefinedDataContaining(first);
             boolean held = false, typed = around != null && !Undefined.isUndefined(around.getDataType());
@@ -3132,12 +3140,12 @@ public class SptVerboseExport extends HeadlessScript {
                         && (around == null || !around.contains(place))) {
                     continue;
                 }
-                if (ref.getReferenceType().isWrite()) {
+                if (write ? ref.getReferenceType().isWrite() : ref.getReferenceType().isRead()) {
                     if (place.compareTo(last) <= 0 && (place.compareTo(first) >= 0
-                            || first.subtract(place) < WIDEST && reaches(ref.getFromAddress(), first))) {
+                            || first.subtract(place) < WIDEST && reaches(ref.getFromAddress(), first, write))) {
                         return true;
                     }
-                } else if (!ref.getReferenceType().isRead()) {
+                } else if (!ref.getReferenceType().isRead() && !ref.getReferenceType().isWrite()) {
                     // Without a type, an address a little below can be the start of the struct.
                     held |= around != null && around.contains(place) || place.compareTo(last) <= 0
                             && (place.compareTo(first) >= 0 || !typed && first.subtract(place) < NEAR);
@@ -3162,10 +3170,24 @@ public class SptVerboseExport extends HeadlessScript {
             return referred;
         }
 
-        /** True if a wide store that starts before this address reaches it. */
-        boolean reaches(Address from, Address to) {
+        /** True if a wide store, or a wide load, that starts before this address reaches it. */
+        boolean reaches(Address from, Address to, boolean write) {
             Instruction one = currentProgram.getListing().getInstructionContaining(from);
             for (PcodeOp op : one == null ? new PcodeOp[0] : one.getPcode()) {
+                if (!write) {
+                    for (Varnode in : op.getInputs()) {
+                        if (in.getAddress().getAddressSpace().equals(to.getAddressSpace()) && in.contains(to)) {
+                            return true;
+                        }
+                    }
+                    if (op.getOpcode() == PcodeOp.LOAD && op.getInput(1).isConstant()) {
+                        long at = to.getOffset() - op.getInput(1).getOffset();
+                        if (at >= 0 && at < op.getOutput().getSize()) {
+                            return true;
+                        }
+                    }
+                    continue;
+                }
                 Varnode out = op.getOutput();
                 if (out != null && out.getAddress().getAddressSpace().equals(to.getAddressSpace()) && out.contains(to)) {
                     return true;
@@ -3211,6 +3233,35 @@ public class SptVerboseExport extends HeadlessScript {
             return false;
         }
 
+        /** True if all that this operation does with the value of a global is to give it back to the global, the other side of changes(). */
+        boolean returns(PcodeOp by, Varnode from) throws CancelledException {
+            Set<Varnode> seen = new HashSet<>();
+            java.util.ArrayDeque<PcodeOp> queue = new java.util.ArrayDeque<>(List.of(by));
+            boolean back = false;
+            while (!queue.isEmpty()) {
+                PcodeOp op = queue.remove();
+                if (++steps % 256 == 0) {
+                    check(monitor);
+                }
+                int code = op.getOpcode();
+                Varnode out = op.getOutput();
+                boolean kept = code == PcodeOp.INDIRECT && !out.getAddress().isStackAddress();
+                if (code != PcodeOp.COPY && code != PcodeOp.CAST && code != PcodeOp.MULTIEQUAL && !kept) {
+                    return false;
+                }
+                if (global(out)) {
+                    if (!out.getAddress().equals(from.getAddress()) || out.getSize() != from.getSize()) {
+                        return false;
+                    }
+                    // What is done with the global from here on is a read of its own.
+                    back = true;
+                } else if (seen.add(out)) {
+                    out.getDescendants().forEachRemaining(queue::add);
+                }
+            }
+            return back;
+        }
+
         /** True if one part of the program's memory, or of the function's frame, is inside of another. */
         boolean within(Varnode part, Varnode whole) {
             return (global(part) && global(whole) || part != null && whole != null
@@ -3225,7 +3276,7 @@ public class SptVerboseExport extends HeadlessScript {
 
         void write(PcodeOp op, Varnode to, Varnode value) throws CancelledException {
             // A copy that comes back is no write, unless the program does it, as in old = g; f(); g = old;
-            Boolean certain = value == to || changes(value, to) ? Boolean.TRUE : stored(to);
+            Boolean certain = value == to || changes(value, to) ? Boolean.TRUE : instructed(to, true);
             if (certain == null) {
                 return;
             }

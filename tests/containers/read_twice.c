@@ -6,11 +6,14 @@
    table has six entries and there is no check. In checked_call, a call through a table of functions follows a check, as a switch
    does, and its functions must stay functions of their own.
 
-   The seven functions in assembly are ones where a proof is easily wrong. In two_ways, one way to the jump goes through a function
+   The nine functions in assembly are ones where a proof is easily wrong. In two_ways, one way to the jump goes through a function
    that ends with a jump to another one, and has more cases. In from_two, the first entry of the table is case 2. In asks, the
    number is what a system call returned. In open_way, a jump that nobody knows leads to the switch with more numbers, and in
    hidden_way that jump is the only sign of them. In left_alone it could also be a call through a table of functions, so the export
-   leaves it as it is. In either, a conditional move takes one of two numbers with their own limits. */
+   leaves it as it is. In either, a conditional move takes one of two numbers with their own limits. In one_way, the number is a
+   multiple of 8 on one way and zero on the other, and its lowest three bits choose the case. So only case 0 is ever used, although
+   the check lets five through. Ghidra knows that by itself. In sole, a jump that nobody knows leads to
+   the same kind of switch with other numbers, so no case may go without a note. */
 #include <stdio.h>
 #include <string.h>
 struct kinds { int more; unsigned char of[256]; };
@@ -71,7 +74,8 @@ __attribute__((noinline)) static int checked_call(const struct kinds *kinds, con
 int two_ways(const struct kinds *, const unsigned char *), from_two(const struct kinds *, const unsigned char *);
 int asks(const struct kinds *, const unsigned char *), open_way(const struct kinds *, const unsigned char *);
 int either(const struct kinds *, const unsigned char *), hidden_way(const struct kinds *, const unsigned char *);
-int left_alone(const struct kinds *, const unsigned char *);
+int left_alone(const struct kinds *, const unsigned char *), one_way(const struct kinds *, const unsigned char *);
+int sole(const struct kinds *, const unsigned char *);
 #define TEXT(x) #x
 #define CASE(name, n) "." #name TEXT(n) ": movl $1000+" #n ", %edi\n call say\n jmp ." #name "end\n"
 #define ENTRY(name, table, n) ".long ." #name TEXT(n) " - ." #table "\n"
@@ -134,7 +138,23 @@ __asm__(".section .rodata\n.quad 0\n.text\n"
     CASE(left_alone, 0) CASE(left_alone, 1) CASE(left_alone, 2) CASE(left_alone, 3) CASE(left_alone, 4) CASE(left_alone, 5)
     END(left_alone) TABLE(pick) ENTRY(left_pick, pick, 0) ENTRY(left_pick, pick, 1) ".long 0, 0, 0\n"
     TABLE(left) ENTRY(left_alone, left, 0) ENTRY(left_alone, left, 1) ENTRY(left_alone, left, 2) ENTRY(left_alone, left, 3)
-    ENTRY(left_alone, left, 4) ENTRY(left_alone, left, 5) ".text\n");
+    ENTRY(left_alone, left, 4) ENTRY(left_alone, left, 5) ".text\n"
+
+    START(sole) " movq %rdi, %rbx\n cmpb $9, 5(%rdi)\n je 3f\n movzbl (%rsi), %eax\n cmpb $9, 1(%rsi)\n ja 2f\n shll $3, %eax\n"
+    "1: movl %eax, %edx\n movb %al, 5(%rbx)\n andl $7, %edx\n cmpb $4, %dl\n ja .soleend\n movzbl %dl, %eax\n" JUMP(st)
+    "2: movzbl 4(%rbx), %eax\n shrb $3, %al\n jne .soleend\n jmp 1b\n"
+    "3: movl (%rdi), %eax\n" JUMP(sp)
+    ".sole_pick0: movl $1, %eax\n jmp 1b\n.sole_pick1: movl $3, %eax\n jmp 1b\n"
+    CASE(sole, 0) CASE(sole, 1) CASE(sole, 2) CASE(sole, 3) CASE(sole, 4)
+    END(sole) TABLE(sp) ENTRY(sole_pick, sp, 0) ENTRY(sole_pick, sp, 1) ".long 0, 0, 0\n"
+    TABLE(st) ENTRY(sole, st, 0) ENTRY(sole, st, 1) ENTRY(sole, st, 2) ENTRY(sole, st, 3) ENTRY(sole, st, 4) ".text\n"
+
+    START(one_way) " movq %rdi, %rbx\n movzbl (%rsi), %eax\n cmpb $9, 1(%rsi)\n ja 2f\n shll $3, %eax\n"
+    "1: movl %eax, %edx\n movb %al, 5(%rbx)\n andl $7, %edx\n cmpb $4, %dl\n ja .one_wayend\n movzbl %dl, %eax\n" JUMP(same)
+    "2: movzbl 4(%rbx), %eax\n shrb $3, %al\n jne .one_wayend\n jmp 1b\n"
+    CASE(one_way, 0) CASE(one_way, 1) CASE(one_way, 2) CASE(one_way, 3) CASE(one_way, 4)
+    END(one_way) TABLE(same) ENTRY(one_way, same, 0) ENTRY(one_way, same, 1) ENTRY(one_way, same, 2) ENTRY(one_way, same, 3)
+    ENTRY(one_way, same, 4) ".text\n");
 
 /* An earlier check leaves fewer numbers than the one that GCC puts before the jump. */
 static volatile int seen;
@@ -149,11 +169,12 @@ HERE earlier(const struct kinds *kinds, const unsigned char *text) {
 static const struct { const char *name; int (*run)(const struct kinds *, const unsigned char *); } table[] = {
     {"a", plain}, {"b", nested}, {"c", shorter}, {"d", checked_call},
     {"e", two_ways}, {"f", from_two}, {"g", asks}, {"h", open_way},
-    {"i", either}, {"j", hidden_way}, {"k", earlier}, {"l", left_alone}};
+    {"i", either}, {"j", hidden_way}, {"k", earlier}, {"l", left_alone},
+    {"m", one_way}, {"n", sole}};
 int main(int count, char **words) {
     static struct kinds kinds;
     int sum = 0;
     for (int i = 0; i < 256; i++) kinds.of[i] = words[0][i % 3] % 15;
-    for (int i = 0; i < 12; i++) if (!strcmp(words[0], table[i].name)) sum += table[i].run(&kinds, (const unsigned char *) words[count - 1]);
+    for (int i = 0; i < 14; i++) if (!strcmp(words[0], table[i].name)) sum += table[i].run(&kinds, (const unsigned char *) words[count - 1]);
     return sum;
 }

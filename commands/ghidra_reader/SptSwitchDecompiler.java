@@ -158,15 +158,26 @@ public class SptSwitchDecompiler extends DecompInterface {
     // Ghidra writes this where it takes a jump through a table for one to a single place. The other cases are not in the C then.
     static final String REMOVED = "Switch with 1 destination removed at 0x";
 
+    // Ghidra writes this at a case whose number it can't tell. The number in the C is then only filler.
+    static final String BAD_CASE = "WARNING: Bad switch case";
+
+    /** Whether this C has cases without a number, and the one before it had none. */
+    static boolean spoiled(DecompiledFunction before, DecompiledFunction now) {
+        return before != null && now != null && now.getC().contains(BAD_CASE) && !before.getC().contains(BAD_CASE);
+    }
+
     /**
      * The proved switches that this C does not have with all of their cases and the right number for each. Those of which nobody
-     * can tell count as wrong, and so does a jump that Ghidra took for one to a single place without a proof. All if there is no C or nothing is known about it.
+     * can tell count as wrong, and so does a jump that Ghidra took for one to a single place, if nothing proves that. All if there is no C or nothing is known about it.
      */
     static List<String> wrong(Function function, Map<Address, Known> known, DecompiledFunction c, HighFunction high) throws CancelledException {
         List<String> out = new ArrayList<>();
         if (c != null && c.getC().contains(REMOVED) && SptSwitchProof.tables(function.getProgram()) != null) {
+            SptSwitchProof proof = new SptSwitchProof(function.getProgram(), TaskMonitor.DUMMY);
+            proof.limit(SECONDS);
             for (Instruction jump : SptSwitchProof.jumps(function.getProgram(), function)) {
-                if (!known.containsKey(jump.getAddress()) && c.getC().contains(REMOVED + jump.getAddress())) {
+                if (!known.containsKey(jump.getAddress()) && c.getC().contains(REMOVED + jump.getAddress())
+                        && !single(proof, jump, function)) {
                     out.add(jump.getAddress().toString());
                 }
             }
@@ -200,6 +211,17 @@ public class SptSwitchDecompiler extends DecompInterface {
             }
         }
         return out;
+    }
+
+    /** Whether the one place that Ghidra has for this jump is proved to be the only one that is ever used. */
+    static boolean single(SptSwitchProof proof, Instruction jump, Function function) throws CancelledException {
+        try {
+            SptSwitchProof.Cases only = proof.single(jump, function);
+            // The C does not say which place it has. It is the one that Ghidra knows.
+            return only != null && SptSwitchProof.addresses(jump, only.places.values()).equals(new HashSet<>(List.of(jump.getFlows())));
+        } catch (SptSwitchProof.Late | StackOverflowError tooMuch) {
+            return false;
+        }
     }
 
     static boolean fromZero(JumpTable table) {

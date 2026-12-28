@@ -35,11 +35,24 @@ int writes_in_a_loop(FILE *f)
 void writes_back(long other) { long old = g.now; g.now = other; use(1); g.now = old; }
 void restores(void) { long old = g.last; use(g.count); g.last = old; }
 void names(void) { memcpy(g.name, "a name of thirty-two characters.", 32); }
+/* No instruction reads g.first here. */
+void unlinks(struct node *n, struct node *before)
+{
+	if (before) {
+		before->next = n->next;
+		if (n->next) n->next->size = before->size;
+	} else {
+		g.first = n->next;
+		if (n->next) n->next->size = 0;
+	}
+	g.count--;
+	use(n->size);
+}
 int main(int argc, char **argv)
 {
 	struct node n = { 0, argc };
 	FILE *f = fopen(argv[0], "rb");
 	if (!f) return 1;
-	writes_back(argc); restores(); names();
+	writes_back(argc); restores(); names(); unlinks(&n, argc > 2 ? &n : 0);
 	return only_reads(f, &n) + writes_in_a_loop(f);
 }

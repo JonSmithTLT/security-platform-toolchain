@@ -154,6 +154,9 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
     replay.add_argument("--cases", type=Path, required=True, help="Directory of regression input files")
     replay.add_argument("--timeout", type=spt_settings.seconds, default=15, metavar="TIME",
                         help="How long each input may take, such as 90s or 5m (default 15s)")
+    replay.add_argument("--max-output-mb", type=int, default=qa_tools.DEFAULT_MAX_OUTPUT_MB, metavar="MB",
+                        help="How much of what the target prints for one input is kept, for each of its two outputs: the start and the end "
+                             f"(default: %(default)s, at least {qa_tools.LEAST_OUTPUT_MB}). 0 keeps everything")
     replay.add_argument("--valgrind", action="store_true", help="Run each case under Valgrind")
     replay.add_argument(
         "--keep-going", action="store_true",
@@ -200,7 +203,7 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
     return parser, {
         "fuzz": spt_settings.Section("fuzz", fuzz, ("timeout", "cores", "max-runs", "input-timeout", "stop-at-crash", "max-allocation-mb", "heartbeat-interval"),
                                      {"max-runs": "1000000"}),
-        "replay": spt_settings.Section("replay", replay, ("timeout", "max-allocation-mb")),
+        "replay": spt_settings.Section("replay", replay, ("timeout", "max-allocation-mb", "max-output-mb")),
         "triage-log": spt_settings.Section("triage-log", triage, ("repro-timeout", "max-allocation-mb")),
         "fixtures": spt_settings.Section("fixtures", fix, ("timeout",)),
     }
@@ -529,6 +532,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         log_stream=log_stream,
                         findings=findings,
                         max_allocation_mb=args.max_allocation_mb,
+                        max_output_mb=args.max_output_mb,
                         cancel_event=cancel_event,
                         progress=progress,
                         heartbeat=heartbeat,
@@ -536,7 +540,7 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["replay"] = {
                         k: replay_res.get(k)
                         for k in ("status", "case_count", "not_reproduced_count", "reproduced_count", "timeout_count",
-                                  "environment_error_count", "not_run_count", "baseline", "comparison_counts",
+                                  "environment_error_count", "not_run_count", "output_cut_count", "baseline", "comparison_counts",
                                   "fix_check", "past_first_error")
                     }
                     report["gaps"] = job_answers.replay_gaps(replay_res)

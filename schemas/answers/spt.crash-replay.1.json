@@ -140,6 +140,11 @@
           "minimum": 0,
           "description": "Inputs that did not run because the job was asked to end"
         },
+        "output_cut_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Inputs for which only the start and the end of what the target printed is kept, and the control input counts too"
+        },
         "fix_check": {
           "type": [
             "object",

@@ -400,6 +400,14 @@ public class SptSwitchProof {
                     if (b.value == mask(size)) {
                         return a;
                     }
+                    if (CONDITIONS.contains(a.op)) {
+                        // x86 sets its flags after a shift only if that is by more than zero, and most often it is.
+                        return (b.value & 1) != 0 ? a : constant(0, size);
+                    }
+                    if (a.op.equals("mul") && a.kids[1].constant() && (b.value & -Long.lowestOneBit(a.kids[1].value)) == 0) {
+                        // The lowest bits of a multiple of 8 are always zero.
+                        return constant(0, size);
+                    }
                     if (a.op.equals("zext")) {
                         Node low = a.kids[0];
                         return (b.value & mask(low.size)) == mask(low.size) ? a
@@ -1411,6 +1419,34 @@ public class SptSwitchProof {
         }
     }
 
+    /**
+     * The one case of this jump, if every way to it leads to the same place, or null. The other entries of its table are never
+     * used then. The last check before the jump can let more through, so this looks at the whole way from the start of the function.
+     * Another jump that nobody knows can be one more way to this one, so then the answer is null too.
+     */
+    Cases single(Instruction jump, Function function) throws CancelledException {
+        for (Instruction other : jumps(program, function)) {
+            if (!other.equals(jump) && other.getFlows().length == 0) {
+                return null;
+            }
+        }
+        for (boolean whole : new boolean[] {false, true}) {
+            deep = whole;
+            try {
+                Cases found = prove(jump, function);
+                if (found == null || !found.checked) {
+                    return null;
+                }
+                if (found.targets().size() == 1) {
+                    return found;
+                }
+            } finally {
+                deep = false;
+            }
+        }
+        return null;
+    }
+
     /** Go back from `at` until each way to it says where the jump goes. `way` has the steps so far, the last one first. */
     Cases back(Address at, List<Step> way, Set<Address> on, Function function) throws CancelledException {
         int before = way.size();
@@ -1432,7 +1468,8 @@ public class SptSwitchProof {
                     return null;
                 }
                 Cases here = solve(ran(way), at, function);
-                if (here != null && here.checked && !deep) {
+                // The rest of the way can only rule out more, and of one case nothing is left to rule out.
+                if (here != null && here.checked && (!deep || here.places.size() == 1)) {
                     return here;
                 }
                 if (ways != null && ways.isEmpty() && dead(at)) {
