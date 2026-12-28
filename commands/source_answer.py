@@ -99,7 +99,8 @@ def traced(reply, asked):
     if "build_problem" in data["coverage"]:
         gaps.append(answer.gap("BUILD_NOT_USED", f"The compile database was not used: {data['coverage']['build_problem']}. "
                                "So some code can be here that no build has.", at=None))
-    if short := sorted(set(_cut(data))):
+    # Which programs have a function is not what was asked, so a cut list of them hides nothing.
+    if short := sorted(set(_cut(data)) - {"programs"}):
         gaps.append(answer.gap("LISTS_CUT", "These lists end early. The key with _total beside each has its full size.", at=short))
     if routes := [route["function"] for route in data.get("paths", ()) if not route["complete"]]:
         gaps.append(answer.gap("PATHS_NOT_COMPLETE", "More calls can lead to these functions than paths shows.", count=len(routes), at=routes))

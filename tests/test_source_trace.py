@@ -582,6 +582,65 @@ def test_a_path_starts_at_the_main_of_the_right_program(tmp_path):
     assert {chain[0][1] for chain in chains("read_one")} == {"client/client.c", "src/server.c"}
 
 
+def test_a_path_says_its_program_and_one_program_can_be_chosen(tmp_path):
+    # Both clients are nearer and come first in the alphabet. The server is the largest.
+    nearer = {f"{name}/{name}.c": "#include \"../lib/all.h\"\nint main(void) { return read_one(); }\n" for name in ("app", "bench", "tests")}
+    where = project(tmp_path / "app", {**PROGRAMS, **nearer})
+
+    def starts(**request):
+        answer = result(where, **request)
+        return [chain[0]["file"] for path in answer["paths"] for chain in path["chains"]], answer
+
+    shown, answer = starts(function="read_one")
+    assert shown[0] == "src/server.c" and len(set(shown)) == 3
+    assert answer["paths"][0]["programs"] == ["src/server.c", "client/client.c", "app/app.c", "bench/bench.c"] and "program" not in answer
+    for program in ("src/server.c", "bench/bench.c"):
+        shown, answer = starts(function="read_one", program=program)
+        assert set(shown) == {program} and answer["program"] == program
+    # The client has no login(), so there is no path in it, and the answer says which program has one.
+    shown, answer = starts(function="login", program="client/client.c")
+    assert shown == [] and answer["paths"][0]["programs"] == ["src/server.c"]
+    assert set(starts(name="clients", program="src/server.c")[0]) <= {"src/server.c", "src/web.c"}
+    # A test is no product, but it can be asked for.
+    assert set(starts(function="read_one", program="tests/tests.c")[0]) == {"tests/tests.c"}
+
+
+def test_the_largest_program_comes_first_also_if_all_paths_fit(tmp_path):
+    where = project(tmp_path / "app", {
+        "a/viewer.c": "int go(void);\nint main(void) { return go(); }\n", "go.c": GO,
+        "src/station.c": "int run(void);\nint main(void) { return run(); }\n", "src/run.c": "int go(void);\nint run(void) { return go(); }\n"})
+    path, = result(where, function="go")["paths"]
+    assert path["complete"] and [chain[0]["file"] for chain in path["chains"]] == path["programs"] == ["src/station.c", "a/viewer.c"]
+
+
+@pytest.mark.parametrize("folder, count", [("tests", 4), ("part", 60)], ids=["tests", "more programs than are worked out"])
+def test_a_chosen_program_never_shows_a_path_of_another_one(tmp_path, folder, count):
+    names = [f"{folder}/p{number:02}.c" for number in range(count)]
+    where = project(tmp_path / "app", {"go.c": GO, **{name: CALL_GO for name in names}})
+    before = {}
+    for name in (names[2], names[-1], names[0], names[2]):
+        path, = result(where, function="go", program=name)["paths"]
+        assert [chain[0]["file"] for chain in path["chains"]] == [name] and name in path["programs"]
+        # What was asked before changes nothing.
+        assert before.setdefault(name, path) == path
+
+
+def test_a_program_that_is_not_there_or_not_asked_for_is_refused(tmp_path):
+    where = project(tmp_path / "app", PROGRAMS)
+    for program in ("src/none.c", "lib/read.c"):
+        assert trace(where, function="login", program=program)["error"]["code"] == "PROGRAM_NOT_FOUND"
+    for wrong in ({"function": "login", "program": ""}, {"function": "login", "program": 3}, {"at": "src/login.c:2", "program": "src/server.c"}):
+        assert trace(where, **wrong)["error"]["code"] == "INVALID_ARGUMENTS"
+
+
+def test_the_next_page_stays_in_the_program(tmp_path):
+    where = project(tmp_path / "app", PROGRAMS)
+    first = result(where, name="clients", kinds="all", limit=1, program="src/server.c")
+    cursor = first["page"]["next_cursor"]
+    assert result(where, name="clients", kinds="all", limit=1, program="src/server.c", cursor=cursor)["program"] == "src/server.c"
+    assert trace(where, name="clients", kinds="all", limit=1, cursor=cursor)["error"]["code"] == "INVALID_CURSOR"
+
+
 def test_a_path_starts_at_main_and_not_at_what_calls_it(tmp_path):
     where = project(tmp_path / "app", {"app.c": (
         "static int run(void) { return 1; }\nint main(void) { return run(); }\n"

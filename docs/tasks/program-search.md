@@ -134,7 +134,7 @@ commit, the file and the line.
 | From | To | Because |
 |---|---|---|
 | Function in a program | Function in source, and back | The same name, and strings, calls or numbers in common |
-| Function that Ghidra calls `FUN_...` | Function in source, and back | Rare strings, numbers and calls in common, and who calls it |
+| Function that Ghidra calls `FUN_...` | Function in source, and back | A check such as `assert()` in it that names its file, line or function. Rare strings, numbers and calls in common, and who calls it |
 | Data type | `struct`, `union` or `enum` in source, and back | The same name, and the names of the members |
 | Global | Variable in source, and back | The same name |
 | String in a program | The source or document that has the same text, and back | The text |
@@ -147,6 +147,18 @@ Every link has `because`, which gives the reasons, and one of three levels in `c
 | `strong` | Two independent things agree, such as the name and a string. Or a text of at least 8 characters is the same, and nothing else there has it. Or a document names it and is in the same repository. |
 | `likely` | One thing says so, and nothing else fits as well. |
 | `possible` | Something else fits as well, or something speaks against it. Check it before you use it. |
+
+**Checks name functions.** `assert(x)` and its relatives leave the text `x`, the file, the line and often the function's name in a
+program, also without debug symbols. If the source in the index has that check at that line, the link can be `strong`. If the line is
+more than a few lines away, the source is another version, and the link is at most `likely`. Some projects leave no function name, and
+another version can have the same check in another function. So then the line counts only if the checks before and behind it are on the
+lines of this source too. Otherwise such a check gives `possible`.
+
+**Small functions disappear in others.** The compiler can build a function into the ones that call it, with its checks and
+texts, and the linker can then remove the function itself. So a link is only sure if the search finds a reason against those callers: they have their names
+in the program, their own checks or texts are in another function of it, or a function calls this one that would not call them. Otherwise the link
+is `possible`, and `because` says why. Only callers that are compiled together with it count: those in its own file or in one that
+includes it, and all of them if the program shows signs of link-time optimization.
 
 A function without a name also gets the documents that name its likely source.
 Such a link has `through`, and is only as sure as its weakest step. The place of a
@@ -163,13 +175,20 @@ Links are worked out when you ask, so they always fit what the index holds now.
 They do not prove that a program was built from the commit in the index. If
 the two differ in age, names still match while lines and strings can differ.
 
-How well this works, measured on Redis 7.2.4 without debug symbols: built so that
-it keeps the names of its public functions, 506 functions have no name. 115 of them
-got a likely source, and 98 of those were right. Another 100 have the right function among
-up to three possible ones. In a program without any names, only functions with unusual
-strings or numbers, or next to such a function, get a likely source: 196 of 1,571 on Redis,
-and 178 of those were right. So read a likely source before you rely on it.
-A wrong one is often a function that the compiler built into this one, or one next to it.
+How well this works was measured on eight programs without any names, built from Mosquitto (two ways), libuv (two ways), jq,
+Redis, libevent and lighttpd, with 3,553 functions whose real source is known:
+
+| Links to the program's own repository | Right | Wrong |
+|---|---|---|
+| `strong` | 123 | 0 |
+| `likely` | 341 | 0 |
+
+So most functions of such a program, about six in seven, have no sure link. Many have the right one among
+up to three possible ones. It depends on the program: of Mosquitto's broker, which has many checks, 26% have a sure link, and
+of libuv without its checks 3%. In one more case a `likely` link led to a repository that the program does not come from.
+With the source of another release in the index, such as Redis 7.0.0 for a program from 7.2.4, two of 651 sure links in ten
+comparisons were wrong, both `likely`.
+These programs were also used to improve the rules, so expect some wrong ones in others.
 
 ## Use it from a dashboard
 
