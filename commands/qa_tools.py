@@ -4680,7 +4680,7 @@ def replay_cases(
             + (" (this is no proof that a bug is fixed)" if not_reproduced_count else ""),
             *([f"- Did not finish in {timeout_seconds} s: {timeout_count}"] if timeout_count else []),
             *([f"- Could not be run: {env_error_count - timeout_count}"] if env_error_count > timeout_count else []),
-            *([f"- Output shortened: that of {cut_count} input{'s' if cut_count > 1 else ''}. The start and the end are kept, {max_output_mb} MB of each output. "
+            *([f"- Output shortened: of {cut_count} input{'s' if cut_count > 1 else ''}, only the start and the end are kept, {max_output_mb} MB of each output. "
                "`--max-output-mb` changes this"] if (cut_count := replay_result["output_cut_count"]) else []),
             *(["- Compared with the baseline: "
                + ", ".join(f"{count} {name}" for name, count in comparison_counts.items() if count)]

@@ -30,7 +30,7 @@ FACTS = {
     "Seeds in/out": "Inputs", "Edges reached": "Edges", "Full rounds through the inputs": "Rounds", "Stability": "Stable",
     "Last new input": "New find", "Runtime errors that did not stop the campaign": "Errors",
     "Inputs": None, "Crashed again": None, "Did not crash this time": None, "Did not finish in": None, "Could not be run": None,
-    "Compared with the baseline": "Baseline",
+    "Output shortened": "Output", "Compared with the baseline": "Baseline",
     "Parse status": None, "Sanitizer": "Tool", "Crash type": None, "Signal": "Signal", "Top frame": "Place", "Stack hash": None,
     "Dedup hash": None, "Crash key": "Key", "Reports in the log": "Reports", "Reproduction": "Rerun", "Debugger": "gdb",
     "Debugger top frame": None, "Confidence": "Trust",

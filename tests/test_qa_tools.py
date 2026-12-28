@@ -2083,7 +2083,7 @@ def test_a_replay_keeps_the_start_and_the_end_of_a_long_output(tmp_path):
     # What fits stays as it was written.
     assert (tmp_path / "raw/case-0001.stderr.log").read_text() == "short\n" and quiet["output_cut"] == []
     assert (result["output_cut_count"], result["max_output_mb"], status) == (1, 20, "success")
-    assert "- Output shortened: that of 1 input. " in (tmp_path / "rep/replay-summary.md").read_text()
+    assert "- Output shortened: of 1 input, only the start and the end are kept" in (tmp_path / "rep/replay-summary.md").read_text()
     assert [(one["code"], one["count"]) for one in job_answers.replay_gaps(result)] == [("OUTPUT_SHORTENED", 1)]
 
 
