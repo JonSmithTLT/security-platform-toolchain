@@ -267,7 +267,8 @@
               "required": [
                 "check",
                 "passed",
-                "text"
+                "text",
+                "left_out"
               ],
               "properties": {
                 "check": {
@@ -287,6 +288,13 @@
                 },
                 "text": {
                   "type": "string"
+                },
+                "left_out": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Lists of changes, such as ChangeLog. The commit fits only without its part for them, so that was left out. The build had them as they were."
                 }
               }
             }

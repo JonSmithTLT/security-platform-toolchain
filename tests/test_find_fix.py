@@ -604,6 +604,146 @@ def test_only_versions(lab):
     assert (bug["verdict"], bug["commit"]) == ("gone", None)
 
 
+def with_notes(lab, name, *, code="return n < 4 ? table[n] : 0;", old=True):
+    """Each commit adds to a list of changes, so that no commit fits there on another version."""
+    lab.git("tag", "-d", "v1")
+    lab.commit("Notes", "v1", **({name: "* Start\n"} if old else {}))
+    lab.commit("Beside it", **{name: "* Beside it\n* Start\n"})
+    lab.case("header", HEADER)
+    (lab.repo / name).write_text("* Check the header\n* Beside it\n* Start\n")
+    fix = lab.change("Check the header", HEADER, code)
+    lab.commit("Last", "v2", **{name: "* Last\n* Check the header\n* Beside it\n* Start\n"})
+    return fix
+
+
+@pytest.mark.parametrize("name, old", [("ChangeLog", True), ("docs/NEWS.md", True), ("CHANGES", False)])
+def test_a_list_of_changes_does_not_keep_a_fix_from_being_added(lab, name, old):
+    fix = with_notes(lab, name, old=old)
+    # The build sees the list as the version has it.
+    build = lab.folder / "build.sh"
+    build.write_text(build.read_text() + f'if [ -e {name} ]; then cat {name}; else echo "no list"; fi\ngit status --short\n')
+    bug = lab.run("--keep-packages")["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"]["commit"]) == ("fixed", fix)
+    assert {one["check"]: (one["passed"], one["left_out"]) for one in bug["checks"]} == {"switch": (True, []), "added": (True, [name]), "place": (True, [])}
+    said = f"Added to v1, it stops the crash. It does not fit there with its part for {name}, so that was left out."
+    assert said in " ".join(lab.screen.split()) and said in (lab.folder / "out/report.md").read_text().replace("\\", "")
+    log, = (lab.folder / "out/versions").glob("*-cherry-pick-*/build.log")
+    assert log.read_text().splitlines() == ["* Start" if old else "no list", "M  parser.c"]
+    # Another input uses the program that is built already, and the answer still says it.
+    count = len(lab.builds())
+    lab.case("body", BODY)
+    bug = next(one for one in lab.run("--keep-packages", code=None)["data"]["bugs"] if one["inputs"] == ["header"])
+    assert [one["left_out"] for one in bug["checks"]] == [[], [name], []] and len(lab.builds()) == count
+
+
+def test_a_list_of_changes_with_a_name_that_is_no_text_is_not_left_out(lab):
+    fix = with_notes(lab, "NEWS")
+    lab.git("tag", "-d", "v2")
+    lab.git("checkout", "-q", "--detach", f"{fix}~1")
+    odd = os.fsencode(lab.repo) + b"/d\xff"
+    os.mkdir(odd)
+    with open(odd + b"/NEWS", "w") as file:
+        file.write("* Another list\n")
+    (lab.repo / "NEWS").write_text("* Check the header\n* Beside it\n* Start\n")
+    lab.change("Check the header", HEADER, "return 0;", "v2")
+    bug = lab.run(code=3)["data"]["bugs"][0]
+    assert checks(bug)["added"] is None and [one["left_out"] for one in bug["checks"]] == [[]] * len(bug["checks"])
+
+
+def fix_that_can_only_be_taken_out(lab):
+    lab.git("tag", "-d", "v1")
+    lab.commit("Notes", "v1", ChangeLog="* Start\n")
+    lab.case("header", HEADER)
+    moved = HEADER + "\n    /* the size */"
+    lab.change("Write about the size", HEADER, moved)
+    (lab.repo / "ChangeLog").write_text("* Check the header\n* Start\n")
+    fix = lab.change("Check the header", moved, "return 0;")
+    lab.commit("Last", "v2", ChangeLog="* Last\n* Check the header\n* Start\n")
+    return fix
+
+
+def test_a_fix_can_be_taken_out_although_the_list_of_changes_went_on(lab):
+    fix = fix_that_can_only_be_taken_out(lab)
+    bug = lab.run()["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"]["commit"]) == ("fixed", fix)
+    assert {one["check"]: (one["passed"], one["left_out"]) for one in bug["checks"]} == {
+        "switch": (True, []), "added": (None, []), "removed": (True, ["ChangeLog"]), "place": (True, [])}
+
+
+def test_any_other_file_that_does_not_fit_keeps_a_fix_from_being_added(lab):
+    with_notes(lab, "changes.h")
+    bug = lab.run(code=3)["data"]["bugs"][0]
+    assert bug["verdict"] == "stopped" and [one["left_out"] for one in bug["checks"]] == [[]] * 4
+    assert checks(bug) == {"switch": True, "added": None, "removed": None, "place": True}
+
+
+def test_a_fix_that_moves_the_list_of_changes_leaves_it_where_it_was(lab):
+    fix = with_notes(lab, "NEWS")
+    # The same history, but the fix gives the list a new name too.
+    lab.git("tag", "-d", "v2")
+    lab.git("checkout", "-q", "--detach", f"{fix}~1")
+    lab.git("mv", "NEWS", "NEWS.md")
+    (lab.repo / "NEWS.md").write_text("* Check the header\n* Beside it\n* Start\n")
+    fix = lab.change("Check the header", HEADER, "return 0;", "v2")
+    build = lab.folder / "build.sh"
+    build.write_text(build.read_text() + "cat NEWS* | wc -l; ls NEWS*\n")
+    bug = lab.run()["data"]["bugs"][0]
+    assert (bug["verdict"], bug["commit"]["commit"], bug["checks"][1]["left_out"]) == ("fixed", fix, ["NEWS", "NEWS.md"])
+    log, = (lab.folder / "out/versions").glob("*-cherry-pick-*/build.log")
+    assert log.read_text().split() == ["1", "NEWS"]
+
+
+def test_a_submodule_with_the_name_of_a_list_is_not_left_out(lab):
+    library = lab.folder / "library"
+    library.mkdir()
+    lab.git("init", "-q", "-b", "main", repo=library)
+    lab.commit("Library", repo=library, lib_c=SOURCE)
+    lab.git("submodule", "--quiet", "add", str(library), "changes")
+    lab.git("tag", "-d", "v1")
+    lab.commit("Use the library", "v1", parser_c=None)
+    for title, text, tag in (("Go on", SOURCE + "/* more */\n", None), ("Fix", SOURCE.replace(HEADER, "return 0;"), "v2")):
+        lab.commit(title, repo=library, lib_c=text)
+        lab.git("fetch", "-q", repo=lab.repo / "changes")
+        lab.git("checkout", "-q", "origin/main", repo=lab.repo / "changes")
+        lab.commit(title, tag)
+    lab.case("header", HEADER)
+    bug = lab.run(code=3)["data"]["bugs"][0]
+    assert bug["verdict"] == "stopped" and checks(bug)["added"] is None and [one["left_out"] for one in bug["checks"]] == [[]] * len(bug["checks"])
+
+
+def test_a_conflict_about_a_moved_folder_is_not_set_aside(lab):
+    """Git names no file for this one."""
+    lab.git("tag", "-d", "v1")
+    texts = {letter: "".join(f"int {letter}{number};\n" for number in range(20)) for letter in "ab"}
+    lab.commit("Two folders", "v1", ChangeLog="* Start\n", e__a_c=texts["a"], h__b_c=texts["b"])
+    lab.commit("One folder", ChangeLog="* One folder\n* Start\n", e__a_c=None, h__b_c=None, d__a_c=texts["a"], d__b_c=texts["b"])
+    (lab.repo / "d/new.c").write_text("int new;\n")
+    (lab.repo / "ChangeLog").write_text("* Check the header\n* One folder\n* Start\n")
+    lab.change("Check the header", HEADER, "return 0;", "v2")
+    lab.case("header", HEADER)
+    bug = lab.run(code=3)["data"]["bugs"][0]
+    assert checks(bug)["added"] is None and [one["left_out"] for one in bug["checks"]] == [[]] * len(bug["checks"])
+
+
+def test_a_result_of_an_older_version_that_gave_up_at_a_list_of_changes_is_not_kept(lab):
+    """What failed at the old version is tried again in any case, so this looks at the newest one."""
+    fix_that_can_only_be_taken_out(lab)
+    data = lab.run()["data"]
+    kept, = (lab.folder / "out/versions").glob("*-revert-*/result-*.json")
+    old = json.loads(kept.read_text())
+    del old["left_out"]
+    kept.write_text(json.dumps({**old, "turns": [], "problem": "CONFLICT"}))
+    assert lab.run()["data"] == data
+
+
+@pytest.mark.parametrize("name, wanted", [
+    ("ChangeLog", True), ("CHANGELOG.md", True), ("CHANGES", True), ("Changes.rst", True), ("NEWS", True), ("ChangeLog.old", True),
+    ("ChangeLog.2023", True), ("ChangeLog-2023", True), ("HISTORY.md", True), ("NEWS-1.2.md", True), ("changes.c", False), ("news.h", False), ("history.py", False),
+    ("changelog.json", False), ("CHANGES.in", False), ("newsletter", False), ("README", False), ("changelog.c.txt", False)])
+def test_what_counts_as_a_list_of_changes(name, wanted):
+    assert bool(MODULE["NOTES"].fullmatch(name)) is wanted
+
+
 @pytest.mark.parametrize("first", range(12))
 @pytest.mark.parametrize("unknown", [(), (3,), (0, 1, 2), (5, 6, 7, 8), tuple(range(11))])
 def test_search_finds_the_neighbors_or_a_range_around_them(first, unknown):
