@@ -99,8 +99,7 @@
   },
   "x-spt-package-groups": {
     "frontend-package-offline": [
-      "pnpm",
-      "corepack"
+      "pnpm"
     ],
     "frontend-core": [
       "react",
@@ -214,11 +213,6 @@
       "prettier",
       "@types/node",
       "vite-tsconfig-paths"
-    ],
-    "frontend-heavy-optional": [
-      "elkjs",
-      "monaco-editor",
-      "shiki"
     ]
   }
 }

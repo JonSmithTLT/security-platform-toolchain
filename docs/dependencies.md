@@ -25,6 +25,9 @@ and everything else. A wildcard in the manifest can still admit a major
 release, which comes as its own PR. The CI Python group also combines minor
 and patch updates.
 
+After a change of the frontend lock or the search lock, run `python3.12 scripts/package_guides.py --write`. It writes the new
+versions into the [package](tasks/frontend-choose-packages.md) [guides](tasks/python-packages.md). The unit tests fail until then.
+
 Dependabot ignores one platform move, which needs its own planned change:
 Rocky Linux 9 or later for the images on Rocky Linux 8.
 
