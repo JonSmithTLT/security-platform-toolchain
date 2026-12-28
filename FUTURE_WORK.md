@@ -26,7 +26,7 @@ before it is built. The order after 2.4 can change.
 | Release | It is done when |
 |---|---|
 | 2.1 | A page built with the frontend image alone draws a graph with no line through a box, shows and compares C code, and lets a person edit a note that stays Markdown |
-| 2.2 | When an answer exists and SPT's search does not show it, the answer says why, and how to narrow the question |
+| 2.2 | When the answer is in the index, a search shows it, or says why it may be missing and what would find it |
 | 2.3 | An agent with SPT answers questions about a program at least as well as one with the plain GhidraMCP server |
 | 2.4 | A question about a function also finds the PDF page and the Confluence page that describe it |
 | 2.5 | One SQLite file holds a whole Ghidra export, and every reader uses it |

@@ -323,6 +323,8 @@ Write a short plan before the work starts. A release with only fixes needs no pl
 - The pull requests of every requirement are merged, or the requirement is moved to a later release in writing.
 - The branch has all fixes from `main`, and its last checks are green.
 - From now on only fixes go in. After a fix, repeat the checks of the parts that it touches.
+- The next release can start now, on [its own branch](architecture/repository.md#which-branch-a-change-goes-to) from
+  this commit. Only one release is built at a time. If a test finds something serious, the new one waits.
 
 **Write it down**
 
