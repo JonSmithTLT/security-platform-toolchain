@@ -177,7 +177,8 @@ def everything(session, tool, arguments, most=3000):
             new = [reply["data"]]
         # Unfinished work without a cursor gives all rows again.
         found = new if reply["data"].get("unfinished") and "cursor" not in (reply["next"] or {}) else found + new
-        gaps |= set(reply["gaps"])
+        # How much one page did in its time depends on the machine. It is a gap only if no next page goes on with the work.
+        gaps |= set(reply["gaps"]) - ({"TIME_BUDGET"} if reply["next"] else set())
         if reply["error"]:
             return found, gaps, reply["error"]
         if reply["next"] and pages >= most:

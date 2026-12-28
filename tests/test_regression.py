@@ -186,6 +186,19 @@ def test_an_answer_with_too_many_pages_is_no_answer(monkeypatch):
         ghidra.everything(Session(), "functions", {"offset": 0}, most=5)
 
 
+@pytest.mark.parametrize(("last", "gaps"), [([], {"CUT"}), (["TIME_BUDGET"], {"CUT", "TIME_BUDGET"})])
+def test_a_page_that_ran_out_of_time_is_a_gap_only_at_the_end(monkeypatch, last, gaps):
+    pages = [{"status": "ok", "error": None, "gaps": ["CUT", "TIME_BUDGET"], "data": {"rows": [1]}, "next": {"cursor": "a"}},
+             {"status": "ok", "error": None, "gaps": last, "data": {"rows": [2]}, "next": None}]
+    monkeypatch.setattr(job, "answer", lambda reply: reply)
+
+    class Session:
+        def call(self, tool, arguments):
+            return pages.pop(0)
+
+    assert ghidra.everything(Session(), "field_accesses", {}) == ([1, 2], gaps, None)
+
+
 def test_codes_for_gaps_are_an_answer_since_2_0(tmp_path):
     kit = regress.Kit(argparse.Namespace(version="2.0", tag="2.0", keep=None), tmp_path, tmp_path, None)
     kit.gaps("trace", {"B", "A"})
