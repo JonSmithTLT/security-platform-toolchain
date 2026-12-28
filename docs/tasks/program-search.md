@@ -105,10 +105,10 @@ be read with `field`, a long one in parts. For the next page, send the arguments
 | `NOT_JUDGED` | Only in the evidence: the record lacks what is needed to judge its C |
 
 A search that finds nothing is `empty` only if none of these stands in the way, and `unknown`
-otherwise. Search cuts no files of unknown kinds into records, but it knows their words, also those in binary data. So a repository
-with such files gives `empty` if none of them has a word that you asked for. PDF, Office files, archives and other packed data
+otherwise. Search cuts no files of unknown kinds into records, but it knows their words. Of binary data it knows the runs of three or more ASCII characters. So a repository
+with such files gives `empty` if none of them has a word that you asked for. PDF, Office files, archives and other packed data except keys
 stand in the way, unless you ask for a `kind` of source. So does a document of an unknown kind that changed in the last ten
-minutes. Of pictures, sound, fonts, and hidden files in the documents folder only the name counts. With a large program, `unknown` is the usual answer. Search in one `collection` or `kind`, and only what belongs to it counts. With the full name of a
+minutes. Of pictures, sound, fonts and hidden files in the documents folder only the name counts. With a large program, `unknown` is the usual answer. Search in one `collection` or `kind`, and only what belongs to it counts. With the full name of a
 collection, the question is about it as it is in the index: an export that is not finished could be a newer one of the same
 program, and is not named then. With a part of a name, everything counts that has this part in its name, and
 every export whose program cannot be read.

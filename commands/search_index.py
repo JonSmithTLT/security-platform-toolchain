@@ -745,10 +745,10 @@ def _add_unread(db, program, others, peek, progress):
         words, numbers, closed = _camel(place.rstrip("/").rpartition("/")[2]), "", others[place] != NAME_ONLY
         if raw is not None:
             with contextlib.suppress(_Late), _limited(FILE_SECONDS):
-                if (text := search_text.seen(raw)) is not None:
-                    found = {(-1 if text[max(0, match.start() - 1):match.start()] == "-" else 1) * search_text.value_of(match[1]) for match in search_text.NUMBER.finditer(text)}
-                    numbers = " ".join(map(_number, sorted(found | {abs(value) for value in found})))
-                    words, closed = f"{words}\n{_camel(text)}", False
+                text, whole = search_text.seen(raw)
+                found = {(-1 if text[max(0, match.start() - 1):match.start()] == "-" else 1) * search_text.value_of(match[1]) for match in search_text.NUMBER.finditer(text)}
+                numbers = " ".join(map(_number, sorted(found | {abs(value) for value in found})))
+                words, closed = f"{words}\n{_camel(text)}", not whole and Path(place).suffix.lower() not in search_text.HARMLESS
         db.execute("INSERT INTO unread VALUES (?, ?, ?, ?, ?, ?)", (_clean(words).lower(), numbers, program, place, others[place], int(closed)))
     return [place for place, in db.execute("SELECT path FROM unread WHERE program = ? AND closed ORDER BY path", (program,))]
 

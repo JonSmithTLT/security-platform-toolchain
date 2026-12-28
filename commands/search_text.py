@@ -27,16 +27,19 @@ NAMES = {"makefile": "code", "gnumakefile": "code", "dockerfile": "code", "cmake
          "changelog": "document", "changes": "document", "news": "document", "install": "document", "todo": "document",
          "hacking": "document", "contributing": "document"}
 # Pictures, sound, film and fonts. No search for words is about them.
-WORDLESS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".tif", ".tiff", ".pbm", ".pgm", ".ppm", ".pnm", ".g3", ".g4", ".jp2", ".avif", ".heic", ".psd", ".mp3", ".wav", ".ogg", ".flac", ".mp4", ".webm", ".avi",
+WORDLESS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".tif", ".tiff", ".pbm", ".pgm", ".ppm", ".pnm", ".jp2", ".avif", ".heic", ".psd", ".mp3", ".wav", ".ogg", ".flac", ".mp4", ".webm", ".avi",
             ".mov", ".mkv", ".ttf", ".otf", ".woff", ".woff2", ".eot"}
+# Fax pictures (or grammars for a parser), keys and signatures. If they look packed, no text is hidden in them.
+HARMLESS = {".g3", ".g4", ".snk", ".der", ".p12", ".pfx", ".jks", ".sig"}
 # How PDF, Office files, archives and packages begin. They can hold text that nobody sees without opening them.
 CLOSED = (b"PK\x03\x04", b"\xd0\xcf\x11\xe0", b"\x1f\x8b", b"\x1f\x9d", b"BZh", b"\xfd7zXZ", b"\x5d\x00\x00", b"7z\xbc\xaf", b"Rar!", b"\x28\xb5\x2f\xfd",
           b"\x04\x22\x4d\x18", b"MSCF", b"!<arch>\ndebian", b"\xed\xab\xee\xdb")
 # Packed or encrypted data hardly gets smaller. Text and most other data does.
-WINDOW = 1 << 10
+WINDOW, LEAST = 1 << 10, 128
 PACKED = 0.9
+LETTERS = re.compile(rb"[\t\n\r\x20-\x7e]")
 # Text in binary data, with one or two bytes for each letter.
-PRINTED = re.compile(rb"[\x20-\x7e]{4,}|(?:\0[\x20-\x7e]){4,}|(?:[\x20-\x7e]\0){4,}")
+PRINTED = re.compile(rb"[\x20-\x7e]{3,}|(?:\0[\x20-\x7e]){3,}|(?:[\x20-\x7e]\0){3,}")
 # What a new declaration can begin with.
 BEGINNING = {"static", "inline", "extern", "void", "int", "char", "unsigned", "signed", "long", "short", "float", "double", "struct", "union",
              "enum", "const", "volatile", "bool", "_Bool", "size_t", "ssize_t", "register"}
@@ -84,20 +87,30 @@ def kind_of(path):
     return None
 
 
+def _packed(part):
+    """Whether this part looks packed or encrypted. A short text gets no smaller either, but it has letters."""
+    if len(part) < LEAST or len(part) < WINDOW and len(LETTERS.findall(part)) > len(part) / 2:
+        return False
+    press = zlib.compressobj(1, wbits=-15)
+    return len(press.compress(part)) + len(press.flush()) > PACKED * len(part)
+
+
 def seen(raw):
-    """The text in a file of an unknown kind, also in the middle of binary data. None if only another program can open it."""
+    """The text in a file of an unknown kind, also in the middle of binary data, and whether that can be all of it. If not, only
+    another program can open the file or a part of it."""
     if raw.startswith(CLOSED) or b"%PDF-" in raw[:1024]:
-        return None
+        return "", False
     if not raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        with contextlib.suppress(UnicodeDecodeError):
-            if b"\0" not in raw:
+        # A few zeros in a text do not make it something else. Many are the other half of each letter.
+        if raw.count(0) <= len(raw) / 10:
+            with contextlib.suppress(UnicodeDecodeError):
                 raw.decode()
-                return decode(raw)
-        windows = (raw[at:at + WINDOW] for at in range(0, len(raw), WINDOW))
-        if any(len(part) == WINDOW and len(zlib.compress(part, 1)) > PACKED * len(part) for part in windows):
-            return None
-    text = decode(raw)
-    return "\n".join(run.replace(b"\0", b"").decode() for run in PRINTED.findall(raw)) if text is None else text
+                return decode(raw.replace(b"\0", b"\n")), True
+        whole = not any(_packed(raw[at:at + WINDOW]) for at in range(0, len(raw), WINDOW))
+        if b"\0" in raw:
+            return "\n".join(run.replace(b"\0", b"").decode() for run in PRINTED.findall(raw)), whole
+        return decode(raw), whole
+    return decode(raw), True
 
 
 def decode(raw):
