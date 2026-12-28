@@ -174,6 +174,7 @@ public class SptRepairSwitches extends GhidraScript {
         tooLong = false;
         // Half of the time, so that the decompiler gets its turn too.
         proof.limit(Math.max(1, seconds() / 2));
+        spare = seconds() * 1_000_000_000L / 8;
         proof.forget();
         Map<Instruction, SptSwitchProof.Cases> found = new HashMap<>();
         for (int round = 0; round < ROUNDS && !settled; round++) {
@@ -232,6 +233,29 @@ public class SptRepairSwitches extends GhidraScript {
         }
     }
 
+    // The nanoseconds that single() can still take in this function.
+    long spare;
+
+    /** The one case that is ever used, or null. This has its own time, so that no other switch is left out for it. */
+    SptSwitchProof.Cases single(SptSwitchProof proof, Instruction jump, Function function) throws CancelledException {
+        if (spare <= 0) {
+            return null;
+        }
+        long end = proof.ends, from = System.nanoTime();
+        proof.ends = from + spare;
+        try {
+            return proof.single(jump, function);
+        }
+        catch (SptSwitchProof.Late | StackOverflowError tooMuch) {
+            return null;
+        }
+        finally {
+            long took = System.nanoTime() - from;
+            spare -= took;
+            proof.ends = end + took;
+        }
+    }
+
     /**
      * Add the cases that can be proved, where Ghidra has none or not all. Whether there were any. `found` gets the proofs, and
      * the jumps that are in it are not looked at.
@@ -239,22 +263,27 @@ public class SptRepairSwitches extends GhidraScript {
     boolean prove(SptSwitchProof proof, Function function, Map<Instruction, SptSwitchProof.Cases> found) throws Exception {
         boolean changed = false;
         for (Instruction jump : SptSwitchProof.jumps(currentProgram, function)) {
-            SptSwitchProof.Cases cases = null;
+            SptSwitchProof.Cases cases = null, only = null;
             try {
                 cases = tooLong || found.containsKey(jump) ? null : proof.prove(jump, function);
+                if (cases != null && cases.places.size() > 1 && jump.getFlows().length < 2) {
+                    // Ghidra has no cases, or one. If only one is ever used, the others would make the C worse.
+                    only = single(proof, jump, function);
+                }
             }
             catch (SptSwitchProof.Late | StackOverflowError tooMuch) {
                 // The decompiler can still find some.
                 tooLong = true;
             }
             if (cases != null) {
-                found.put(jump, cases);
+                found.put(jump, only == null ? cases : only);
             }
             Set<Address> had = new HashSet<>(List.of(jump.getFlows()));
             Set<Address> places = cases == null ? Set.of() : SptSwitchProof.addresses(jump, cases.places.values());
             // Without a check the table can be shorter than the number can get, if the program never has the other numbers. So that
             // proves only what is there.
-            if (places.isEmpty() || !cases.checked || had.containsAll(places) || !allowed(function, jump, places)) {
+            Set<Address> used = only == null ? places : SptSwitchProof.addresses(jump, only.places.values());
+            if (places.isEmpty() || !cases.checked || had.containsAll(used) || !allowed(function, jump, places)) {
                 continue;
             }
             SptSwitchProof.Table table = proof.table(cases, false);
@@ -268,7 +297,7 @@ public class SptRepairSwitches extends GhidraScript {
                     currentProgram.getReferenceManager().delete(old);
                 }
             }
-            add(jump, places);
+            add(jump, used);
             changed = true;
         }
         if (changed) {

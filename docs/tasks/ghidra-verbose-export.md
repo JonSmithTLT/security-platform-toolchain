@@ -284,8 +284,13 @@ long the table is. In expat 2.5.0, built with GCC 8.5 like a package of Rocky Li
 finds 11 of 470 switches by itself, and the export finds all 470. In ten other C programs it finds 429 of 430,
 and none of the cases was wrong.
 
+If every way to a jump leads to the same case, the function gets only that one. The
+rest of the table is never used there, and Ghidra can give it no numbers. It gets the whole table if the
+proof takes too long or if another jump of the function is still open.
+
 **The cases in the C:** the export compares the C with the proved cases. If one is missing or
-has another number, it gives the tables to the decompiler and takes that C if it is better. Ghidra
+has another number, it gives the tables to the decompiler and takes that C if it is better. It is
+not if Ghidra writes `Bad switch case` in it, where it knows no number. Ghidra
 then writes `Could not find normalized switch variable to match jumptable` above such a switch.
 The code of the cases is there then, but their numbers can be positions in the table. So the
 export compares the numbers with the instructions. It lists the switch as wrong if they
@@ -294,7 +299,7 @@ function, `decompiled` says what is still open:
 
 | In `decompiled` | It has the address of each switch | Reason for the C |
 |---|---|---|
-| `wrong_switches` | that the C does not have right as far as the export can tell: a proved case is missing, has another number or one that can't be compared, or Ghidra shows only one case of a table. It can still be right, for example if Ghidra writes the last case as `default` | `wrong_switch`, and the C counts as `partial` |
+| `wrong_switches` | that the C does not have right as far as the export can tell: a proved case is missing, has another number or one that can't be compared, or Ghidra shows only one case of a table and nothing proves that the others are never used. It can still be right, for example if Ghidra writes the last case as `default` | `wrong_switch`, and the C counts as `partial` |
 | `unproved_switches` | that Ghidra has, but whose cases nothing proves for sure, for example because another jump of the function is still open. They can be right | `unproved_switch`, a note that changes no grade |
 
 The case numbers can all differ by the same number from those in the source, if the C has
@@ -424,7 +429,8 @@ jq -c 'select(.path == "net.backup.port") | [.function_name, .access_kind, .meth
 `possible` is true when this is one of several places that the pointer
 can have, or when the code does not show which field it is. It is also
 true for a write that seems to put back the value that was there, when no
-instruction stores there but the function has an address in that global.
+instruction stores there but the function has an address in that global, and
+for a read whose value only goes back there, when no instruction loads it.
 `others` is true when the pointer can also have a place that is not known or not in a
 global, such as a local variable or new memory. In a path, `[*]` is an
 element that the code chooses. `offset` and `width` are the bytes of the

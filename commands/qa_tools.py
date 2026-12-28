@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import ctypes
 import hashlib
+import io
 import itertools
 import json
 import math
@@ -41,6 +43,10 @@ NO_LIMIT = 0
 # A campaign of days must not fill the disk with what the target prints.
 MAX_TARGET_LOG_BYTES = 512 * 1024 * 1024
 KEPT_LOG_BYTES = 16 * 1024 * 1024
+# What a replay keeps of each output of the target. A crash report is read from the first 16 MiB and the last one, so the
+# least that a job can keep has both.
+DEFAULT_MAX_OUTPUT_MB = 20
+LEAST_OUTPUT_MB = 18
 LOG_TRIMMED = b"[SPT: the start of this log was left out, because the log grew too large]"
 AFL_LOG_THINNED = b"[SPT: AFL++ repeats its status line several times a second. This log has one for each minute, and all other lines]"
 # A status line, such as "[*] Fuzzing test case #7 (9 total, ..., run_time=0:01:02:03, ...", with the time without its
@@ -271,6 +277,11 @@ def check_max_allocation(max_allocation_mb: int) -> None:
         raise QAToolError("BAD_MAX_ALLOCATION", f"--max-allocation-mb must be between 0 and {MAX_ALLOCATION_MB_LIMIT}")
 
 
+def check_max_output(max_output_mb: int) -> None:
+    if max_output_mb and max_output_mb < LEAST_OUTPUT_MB:
+        raise QAToolError("BAD_MAX_OUTPUT", f"--max-output-mb must be 0, which keeps everything, or at least {LEAST_OUTPUT_MB}")
+
+
 def hash_regular_file(path: Path) -> str:
     """Compute SHA-256 of a regular non-symlink file in chunks."""
     if path.is_symlink():
@@ -440,6 +451,10 @@ class RunStopped(Exception):
     """Raised by the waiting callback of run_bounded when the job was asked to end. It ends the program that runs."""
 
 
+def _open_to_append(path: Path) -> io.FileIO:
+    return io.FileIO(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND | os.O_CLOEXEC, 0o666), "wb")
+
+
 def run_bounded(
     cmd: list[str],
     *,
@@ -461,8 +476,9 @@ def run_bounded(
     stdout_path.parent.mkdir(parents=True, exist_ok=True)
     if stderr_path is not None:
         stderr_path.parent.mkdir(parents=True, exist_ok=True)
-    with stdout_path.open("wb") as out_fh, (
-        stderr_path.open("wb") if stderr_path is not None else contextlib.nullcontext(subprocess.STDOUT)
+    # For appending, so that a process that is left over goes on at the end, also if the file was cut.
+    with _open_to_append(stdout_path) as out_fh, (
+        _open_to_append(stderr_path) if stderr_path is not None else contextlib.nullcontext(subprocess.STDOUT)
     ) as err_fh, subprocess.Popen(
         cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out_fh, stderr=err_fh, start_new_session=own_group
     ) as proc:
@@ -1023,6 +1039,42 @@ def trim_log(path: Path, max_bytes: int = MAX_TARGET_LOG_BYTES) -> None:
             log.write(LOG_TRIMMED + b"\n" + end)
     except OSError:
         pass  # the campaign goes on
+
+
+def _kept_parts(max_bytes: int) -> tuple[int, int]:
+    """How much of the start and of the end of an output is kept: most of it from the start, and all that a crash report is read from."""
+    tail = min(max_bytes // 8, max(1 << 20, max_bytes - (16 << 20)))
+    return max_bytes - tail, tail
+
+
+def free_middle(path: Path, max_bytes: int) -> None:
+    """Give back the disk space of what cut_output will leave out of an output that a program still writes.
+
+    The file keeps its length, and what is left of it its place, so the program and its readers notice nothing. Where the
+    file system can't do this, the space comes back when the program has ended."""
+    head, tail = _kept_parts(max_bytes)
+    with contextlib.suppress(OSError, AttributeError), path.open("r+b") as log:
+        size = os.fstat(log.fileno()).st_size
+        if os.fstat(log.fileno()).st_blocks * 512 > 2 * max_bytes:
+            # 3: FALLOC_FL_KEEP_SIZE and FALLOC_FL_PUNCH_HOLE
+            ctypes.CDLL(None).fallocate(log.fileno(), 3, ctypes.c_int64(head), ctypes.c_int64(size - tail - head))
+
+
+def cut_output(path: Path, max_bytes: int) -> int | None:
+    """Keep only the start and the end of an output that is larger than max_bytes, with a line between them that says so.
+
+    Returns how many bytes the program wrote if some of them are gone now."""
+    size = path.stat().st_size
+    if size <= max_bytes:
+        return None
+    head, tail = _kept_parts(max_bytes)
+    with path.open("r+b") as log:
+        log.seek(size - tail)
+        end = log.read()
+        log.seek(head)
+        log.write(f"\n[SPT left out {size - head - tail} bytes here. --max-output-mb says how much is kept]\n".encode() + end)
+        log.truncate()
+    return size
 
 
 def thin_afl_log(path: Path) -> None:
@@ -3470,6 +3522,7 @@ def _debugger_backtrace(
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
     max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
+    max_output_mb: int = 0,
 ) -> dict[str, Any]:
     """Run the crashing input once under gdb and keep the backtrace where the target stopped.
 
@@ -3508,7 +3561,8 @@ def _debugger_backtrace(
         )
         try:
             rc, timed_out, _sig, cancelled = run_managed(
-                cmd, cwd=work_dir, env=env, timeout=timeout, stdout_path=run_log, cancel_event=cancel_event
+                cmd, cwd=work_dir, env=env, timeout=timeout, stdout_path=run_log, cancel_event=cancel_event,
+                heartbeat_cb=(lambda _seconds: free_middle(run_log, max_output_mb << 20)) if max_output_mb else None, heartbeat_interval=1.0,
             )
         except OSError as exc:
             result.update(status="execution_error", detail=str(exc))
@@ -4161,6 +4215,7 @@ def _replayed_crash(
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
     max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
+    max_output_mb: int = 0,
     cancel_event: threading.Event | None = None,
 ) -> tuple[dict[str, Any], bool, list[str]]:
     """(the reports in the output of a crashed case, whether they explain the signal, gdb's stack if gdb ran)."""
@@ -4178,7 +4233,7 @@ def _replayed_crash(
         # UBSan can have ended the program at its own report. The log does not say so, but the stack under gdb does.
         debugger = _debugger_backtrace(
             target, case, err_log.with_suffix(".gdb.log"), timeout=timeout, target_args=target_args,
-            library_dir=library_dir, max_allocation_mb=max_allocation_mb, cancel_event=cancel_event,
+            library_dir=library_dir, max_allocation_mb=max_allocation_mb, max_output_mb=max_output_mb, cancel_event=cancel_event,
         )
         frames = debugger["frames"]
         if crash_report.sanitizer_ended(frames):
@@ -4210,6 +4265,7 @@ def replay_cases(
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
     max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
+    max_output_mb: int = DEFAULT_MAX_OUTPUT_MB,
     raw_dir: Path,
     evidence_dir: Path,
     normalized_dir: Path,
@@ -4226,6 +4282,7 @@ def replay_cases(
     compared with the earlier one of the same input, and an input that no longer crashes runs FIX_RUNS times.
     keep_going lets the program go on after an error of AddressSanitizer, if its build can. control_path is an input that must end with exit code 0, or the job ends before the first case.
     change_path is a diff of the change: then inputs of each bug run once more under gdb, to see whether the changed lines ran.
+    max_output_mb is how much of each output of the target stays on the disk for each input, or 0 for all of it.
     findings, if given, gets the findings of the crashes.
     A set cancel_event ends the job, and the run on the input then, which gives no result. progress, if given, tells a person what happens, and
     heartbeat a program.
@@ -4238,6 +4295,7 @@ def replay_cases(
         raise QAToolError("TARGET_NOT_EXECUTABLE", f"Replay target is not executable: {target_path}")
     check_timeout(timeout_seconds, least=1)
     check_max_allocation(max_allocation_mb)
+    check_max_output(max_output_mb)
 
     raw_dir.mkdir(parents=True, exist_ok=True)
     evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -4271,6 +4329,7 @@ def replay_cases(
             "timeout_count": 0,
             "environment_error_count": 0,
             "not_run_count": 0,
+            "output_cut_count": 0,
             "results": [],
         }
         write_json(normalized_dir / "replay-result.json", empty_result)
@@ -4304,8 +4363,19 @@ def replay_cases(
             heartbeat.emit(state="running", elapsed_seconds=round(elapsed, 2), inputs_done=len(results),
                            inputs_total=len(cases), reproduced_count=crashed)
 
+    writes: list[Path] = []  # the outputs of the program that runs
+    cut: dict[str | None, list[dict[str, Any]]] = {}  # by input, and None for the control
+
+    def _cut_outputs(name: str | None, logs: Iterable[Path]) -> None:
+        for log in logs if max_output_mb else ():
+            size = cut_output(log, max_output_mb << 20)
+            if size is not None:
+                cut.setdefault(name, []).append({"file": f"raw/{log.name}", "size_bytes": size, "kept_bytes": log.stat().st_size})
+
     def _while_it_runs() -> None:
         _say_progress()
+        for log in writes if max_output_mb else ():
+            free_middle(log, max_output_mb << 20)
         if cancel_event is not None and cancel_event.is_set():
             raise RunStopped
 
@@ -4321,12 +4391,16 @@ def replay_cases(
             },
         )
         if control_path is not None:
-            with contextlib.suppress(RunStopped):  # then the loop below ends too
-                _check_control(
-                    [*(["valgrind", "--error-exitcode=99"] if use_valgrind else []),
-                     *target_command(str(target_path), target_args, str(control_path))],
-                    control_path, cwd=work_dir, env=env, timeout=timeout_seconds, raw_dir=raw_dir, waiting=_while_it_runs,
-                )
+            writes[:] = raw_dir / "control.stdout.log", raw_dir / "control.stderr.log"
+            try:
+                with contextlib.suppress(RunStopped):  # then the loop below ends too
+                    _check_control(
+                        [*(["valgrind", "--error-exitcode=99"] if use_valgrind else []),
+                         *target_command(str(target_path), target_args, str(control_path))],
+                        control_path, cwd=work_dir, env=env, timeout=timeout_seconds, raw_dir=raw_dir, waiting=_while_it_runs,
+                    )
+            finally:
+                _cut_outputs(None, sorted(raw_dir.glob("control.*.log")))
         for idx, case in enumerate(cases, 1):
             if cancel_event is not None and cancel_event.is_set():
                 break
@@ -4341,6 +4415,7 @@ def replay_cases(
 
             out_log = raw_dir / f"case-{idx:04d}.stdout.log"
             err_log = raw_dir / f"case-{idx:04d}.stderr.log"
+            writes[:] = out_log, err_log
             sizes = [0]
 
             def _time_up(log: Path = err_log, sizes: list[int] = sizes) -> None:
@@ -4377,6 +4452,7 @@ def replay_cases(
                         "crash_key": None,
                         **_compare_case(earlier.get(input_sha, []), "environment_error", "execution_error", {}),
                         "runs": run,
+                        "output_cut": [],
                         "status": "environment_error",
                         "outcome_reason": "execution_error",
                     }
@@ -4418,6 +4494,7 @@ def replay_cases(
                 if case_status != "not_reproduced":
                     break
             if ended:
+                _cut_outputs(rel_name, writes)
                 break
             if could_not_run:
                 continue
@@ -4446,7 +4523,7 @@ def replay_cases(
                 shutil.copyfile(case, evidence_dir / f"{idx:04d}-{safe_filename(case.name)}")
                 crash, explained, frames = _replayed_crash(
                     target_path, case, sig, program, out_log, err_log, timeout=timeout_seconds, target_args=target_args,
-                    library_dir=library_dir, max_allocation_mb=max_allocation_mb, cancel_event=cancel_event,
+                    library_dir=library_dir, max_allocation_mb=max_allocation_mb, max_output_mb=max_output_mb, cancel_event=cancel_event,
                 )
                 if unended:
                     last_line = max(event["line"] for event in before["events"])
@@ -4479,6 +4556,8 @@ def replay_cases(
             # Without a crash, the reports are of errors that did not end the program.
             comparison = _compare_case(earlier.get(input_sha, []), case_status, reason, compared if case_status == "still_repro" else {})
 
+            # Everything that reads the outputs has read them now, and gdb can have written one more.
+            _cut_outputs(rel_name, sorted(raw_dir.glob(f"case-{idx:04d}.*.log")))
             print(
                 f"replay [{idx}/{len(cases)}] {rel_name}: status={case_status} exit={rc} "
                 f"timeout={timed_out} reason={reason} comparison={comparison['comparison']}",
@@ -4499,6 +4578,7 @@ def replay_cases(
                 **compared,
                 **comparison,
                 "runs": run,
+                "output_cut": cut.setdefault(rel_name, []),
                 "status": case_status,
                 "outcome_reason": reason,
             }
@@ -4549,10 +4629,14 @@ def replay_cases(
         def watch(case: Path, change: dict[str, Any], exit_code: int | None, number: int) -> dict[str, Any]:
             if not gdb:
                 return {"answer": "not_known", "why": "gdb was not found", "ran": []}
-            return _watch_run(
-                target_path, case, change, exit_code, gdb=gdb, timeout=timeout_seconds + CHANGE_EXTRA_SECONDS, target_args=target_args,
-                library_dir=library_dir, limit_env=limit_env, answer=raw_dir / f"changed-{number:04d}.json", waiting=_while_it_runs,
-                keep_going=keep_going)
+            answer = raw_dir / f"changed-{number:04d}.json"
+            writes[:] = [answer.with_suffix(".log")]
+            try:
+                return _watch_run(
+                    target_path, case, change, exit_code, gdb=gdb, timeout=timeout_seconds + CHANGE_EXTRA_SECONDS, target_args=target_args,
+                    library_dir=library_dir, limit_env=limit_env, answer=answer, waiting=_while_it_runs, keep_going=keep_going)
+            finally:
+                _cut_outputs(case.relative_to(cases_dir).as_posix(), [log for log in writes if log.exists()])
 
         if not _watch_change(check, results, change, change_path, cases_dir, watch, log_stream):
             cancelled = True
@@ -4569,6 +4653,9 @@ def replay_cases(
         "environment_error_count": env_error_count,
         "not_run_count": len(cases) - len(results),
         "max_allocation_mb": max_allocation_mb if limit_env else None,
+        "max_output_mb": max_output_mb or None,
+        "output_cut_count": sum(1 for logs in cut.values() if logs),
+        "control_output_cut": cut.get(None, []),
         "baseline": None if baseline_path is None else {
             "file": baseline_path.name, "sha256": hash_regular_file(baseline_path), "input_count": len(earlier),
         },
@@ -4593,6 +4680,8 @@ def replay_cases(
             + (" (this is no proof that a bug is fixed)" if not_reproduced_count else ""),
             *([f"- Did not finish in {timeout_seconds} s: {timeout_count}"] if timeout_count else []),
             *([f"- Could not be run: {env_error_count - timeout_count}"] if env_error_count > timeout_count else []),
+            *([f"- Output shortened: of {cut_count} input{'s' if cut_count > 1 else ''}, only the start and the end are kept, {max_output_mb} MB of each output. "
+               "`--max-output-mb` changes this"] if (cut_count := replay_result["output_cut_count"]) else []),
             *(["- Compared with the baseline: "
                + ", ".join(f"{count} {name}" for name, count in comparison_counts.items() if count)]
               if baseline_path is not None else []),

@@ -18,7 +18,7 @@
       ]
     },
     "job-output": {
-      "version": 8,
+      "version": 9,
       "title": "Shared file job support only (select a task to run)",
       "requires": {
         "reporting": 6
@@ -33,10 +33,10 @@
       ]
     },
     "report-convert": {
-      "version": 11,
+      "version": 12,
       "title": "Convert saved tool reports to JSON and SARIF",
       "requires": {
-        "job-output": 8
+        "job-output": 9
       },
       "guide": "docs/tasks/file-conversion.md",
       "module": "commands/file_jobs/convert.py",
@@ -49,10 +49,10 @@
       ]
     },
     "source-diff": {
-      "version": 8,
+      "version": 9,
       "title": "Compare local commits, a worktree or a source-only folder",
       "requires": {
-        "job-output": 8
+        "job-output": 9
       },
       "guide": "docs/tasks/file-diff.md",
       "module": "commands/file_jobs/diff.py",
@@ -64,10 +64,10 @@
       ]
     },
     "report-directory": {
-      "version": 18,
+      "version": 19,
       "title": "Check a report, a complete job or a smoke fixture",
       "requires": {
-        "job-output": 8
+        "job-output": 9
       },
       "guide": "docs/tasks/file-validation.md",
       "module": "commands/file_jobs/validate.py",
@@ -107,10 +107,10 @@
       ]
     },
     "file-inventory": {
-      "version": 8,
+      "version": 9,
       "title": "Record and verify file sets, sizes and hashes",
       "requires": {
-        "job-output": 8
+        "job-output": 9
       },
       "guide": "docs/tasks/file-inventory.md",
       "module": "commands/file_jobs/inventory.py",

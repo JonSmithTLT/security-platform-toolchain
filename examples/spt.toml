@@ -49,6 +49,10 @@
 # is reported (default: 1024). 0 is no limit
 # max-allocation-mb = 1024
 
+# How much of what the target prints for one input is kept, for each of its two outputs: the start
+# and the end (default: 20, at least 18). 0 keeps everything
+# max-output-mb = 20
+
 
 # --- Explaining one crash: qa-native triage-log ---
 [triage-log]

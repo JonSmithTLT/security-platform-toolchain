@@ -101,13 +101,19 @@ jq -es '[.[] | select(.access_kind == "write" and .possible) | "\(.function_name
     and (any(. == "one_of_two made->count") | not)' \
     "$work/out/saved/derived/pointer_access-00001.jsonl" > /dev/null
 echo "saved: new memory, an argument and a struct in main have the name of the pointer"
+# writes-made is from before unlinks.
 for name in writes writes-made; do
-    jq -es '[.[] | select(.global_name == "g" and (.access_kind | IN("write", "rmw")))
+    jq -es --arg name "$name" '(if $name == "writes" then [["unlinks", 16, false], ["unlinks", 24, false]] else [] end) as $more
+        | [.[] | select(.global_name == "g" and (.access_kind | IN("write", "rmw")))
         | [.function_name, (if .offset >= 32 then "name" else .offset end), .possible]] | unique
-        == [["names", "name", false], ["restores", 0, false], ["writes_back", 8, false], ["writes_in_a_loop", 0, false]]' \
+        == ([["names", "name", false], ["restores", 0, false], ["writes_back", 8, false], ["writes_in_a_loop", 0, false]] + $more | sort)' \
+        "$work/out/$name/derived/global_access-00001.jsonl" > /dev/null
+    jq -es --arg name "$name" '[.[] | select(.global_name == "g" and (.access_kind | IN("read", "rmw"))) | [.function_name, .offset, .possible]] | unique
+        == ([["only_reads", 8, false], ["only_reads", 16, false], ["restores", 0, false], ["restores", 16, false], ["writes_back", 8, false]]
+            + if $name == "writes" then [["unlinks", 16, false]] else [] end | sort)' \
         "$work/out/$name/derived/global_access-00001.jsonl" > /dev/null
 done
-echo "writes: only the functions that write a field are listed as writing it"
+echo "writes: only the functions that write or read a field are listed as doing it"
 jq -es '[.[] | select(.offset < 0 and (.others | not)) | [.function_name, .offset, .possible]] | sort
     == [["one_before", -4, false], ["set_flag", -4, false]]' \
     "$work/out/traps-32/derived/pointer_access-00001.jsonl" > /dev/null

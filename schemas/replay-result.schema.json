@@ -10,6 +10,16 @@
     "status": { "type": "string", "enum": ["not_reproduced", "fixed", "still_repro", "flaky", "environment_error", "mixed"], "description": "not_reproduced: no input crashed this time, which is no proof that a bug is fixed. Older jobs called it fixed." },
     "cancelled": { "type": "boolean", "description": "The job was stopped before it ran every input." },
     "max_allocation_mb": { "type": ["integer", "null"], "description": "The most memory that the target could ask for at once. null without a limit, also if the target has no AddressSanitizer." },
+    "max_output_mb": {
+      "type": ["integer", "null"],
+      "description": "How much of each output of the target is kept for one input. null keeps everything."
+    },
+    "output_cut_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many inputs have an output_cut, and the control input counts too if it has one."
+    },
+    "control_output_cut": { "type": "array", "description": "As output_cut of an input, for the control input." },
     "baseline": {
       "type": ["object", "null"],
       "description": "The file of the earlier job that the crashes were compared with, or null.",
@@ -141,6 +151,19 @@
             }
           },
           "reports_omitted": { "type": "integer", "minimum": 0, "description": "How many reports of this run are not in reports." },
+          "output_cut": {
+            "type": "array",
+            "description": "The outputs of this input of which only the start and the end are kept. Empty if everything is.",
+            "items": {
+              "type": "object",
+              "required": ["file", "size_bytes", "kept_bytes"],
+              "properties": {
+                "file": {"type": "string"},
+                "size_bytes": {"type": "integer", "minimum": 0, "description": "How much the program wrote."},
+                "kept_bytes": {"type": "integer", "minimum": 0}
+              }
+            }
+          },
           "comparison": {
             "type": "string",
             "enum": ["same", "changed", "not_comparable", "not_reproduced", "no_baseline"],
