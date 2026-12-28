@@ -328,7 +328,7 @@ def _manifest(source, scope, coverage, deadline, wanted=None, large=None, limits
     `wanted` tells from a file's name in bytes whether to read it. The others do not count toward the size limits.
     With a list for `large`, a file over the size limit goes there instead of ending the call. With a list for
     `links` in `coverage`, each symbolic link goes there in the same form. Its path is in bytes, and its size is None
-    if its blob is missing.
+    if its blob is missing. With a list for `others`, so does each file that is not `wanted`. No limit was checked for those.
     """
     limits = limits or Limits(MAX_ENTRIES, MAX_TREE, MAX_BYTES, MAX_BLOB)
     with _view(source.store, source.commit, deadline) as (directory, env):
@@ -356,6 +356,9 @@ def _manifest(source, scope, coverage, deadline, wanted=None, large=None, limits
             coverage["links"].append((source, name, oid, int(size) if size.isdigit() else None))
         if wanted is not None and not wanted(raw):
             skipped["unwanted"] = skipped.get("unwanted", 0) + 1
+            if "others" in coverage and mode != b"120000":
+                name = os.fsencode(source.path) + b"/" + raw if source.path else raw
+                coverage["others"].append((source, name, oid, int(size) if size.isdigit() else None))
             continue
         if mode == b"120000":
             skipped["symlink"] += 1
@@ -399,7 +402,7 @@ def _submodule(source, raw, oid, scope, asked, coverage, deadline, wanted, large
     commit = oid.decode("ascii")
     # Work on a copy, because a submodule that is over a limit must leave no counts behind.
     trial = {**coverage, "skipped": dict(coverage["skipped"]), "submodules": list(coverage.get("submodules", [])),
-             "entries": coverage["entries"] - 1, **({"links": list(coverage["links"])} if "links" in coverage else {})}
+             "entries": coverage["entries"] - 1, **{key: list(coverage[key]) for key in ("links", "others") if key in coverage}}
     record = dict(path=path, commit=commit, searched=True)
     trial["submodules"].append(record)
     reason = "unavailable"

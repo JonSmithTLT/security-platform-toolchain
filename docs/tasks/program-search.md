@@ -77,7 +77,9 @@ What a query finds:
 | `0x101120` | The record at this address, or the function around it. Write a short address with `0x` |
 
 Every word must match. If no record has them all, records with some of them
-come back, and `matched` says `any_word`. `collection`, `kind` and `field` narrow a
+come back, and `matched` says `any_word`. If some have every word, only those are shown. With three words or
+more, `nearly` then says on the last page how many others lack just one word, and which one. Search again without it to see
+them. `collection`, `kind` and `field` narrow a
 search. A field that is not in the answer is named in `omitted` and can
 be read with `field`, a long one in parts. For the next page, send the arguments in `next`.
 
@@ -90,7 +92,8 @@ be read with `field`, a long one in parts. For the next page, send the arguments
 | `IMPORT_FAILED`, `EXPORT_REFUSED` | An export was not used, because it is damaged, has nothing to search, or the index has more of that program |
 | `EXPORT_UNFINISHED`, `EXPORT_UNREADABLE`, `EXPORT_TOO_DEEP`, `REPOSITORY_NOT_READABLE`, `PROJECTS_UNAVAILABLE`, `TOO_MANY_FOLDERS` | Something in the folders cannot be indexed |
 | `COLLECTION_NOT_WHOLE` | Something of a collection is missing, such as functions that Ghidra did not finish or a file that is too large |
-| `COLLECTION_IN_DOUBT` | A collection has files of kinds that search does not read, such as PDF, or code that can't be trusted in full |
+| `COLLECTION_IN_DOUBT` | A collection has files that nobody could look into, such as PDF, archives and damaged files, or code that can't be trusted in full. In `collection_status` it stands for every file of a kind that search does not read |
+| `FILES_NOT_READ` | Files of other kinds, such as `config.h.in`, have the words in their name or text, or a word that no record has. `at` names up to five. Open them yourself |
 | `FOLDER_MISSING`, `FOLDER_SILENT`, `LOOK_FAILED`, `INDEXER_DOWN`, `INDEXER_STUCK`, `LAST_LOOK_OLD`, `JOBS_UNAVAILABLE` | The server has a problem. The index can be old |
 | `TOO_MANY_HITS` | More records match than the pages can list, so narrow the search |
 | `FUNCTION_NOT_DETECTED` | The program has a function at this address that Ghidra did not find |
@@ -102,8 +105,10 @@ be read with `field`, a long one in parts. For the next page, send the arguments
 | `NOT_JUDGED` | Only in the evidence: the record lacks what is needed to judge its C |
 
 A search that finds nothing is `empty` only if none of these stands in the way, and `unknown`
-otherwise. With a repository that has pictures, or a large program, `unknown` is
-the usual answer. Search in one `collection` or `kind`, and only what belongs to it counts. With the full name of a
+otherwise. Search cuts no files of unknown kinds into records, but it knows their words. Of binary data it knows the runs of three or more ASCII characters. So a repository
+with such files gives `empty` if none of them has a word that you asked for. PDF, Office files, archives and other packed data except keys
+stand in the way, unless you ask for a `kind` of source. So does a document of an unknown kind that changed in the last ten
+minutes. Of pictures, sound, fonts and hidden files in the documents folder only the name counts. With a large program, `unknown` is the usual answer. Search in one `collection` or `kind`, and only what belongs to it counts. With the full name of a
 collection, the question is about it as it is in the index: an export that is not finished could be a newer one of the same
 program, and is not named then. With a part of a name, everything counts that has this part in its name, and
 every export whose program cannot be read.

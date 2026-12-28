@@ -46,6 +46,8 @@ VERSION = 2
 SEARCH_SECONDS = 15
 # Links are an addition. A search shows its hits without them rather than late.
 LINK_SECONDS = 4
+# So are the notes on what a search left out.
+NOTE_SECONDS = 4
 FILE_SECONDS = 20
 WRITE_SECONDS = 60
 MIN_FREE = 1 << 20
@@ -55,6 +57,13 @@ MAX_LIMIT = 50
 MAX_OFFSET = 10_000
 MAX_NAMES = 1_000
 MAX_WORD = 200
+MAX_UNREAD = 5
+UNREAD_LATE = ("Search does not read files of every kind. Whether one of the others has the words took too long to find out. Name a collection "
+               "or use rarer words.")
+NEARLY_LATE = ("The hits have every word. Whether other records have all words but one took too long to find out. Search again without one of the "
+               "words to see.")
+# Of two words, a record with one of them has not most of them.
+MIN_NEARLY = 3
 MAX_RECORD = 256 << 20
 PAGE_CHARS = 40_000
 LINE_CHARS = 200
@@ -129,6 +138,13 @@ CREATE INDEX span_first ON span (first, last, record);
 CREATE TABLE doubt (program INTEGER NOT NULL, key TEXT NOT NULL, found TEXT NOT NULL, PRIMARY KEY (program, key)) WITHOUT ROWID;
 CREATE VIRTUAL TABLE words USING fts5(name, signature, comment, string, number, code, content='', tokenize='unicode61');
 """
+
+
+# The name and the words of each file that search does not read. A search then knows whether one of them matters. `closed` are those
+# that nobody could look into. In place of a digest, two of these words say why a file has no text here.
+NAME_ONLY, CLOSED = "name only", "closed"
+UNREAD = ("CREATE VIRTUAL TABLE IF NOT EXISTS unread USING fts5(words, number, program UNINDEXED, path UNINDEXED, digest UNINDEXED, "
+          "closed UNINDEXED, tokenize='unicode61')")
 
 
 class Problem(Exception):
@@ -274,6 +290,7 @@ def opened(path, *, write=False):
                     for statement in TABLES.split(";\n"):
                         db.execute(statement)
                     db.execute(f"PRAGMA user_version = {VERSION}")
+                db.execute(UNREAD)
         else:
             db.execute("PRAGMA query_only = ON")
         require(_version(db) == VERSION, "INDEX_UPGRADING" if 0 < _version(db) < VERSION else "INDEX_UNAVAILABLE")
@@ -716,6 +733,26 @@ def _add_file(db, program, name, place, digest, raw, documents):
     return added
 
 
+def _add_unread(db, program, others, peek, progress):
+    """Note the words of the files that search does not read. Return those that nobody could look into."""
+    known = {place: (number, digest) for number, place, digest in db.execute("SELECT rowid, path, digest FROM unread WHERE program = ?", (program,))}
+    db.executemany("DELETE FROM unread WHERE rowid = ?", [(number,) for place, (number, digest) in known.items() if others.get(place) != digest])
+    new = [place for place in others if place not in known or known[place][1] != others[place]]
+    plain = [place for place in new if others[place] in (NAME_ONLY, CLOSED)]
+    for done, (place, raw) in enumerate(itertools.chain(((place, None) for place in plain), peek([place for place in new if others[place] not in (NAME_ONLY, CLOSED)]))):
+        if done % 50 == 0:
+            progress(done)
+        words, numbers, closed = _camel(place.rstrip("/").rpartition("/")[2]), "", others[place] != NAME_ONLY
+        if raw is not None:
+            with contextlib.suppress(_Late), _limited(FILE_SECONDS):
+                text, whole = search_text.seen(raw)
+                found = {(-1 if text[max(0, match.start() - 1):match.start()] == "-" else 1) * search_text.value_of(match[1]) for match in search_text.NUMBER.finditer(text)}
+                numbers = " ".join(map(_number, sorted(found | {abs(value) for value in found})))
+                words, closed = f"{words}\n{_camel(text)}", not whole and Path(place).suffix.lower() not in search_text.HARMLESS
+        db.execute("INSERT INTO unread VALUES (?, ?, ?, ?, ?, ?)", (_clean(words).lower(), numbers, program, place, others[place], int(closed)))
+    return [place for place, in db.execute("SELECT path FROM unread WHERE program = ? AND closed ORDER BY path", (program,))]
+
+
 def files_check(listed, missing):
     """Say what a repository or folder really gave, in the form of the check of an export."""
     count = {key: missing.get(key, 0) for key in ("not_understood_count", "too_large_count", "unreadable_count", "unreadable_names",
@@ -736,10 +773,11 @@ def files_check(listed, missing):
             "findings": findings}
 
 
-def add_files(path, details, digest, listed, read, progress=lambda done: None):
+def add_files(path, details, digest, listed, read, progress=lambda done: None, others=None, peek=None):
     """Add or update a repository or folder. Only files that changed are read.
 
-    `listed` maps each path to the digest of the file, and `read(paths)` yields (path, bytes) for some of them.
+    `listed` maps each path to the digest of the file, and `read(paths)` yields (path, bytes) for some of them. `others` and
+    `peek` are the same for files of other kinds. They give no records, and the index only notes their words.
     """
     name = details["collection"]
     with opened(path, write=True) as db, transaction(db):
@@ -762,6 +800,8 @@ def add_files(path, details, digest, listed, read, progress=lambda done: None):
         left_out = db.execute("SELECT path, problem FROM file WHERE program = ? AND problem IS NOT NULL ORDER BY path", (number,)).fetchall()
         details["missing"] = dict(details["missing"], not_understood=[f"{place}: {problem}" for place, problem in left_out[:20]],
                                   not_understood_count=len(left_out))
+        closed = _add_unread(db, number, others or {}, peek or read, progress)
+        details["missing"] |= {"closed": closed[:20], "closed_count": len(closed)}
         details["check"] = files_check(len(listed), details["missing"])
         counts = dict(db.execute("SELECT kind, count(*) FROM record WHERE program = ? GROUP BY kind", (number,)))
         db.execute("UPDATE program SET manifest = ?, details = ? WHERE id = ?",
@@ -779,6 +819,7 @@ def remove(path, name):
         for number in numbers:
             _forget(db, db.execute("SELECT id, body FROM record WHERE id = ?", (number,)).fetchall())
         db.execute("DELETE FROM file WHERE program = ?", row)
+        db.execute("DELETE FROM unread WHERE program = ?", row)
         db.execute("DELETE FROM doubt WHERE program = ?", row)
         db.execute("DELETE FROM program WHERE id = ?", row)
         db.execute("UPDATE state SET generation = generation + 1")
@@ -786,6 +827,14 @@ def remove(path, name):
 
 
 # --- Read ---
+
+def bears(row, kind, more):
+    """Whether what a search did not read of this collection can matter to its answer. The files whose words the index noted are
+    not meant: the search looks at them itself. With `more`, there are hits on another page."""
+    if row["type"] == "program" or row["check"]["verdict"] != "doubts" or "closed_count" not in row["missing"]:
+        return True   # An older version indexed it if the number of closed files is not there.
+    return row["missing"]["closed_count"] > 0 and not more and kind in (None, search_text.DOCUMENT)
+
 
 def collections(path):
     """List what is indexed, from which revision or commit, and what each one is missing."""
@@ -890,6 +939,48 @@ def _excerpts(record, terms, fields):
     return [row for *_, row in sorted(found, key=lambda item: item[:3])[:LINES]]
 
 
+def _in_unread(db, terms, program, found, lost):
+    """The files that search does not read but that have these words, or one of the words that are `lost`, because no record has
+    them. If nothing was `found`, a single word counts also as a part of a longer one."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'unread'").fetchone() is None:
+        return None
+    where, values = ("", ()) if program is None else (" AND unread.program = ?", (program,))
+    asked = [("unread MATCH ?", " AND ".join(expression for _, expression, _ in terms), "the words")]
+    if lost and len(terms) > 1:
+        words = ", ".join(text for text, *_ in lost)
+        asked.append(("unread MATCH ?", " OR ".join(expression for _, expression, _ in lost), f"what no record has ({words})" if found else "at least one of the words"))
+    if not found and len(terms) == 1 and len(terms[0][0]) >= 3:
+        asked.append(("instr(lower(unread.words), ?)", terms[0][0].lower(), "the words"))
+    for condition, value, some in asked:
+        rows = db.execute(f"SELECT p.name, unread.path FROM unread JOIN program p ON p.id = unread.program WHERE {condition}{where} ORDER BY p.name, unread.path",
+                          (value, *values)).fetchall()
+        if rows:
+            return {"text": f"Search does not read files of these kinds, but they have {some} in their name or text. Open them to see what they say.",
+                    "count": len(rows), "files": [f"{name.rstrip('/')}/{path}" for name, path in rows[:MAX_UNREAD]]}
+    return None
+
+
+def _has_none(db, expression, field, where, values):
+    """Whether no record has this word."""
+    return db.execute(f"SELECT 1 FROM words JOIN record r ON r.id = words.rowid WHERE words MATCH ?{where} LIMIT 1",
+                      (f"{{{field}}} : ({expression})" if field else expression, *values)).fetchone() is None
+
+
+def _nearly(db, terms, field, where, values):
+    """How many records have all words but one, for each word that keeps some out. A number stops at MAX_NAMES."""
+    found = []
+    for left, (text, expression, _) in enumerate(terms):
+        others = " AND ".join(row[1] for place, row in enumerate(terms) if place != left)
+        asked = f"({others}) NOT {expression}"
+        count, = db.execute(f"SELECT count(*) FROM (SELECT 1 FROM words JOIN record r ON r.id = words.rowid WHERE words MATCH ?{where} LIMIT ?)",
+                            (f"{{{field}}} : ({asked})" if field else asked, *values, MAX_NAMES)).fetchone()
+        if count:
+            found.append({"word": text, "records": count})
+    more = f" A number of {MAX_NAMES:,} means that many or more." if any(row["records"] == MAX_NAMES for row in found) else ""
+    return found and {"text": "The hits have every word. Other records have all words but one and are not shown. To see them, search again without that word." + more,
+                      "without": sorted(found, key=lambda row: row["records"])}
+
+
 def _deadline(db, seconds):
     end = time.monotonic() + seconds
     db.set_progress_handler(lambda: time.monotonic() > end, 20_000)
@@ -981,8 +1072,24 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         more = len(rows) > limit
         # Without the check of the whole program, a hit without a warning says less.
         alone = sorted({hit["collection"] for hit in hits if hit["kind"] == "function" and hit["collection"] in unchecked})
-        absent = _absent(db, terms, values[0] if collection is not None else None) if kind in (None, "function", "program") and field in (None, "name") else []
+        program = values[0] if collection is not None else None
+        # A mention in another kind of file is no function or type, so for these it matters only if nothing was found.
+        looks = kind not in ("program", *KINDS) and (not hits or kind in (None, "source", "source_text", search_text.DOCUMENT))
+        # Pages follow each other, so only the last one ends the list of records with every word.
+        compares = matched == "all_words" and hits and not more and len(terms) >= MIN_NEARLY
+        unread, nearly = {"text": UNREAD_LATE} if looks else None, {"text": NEARLY_LATE} if compares else None
+        _deadline(db, NOTE_SECONDS)
+        try:
+            lost = [row for row in terms if matched == "any_word" and _has_none(db, row[1], field, where, values)] if looks else []
+            unread = looks and _in_unread(db, terms, program, bool(hits), lost)
+            nearly = compares and _nearly(db, terms, field, where, values)
+        except sqlite3.OperationalError as exc:
+            if "interrupted" not in str(exc):
+                raise
+        _deadline(db, SEARCH_SECONDS)
+        absent = _absent(db, terms, program) if kind in (None, "function", "program") and field in (None, "name") else []
         return {"matched": matched, "hits": hits, "links_incomplete": late, **({"not_found_by_ghidra": absent} if absent else {}),
+                **({"files_not_read": unread} if unread else {}), **({"nearly": nearly} if nearly else {}),
                 **({"not_checked": {"collections": alone, "text": NOT_CHECKED["headline"]}} if alone else {}),
                 "next_cursor": f"{generation}-{matched[:3]}-{following}-{question}" if more and following <= MAX_OFFSET else None,
                 "incomplete": cut or more and following > MAX_OFFSET}
