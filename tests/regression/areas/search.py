@@ -62,6 +62,11 @@ def questions_of(kit, exports, wanted, prefix):
                 kit.score(f"{prefix}{row['id']}", [sum(part in top for part in row["right"]), len(row["right"])])
             if "links" in row:
                 kit.score(f"{prefix}{row['id']}, links", [sum(any(part in line for line in lines if "=>" in line) for part in row["links"]), len(row["links"])])
+            if "beside" in row:
+                # What an answer says about records and files that are not among its hits.
+                said = {key: {name: value for name, value in (reply["data"].get(key) or {}).items() if name != "text"} for key in ("nearly", "files_not_read")}
+                kit.fact(f"{prefix}{row['id']}, beside the hits", said, revision=row.get("revision", 1))
+                kit.score(f"{prefix}{row['id']}, beside the hits", [sum(part in short(said) for part in row["beside"]), len(row["beside"])])
             if row.get("open") and hits:
                 record = job.answer(server.ask("evidence", evidence=hits[0]["evidence"]))
                 body = dict(record["data"].get("record") or {})
