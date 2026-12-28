@@ -21,57 +21,60 @@ or a bug is merged into another.
 
 A fault that shows up in real use comes before everything here. Each release has one
 objective, and gets its [requirements and tests](docs/ci.md#plan-and-check-a-release)
-before it is built. The order after 2.3 can change.
+before it is built. The order after 2.4 can change.
 
 | Release | It is done when |
 |---|---|
 | 2.1 | A page built with the frontend image alone draws a graph with no line through a box, shows and compares C code, and lets a person edit a note that stays Markdown |
-| 2.2 | An agent with SPT answers questions about a program at least as well as one with the plain GhidraMCP server |
-| 2.3 | A question about a function also finds the PDF page and the Confluence page that describe it |
-| 2.4 | One SQLite file holds a whole Ghidra export, and every reader uses it |
-| 2.5 | A follow-up question in a chat, also on a new topic, is answered from evidence that fits it, and each piece is shown with a reason |
-| 2.6 | A person opens a page and sees who calls a function, and which fields change on the way. Someone who builds another site can follow it as an example |
-| 2.7 | A capture of valid traffic becomes a protocol campaign without a hand-written script |
-| 2.8 | A site starts, watches and stops any job without running Docker itself |
-| 2.9 | A person sees which bugs are open, what was tested, and what outside input can reach |
-| 2.10 | A Python program is fuzzed, and two different errors count as two |
+| 2.2 | When an answer exists and SPT's search does not show it, the answer says why, and how to narrow the question |
+| 2.3 | An agent with SPT answers questions about a program at least as well as one with the plain GhidraMCP server |
+| 2.4 | A question about a function also finds the PDF page and the Confluence page that describe it |
+| 2.5 | One SQLite file holds a whole Ghidra export, and every reader uses it |
+| 2.6 | A follow-up question in a chat, also on a new topic, is answered from evidence that fits it, and each piece is shown with a reason |
+| 2.7 | A person opens a page and sees who calls a function, and which fields change on the way. Someone who builds another site can follow it as an example |
+| 2.8 | A capture of valid traffic becomes a protocol campaign without a hand-written script |
+| 2.9 | A site starts, watches and stops any job without running Docker itself |
+| 2.10 | A person sees which bugs are open, what was tested, and what outside input can reach |
+| 2.11 | A Python program is fuzzed, and two different errors count as two |
 
 - **2.1, parts for a page.** The [frontend image](docs/images/frontend-node-toolchain.md) gets three more sets of
   packages: ELK to lay out graphs, CodeMirror to show and compare C code, and Tiptap to edit notes. Each comes
   with an example page. An app from 2.0 or 1.0 still installs and builds without internet.
-- **2.2, questions about a program.** A search over instructions, by name and by operand. Today
+- **2.2, a search that says what it left out.** Research on how people and agents miss an answer that the index has
+  comes first, and then the list of requirements. The documents of 2.4 and the chat of 2.6 build on this search.
+- **2.3, questions about a program.** A search over instructions, by name and by operand. Today
   [`find_number`](docs/tasks/ghidra-globals.md#types-and-numbers) finds a number
   in the whole program, and `read_function` finds text in the instructions of
   functions that you name. For anything else you need a full export. Also the stack size of
   each function, tables with their texts and pointers, more functions in one request, less time for the same
   answers, and two programs with the same file name open at once.
-- **2.3, documents.** PDF files with their page numbers, and Confluence pages. Search names what it could not read, such as a scan
+- **2.4, documents.** PDF files with their page numbers, and Confluence pages. Search names what it could not read, such as a scan
   without text.
-- **2.4, one export file.** Every full export writes [one SQLite file](docs/tasks/ghidra-sqlite.md) beside the JSON
+- **2.5, one export file.** Every full export writes [one SQLite file](docs/tasks/ghidra-sqlite.md) beside the JSON
   today, and it is still [experimental](docs/tasks/answers.md#what-stays-the-same). Still to do: the JSON only on
   request, a search server that reads the file instead of keeping a copy, C++ virtual tables, entry points, bookmarks
   and equates, and a promise for the tables.
-- **2.5, a chat for sites.** One package with the conversation and the evidence, for any site. The site keeps its
+- **2.6, a chat for sites.** One package with the conversation and the evidence, for any site. The site keeps its
   own records, sign-in, search and model. For every question an example server searches again and picks what fits, and
   the person can add or drop a piece. A small trial with a real model comes first, and can end in "no".
-- **2.6, a page for programs.** Today every site has to build its own view. First a trial on
+- **2.7, a page for programs.** Today every site has to build its own view. First a trial on
   a large project: store the call graph of the source and its links to the
   program, and measure time, size and right answers. The page also needs a
   sign-in and a fixed address for each function and field. It is built only with the frontend image and its
   packages, so that it is also a working example of a site.
-- **2.7, from a capture to a campaign.** One command takes a capture
+- **2.8, from a capture to a campaign.** One command takes a capture
   and a list of fields, and writes one starting input per message for `qa-native`
   and a draft campaign script for `qa-protocol`. Today a person or an agent writes the script. An
   encrypted capture has to be refused with a reason, and private text in it needs
   a way to be hidden. Also one campaign split over several copies of the server, because jobs side by side
   repeat the same cases today, and a campaign that goes on after an edit that changes no message.
-- **2.8, jobs for a site.** One way to start, watch and stop them, one catalog of jobs, and a record of each run.
-- **2.9, a page for bugs,** for what not to trust, and for the question whether
+- **2.9, jobs for a site.** One way to start, watch and stop them, one catalog of jobs, and a record of each run.
+- **2.10, a page for bugs,** for what not to trust, and for the question whether
   outside input reaches a function. It needs the [finding store](docs/tasks/finding-store.md)
   over HTTP, and the input and the replay command in each record. The project has
   to list where outside input enters. Known crashes that a project accepted also become quiet in the summary of a
   fuzzing run.
-- **2.10, Python programs,** also those that call a C library, with Atheris
+- **2.11, Python programs,** also those that call a C library, with Atheris
   and Hypothesis in the `qa-native` image. First the crash report has to tell Python errors apart: two different
   ones get the same [crash key](docs/tasks/crash-key.md) today, so they count as one bug.
 
