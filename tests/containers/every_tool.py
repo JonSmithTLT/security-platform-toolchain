@@ -139,6 +139,8 @@ class Asked:
         assert body["status"] != "error" and (self.answer or body["status"] == "ok"), (tool, arguments, body)
         missing = {gap["code"] for gap in self.answer["gaps"]} if self.answer else set()
         known = {"COLLECTION_NOT_WHOLE", "COLLECTION_IN_DOUBT"} | ({"NOT_FOLLOWED", "PATHS_NOT_COMPLETE"} if tool == "trace_source" and "path" in arguments else set())
+        if arguments.get("query") == "gitnexus":   # Only a file that is not read has this word.
+            known.add("FILES_NOT_READ")
         assert missing <= known, (tool, arguments, body)
         self.count += 1
         self.used.setdefault(tool, set()).update(_used(arguments))
