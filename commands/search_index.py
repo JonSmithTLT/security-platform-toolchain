@@ -937,14 +937,14 @@ def _in_unread(db, terms, program, found):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'unread'").fetchone() is None:
         return None
     where, values = ("", ()) if program is None else (" AND unread.program = ?", (program,))
-    asked = [("unread MATCH ?", joint.join(expression for _, expression, _ in terms)) for joint in ([" AND "] if found else [" AND ", " OR "])]
+    asked = [("unread MATCH ?", joint.join(expression for _, expression, _ in terms), some)
+             for joint, some in ((" AND ", "the words"), (" OR ", "at least one of the words"))[:1 if found or len(terms) == 1 else 2]]
     if not found and len(terms) == 1 and len(terms[0][0]) >= 3:
-        asked.append(("instr(lower(unread.words), ?)", terms[0][0].lower()))
-    for condition, value in asked:
+        asked.append(("instr(lower(unread.words), ?)", terms[0][0].lower(), "the words"))
+    for condition, value, some in asked:
         rows = db.execute(f"SELECT p.name, unread.path FROM unread JOIN program p ON p.id = unread.program WHERE {condition}{where} ORDER BY p.name, unread.path",
                           (value, *values)).fetchall()
         if rows:
-            some = "at least one of the words" if value.count(" OR ") and condition == "unread MATCH ?" and len(terms) > 1 else "the words"
             return {"text": f"Search does not read files of these kinds, but they have {some}. Open them to see what they say.",
                     "count": len(rows), "files": [f"{name.rstrip('/')}/{path}" for name, path in rows[:MAX_UNREAD]]}
     return None
