@@ -44,7 +44,8 @@ _REGISTERS = {name: number for number, names in enumerate((
     ("RDI", "EDI", "DI", "DIL"), ("RSI", "ESI", "SI", "SIL"), ("RDX", "EDX", "DX", "DL"), ("RCX", "ECX", "CX", "CL"),
     ("R8", "R8D", "R8W", "R8B"), ("R9", "R9D", "R9W", "R9B"))) for name in names}
 _METHODS = ("direct", "global-alias", "type", "alias", "join")
-_KINDS = ("read", "write", "rmw", "addr", "escape")
+# unknown: Ghidra's C names the field, but the p-code does not show where.
+_KINDS = ("read", "write", "rmw", "addr", "escape", "unknown")
 # The widest single access of an instruction.
 _WIDEST = 64
 # How far the start of a struct without a type can be from its field.
@@ -264,6 +265,11 @@ async def _type_users(call, handle, name, field):
         before = len(call.unknown)
         reply = await call.fresh(handle, "find_type_users", {"subject": name}, type_name=name,
                                  timeout_seconds=TYPE_USERS_SECONDS, **({} if field is None else {"field": field}))
+        # Nobody knows which functions a stopped search did not reach.
+        call.unknown[before:] = [
+            {**gap, "subject": f"the search for functions that use {name if field is None else f'{name}.{field}'} stopped after "
+             f"{TYPE_USERS_SECONDS} seconds, and each function that has no row can use it too"}
+            if gap["reason"] == "timed_out" else gap for gap in call.unknown[before:]]
         if reply.value is None:
             return set()
         kept[name, field] = {_entry(item) for item in reply.value["functions"]}, call.unknown[before:]
@@ -274,11 +280,11 @@ async def _type_users(call, handle, name, field):
 
 
 async def _looked_at(call, handle, found):
-    """Return the entries of the functions that can touch the field."""
+    """Return the entries of the functions that can touch the field, and of those whose C names it."""
     field, data, functions = found.field, await _data(call, handle), await call.functions(handle)
     if data is None or functions is None:
-        return []
-    entries = set()
+        return [], set()
+    entries, named = set(), set()
     low = found.address and found.address - _WIDEST
     if found.address is not None and (found.item is None or found.item["type"].startswith("undefined")):
         # Nobody knows where the struct around this address starts. It does not go over other data.
@@ -306,8 +312,10 @@ async def _looked_at(call, handle, found):
     if field.levels:
         owner, last = field.levels[-1][0], re.sub(r"\[[0-9]*\]", "", field.path).rpartition(".")[2]
         # Upstream finds no user of a bit field by its name.
-        entries |= await _type_users(call, handle, owner, None if ":" in field.type else last)
-    return sorted(entries & functions.entries.keys())
+        users = await _type_users(call, handle, owner, None if ":" in field.type else last)
+        entries |= users
+        named = set() if ":" in field.type else users & functions.entries.keys()
+    return sorted(entries & functions.entries.keys()), named
 
 
 async def _instances(call, handle, field):
@@ -353,7 +361,8 @@ class _Rows:
         key = entry, path, method, str(base), more.get("passed_to"), more.get("starts_at"), more.get("possible", False)
         kept = self.rows.setdefault(key, {"entry": entry, "path": path, "method": method, "sites": {}, "kinds": set(), **more})
         kept["kinds"].add(kind)
-        kept["sites"].setdefault(site, set()).add(kind)
+        if site is not None:
+            kept["sites"].setdefault(site, set()).add(kind)
         for name in ("wide", "shares_bytes"):
             # One access to this field alone is enough for the row.
             if name in kept and not more.get(name):
@@ -394,7 +403,8 @@ def _join_kinds(kinds):
 async def _field_rows(call, handle, found, opened, rows):
     """Look for accesses to one field. `opened` is the field with every element of its arrays."""
     field, label = found.field, await call.program(handle)
-    waiting = deque((entry, None) for entry in await _looked_at(call, handle, opened))
+    entries, users = await _looked_at(call, handle, opened)
+    waiting, ended, others = deque((entry, None) for entry in entries), set(), set()
     instances, functions = await _instances(call, handle, field), await call.functions(handle)
     if functions is None:
         return 0
@@ -424,13 +434,15 @@ async def _field_rows(call, handle, found, opened, rows):
             continue
         if entry not in looked and len(looked) == FUNCTIONS:
             call.miss("functions", "match_limit", subject=f"more than {FUNCTIONS} functions", program=label)
+            ended |= users
             break
         done.add(key)
         looked.add(entry)
         code = await _code(call, handle, entry)
+        if code is None and call.unfinished:
+            break
+        ended.add(entry)
         if code is None:
-            if call.unfinished:
-                break
             continue
         bases, still = _Bases(call, handle, entry, passed), _still(code)
 
@@ -490,6 +502,8 @@ async def _field_rows(call, handle, found, opened, rows):
                 return None
             return method, {**marks, "starts_at": f"0x{at:x}" if type(root) is int else _behind_it(at)}
 
+        if not passed and entry in users and found.address is not None and await _elsewhere(bases, types, code, field):
+            others.add(entry)
         for one in code.accesses:
             hit = await touched(one.base, one.offset, one.width, one.varying)
             if hit is None and (hit := await sweeps(one)) is not None and (not passed or hit[0] == "join"):
@@ -549,9 +563,39 @@ async def _field_rows(call, handle, found, opened, rows):
                 rows.add(entry, around, known[0], one.base, one.site, _handed(one, callee), possible=True, **named)
     if found.item is not None and not call.unfinished:
         await _instructions(call, handle, found, looked, rows)
+    # Such as a pointer from an allocator, or a struct in the function's own frame: no base has the type of the struct.
+    # The function must not be left out for that.
+    shown = {one["entry"] for one in rows.rows.values()}
+    for entry in (users & ended) - shown - others:
+        rows.add(entry, field.path, "type", None, None, "unknown", **{"possible": True, **places(field.levels[-1][0])})
+    if ":" in field.type and (left := (ended & set(entries)) - shown):
+        call.miss("accesses", "not_read", program=label, subject=f"{len(left)} functions that were looked at: "
+                  "Ghidra does not say which of them use a bit field")
     _missed(call, label, functions, rows, unclear)
     rows.settle()
     return len(looked)
+
+
+async def _elsewhere(bases, types, code, field):
+    """True if a function uses a field with this name at another place, and nothing in it can be the place of this one.
+
+    So the C can name the field, although the function has nothing to do with the global that was asked about.
+    """
+    name, other = re.sub(r"\[[0-9]*\]", "", field.path).rpartition(".")[2], False
+    for one in (*code.accesses, *code.addresses):
+        if one.base == ("stack",):
+            continue
+        known = await bases.of(one.base)
+        if known is None or one.offset is None:
+            return False
+        if type(known[1]) is str:
+            # C often casts a pointer to a header to the larger struct around it. An access behind the header shows that.
+            inside = types.struct(known[1])
+            if inside is None or not 0 <= one.offset < types.get(inside)[0]["size"]:
+                return False
+        place = await bases.field(one.base, one.offset, one.varying)
+        other = other or place is not None and name in re.sub(r"\[[0-9]*\]", "", place[1].path).split(".")[1:]
+    return other
 
 
 async def _instructions(call, handle, found, looked, rows):
@@ -994,7 +1038,7 @@ async def _field_accesses(call, *, program_id, field=None, function=None, length
                                                            one["entry"], one["path"], one["method"])):
         shown_kind = _join_kinds(one["kinds"])
         kinds[shown_kind] += 1
-        if kind == "read" and shown_kind not in ("read", "rmw") or kind == "write" and shown_kind not in ("write", "rmw"):
+        if kind != "all" and shown_kind not in (kind, "rmw", "unknown"):
             left_out["other_kinds"] += 1
             continue
         user, sites = functions.entries[one["entry"]], sorted(one["sites"])
@@ -1023,8 +1067,9 @@ TOOLS = {
     "field_accesses": Tool(
         "Who reads and writes one field of a global struct, also through pointers and in helpers that get its address. "
         "With function in place of field: every field that this function touches. possible: the pointer can also point "
-        "to the other places in could_be. starts_at: a loop, or a call such as memset, starts at this address, or so many "
-        "bytes behind the pointer, and can go over the field, so check where it ends. For memory behind a saved pointer without a type, give the byte offset: "
+        "to the other places in could_be. kind unknown: Ghidra's C of the function names the field, so read it. starts_at: a loop, or "
+        "a call such as memset, starts at this address, or so many bytes behind the pointer, and can go over the field, so check "
+        "where it ends. For memory behind a saved pointer without a type, give the byte offset: "
         "g_state->0x390. The list can miss accesses through untyped pointers.",
         "field_access", {
             "program_id": HANDLE, "field": _text(

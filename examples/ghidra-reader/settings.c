@@ -3,6 +3,7 @@
    The reader never executes the compiled program. */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 enum mode { MODE_IDLE = 3, MODE_BUSY = 7421 };
 
@@ -16,6 +17,11 @@ struct settings {
     struct endpoint primary;
     struct endpoint backup;
     struct endpoint peers[4];
+};
+
+struct job {
+    uint32_t state;
+    uint32_t owner;
 };
 
 struct settings settings = {
@@ -42,6 +48,13 @@ __attribute__((noinline)) void store(uint32_t *place, uint32_t value) { *place =
 __attribute__((noinline)) uint32_t read_primary(void) { return settings.primary.timeout_ms; }
 
 __attribute__((noinline)) void report(uint32_t code) { printf("settings: backup rejected with code %u\n", code); }
+
+/* In new memory. malloc returns a pointer without a type, and only the C knows that it is a job. */
+struct job *new_job(void) {
+    struct job *job = malloc(sizeof *job);
+    if (job != NULL) job->owner = 5;
+    return job;
+}
 
 int main(void) {
     raise_backup(&settings);

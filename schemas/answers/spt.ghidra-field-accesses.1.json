@@ -79,7 +79,8 @@
                   "write",
                   "rmw",
                   "addr",
-                  "escape"
+                  "escape",
+                  "unknown"
                 ]
               },
               "method": {
@@ -423,7 +424,8 @@
                   "write",
                   "rmw",
                   "addr",
-                  "escape"
+                  "escape",
+                  "unknown"
                 ]
               },
               "method": {

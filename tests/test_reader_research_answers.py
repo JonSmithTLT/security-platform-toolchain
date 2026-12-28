@@ -491,8 +491,25 @@ def test_an_access_outside_the_struct_is_not_sure(monkeypatch, offset, possible)
     async def work(go, lab):
         by_field, by_function = await go("field_accesses", field="node.count"), await go("field_accesses", function="touch")
         wanted = set() if possible == "not listed" else {("read", possible)}
-        assert seen(by_field, "kind", "possible") == seen(by_function, "kind", "possible") == wanted
+        # Ghidra's C names the field in any case.
+        assert seen(by_field, "kind", "possible") == (wanted or {("unknown", True)})
+        assert seen(by_function, "kind", "possible") == wanted
         assert by_function["answer"] == ("found" if wanted else "unknown")
+    session(monkeypatch, work, app=app)
+
+
+@pytest.mark.parametrize(("offset", "wanted"), [("8", {("unknown", True)}), ("4", set())])
+def test_a_pointer_to_a_header_can_be_the_whole_struct(monkeypatch, offset, wanted):
+    app = types(pair([("g_node", 16, "node"), ("g_other", 16, "node")], pointers=[(0x2000, 0x5108, "WRITE")]),
+                header=(8, [(0, 4, "int", "kind"), (4, 4, "int", "length")]))
+    about(app, 0x2000, "touch", "void touch(header * h)", ("h", "header *", "RDI:8"))
+    # The function also writes the field of the other global, which explains the name in the C.
+    body(app, f"00002000 uniq:100:8 = INT_ADD reg:38:8 const:{offset}:8", "00002000 STORE const:1:8 uniq:100:8 const:5:4",
+         "00002000 ram:5108:4 = COPY const:1:4")
+
+    async def work(go, lab):
+        assert seen(await go("field_accesses", field="g_other.count"), "kind", "possible") == {("write", None)}
+        assert seen(await go("field_accesses", field="g_node.count"), "kind", "possible") == wanted
     session(monkeypatch, work, app=app)
 
 
@@ -533,7 +550,7 @@ def test_a_store_that_the_p_code_leaves_out_is_possible(monkeypatch):
     # One instruction with a reference for each.
     ("READ WRITE", ["00002000 reg:0:4 = COPY const:1:4"], {("rmw", True)}),
     ("WRITE READ", ["00002000 reg:0:4 = COPY const:1:4"], {("rmw", True)}),
-    ("DATA", ["00002000 reg:0:4 = COPY const:1:4"], set())])
+    ("DATA", ["00002000 reg:0:4 = COPY const:1:4"], {("unknown", True)})])
 def test_a_read_that_the_p_code_leaves_out_is_listed(monkeypatch, use, code, wanted):
     app = pair([("g_node", 16, "node")], pointers=[(0x2000, 0x5008, one) for one in use.split()])
     monkeypatch.setattr(Typed, "exported", {"0x2000", "0x5008"})
@@ -563,6 +580,7 @@ def test_a_pointer_into_a_table_can_be_any_element(monkeypatch):
 
 def test_an_index_goes_on_into_a_helper(monkeypatch):
     app = pair([("g_nodes", 64, "node[4]")], pointers=[(0x2000, 0x5000, "DATA")])
+    app.users = {}
     about(app, 0x2000, "touch", "void touch(int i)", ("i", "int", "EDI:4"))
     about(app, 0x2100, "other", "void other(void * p)", ("p", "void *", "RDI:8"))
     body(app, "00002000 uniq:80:8 = INT_SEXT reg:38:4", "00002000 uniq:90:8 = INT_MULT uniq:80:8 const:10:8",

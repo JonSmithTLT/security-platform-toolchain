@@ -191,6 +191,52 @@ def test_the_kinds_can_be_filtered_and_the_rest_is_counted(monkeypatch):
     session(monkeypatch, work)
 
 
+def test_no_function_whose_c_names_the_field_is_left_out(monkeypatch):
+    async def work(go, lab):
+        (program,), unknown = lab.programs.values(), 0
+        for key, places in program.users.items():
+            name, field = key.split("|")
+            if not field or not places or name not in program.layouts:
+                continue
+            for place in (f"{name}.{field}", *(path for path in paths() if path.endswith(f".{field}"))):
+                record = await go("field_accesses", field=place)
+                if place.startswith(name) and ":" not in record["searched"][0].get("type", ":"):
+                    assert {f"function:{int(one, 16):08x}" for one in places} <= {row["function_id"] for row in record["rows"]}, place
+                writes = await go("field_accesses", field=place, kind="write")
+                for row in record["rows"]:
+                    if row["kind"] == "unknown":
+                        # It can be a write too.
+                        assert row in writes["rows"]
+                        unknown += 1
+                        assert row["sites"] == [] and row["possible"] and row["method"] == "type"
+                        assert not [one for one in record["rows"] if one is not row and one["function"] == row["function"]]
+        assert unknown
+    session(monkeypatch, work)
+
+
+def test_a_bit_field_says_that_users_can_be_missing(monkeypatch):
+    async def work(go, lab):
+        (program,) = lab.programs.values()
+        width, fields = program.layouts["gs_endpoint"]
+        program.layouts = {**program.layouts, "gs_endpoint": (width, [
+            (at, size, "uint:3" if name == "port" else kind, name) for at, size, kind, name in fields])}
+        record = await go("field_accesses", field="gs_endpoint.port")
+        assert "unknown" not in record["searched"][0]["kinds"]
+        assert [gap for gap in record["unknown"] if "which of them use a bit field" in gap.get("subject", "")]
+    session(monkeypatch, work)
+
+
+def test_a_stopped_search_says_that_any_function_can_be_missing(monkeypatch):
+    async def work(go, lab):
+        whole = lab.answer_find_type_users
+        monkeypatch.setattr(lab, "answer_find_type_users", lambda *args, **more: {**whole(*args, **more), "timed_out": True})
+        for _ in range(2):
+            record = await go("field_accesses", field="gs_endpoint.port")
+            gap, = (gap for gap in record["unknown"] if gap["reason"] == "timed_out")
+            assert "gs_endpoint.port stopped after 20 seconds, and each function that has no row" in gap["subject"]
+    session(monkeypatch, work)
+
+
 def test_what_one_function_touches(monkeypatch):
     async def work(go, lab):
         record = await go("field_accesses", function="gs_apply")

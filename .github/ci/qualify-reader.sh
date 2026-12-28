@@ -665,6 +665,7 @@ calls=$(jq -nc '[
     ["find_type", {program_ids: ["HANDLE"], value: "7421"}],
     ["find_number", {program_id: "HANDLE", value: "60437"}],
     ["read_data", {program_id: "HANDLE", target: "settings"}],
+    ["field_accesses", {program_id: "HANDLE", field: "job.owner"}],
     ["field_accesses", {program_id: "HANDLE", field: "settings.backup.timeout_ms"}]]')
 if ! "${runner[@]}" --user "$operator" -v "$work/settings/project:/project:ro,Z" \
     -v "$work/local_session.py:/run/local_session.py:ro,Z" --entrypoint /opt/reader/bin/python \
@@ -683,6 +684,10 @@ replies = [{"tool": reply["tool"], **reply["answer"]} for reply in json.loads((w
 failed = [(reply["tool"], reply["gaps"], reply["error"]) for reply in replies if reply["status"] not in ("ok", "partial")]
 if failed:
     raise SystemExit(f"Tracing check failed for status: {failed}")
+# Nothing says what malloc returned, so the function is only named.
+first = next(reply["data"]["rows"] for reply in replies if reply["tool"] == "field_accesses")
+if [(row["function"], row["kind"], row["possible"], row["sites"]) for row in first] != [("new_job", "unknown", True, [])]:
+    raise SystemExit(f"Tracing check failed for a field in new memory: {first}")
 found, more = ({reply["tool"]: reply[key] for reply in replies} for key in ("data", "next"))
 symbols = [line.split() for line in (work / "nm.txt").read_text().splitlines()]
 symbols = {row[2]: int(row[0], 16) for row in symbols if len(row) == 3}

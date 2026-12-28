@@ -90,8 +90,10 @@ same as in 1.0, which has candidate `0.12.0-dev.1`.
 | `error` | A `message` on some | Always a `message` and `retry` |
 | A label, type or block of over 1,024 characters in `defined_data`, or such a type of a field in `struct_layout` | The whole answer was refused | The text is cut there, `shortened` in the row has its length and SHA-256, and `gaps` has `TEXT_SHORTENED` |
 | Loops, and library functions such as `memset`, that start before a field and can reach it, in `field_accesses` | Only counted, as `not_read` in `unknown` | Rows with `possible` and `starts_at` |
+| Functions of which only the C shows that they use the field, in `field_accesses` | Left out | Rows with `possible`, the kind `unknown` and no `sites`, also with `kind` as `read` or `write` |
 | A long list inside a row, such as the callers in `read_function` | Cut there, and only its total said so | The gap `LIST_SHORTENED` names it, and `message` says how to get the rest |
 | `unknown` with very many entries | All of them | `data.unknown` has the first 100 of each gap, and `data.unknown_total` counts all |
+| A pointer that can have more than 64 places, in an export | The 64 with the lowest addresses, and `others` | The same, but 2.0 knows more constant texts. They often lie before the variables, so a `possible` row for a variable that 1.0 has can be missing. The rows that are left have `others`. If all 64 are constant texts, a write has no row at all |
 | A tool that does not exist | Only the text `UNKNOWN_TOOL` | An answer with this code |
 | Tools without MCP | Not available | [`/v1/TOOL`](docs/tasks/ghidra-server.md#ask-from-a-program) on the always-running server |
 

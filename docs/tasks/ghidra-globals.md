@@ -55,6 +55,17 @@ Then ask who uses it. For the sample the answer has five rows, in short:
 - `addr`: it passes the address to a function. `passed_to` names it.
 - `escape`: it saves or returns the address. What happens later is not
   followed.
+- `unknown`: Ghidra's C of this function names the field, but the tool can't
+  tell what the function does with it. `sites` is empty, and the row is always
+  `possible`. Read the function with `read_function`. This is so for new memory
+  from `malloc`, for a structure in the function's own frame, and when you ask
+  about a type and the function uses a global. In the sample,
+  `job.owner` gives such a row for `new_job`. These rows also come if you ask
+  only for `read` or `write`.
+
+A function that has a row can also use the field in a way that no row shows,
+such as a copy function that reads one structure and fills a new one. So ask
+without `kind` if you need every function that can write the field.
 
 `method` says how the tool knows that it is this field. Besides those in
 the table there is `type`, a pointer to the right type from an unknown
@@ -107,6 +118,13 @@ says so with `POINTER_ACCESSES_NOT_COMPLETE`. These accesses are missing:
 - in a function that the compiler put into its caller. The access is then
   in the row of the caller;
 - the initial value in the file. Use `read_data` for it;
+- in a function that GhidraMCP doesn't find. Its search for the functions that
+  use a type stops after 20 seconds, and this limit can't be changed. `gaps`
+  then has `TIMED_OUT`, and any function without a row can use the field too.
+  To find those whose C names the field,
+  [make an export](ghidra-verbose-export.md) and search its C for that name;
+- for a bit field, in a function where only its C names it. `gaps` counts the
+  functions without a row;
 - in another program that gets the address;
 - in a global larger than 1 MiB, code that takes an address far from its
   start and far from the field. `gaps` then has `MATCH_LIMIT`;
@@ -117,7 +135,9 @@ says so with `POINTER_ACCESSES_NOT_COMPLETE`. These accesses are missing:
 **To know who writes a field, trust an export more.** Ghidra's form of the
 code sometimes shows a write that is only an old copy coming back. For its
 [`global_access`](ghidra-verbose-export.md) rows, the export then looks at the
-instructions. The live tool gives such a row `possible`, and also one for a
+instructions. These rows are for globals. For a structure that comes in as a
+parameter, or that is in new memory, the export has only the C and the
+instructions of the functions. The live tool gives such a row `possible`, and also one for a
 store that Ghidra left out of its C. A read that Ghidra left out gets a normal
 row. If you ask with `function`, neither has a row. Without `possible`, one write in the
 exports of two C servers was wrong, and three in the live tool's reading of
