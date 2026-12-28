@@ -27,7 +27,7 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `result.page` there | `offset`, `returned`, `total`, `next_cursor` | `data.total`, and `next` with all arguments of the next page |
 | Status `ambiguous` of a trace | A status, and exit code 0 of `source_trace` | The error `NAME_AMBIGUOUS`, with the `candidates` in `data`, and exit code 1 |
 | Status `ok` of a trace with gaps, or of a search that left files out | `ok` | `partial` |
-| Status `empty` of a search that left files out, such as binary ones | `empty` | `unknown`. `empty` now means that everything was searched |
+| Status `empty` of a search that left files out | `empty` | `unknown` if one of them can matter, such as a PDF or a file of another kind that has a word of the question. `empty` now means that none can |
 | `paths` of a trace, if several programs have the function | The nearest `main()` first | The largest program first. `programs` lists them all, and with `program` in the question only the paths of one are shown |
 | `certainty` of the source of a function without a name | Never `strong` | `strong` if a check such as `assert()` in it names its line in that source. Some that were `likely` are `possible` now, because they were often wrong |
 | `list_repositories` | `repositories` and `skipped` at the top | In `data` |

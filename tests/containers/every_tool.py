@@ -144,6 +144,8 @@ class Asked:
         assert body["status"] != "error" and (self.answer or body["status"] == "ok"), (tool, arguments, body)
         missing = {gap["code"] for gap in self.answer["gaps"]} if self.answer else set()
         known = {"COLLECTION_NOT_WHOLE", "COLLECTION_IN_DOUBT"} | ({"NOT_FOLLOWED", "PATHS_NOT_COMPLETE"} if tool == "trace_source" and "path" in arguments else set())
+        if arguments.get("query") == "gitnexus":   # Only a file that is not read has this word.
+            known.add("FILES_NOT_READ")
         assert missing <= known, (tool, arguments, body)
         self.count += 1
         self.used.setdefault(tool, set()).update(_used(arguments))
@@ -404,7 +406,12 @@ async def search(client, http, url, token):
     assert row["name"] == "States" and [(line["line"], line["text"].strip()) for line in row["excerpts"]] == [(6, "| 0x5a | cold | frostbitten")], row
 
     assert not await hits("nowhereatall") and ask.answer["status"] == "unknown", ask.answer
-    assert not await hits("nowhereatall", collection="documents/") and ask.answer["status"] == "empty", ask.answer
+    for collection in ("documents/", "gauge"):   # gauge has a file that is not read, but it lacks the word.
+        assert not await hits("nowhereatall", collection=collection) and ask.answer["status"] == "empty", ask.answer
+    # Only a file that is not read has the word, and the answer names it.
+    page = await ask("search", query="gitnexus", collection="meter")
+    assert not page["hits"] and page["files_not_read"]["files"] == ["meter/.gitignore"], page
+    assert [gap["code"] for gap in ask.answer["gaps"]] == ["FILES_NOT_READ"] and ask.answer["status"] == "unknown", ask.answer
 
     async def links(query, kind):
         """The links of a record, first as search shows them and then in full."""
