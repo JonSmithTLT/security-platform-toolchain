@@ -66,6 +66,10 @@ CALLERS = [{"call_site": site, "function": "00101100", "name": "station_report"}
 CALLEES = [{"call_site": "00101008", "is_external": False, "is_thunk": False, "name": "read_register", "target": "00101500"}]
 RECORDS = [dict(export_sample.STATION[0], callers=CALLERS, callees=CALLEES), *export_sample.STATION[1:], export_sample.function("meter_report", "00101300", "int meter_report(int channel)\n{\n  return channel;\n}"), GLOBAL]
 NOTES = "# Notes\n\n`station_report()` prints the last value.\n"
+# The second row of the table has its code from the row above.
+STATES = ("<html><body>\n<h1>States</h1>\n<table>\n<tr><th>Code</th><th>State</th><th>Meaning</th></tr>\n"
+          "<tr><td rowspan=\"2\">0x5a</td><td>warm</td><td>drifting</td></tr>\n<tr>\n<td><p>cold</p></td>\n<td><p>frostbitten</p></td>\n</tr>\n"
+          "</table>\n</body></html>\n")
 
 
 def samples(projects, exports, documents):
@@ -89,6 +93,7 @@ def samples(projects, exports, documents):
     source_sample.git(gauge, "add", "--all")
     source_sample.git(gauge, "commit", "-qm", "gauge")
     (documents / "notes.md").write_text(NOTES, encoding="utf-8")
+    (documents / "states.html").write_text(STATES, encoding="utf-8")
     return [*commits, source_sample.large(projects / "meter")]
 
 
@@ -396,6 +401,9 @@ async def search(client, http, url, token):
     assert ask.answer["status"] == "partial" and ask.answer["next"].keys() == {"query", "limit", "cursor"}, ask.answer
     after = await ask("search", **ask.answer["next"])
     assert after["hits"][0]["evidence"] != page["hits"][0]["evidence"], after
+
+    row, = await hits("frostbitten")
+    assert row["name"] == "States" and [(line["line"], line["text"].strip()) for line in row["excerpts"]] == [(6, "| 0x5a | cold | frostbitten")], row
 
     assert not await hits("nowhereatall") and ask.answer["status"] == "unknown", ask.answer
     for collection in ("documents/", "gauge"):   # gauge has a file that is not read, but it lacks the word.

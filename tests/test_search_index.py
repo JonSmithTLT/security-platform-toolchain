@@ -73,6 +73,23 @@ def test_kind_field_and_program_narrow_a_search(index, tmp_path):
         search_index.search(index, "sensor", collection="other")
 
 
+@pytest.mark.parametrize("query, start, end", [
+    ("0x5a31", 1, 1), ("QUIETLIM", 1, 1), ("about", 0, 1), ("QUIETLIM 0x5a31", 1, 1), ("about QUIETLIM 0x5a31", 1, 1), ("quietl*", 1, 1),
+    ("sensor", 1, 1), ('"last one"', 1, 0), ("nothing", 0, 1)])
+def test_an_excerpt_of_a_long_line_shows_the_words_that_were_found(query, start, end):
+    line = f"| About {'this register ' * 20}| QUIETLIM | 0x5a31 | readSensorValue {'and more ' * 30}| last one"
+    text = search_index._part(line, search_index._terms(query))
+    assert (text[0] == "…", text[-1] == "…") == (start, end) and len(text) <= search_index.LINE_CHARS + 2 and text.strip("…") in line
+    if query not in ("nothing", "about QUIETLIM 0x5a31"):
+        assert all(word.strip('"*').lower() in text.lower() for word in (query.split() if '"' not in query else [query]))
+
+
+def test_an_excerpt_of_a_very_long_match_shows_its_beginning():
+    word, far = "w" * 180, "alpha" + " " * 180 + "beta"
+    for query, line in ((word, "x " * 200 + word), ('"alpha beta"', "x " * 200 + far)):
+        assert word[:100] in (text := search_index._part(line, search_index._terms(query))) or "alpha" in text
+
+
 def test_an_excerpt_shows_the_line_and_its_number(index):
     hit, = search_index.search(index, "printf")["hits"]
     assert hit["excerpts"] == [{"field": "code", "text": 'printf("sensor lost");', "line": 4}]

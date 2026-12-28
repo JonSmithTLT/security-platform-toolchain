@@ -8,7 +8,8 @@ import time
 
 import pytest
 
-from commands import program_search, search_files, search_index, search_jobs, search_links
+from commands import program_search, search_files, search_index, search_jobs, search_links, search_text
+from containers import every_tool
 from containers.export_sample import STATION, export, function, text
 
 METER = '''#include "meter.h"
@@ -203,6 +204,23 @@ def test_a_search_shows_each_side_in_turn_with_the_best_links(world):
     assert {hit["kind"] for hit in search_index.search(world.index, "sensor", kind="source")["hits"]} <= set(search_index.SOURCE)
     hit, = search_index.search(world.index, "sensor lost", kind="source_function", field="code")["hits"]
     assert hit["excerpts"][0]["line"] == 11
+
+
+def test_a_version_that_reads_html_in_another_way_reads_those_files_again(world, monkeypatch):
+    page = {"docs/states.html": every_tool.STATES}
+    (world.documents / "states.html").write_text(every_tool.STATES, encoding="utf-8")
+    commit(world.projects / "meter", page)
+    monkeypatch.setattr(search_text, "READING", 1)
+    world.look()
+    monkeypatch.undo()
+    world.look()
+    read = {job["type"]: (job["result"]["files_read"], job["result"]["files_kept"]) for job in search_jobs.jobs(world.index) if job["type"] != "program"}
+    assert read == {"repository": (1, 3), "documents": (1, 1)}
+    done = [job["job"] for job in search_jobs.jobs(world.index)]
+    world.look()
+    assert [job["job"] for job in search_jobs.jobs(world.index)] == done
+    hits = search_index.search(world.index, "frostbitten")["hits"]
+    assert len(hits) == 2 and all([(row["line"], row["text"].strip()) for row in hit["excerpts"]] == [(6, "| 0x5a | cold | frostbitten")] for hit in hits), hits
 
 
 def test_a_new_commit_reads_only_what_changed_and_leaves_no_old_link(world):

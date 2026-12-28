@@ -9,6 +9,7 @@ import bisect
 import codecs
 import contextlib
 import re
+import sys
 import zlib
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
@@ -18,6 +19,9 @@ FORMAT = "spt.search-text/1"
 SOURCE = ("source_function", "source_type", "source_variable", "source_macro", "source_text")
 DOCUMENT = "document"
 C = {".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".inc", ".ipp", ".tcc"}
+# A new number makes the index read the HTML files again. 2: a merged cell stands in each of its rows.
+READING = 2
+HTML = {".html", ".htm", ".xhtml"}
 DOCUMENTS = {".md", ".markdown", ".rst", ".txt", ".adoc", ".html", ".htm", ".xhtml"}
 CODE = {".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".java", ".go", ".rs", ".sh", ".bash", ".zsh", ".ps1", ".bat", ".pl",
         ".pm", ".rb", ".lua", ".cs", ".kt", ".swift", ".s", ".asm", ".cmake", ".mk", ".am", ".ac", ".m4", ".tcl", ".y", ".l",
@@ -55,6 +59,13 @@ MAX_NAME = 200
 MAX_LEVELS = 6
 # Enough for any real declaration. What is longer is cut, so that no file takes time beyond its size.
 MAX_HEADER = 8_000
+# Rows of a table that are longer and have line breaks, and tables in tables below this, keep the lines that they have in the file.
+MAX_ROW = 2_000
+MAX_TABLES = 10
+# A cell over more columns than this, such as 100 or 1,000, only means the whole width.
+MAX_WIDE = 50
+# How much of a merged cell the other rows show.
+MAX_REPEATED = 200
 KEYWORDS = set("if for while switch return sizeof do else case goto break continue typeof __typeof__ alignof _Alignof "
                "defined catch throw new delete static_assert _Static_assert decltype noexcept alignas _Alignas operator "
                "__attribute__ __declspec __asm__ asm __asm _Pragma _Generic and or not".split())
@@ -85,6 +96,11 @@ def kind_of(path):
         if suffix in suffixes:
             return kind
     return None
+
+
+def reading(path):
+    """What the index adds to the state of a file, so that it reads the file again when a new version cuts it in another way."""
+    return f"-{READING}" if PurePosixPath(path).suffix.lower() in HTML else ""
 
 
 def _packed(part):
@@ -521,33 +537,84 @@ def _members(plain, begin, end):
 
 # --- Documents ---
 
+class _Table:
+    """A table of a page while it is read."""
+
+    def __init__(self):
+        self.line, self.number, self.cells = 0, -1, None
+        # The value of each merged cell by its column, with the last row that it reaches, and the last row of any.
+        self.held, self.until = {}, -1
+
+
 class _Page(HTMLParser):
-    """The text of an HTML page with the line that each part comes from."""
+    """The text of an HTML page with the line that each part comes from. A row of a table is one line, and a merged cell
+    stands in every row and column that it covers."""
 
     BLOCKS = {"p", "div", "li", "tr", "br", "pre", "table", "section", "article", "ul", "ol", "dl", "dt", "dd", "blockquote",
               "h1", "h2", "h3", "h4", "h5", "h6", "title"}
 
-    def __init__(self):
+    def __init__(self, size):
         super().__init__(convert_charrefs=True)
-        self.rows, self.hidden, self.level = [], 0, None
+        self.rows, self.hidden = [], 0
+        # The cells that are open have their own rows. The rows around them wait in `outer`.
+        self.tables, self.outer, self.deep = [], [], 0
+        # How much the values of merged cells may add downwards and sideways, so that a small file cannot make a huge record.
+        self.spare = [size + 50_000] * 2
+
+    def _new(self, level=0):
+        self.rows.append([self.getpos()[0], level, []])
 
     def handle_starttag(self, tag, attrs):
+        table = self.tables[-1] if self.tables and not self.deep else None
         if tag in ("script", "style"):
             self.hidden += 1
+        elif table and tag in ("thead", "tbody", "tfoot"):
+            # No cell reaches from the head of a table into its body.
+            self._end_row(table)
+            table.held, table.until = {}, table.number
+        elif table and tag == "tr":
+            self._end_row(table)
+            table.line, table.cells = self.getpos()[0], []
+        elif table and tag in ("td", "th"):
+            self._end_cell(table)
+            if table.cells is None:
+                table.line, table.cells = self.getpos()[0], []
+            given = dict(attrs)
+            wide = _span(given.get("colspan"), 1000) or 1
+            table.cells.append({"wide": wide if wide <= MAX_WIDE else 1, "high": _span(given.get("rowspan"), 65_534), "apart": False})
+            self.outer.append(self.rows)
+            self.rows = []
+            self._new()
         elif tag in self.BLOCKS:
-            self.rows.append([self.getpos()[0], 0, []])
-            if re.fullmatch("h[1-6]", tag):
-                self.rows[-1][1] = int(tag[1])
+            if table and table.cells is not None and re.fullmatch("h[1-6]", tag) and not (table.cells and "rows" not in table.cells[-1]):
+                # The table has no end. What follows is not in it.
+                self._end_row(table)
+            if table and table.cells and "rows" not in table.cells[-1] and (tag == "table" or re.fullmatch("h[1-6]|pre", tag)):
+                table.cells[-1]["apart"] = True
+            self._new(int(tag[1]) if re.fullmatch("h[1-6]", tag) else 0)
+            if tag == "table" and len(self.tables) < MAX_TABLES:
+                self.tables.append(_Table())
+            elif tag == "table":
+                self.deep += 1
         elif tag in ("code", "tt", "kbd"):
             self.handle_data("`")
         elif tag in ("td", "th"):
             self.handle_data(" | ")
 
     def handle_endtag(self, tag):
+        table = self.tables[-1] if self.tables and not self.deep else None
         if tag in ("script", "style"):
             self.hidden = max(0, self.hidden - 1)
+        elif table and tag in ("td", "th"):
+            self._end_cell(table)
         elif tag in self.BLOCKS:
-            self.rows.append([self.getpos()[0], 0, []])
+            if table and tag in ("tr", "table"):
+                self._end_row(table)
+            if tag == "table":
+                if table:
+                    self.tables.pop()
+                self.deep = max(0, self.deep - 1)
+            self._new()
         elif tag in ("code", "tt", "kbd"):
             self.handle_data("`")
 
@@ -555,7 +622,7 @@ class _Page(HTMLParser):
         if self.hidden:
             return
         if not self.rows:
-            self.rows.append([self.getpos()[0], 0, []])
+            self._new()
         head, *rest = data.split("\n")
         self.rows[-1][2].append(head)
         for number, text in enumerate(rest, 1):
@@ -565,15 +632,96 @@ class _Page(HTMLParser):
             else:
                 self.rows.append([self.getpos()[0] + number, 0, [text]])
 
+    def close(self):
+        super().close()
+        while self.tables:
+            self._end_row(self.tables[-1])
+            self.tables.pop()
+
+    def _end_cell(self, table):
+        if table.cells and "rows" not in table.cells[-1]:
+            cell = table.cells[-1]
+            cell["rows"], self.rows = self.rows, self.outer.pop()
+            texts = ["".join(part) for _, _, part in cell["rows"]]
+            cell["text"] = texts[0] if len(texts) == 1 else " ".join(" ".join(texts).split())
+
+    def _end_row(self, table):
+        self._end_cell(table)
+        if table.cells is None:
+            return
+        cells, table.cells = table.cells, None
+        table.number += 1
+        if not cells:
+            return
+        # What stands in each column: a text, or a cell of this row.
+        row, column = ["\u2026"] if self.spare[0] <= 0 and table.until >= table.number else [], 0
+
+        def room(text, way=0):
+            """Whether there is room to show this value of a merged cell again. The first time that there is none, the row says so."""
+            fits = self.spare[way] > 0
+            self.spare[way] -= len(text) + 3
+            if not fits and "\u2026" not in row[-1:]:
+                row.append("\u2026")
+            return fits
+
+        # A title across the whole table is no value of its columns.
+        title = len(cells) == 1 and table.until < table.number
+        for cell in cells:
+            while column in table.held and table.held[column][0] >= table.number and room(table.held[column][1]):
+                row.append(table.held[column][1])
+                column += 1
+            row.append(cell)
+            last = table.number + cell["high"] - 1 if cell["high"] else sys.maxsize
+            if cell["wide"] > 1 or last > table.number:
+                table.until = max(table.until, last)
+                text = cell["text"].strip()
+                text = text if len(text) <= MAX_REPEATED else text[:MAX_REPEATED] + "\u2026"
+                for place in range(cell["wide"]):
+                    if last > table.number and room(text):
+                        table.held[column + place] = last, text
+                    if place and not title and room(text, 1):
+                        row.append(text)
+            column += cell["wide"]
+        table.held = {place: held for place, held in table.held.items() if held[0] >= table.number and self.spare[0] > 0}
+        for place in sorted(place for place in table.held if place >= column):
+            # This row has too few cells of its own.
+            text = table.held[place][1]
+            if not room(" | " * (place - column) + text):
+                break
+            row += [""] * (place - column) + [text]
+            column = place + 1
+        size = sum(len(part if isinstance(part, str) else part["text"]) for part in row)
+        if len(row) > 1 and not any(cell["apart"] for cell in cells) and (size <= MAX_ROW or all(len(cell["rows"]) == 1 for cell in cells)):
+            self.rows.append([table.line, 0, [" | " + (part if isinstance(part, str) else part["text"]) for part in row]])
+        else:
+            # A table that only arranges a page, or a cell with code in it, keeps its lines.
+            for part in row:
+                if isinstance(part, str):
+                    self.rows.append([table.line, 0, [" | ", part]])
+                else:
+                    part["rows"][0][2].insert(0, " | ")
+                    self.rows += part["rows"]
+        self._new()
+
+
+def _span(value, most):
+    """How many rows or columns a cell covers. For rows, 0 is the rest of the table."""
+    match = re.match(r"\s*\+?([0-9]{1,9})", value or "")
+    return min(int(match[1]), most) if match else 1
+
 
 def _document(text, suffix):
     """Cut a document at its headings. A section is named after its heading and those above it."""
-    if suffix in (".html", ".htm", ".xhtml"):
-        page = _Page()
+    if suffix in HTML:
+        page = _Page(len(text))
         page.feed(text)
         page.close()
         rows = [(line, level, " ".join("".join(part).split()) if level else "".join(part).rstrip()) for line, level, part in page.rows]
-        rows = [row for row in rows if row[2]]
+        # Text that stands beside the cells comes before their row.
+        last, rows = 0, [row for row in rows if row[2]]
+        for at, (line, level, part) in enumerate(rows):
+            last = max(last, line)
+            rows[at] = last, level, part
     else:
         lines = text.split("\n")
         levels = _headings(lines, suffix)

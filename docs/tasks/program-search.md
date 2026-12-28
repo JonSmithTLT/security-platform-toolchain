@@ -45,7 +45,7 @@ it, and only the export has the memory, the fields of the globals and the
 | You have | What to do | What the index holds |
 |---|---|---|
 | Git repositories | Nothing. The setup gave the server your projects folder. | The commit that is checked out, with submodules that are there. Uncommitted edits are not in it. C and C++ files are cut into functions, types, macros and variables. Other files are cut into pieces of up to 60 lines. |
-| Text documents | Put them in `~/spt-documents`, or give your folder to the setup with `--documents`. Folders in it are fine. | Markdown, RST, HTML, AsciiDoc and plain text, cut at their headings, and JSON, YAML, CSV, XML and other text. |
+| Text documents | Put them in `~/spt-documents`, or give your folder to the setup with `--documents`. Folders in it are fine. | Markdown, RST, HTML, AsciiDoc and plain text, cut at their headings, and JSON, YAML, CSV, XML and other text. A row of an HTML table is one line, and a [merged cell](#tables-in-html) stands in each row and column that it covers. |
 
 The server looks every 15 seconds. After a new commit or an edited document it
 reads only the files that changed. A repository or document that you delete
@@ -55,6 +55,23 @@ counts what it leaves out, by the ending of the name. A file that takes longer t
 that has more than 20,000 parts, is left out and named there. So is a file without text for a
 person, such as a saved web page that only a script fills. No build or header is
 needed to read C.
+
+### Tables in HTML
+
+A table where two rows share the code `0x5a` is in the index like this:
+
+```text
+ | Code | State | Meaning
+ | 0x5a | warm | drifting
+ | 0x5a | cold | frostbitten
+```
+
+- The other rows show the first 200 characters of a merged cell, and `…` after them.
+- A cell over more than 50 columns stands there once, because that only means the whole width.
+- Values from above can add as many characters to a file as it has, and 50,000 more. After that, rows have `…` in
+  place of these values. The same limit holds for cells that cover several columns.
+- A row keeps the lines of the file if it has a heading, `<pre>` or another table in a cell, or if it has line
+  breaks and more than 2,000 characters. A merged cell from above then has a line of its own.
 
 ## What agents see
 

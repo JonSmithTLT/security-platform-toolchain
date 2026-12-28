@@ -912,6 +912,24 @@ def _by_name(db, text, where, values):
     return found
 
 
+def _part(line, terms):
+    """The part of a long line that shows the most of the words that were found."""
+    if len(line) <= LINE_CHARS:
+        return line
+    places = []
+    for text, _, prefix in terms:
+        words = [re.escape(word) for word in re.findall(r"[^\W_]+", text)]
+        # The second form is for a word inside a name such as readSensorValue.
+        match = (re.search(r"(?<![^\W_])" + r"[\W_]+".join(words) + ("" if prefix else r"(?![^\W_])"), line, re.IGNORECASE)
+                 or re.search(r"[\W_]*".join(words), line, re.IGNORECASE))
+        if match:
+            # Of a very long match, the beginning is enough.
+            places.append((match.start(), min(match.end(), match.start() + LINE_CHARS // 2)))
+    starts = [0, *sorted(max(0, first - LINE_CHARS // 4) for first, _ in places)]
+    start = max(starts, key=lambda start: sum(start <= first and last <= start + LINE_CHARS for first, last in places))
+    return ("…" if start else "") + line[start:start + LINE_CHARS] + ("…" if start + LINE_CHARS < len(line) else "")
+
+
 def _excerpts(record, terms, fields):
     """Up to three lines that show why a record was found, with the line number for decompiled code."""
     wanted = [(" " + " ".join(re.findall(r"[^\W_]+", text.lower())) + ("" if prefix else " ")) for text, _, prefix in terms]
@@ -930,13 +948,13 @@ def _excerpts(record, terms, fields):
                 hits = sum(part in words for part in wanted)
             if hits:
                 line = line.strip()
-                row = {"field": field, "text": line if len(line) <= LINE_CHARS else line[:LINE_CHARS] + "…"}
+                row = {"field": field, "text": line}
                 if field == "code" and record["format"] == search_text.FORMAT:
                     row["line"] = record["text_lines"][number - 1] if "text_lines" in record else record["first"] + number - 1
                 elif field == "code" and record["decompiled"]["c"]:
                     row["line"] = number
                 found.append((-hits, FIELDS.index(field), number, row))
-    return [row for *_, row in sorted(found, key=lambda item: item[:3])[:LINES]]
+    return [{**row, "text": _part(row["text"], terms)} for *_, row in sorted(found, key=lambda item: item[:3])[:LINES]]
 
 
 def _in_unread(db, terms, program, found, lost):
