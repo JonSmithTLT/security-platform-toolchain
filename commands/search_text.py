@@ -24,6 +24,11 @@ DATA = {".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".xml", ".cs
 NAMES = {"makefile": "code", "gnumakefile": "code", "dockerfile": "code", "cmakelists.txt": "code", "readme": "document",
          "changelog": "document", "changes": "document", "news": "document", "install": "document", "todo": "document",
          "hacking": "document", "contributing": "document"}
+# Pictures, sound, film and fonts. No search for words is about them.
+WORDLESS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".tif", ".tiff", ".mp3", ".wav", ".ogg", ".flac", ".mp4", ".webm", ".avi",
+            ".mov", ".mkv", ".ttf", ".otf", ".woff", ".woff2", ".eot"}
+# How PDF, Office files and archives begin. They can hold text that nobody sees without opening them.
+CLOSED = (b"%PDF", b"PK\x03\x04", b"\xd0\xcf\x11\xe0", b"\x1f\x8b", b"BZh", b"\xfd7zXZ", b"7z\xbc\xaf", b"Rar!", b"\x28\xb5\x2f\xfd")
 # What a new declaration can begin with.
 BEGINNING = {"static", "inline", "extern", "void", "int", "char", "unsigned", "signed", "long", "short", "float", "double", "struct", "union",
              "enum", "const", "volatile", "bool", "_Bool", "size_t", "ssize_t", "register"}
@@ -69,6 +74,11 @@ def kind_of(path):
         if suffix in suffixes:
             return kind
     return None
+
+
+def is_closed(raw):
+    """Whether these bytes hold a document or files that only another program can open."""
+    return raw.startswith(CLOSED) or raw[257:262] == b"ustar"
 
 
 def decode(raw):
@@ -415,7 +425,7 @@ def _c(text):
             record["signature"] = signature
         strings = [value for _, value in literals[bisect.bisect_left(places, begin):bisect.bisect_left(places, end)] if value]
         record["strings"] = list(dict.fromkeys(strings))[:MAX_STRINGS]
-        record["numbers"] = sorted({_number(value) for value in NUMBER.findall(body)})[:MAX_STRINGS]
+        record["numbers"] = sorted({value_of(value) for value in NUMBER.findall(body)})[:MAX_STRINGS]
         if kind == "source_function":
             record["calls"] = sorted({call for call in CALLED.findall(plain[begin:end]) if call not in KEYWORDS} - {record["name"]})
         if kind == "source_type":
@@ -437,7 +447,7 @@ def _c(text):
         at = end
 
 
-def _number(text):
+def value_of(text):
     try:
         return int(text, 16 if text[:2].lower() == "0x" else 8 if text[0] == "0" and len(text) > 1 else 10)
     except ValueError:

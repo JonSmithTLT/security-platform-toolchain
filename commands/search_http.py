@@ -46,7 +46,7 @@ DESCRIPTIONS = {
         "Find a function, type, string, number, address or topic in Ghidra programs, source and documents at once, and see what "
         "belongs together: links lead from a decompiled function to its source and to documents that name it, and back. "
         "Use it for programs without source, and to get from one side to the other. For plain text in a checkout, rg or "
-        "search_source is quicker. Every word must match; matched is any_word when no record has them all. "
+        "search_source is quicker. Every word must match; matched is any_word when no record has them all, and nearly counts others that lack one. "
         "Status unknown means that nothing was found but something could not be searched: gaps says what, so do not report that it is not there. "
         "For more hits, call it again with exactly the arguments in next. trust stands at a function whose C is blank, cut or missing. Open the evidence before you rely on a hit."),
     EVIDENCE: (

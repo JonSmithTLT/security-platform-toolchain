@@ -6,6 +6,7 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -107,8 +108,8 @@ def test_only_a_search_that_looked_at_everything_says_empty(tmp_path):
     (documents / "scan.pdf").write_bytes(b"%PDF")
     index_all()
     assert (ask("sensor"), ask()) == (("partial", {"COLLECTION_IN_DOUBT"}), ("unknown", {"COLLECTION_IN_DOUBT"}))
-    # No program is in question here.
-    assert ask(kind="function") == ("empty", set())
+    # No program is in question here, and no PDF holds source.
+    assert ask(kind="function") == ask(kind="source_function") == ("empty", set())
     (documents / "scan.pdf").unlink()
     (documents / "large.txt").write_text("zebraword\n" * 500_000)
     index_all()
@@ -276,13 +277,113 @@ def test_a_part_of_a_name_can_mean_something_that_is_not_indexed(clean, tmp_path
     # The full name leaves no doubt.
     assert ask(collection=PROGRAM) == ("empty",)
     update()
-    # The sample repository has files that are not read.
-    assert ask(collection="station") == ("unknown", "COLLECTION_IN_DOUBT")
+    # The sample repository has files that are not read, but none has the word.
+    assert ask(collection="station") == ("empty",)
     (tmp_path / "projects/other").mkdir()
     (tmp_path / "projects/other/.git").write_text("damaged")
     update()
-    assert ask(collection="station") == ("unknown", "COLLECTION_IN_DOUBT") and ask(collection="othe") == ("error", "REPOSITORY_NOT_READABLE")
-    assert ask() == ("unknown", "COLLECTION_IN_DOUBT", "REPOSITORY_NOT_READABLE") and ask(kind="function") == ("empty",)
+    assert ask(collection="station") == ("empty",) and ask(collection="othe") == ("error", "REPOSITORY_NOT_READABLE")
+    assert ask() == ("unknown", "REPOSITORY_NOT_READABLE") and ask(kind="function") == ("empty",)
+
+
+def test_a_file_that_is_not_read_counts_only_if_it_can_matter(clean, tmp_path):
+    service, update, ask = clean
+    repository = tmp_path / "projects/valve"
+
+    def commit(files):
+        for name, raw in files.items():
+            (repository / name).parent.mkdir(parents=True, exist_ok=True)
+            (repository / name).write_bytes(raw)
+        git = ["git", "-C", str(repository), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "x"], check=True)
+        update()
+
+    def notes(query, **more):
+        reply = call(service, "search", {"query": query, **more})
+        return reply["status"], gaps(reply).get("FILES_NOT_READ"), len(reply["data"]["hits"])
+
+    commit({"valve.c": b"int open_valve(void)\n{\n    return 1;\n}\n\nint shut_valve(void)\n{\n    return 0;\n}\n", "logo.png": b"\x89PNG\0lever", "data.bin": b"lever\0"})
+    assert ask("lever") == ("empty",) and ask("valve") == ("ok",)
+    commit({"config.h.in": b"#define leverCount 0x1f40\n", "valve.man": b"open the lever, or the valve\n"})
+    one, two = ["valve/config.h.in"], ["valve/config.h.in", "valve/valve.man"]
+    assert notes("lever") == ("unknown", (2, two), 0) == notes("lever", collection="valve")
+    # As in the files that it reads: a number in any notation, a phrase, the beginning of a word, and a part of a name.
+    assert notes("8000") == notes("verCou") == notes("lever*  count") == ("unknown", (1, one), 0) and notes('"the lever"') == ("unknown", (1, two[1:]), 0)
+    # Nothing has both words, but one file has one of them.
+    assert notes("count nowhere") == ("unknown", (1, one), 0)
+    assert notes("valve") == ("partial", (1, two[1:]), 2) and notes("lever", kind="function") == ("empty", None, 0)
+    # A mention elsewhere is no function. It only counts if there is no other answer.
+    assert notes("valve", kind="source_function") == ("ok", None, 2) and notes("lever", kind="source_function") == ("unknown", (2, two), 0)
+    # Another page says itself that there is more. The data names the file already.
+    first = call(service, "search", {"query": "valve", "limit": 1})
+    assert (first["status"], first["gaps"]) == ("ok", []) and first["data"]["files_not_read"]["files"] == two[1:]
+    commit({"more.tar.gz": b"\x1f\x8b\0"})
+    assert ask("nowhere") == ("unknown", "COLLECTION_IN_DOUBT") and ask("nowhere", kind="source") == ("empty",)
+    (repository / "more.tar.gz").unlink()
+    commit({os.fsdecode(b"odd\xff.x"): b"x"})
+    assert ask("nowhere") == ("unknown", "COLLECTION_IN_DOUBT")
+    (repository / os.fsdecode(b"odd\xff.x")).unlink()
+    (repository / "valve.man").unlink()
+    commit({"config.h.in": b"#define other 1\n"})
+    assert ask("lever") == ask("8000") == ("empty",)
+    status = call(service, "collection_status", {})
+    assert gaps(status) == {"COLLECTION_IN_DOUBT": (1, ["valve"])} and status["data"]["collections"][0]["missing"]["closed_count"] == 0
+
+
+def test_a_search_says_what_lacks_only_one_word(clean, tmp_path):
+    service, update, _ = clean
+    folder = tmp_path / "documents"
+    for name, text in {"a": "red green blue", "b": "red green", "c": "red green", "d": "green blue", "e": "red"}.items():
+        (folder / f"{name}.md").write_text(text + "\n")
+    update()
+
+    def ask(query, **more):
+        reply = call(service, "search", {"query": query, **more})
+        assert reply["status"] == "ok"
+        nearly = reply["data"].get("nearly")
+        return len(reply["data"]["hits"]), nearly and [(row["word"], row["records"]) for row in nearly["without"]]
+
+    assert ask("red green blue") == (1, [("red", 1), ("blue", 2)])
+    assert ask("red green blue", field="code", kind="document") == ask("red green blue")
+    # With two words, a record with one of them has not most of them. If no record has all, matched says it.
+    assert ask("red blue") == (1, None) and ask("red green yellow")[1] is None
+    (folder / "f.md").write_text("blue green red\n")
+    update()
+    assert ask("red green blue", limit=1) == (1, None) and ask("red green blue", limit=2) == (2, [("red", 1), ("blue", 2)])
+
+
+def test_notes_that_take_too_long_leave_the_hits(clean, tmp_path, monkeypatch):
+    service, update, _ = clean
+    (tmp_path / "documents/a.md").write_text("red green blue\n")
+    update()
+
+    def late(*_):
+        raise sqlite3.OperationalError("interrupted")
+
+    monkeypatch.setattr(search_index, "_in_unread", late)
+    reply = call(service, "search", {"query": "red green blue"})
+    assert (reply["status"], len(reply["data"]["hits"])) == ("partial", 1) and reply["gaps"][0]["message"] == search_index.UNREAD_LATE
+    assert reply["data"]["nearly"] == {"text": search_index.NEARLY_LATE}
+
+
+def test_an_index_from_before_the_words_of_other_files_stays_in_doubt(clean, tmp_path):
+    _, update, ask = clean
+    source_sample.history(tmp_path / "projects")
+    update()
+    index = tmp_path / "index.sqlite"
+    with sqlite3.connect(index) as db:
+        db.execute("DROP TABLE unread")
+        for number, details in db.execute("SELECT id, details FROM program").fetchall():
+            details = json.loads(details)
+            del details["missing"]["closed_count"]
+            db.execute("UPDATE program SET details = ?, manifest = 'old' WHERE id = ?", (json.dumps(details), number))
+    assert ask() == ("unknown", "COLLECTION_IN_DOUBT")
+    with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
+        db.execute("DELETE FROM job")
+    update()
+    assert ask() == ("empty",)
 
 
 def test_an_import_that_ends_during_a_status_is_somewhere(clean, tmp_path, monkeypatch):

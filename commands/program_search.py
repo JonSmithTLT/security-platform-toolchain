@@ -171,7 +171,6 @@ def search(index, asked, *, brief=False, folders=None, **more):
         known["folders_unknown"] = True
     known = _about(known | more, types, collection, exact)
     try:
-        gaps = lacks(known, rows)
         result = search_index.search(index, **asked)
     except search_index.Problem as exc:
         waits = known.get("waiting") or known.get("looked") is False
@@ -180,18 +179,23 @@ def search(index, asked, *, brief=False, folders=None, **more):
                 "something still waits for the index. Ask again in a while." if waits else "not everything could be looked at: see gaps."),
                                  retry=answer.SAME if waits else answer.NO, gaps=gaps)
         raise
+    cursor = result.pop("next_cursor")
+    gaps = lacks(known, [row for row in rows if search_index.bears(row, asked.get("kind"), bool(cursor))])
     if brief:
         result = search_index.brief_hits(result)
     if result.pop("incomplete"):
         gaps.append(answer.gap("TOO_MANY_HITS", "More records match than the pages can list. Ask a narrower question."))
     if result.pop("links_incomplete"):
         gaps.append(answer.gap("LINKS_LEFT_OUT", "The links took too long, so some hits have none. The evidence of a hit still has them."))
+    unread = result.get("files_not_read")
+    # While there are more hits, next says that the answer goes on. This is about what no page has.
+    if unread and not cursor:
+        gaps.append(answer.gap("FILES_NOT_READ", unread["text"], count=unread.get("count"), at=unread.get("files")))
     if absent := result.get("not_found_by_ghidra"):
         gaps.append(answer.gap("FUNCTION_NOT_DETECTED", absent[0]["text"], count=len(absent),
                                at=[f"{row['collection']} {row['address']}" for row in absent]))
     if alone := result.pop("not_checked", None):
         gaps.append(answer.gap("NOT_CHECKED", alone["text"], at=alone["collections"]))
-    cursor = result.pop("next_cursor")
     return answer.found(SEARCH, result, gaps=gaps, anything=bool(result["hits"]), following=cursor and {**asked, "cursor": cursor})
 
 
@@ -301,7 +305,7 @@ def run(args):
         done = []
         for source in sources:
             files, details = source.list()
-            done.append(search_index.add_files(index, details, source.digest, files, source.read))
+            done.append(search_index.add_files(index, details, source.digest, files, source.read, unread=source.unread))
         lost = args.documents is not None and not args.documents.is_dir()
         return changed(index, done, skipped, ["documents"] if lost else ())
     if args.command == "remove":

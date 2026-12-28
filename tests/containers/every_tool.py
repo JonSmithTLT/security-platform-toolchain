@@ -396,7 +396,12 @@ async def search(client, http, url, token):
     assert after["hits"][0]["evidence"] != page["hits"][0]["evidence"], after
 
     assert not await hits("nowhereatall") and ask.answer["status"] == "unknown", ask.answer
-    assert not await hits("nowhereatall", collection="documents/") and ask.answer["status"] == "empty", ask.answer
+    for collection in ("documents/", "gauge"):   # gauge has a file that is not read, but it lacks the word.
+        assert not await hits("nowhereatall", collection=collection) and ask.answer["status"] == "empty", ask.answer
+    # Only a file that is not read has the word, and the answer names it.
+    page = await ask("search", query="gitnexus", collection="meter")
+    assert not page["hits"] and page["files_not_read"]["files"] == ["meter/.gitignore"], page
+    assert [gap["code"] for gap in ask.answer["gaps"]] == ["FILES_NOT_READ"] and ask.answer["status"] == "unknown", ask.answer
 
     async def links(query, kind):
         """The links of a record, first as search shows them and then in full."""

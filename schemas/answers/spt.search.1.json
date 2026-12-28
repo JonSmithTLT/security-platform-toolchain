@@ -203,6 +203,59 @@
           }
         }
       }
+    },
+    "files_not_read": {
+      "type": "object",
+      "description": "Files of kinds that search does not read, but that have the words",
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "nearly": {
+      "type": "object",
+      "description": "Records with all words but one, which are not in the hits",
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "without": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "word",
+              "records"
+            ],
+            "properties": {
+              "word": {
+                "type": "string"
+              },
+              "records": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

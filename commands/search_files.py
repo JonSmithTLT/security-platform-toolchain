@@ -33,6 +33,10 @@ def _wanted(path):
     return search_text.kind_of(path) is not None
 
 
+def _has_words(path):
+    return PurePosixPath(path).suffix.lower() not in search_text.WORDLESS
+
+
 def _types(paths):
     """How many files there are of each kind that search does not read, the most common first."""
     count = Counter(PurePosixPath(path).suffix.lower()[:20] or "without an ending" for path in paths)
@@ -61,19 +65,25 @@ class Repository:
 
     def __init__(self, folder, name, commit, branch=None):
         self.folder, self.name, self.commit, self.branch = Path(folder), name, commit, branch
-        # The files of a submodule can arrive later, at the same commit.
-        self.digest = _digest(self.type, name, commit, branch, _submodules(self.folder))
-        self._rows = None
+        # The files of a submodule can arrive later, at the same commit. The number changes when the same commit gives more than before.
+        self.digest = _digest(self.type, 2, name, commit, branch, _submodules(self.folder))
+        self._rows, self.unread = None, {}
 
     def list(self):
         """Return {path: blob ID} and what the collection leaves out."""
         coverage = dict(entries=0, bytes=0, skipped=dict(symlink=0, gitlink=0, path_encoding=0))
-        large, other = [], []
+        large, other, closed = [], [], []
 
         def wanted(raw):
             path = os.fsdecode(raw)
-            if not _wanted(path):
-                other.append(path.encode("utf-8", "replace").decode())
+            if _wanted(path):
+                return True
+            shown = path.encode("utf-8", "replace").decode()
+            other.append(shown)
+            if not _has_words(path):
+                return False
+            if shown != path:   # Git's name for it is not text, so it is not looked into either.
+                closed.append(shown)
                 return False
             return True
 
@@ -83,12 +93,15 @@ class Repository:
         except source_git.SourceError as exc:
             raise Problem("SOURCE_TOO_LARGE" if str(exc) == "SEARCH_LIMIT" else "SOURCE_UNREADABLE") from None
         self._rows = {path: row for row in rows for path in (row[1],)}
+        self.unread = {path: row[2].decode() for path, row in self._rows.items() if not _wanted(path)}
+        closed += [path for path in large if not _wanted(path)]
+        large = [path for path in large if _wanted(path)]
         skipped = coverage["skipped"]
         details = {"collection": self.name, "type": self.type, "commit": self.commit, "branch": self.branch, "missing": {
-            "other_files": skipped.get("unwanted", 0), "other_types": _types(other), "links": skipped["symlink"], "unreadable_names": skipped["path_encoding"],
+            "other_files": len(other), "closed": closed[:MAX_SHOWN], "closed_count": len(closed), "other_types": _types(other), "links": skipped["symlink"], "unreadable_names": skipped["path_encoding"],
             "too_large": large[:MAX_SHOWN], "too_large_count": len(large),
             "submodules": [row["path"] for row in coverage.get("submodules", []) if not row["searched"]]}}
-        return {path: row[2].decode() for path, row in self._rows.items()}, details
+        return {path: row[2].decode() for path, row in self._rows.items() if path not in self.unread}, details
 
     def read(self, paths):
         part, size = [], 0
@@ -114,6 +127,8 @@ class Documents:
     def __init__(self, folder):
         self.folder, self.name, self._many = Path(folder), DOCUMENTS_NAME, False
         self._files, self._other, self._large, self._closed = {}, [], [], []
+        # The files of other kinds: those whose words the index notes, and those that nobody looks into.
+        self.unread, unopened = {}, []
         for place, names, files in os.walk(folder, onerror=lambda exc: self._closed.append(exc.filename)):
             # os.walk() does not follow links to folders.
             self._other += [os.path.relpath(Path(place) / name, folder).encode("utf-8", "replace").decode() + "/" for name in sorted(names)
@@ -130,6 +145,12 @@ class Documents:
                     continue
                 if name.startswith(".") or not stat.S_ISREG(status.st_mode) or not _wanted(name):
                     self._other.append(text)
+                    if not _has_words(name):
+                        continue
+                    if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_FILE or not os.access(path, os.R_OK):
+                        unopened.append(text)
+                    else:
+                        self.unread[text] = f"{status.st_size}-{status.st_mtime_ns}"
                 elif status.st_size > MAX_FILE:
                     self._large.append(text)
                 elif not os.access(path, os.R_OK):
@@ -137,12 +158,13 @@ class Documents:
                 else:
                     self._files[text] = status.st_size, status.st_mtime_ns
             if len(self._files) + len(self._other) > LIMITS.entries:
-                self._files, self._many = {}, True
+                self._files, self.unread, self._many = {}, {}, True
                 break
         shown = [os.path.relpath(path, folder).encode("utf-8", "replace").decode() for path in self._closed]
-        self._missing = {"other_files": len(self._other), "other_types": _types(name for name in self._other if not name.endswith("/")), "examples": self._other[:MAX_SHOWN], "too_large": self._large[:MAX_SHOWN],
+        unopened += [text for text in self._other if text.endswith("/") and not text.endswith(".git/")]
+        self._missing = {"other_files": len(self._other), "closed": unopened[:MAX_SHOWN], "closed_count": len(unopened), "other_types": _types(name for name in self._other if not name.endswith("/")), "examples": self._other[:MAX_SHOWN], "too_large": self._large[:MAX_SHOWN],
                          "too_large_count": len(self._large), "unreadable": shown[:MAX_SHOWN], "unreadable_count": len(shown)}
-        self.digest = _digest(self.type, self._files, self._missing, self._many)
+        self.digest = _digest(self.type, self._files, self.unread, self._missing, self._many)
 
     def empty(self):
         return not self._files and not self._many and not any(self._missing.values())
