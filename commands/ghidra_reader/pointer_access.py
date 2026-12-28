@@ -267,7 +267,7 @@ class _Behind:
         result = _Found()
         addresses, others = self.flow.resolve(entry, place, place)
         for address, steps, anchor in addresses:
-            known, open_ = self.flow.loaded(address, steps, anchor)
+            known, open_ = self.flow.loaded([(address, steps, anchor)])
             if known and not open_:
                 # It points at a global. The rows of global_access have it.
                 result.others = True

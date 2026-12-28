@@ -182,6 +182,43 @@ def test_a_function_that_calls_itself_with_the_next_address_ends():
     assert [row["offset"] for row in found[:3]] == [0, 8, 16]
 
 
+def test_what_the_program_cannot_write_is_no_place_for_a_write():
+    # 50 constant texts and 30 variables go to three functions. That is more than a pointer keeps.
+    blocks = [{"start": "00001000", "end": "00001fff", "loaded": True, "execute": True, "write": False},
+              {"start": "00002000", "end": "00002fff", "loaded": True, "execute": False, "write": False},
+              {"start": "00004000", "end": "00004fff", "loaded": True, "execute": False, "write": True}]
+    texts, places = [0x2000 + 8 * at for at in range(50)], [0x4000 + 8 * at for at in range(30)]
+    first, callees = {"kind": "parameter", "index": 0}, ("00001000", "00001040", "00001080")
+    rows = join([
+        *(number(f"{at:08x}", f"at_{at:x}", 8) for at in [*texts, *places, 0x4800]),
+        *(function(f"{0x1100 + at:08x}", f"user_{at}", addresses=[passed({"kind": "global"}, place, to) for to in callees])
+          for at, place in enumerate(texts + places)),
+        function(callees[0], "will_read", accesses=[access(0, base=first)]),
+        function(callees[1], "will_write", accesses=[access(0, base=first, kind="write")]),
+        # This one saves a pointer there. Another function reads the pointer from a text, and then what it points to.
+        function(callees[2], "will_save", addresses=[
+            {**passed({"kind": "global"}, 0x4800, None), "use": "stored", "callee": None,
+             "to": [{**first, "offset": 0, "anchor": 0, "loop": False, "steps": []}]}]),
+        *(function(entry, name, accesses=[access(0, base={"kind": "loaded", "from": {
+            "kind": "global", "offset": place, "anchor": place, "loop": False, "steps": []}})])
+          for entry, name, place in (("00001c00", "from_text", texts[0]), ("00001c40", "from_variable", places[0])))], blocks=blocks)
+
+    def used(name, kind):
+        return [int(row["address"], 16) for row in rows if (row["function_name"], row["access_kind"]) == (name, kind)]
+    kept = (texts + places)[:global_access.MAX_TARGETS]
+    assert used("will_read", "read") == kept
+    assert used("will_write", "write") == kept[len(texts):]
+    # Each row says that the pointer can have other values too.
+    assert all(row["possible"] and row["others"] for row in rows if row["function_name"] in ("will_read", "will_write"))
+    assert 0x4800 in used("from_variable", "read") and 0x4800 not in used("from_text", "read")
+
+
+def test_a_certain_write_into_constant_memory_stays():
+    blocks = [{"start": "00002000", "end": "00002fff", "loaded": True, "execute": False, "write": False}]
+    [row] = join([number("00002000", "text", 8), function("00001000", "wrong", accesses=[access(0x2000, kind="write")])], blocks=blocks)
+    assert (row["access_kind"], row["possible"]) == ("write", False)
+
+
 def test_a_value_passes_through_a_thunk_and_several_functions():
     first = {"kind": "parameter", "index": 0}
     thunk = function("00001200", "thunk")

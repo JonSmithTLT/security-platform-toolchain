@@ -80,7 +80,11 @@ What was found is in `data.rows`, and `data.programs` names the programs:
   again from the first one, so they replace those that you have.
 - The gap `NOT_FOUND` names what you asked for by name and none of the
   programs has. So no rows then do not mean that nobody uses it.
-- A gap names 20 places at most. If there are more, `data.unknown` has all of them.
+- A gap names 20 places at most, and `count` says how many there are. `data.unknown`
+  has the first 100 of each gap. If there are more, `data.unknown_total` counts them all.
+- The gap `LIST_SHORTENED` means that a list in a row stops before its end. It
+  names the list with its numbers, such as `ingest_one: 10 of 25`, and `message`
+  says how to get the rest.
 - `detail` is `brief`, `standard` or `full`. It changes how much you see,
   not the facts or the ids. `data.searched` has `left_out`, which counts what is left out.
   For `at_address`, `full` is the same as `standard`.
@@ -268,7 +272,8 @@ nothing is read and `candidates` lists them. Ask again with an `id`.
 ### read_function
 
 You get the C, the callers and the callees. `sections` picks other parts:
-`disassembly`, `comments` and `variables`.
+`disassembly`, `comments` and `variables`. The answer names the first 10 callers
+and callees, and with `detail` `full` all of them.
 
 - **For a long function give `match`.** You get only the lines with that
   text and `context` lines around them. `c_matches` counts them.
@@ -290,6 +295,9 @@ Without `max_depth`, `callers` goes 5 steps and `callees` 1 step. With
  "callee": "frame_decode", "callee_id": "function:00101290", "callee_program": "libframe.so", "via": "import",
  "sites": ["00401789"]}
 ```
+
+`sites` has the first 5 places of the call, or 100 with `detail` `full`.
+`site_count` counts them.
 
 The walk goes through linker stubs and into the other open programs, so
 open the libraries too. **To see how one function reaches another, give
@@ -349,7 +357,8 @@ names. You get the format string behind it:
 If no format fits, you get strings that share a long word with the line,
 and the row has `method` `words`. Those are only hints.
 
-`users` are the functions that use the string. `data_references` are
+`users` are the functions that use the string: the first 5, or 100 with
+`detail` `full`. `data_references` are
 places in data, such as a table of messages. Ask `references` about such a
 place. A string inside a structure is not in Ghidra's list. The tool also
 searches the bytes for it, and the row has `method` `raw_bytes`. That

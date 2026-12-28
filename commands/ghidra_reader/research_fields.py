@@ -15,6 +15,7 @@ access is to that one. Otherwise the row is marked possible and lists them.
 import re
 from bisect import bisect_left
 from collections import Counter, defaultdict, deque
+from math import prod
 
 from . import pcode
 from .config import require
@@ -35,6 +36,9 @@ ROWS = 50
 FUNCTIONS = 400
 # The most addresses that it follows into one function.
 JOINS = 32
+# The most places in one row, and those in code outside functions that are named one by one.
+SITES = 20
+OUTSIDE = 20
 # The parts of the argument registers, by their number.
 _REGISTERS = {name: number for number, names in enumerate((
     ("RDI", "EDI", "DI", "DIL"), ("RSI", "ESI", "SI", "SIL"), ("RDX", "EDX", "DX", "DL"), ("RCX", "ECX", "CX", "CL"),
@@ -65,6 +69,24 @@ def _handed(one, callee):
         return "escape"
     kinds = _LIBRARY.get(callee["name"], ()) if callee is not None and callee["is_thunk"] else ()
     return kinds[one.argument] if one.argument < len(kinds) else "addr"
+
+
+def _hex(offset):
+    return f"0x{offset:x}" if offset >= 0 else f"-0x{-offset:x}"
+
+
+def _still(code):
+    """Return (site, kind, base) of the accesses that also have an address from this base without a step.
+
+    That is the real one, and the one with a step is what a loop left in the same register before.
+    """
+    return {(one.site, one.kind, one.base) for one in code.accesses
+            if one.offset is not None and not code.steps.get((one.site, one.base, one.offset))}
+
+
+def _behind_it(offset):
+    """An offset behind a pointer, such as +0x40. Without the sign, starts_at is an address."""
+    return f"{'+' * (offset >= 0)}{_hex(offset)}"
 
 
 def _pointed(name):
@@ -217,13 +239,20 @@ async def _around(call, handle, start, length, keep):
         call.miss("references", "match_limit", address=f"0x{start + SPAN:x}", program=await call.program(handle))
     blocks = await call.blocks(handle)
     found = await _refs(call, handle, range(start, min(start + min(length, SPAN), 1 << 64)))
-    rows = [one for address, all_ in found.items() for one in all_
+    used = [(address, one) for address, all_ in found.items() for one in all_
             if _useful(blocks, one) and keep(address, _kind(one["type"]))]
-    for one in rows:
-        site = int(one["from_address"], 16)
-        if "from_function" not in one and _block(blocks, site).get("executable"):
-            # Code that Ghidra did not put into a function has no p-code.
-            call.miss("functions", "no_function_at_address", address=f"0x{site:x}", program=await call.program(handle))
+    rows = [one for _, one in used]
+    # Code that Ghidra did not put into a function has no p-code. There can be thousands of such places.
+    outside = sorted({site for one in rows if "from_function" not in one
+                      and _block(blocks, site := int(one["from_address"], 16)).get("executable")})
+    named = len(outside) if len(outside) <= OUTSIDE else OUTSIDE - 1
+    for site in outside[:named]:
+        call.miss("functions", "no_function_at_address", address=f"0x{site:x}", program=await call.program(handle))
+    if rest := outside[named:]:
+        places = [address for address, one in used if "from_function" not in one]
+        call.miss("functions", "no_function_at_address", program=await call.program(handle), count=len(rest),
+                  subject=f"{len(rest):,} more places up to 0x{rest[-1]:x}, references with target 0x{min(places):x} "
+                          f"and length {max(places) - min(places) + 1} lists all")
     rows = [one for one in rows if "from_function" in one]
     return {_entry(user) for user in (await _users(call, handle, rows)).values() if type(user) is dict}
 
@@ -321,7 +350,7 @@ class _Rows:
         self.rows = {}
 
     def add(self, entry, path, method, base, site, kind, **more):
-        key = entry, path, method, str(base), more.get("passed_to"), more.get("possible", False)
+        key = entry, path, method, str(base), more.get("passed_to"), more.get("starts_at"), more.get("possible", False)
         kept = self.rows.setdefault(key, {"entry": entry, "path": path, "method": method, "sites": {}, "kinds": set(), **more})
         kept["kinds"].add(kind)
         kept["sites"].setdefault(site, set()).add(kind)
@@ -349,7 +378,8 @@ class _Rows:
             # An instruction can read one place and write another.
             same[one["entry"], one["path"], frozenset(one["sites"]), frozenset(one["kinds"])].append(key)
         for keys in same.values():
-            best = min(keys, key=lambda key: ("possible" in self.rows[key], self.rows[key]["method"] == "join"))
+            best = min(keys, key=lambda key: ("possible" in self.rows[key], self.rows[key]["method"] == "join",
+                                                 int(self.rows[key].get("starts_at", "0"), 16)))
             for key in keys:
                 if key != best and "passed_to" not in self.rows[key]:
                     del self.rows[key]
@@ -368,13 +398,15 @@ async def _field_rows(call, handle, found, opened, rows):
     instances, functions = await _instances(call, handle, field), await call.functions(handle)
     if functions is None:
         return 0
-    types, done, looked, joins = await _types(call, handle), set(), set(), Counter()
+    types, done, looked, joins, unclear = await _types(call, handle), set(), set(), Counter(), set()
     levels = {name: (offset, dims) for name, offset, dims in field.levels}
     wide = {name: (offset, dims) for name, offset, dims in opened.field.levels}
     # The paths of the structs around the field, the outermost first, and the addresses of those in a global.
     parts = field.path.split(".")
     arounds = {name: ".".join(parts[:len(parts) - len(field.levels) + up]) for up, (name, *_) in enumerate(field.levels)}
     starts = {found.address - offset: arounds[name] for name, offset, _ in field.levels} if found.item is not None else {}
+    # The start of the global, or how far before the field a struct without a type can start.
+    lowest = None if found.address is None else _entry(found.item) if field.levels else max(0, found.address - _NEAR)
     open_ended = {name: await _open_ended(call, handle, name) for name in levels}
 
     def places(name):
@@ -400,7 +432,7 @@ async def _field_rows(call, handle, found, opened, rows):
             if call.unfinished:
                 break
             continue
-        bases = _Bases(call, handle, entry, passed)
+        bases, still = _Bases(call, handle, entry, passed), _still(code)
 
         async def touched(base, offset, width, varying):
             """Return (method, path, marks) if these bytes are bytes of the field, else None."""
@@ -429,8 +461,40 @@ async def _field_rows(call, handle, found, opened, rows):
                 loose = loose if varying else {"possible": True}
             return method, field.path, {**loose, **places(name)}
 
+        async def sweeps(one):
+            """Return (method, marks) if this can be a loop that starts before the field and goes over it, else None.
+
+            Such a loop clears or copies a whole struct. What starts in an array only goes over that array,
+            unless it goes over words from the start of a struct on.
+            """
+            step, known = code.steps.get((one.site, one.base, one.offset)), await bases.of(one.base)
+            if not step or known is None:
+                return None
+            method, root = known
+            if type(root) is int:
+                low, at, goal, marks = lowest, root + one.offset, found.address, {}
+            else:
+                name = types.struct(root)
+                low, at, (goal, _), marks = 0, one.offset, levels.get(name, (None, ())), places(name)
+            if goal is None or at < low:
+                return None
+            if not (reaches := _reaches(at, step, one.width, goal, field.size)) and not _unclear(
+                    at, step, one.width, goal, field.size):
+                return None
+            place = await bases.field(one.base, one.offset, True)
+            if place and (place[1].path.endswith("]") or _split(place[1].type)[1]) and (
+                    one.width <= _one_of(place[1]) or at not in (starts if type(root) is int else (0,))):
+                return None
+            if not reaches or (one.site, one.kind, one.base) in still:
+                unclear.add((entry, one.site))
+                return None
+            return method, {**marks, "starts_at": f"0x{at:x}" if type(root) is int else _behind_it(at)}
+
         for one in code.accesses:
             hit = await touched(one.base, one.offset, one.width, one.varying)
+            if hit is None and (hit := await sweeps(one)) is not None and (not passed or hit[0] == "join"):
+                rows.add(entry, field.path, hit[0], one.base, one.site, one.kind, **{"possible": True, **hit[1]})
+                continue
             if hit is None or passed and hit[0] != "join":
                 continue
             method, path, more = hit
@@ -457,8 +521,7 @@ async def _field_rows(call, handle, found, opened, rows):
                 callee = real[1] if real is not None and real[0] == handle else callee
             named = {} if one.use != "passed" else {"passed_to": callee["name"] if callee else "(indirect)"}
             # Without a type, an address a little below the field can be the struct around it.
-            low = None if found.address is None else _entry(found.item) if field.levels else found.address - _NEAR
-            inside = at is not None and low is not None and low <= at < found.address + field.size
+            inside = at is not None and lowest is not None and lowest <= at < found.address + field.size
             library = callee is None or callee["is_thunk"]
             if one.use == "passed" and inside and not library:
                 # The callee does the access. Its parameter now has a known address.
@@ -486,6 +549,7 @@ async def _field_rows(call, handle, found, opened, rows):
                 rows.add(entry, around, known[0], one.base, one.site, _handed(one, callee), possible=True, **named)
     if found.item is not None and not call.unfinished:
         await _instructions(call, handle, found, looked, rows)
+    _missed(call, label, functions, rows, unclear)
     rows.settle()
     return len(looked)
 
@@ -552,15 +616,46 @@ async def _register_of(call, handle, callee, argument):
     return argument if not facts["parameters"] and argument < 6 else None
 
 
+def _reaches(at, step, width, offset, size):
+    """True if an access can use the bytes at an offset behind its own, when it goes on in such steps.
+
+    So a loop over all words of a struct does, and an index that chooses the element of an array does not.
+    """
+    step = abs(step)
+    rest = (offset - at) % step if step else 0
+    return bool(step) and at + width <= offset and (rest < width or rest + size > step)
+
+
+def _one_of(field):
+    """The size of one element, if this field is an array."""
+    return field.size // max(1, prod(_split(field.type)[1]))
+
+
+def _missed(call, label, functions, rows, unclear):
+    """Say how many accesses may go over the field, although the code does not show it. They are no rows."""
+    shown = {(one["entry"], site) for one in rows.rows.values() for site in one["sites"]}
+    if left := unclear - shown:
+        names = [functions.entries[entry]["name"] for entry in sorted({entry for entry, _ in left})]
+        more = f" and {len(names) - 5} more functions" if len(names) > 5 else ""
+        times = "once" if len(left) == 1 else f"{len(left)} times"
+        call.miss("accesses", "not_read", program=label, subject=f"{times}, a loop or an index starts before the field, "
+                  f"and it is not clear if it reaches the field: in {', '.join(names[:5])}{more}")
+
+
+def _unclear(at, step, width, offset, size):
+    """True if it only seems not to reach them, because a part of its step is not known."""
+    return step < 0 and not _reaches(at, step, width, offset, size) and _reaches(at, 1, width, offset, size)
+
+
 def _way(base, given):
     """Return the saved pointers that lead to a base, as places: in the program, then in each struct. Or None.
 
     `given` has the way and the offset that a caller passed, by the number of the register, and those of the other
     bases that this function saves in a pointer. The result also says how far the base is behind the last pointer,
-    if an index was added, and if it is certain. The way to the program itself is empty.
+    the step of an index that was added or 0, and if it is certain. The way to the program itself is empty.
     """
     if base == ("global",):
-        return (), 0, False, True
+        return (), 0, 0, True
     if base[0] == "register":
         return given.get(base[1])
     if base in given:
@@ -569,7 +664,7 @@ def _way(base, given):
         return None
     inner, offset = base[1]
     way = _way(inner, given)
-    return way and not way[2] and ((*way[0], way[1] + offset), 0, False, way[3]) or None
+    return way and not way[2] and ((*way[0], way[1] + offset), 0, 0, way[3]) or None
 
 
 def _saved(code, given, way):
@@ -594,7 +689,7 @@ def _saved(code, given, way):
             if place and not place[2] and (full := (*place[0], place[1] + one.offset)) == way[:len(full)]:
                 for value in stored[one.site]:
                     key = value.base[1] if value.base[0] == "register" else value.base
-                    given.setdefault(key, (full, -value.offset, False, False))
+                    given.setdefault(key, (full, -value.offset, 0, False))
         if len(given) == before:
             break
     return given
@@ -615,7 +710,7 @@ async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
     starts = await _around(call, handle, first, way[0] + 8 - first, lambda *_: True)
     # Addresses behind the next pointer rarely lead back to it. They come last and have a limit of their own.
     waiting, later = deque((entry, ()) for entry in sorted(starts)), deque()
-    done, looked, joins, before, outside, targets = set(waiting), set(), Counter(), set(), set(), (*way, offset)
+    done, looked, joins, outside, unclear, targets = set(waiting), set(), Counter(), set(), set(), (*way, offset)
     while waiting or later:
         entry, passed = (waiting or later).popleft()
         if entry not in functions.entries:
@@ -629,11 +724,11 @@ async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
             if call.unfinished:
                 break
             continue
-        given = _saved(code, dict(passed), way)
+        given, still = _saved(code, dict(passed), way), _still(code)
         method = "join" if passed else "global-alias"
 
         def place_of(one):
-            """Where an access or an address is: its way, the offset, if it varies, and if it is certain. Or None."""
+            """Where an access or an address is: its way, the offset, the step or 0, and if it is certain. Or None."""
             # In a function that got an address, only what comes from that address counts.
             place = None if one.offset is None or passed and _root(one.base) == ("global",) else _way(one.base, given)
             if not place or place[0] != way[:len(place[0])]:
@@ -641,15 +736,19 @@ async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
             at = place[1] + one.offset
             # Before the struct in the frame there is another variable.
             return None if at < 0 and _root(one.base) == ("stack",) else (
-                place[0], at, one.varying or place[2], one.certain and place[3])
+                place[0], at, pcode.join_steps(code.steps.get((one.site, one.base, one.offset), 0), place[2]), one.certain and place[3])
 
         for one in code.accesses:
             place = place_of(one)
             if not place or place[0] != way:
                 continue
             _, at, varying, certain = place
-            if varying and at <= offset - one.width:
-                before.add(one.site)
+            reaches = _reaches(at, varying, one.width, offset, size)
+            if _unclear(at, varying, one.width, offset, size) or reaches and (one.site, one.kind, one.base) in still:
+                unclear.add((entry, one.site))
+            elif reaches:
+                # Where the loop ends is not looked at.
+                rows.add(entry, text, method, one.base, one.site, one.kind, possible=True, starts_at=_behind_it(at))
             elif at < offset + size and offset < at + one.width:
                 rows.add(entry, text, method, one.base, one.site, one.kind,
                          **({} if certain and not varying else {"possible": True}),
@@ -666,7 +765,9 @@ async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
                 continue
             kind = _handed(one, callee)
             if to == way and at < offset and kind in ("read", "write"):
-                before.add(one.site)
+                # Such as a memset whose length is not looked at.
+                rows.add(entry, text, method, one.base, one.site, kind, possible=True, starts_at=_behind_it(at),
+                         passed_to=callee["name"])
             elif to == way and at == offset and (offset or kind in ("read", "write")):
                 rows.add(entry, text, method, one.base, one.site, kind,
                          **({} if certain and not varying else {"possible": True}),
@@ -696,11 +797,8 @@ async def _behind_rows(call, handle, way, offset, size, text, rows, sized):
             joins[step[0], back] += 1
             done.add(step)
             (later if back else waiting).append(step)
+    _missed(call, label, functions, rows, unclear)
     rows.settle()
-    if before:
-        # Such as a loop, or a memset whose length is not looked at.
-        call.miss("accesses", "not_read", program=label,
-                  subject=f"{len(before)} loops and library calls start before this offset and can go over it")
     if outside:
         call.miss("accesses", "helper_accesses_not_included", program=label,
                   subject=f"{len(outside)} indirect or library calls get the pointer or an address before this offset")
@@ -739,7 +837,7 @@ async def _function_rows(call, handle, entry, rows):
         data = await _data(call, handle)
         item = data and _item_at(data, way[0])
         start = item["label"] if item and _entry(item) == way[0] else f"0x{way[0]:x}"
-        return "->".join([start, *(f"0x{at:x}" if at >= 0 else f"-0x{-at:x}" for at in (*way[1:], offset))])
+        return "->".join([start, *map(_hex, (*way[1:], offset))])
 
     for one in code.accesses:
         if one.base == ("stack",):
@@ -840,7 +938,8 @@ async def _held(call, handle, address):
     data, blocks, found = await _data(call, handle), await call.blocks(handle), await _refs(call, handle, [address])
     holders = [_item_at(data, int(one["from_address"], 16)) for one in found.get(address, ())
                if "from_function" not in one and _useful(blocks, one)] if data is not None else []
-    return sorted({item["label"] for item in holders if item is not None})[:20]
+    return call.first(sorted({item["label"] for item in holders if item is not None}), 20, "held_in", f"0x{address:x}",
+                      await call.program(handle))
 
 
 async def _field_accesses(call, *, program_id, field=None, function=None, length=None, kind="all", cursor=None):
@@ -903,14 +1002,18 @@ async def _field_accesses(call, *, program_id, field=None, function=None, length
             "program": label, "function": user["name"],
             **{f"function_{key}": known for key, known in call.identity(program_id, "function", user).items()},
             "path": one["path"], "kind": shown_kind, "method": one["method"],
-            "sites": [f"{site:08x}" for site in sites[:5]], **({"site_count": len(sites)} if len(sites) > 5 else {}),
-            **{key: one[key] for key in ("passed_to", "possible", "could_be", "could_be_total", "wide", "shares_bytes")
+            "sites": [f"{site:08x}" for site in sites[:SITES]], **({"site_count": len(sites)} if len(sites) > SITES else {}),
+            **{key: one[key] for key in ("passed_to", "starts_at", "possible", "could_be", "could_be_total", "wide", "shares_bytes")
                if key in one}})
     about.update(kinds=dict(kinds), **_left_out(left_out))
     asked = _asked(cursor, program_id=program_id, kind=kind, **({"field": field} if function is None else
                                                                {"function": function}),
                    **({} if length is None else {"length": length}))
     shown, more = page("field_accesses", asked, listed, ROWS, call.unfinished)
+    for one in shown:
+        call.shortened("access_sites", len(one["sites"]), one.get("site_count", 0), f"{one['path']} in {one['function']}", label)
+        if one.get("could_be"):
+            call.shortened("could_be", len(one["could_be"]), one["could_be_total"], f"places such as {one['could_be'][0]}", label)
     # A stub can lead into another program, which then was looked at too.
     others = [{"program": await call.program(handle), "kinds": {}} for handle in list(call.touched) if handle != program_id]
     return {"rows": shown, "searched": [about, *others], "more": more, "candidates": candidates}
@@ -920,7 +1023,8 @@ TOOLS = {
     "field_accesses": Tool(
         "Who reads and writes one field of a global struct, also through pointers and in helpers that get its address. "
         "With function in place of field: every field that this function touches. possible: the pointer can also point "
-        "to the other places in could_be. For memory behind a saved pointer without a type, give the byte offset: "
+        "to the other places in could_be. starts_at: a loop, or a call such as memset, starts at this address, or so many "
+        "bytes behind the pointer, and can go over the field, so check where it ends. For memory behind a saved pointer without a type, give the byte offset: "
         "g_state->0x390. The list can miss accesses through untyped pointers.",
         "field_access", {
             "program_id": HANDLE, "field": _text(
@@ -930,6 +1034,7 @@ TOOLS = {
         ("field", "function", "length", "kind", "cursor"),
         row(["function", "path", "kind", "method", "sites"], function=_TEXT, function_id=_TEXT, path=_TEXT,
             kind={"enum": list(_KINDS)}, method={"enum": list(_METHODS)}, sites=_TEXTS, site_count=_POSITIVE, passed_to=_TEXT,
+            starts_at=_TEXT,
             possible=_FLAG, could_be=_TEXTS, could_be_total=_POSITIVE, wide=_FLAG, shares_bytes=_FLAG),
         row(["kinds"], path=_TEXT, type=_TEXT, size=_NUMBER, address=_TEXT, functions=_NUMBER, kinds=_COUNTS, left_out=_COUNTS,
             held_in=_TEXTS, not_found=_TEXTS), _CANDIDATES, _field_accesses),

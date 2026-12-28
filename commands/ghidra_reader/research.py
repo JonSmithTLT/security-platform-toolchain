@@ -29,7 +29,7 @@ REASONS = (
     # Time and load.
     "timed_out", "time_budget", "lookup_budget", "bridge_gave_up", "backend_busy",
     # Limits and failures upstream.
-    "upstream_cap", "upstream_error", "response_too_large", "match_limit", "block_too_large", "split_body",
+    "upstream_cap", "upstream_error", "response_too_large", "match_limit", "list_shortened", "block_too_large", "split_body",
     "decompile_failed", "lookup_failed", "short_scan",
     # Facts that these routes or a tool's method do not give.
     "indirect_target", "not_reported_by_bridge", "target_not_reported", "not_read", "not_searched",
@@ -49,6 +49,8 @@ clock = time.monotonic
 PROGRAMS = 4
 # The most that the rows of one page take as JSON. One row can be larger.
 PAGE_BYTES = 24 * 1024
+# The most things that a name without a clear meaning can stand for in one answer.
+CANDIDATES = 50
 # After the bridge gave up on a route, the route rests until this long after that call started.
 REST_SECONDS = 60
 # With less room than this in its temporary folder, upstream can leave out matches, also later.
@@ -63,7 +65,7 @@ _KEYS = ("query", "basis", "answer", "programs", "rows", "searched", "unknown")
 _ANSWER = {"enum": ["found", "none", "unknown"]}
 _MARKED = {"const": True}
 _UNKNOWN = _optional(["fact", "reason"], fact=_TEXT, reason={"enum": list(REASONS)}, program=_TEXT, subject=_TEXT,
-                     address={"type": "string", "pattern": r"^0x[0-9a-f]{1,16}(?![\s\S])"}, untrusted_text=_MARKED)
+                     count={"type": "integer", "minimum": 1}, address={"type": "string", "pattern": r"^0x[0-9a-f]{1,16}(?![\s\S])"}, untrusted_text=_MARKED)
 
 
 class Tool(NamedTuple):
@@ -446,10 +448,26 @@ class Call:
         """Say that a fact is not known. `where` can name a program label, an address and a subject.
 
         The subject is the name or pattern the fact is about. Without it, two gaps can look the same.
+        `count` says how many places one entry stands for, if it is more than one.
         """
         gap = {"fact": fact, "reason": reason, **where}
         self.unknown.append(gap)
         return gap
+
+    def shortened(self, fact, size, total, name, program):
+        """Say that a list has only the first `size` of `total`, if that is so. Its row can have the total too.
+
+        Without that, a reader takes the list for the whole one. answers.REST must say how to get the rest.
+        Call it for the rows of the page only.
+        """
+        gap = {"fact": fact, "reason": "list_shortened", "program": program, "subject": f"{name}: {size} of {total}"}
+        if size < total and gap not in self.unknown:
+            self.unknown.append(gap)
+
+    def first(self, items, size, fact, name, program):
+        """Return the first `size` of these, and say so if there are more."""
+        self.shortened(fact, min(size, len(items)), len(items), name, program)
+        return items[:size]
 
     @property
     def unfinished(self):

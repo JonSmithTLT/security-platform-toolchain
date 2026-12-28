@@ -47,6 +47,30 @@ def test_every_reason_and_error_has_words():
     assert not responses.MESSAGES.keys() & answers.MESSAGES.keys()
 
 
+def test_a_long_list_of_what_is_not_known_is_cut_and_counted():
+    unknown = [{"fact": "values", "reason": "ambiguous_name", "subject": f"name {at}", "program": "a"} for at in range(3000)]
+    reply = found(unknown=[*unknown, {"fact": "function", "reason": "upstream_error"}])
+    assert reply["gaps"][0]["count"] == 3000 and len(reply["gaps"][0]["at"]) == 20
+    # Another reason keeps its places, however many the first one has.
+    assert reply["data"]["unknown"] == [*unknown[:100], {"fact": "function", "reason": "upstream_error"}]
+    assert reply["data"]["unknown_total"] == 3001 and len(json.dumps(reply)) < 20_000
+    # One entry can stand for many places.
+    more = {"fact": "functions", "reason": "no_function_at_address", "program": "a"}
+    gap, = found(unknown=[{**more, "address": "0x10"}, {**more, "subject": "2,000 more places", "count": 2000}])["gaps"]
+    assert gap["count"] == 2001 and gap["at"] == ["a 0x10", "a 2,000 more places"]
+
+
+def test_a_list_that_was_cut_says_how_to_get_the_rest():
+    text = "".join(path.read_text(encoding="utf-8") for path in FOLDER.glob("research_*.py"))
+    # What is left is the first text of each call: the name of its list.
+    text = re.sub(r'\["\w+"\]|"\w+" not in', "", text)
+    facts = set(re.findall(r'call\.(?:shortened|first)\([^"]*"(\w\w+)"', text)) | {"callers", "callees", "members", "globals"}
+    assert facts == answers.REST.keys()
+    gap, = found(unknown=[{"fact": "callers", "reason": "list_shortened", "program": "a", "subject": "main: 10 of 25"}])["gaps"]
+    assert gap == {"code": "LIST_SHORTENED", "count": 1, "at": ["a main: 10 of 25"],
+                   "message": "Not complete: callers. Only the first are in the list. Ask with detail full for all."}
+
+
 def test_an_answer_leaves_out_only_what_repeats_the_question():
     reply = found()
     assert reply["status"] == "ok" and reply["next"] is None and reply["gaps"] == []

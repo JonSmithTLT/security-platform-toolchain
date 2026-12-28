@@ -11,7 +11,7 @@ from itertools import product
 from math import prod
 
 from .config import require
-from .research import CURSOR, PROGRAMS, Tool, page, row
+from .research import CANDIDATES, CURSOR, PROGRAMS, Tool, page, row
 from .research_find import _asked, _ground, _left_out, _look_up, _named, _text
 from .research_read import (_CANDIDATES, _COUNTS, _FLAG, _ONE, _block, _data, _entry, _item_at, _new, SHOWN)
 from .research_routes import MAX_BYTES, MAX_FUNCTIONS
@@ -474,6 +474,9 @@ async def _find_type(call, *, program_ids, query=None, value=None, cursor=None):
     asked = _asked(cursor, program_ids=program_ids, **({} if query is None else {"query": query}),
                    **({} if value is None else {"value": value}))
     shown, more = page("find_type", asked, rows, ROWS, call.unfinished)
+    for item in shown:
+        for fact in ("members", "globals"):
+            call.shortened(fact, len(item.get(fact, ())), item.get(f"{fact[:-1]}_total", 0), item["name"], item["program"])
     return {"rows": shown, "searched": searched, "more": more}
 
 
@@ -653,7 +656,8 @@ async def _find_number(call, *, program_id, value, function=None, scope="all", c
     if function is not None:
         item, others = await call.resolve(program_id, function)
         candidates = [{"program": label, **call.identity(program_id, "function", one), "name": one["name"]}
-                      for one in others if "address_space" not in one]
+                      for one in call.first([one for one in others if "address_space" not in one], CANDIDATES, "candidates",
+                                            function, label)]
         entry = item and _entry(item)
     for text, form in _forms(number).items() if scope != "data" and (function is None or entry is not None) else ():
         key = text, entry

@@ -224,6 +224,7 @@
                   "upstream_error",
                   "response_too_large",
                   "match_limit",
+                  "list_shortened",
                   "block_too_large",
                   "split_body",
                   "decompile_failed",
@@ -261,6 +262,10 @@
               "subject": {
                 "type": "string",
                 "pattern": "\\S"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1
               },
               "address": {
                 "type": "string",
@@ -327,6 +332,10 @@
         "returned": {
           "type": "integer",
           "minimum": 0
+        },
+        "unknown_total": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [
@@ -565,6 +574,7 @@
                   "upstream_error",
                   "response_too_large",
                   "match_limit",
+                  "list_shortened",
                   "block_too_large",
                   "split_body",
                   "decompile_failed",
@@ -602,6 +612,10 @@
               "subject": {
                 "type": "string",
                 "pattern": "\\S"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1
               },
               "address": {
                 "type": "string",
@@ -668,6 +682,10 @@
         "returned": {
           "type": "integer",
           "minimum": 0
+        },
+        "unknown_total": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [

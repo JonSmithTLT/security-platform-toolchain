@@ -70,6 +70,8 @@ too:
 
 - A copy of the whole structure around the field, or a library function
   that gets its address. `path` then names that structure.
+- A loop that starts before the field and can reach it, such as one that
+  clears the whole structure. `starts_at` has the address where it starts.
 - An access through a pointer to one element, when you ask about
   `peers[2]` and the index is not known.
 - An access behind the end of the structure. The pointer is then probably
@@ -109,7 +111,8 @@ says so with `POINTER_ACCESSES_NOT_COMPLETE`. These accesses are missing:
 - in a global larger than 1 MiB, code that takes an address far from its
   start and far from the field. `gaps` then has `MATCH_LIMIT`;
 - in code that is in no function. If such code uses the address, `gaps`
-  has `NO_FUNCTION_AT_ADDRESS`.
+  has `NO_FUNCTION_AT_ADDRESS`. It names the first 20 places, counts the rest
+  and gives the question for `references` that lists them.
 
 **To know who writes a field, trust an export more.** Ghidra's form of the
 code sometimes shows a write that is only an old copy coming back. For its
@@ -153,10 +156,18 @@ behind it have a path such as `g_state->0x18`.
   such as the settings in `main`. Those rows are `possible`: the function
   does not always save the pointer, and nothing says where a struct in a
   frame ends.
-- Loops over memory and library functions such as `memset` can start
-  before the field and reach it. They are not rows. `gaps` counts them,
-  with `NOT_READ`. It also counts the calls outside the program that get
-  such an address, with `HELPER_ACCESSES_NOT_INCLUDED`.
+- A loop over memory, or a library function such as `memset`, can start
+  before the field and reach it. Such a row is `possible`, because nobody
+  knows how far the loop goes. `starts_at` says where it starts, for
+  example `+0x8` for 8 bytes behind the pointer. A loop whose steps go past
+  the field, as over another field of an array of structures, has no row.
+  If a part of the step is not known, `gaps` counts the loop with
+  `NOT_READ` and names the first functions with one.
+- A loop that starts in an array and is no wider than one element counts as a
+  loop over that array. So one that clears a structure has no row if the
+  structure starts with such an array.
+- `gaps` counts the calls outside the program that get an address before
+  the field, with `HELPER_ACCESSES_NOT_INCLUDED`.
 - At most three pointers in a row are followed, and no list in which the
   same offset leads on. For an array of pointers, ask for one element:
   `g_table[2]->0x8`.
