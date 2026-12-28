@@ -341,7 +341,7 @@ def test_a_file_that_is_not_read_counts_only_if_it_can_matter(clean, tmp_path):
 
 
 def test_the_text_of_any_file_counts_or_the_file_is_in_doubt():
-    packed = bytes(hashlib.sha256(bytes([number % 256, number // 256])).digest()[0] for number in range(2000))
+    packed = bytes(hashlib.sha256(bytes([number % 256, number // 256])).digest()[0] for number in range(3000))
     for raw in (b"a lever\n", b"\0\1lever\0", "a lever".encode("utf-16"), "\1a lever".encode("utf-16-le"), "a lever".encode("utf-16-be"), b"\xe9 lever",
                 b"\0" * 5000 + b"lever"):
         assert "lever" in search_text.seen(raw), raw
