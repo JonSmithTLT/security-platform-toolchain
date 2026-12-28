@@ -129,7 +129,8 @@ def test_other_files_are_cut_into_pieces_and_binary_ones_are_left_out():
     "/*" + "x" * 300_000 + "*/ int f(void)\n{\n}", "a" * 200_000 + "{}", "operator" + " " * 200_000 + "{", "{}" * 100_000, "={}\n" * 60_000,
     "# a" + " " * 200_000 + "b", "# a" + "#" * 200_000 + "b", "X" * 300_000, "`" * 200_000, "\u201c" * 100_000, "_" * 200_000, "aA" * 100_000,
     "int a;" * 15_000, "struct a {}" * 15_000, "1" * 300_000, "0x" + "f" * 300_000, "a\n=\n" * 40_000, "&amp;<b>" * 40_000, 'R"(' * 15_000,
-    ".a" * 100_000, "a()" * 60_000, "a <" * 60_000, "enum { A }" * 15_000])
+    ".a" * 100_000, "a()" * 60_000, "a <" * 60_000, "enum { A }" * 15_000,
+    "<table><tr><td>" * 20_000, "<table>" + "<tr><td colspan=1000 rowspan=65534>x" * 8_000, "<table><tr>" + "<td rowspan=0>x" * 15_000 + "<tr><td>y" * 15_000])
 def test_hostile_files_take_time_and_space_in_proportion(text):
     begin, size = time.process_time(), 0
     for name in ("a.c", "a.md", "a.rst", "a.html", "a.txt", "a.py"):
@@ -195,6 +196,79 @@ def test_odd_headings_and_numbers_are_no_problem():
     text = "<p>one</p>\n\n\n<p>two\nthree</p>\n"
     record, = cut(text, "a.html")
     assert dict(zip(record["text_lines"], record["text"])) == {1: "one", 4: "two", 5: "three"}
+
+
+def rows_of(table, path="a.html"):
+    return [line.strip() for record in cut(table, path) for line in record["text"]]
+
+
+@pytest.mark.parametrize("table, rows", [
+    # Downwards, in the first column and in the middle.
+    ("<tr><td rowspan=2>0x81</td><td>LENGTH</td><td>too long</td></tr><tr><td>SUM</td><td>differs</td></tr>",
+     ["| 0x81 | LENGTH | too long", "| 0x81 | SUM | differs"]),
+    ("<tr><td>a1</td><td rowspan='2'>both</td><td>c1</td></tr><tr><td>a2</td><td>c2</td></tr>", ["| a1 | both | c1", "| a2 | both | c2"]),
+    # In the last column, also below a row that has too few cells.
+    ("<tr><td>a1<td>b1<td rowspan=3>all<tr><td>a2<td>b2<tr><td>a3", ["| a1 | b1 | all", "| a2 | b2 | all", "| a3 |  | all"]),
+    # Sideways, and both ways at once.
+    ("<tr><th rowspan=2>Name</th><th colspan=2>Limits</th></tr><tr><th>low</th><th>high</th></tr><tr><td>t</td><td>1</td><td>9</td></tr>",
+     ["| Name | Limits | Limits", "| Name | low | high", "| t | 1 | 9"]),
+    ("<tr><td rowspan=2 colspan=2>x</td><td>1</td></tr><tr><td>2</td></tr><tr><td>a</td><td>b</td><td>3</td></tr>",
+     ["| x | x | 1", "| x | x | 2", "| a | b | 3"]),
+    # A title across the table stands there once.
+    ("<tr><th colspan=3>Codes</th></tr><tr><td>1</td><td>2</td><td>3</td></tr>", ["| Codes", "| 1 | 2 | 3"]),
+    # 0 is the rest of this part of the table. No cell leaves its part.
+    ("<thead><tr><th rowspan=5>h</th><th>i</th></tr></thead><tbody><tr><td rowspan=0>a</td><td>1</td></tr><tr><td>2</td></tr></tbody>"
+     "<tbody><tr><td>b</td><td>3</td></tr></tbody>", ["| h | i", "| a | 1", "| a | 2", "| b | 3"]),
+    ("<tr><td rowspan=x>a</td><td colspan=-1>b</td><td rowspan>c</td></tr><tr><td>d</td></tr>", ["| a | b | c", "| d"]),
+    # A row is one line, however its cells are written.
+    ("<tr>\n<td><p>0x81</p></td>\n<td>\n  one<br>two\n</td>\n<td></td>\n<td>end</td>\n</tr>", ["| 0x81 | one two |  | end"]),
+    # Code and a table in a cell keep their lines.
+    ("<tr><td rowspan=2>a</td><td><pre>int b;\n  int c;</pre></td></tr><tr><td>d</td></tr>", ["| a", "|", "int b;", "int c;", "| a | d"]),
+    ("<tr><td>out</td><td><table><tr><td rowspan=2>1</td><td>2</td></tr><tr><td>3</td></tr></table></td></tr><tr><td>e</td><td>f</td></tr>",
+     ["| out", "|", "| 1 | 2", "| 1 | 3", "| e | f"]),
+])
+def test_a_merged_cell_stands_in_every_row_and_column_that_it_covers(table, rows):
+    assert rows_of(f"<table>{table}</table>") == rows
+    # The end of a page can be missing.
+    assert rows_of(f"<table>{table}") == rows
+
+
+def test_a_row_of_a_table_has_the_line_that_it_begins_in():
+    record, = cut("<p>before</p>\n<table>\n<tr>\n<td rowspan=2>a</td>\n<td>b</td>\n</tr>\n<tr>\nbeside<td>c</td>\n</tr>\n</table>\n<p>after</p>\n", "a.html")
+    assert list(zip(record["text_lines"], map(str.strip, record["text"]))) == [
+        (1, "before"), (3, "| a | b"), (8, "beside"), (8, "| a | c"), (11, "after")]
+
+
+def test_very_wide_cells_leave_room_for_the_tables_after_them():
+    title = f"<tr><td>N</td><td colspan='100%'>{'t' * 60}</td></tr>"
+    for wide in (title, title.replace("100%", "50")):
+        rows = rows_of(f"<table>{wide * 60}</table><table><tr><td rowspan=2>0x81</td><td>A</td></tr><tr><td>B</td></tr></table>")
+        assert rows[-2:] == ["| 0x81 | A", "| 0x81 | B"] and sum(map(len, rows)) < 80_000
+    assert rows_of(f"<table>{title}</table>") == [f"| N | {'t' * 60}"]
+
+
+def test_a_table_without_an_end_stays_in_its_section():
+    records = cut("<h1>One</h1><table><tr><td>a</td><td>b</td>\n<h1>Two</h1>text", "a.html")
+    assert [(row["name"], row["line"], [line.strip() for line in row["text"]]) for row in records] == [
+        ("One", 1, ["One", "| a | b"]), ("Two", 2, ["Two", "text"])]
+
+
+def test_headings_in_a_table_that_arranges_a_page_still_cut_it():
+    records = cut("<table><tr><td>menu</td><td><h1>One</h1><p>first</p><h2>Two</h2><p>second</p></td></tr></table>", "a.html")
+    assert [(row["name"], [line.strip() for line in row["text"]]) for row in records] == [
+        ("a.html", ["| menu", "|"]), ("One", ["One", "first"]), ("One > Two", ["Two", "second"])]
+
+
+def test_a_long_merged_cell_is_cut_in_the_other_rows_and_a_huge_table_says_that_values_are_missing():
+    rows = rows_of(f"<table><tr><td rowspan=2>{'x' * 500}</td><td>1</td></tr><tr><td>2</td></tr></table>")
+    assert rows == [f"| {'x' * 500} | 1", f"| {'x' * 200}\u2026 | 2"]
+    # A long row that was one line stays one.
+    assert len(rows_of("<table><tr>" + "<td>value" * 1_000 + "</table>")) == 1
+    assert len(rows_of("<table><tr>" + "<td>value<br>more" * 1_000 + "</table>")) == 2_000
+    text = "<table><tr>" + "<td rowspan=0>value" * 1_000 + "<tr><td>own" * 1_000
+    rows = rows_of(text)
+    assert len(rows) == 1_000 + 1 and sum(map(len, rows)) < 5 * len(text) + 100_000
+    assert all("own" in row for row in rows[1:]) and rows[-1] == "| \u2026 | own"
 
 
 def test_an_open_block_does_not_swallow_what_follows():

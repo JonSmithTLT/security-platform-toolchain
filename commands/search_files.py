@@ -62,11 +62,11 @@ class Repository:
     def __init__(self, folder, name, commit, branch=None):
         self.folder, self.name, self.commit, self.branch = Path(folder), name, commit, branch
         # The files of a submodule can arrive later, at the same commit.
-        self.digest = _digest(self.type, name, commit, branch, _submodules(self.folder))
+        self.digest = _digest(self.type, name, commit, branch, _submodules(self.folder), search_text.READING)
         self._rows = None
 
     def list(self):
-        """Return {path: blob ID} and what the collection leaves out."""
+        """Return {path: state}, where the state has the blob ID, and what the collection leaves out."""
         coverage = dict(entries=0, bytes=0, skipped=dict(symlink=0, gitlink=0, path_encoding=0))
         large, other = [], []
 
@@ -88,7 +88,7 @@ class Repository:
             "other_files": skipped.get("unwanted", 0), "other_types": _types(other), "links": skipped["symlink"], "unreadable_names": skipped["path_encoding"],
             "too_large": large[:MAX_SHOWN], "too_large_count": len(large),
             "submodules": [row["path"] for row in coverage.get("submodules", []) if not row["searched"]]}}
-        return {path: row[2].decode() for path, row in self._rows.items()}, details
+        return {path: row[2].decode() + search_text.reading(path) for path, row in self._rows.items()}, details
 
     def read(self, paths):
         part, size = [], 0
@@ -142,7 +142,7 @@ class Documents:
         shown = [os.path.relpath(path, folder).encode("utf-8", "replace").decode() for path in self._closed]
         self._missing = {"other_files": len(self._other), "other_types": _types(name for name in self._other if not name.endswith("/")), "examples": self._other[:MAX_SHOWN], "too_large": self._large[:MAX_SHOWN],
                          "too_large_count": len(self._large), "unreadable": shown[:MAX_SHOWN], "unreadable_count": len(shown)}
-        self.digest = _digest(self.type, self._files, self._missing, self._many)
+        self.digest = _digest(self.type, self._files, self._missing, self._many, search_text.READING)
 
     def empty(self):
         return not self._files and not self._many and not any(self._missing.values())
@@ -169,7 +169,7 @@ class Documents:
 
     def list(self):
         require(not self._many, "SOURCE_TOO_LARGE")
-        return ({path: f"{size}-{changed}" for path, (size, changed) in self._files.items()},
+        return ({path: f"{size}-{changed}{search_text.reading(path)}" for path, (size, changed) in self._files.items()},
                 {"collection": self.name, "type": self.type, "missing": self._missing})
 
     def read(self, paths):
