@@ -52,6 +52,15 @@ built yet is in [Future Work](FUTURE_WORK.md).
 
 - `field_accesses` can still name a function that does not write the field. For
   "who writes this field?", [an export is the better source](docs/tasks/ghidra-globals.md#who-uses-a-field-field_accesses).
+  This is for fields of globals. For a structure that comes in as a parameter, neither
+  has all functions. Search the C of the export for the name of the field too.
+- In a large program, `field_accesses` can stop its search for the functions that use
+  a type. The limit is 20 seconds and can't be changed. The answer then has the gap
+  `TIMED_OUT`. Search the C of an export for the name of the field instead.
+- In an export, a function that is only one jump to another function can have the
+  reads and writes of that function as its own, without `possible`. It also lists
+  no callee.
+  The live tools `calls` and `references` show the jump.
 - Ghidra sometimes names a function `lexical_block_0`, when the compiler split it
   into parts. `find_function` then does not find its real name. Look it up by its
   address, for example from `nm`, with `at_address` or `read_function`. The comment
