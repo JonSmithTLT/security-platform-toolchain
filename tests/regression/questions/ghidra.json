@@ -1,0 +1,558 @@
+[
+ {
+  "id": "programs",
+  "tool": "programs",
+  "arguments": {}
+ },
+ {
+  "id": "program-info",
+  "tool": "program_info",
+  "arguments": {
+   "program_id": "HANDLE",
+   "detail": "full"
+  }
+ },
+ {
+  "id": "functions",
+  "tool": "functions",
+  "arguments": {
+   "program_id": "HANDLE",
+   "offset": 0,
+   "limit": 20
+  }
+ },
+ {
+  "id": "defined-data",
+  "tool": "defined_data",
+  "arguments": {
+   "program_id": "HANDLE",
+   "offset": 0,
+   "limit": 20
+  }
+ },
+ {
+  "id": "struct-mosquitto",
+  "tool": "struct_layout",
+  "arguments": {
+   "program_id": "HANDLE",
+   "name": "mosquitto"
+  },
+  "right": [
+   "keepalive",
+   "bridge",
+   "msgs_in"
+  ]
+ },
+ {
+  "id": "struct-db",
+  "tool": "struct_layout",
+  "arguments": {
+   "program_id": "HANDLE",
+   "name": "mosquitto_db"
+  },
+  "right": [
+   "msg_store_count",
+   "retained_count",
+   "persistence_changes"
+  ]
+ },
+ {
+  "id": "find-function-exact",
+  "tool": "find_function",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "query": "db__message_insert",
+   "mode": "exact",
+   "detail": "full"
+  },
+  "right": [
+   "0040e830"
+  ]
+ },
+ {
+  "id": "find-function-part",
+  "tool": "find_function",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "query": "handle__"
+  },
+  "right": [
+   "handle__publish",
+   "handle__subscribe",
+   "handle__connect"
+  ]
+ },
+ {
+  "id": "find-function-most-used",
+  "tool": "find_function",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "query": "mosquitto_property",
+   "sort": "references",
+   "detail": "standard"
+  }
+ },
+ {
+  "id": "at-address",
+  "tool": "at_address",
+  "arguments": {
+   "frames": [
+    {
+     "module": "m",
+     "address": "0x40e840"
+    },
+    {
+     "module": "m",
+     "address": "0x4135d4"
+    }
+   ],
+   "modules": [
+    {
+     "name": "m",
+     "program_id": "HANDLE",
+     "load_base": "0x400000"
+    }
+   ]
+  },
+  "right": [
+   "db__message_insert",
+   "log__printf"
+  ]
+ },
+ {
+  "id": "read-function",
+  "tool": "read_function",
+  "arguments": {
+   "program_id": "HANDLE",
+   "functions": [
+    "db__message_insert"
+   ],
+   "sections": [
+    "c",
+    "callers",
+    "callees",
+    "comments",
+    "variables"
+   ],
+   "detail": "full"
+  },
+  "right": [
+   "handle__publish",
+   "mosquitto_main_loop",
+   "retain__process",
+   "subs__send",
+   "db__ready_for_queue"
+  ]
+ },
+ {
+  "id": "read-function-instructions",
+  "tool": "read_function",
+  "arguments": {
+   "program_id": "HANDLE",
+   "functions": [
+    "db__message_store"
+   ],
+   "sections": [
+    "disassembly"
+   ],
+   "detail": "full"
+  }
+ },
+ {
+  "id": "read-function-several",
+  "tool": "read_function",
+  "arguments": {
+   "program_id": "HANDLE",
+   "functions": [
+    "packet__queue",
+    "net__socket_close",
+    "retain__store"
+   ],
+   "sections": [
+    "c"
+   ]
+  },
+  "right": [
+   "packet__cleanup",
+   " close(",
+   "db__msg_store_ref_dec",
+   "db__msg_store_ref_inc"
+  ]
+ },
+ {
+  "id": "read-function-match",
+  "tool": "read_function",
+  "arguments": {
+   "program_id": "HANDLE",
+   "functions": [
+    "handle__connect"
+   ],
+   "sections": [
+    "c"
+   ],
+   "match": "protocol"
+  }
+ },
+ {
+  "id": "who-calls-insert",
+  "tool": "calls",
+  "arguments": {
+   "program_id": "HANDLE",
+   "function": "db__message_insert",
+   "direction": "callers",
+   "max_depth": 1
+  },
+  "right": [
+   "handle__publish",
+   "mosquitto_main_loop",
+   "retain__process",
+   "subs__send"
+  ]
+ },
+ {
+  "id": "who-calls-queue",
+  "tool": "calls",
+  "arguments": {
+   "program_id": "HANDLE",
+   "function": "packet__queue",
+   "direction": "callers",
+   "max_depth": 1
+  },
+  "right": [
+   "send__connack",
+   "send__suback",
+   "send__real_publish",
+   "send__simple_command",
+   "send__disconnect"
+  ]
+ },
+ {
+  "id": "does-input-reach",
+  "tool": "calls",
+  "arguments": {
+   "program_id": "HANDLE",
+   "function": "handle__packet",
+   "direction": "callees",
+   "max_depth": 3,
+   "reach": "db__message_store"
+  },
+  "right": [
+   "handle__publish"
+  ]
+ },
+ {
+  "id": "how-does-it-get-there",
+  "tool": "calls",
+  "arguments": {
+   "program_id": "HANDLE",
+   "function": "retain__store",
+   "direction": "callers",
+   "max_depth": 4
+  },
+  "right": [
+   "mosquitto_main_loop"
+  ]
+ },
+ {
+  "id": "callees",
+  "tool": "calls",
+  "arguments": {
+   "program_id": "HANDLE",
+   "function": "handle__publish",
+   "direction": "callees",
+   "max_depth": 2
+  }
+ },
+ {
+  "id": "who-prints-message",
+  "tool": "find_string",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "query": "denied: max_connections exceeded"
+  },
+  "right": [
+   "net__socket_accept"
+  ]
+ },
+ {
+  "id": "message-as-logged",
+  "tool": "find_string",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "query": "Client connection from 10.0.0.1 denied: max_connections exceeded.",
+   "mode": "line"
+  }
+ },
+ {
+  "id": "messages-with-word",
+  "tool": "find_string",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "query": "persist",
+   "ignore_case": true
+  }
+ },
+ {
+  "id": "no-such-message",
+  "tool": "find_string",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "query": "the reactor has melted"
+  }
+ },
+ {
+  "id": "references-global",
+  "tool": "references",
+  "arguments": {
+   "program_id": "HANDLE",
+   "target": "db"
+  }
+ },
+ {
+  "id": "references-dropped",
+  "tool": "references",
+  "arguments": {
+   "program_id": "HANDLE",
+   "target": "g_msgs_dropped"
+  },
+  "right": [
+   "db__message_insert"
+  ]
+ },
+ {
+  "id": "find-global-name",
+  "tool": "find_global",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "query": "g_",
+   "sort": "name"
+  },
+  "right": [
+   "g_msgs_dropped",
+   "g_clients_expired",
+   "g_connection_count"
+  ]
+ },
+ {
+  "id": "find-global-biggest",
+  "tool": "find_global",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "sort": "size"
+  }
+ },
+ {
+  "id": "find-global-type",
+  "tool": "find_global",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "type": "mosquitto_db"
+  },
+  "right": [
+   "\"name\":\"db\""
+  ]
+ },
+ {
+  "id": "find-field",
+  "tool": "find_field",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "query": "msg_store_count"
+  },
+  "right": [
+   "\"offset\":108"
+  ]
+ },
+ {
+  "id": "find-type",
+  "tool": "find_type",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "query": "mosquitto_msg_store"
+  },
+  "right": [
+   "\"size\":112"
+  ]
+ },
+ {
+  "id": "find-type-value",
+  "tool": "find_type",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "value": "0x20"
+  }
+ },
+ {
+  "id": "find-number",
+  "tool": "find_number",
+  "arguments": {
+   "program_id": "HANDLE",
+   "value": "0x10000000"
+  }
+ },
+ {
+  "id": "find-number-in-function",
+  "tool": "find_number",
+  "arguments": {
+   "program_id": "HANDLE",
+   "value": "0x20",
+   "function": "handle__connect"
+  }
+ },
+ {
+  "id": "read-data-db",
+  "tool": "read_data",
+  "arguments": {
+   "program_id": "HANDLE",
+   "target": "db"
+  }
+ },
+ {
+  "id": "read-data-bytes",
+  "tool": "read_data",
+  "arguments": {
+   "program_id": "HANDLE",
+   "target": "0x0042bf00",
+   "length": 64
+  }
+ },
+ {
+  "id": "who-writes-msg-store-count",
+  "tool": "field_accesses",
+  "arguments": {
+   "program_id": "HANDLE",
+   "field": "db.msg_store_count",
+   "kind": "write"
+  },
+  "right": [
+   "db__msg_store_remove",
+   "db__message_store"
+  ]
+ },
+ {
+  "id": "who-writes-msg-store-bytes",
+  "tool": "field_accesses",
+  "arguments": {
+   "program_id": "HANDLE",
+   "field": "db.msg_store_bytes",
+   "kind": "write"
+  },
+  "right": [
+   "db__msg_store_remove",
+   "db__message_store"
+  ]
+ },
+ {
+  "id": "who-writes-retained-count",
+  "tool": "field_accesses",
+  "arguments": {
+   "program_id": "HANDLE",
+   "field": "db.retained_count",
+   "kind": "write"
+  },
+  "right": [
+   "retain__process",
+   "retain__expire_search",
+   "retain__store"
+  ]
+ },
+ {
+  "id": "who-writes-subscription-count",
+  "tool": "field_accesses",
+  "arguments": {
+   "program_id": "HANDLE",
+   "field": "db.subscription_count",
+   "kind": "write"
+  },
+  "right": [
+   "sub__remove_recurse",
+   "sub__add",
+   "sub__clean_session"
+  ]
+ },
+ {
+  "id": "who-writes-persistence-changes",
+  "tool": "field_accesses",
+  "arguments": {
+   "program_id": "HANDLE",
+   "field": "db.persistence_changes",
+   "kind": "write"
+  },
+  "right": [
+   "db__message_delete_outgoing",
+   "db__message_insert",
+   "connect__on_authorised",
+   "handle__subscribe",
+   "handle__unsubscribe",
+   "mosquitto_main_loop",
+   "retain__store"
+  ]
+ },
+ {
+  "id": "who-writes-now-s",
+  "tool": "field_accesses",
+  "arguments": {
+   "program_id": "HANDLE",
+   "field": "db.now_s",
+   "kind": "write"
+  },
+  "right": [
+   "main",
+   "mosquitto_main_loop",
+   "mux_epoll__handle"
+  ]
+ },
+ {
+  "id": "who-writes-config",
+  "tool": "field_accesses",
+  "arguments": {
+   "program_id": "HANDLE",
+   "field": "db.config",
+   "kind": "write"
+  },
+  "right": [
+   "main"
+  ]
+ },
+ {
+  "id": "who-uses-contexts",
+  "tool": "field_accesses",
+  "arguments": {
+   "program_id": "HANDLE",
+   "field": "db.contexts_by_id"
+  }
+ },
+ {
+  "id": "browse",
+  "tool": "browse",
+  "arguments": {
+   "path": "/"
+  }
+ }
+]

@@ -1,0 +1,81 @@
+"""The scanners, with fixed targets and fixed vulnerability data."""
+
+import json
+import os
+import random
+import string
+import subprocess
+
+import job
+
+IMAGE = "scanners"
+ROOM = ["--read-only", "--tmpfs", "/tmp:size=2g", "-e", "JOB_ID=regression", "-e", "IMAGE_SCAN_DB_MAX_AGE_DAYS=36500"]
+
+
+def scan(kit, name, command, target, mounts=()):
+    out = kit.work / f"out-{name}"
+    out.mkdir()
+    done = job.run(kit.image(IMAGE), command, codes=None, mounts=[(target, "/workspace:ro"), *mounts, (out, "/artifacts")], options=ROOM)
+    reply = job.answer(json.loads((out / "job-report.json").read_text()))
+    kit.measure(name, done, size=job.size_of(out))
+    return done["code"], reply, out / "results"
+
+
+def git(folder, *command):
+    # The same names and dates each time, so that each commit has the same number.
+    env = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_DEFAULT_HASH": "sha1", "GIT_DEFAULT_REF_FORMAT": "files",
+           **{f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "x"), ("EMAIL", "x@example.invalid"), ("DATE", "2026-01-01T00:00:00Z"))}}
+    subprocess.run(["git", "-C", folder, *command], check=True, capture_output=True, env=env)
+
+
+def secrets(kit):
+    """A key that a later commit deletes, and a token in a file outside Git. They are made here, so no scanner of this repository sees them."""
+    folder, choose = kit.work / "secrets", random.Random(7)
+    (folder / "config").mkdir(parents=True)
+    key = "\n".join("".join(choose.choices(string.ascii_letters + string.digits + "+/", k=64)) for _ in range(6))
+    dash = "-" * 5
+    (folder / "config/deploy.key").write_text(f"{dash}BEGIN RSA PRIVATE KEY{dash}\n{key}\n{dash}END RSA PRIVATE KEY{dash}\n")
+    (folder / "main.c").write_text("int main(void) { return 0; }\n")
+    git(folder, "init", "-q")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-qm", "Add a key")
+    git(folder, "rm", "-q", "config/deploy.key")
+    git(folder, "commit", "-qm", "Remove the key")
+    (folder / "token.txt").write_text(f"token: ghp_{''.join(choose.choices(string.ascii_letters + string.digits, k=36))}\n")
+    code, reply, out = scan(kit, "secrets", "run-secrets", folder)
+    found = {f"{row['RuleID']} {row['File']}:{row['StartLine']} {row.get('Commit') or 'not in Git'}" for row in json.loads((out / "secrets/raw/gitleaks.json").read_text())}
+    kit.lines("secrets", found, extra={"exit_code": code, "error": reply["error"], "gaps": reply["gaps"]})
+    kit.score("secrets", [sum(any(rule in line for line in found) for rule in ("private-key", "github-pat")), 2])
+
+
+def packages(kit):
+    for target in ("lockfiles", "system"):
+        code, reply, out = scan(kit, f"sbom-{target}", "run-sbom", kit.input(f"scan/{target}"))
+        listed = json.loads((out / "sbom/raw/sbom.cyclonedx.json").read_text())["components"]
+        kit.lines(f"sbom/{target}", {f"{row['type']} {row['name']} {row.get('version')} {row.get('purl')}" for row in listed},
+                  extra={"exit_code": code, "error": reply["error"]})
+
+
+def vulnerabilities(kit):
+    data = kit.work / "grype"
+    data.mkdir()
+    done = job.run(kit.image(IMAGE), "import-grype-db", "/in", mounts=[(kit.input("data/grype-db"), "/in:ro"), (data, "/grype-db")], options=ROOM)
+    kit.measure("import-grype-db", done)
+    for tool, target, mount in (("image-scanner", "lockfiles", (data, "/grype-db:ro")), ("image-scanner", "system", (data, "/grype-db:ro")),
+                                ("osv-scanner", "lockfiles", (kit.input("data/osv"), "/osv-db:ro"))):
+        code, reply, out = scan(kit, f"{tool}-{target}", f"run-{tool}", kit.input(f"scan/{target}"), [mount])
+        told = json.loads((out / tool / "tool-result.json").read_text())
+        if tool == "image-scanner":
+            found = {f"{row['vulnerability']['id']} {row['vulnerability']['severity']} {row['artifact']['name']} {row['artifact']['version']} "
+                     f"fixed in {row['vulnerability']['fix']['versions']}" for row in json.loads((out / tool / "raw/grype.json").read_text())["matches"]}
+        else:
+            found = {f"{row['id']} {row['severity']}" for row in told["findings"]}
+        kit.lines(f"{tool}/{target}", found, extra={"exit_code": code, "error": reply["error"], "summary": told["summary"], "fixable": told.get("fixable")})
+
+
+def everything(kit):
+    for part in (secrets, packages, vulnerabilities):
+        part(kit)
+
+
+PARTS = {"scan": everything}
