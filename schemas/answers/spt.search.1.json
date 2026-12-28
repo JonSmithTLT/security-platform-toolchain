@@ -206,7 +206,7 @@
     },
     "files_not_read": {
       "type": "object",
-      "description": "Files of kinds that search does not read, but that have the words",
+      "description": "Files of kinds that search does not read, but that have the words, or one that no record has",
       "required": [
         "text"
       ],
@@ -228,7 +228,7 @@
     },
     "nearly": {
       "type": "object",
-      "description": "Records with all words but one, which are not in the hits",
+      "description": "Records with all words but one, which are not in the hits. A number stops at 1000",
       "required": [
         "text"
       ],

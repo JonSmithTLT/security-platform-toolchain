@@ -440,7 +440,7 @@ def _import(index, root, projects, documents, number, type_, source, progress):
     for found in search_files.found(projects, documents, source)[0]:
         if (found.type, found.name) == (type_, source) and found.digest == number:
             listed, details = found.list()
-            return search_index.add_files(index, details, number, listed, found.read, progress, found.unread)
+            return search_index.add_files(index, details, number, listed, found.read, progress, found.others, found.peek)
     raise Problem("SOURCE_CHANGED")
 
 

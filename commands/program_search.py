@@ -305,7 +305,7 @@ def run(args):
         done = []
         for source in sources:
             files, details = source.list()
-            done.append(search_index.add_files(index, details, source.digest, files, source.read, unread=source.unread))
+            done.append(search_index.add_files(index, details, source.digest, files, source.read, others=source.others, peek=source.peek))
         lost = args.documents is not None and not args.documents.is_dir()
         return changed(index, done, skipped, ["documents"] if lost else ())
     if args.command == "remove":

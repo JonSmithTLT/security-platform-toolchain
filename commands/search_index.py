@@ -140,7 +140,9 @@ CREATE VIRTUAL TABLE words USING fts5(name, signature, comment, string, number, 
 """
 
 
-# The words of the files that search does not read, with no text for `closed` ones. A search then knows whether one of them matters.
+# The name and the words of each file that search does not read. A search then knows whether one of them matters. `closed` are those
+# that nobody could look into. In place of a digest, two of these words say why a file has no text here.
+NAME_ONLY, CLOSED = "name only", "closed"
 UNREAD = ("CREATE VIRTUAL TABLE IF NOT EXISTS unread USING fts5(words, number, program UNINDEXED, path UNINDEXED, digest UNINDEXED, "
           "closed UNINDEXED, tokenize='unicode61')")
 
@@ -731,16 +733,23 @@ def _add_file(db, program, name, place, digest, raw, documents):
     return added
 
 
-def _add_unread(db, program, unread, read):
-    """Note the words of the files that search does not read. Return those that only another program can open."""
+def _add_unread(db, program, others, peek, progress):
+    """Note the words of the files that search does not read. Return those that nobody could look into."""
     known = {place: (number, digest) for number, place, digest in db.execute("SELECT rowid, path, digest FROM unread WHERE program = ?", (program,))}
-    db.executemany("DELETE FROM unread WHERE rowid = ?", [(number,) for place, (number, digest) in known.items() if unread.get(place) != digest])
-    for place, raw in read([place for place in unread if place not in known or known[place][1] != unread[place]]):
-        closed = search_text.is_closed(raw)
-        text = "" if closed else search_text.decode(raw) or ""
-        numbers = {search_text.value_of(match[1]) for match in search_text.NUMBER.finditer(text)}
-        db.execute("INSERT INTO unread VALUES (?, ?, ?, ?, ?, ?)",
-                   (_clean(_camel(text)), " ".join(map(_number, sorted(numbers))), program, place, unread[place], int(closed)))
+    db.executemany("DELETE FROM unread WHERE rowid = ?", [(number,) for place, (number, digest) in known.items() if others.get(place) != digest])
+    new = [place for place in others if place not in known or known[place][1] != others[place]]
+    plain = [place for place in new if others[place] in (NAME_ONLY, CLOSED)]
+    for done, (place, raw) in enumerate(itertools.chain(((place, None) for place in plain), peek([place for place in new if others[place] not in (NAME_ONLY, CLOSED)]))):
+        if done % 50 == 0:
+            progress(done)
+        words, numbers, closed = _camel(place.rstrip("/").rpartition("/")[2]), "", others[place] != NAME_ONLY
+        if raw is not None:
+            with contextlib.suppress(_Late), _limited(FILE_SECONDS):
+                if (text := search_text.seen(raw)) is not None:
+                    found = {(-1 if text[max(0, match.start() - 1):match.start()] == "-" else 1) * search_text.value_of(match[1]) for match in search_text.NUMBER.finditer(text)}
+                    numbers = " ".join(map(_number, sorted(found | {abs(value) for value in found})))
+                    words, closed = f"{words}\n{_camel(text)}", False
+        db.execute("INSERT INTO unread VALUES (?, ?, ?, ?, ?, ?)", (_clean(words).lower(), numbers, program, place, others[place], int(closed)))
     return [place for place, in db.execute("SELECT path FROM unread WHERE program = ? AND closed ORDER BY path", (program,))]
 
 
@@ -764,11 +773,11 @@ def files_check(listed, missing):
             "findings": findings}
 
 
-def add_files(path, details, digest, listed, read, progress=lambda done: None, unread=None):
+def add_files(path, details, digest, listed, read, progress=lambda done: None, others=None, peek=None):
     """Add or update a repository or folder. Only files that changed are read.
 
-    `listed` maps each path to the digest of the file, and `read(paths)` yields (path, bytes) for some of them. `unread` is the
-    same for files of other kinds. They give no records, and the index only notes their words.
+    `listed` maps each path to the digest of the file, and `read(paths)` yields (path, bytes) for some of them. `others` and
+    `peek` are the same for files of other kinds. They give no records, and the index only notes their words.
     """
     name = details["collection"]
     with opened(path, write=True) as db, transaction(db):
@@ -791,9 +800,8 @@ def add_files(path, details, digest, listed, read, progress=lambda done: None, u
         left_out = db.execute("SELECT path, problem FROM file WHERE program = ? AND problem IS NOT NULL ORDER BY path", (number,)).fetchall()
         details["missing"] = dict(details["missing"], not_understood=[f"{place}: {problem}" for place, problem in left_out[:20]],
                                   not_understood_count=len(left_out))
-        closed = _add_unread(db, number, unread or {}, read)
-        details["missing"] |= {"closed": [*details["missing"].get("closed", ()), *closed][:20],
-                               "closed_count": details["missing"].get("closed_count", 0) + len(closed)}
+        closed = _add_unread(db, number, others or {}, peek or read, progress)
+        details["missing"] |= {"closed": closed[:20], "closed_count": len(closed)}
         details["check"] = files_check(len(listed), details["missing"])
         counts = dict(db.execute("SELECT kind, count(*) FROM record WHERE program = ? GROUP BY kind", (number,)))
         db.execute("UPDATE program SET manifest = ?, details = ? WHERE id = ?",
@@ -931,23 +939,31 @@ def _excerpts(record, terms, fields):
     return [row for *_, row in sorted(found, key=lambda item: item[:3])[:LINES]]
 
 
-def _in_unread(db, terms, program, found):
-    """The files that search does not read but that have these words. If nothing was `found`, one of the words is enough, and a
-    single word counts also as a part of a longer one."""
+def _in_unread(db, terms, program, found, lost):
+    """The files that search does not read but that have these words, or one of the words that are `lost`, because no record has
+    them. If nothing was `found`, a single word counts also as a part of a longer one."""
     if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'unread'").fetchone() is None:
         return None
     where, values = ("", ()) if program is None else (" AND unread.program = ?", (program,))
-    asked = [("unread MATCH ?", joint.join(expression for _, expression, _ in terms), some)
-             for joint, some in ((" AND ", "the words"), (" OR ", "at least one of the words"))[:1 if found or len(terms) == 1 else 2]]
+    asked = [("unread MATCH ?", " AND ".join(expression for _, expression, _ in terms), "the words")]
+    if lost and len(terms) > 1:
+        words = ", ".join(text for text, *_ in lost)
+        asked.append(("unread MATCH ?", " OR ".join(expression for _, expression, _ in lost), f"what no record has ({words})" if found else "at least one of the words"))
     if not found and len(terms) == 1 and len(terms[0][0]) >= 3:
         asked.append(("instr(lower(unread.words), ?)", terms[0][0].lower(), "the words"))
     for condition, value, some in asked:
         rows = db.execute(f"SELECT p.name, unread.path FROM unread JOIN program p ON p.id = unread.program WHERE {condition}{where} ORDER BY p.name, unread.path",
                           (value, *values)).fetchall()
         if rows:
-            return {"text": f"Search does not read files of these kinds, but they have {some}. Open them to see what they say.",
+            return {"text": f"Search does not read files of these kinds, but they have {some} in their name or text. Open them to see what they say.",
                     "count": len(rows), "files": [f"{name.rstrip('/')}/{path}" for name, path in rows[:MAX_UNREAD]]}
     return None
+
+
+def _has_none(db, expression, field, where, values):
+    """Whether no record has this word."""
+    return db.execute(f"SELECT 1 FROM words JOIN record r ON r.id = words.rowid WHERE words MATCH ?{where} LIMIT 1",
+                      (f"{{{field}}} : ({expression})" if field else expression, *values)).fetchone() is None
 
 
 def _nearly(db, terms, field, where, values):
@@ -960,7 +976,8 @@ def _nearly(db, terms, field, where, values):
                             (f"{{{field}}} : ({asked})" if field else asked, *values, MAX_NAMES)).fetchone()
         if count:
             found.append({"word": text, "records": count})
-    return found and {"text": "The hits have every word. Other records have all words but one and are not shown. To see them, search again without that word.",
+    more = f" A number of {MAX_NAMES:,} means that many or more." if any(row["records"] == MAX_NAMES for row in found) else ""
+    return found and {"text": "The hits have every word. Other records have all words but one and are not shown. To see them, search again without that word." + more,
                       "without": sorted(found, key=lambda row: row["records"])}
 
 
@@ -1063,7 +1080,8 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         unread, nearly = {"text": UNREAD_LATE} if looks else None, {"text": NEARLY_LATE} if compares else None
         _deadline(db, NOTE_SECONDS)
         try:
-            unread = looks and _in_unread(db, terms, program, bool(hits))
+            lost = [row for row in terms if matched == "any_word" and _has_none(db, row[1], field, where, values)] if looks else []
+            unread = looks and _in_unread(db, terms, program, bool(hits), lost)
             nearly = compares and _nearly(db, terms, field, where, values)
         except sqlite3.OperationalError as exc:
             if "interrupted" not in str(exc):
