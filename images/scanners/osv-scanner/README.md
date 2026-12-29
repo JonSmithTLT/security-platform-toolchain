@@ -76,7 +76,7 @@ The image gives 20 when:
 - none of the packages that it finds can be compared, for example when the only
   one is a `pkg:generic` entry of an SBOM, or the Go version in a `go.mod`;
 - an `OSV_LOCKFILES` entry is missing, unreadable, not a file or outside the
-  folder;
+  folder, or has a name that OSV Scanner does not know and no parser before it;
 - OSV Scanner fails, or writes no readable report;
 - OSV Scanner's exit code disagrees with its report;
 - `OSV_OFFLINE` asks for online mode;

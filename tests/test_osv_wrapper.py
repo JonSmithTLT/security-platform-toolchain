@@ -28,6 +28,7 @@ config=""; out=""; prev=""
 for arg in "$@"; do
     [ "$prev" = --config ] && config=$arg
     [ "$prev" = --output-file ] && out=$arg
+    [ "$prev" = --lockfile ] && [ -z "${FAKE_UNKNOWN:-}" ] && echo "Scanned ${arg#*:} file and found 0 packages"
     prev=$arg
 done
 target=$arg
@@ -178,6 +179,21 @@ def test_bad_extra_lockfiles_stop_before_scanning(scan, entry, reason):
     assert proc.returncode == 20 and calls == []
     smoke.expect(job, status="error")
     assert reason in job["reason"]
+
+
+@pytest.mark.parametrize("env", [{}, {"FAKE_RC": "1", "FAKE_REPORT": VULN}])
+def test_an_extra_lockfile_that_was_not_read_is_not_passed_over(scan, env):
+    """OSV Scanner reads the rest if it does not know the name of one, and a file of the tree can explain its 127."""
+    (scan.target / "app.lock").write_text("requests==2.19.0\n", encoding="utf-8")
+    (scan.target / "app.lock.old").write_text("requests==2.19.0\n", encoding="utf-8")
+    where = str(scan.target.resolve())
+    log = (f"Scanned {where}/app.lock.old file and found 0 packages\n"
+           f"Error running javascript/packagelockjson extractor: {where[1:]}/package-lock.json: could not extract: bad\n"
+           f'could not determine extractor suitable to this file: "{where}/app.lock"')
+    for code in {env.get("FAKE_RC", "0"), "127"}:
+        proc, job, _ = scan(**{**env, "FAKE_RC": code}, OSV_LOCKFILES="app.lock", FAKE_UNKNOWN="1", FAKE_STDERR=log)
+        assert proc.returncode == 20, proc.stderr
+        assert "did not read an entry of OSV_LOCKFILES: app.lock (" in job["reason"]
 
 
 TWO_FILES = json.dumps({"results": [{
@@ -355,7 +371,7 @@ def test_the_go_version_of_a_go_mod_is_not_a_checked_package(scan):
     (scan.target / "cargo.mod").write_text("go 1.22\n", encoding="utf-8")
     log = "".join(f"Scanned {scan.target.resolve()}/{name} file and found 2 packages\\n"
                   for name in ("go.mod", "old/go.mod", "app.mod", "cargo.mod"))
-    proc, job, _ = scan(FAKE_STDERR=log, OSV_LOCKFILES="go.mod:app.mod,requirements.txt:cargo.mod")
+    proc, job, _ = scan(FAKE_STDERR=log, FAKE_UNKNOWN="1", OSV_LOCKFILES="go.mod:app.mod,requirements.txt:cargo.mod")
     assert proc.returncode == 0
     smoke.expect(job, package_count=7, not_compared_count=2)
 

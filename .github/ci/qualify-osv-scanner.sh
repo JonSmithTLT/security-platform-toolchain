@@ -212,13 +212,21 @@ mkdir "$listed"
 cp "$clean/requirements.txt" "$listed/"
 cp "$unreadable/broken/package-lock.json" "$listed/broken.lock"
 cp "$clean/requirements.txt" "$listed/app.lock"
-settings=(-e OSV_LOCKFILES=package-lock.json:broken.lock,requirements.txt:app.lock)
+settings=(-e "OSV_LOCKFILES=package-lock.json:broken.lock,requirements.txt:app.lock")
 run listed-broken 30 "$listed" "$db" '.osv_scanner_exit_code == 127 and .package_count == 2 and .vulnerability_count == 0'
 missing listed-broken osv-scanner 'PACKAGES_NOT_READ broken.lock'
 cp "$findings/requirements.txt" "$listed/app.lock"
 run listed-broken-findings 10 "$listed" "$db" '.osv_scanner_exit_code == 127 and .package_count == 2 and .vulnerability_count == 1
     and .results.findings[0].location.file == "app.lock"'
 missing listed-broken-findings osv-scanner 'PACKAGES_NOT_READ broken.lock'
+# OSV Scanner does not know what app.lock is without its parser, and reports the rest. The broken file must not hide that,
+# also when the list leaves it out.
+settings=(-e OSV_LOCKFILES=app.lock)
+cp "$unreadable/broken/package-lock.json" "$listed/"
+unknown='.reason | test("did not read an entry of OSV_LOCKFILES: app.lock ")'
+run listed-unknown 20 "$listed" "$db" "$unknown"
+printf 'package-lock.json\n' > "$listed/.spt-scan-exclude"
+run listed-unknown-left-out 20 "$listed" "$db" "$unknown"
 settings=()
 # What is left can't be compared, although what was left out could.
 cp "$generic/"* "$quiet/fine/" && rm "$quiet/fine/requirements.txt"
