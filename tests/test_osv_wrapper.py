@@ -22,7 +22,7 @@ pytestmark = pytest.mark.skipif(
 
 # Records its arguments and the database it was given, then behaves as told.
 FAKE_OSV = r"""#!/bin/bash
-if [ "$1" = --version ]; then echo "osv-scanner version: 2.8.0"; exit 0; fi
+if [ "$1" = --version ]; then echo "osv-scanner version: 2.8.1"; exit 0; fi
 cache=$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY
 config=""; out=""; prev=""
 for arg in "$@"; do
@@ -114,7 +114,7 @@ def test_clean_scan_is_offline_with_the_image_policy(scan):
     assert proc.returncode == 0
     smoke.expect(job, status="success", tool="osv-scanner", osv_scanner_exit_code=0, package_count=1, not_compared_count=0,
                  affected_package_count=0, vulnerability_count=0, offline=True, db_layout="osv-scalibr",
-                 db_ecosystem_count=1, db_ecosystems="PyPI", osv_scanner_version="2.8.0",
+                 db_ecosystem_count=1, db_ecosystems="PyPI", osv_scanner_version="2.8.1",
                  offline_db_cache=str(scan.db))
     assert "reason" not in job and "db_fetched_at" not in job
     assert "extra_lockfile_count" not in job and "excluded" not in job
@@ -127,7 +127,7 @@ def test_clean_scan_is_offline_with_the_image_policy(scan):
     # The database is read in place; the target's osv-scanner.toml is replaced by an empty one.
     assert cache == str(scan.db) and zips == "PyPI/all.zip " and config_size == "0"
     result = tool_result(scan)
-    smoke.expect(result, tool="osv-scanner", tool_version="2.8.0", findings=[])
+    smoke.expect(result, tool="osv-scanner", tool_version="2.8.1", findings=[])
     assert result["summary"]["total"] == 0 and job["results"] == result
 
 
@@ -284,6 +284,10 @@ def test_a_file_that_cannot_be_read_is_named_and_does_not_stop_the_scan(scan, li
     # With a vulnerability in the rest, that is what the exit code says.
     proc, job, _ = scan(FAKE_STDERR=line, FAKE_RC="1", FAKE_REPORT=VULN)
     assert proc.returncode == 10 and len(job["gaps"]) == 1 and "reason" not in job
+    # If OSV_LOCKFILES names the file, OSV Scanner ends with 127 whatever it finds in the rest.
+    proc, job, _ = scan(FAKE_STDERR=line + "\nextraction failed on specified lockfile", FAKE_RC="127", FAKE_REPORT=VULN)
+    assert proc.returncode == (10 if "extractor" in line else 20), proc.stderr
+    assert len(job["gaps"]) == 1 and ("reason" in job) == (proc.returncode == 20)
 
 
 @pytest.mark.parametrize("change,reason", [

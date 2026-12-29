@@ -179,11 +179,11 @@ option that its wrapper passed.
 
 | | 0.1.2 | Now |
 |---|---|---|
-| OSV Scanner | 2.3.0, not verified | 2.8.0, checked against its sha256 |
+| OSV Scanner | 2.3.0, not verified | 2.8.1, checked against its sha256 |
 | Scan | Never ran | Runs offline with `--offline` |
 | Exit code | Always 0 | 0 clean, 10 findings, 20 did not scan |
 | Did not scan | `failure`, 0 vulnerabilities | `error` with a message, exit 20 |
-| Database layout | `osv-scanner/` only, which 2.8.0 cannot read | `osv-scalibr/` or `osv-scanner/` |
+| Database layout | `osv-scanner/` only, which 2.8 cannot read | `osv-scalibr/` or `osv-scanner/` |
 | `vulnerability_count` | Each alias counted | Each vulnerability once per package |
 | `tool-result.json` | No findings; every count "high" | One finding per lockfile, package and vulnerability, severity from CVSS |
 | `raw/osv-scanner.json` | `{"results":[]}` when nothing ran | Only what OSV Scanner wrote |

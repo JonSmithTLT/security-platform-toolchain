@@ -14,8 +14,8 @@ USER root
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 # The osv-scanner_linux_amd64 line of the release's osv-scanner_SHA256SUMS.
-ARG OSV_SCANNER_VERSION=2.8.0
-ARG OSV_SCANNER_SHA256=8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494
+ARG OSV_SCANNER_VERSION=2.8.1
+ARG OSV_SCANNER_SHA256=57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f
 # The linux_amd64.tar.gz line of the release's grype_<version>_checksums.txt. If the new Grype reports another
 # "Supported DB Schema" in `grype version`, also change SCHEMA_MAJOR in data-bundles/fetch/fetch-grype-db.sh.
 ARG GRYPE_VERSION=0.124.0

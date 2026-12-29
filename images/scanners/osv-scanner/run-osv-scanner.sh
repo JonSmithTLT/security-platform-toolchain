@@ -451,7 +451,8 @@ if (( ${#REASONS[@]} == 0 )); then
                     not_scanned "none of the packages that osv-scanner found in ${TARGET_REPO} can be compared with the database (${READ} found): they have no version, no package manager that it knows, are local, or are the Go version in a go.mod"
                 elif (( PACKAGES == 0 )); then
                     not_scanned "osv-scanner found no packages to check in ${TARGET_REPO}"
-                elif (( (OSV_RC == OSV_FOUND) != (ALL_VULNS > 0) )); then
+                # OSV_ERROR is a lockfile that it can't read, see above. With one from OSV_LOCKFILES it can have found something too.
+                elif (( OSV_RC != OSV_ERROR && (OSV_RC == OSV_FOUND) != (ALL_VULNS > 0) )); then
                     not_scanned "osv-scanner exit code ${OSV_RC} disagrees with its report of ${ALL_VULNS} vulnerabilities"
                 fi
             fi
