@@ -7,6 +7,9 @@ that somebody made in between, and lists every archive with its size. You need R
 x86-64 (another Linux with Docker works too), about three times the size of the
 pack as free space, and access to Docker for your own user.
 
+In the pack, this page is `START-HERE.md`. Its links to other pages work after the setup,
+in `~/spt/docs/tasks/testing-pack.md`.
+
 ## Start here
 
 If you have files of a release page, check and unpack them as that page says, and go on

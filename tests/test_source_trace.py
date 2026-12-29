@@ -1,11 +1,13 @@
 """Trace C fields without a build: the fixture's answer key, small projects with one trap each, and the call itself."""
 
+import gc
 import json
 import os
 import shutil
 import subprocess
 import sys
 import time
+import weakref
 from collections import Counter
 from pathlib import Path
 
@@ -1482,8 +1484,39 @@ def test_a_helper_that_is_killed_costs_one_answer(port, helpers, monkeypatch):
         patch.setattr(source_trace, "SECONDS", 0)
         assert trace(port, name="dropped")["error"]["code"] == "TRACE_NOT_READY"
     helpers[0].process.kill()
-    assert trace(port, name="dropped")["error"]["code"] == "TRACE_LIMIT"
+    assert trace(port, name="dropped")["error"]["code"] == "TRACE_STOPPED"
     assert trace(port, name="dropped")["status"] == "ok" and len(helpers) == 2
+
+
+@pytest.mark.parametrize("steps", [1, 4, 6, 10, 14])
+def test_a_project_that_is_dropped_half_read_frees_its_memory_at_once(port, monkeypatch, steps):
+    """While the next one is read, nothing collects what still hangs together."""
+    left = iter(range(steps))
+
+    class Clock:
+        """The time of the call is up after so many steps of reading."""
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def monotonic(self):
+            reading = sys._getframe(1).f_code.co_name == "ready" and not gc.isenabled()
+            return time.monotonic() + (1e6 if reading and next(left, None) is None else 0)
+
+    gc.collect()
+    monkeypatch.setattr(source_trace, "time", Clock())
+    assert trace(port, name="dropped")["error"]["code"] == "TRACE_NOT_READY"
+    monkeypatch.undo()
+    gc.collect()            # as after every call. What the project itself holds stays.
+    gc.disable()
+    try:
+        (key, known), = source_trace._projects.items()
+        index = weakref.ref(known.index)
+        assert known.names is None and index() is not None
+        source_trace._forget(key, known)
+        del known
+        assert index() is None
+    finally:
+        gc.enable()
 
 
 def test_a_project_that_is_dropped_while_it_is_read_ends_its_helper_after_that(port, helpers, monkeypatch):

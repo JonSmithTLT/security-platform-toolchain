@@ -7,6 +7,7 @@ record is validated against schemas/answers/spt.finding.1.json. Fixtures are mad
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -414,20 +415,217 @@ def test_find_fix_does_not_attach_the_wrong_bug_when_absent():
     assert finding_report.versions_from_answer(answer, bug_id="crash-xyz", function="read_entry") is None
 
 
-def test_find_fix_match_by_function_fitting_several_bugs_raises_a_gap():
-    # Two bugs crash in the same function: the function match fits both. Keep the first but flag that the
-    # version block may be the wrong one, as a gap on the record.
-    answer = {"data": {"bugs": [
-        {"id": "bug-0", "verdict": "fixed", "newest": "gone", "commit": None,
-         "functions": ["read_entry"], "affected": [], "releases": [], "not_known": []},
-        {"id": "bug-1", "verdict": "still_there", "newest": "same", "commit": None,
-         "functions": ["read_entry"], "affected": [], "releases": [], "not_known": []}]}}
-    v = finding_report.versions_from_answer(answer, function="read_entry")
-    assert v["fix_match_fits"] == 2
-    finding = _memory_safety()
-    record = finding_report.build_record(finding, where="library", versions=v)
-    codes = {gap["code"] for gap in record["not_known"]}
-    assert "FIX_MATCH_AMBIGUOUS" in codes
+def _overflow(*stack, key="k-author", **more) -> dict:
+    """A finding as crash_report writes it."""
+    return {
+        "id": "crash-0123456789abcdef", "title": "Program error: out-of-bounds", "severity": "high", "message": "A sample overflow.",
+        "location": {"file": "names.c", "line_start": 9}, "raw_source": "crash-author", "partial_fingerprints": {"sptCrashKey/v1": key},
+        "raw": {"tool": "asan", "kind": "out-of-bounds", "access": "write",
+                "crash_key": {"version": "sptCrashKey/v1", "value": key, "kind": "out-of-bounds", "stacks": [list(stack)]}}, **more}
+
+
+def _fixed_bug(number, *stack, key=None, letter="a", inputs=("crash-author",), **more) -> dict:
+    """A bug as spt find-fix answers it. key is None in an answer of a version that did not give the crash key."""
+    commit = {"commit": letter * 40, "author": "x", "date": "2020", "title": f"Check {stack[-2]}"}
+    return {"id": f"bug-{number}", "verdict": "fixed", "newest": "gone", "kind": "out-of-bounds", "crash_key": key, "functions": list(stack),
+            "inputs": list(inputs), "commit": commit, "checks": [], "affected": [],
+            "releases": [{**commit, "first_release": f"v1.{number}", "before": None, "seen": True}], "not_known": [], **more}
+
+
+TITLE, AUTHOR = ("copy_name", "read_title", "main"), ("copy_name", "read_author", "main")
+
+
+@pytest.mark.parametrize("bugs, wanted, how", [
+    # Two bugs in one function: the crash key decides, then the functions on the call stack.
+    ([_fixed_bug(1, *TITLE, key="k-title"), _fixed_bug(2, *AUTHOR, key="k-author", letter="b")], "bug-2", "crash_key"),
+    ([_fixed_bug(1, *TITLE), _fixed_bug(2, *AUTHOR, letter="b")], "bug-2", "call_stack"),
+    ([_fixed_bug(1, *AUTHOR, inputs=["other"]), _fixed_bug(2, *AUTHOR, inputs=["crash-author"])], "bug-2", "input"),
+    ([_fixed_bug(1, *AUTHOR, kind="use-after-free"), _fixed_bug(2, *AUTHOR)], "bug-2", "call_stack"),
+])
+def test_the_fix_is_that_of_the_same_crash_and_not_only_of_the_same_function(bugs, wanted, how):
+    block = finding_report.versions_from_answer({"data": {"bugs": bugs}}, finding=_overflow(*AUTHOR))
+    bug = next(one for one in bugs if one["id"] == wanted)
+    assert (block["commit"], block["releases"], block["matched_by"]) == (bug["commit"], bug["releases"], how)
+    assert "candidates" not in block
+
+
+@pytest.mark.parametrize("bugs, listed", [
+    ([_fixed_bug(1, *TITLE)], ["bug-1"]),                                                # another way to the function
+    ([_fixed_bug(1, *AUTHOR, key="k-other")], ["bug-1"]),                                # another crash key
+    ([_fixed_bug(1, *AUTHOR, kind="use-after-free")], ["bug-1"]),
+    ([_fixed_bug(1, *AUTHOR, inputs=[]), _fixed_bug(2, *AUTHOR, inputs=[]), _fixed_bug(3, *TITLE)], ["bug-1", "bug-2"]),
+    ([_fixed_bug(1, *TITLE, inputs=["crash-author"])], ["bug-1"]),                       # another file can have the same name
+])
+def test_a_fix_that_may_be_of_another_bug_is_listed_and_not_named_as_the_fix(bugs, listed):
+    block = finding_report.versions_from_answer({"data": {"bugs": bugs}}, finding=_overflow(*AUTHOR))
+    assert (block["verdict"], block["commit"], [one["id"] for one in block["candidates"]]) == ("unknown", None, listed)
+    record = finding_report.build_record(_overflow(*AUTHOR), where="product", versions=block)
+    VALIDATOR.validate(record)
+    assert record["so_what"]["haste"] == "soon" and "FIX_MATCH_AMBIGUOUS" in {gap["code"] for gap in record["not_known"]}
+    page = finding_report.render(record)
+    versions = page.split("## Versions\n")[1].split("\n\n")[0]
+    assert "already fixed" not in page and versions.startswith("Not known. ")
+    assert [line.split(",")[0] for line in versions.splitlines() if line.startswith("- ")] == [f"- {name}" for name in listed]
+    assert f"copy_name < {bugs[0]['functions'][1]} < main: Fixed in v1.1 (commit {'a' * 40}" in versions
+
+
+def test_the_fix_of_a_crash_with_the_same_key_is_not_sure_if_this_input_was_not_tried():
+    """A crash key does not say where the memory was freed, for example, so two bugs can have the same one."""
+    answer = {"data": {"bugs": [_fixed_bug(1, *AUTHOR, key="k-author", inputs=["other"])]}}
+    # A finding of a fuzzing job has its log or a hash as raw_source, so a person has to give the input.
+    for source, inputs, tried in ("crash-author", [], False), ("libfuzzer.log", [], False), ("libfuzzer.log", ["/cases/other"], True), ("other", [], True):
+        block = finding_report.versions_from_answer(answer, finding=_overflow(*AUTHOR, raw_source=source), inputs=inputs)
+        record = finding_report.build_record(_overflow(*AUTHOR), where="product", versions=block)
+        VALIDATOR.validate(record)
+        page = finding_report.render(record)
+        assert block["input_tried"] is tried and record["so_what"]["haste"] == ("none" if tried else "soon")
+        assert ("already fixed" in page) is tried and ("SPT does not see that find-fix tried an input of this crash" in page) is not tried
+        assert ("FIX_NOT_TRIED_WITH_INPUT" in {gap["code"] for gap in record["not_known"]}) is not tried
+
+
+def test_a_record_of_an_older_version_keeps_its_doubt():
+    record = finding_report.build_record(_overflow(*AUTHOR), where="product", versions={**_fixed_bug(1, *TITLE), "fix_match_fits": 2})
+    assert "This may be another bug: 2 bugs of the find-fix run crash in this function." in finding_report.render(record)
+
+
+@pytest.mark.parametrize("wrong", [[], "text", {"data": []}, {"data": {"bugs": ["bug-1"]}}, {}])
+def test_a_file_that_is_no_answer_of_find_fix(wrong):
+    with pytest.raises(ValueError, match="no answer of `spt find-fix --json`"):
+        finding_report.versions_from_answer(wrong, finding=_overflow(*AUTHOR))
+
+
+def test_text_from_outside_does_not_change_the_page():
+    bug = _fixed_bug(1, *AUTHOR)
+    bug["commit"]["title"] = "![x](http://sample.invalid)\n## Known as <img src=x>"
+    record = finding_report.build_record(
+        _overflow(*AUTHOR), where="product", versions=finding_report.versions_from_answer({"data": {"bugs": [bug]}}, finding=_overflow(*AUTHOR)),
+        inputs=[{"file": "a\n## Versions", "sha256": None, "bytes": 1}], replay={"spt_command": "run ```\n```\x0cb <crash >log", "program": "here\n# x"})
+    page = finding_report.render(record)
+    headings = [line for line in page.splitlines() if line.startswith("#")]
+    assert len(headings) == len(set(headings)) == 10
+    assert '"!\\[x\\](http://sample.invalid) ## Known as \\<img src=x\\>"' in page
+    assert "  ````\n  run ```\n  ```\x0cb <crash >log\n  ````\n" in page and "fill in" not in page
+
+
+def test_a_bug_in_no_function_of_the_run_gets_nothing():
+    answer = {"data": {"bugs": [_fixed_bug(1, "copy_line", "read_author", "main")]}}
+    # copy_name calls nothing of it: a function further up the stack is no match.
+    assert finding_report.versions_from_answer(answer, finding=_overflow("read_author", "main")) is None
+
+
+def test_a_person_can_say_which_bug_of_the_run_it_is(tmp_path, capsys):
+    def file(name, data):
+        (tmp_path / name).write_text(json.dumps(data))
+        return str(tmp_path / name)
+    finding = file("finding.json", _overflow(*AUTHOR))
+    fixes = file("fixes.json", {"data": {"bugs": [_fixed_bug(1, *TITLE), _fixed_bug(2, *TITLE, letter="b")]}})
+    assert finding_report.main(["build", finding, "--find-fix", fixes, "--find-fix-bug", "bug-2"]) == 0
+    versions = json.loads(capsys.readouterr().out)["versions"]
+    assert (versions["commit"]["commit"], versions["matched_by"]) == ("b" * 40, "asked")
+    assert finding_report.main(["build", finding, "--find-fix", fixes, "--find-fix-bug", "bug-3"]) == 2
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == "INVALID_ARGUMENTS" and "bug-1, bug-2" in error["message"]
+    with pytest.raises(SystemExit) as stopped:
+        finding_report.main(["build", finding, "--find-fix-bug", "bug-3"])
+    assert stopped.value.code == 2 and json.loads(capsys.readouterr().out)["error"]["code"] == "INVALID_ARGUMENTS"
+
+
+# --- what a colleague needs to replay it, and your own fix --------------------------------------
+
+def _replay(**bug) -> dict:
+    """A replay-result.json of a changed program."""
+    return {"fix_check": {
+        "control": "good.txt", "runs": 3, "new_crashes": [], "unsteady_inputs": [], "warnings": [], "probably_one_cause": [],
+        "change": {"file": "fix.diff", "sha256": "c" * 64, "line_count": 1},
+        "bugs": [
+            {"number": 1, "name": "copy_line", "crash_key": "k-line", "verdict": "still", "input_count": 9, "no_longer_crash": 0, "still_crash": 9,
+             "crash_elsewhere": 0, "unclear": 0, "not_run": 0, "elsewhere": [], "examples": [], "changed_lines": None},
+            {"number": 2, "name": "copy_name", "crash_key": "k-author", "verdict": "stopped", "input_count": 3, "no_longer_crash": 3, "still_crash": 0,
+             "crash_elsewhere": 0, "unclear": 0, "not_run": 0, "elsewhere": [], "examples": [], "changed_lines": {"answer": "ran", "why": "", "ran": []}, **bug}]}}
+
+
+def test_a_colleague_can_replay_the_crash_from_the_ticket(tmp_path, capsys):
+    (tmp_path / "finding.json").write_text(json.dumps(_overflow(*AUTHOR)))
+    (tmp_path / "crash-author").write_bytes(b"name\n")
+    (tmp_path / "fixed.json").write_text(json.dumps(_replay()))
+    command = "docker run --rm -v \"$PWD:/workspace:ro\" spt-qa-native \\\n  replay --package package --cases crash-author < /dev/null > log"
+    assert finding_report.main(["build", str(tmp_path / "finding.json"), "--input", str(tmp_path / "crash-author"), "--replay-command", command,
+                                "--replay-program", "the folder package beside this report", "--fix-check", str(tmp_path / "fixed.json")]) == 0
+    record = json.loads(capsys.readouterr().out)
+    VALIDATOR.validate(record)
+    assert not {"REPLAY_INCOMPLETE", "OWN_FIX_NOT_SURE"} & {gap["code"] for gap in record["not_known"]}
+    page = finding_report.render(record)
+    assert page.split("## Proof\n")[1] == """- Input: crash-author (5 bytes)
+  SHA-256: 6c4f53bdbc75b71a0f4d5e2c1c6e5b2f
+- Program: the folder package beside this report
+- Replay (with SPT):
+  ```
+  docker run --rm -v "$PWD:/workspace:ro" spt-qa-native \\
+    replay --package package --cases crash-author < /dev/null > log
+  ```
+- It is right if you see a crash in copy_name, called by read_author, main. Its crash key (sptCrashKey/v1) is k-author.
+""".replace("6c4f53bdbc75b71a0f4d5e2c1c6e5b2f", hashlib.sha256(b"name\n").hexdigest())
+    assert page.split("## Your own fix\n")[1].split("\n\n")[0] == f"""- The change: fix.diff (SHA-256 {'c' * 64})
+- It helped: the program no longer crashes with 3 of 3 inputs of this bug.
+- The changed lines ran with the inputs that were tried.
+- This is no proof that the bug is gone: other inputs can still reach it."""
+
+
+def test_the_ticket_says_what_a_colleague_lacks(tmp_path, capsys):
+    finding = tmp_path / "finding.json"
+    finding.write_text(json.dumps(_overflow(*AUTHOR)))
+    assert finding_report.main(["build", str(finding), "--replay-command", "run FOLDER_AT_ARTIFACTS <case>"]) == 0
+    record = json.loads(capsys.readouterr().out)
+    assert "REPLAY_INCOMPLETE" in {gap["code"] for gap in record["not_known"]}
+    page = finding_report.render(record)
+    assert "It lacks the input, where to get the program." in page and "(fill in FOLDER_AT_ARTIFACTS, <case> before running)" in page
+    assert finding_report.main(["build", str(finding), "--input", str(tmp_path / "missing")]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "INVALID_ARGUMENTS"
+
+
+@pytest.mark.parametrize("bug, said, sure", [
+    ({"verdict": "still", "no_longer_crash": 0, "still_crash": 3}, "It did not help: 3 of 3 inputs still crash this way.", True),
+    ({"verdict": "partly", "no_longer_crash": 1, "still_crash": 2}, "It is not enough: 2 of 3 inputs still crash this way. 1 input no longer crashes.", True),
+    ({"verdict": "still", "no_longer_crash": 0, "still_crash": 1, "input_count": 1, "changed_lines": {"answer": "did_not_run", "why": ""}},
+     "It did not help: 1 of 1 input still crashes this way.\n- The changed lines did not run with these inputs, so the change is in another place than the crash.", False),
+    ({"verdict": "elsewhere", "no_longer_crash": 2, "crash_elsewhere": 1, "elsewhere": [{"name": "read_end", "input_count": 1}]},
+     "This crash is gone, but 1 of 3 inputs now crashes in another place: read_end (1). 2 inputs no longer crash.", True),
+    ({"no_longer_crash": 2, "not_run": 1}, "1 input of this bug was not replayed on the changed program.", False),
+    ({"changed_lines": {"answer": "did_not_run", "why": ""}}, "The changed lines did not run with these inputs, so something else stopped the crash.", False),
+    ({"changed_lines": None}, "It is not known whether the changed lines ran.", False),
+    ({"verdict": "unclear", "no_longer_crash": 0, "unclear": 3}, "3 inputs gave no clear answer on the changed program.", False),
+    ({"verdict": "not_run", "no_longer_crash": 0, "not_run": 3}, "No input of this bug was replayed on the changed program", False),
+    ({"crash_key": "k-other"}, "This bug is not in the baseline of the replay of your change", False),
+])
+def test_what_the_ticket_says_about_your_own_fix(bug, said, sure):
+    own = finding_report.own_fix_from_replay(_replay(**bug), "k-author")
+    record = finding_report.build_record(_overflow(*AUTHOR), where="product", own_fix=own)
+    VALIDATOR.validate(record)
+    page = finding_report.render(record)
+    assert said in page and ("OWN_FIX_NOT_SURE" not in {gap["code"] for gap in record["not_known"]}) is sure
+    assert "It helped" not in page and ("no longer crashes with" in page) is (own["verdict"] == "stopped")
+    assert record["so_what"]["haste"] == "soon"          # a change that is not in a release does not lower it
+
+
+def test_a_fix_without_a_good_file_beside_it_is_not_sure():
+    replay = _replay()
+    replay["fix_check"]["control"] = None
+    own = finding_report.own_fix_from_replay({"data": {"replay": replay}}, "k-author")     # the answer of the job too
+    text = "".join(finding_report._own_fix_lines(own))
+    assert "A program that refuses every file looks like a fix" in text and "It helped" not in text
+    partly = _replay(verdict="partly", no_longer_crash=1, still_crash=2)
+    partly["fix_check"]["control"] = None
+    assert "A program that refuses every file" in "".join(finding_report._own_fix_doubts(finding_report.own_fix_from_replay(partly, "k-author")))
+
+
+def test_a_crash_without_a_key_cannot_be_looked_up_in_the_replay():
+    assert "has no crash key" in finding_report._own_fix_doubts(finding_report.own_fix_from_replay(_replay(), None))[0]
+
+
+@pytest.mark.parametrize("wrong", [[], {}, {"fix_check": None}, {"data": {"replay": {}}}, {"fix_check": {"bugs": ["x"]}}, {"fix_check": {"bugs": [{}]}}])
+def test_a_replay_without_a_baseline_says_nothing_about_a_fix(wrong):
+    with pytest.raises(ValueError, match="--baseline|not in the form"):
+        finding_report.own_fix_from_replay(wrong, "k-author")
 
 
 def test_reachability_does_not_borrow_another_bugs_block():
@@ -673,7 +871,7 @@ def test_fixed_and_gone_in_newest_is_no_haste():
     record = finding_report.score(record)
     assert record["so_what"]["haste"] == "none"
     out = finding_report.render(record)
-    assert "Fixed in v3.0, v2.4.9 (commit aa11bb22cc)" in out
+    assert 'Fixed in v3.0, v2.4.9 (commit aa11bb22cc, "sample: check size").' in out
 
 
 def test_fixed_but_newest_still_crashes_keeps_haste_and_gaps():
@@ -695,12 +893,15 @@ def test_fixed_but_newest_still_crashes_keeps_haste_and_gaps():
 
 def test_stopped_is_not_called_fixed():
     record = finding_report.build_record(_huge_alloc(), where="library")
-    record["versions"] = {"verdict": "stopped", "newest": "unknown", "commit": {"commit": "d00d00"},
+    record["versions"] = {"verdict": "stopped", "newest": "unknown", "commit": {"commit": "d00d00", "title": "Skip it"},
+                          "checks": [{"check": "switch", "passed": True, "text": "The version before has it"},
+                                     {"check": "added", "passed": None, "text": "It cannot be added to v1"}],
                           "releases": [{"commit": "d00d00", "first_release": "v3.0", "before": None, "seen": False}],
                           "affected": [], "not_known": [], "source": None}
     record = finding_report.score(record)
     out = finding_report.render(record)
-    assert "not confirmed" in out and "Not shown to be the fix" in out
+    assert ('The crash stops at v3.0, from commit d00d00, "Skip it", on, but the fix was not confirmed (a check failed). '
+            "Not shown to be the fix. What was not confirmed: It cannot be added to v1.\n") in out
     assert "already fixed" not in out
 
 
@@ -935,6 +1136,7 @@ No CVE matched (none was looked up, or there is none for first-party code).
 
 ## Proof
 - sample-checker report: findings/crashes/sample2.txt
+- Someone else cannot replay it from this report alone. It lacks the input, the replay command, where to get the program.
 """
 
 

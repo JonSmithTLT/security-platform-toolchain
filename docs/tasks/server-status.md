@@ -76,6 +76,9 @@ its number, the tool, the client, the result and how long it took.
 2026-12-25T06:32:09Z [INFO ] call 2 trace_source from claude-code/2.1.358 a82b9e: ok in 11.8 s
 ```
 
+If a process of `spt-source` was stopped while it read a project, an `[ERROR]` line says so, mostly
+because the memory ran out. `spt servers` then says `Out of memory 1 time since the start`.
+
 The client is what the program calls itself, and a short code that is the
 same for all calls of one session. A line never has what somebody asked, an answer,
 a path, a token or a password. Refused requests, such as those without the right token,
@@ -109,7 +112,7 @@ Every server has this address, on its own port. It gives [an answer](answers.md)
 | `version`, `image`, `started`, `uptime_seconds` | What runs, and since when. The same `version` means the same programs |
 | `running`, `waiting`, `work` | The calls now. `work` has the tool, the client, the step, `done` and `total` where they are known, and the seconds |
 | `calls` | Good and failed calls since the start, how often each error code came, and the last one. `refused_requests` counts requests that were no call, but not the first question of a client that knows a newer version of MCP, and `library_messages` what libraries reported, such as a request that nothing could read |
-| `resources` | Memory with its limit, open files and threads |
+| `resources` | Memory with its limit, open files and threads. `killed_for_memory` counts the programs that the kernel ended since the start of the container because the memory ran out. It is null if that cannot be read |
 | `details` | What only this server knows, see below. With `seconds_old`, the server was too busy to say it again, and this is what it said before |
 | `details_problem` | Null, or why `details` are old or missing. Then the answer is `partial` |
 

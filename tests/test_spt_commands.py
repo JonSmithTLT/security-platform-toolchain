@@ -18,6 +18,18 @@ def run(*arguments, launcher=ROOT / "scripts/spt"):
                           stdin=subprocess.DEVNULL, timeout=30)
 
 
+def test_status_without_components_says_what_it_does_not_cover(tmp_path):
+    done = run("status", "--root", tmp_path / "root")
+    assert done.returncode == 0 and "No active components from a delivery." in done.stdout
+    named = set(re.findall(r"^  spt ([a-z]+) ", done.stdout, re.MULTILINE))
+    assert named == {"images", "servers", "init"} and named <= listed()
+    # The launcher of a delivery came without those commands.
+    alone = tmp_path / "spt"
+    alone.write_bytes((ROOT / "scripts/spt").read_bytes())
+    said = run("status", "--root", tmp_path / "root", launcher=alone).stdout
+    assert "spt init DELIVERY" in said and "spt servers" not in said
+
+
 def listed(launcher=ROOT / "scripts/spt"):
     done = run("--help", launcher=launcher)
     assert done.returncode == 0, done

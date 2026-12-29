@@ -6,6 +6,7 @@ import logging
 import re
 import socket
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -86,6 +87,17 @@ def test_a_waiting_call_says_what_it_waits_for():
     (SimpleNamespace(isError=True, structuredContent=reply("TRACE_LIMIT"), content=[]), "TRACE_LIMIT")])
 def test_the_log_gets_a_code_and_never_the_text_of_an_answer(result, code):
     assert server_state.outcome(result) == code
+
+
+@pytest.mark.parametrize("name, text", [("memory.events", "low 0\noom 3\noom_kill 2\noom_group_kill 0\n"),
+                                        ("memory/memory.oom_control", "oom_kill_disable 0\nunder_oom 0\noom_kill 2\n")])
+def test_the_health_counts_what_the_kernel_ended(tmp_path, monkeypatch, name, text):
+    whole, group = server_state.Path, Path("/sys/fs/cgroup")
+    monkeypatch.setattr(server_state, "Path", lambda path: tmp_path / Path(path).relative_to(group) if group in Path(path).parents else whole(path))
+    assert server_state.resources()["killed_for_memory"] is None
+    (tmp_path / name).parent.mkdir(exist_ok=True)
+    (tmp_path / name).write_text(text)
+    assert server_state.resources()["killed_for_memory"] == 2
 
 
 def lines(capsys):

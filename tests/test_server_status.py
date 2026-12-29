@@ -26,7 +26,7 @@ def health(server, **more):
             "time": "2026-12-25T00:00:00Z", "started": "2026-12-22T00:00:00Z", "uptime_seconds": 273_600, "running": 0, "waiting": 0,
             "work": [], "calls": {"ok": 1200, "failed": 3, "codes": {"BUSY": 3}, "refused_requests": 0, "library_messages": 0,
                                   "last": "2026-12-25T00:00:00Z", "last_error": None},
-            "resources": {"memory_bytes": 1_288_490_189, "memory_limit_bytes": 8_589_934_592, "open_files": 9, "threads": 3},
+            "resources": {"memory_bytes": 1_288_490_189, "memory_limit_bytes": 8_589_934_592, "killed_for_memory": 0, "open_files": 9, "threads": 3},
             "details": {}, "details_problem": None, **more}})
 
 
@@ -88,6 +88,14 @@ def test_it_says_what_each_server_does(servers):
     assert "Open: Weather/v1/a?[31m?forged, revision 4" in text and "\x1b" not in text
     reply = answers.check(json.loads(servers(replies, "--json").stdout))
     assert reply["status"] == "ok" and reply["data"]["servers"]["spt-source"] == replies["SOURCE"]["data"]
+
+
+@pytest.mark.parametrize("killed, said", [(0, None), (None, None), (1, "Out of memory 1 time since"), (2, "Out of memory 2 times since")])
+def test_it_says_when_the_memory_of_a_server_ran_out(servers, killed, said):
+    reply = health("spt-search")
+    reply["data"]["resources"]["killed_for_memory"] = killed
+    done = servers({"SEARCH": reply})
+    assert said in done.stdout if said else "Out of memory" not in done.stdout
 
 
 @pytest.mark.parametrize("reply, code", [

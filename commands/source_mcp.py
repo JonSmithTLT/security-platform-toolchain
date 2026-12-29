@@ -30,7 +30,7 @@ TRACE_DESCRIPTION = (
     "NAME_AMBIGUOUS needs another name from data.candidates. `empty` means that everything was read and no use was "
     "found. It lists what changes a counter, not what should have counted and did not. With `partial` and `unknown`, gaps says what could hide one; LISTS_CUT names lists here that end early. sure=false is a possible use, with the reason in why. A list that was cut has its "
     "full size in the same key plus _total. For more sites, send the arguments in next. "
-    "On TRACE_NOT_READY send the same call again. Conditions come from the text and do not prove that code ran."
+    "On TRACE_NOT_READY send the same call again, on TRACE_STOPPED after a minute. Conditions come from the text and do not prove that code ran."
 )
 HISTORY = "source_history"
 HISTORY_DESCRIPTION = (
