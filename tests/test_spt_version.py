@@ -69,6 +69,8 @@ elif words[:2] == ["container", "inspect"]:
     box = state["containers"][words[-1]]
     if "Health" in words[3]:
         print(box["image"], "/" + words[-1], box["health"])
+    elif "working_dir" in words[3]:
+        print(state.get("servers_in", ""))
     else:
         print(box["image"], "/" + words[-1], box["project"], sep="\\t")
 elif words[0] == "compose":
@@ -122,9 +124,13 @@ if args.no_clients:
     sys.exit(0)
 (home / "skills").write_text(version)
 print("skills and agents: up to date")
+if os.environ.get("WRAPPER"):
+    print("Claude Code: also here, and not set up: /tools/wrapper. If you start one of these, run this again with --claude /tools/wrapper")
 sys.exit(3 if f"client {version}" in broken else 0)
 """
 FIRST_RUN = """import os, pathlib
+if os.environ.get("CLOSED") and pathlib.Path.home().is_relative_to(os.environ["CLOSED"]):
+    raise SystemExit("permission denied")
 JOBS = {"one": ("", ["build", "search", "ghidra-reader"], [])}
 def example(name):
     (pathlib.Path.home() / "spt-try").mkdir(exist_ok=True)
@@ -266,12 +272,13 @@ class World:
     def state(self):
         return json.loads(self.docker.read_text())
 
-    def run(self, *words, cut=None, how="os._exit(9)", **env):
+    def run(self, *words, cut=None, how="os._exit(9)", before="", **env):
         """The program as this repository has it. With `cut`, it ends at that place as if the machine had lost its power."""
         code = (f"import os, signal, sys, time\nsys.path.insert(0, {str(ROOT)!r})\nfrom scripts import spt_version\nplaces = []\n"
                 f"def reached(place):\n    places.append(place)\n    if {cut!r} in (len(places) - 1, place) and places.count(place) == 1:\n"
                 f"        print('CUT', place, flush=True)\n        {how}\n"
-                f"spt_version.reached = reached\ncode = spt_version.main(sys.argv[1:])\nprint('PLACES', len(places))\nsys.exit(code)")
+                f"spt_version.reached = reached\nspt_version.account_home = lambda: spt_version.Path(os.environ.get('ACCOUNT', '/none'))\n{before}"
+                f"code = spt_version.main(sys.argv[1:])\nprint('PLACES', len(places))\nsys.exit(code)")
         return subprocess.run([sys.executable, "-B", "-c", code, *map(str, words)], env=self.env | env, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=120)
 
@@ -922,3 +929,160 @@ def test_remove_without_a_version_only_shows_what_is_here(remove):
     assert done.returncode == 0 and left == set(images)
     assert re.search(r"^  1\.0\.0 +kept +2 images$", done.stdout, re.MULTILINE)
     assert re.search(r"^  2\.0\.0-rc\.1 +in use +1 images$", done.stdout, re.MULTILINE)
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_an_index_moves_to_another_disk_whole(tmp_path, monkeypatch, left):
+    """SPT's folder can be on another disk than the versions."""
+    source, target, rename = tmp_path / "a/index", tmp_path / "b/index", os.rename
+    (source / "sub").mkdir(parents=True)
+    (source / "sub/part").write_text("new")
+    target.parent.mkdir()
+    if left:  # by a move that was cut off
+        (tmp_path / "b/index.copy").mkdir()
+        (tmp_path / "b/index.copy/half").write_text("old")
+
+    def other_disk(one, two):
+        if Path(one).parent != Path(two).parent:
+            raise OSError(spt_version.errno.EXDEV, "Invalid cross-device link")
+        rename(one, two)
+
+    monkeypatch.setattr(spt_version.os, "rename", other_disk)
+    spt_version.move_index(source, target)
+    assert [str(path.relative_to(tmp_path)) for path in sorted(tmp_path.rglob("*"))] == ["a", "b", "b/index", "b/index/sub", "b/index/sub/part"]
+    assert (target / "sub/part").read_text() == "new"
+
+
+def test_a_client_behind_a_wrapper_is_updated_too(tmp_path, monkeypatch):
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(spt_version, "HOME", tmp_path)
+    monkeypatch.setattr(spt_version, "SERVERS", tmp_path)
+    assert not spt_version.known_to_a_client()
+    (tmp_path / "clients.json").write_text('{"claude": "/tools/wrapper"}')
+    monkeypatch.setitem(spt_version.ITEMS, "spt", tmp_path / "spt")
+    assert not spt_version.known_to_a_client()  # 1.0 is in use again.
+    (tmp_path / "spt/mcp-servers").mkdir(parents=True)
+    (tmp_path / "spt/mcp-servers/clients.py").touch()
+    assert spt_version.known_to_a_client()
+    (tmp_path / "clients.json").write_text("{}")
+    assert not spt_version.known_to_a_client()
+
+
+@pytest.fixture
+def moved(world, tmp_path):
+    """The old version was set up with another HOME, and now the usual one is back. Returns that one."""
+    usual = tmp_path / "usual"
+    usual.mkdir()
+    (usual / ".bashrc").write_text("mine")
+    world.write(servers_in=str(world.home / ".config/spt-mcp"))
+    return usual
+
+
+def left_in(home):
+    return sorted(str(path.relative_to(home)) for path in home.rglob("*") if not path.is_dir() or path.is_symlink())
+
+
+def test_a_setup_with_another_home_moves_to_the_usual_one_and_back(world, moved, tmp_path):
+    before = sorted(str(path) for path in world.home.rglob("*") if ".git/" not in str(path))
+    done = world.upgrade(HOME=str(moved))
+    assert done.returncode == 0, done.stderr
+    assert str(world.home) in done.stdout and "Right answers to real questions: 2 of 2" in done.stdout
+    for path in ("spt", "spt-pack/tools", "spt-pack/rebuild"):
+        assert (moved / path / "VERSION").read_text() == NEW and not (moved / path).is_symlink()
+        assert (world.home / path / "VERSION").read_text() == OLD
+    assert (moved / "skills").read_text() == NEW and (moved / ".config/spt-mcp").resolve() == world.home / ".config/spt-mcp"
+    assert (moved / ".config/spt/folder").read_text() == f"{world.home}/spt-data\n"
+    assert {box["image"] for box in world.state()["containers"].values()} == {f"search@{NEW}", f"ghidra-reader@{NEW}"}
+    done = world.run("back", HOME=str(moved))
+    assert done.returncode == 0, done.stderr
+    assert {box["image"] for box in world.state()["containers"].values()} == {f"search@{OLD}", f"ghidra-reader@{OLD}"}
+    # All of the old home folder is as it was, so its HOME can be used again too.
+    assert set(before) <= {str(path) for path in world.home.rglob("*")} and (world.home / "spt/my-notes.txt").read_text() == "mine"
+    assert (moved / "spt").resolve() == world.home / "spt" and world.state()["images"][f"{BASE}search:latest"] == f"search@{OLD}"
+    # And up again, and the old one goes. Files in the other home folder are not SPT's to delete.
+    assert world.upgrade(HOME=str(moved)).returncode == 0
+    done = world.run("remove", OLD, HOME=str(moved))
+    assert done.returncode == 0 and (world.home / "spt/my-notes.txt").exists(), done.stderr
+
+
+@pytest.mark.parametrize("words", [["--yes"], []])
+def test_a_refused_move_from_another_home_leaves_nothing(world, moved, words):
+    if words:
+        world.write(containers=world.state()["containers"] | {"job": {"image": f"build@{OLD}", "project": "", "running": True}})
+    done = world.run("upgrade", "--pack", world.new, *words, HOME=str(moved))
+    assert done.returncode == 1 and ("These jobs still run: job" if words else "Give --yes") in done.stderr
+    assert left_in(moved) == [".bashrc", ".local/share/spt-version/lock", ".local/share/spt-version/state.json"]
+    assert "home" not in json.loads((moved / ".local/share/spt-version/state.json").read_text())
+
+
+@pytest.mark.parametrize("place", ["written down", "index placed", "spt aside", "spt in use", "servers started", "saved"])
+@pytest.mark.parametrize("way", ["back", "finish"])
+def test_a_power_cut_in_a_move_from_another_home(world, moved, place, way):
+    assert "CUT" in world.upgrade(cut=place, HOME=str(moved)).stdout
+    done = world.run(way, HOME=str(moved))
+    assert done.returncode == 0, done.stderr
+    version = OLD if way == "back" else NEW
+    assert (moved / "spt/VERSION").read_text() == version and (world.home / "spt/VERSION").read_text() == OLD
+    assert {box["image"] for box in world.state()["containers"].values()} == {f"search@{version}", f"ghidra-reader@{version}"}
+
+
+@pytest.mark.parametrize("why", ["no repository", "two versions"])
+def test_servers_of_another_home_that_cannot_move_are_named(world, moved, why):
+    """It said that the new version is in use, and the servers of the old one went on."""
+    (world.home / "spt").rename(world.home / "source") if why == "no repository" else (moved / "spt").mkdir()
+    done = world.upgrade(HOME=str(moved))
+    assert done.returncode == 1 and f"init --work {world.home}" in done.stderr and "Nothing was changed" in done.stderr
+    assert {box["image"] for box in world.state()["containers"].values()} == {f"search@{OLD}", f"ghidra-reader@{OLD}"}
+
+
+def test_the_examples_run_where_docker_can_open_a_folder(world, moved):
+    """The usual home folder refuses Docker. That is why the other one was used."""
+    done = world.upgrade(HOME=str(moved), CLOSED=str(moved))
+    assert done.returncode == 0, done.stderr
+    assert not (world.home / "spt-data/upgrade-check").exists()
+
+
+def test_another_client_is_named(world, moved):
+    assert "spt init --for search --claude /tools/wrapper" in world.upgrade(HOME=str(moved), WRAPPER="1").stdout
+
+
+def test_a_move_from_another_home_that_was_killed_while_it_prepared(world, moved):
+    code = "spt_version.note_files = lambda *_: os._exit(9)\n"
+    done = world.run("upgrade", "--pack", world.new, "--yes", HOME=str(moved), before=code)
+    assert done.returncode == 9 and (moved / "spt").is_symlink()
+    assert (world.home / "spt/VERSION").read_text() == OLD
+    done = world.upgrade(HOME=str(moved))
+    assert done.returncode == 0, done.stderr
+    assert (moved / ".config/spt/folder").exists() and world.run("back", HOME=str(moved)).returncode == 0
+
+
+def test_back_is_refused_when_the_other_folder_is_gone(world, moved):
+    assert world.upgrade(HOME=str(moved)).returncode == 0
+    shutil.rmtree(world.home / "spt")
+    done = world.run("back", HOME=str(moved))
+    assert done.returncode == 1 and "is gone. Nothing was changed" in done.stderr
+    assert {box["image"] for box in world.state()["containers"].values()} == {f"search@{NEW}", f"ghidra-reader@{NEW}"}
+
+
+def test_a_home_for_a_trial_does_not_take_the_real_spt(world, moved):
+    (moved.parent / "link").symlink_to(world.home)
+    done = world.upgrade(HOME=str(moved), ACCOUNT=str(moved.parent / "link"))
+    assert done.returncode == 1 and f"run this with HOME={moved.parent}/link" in done.stderr
+    assert not (moved / "spt").exists()
+
+
+def test_a_folder_that_a_newer_version_changed_stops_the_way_back_first(world, tmp_path):
+    assert world.upgrade().returncode == 0
+    (tmp_path / "spt-data").mkdir()
+    (tmp_path / "spt-data/.spt-folder.json").write_text('{"layout": 2}')
+    (world.home / ".config/spt/folder").write_text(f"{tmp_path}/spt-data\n")
+    kept = world.home / f".local/share/spt-version/{OLD}/spt/mcp-servers/spt_folder.py"
+    kept.write_text("LAYOUT = 1\n")
+    done = world.run("back")
+    assert done.returncode == 1 and "A newer SPT changed" in done.stderr
+    assert all(box["running"] for box in world.state()["containers"].values())
+    # A damaged file says nothing.
+    for text in ("{", "[]", '{"layout": null}'):
+        (tmp_path / "spt-data/.spt-folder.json").write_text(text)
+        assert world.run("back").returncode == 0 and world.upgrade().returncode == 0, text

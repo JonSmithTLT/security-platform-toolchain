@@ -30,9 +30,11 @@ If you see only 0.1 versions there, it is not out yet: do not take one of those,
 You need Docker on Linux x86-64, or in WSL on Windows
 ([what was tested](docs/images/README.md)).
 
+**You downloaded a release.** Put its files next to the unpacked source, and run `scripts/spt init` there
+(without Python 3.12, `bash scripts/spt-init.sh`). It checks and unpacks them, and starts the setup.
+
 **You got an SPT pack.** Run `bash spt-pack.sh init` in its folder. It asks what
-you want to do, sets up only that and shows you how to start, all without
-internet. [Its guide](docs/tasks/testing-pack.md#start-here) has the details.
+you want to do and sets up only that, all without internet. [Its guide](docs/tasks/testing-pack.md#start-here) has the details.
 
 **You have internet.** You also need Python 3.12. Clone this repository and run
 `scripts/spt init` in it. It asks the same and builds only the images that you need. Each page also has the
@@ -41,11 +43,9 @@ name: there is nothing to pull from. The images can have
 [the name of your own registry](docs/tasks/image-names.md) too.
 
 **You need to move SPT to a machine without internet.** Download the files of a
-release from 1.0 on, or [make an SPT pack](docs/tasks/testing-pack.md#make-a-pack) yourself. Both have all the
-images.
+release from 1.0 on, or [make an SPT pack](docs/tasks/testing-pack.md#make-a-pack) yourself.
 
-**You got something else.**
-[Find its guide](docs/tasks/README.md).
+**Something else:** [find its guide](docs/tasks/README.md).
 
 ## How the images behave
 

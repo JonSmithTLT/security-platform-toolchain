@@ -3,7 +3,8 @@
 
 A page has no folders and takes no file of 2 GiB. So each archive of the pack becomes a file of its own, and everything
 small becomes one more, VERSION-start.tar. Each is a tar that unpacks into the folder of the pack, so people download
-only what they need. RELEASE-NOTES.md is the text of the page: docs/releases/VERSION.md, which ends with its part about
+only what they need. spt-init.sh, which is
+there too, finds, checks and unpacks them and starts the setup. RELEASE-NOTES.md is the text of the page: docs/releases/VERSION.md, which ends with its part about
 the files, and then what each job needs, the list of all files with their checksums and the contents of the pack. This
 publishes nothing.
 """
@@ -11,6 +12,7 @@ publishes nothing.
 import argparse
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -90,6 +92,8 @@ def release_files(pack, output):
     for path in parts:
         if path.stat().st_size >= LIMIT:
             raise testing_pack.Problem(f"{path.name} is too large for a release page. Make the pack with a smaller --split.")
+    shutil.copyfile(ROOT / "scripts/spt-init.sh", output / "spt-init.sh")
+    parts.append(output / "spt-init.sh")
     sums = output / f"{pack.name}.sha256"
     sums.write_text("".join(f"{testing_pack.digest(part)}  {part.name}\n" for part in parts), encoding="utf-8")
     listed = ["| File | Size | SHA-256 |", "|---|---:|---|",

@@ -59,7 +59,9 @@ The image's [`run-sbom`](../../images/scanners/sbom/README.md) writes the same t
 job report:
 
 ```bash
-out=$(mktemp -d)
+results=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/results
+mkdir -p "$results"
+out=$(mktemp -d "$results/packages.XXXXXX")
 docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD:/target:ro" -v "$out:/artifacts" \
     -e TARGET_REPO=docker-archive:/target/native.tar -e SBOM_FORMAT=syft-table "$scanners" run-sbom
 grep -E '"status"|"exit_code"' "$out/job-report.json"
