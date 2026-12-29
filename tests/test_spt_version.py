@@ -953,6 +953,10 @@ def test_a_client_behind_a_wrapper_is_updated_too(tmp_path, monkeypatch):
     monkeypatch.setattr(spt_version, "SERVERS", tmp_path)
     assert not spt_version.known_to_a_client()
     (tmp_path / "clients.json").write_text('{"claude": "/tools/wrapper"}')
+    monkeypatch.setitem(spt_version.ITEMS, "spt", tmp_path / "spt")
+    assert not spt_version.known_to_a_client()  # 1.0 is in use again.
+    (tmp_path / "spt/mcp-servers").mkdir(parents=True)
+    (tmp_path / "spt/mcp-servers/clients.py").touch()
     assert spt_version.known_to_a_client()
     (tmp_path / "clients.json").write_text("{}")
     assert not spt_version.known_to_a_client()

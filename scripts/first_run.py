@@ -39,7 +39,7 @@ SAVED = Path.home() / ".config/spt/setup.json"
 # SPT's folder, for all that containers use. use_folder() takes another one.
 FOLDER = spt_folder.current()
 # File systems on another machine.
-SHARES = ("nfs", "cifs", "smb", "afs", "lustre", "gpfs", "ceph", "fuse.sshfs", "fuse.glusterfs")
+SHARES = ("nfs", "cifs", "smb", "afs", "lustre", "gpfs", "ceph", "beegfs", "fuse.sshfs", "fuse.glusterfs")
 DATA_GB = 5
 BLOCK = 64 * 1024
 # How the first run on each page finds its folder.
@@ -952,7 +952,7 @@ def start_servers(servers):
         if not before or Path(before) in made and Path(before) != folder and not (
                 filled(Path(before)) and not container(tag("search"), f"{before}:/check:ro", "ls /check")):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if before:
+            if before and filled(Path(before)):
                 status("note", f"The servers now read {folder}. Copy what you need there from {before}")
             old[name] = str(folder)
     command += ["--home", move_servers()]
@@ -1085,7 +1085,8 @@ def set_up(chosen, pack, packed, lost, load, build, data, servers, ask_for_work)
             start_servers(servers)
             servers["started"] = True
         except (Problem, OSError, server_setup().Failure) as exc:
-            if not isinstance(exc, Problem):
+            # A command that failed has said why.
+            if not problem and not hasattr(exc, "code"):
                 status("PROBLEM", str(exc))
             if problem:
                 problems.append(f"The servers for agents were not started, because Docker cannot use {servers['projects']}. "

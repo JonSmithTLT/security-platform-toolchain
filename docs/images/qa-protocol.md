@@ -81,7 +81,7 @@ folder. After `--` comes the `docker run` line that starts your program:
 
 ```bash
 spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
-results=$spt/results/$(basename "$PWD")-protocol
+results=$spt/results/MY_PROJECT
 mkdir -p "$results"
 JOB_ID=my-first-job python3.12 commands/qa_protocol_target.py run \
     --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
@@ -104,7 +104,7 @@ findings ends with this command, filled in:
 
 ```bash
 spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
-results=$spt/results/$(basename "$PWD")-protocol
+results=$spt/results/MY_PROJECT
 JOB_ID=my-replay python3.12 commands/qa_protocol_target.py replay \
     --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
     --from-job "$results/job-1" --from-state-dir "$results/state" \

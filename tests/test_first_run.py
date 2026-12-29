@@ -960,3 +960,18 @@ def test_exports_of_an_earlier_setup_stay_searchable_from_another_place(machine,
     first_run.start_servers({"projects": "/code", "ghidra": None})
     given = commands[-1][commands[-1].index("--exports") + 1]
     assert given == str(exports if readable else first_run.FOLDER / "exports")
+
+
+def test_the_reason_why_the_servers_did_not_move_is_shown(machine, tmp_path, monkeypatch, capfd):
+    image = machine / first_run.tag("search")
+    image.parent.mkdir(parents=True)
+    image.write_text("search")
+    (tmp_path / "code/app/.git").mkdir(parents=True)
+    monkeypatch.setattr(first_run, "example", lambda name, show=False: True)
+
+    def full(servers):
+        raise first_run.Problem("The index takes 9 GB, and 1 GB is free.")
+
+    monkeypatch.setattr(first_run, "start_servers", full)
+    assert first_run.main(["--for", "search", "--projects", str(tmp_path / "code")]) == 1
+    assert "The index takes 9 GB, and 1 GB is free." in capfd.readouterr().out
