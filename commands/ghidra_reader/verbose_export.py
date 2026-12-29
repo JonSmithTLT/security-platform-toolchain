@@ -1619,6 +1619,7 @@ def run(args) -> dict:
 
 TEMPORARY = Path("/tmp")
 SCRATCH = "spt-verbose-"
+HELD = ".held"
 # Ghidra's temporary files took 8 times the program before its analysis had ended (node, 125 MB).
 TEMPORARY_TIMES, TEMPORARY_LEAST = 32, 256 << 20
 
@@ -1633,14 +1634,17 @@ def scratch_folder(args, output: Path, size: int | None):
     if base is None:
         base, beside = TEMPORARY, output.parent.resolve()
         here, there = free_space(base), free_space(beside)
+        fits = os.access(beside, os.W_OK | os.X_OK) and re.fullmatch(r"[\w./+@%,=-]+", str(beside)) and "/." not in str(beside)
         # The size of a server's program is not known yet.
         needed = max(TEMPORARY_LEAST, TEMPORARY_TIMES * size) if size else 2 << 30
         # The disk of --output gets the analysis too, so it must have clearly more. Ghidra takes no folder with odd characters,
         # and for a copy from a server none in a folder whose name starts with a dot.
-        if (here is not None and here < needed and (there is None or there > 2 * here)
-                and os.access(beside, os.W_OK | os.X_OK) and re.fullmatch(r"[\w./+@%,=-]+", str(beside)) and "/." not in str(beside)):
+        small = here is not None and here < needed and (there is None or there > 2 * here)
+        # Nobody gave this container a /tmp. Its files would fill Docker's storage, and a killed container leaves them there.
+        docker = in_docker_storage(base) and not on_share(beside) and (there is None or there >= needed)
+        if fits and (small or docker):
             base, prefix = beside, _beside(output)
-            if SCREEN is not None:
+            if small and SCREEN is not None:
                 say(f"Ghidra's temporary files go to {escape(str(beside))}, because /tmp has only {here >> 20:,} MiB free. They are "
                     "deleted at the end.")
     args.scratch_dir = local_batch._require_dir(base, "scratch directory")
@@ -1657,11 +1661,28 @@ def scratch_folder(args, output: Path, size: int | None):
             except OSError:
                 taken = False       # This disk has no locks, so nobody deletes the folder either.
             require(not taken, "EXPORT_BUSY", "another run of this export started at the same time")
+            (Path(scratch) / HELD).touch()
             yield Path(scratch)
         finally:
             with suppress(OSError):
                 fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
+
+
+def in_docker_storage(folder: Path) -> bool:
+    """Whether the folder is in the container's own layer, and nothing is mounted there."""
+    return Path("/.dockerenv").exists() and folder.stat().st_dev == Path("/").stat().st_dev
+
+
+def on_share(folder: Path) -> bool:
+    """Whether the folder is on another machine, where Ghidra's many small writes are slow."""
+    best, kind = Path(), ""
+    with suppress(OSError, ValueError):
+        for line in Path("/proc/self/mounts").read_text(encoding="utf-8", errors="replace").splitlines():
+            _, place, name, *_ = line.split(" ")
+            if folder.is_relative_to(place) and len(Path(place).parts) >= len(best.parts):
+                best, kind = Path(place), name
+    return kind.startswith(("nfs", "cifs", "smb", "afs", "lustre", "gpfs", "ceph", "9p", "fuse.sshfs"))
 
 
 def _beside(output: Path) -> str:
@@ -1671,11 +1692,17 @@ def _beside(output: Path) -> str:
 
 
 def remove_old_scratch(output: Path) -> None:
-    """Delete what a killed run of this export left beside it. A run that is still there holds its folder.
+    """Delete what killed runs left beside this export. A run that is still there holds its folder.
+
+    Of other exports only folders with a mark. A run writes it when it holds its folder. Readers before 2.0 do not hold theirs.
+    And nothing on a share, where another machine's hold may not be seen.
 
     Not in --scratch-dir: other exports can use that too, even from another machine, where a lock may not be seen."""
-    for path in output.parent.resolve().glob(f"{_beside(output)}*"):
-        if not re.fullmatch(r"[a-z0-9_]{8}", path.name[-8:]):
+    beside = output.parent.resolve()
+    for path in beside.glob("spt-scratch-*" if not on_share(beside) else f"{_beside(output)}*"):
+        if not re.fullmatch(r"spt-scratch-[0-9a-f]{16}-[a-z0-9_]{8}", path.name):
+            continue
+        if not path.name.startswith(_beside(output)) and not (path / HELD).is_file():
             continue
         with suppress(OSError):
             fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

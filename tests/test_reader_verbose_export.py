@@ -3465,6 +3465,43 @@ def test_temporary_files_go_where_there_is_room(env, monkeypatch, tmp_free, size
     assert not root.exists()
 
 
+@pytest.mark.parametrize("docker, share, free, beside", [
+    (True, False, 1 << 35, True), (False, False, 1 << 35, False), (True, True, 1 << 35, False), (True, False, 1 << 20, False)])
+def test_temporary_files_stay_out_of_dockers_storage(env, monkeypatch, docker, share, free, beside):
+    """A killed container leaves them there, where nobody finds them. A /tmp that somebody mounted is used."""
+    monkeypatch.setattr(ve, "TEMPORARY", env.tmp / "scratch")
+    monkeypatch.setattr(ve, "in_docker_storage", lambda folder: docker)
+    monkeypatch.setattr(ve, "on_share", lambda folder: share)
+    monkeypatch.setattr(ve, "free_space", lambda folder: 1 << 35 if folder == env.tmp / "scratch" else free)
+    given = args(env, scratch_dir=None)
+    with ve.scratch_folder(given, given.output, 10 << 20) as root:
+        assert root.parent == (env.tmp if beside else env.tmp / "scratch")
+
+
+def test_the_folder_of_a_share_is_known_by_its_nearest_mount(monkeypatch):
+    mounts = "/dev/sda / xfs rw 0 0\nserver:/home /home nfs4 rw 0 0\n/dev/sdb /home/me/local ext4 rw 0 0\n"
+    monkeypatch.setattr(ve.Path, "read_text", lambda path, **_: mounts)
+    assert [ve.on_share(Path(name)) for name in ("/home/me", "/home/me/local/x", "/homes", "/")] == [True, False, False, False]
+
+
+@pytest.mark.parametrize("share", [False, True])
+def test_a_run_deletes_what_killed_runs_of_other_exports_left(env, monkeypatch, share):
+    monkeypatch.setattr(ve, "on_share", lambda folder: share)
+    killed, working, older = (env.tmp / f"{ve._beside(Path(name))}abcdefgh" for name in ("killed", "working", "older"))
+    for folder in (killed, working, older):
+        folder.mkdir()
+    # A reader before 2.0 can still be at work in the third. It holds nothing.
+    for folder in (killed, working):
+        (folder / ve.HELD).touch()
+    fd = os.open(working, os.O_RDONLY)
+    ve.fcntl.flock(fd, ve.fcntl.LOCK_EX)
+    try:
+        assert ve.run(args(env, scratch_dir=None))["state"] == "complete"
+    finally:
+        os.close(fd)
+    assert (killed.exists(), working.exists(), older.exists()) == (share, True, True)
+
+
 def test_a_scratch_folder_that_was_given_is_used(env, monkeypatch):
     monkeypatch.setattr(ve, "free_space", lambda folder: 0)
     given = args(env)
