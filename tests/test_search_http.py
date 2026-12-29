@@ -1,11 +1,15 @@
 """The always-running search server: its tools, its HTTP paths and the process that indexes."""
 
 import asyncio
+import gzip
+import hashlib
 import json
+import lzma
 import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -16,7 +20,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import answer, program_search, search_http, search_index, search_jobs, server_state
+from commands import answer, program_search, search_http, search_index, search_jobs, search_text, server_state
 from containers import source_sample
 from containers.export_sample import export, function
 from tests import answers
@@ -107,8 +111,8 @@ def test_only_a_search_that_looked_at_everything_says_empty(tmp_path):
     (documents / "scan.pdf").write_bytes(b"%PDF")
     index_all()
     assert (ask("sensor"), ask()) == (("partial", {"COLLECTION_IN_DOUBT"}), ("unknown", {"COLLECTION_IN_DOUBT"}))
-    # No program is in question here.
-    assert ask(kind="function") == ("empty", set())
+    # No program is in question here, and no PDF holds source.
+    assert ask(kind="function") == ask(kind="source_function") == ("empty", set())
     (documents / "scan.pdf").unlink()
     (documents / "large.txt").write_text("zebraword\n" * 500_000)
     index_all()
@@ -276,13 +280,169 @@ def test_a_part_of_a_name_can_mean_something_that_is_not_indexed(clean, tmp_path
     # The full name leaves no doubt.
     assert ask(collection=PROGRAM) == ("empty",)
     update()
-    # The sample repository has files that are not read.
-    assert ask(collection="station") == ("unknown", "COLLECTION_IN_DOUBT")
+    # The sample repository has files that are not read, but none has the word.
+    assert ask(collection="station") == ("empty",)
     (tmp_path / "projects/other").mkdir()
     (tmp_path / "projects/other/.git").write_text("damaged")
     update()
-    assert ask(collection="station") == ("unknown", "COLLECTION_IN_DOUBT") and ask(collection="othe") == ("error", "REPOSITORY_NOT_READABLE")
-    assert ask() == ("unknown", "COLLECTION_IN_DOUBT", "REPOSITORY_NOT_READABLE") and ask(kind="function") == ("empty",)
+    assert ask(collection="station") == ("empty",) and ask(collection="othe") == ("error", "REPOSITORY_NOT_READABLE")
+    assert ask() == ("unknown", "REPOSITORY_NOT_READABLE") and ask(kind="function") == ("empty",)
+
+
+def test_a_file_that_is_not_read_counts_only_if_it_can_matter(clean, tmp_path):
+    service, update, ask = clean
+    repository = tmp_path / "projects/valve"
+
+    def commit(files):
+        for name, raw in files.items():
+            (repository / name).parent.mkdir(parents=True, exist_ok=True)
+            (repository / name).write_bytes(raw)
+        git = ["git", "-C", str(repository), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "x"], check=True)
+        update()
+
+    def notes(query, **more):
+        reply = call(service, "search", {"query": query, **more})
+        return reply["status"], gaps(reply).get("FILES_NOT_READ"), len(reply["data"]["hits"])
+
+    commit({"valve.c": b"int open_valve(void)\n{\n    return 1;\n}\n\nint shut_valve(void)\n{\n    return 0;\n}\n", "logo.png": b"\x89PNG\0lever"})
+    assert ask("lever") == ("empty",) and ask("valve") == ("ok",)
+    commit({"rules.g4": b"rule : zebra ;\n", "fax.g3": b"\0" + hashlib.sha512(b"1").digest() * 3})
+    assert notes("zebra") == ("unknown", (1, ["valve/rules.g4"]), 0) and ask("nowhere") == ("empty",)
+    # Of a picture only the name counts.
+    assert notes("logo") == ("unknown", (1, ["valve/logo.png"]), 0)
+    commit({"config.h.in": b"#define leverCount 0x1f40\n#define low -7 /* \xc3\x84pfelBaum */\n", "valve.man": b"open the lever, or the valve\n"})
+    one, two = ["valve/config.h.in"], ["valve/config.h.in", "valve/valve.man"]
+    assert notes("lever") == ("unknown", (2, two), 0) == notes("lever", collection="valve")
+    # As in the files that it reads: a number in any notation, a phrase, the beginning of a word, and a part of a name.
+    assert notes("8000") == notes("verCou") == notes("lever*  count") == ("unknown", (1, one), 0) and notes('"the lever"') == ("unknown", (1, two[1:]), 0)
+    assert notes("-7") == notes("ÄpfelB") == notes("config") == ("unknown", (1, one), 0)
+    # A word that no hit has is in one of the files.
+    assert notes("valve lever") == ("partial", (1, two[1:]), 2) and notes("shut leverCount") == ("partial", (1, one), 1) and ask("valve nowhere") == ("ok",)
+    # Nothing has both words, but one file has one of them.
+    assert notes("count nowhere") == ("unknown", (1, one), 0)
+    assert notes("valve") == ("partial", (1, two[1:]), 2) and notes("lever", kind="function") == ("empty", None, 0)
+    # A mention elsewhere is no function. It only counts if there is no other answer.
+    assert notes("valve", kind="source_function") == ("ok", None, 2) and notes("lever", kind="source_function") == ("unknown", (2, two), 0)
+    # Another page says itself that there is more. The data names the file already.
+    first = call(service, "search", {"query": "valve", "limit": 1})
+    assert (first["status"], first["gaps"]) == ("ok", []) and first["data"]["files_not_read"]["files"] == two[1:]
+    commit({"more.tar.gz": b"\x1f\x8b\0"})
+    assert ask("nowhere") == ("unknown", "COLLECTION_IN_DOUBT") and ask("nowhere", kind="source") == ("empty",)
+    (repository / "more.tar.gz").unlink()
+    commit({os.fsdecode(b"odd\xff.x"): b"x"})
+    assert ask("nowhere") == ("unknown", "COLLECTION_IN_DOUBT")
+    (repository / os.fsdecode(b"odd\xff.x")).unlink()
+    (repository / "valve.man").unlink()
+    commit({"config.h.in": b"#define other 1\n"})
+    assert ask("lever") == ask("8000") == ("empty",)
+    status = call(service, "collection_status", {})
+    assert gaps(status) == {"COLLECTION_IN_DOUBT": (1, ["valve"])} and status["data"]["collections"][0]["missing"]["closed_count"] == 0
+
+
+def test_the_text_of_any_file_counts_or_the_file_is_in_doubt():
+    packed = bytes(hashlib.sha256(bytes([number % 256, number // 256])).digest()[0] for number in range(3000))
+    for raw in (b"a lever\n", b"\0\1lever\0", "a lever".encode("utf-16"), "\1a lever".encode("utf-16-le"), "a lever".encode("utf-16-be"), b"\xe9 lever",
+                b"\0" * 5000 + b"lever", "Größe lever\0".encode()):
+        text, whole = search_text.seen(raw)
+        assert "lever" in text and whole, raw
+    assert "Größe" in search_text.seen("Größe lever\0".encode())[0] and "i2c" in search_text.seen(b"\0\0\1i2c\0\xff")[0]
+    # What stands beside packed data still counts.
+    assert search_text.seen(b"\0lever\0" + b"\0" * 5000 + packed) == ("lever\n" + search_text.seen(b"\0" + b"\0" * 5005 + packed)[0], False)
+    for raw in (b"PK\3\4", b"\n%PDF-1.4\n", gzip.compress(b"lever"), lzma.compress(b"lever", format=lzma.FORMAT_ALONE), packed, packed[:200], b"\0" * 20_000 + packed):
+        assert not search_text.seen(raw)[1], raw[:20]
+
+
+def test_a_strange_file_of_another_kind_keeps_nothing_out(clean, tmp_path):
+    service, update, ask = clean
+    repository, git = tmp_path / "projects/valve", ["git", "-C", str(tmp_path / "projects/valve"), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    repository.mkdir()
+    (repository / "valve.c").write_text("int open_valve(void)\n{\n    return 1;\n}\n")
+    (repository / "good.dat").write_text("lever\n")
+    (repository / "gone.dat").write_text("pump\n")
+    (repository / "large.dat").write_text("tank\n" * 1_000_000)
+    for command in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "x"]):
+        subprocess.run([*git, *command], check=True)
+    blob = subprocess.run([*git, "rev-parse", "HEAD:gone.dat"], check=True, capture_output=True, text=True).stdout.strip()
+    (repository / ".git/objects" / blob[:2] / blob[2:]).unlink()
+    update()
+    assert ask("valve") == ("partial", "COLLECTION_IN_DOUBT") and ask("lever") == ("unknown", "COLLECTION_IN_DOUBT", "FILES_NOT_READ")
+    missing = call(service, "collection_status", {})["data"]["collections"][0]["missing"]
+    assert (missing["closed"], missing["closed_count"], missing["other_files"]) == (["gone.dat", "large.dat"], 2, 3)
+    shutil.rmtree(repository)
+    # A log that is written all the time is in doubt, and the folder is not read again for it.
+    documents, index, old = tmp_path / "documents", tmp_path / "index.sqlite", time.time() - 3600
+    (documents / "notes.md").write_text("The sensor is old.\n")
+    (documents / "server.log").write_text("lever\n")
+    update()
+    assert ask("sensor", collection="documents/") == ("partial", "COLLECTION_IN_DOUBT")
+    search_jobs.look(index, tmp_path / "projects", documents)
+    (documents / "server.log").write_text("lever\nlever\n")
+    search_jobs.look(index, tmp_path / "projects", documents)
+    assert not [job for job in search_jobs.jobs(index) if job["state"] == "queued"]
+    os.utime(documents / "server.log", (old, old))
+    (documents / ".secret").write_text("password hunter\n")
+    os.utime(documents / ".secret", (old, old))
+    update()
+    assert ask("sensor", collection="documents/") == ("ok",) and ask("lever", collection="documents/") == ("unknown", "FILES_NOT_READ")
+    # A hidden file is nobody's document. Its text is not kept.
+    assert ask("hunter", collection="documents/") == ("empty",) and not [path for path in tmp_path.glob("index.sqlite*") if b"hunter" in path.read_bytes()]
+
+
+def test_a_search_says_what_lacks_only_one_word(clean, tmp_path):
+    service, update, _ = clean
+    folder = tmp_path / "documents"
+    for name, text in {"a": "red green blue", "b": "red green", "c": "red green", "d": "green blue", "e": "red"}.items():
+        (folder / f"{name}.md").write_text(text + "\n")
+    update()
+
+    def ask(query, **more):
+        reply = call(service, "search", {"query": query, **more})
+        assert reply["status"] == "ok"
+        nearly = reply["data"].get("nearly")
+        return len(reply["data"]["hits"]), nearly and [(row["word"], row["records"]) for row in nearly["without"]]
+
+    assert ask("red green blue") == (1, [("red", 1), ("blue", 2)])
+    assert ask("red green blue", field="code", kind="document") == ask("red green blue")
+    # With two words, a record with one of them has not most of them. If no record has all, matched says it.
+    assert ask("red blue") == (1, None) and ask("red green yellow")[1] is None
+    (folder / "f.md").write_text("blue green red\n")
+    update()
+    assert ask("red green blue", limit=1) == (1, None) and ask("red green blue", limit=2) == (2, [("red", 1), ("blue", 2)])
+
+
+def test_notes_that_take_too_long_leave_the_hits(clean, tmp_path, monkeypatch):
+    service, update, _ = clean
+    (tmp_path / "documents/a.md").write_text("red green blue\n")
+    update()
+
+    def late(*_):
+        raise sqlite3.OperationalError("interrupted")
+
+    monkeypatch.setattr(search_index, "_in_unread", late)
+    reply = call(service, "search", {"query": "red green blue"})
+    assert (reply["status"], len(reply["data"]["hits"])) == ("partial", 1) and reply["gaps"][0]["message"] == search_index.UNREAD_LATE
+    assert reply["data"]["nearly"] == {"text": search_index.NEARLY_LATE}
+
+
+def test_an_index_from_before_the_words_of_other_files_stays_in_doubt(clean, tmp_path):
+    _, update, ask = clean
+    source_sample.history(tmp_path / "projects")
+    update()
+    index = tmp_path / "index.sqlite"
+    with sqlite3.connect(index) as db:
+        db.execute("DROP TABLE unread")
+        for number, details in db.execute("SELECT id, details FROM program").fetchall():
+            details = json.loads(details)
+            del details["missing"]["closed_count"]
+            db.execute("UPDATE program SET details = ?, manifest = 'old' WHERE id = ?", (json.dumps(details), number))
+    assert ask() == ("unknown", "COLLECTION_IN_DOUBT")
+    with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
+        db.execute("DELETE FROM job")
+    update()
+    assert ask() == ("empty",)
 
 
 def test_an_import_that_ends_during_a_status_is_somewhere(clean, tmp_path, monkeypatch):

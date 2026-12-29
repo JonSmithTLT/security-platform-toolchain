@@ -21,13 +21,13 @@ The part of the output that answers:
 
 ```text
 -- bug-1: out-of-bounds in read_name < parse, 2 inputs ------------------------
-  + Fixed by 2649e12278 "Check the length of a name" (Sample, 2023-11-15).
+  + Fixed by a7420e495b "Check the length of a name" (Sample, 2023-11-15).
   - Before: parse.c:9
     int last = copy[length];
   - After: parse.c:9
     int last = length < size ? copy[length] : -1;
   - Seen to crash: v1.0 to v1.0.1. Versions before v1.0 were not looked at.
-  - First releases with the fix: v1.1 (2649e12278), v1.0.2 (0eff50b6c3).
+  - First releases with the fix: v1.1 (a7420e495b), v1.0.2 (be29c74e70).
 ...
 -- bug-2: huge-allocation in read_table < parse, 1 input ----------------------
   x Not fixed: it still crashes at v2.0.
@@ -122,9 +122,17 @@ exit code is 3.
 
 1. **Switch.** The version just before the commit has this crash, and with the commit the inputs do not crash, in three runs.
 2. **Moved.** Added to the old version alone, the commit stops the crash. If it does not fit there: taken out of the newest
-   version, it brings the same crash back.
+   version, it brings the same crash back. A list of changes, such as `ChangeLog`, does not count: if the commit fits
+   only without its part for it, that part is left out, and the check names the file. See [which files these are](#lists-of-changes).
 3. **Place.** It changes a line on the crash's call stack, or the function that crashes. A change elsewhere in a function
    that leads there can be the fix too, but it can also only turn your inputs away. The report then says so instead of "fixed".
+
+### Lists of changes
+
+In some projects, nearly every commit adds to a `ChangeLog`, so there it fits on no other version. These names count, in
+capitals or not: `ChangeLog`, `CHANGES`, `NEWS` and `HISTORY`, also with a number or date behind them, and with `.md`,
+`.markdown`, `.rst`, `.txt`, `.adoc` or `.old`. The build then has the file as that version has it. If the rest does not fit, the
+commit is not added. In `result.json`, `left_out` of a check has the files.
 
 ### Affected releases
 

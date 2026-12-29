@@ -6,6 +6,7 @@ import json
 import os
 import queue as queues
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -34,6 +35,11 @@ GIVEN_UP = 900      # seconds without a question after which a project does not 
 KEEP = 300          # seconds that a project stays after it was read, until somebody asks for it again
 # These say that the question was wrong, and nothing about the project.
 QUESTION = ("INVALID_ARGUMENTS", "INVALID_CURSOR", "BUILD_CHANGED")
+AGAIN = ("A process that read the project was stopped again before it was done, most likely because the memory of the server ran out. Set path to "
+         "the directory that matters. Or the person who set the server up can give it more memory with --source-memory-mb.")
+AGAIN_SECONDS = 3600        # Two stops of one project that are further apart have nothing to do with each other.
+# With these, or with an answer, the project was read.
+READ = (None, "PROGRAM_NOT_FOUND")
 SLICE = 2           # seconds that a new question waits at most for a project that is read between questions
 # Far more than any real question. A longer one could fill the pipe to that process.
 MAX_QUESTION = 32_000
@@ -213,7 +219,7 @@ class Failures:
         self._replies = {}
 
     def add(self, project, reply):
-        if reply["error"]["code"] in ("TRACE_LIMIT", "SOURCE_READ_FAILED"):     # the others are about the question
+        if reply["error"]["code"] in ("TRACE_LIMIT", "TRACE_STOPPED", "SOURCE_READ_FAILED"):     # the others are about the question
             self._replies[project] = reply, time.monotonic()
 
     def take(self, project):
@@ -241,16 +247,49 @@ class Tracer:
         self._asked = None      # the project of the question that has no answer yet
         self._reading = set()   # the projects whose last answer said that they are still being read
         self._failed = Failures()
-        self._since = 0
+        self._stops = {}        # project -> how often a process stopped while it read only this one, and when that was last
+        self._since, self._closed = 0, False
 
-    def _ended(self):
-        """The process is gone, also from the projects that it read between the questions."""
+    def _busy(self):
+        """The projects that the process is reading. One that waits for room is not read, and has nothing to lose."""
+        return {project for project, work in self._works.items() if work.shown()["step"] != source_trace.WAITS}
+
+    def _stopped(self, project, busy):
+        """What to say about a project whose process was stopped, most likely by the kernel, while it read those in `busy`."""
+        reply = _error("TRACE_STOPPED", source_trace)
+        if busy <= {project}:       # Otherwise another one can have been the reason.
+            count, since = self._stops.pop(project, (0, 0))
+            count = count + 1 if time.monotonic() - since < AGAIN_SECONDS else 1
+            self._stops[project] = count, time.monotonic()
+            while len(self._stops) > MAX_FOLDERS:
+                del self._stops[next(iter(self._stops))]
+            if count > 1:
+                # Asking again did not help, so nobody should do that for ever.
+                reply = _error("TRACE_LIMIT", source_trace)
+                reply["error"]["message"] = AGAIN
+        return reply
+
+    def _gone(self, code):
+        """The process ended by itself with this code. Say so to everyone whose project it had."""
+        busy, asked, killed = self._busy(), self._asked, code == -signal.SIGKILL
+        if self._reply is not None and (self._reply["error"] or {}).get("code") != "TRACE_NOT_READY":
+            asked = None        # It has its answer, which nobody has fetched yet.
+        told = self._reading & busy | ({asked} if asked else set())
+        if told:
+            server_state.log("error", "The process that reads the projects " + (
+                "was stopped, most likely because the memory ran out." if killed else f"ended with code {code}."), "failure", tool=source_mcp.TRACE)
+        for project in told:
+            reply = self._stopped(project, busy) if killed else _error("SOURCE_READ_FAILED", source_trace)
+            if project == asked:
+                self._reply = reply
+            else:
+                self._failed.add(project, reply)
+        self._forget()
+
+    def _forget(self):
         self._child = None
         self._end()
-        waiting = {project for project, work in self._works.items() if work.shown()["step"] == source_trace.WAITS}
         self._works.clear()
-        for project in self._reading - waiting:     # That one was not the reason, and has nothing to lose.
-            self._failed.add(project, _error("TRACE_LIMIT", source_trace))
         self._reading.clear()
 
     def _start(self):
@@ -291,11 +330,10 @@ class Tracer:
                         self._end()
                     self._reply = reply
                     self._changed.notify_all()
-        child.wait()
+        code = child.wait()
         with self._changed:
             if child is self._child:
-                self._child = None
-                self._end()
+                self._gone(code)
                 self._changed.notify_all()
 
     def _begin(self, project):
@@ -337,6 +375,7 @@ class Tracer:
 
     def close(self):
         with self._changed:
+            self._closed = True
             self._end()
             child, self._child, self._asked, self._reply = self._child, None, None, None
             self._works.clear()
@@ -352,10 +391,21 @@ class Tracer:
             self._changed.wait(left)
         if self._reply is None and self._child is not None:
             return None
-        # No answer and no process: it ran out of memory, or somebody stopped it.
-        reply, asked = self._reply or _error("TRACE_LIMIT", source_trace), self._asked
+        reply, asked = self._reply, self._asked
         self._reply = self._asked = None
+        if reply is None and self._closed:
+            reply = _error("TRACE_STOPPED", source_trace)
+            reply["error"]["message"] = "The server is being stopped. Send the same call again when it runs."
+            return reply
+        if reply is None:       # It ended before the question reached it, twice.
+            return _error("SOURCE_READ_FAILED", source_trace)
         code = (reply["error"] or {}).get("code")
+        if code == "TRACE_STOPPED" and self._child is not None:
+            # Only a helper of the process was stopped, and the process said so.
+            server_state.log("error", "A process that read a project was stopped, most likely because the memory ran out.", "failure", tool=source_mcp.TRACE)
+            reply = self._stopped(asked, self._busy())
+        elif code in READ:
+            self._stops.pop(asked, None)
         if code == "TRACE_NOT_READY":
             self._reading.add(asked)
         elif code not in QUESTION:
@@ -389,10 +439,14 @@ class Tracer:
                         reply["error"]["message"] += f" It is at: {source_trace.WAITS}."
                         return reply
                     self._child.kill()
-                    self._child = self._asked = None
+                    for other in self._reading & self._busy() - {asked}:
+                        stopped = _error("TRACE_STOPPED", source_trace)
+                        stopped["error"]["message"] = ("The server stopped the process that reads the projects, because another project took "
+                                                       "too long. Send the same call again.")
+                        self._failed.add(other, stopped)
+                    self._asked = None
+                    self._forget()
                     self._failed.add(asked, _error("TRACE_LIMIT", source_trace))
-            if self._child is None:
-                self._ended()
             if reply := self._failed.take(project):
                 return reply
             for _ in range(2):
@@ -403,7 +457,9 @@ class Tracer:
                     self._child.stdin.flush()
                     break
                 except OSError:   # It ended since the last question.
-                    self._ended()
+                    child = self._child
+                    child.kill()
+                    self._changed.wait_for(lambda: self._child is not child, 10)
                     if reply := self._failed.take(project):
                         return reply
             self._asked, self._since = project, time.monotonic()
@@ -544,7 +600,7 @@ def details(root, tracer):
     return ask
 
 
-HTTP = {**dict.fromkeys(("SEARCH_BUSY", "TRACE_NOT_READY", "PROJECTS_UNAVAILABLE"), 503),
+HTTP = {**dict.fromkeys(("SEARCH_BUSY", "TRACE_NOT_READY", "TRACE_STOPPED", "PROJECTS_UNAVAILABLE"), 503),
         **dict.fromkeys(("REPOSITORY_UNAVAILABLE", "COMMIT_UNAVAILABLE", "PATH_NOT_FOUND", "SUBMODULE_UNAVAILABLE"), 404),
         "SOURCE_READ_FAILED": 500, "SEARCH_TIMEOUT": 504, "HISTORY_TIMEOUT": 504, "CHANGE_NOT_FOUND": 404, "LINE_NOT_FOUND": 404, "FILE_TOO_LARGE": 413}
 INPUTS = {LIST: LIST_INPUT, source_mcp.TOOL: SEARCH_INPUT, source_mcp.TRACE: TRACE_INPUT, source_mcp.HISTORY: HISTORY_INPUT}

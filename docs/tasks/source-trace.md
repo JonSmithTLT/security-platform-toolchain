@@ -159,8 +159,11 @@ long.
 - `TRACE_NOT_READY` means that the project is still being read. Send the same call again. The
   server goes on reading in between, and answers questions about other projects meanwhile, mostly
   within 3 seconds. The command line waits by itself, but it reads the project again on every run.
-- `TRACE_LIMIT` means that one commit has too much C code, as the Linux kernel does, or that the
-  memory ran out. One hundredth of the server's memory can be C code, so 82 MiB with the usual 8 GiB.
+- `TRACE_STOPPED` means that a process that read the project was stopped, most likely because the
+  memory of the server ran out while several commits or projects were read. Wait a minute and send the same call
+  again. If it happens twice within an hour while only this project is read, the answer is `TRACE_LIMIT`.
+- `TRACE_LIMIT` means that one commit has too much C code, as the Linux kernel does, or that it
+  does not fit in the memory there is. One hundredth of the server's memory can be C code, so 82 MiB with the usual 8 GiB.
   [Give it more memory](mcp-servers.md#give-a-server-more-memory-or-cores), or
   send the call with one of the directories that the message names as `path`. Uses outside that
   directory are then missing, and `gaps` says so. Without this error, do not set `path`.

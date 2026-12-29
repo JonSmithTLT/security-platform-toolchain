@@ -47,8 +47,8 @@ so in that part and shows the rest.
 
 - **Bugs have no HTTP address.** A site runs the commands of the [finding store](../../docs/tasks/finding-store.md) or
   opens its file. This one opens the file, without changing it, because the image that it runs in has no SPT commands.
-- **A bug's record doesn't name its input.** The command line of `finding_report.py` has no option for the input or the
-  replay command. This site finds them in the replay folder, by the crash key.
+- **A bug's record names its input only if somebody gave it** to `finding_report.py build` with `--input`. This site finds
+  the inputs in the replay folder, by the crash key.
 - **The tables of both SQLite files can change in any version of SPT**, as
   [what stays the same](../../docs/tasks/answers.md#what-stays-the-same) says. So this site refuses a version that it
   doesn't know, and needs a change then. For a site that has to last, read the bugs with the commands `list`, `get` and

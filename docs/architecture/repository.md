@@ -76,6 +76,9 @@ branch named after that version, such as `2.0`:
 
 - After fixes land on `main`, merge `main` into the branch with a pull request,
   so that the branch has them too. Don't repeat a fix by hand on both.
+- If the release on a branch is frozen, the one after it can start on a branch from that commit, such as `2.1` from
+  `2.0`. A fix that only `2.0` needs then goes into `2.0`, and from there into `2.1` in the same way. `2.1` comes
+  out only after `2.0`.
 - The branch is merged into `main` and deleted when two things are true: the release on `main` is out without
   `-rc` in its version, and the later version is ready for its first release candidate. Until then `main` can
   still make a 1.0.1. After the merge, the older version gets no more releases, because they are made only from `main`.

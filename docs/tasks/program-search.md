@@ -45,7 +45,7 @@ it, and only the export has the memory, the fields of the globals and the
 | You have | What to do | What the index holds |
 |---|---|---|
 | Git repositories | Nothing. The setup gave the server your projects folder. | The commit that is checked out, with submodules that are there. Uncommitted edits are not in it. C and C++ files are cut into functions, types, macros and variables. Other files are cut into pieces of up to 60 lines. |
-| Text documents | Put them in `~/spt-documents`, or give your folder to the setup with `--documents`. Folders in it are fine. | Markdown, RST, HTML, AsciiDoc and plain text, cut at their headings, and JSON, YAML, CSV, XML and other text. |
+| Text documents | Put them in `~/spt-documents`, or give your folder to the setup with `--documents`. Folders in it are fine. | Markdown, RST, HTML, AsciiDoc and plain text, cut at their headings, and JSON, YAML, CSV, XML and other text. A row of an HTML table is one line, and a [merged cell](#tables-in-html) stands in each row and column that it covers. |
 
 The server looks every 15 seconds. After a new commit or an edited document it
 reads only the files that changed. A repository or document that you delete
@@ -55,6 +55,23 @@ counts what it leaves out, by the ending of the name. A file that takes longer t
 that has more than 20,000 parts, is left out and named there. So is a file without text for a
 person, such as a saved web page that only a script fills. No build or header is
 needed to read C.
+
+### Tables in HTML
+
+A table where two rows share the code `0x5a` is in the index like this:
+
+```text
+ | Code | State | Meaning
+ | 0x5a | warm | drifting
+ | 0x5a | cold | frostbitten
+```
+
+- The other rows show the first 200 characters of a merged cell, and `…` after them.
+- A cell over more than 50 columns stands there once, because that only means the whole width.
+- Values from above can add as many characters to a file as it has, and 50,000 more. After that, rows have `…` in
+  place of these values. The same limit holds for cells that cover several columns.
+- A row keeps the lines of the file if it has a heading, `<pre>` or another table in a cell, or if it has line
+  breaks and more than 2,000 characters. A merged cell from above then has a line of its own.
 
 ## What agents see
 
@@ -77,7 +94,9 @@ What a query finds:
 | `0x101120` | The record at this address, or the function around it. Write a short address with `0x` |
 
 Every word must match. If no record has them all, records with some of them
-come back, and `matched` says `any_word`. `collection`, `kind` and `field` narrow a
+come back, and `matched` says `any_word`. If some have every word, only those are shown. With three words or
+more, `nearly` then says on the last page how many others lack just one word, and which one. Search again without it to see
+them. `collection`, `kind` and `field` narrow a
 search. A field that is not in the answer is named in `omitted` and can
 be read with `field`, a long one in parts. For the next page, send the arguments in `next`.
 
@@ -90,7 +109,8 @@ be read with `field`, a long one in parts. For the next page, send the arguments
 | `IMPORT_FAILED`, `EXPORT_REFUSED` | An export was not used, because it is damaged, has nothing to search, or the index has more of that program |
 | `EXPORT_UNFINISHED`, `EXPORT_UNREADABLE`, `EXPORT_TOO_DEEP`, `REPOSITORY_NOT_READABLE`, `PROJECTS_UNAVAILABLE`, `TOO_MANY_FOLDERS` | Something in the folders cannot be indexed |
 | `COLLECTION_NOT_WHOLE` | Something of a collection is missing, such as functions that Ghidra did not finish or a file that is too large |
-| `COLLECTION_IN_DOUBT` | A collection has files of kinds that search does not read, such as PDF, or code that can't be trusted in full |
+| `COLLECTION_IN_DOUBT` | A collection has files that nobody could look into, such as PDF, archives and damaged files, or code that can't be trusted in full. In `collection_status` it stands for every file of a kind that search does not read |
+| `FILES_NOT_READ` | Files of other kinds, such as `config.h.in`, have the words in their name or text, or a word that no record has. `at` names up to five. Open them yourself |
 | `FOLDER_MISSING`, `FOLDER_SILENT`, `LOOK_FAILED`, `INDEXER_DOWN`, `INDEXER_STUCK`, `LAST_LOOK_OLD`, `JOBS_UNAVAILABLE` | The server has a problem. The index can be old |
 | `TOO_MANY_HITS` | More records match than the pages can list, so narrow the search |
 | `FUNCTION_NOT_DETECTED` | The program has a function at this address that Ghidra did not find |
@@ -102,8 +122,10 @@ be read with `field`, a long one in parts. For the next page, send the arguments
 | `NOT_JUDGED` | Only in the evidence: the record lacks what is needed to judge its C |
 
 A search that finds nothing is `empty` only if none of these stands in the way, and `unknown`
-otherwise. With a repository that has pictures, or a large program, `unknown` is
-the usual answer. Search in one `collection` or `kind`, and only what belongs to it counts. With the full name of a
+otherwise. Search cuts no files of unknown kinds into records, but it knows their words. Of binary data it knows the runs of three or more ASCII characters. So a repository
+with such files gives `empty` if none of them has a word that you asked for. PDF, Office files, archives and other packed data except keys
+stand in the way, unless you ask for a `kind` of source. So does a document of an unknown kind that changed in the last ten
+minutes. Of pictures, sound, fonts and hidden files in the documents folder only the name counts. With a large program, `unknown` is the usual answer. Search in one `collection` or `kind`, and only what belongs to it counts. With the full name of a
 collection, the question is about it as it is in the index: an export that is not finished could be a newer one of the same
 program, and is not named then. With a part of a name, everything counts that has this part in its name, and
 every export whose program cannot be read.
