@@ -22,12 +22,13 @@ pytestmark = pytest.mark.skipif(
 
 # Records its arguments and the database it was given, then behaves as told.
 FAKE_OSV = r"""#!/bin/bash
-if [ "$1" = --version ]; then echo "osv-scanner version: 2.8.0"; exit 0; fi
+if [ "$1" = --version ]; then echo "osv-scanner version: 2.8.1"; exit 0; fi
 cache=$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY
 config=""; out=""; prev=""
 for arg in "$@"; do
     [ "$prev" = --config ] && config=$arg
     [ "$prev" = --output-file ] && out=$arg
+    [ "$prev" = --lockfile ] && [ -z "${FAKE_UNKNOWN:-}" ] && echo "Scanned ${arg#*:} file and found 0 packages"
     prev=$arg
 done
 target=$arg
@@ -114,7 +115,7 @@ def test_clean_scan_is_offline_with_the_image_policy(scan):
     assert proc.returncode == 0
     smoke.expect(job, status="success", tool="osv-scanner", osv_scanner_exit_code=0, package_count=1, not_compared_count=0,
                  affected_package_count=0, vulnerability_count=0, offline=True, db_layout="osv-scalibr",
-                 db_ecosystem_count=1, db_ecosystems="PyPI", osv_scanner_version="2.8.0",
+                 db_ecosystem_count=1, db_ecosystems="PyPI", osv_scanner_version="2.8.1",
                  offline_db_cache=str(scan.db))
     assert "reason" not in job and "db_fetched_at" not in job
     assert "extra_lockfile_count" not in job and "excluded" not in job
@@ -127,7 +128,7 @@ def test_clean_scan_is_offline_with_the_image_policy(scan):
     # The database is read in place; the target's osv-scanner.toml is replaced by an empty one.
     assert cache == str(scan.db) and zips == "PyPI/all.zip " and config_size == "0"
     result = tool_result(scan)
-    smoke.expect(result, tool="osv-scanner", tool_version="2.8.0", findings=[])
+    smoke.expect(result, tool="osv-scanner", tool_version="2.8.1", findings=[])
     assert result["summary"]["total"] == 0 and job["results"] == result
 
 
@@ -178,6 +179,21 @@ def test_bad_extra_lockfiles_stop_before_scanning(scan, entry, reason):
     assert proc.returncode == 20 and calls == []
     smoke.expect(job, status="error")
     assert reason in job["reason"]
+
+
+@pytest.mark.parametrize("env", [{}, {"FAKE_RC": "1", "FAKE_REPORT": VULN}])
+def test_an_extra_lockfile_that_was_not_read_is_not_passed_over(scan, env):
+    """OSV Scanner reads the rest if it does not know the name of one, and a file of the tree can explain its 127."""
+    (scan.target / "app.lock").write_text("requests==2.19.0\n", encoding="utf-8")
+    (scan.target / "app.lock.old").write_text("requests==2.19.0\n", encoding="utf-8")
+    where = str(scan.target.resolve())
+    log = (f"Scanned {where}/app.lock.old file and found 0 packages\n"
+           f"Error running javascript/packagelockjson extractor: {where[1:]}/package-lock.json: could not extract: bad\n"
+           f'could not determine extractor suitable to this file: "{where}/app.lock"')
+    for code in {env.get("FAKE_RC", "0"), "127"}:
+        proc, job, _ = scan(**{**env, "FAKE_RC": code}, OSV_LOCKFILES="app.lock", FAKE_UNKNOWN="1", FAKE_STDERR=log)
+        assert proc.returncode == 20, proc.stderr
+        assert "did not read an entry of OSV_LOCKFILES: app.lock (" in job["reason"]
 
 
 TWO_FILES = json.dumps({"results": [{
@@ -284,6 +300,10 @@ def test_a_file_that_cannot_be_read_is_named_and_does_not_stop_the_scan(scan, li
     # With a vulnerability in the rest, that is what the exit code says.
     proc, job, _ = scan(FAKE_STDERR=line, FAKE_RC="1", FAKE_REPORT=VULN)
     assert proc.returncode == 10 and len(job["gaps"]) == 1 and "reason" not in job
+    # If OSV_LOCKFILES names the file, OSV Scanner ends with 127 whatever it finds in the rest.
+    proc, job, _ = scan(FAKE_STDERR=line + "\nextraction failed on specified lockfile", FAKE_RC="127", FAKE_REPORT=VULN)
+    assert proc.returncode == (10 if "extractor" in line else 20), proc.stderr
+    assert len(job["gaps"]) == 1 and ("reason" in job) == (proc.returncode == 20)
 
 
 @pytest.mark.parametrize("change,reason", [
@@ -351,7 +371,7 @@ def test_the_go_version_of_a_go_mod_is_not_a_checked_package(scan):
     (scan.target / "cargo.mod").write_text("go 1.22\n", encoding="utf-8")
     log = "".join(f"Scanned {scan.target.resolve()}/{name} file and found 2 packages\\n"
                   for name in ("go.mod", "old/go.mod", "app.mod", "cargo.mod"))
-    proc, job, _ = scan(FAKE_STDERR=log, OSV_LOCKFILES="go.mod:app.mod,requirements.txt:cargo.mod")
+    proc, job, _ = scan(FAKE_STDERR=log, FAKE_UNKNOWN="1", OSV_LOCKFILES="go.mod:app.mod,requirements.txt:cargo.mod")
     assert proc.returncode == 0
     smoke.expect(job, package_count=7, not_compared_count=2)
 

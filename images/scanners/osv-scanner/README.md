@@ -76,7 +76,7 @@ The image gives 20 when:
 - none of the packages that it finds can be compared, for example when the only
   one is a `pkg:generic` entry of an SBOM, or the Go version in a `go.mod`;
 - an `OSV_LOCKFILES` entry is missing, unreadable, not a file or outside the
-  folder;
+  folder, or has a name that OSV Scanner does not know and no parser before it;
 - OSV Scanner fails, or writes no readable report;
 - OSV Scanner's exit code disagrees with its report;
 - `OSV_OFFLINE` asks for online mode;
@@ -179,11 +179,11 @@ option that its wrapper passed.
 
 | | 0.1.2 | Now |
 |---|---|---|
-| OSV Scanner | 2.3.0, not verified | 2.8.0, checked against its sha256 |
+| OSV Scanner | 2.3.0, not verified | 2.8.1, checked against its sha256 |
 | Scan | Never ran | Runs offline with `--offline` |
 | Exit code | Always 0 | 0 clean, 10 findings, 20 did not scan |
 | Did not scan | `failure`, 0 vulnerabilities | `error` with a message, exit 20 |
-| Database layout | `osv-scanner/` only, which 2.8.0 cannot read | `osv-scalibr/` or `osv-scanner/` |
+| Database layout | `osv-scanner/` only, which 2.8 cannot read | `osv-scalibr/` or `osv-scanner/` |
 | `vulnerability_count` | Each alias counted | Each vulnerability once per package |
 | `tool-result.json` | No findings; every count "high" | One finding per lockfile, package and vulnerability, severity from CVSS |
 | `raw/osv-scanner.json` | `{"results":[]}` when nothing ran | Only what OSV Scanner wrote |

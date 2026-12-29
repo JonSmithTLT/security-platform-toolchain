@@ -108,7 +108,8 @@ JSON
 printf '[requires]\nzlib/1.2.11\n' > "$conan/conanfile.txt"
 
 # ── Runs ───────────────────────────────────────────────────────────────────
-# run CASE EXPECTED_EXIT TARGET DATABASE JQ_FILTER. TARGET or DATABASE "-" mounts nothing.
+# run CASE EXPECTED_EXIT TARGET DATABASE JQ_FILTER. TARGET or DATABASE "-" mounts nothing. settings has more options for docker.
+settings=()
 run() {
     local name=$1 expected=$2 target=$3 data=$4 filter=$5 out="$work/out/$1" rc=0 mounts=()
     current=$name
@@ -118,7 +119,7 @@ run() {
     # GODEBUG makes Go print every host lookup. An offline scan makes none.
     docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" \
         --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \
-        -e JOB_ID="osv-scanner-ci-$name" -e GODEBUG=netdns=go+2 "${mounts[@]}" -v "$out:/artifacts" "$image" run-osv-scanner \
+        -e JOB_ID="osv-scanner-ci-$name" -e GODEBUG=netdns=go+2 "${mounts[@]}" "${settings[@]}" -v "$out:/artifacts" "$image" run-osv-scanner \
         > "$work/out/$name.answer" 2> "$work/out/$name.console" || rc=$?
     [[ -s $out/job-report.json ]] || fail "$name: exit $rc and no job-report.json"
     local report="$work/out/$name.facts"
@@ -205,6 +206,28 @@ run broken-only 30 "$quiet" "$db" '.osv_scanner_exit_code == 127 and .package_co
 missing broken-only osv-scanner 'PACKAGES_NOT_READ package-lock.json' 'PACKAGES_NOT_READ old/package-lock.json'
 printf '**/package-lock.json\n' > "$quiet/.spt-scan-exclude"
 run broken-left-out 0 "$quiet" "$db" '.package_count == 1 and [.gaps[].code] == ["LEFT_OUT"] and .not_scanned_count == 2'
+# A broken file that OSV_LOCKFILES names, beside a good one that it names too. OSV Scanner gives 127, also with a finding.
+listed="$work/listed"
+mkdir "$listed"
+cp "$clean/requirements.txt" "$listed/"
+cp "$unreadable/broken/package-lock.json" "$listed/broken.lock"
+cp "$clean/requirements.txt" "$listed/app.lock"
+settings=(-e "OSV_LOCKFILES=package-lock.json:broken.lock,requirements.txt:app.lock")
+run listed-broken 30 "$listed" "$db" '.osv_scanner_exit_code == 127 and .package_count == 2 and .vulnerability_count == 0'
+missing listed-broken osv-scanner 'PACKAGES_NOT_READ broken.lock'
+cp "$findings/requirements.txt" "$listed/app.lock"
+run listed-broken-findings 10 "$listed" "$db" '.osv_scanner_exit_code == 127 and .package_count == 2 and .vulnerability_count == 1
+    and .results.findings[0].location.file == "app.lock"'
+missing listed-broken-findings osv-scanner 'PACKAGES_NOT_READ broken.lock'
+# OSV Scanner does not know what app.lock is without its parser, and reports the rest. The broken file must not hide that,
+# also when the list leaves it out.
+settings=(-e OSV_LOCKFILES=app.lock)
+cp "$unreadable/broken/package-lock.json" "$listed/"
+unknown='.reason | test("did not read an entry of OSV_LOCKFILES: app.lock ")'
+run listed-unknown 20 "$listed" "$db" "$unknown"
+printf 'package-lock.json\n' > "$listed/.spt-scan-exclude"
+run listed-unknown-left-out 20 "$listed" "$db" "$unknown"
+settings=()
 # What is left can't be compared, although what was left out could.
 cp "$generic/"* "$quiet/fine/" && rm "$quiet/fine/requirements.txt"
 cp "$clean/requirements.txt" "$quiet/old/"

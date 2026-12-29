@@ -51,6 +51,7 @@ DB_ECOSYSTEM_COUNT=""
 DB_FETCHED_AT=""
 TARGET=""
 LOCK_ARGS=()
+LOCKS=()
 LOCK_COUNT=""
 EXCLUDE_ARGS=()
 EXCLUDES=""
@@ -259,6 +260,7 @@ if [[ -n "${TARGET}" && -n "${OSV_LOCKFILES//[[:space:],]/}" ]]; then
             not_scanned "OSV_LOCKFILES entry is not readable: ${SHOWN}"
         else
             LOCK_ARGS+=(--lockfile "${PARSER:+${PARSER}:}${REAL}")
+            LOCKS+=("${REAL}")
             LOCK_COUNT=$(( LOCK_COUNT + 1 ))
             [[ "${PARSER}" != go.mod ]] || GO_MODS+=("${REAL}")
         fi
@@ -391,6 +393,12 @@ if (( ${#REASONS[@]} == 0 )); then
             && { (( OSV_RC != OSV_ERROR )) || ! grep -aqE '^Error running [^ ]+ extractor: ' "${WORK}/osv.log"; }; then
             not_scanned "osv-scanner failed with exit code ${OSV_RC}"
         fi
+        # It reports the rest if it does not know what an entry of OSV_LOCKFILES is. So each needs a line: read, or not readable.
+        for LOCK in "${LOCKS[@]}"; do
+            if ! grep -aqF -e "Scanned ${LOCK} file and found " -e " extractor: ${LOCK#/}: " -e $'\t'"${LOCK#/}: " "${WORK}/osv.log"; then
+                not_scanned "osv-scanner did not read an entry of OSV_LOCKFILES: $(clean_text "${LOCK#"${TARGET}/"}" 200) (if it does not know the name, put the parser before it, as in requirements.txt:app.lock)"
+            fi
+        done
         # osv-scanner can exit 0 or 1 although an ecosystem's database did not load.
         MISSING=$(sed -nE 's/^could not load db for (.+) ecosystem:.*/\1/p' "${WORK}/osv.log" | sort -u | paste -sd, -)
         if [[ -n "${MISSING}" ]]; then
@@ -451,7 +459,8 @@ if (( ${#REASONS[@]} == 0 )); then
                     not_scanned "none of the packages that osv-scanner found in ${TARGET_REPO} can be compared with the database (${READ} found): they have no version, no package manager that it knows, are local, or are the Go version in a go.mod"
                 elif (( PACKAGES == 0 )); then
                     not_scanned "osv-scanner found no packages to check in ${TARGET_REPO}"
-                elif (( (OSV_RC == OSV_FOUND) != (ALL_VULNS > 0) )); then
+                # OSV_ERROR is a lockfile that it can't read, see above. With one from OSV_LOCKFILES it can have found something too.
+                elif (( OSV_RC != OSV_ERROR && (OSV_RC == OSV_FOUND) != (ALL_VULNS > 0) )); then
                     not_scanned "osv-scanner exit code ${OSV_RC} disagrees with its report of ${ALL_VULNS} vulnerabilities"
                 fi
             fi
