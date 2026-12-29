@@ -1,0 +1,131 @@
+"""What comes after a crash: what fixed it, how bad it is, and the file that keeps all bugs. These programs run outside the images."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import job
+from areas import fuzz
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "containers"))
+
+import qualify_find_fix  # noqa: E402
+
+RULE = """[[rule]]
+name = "planted-division"
+match.crash_key = "{key}"
+accept = true
+reason_kind = "intentional"
+reason = "planted for a test"
+who = "regression"
+since = 2026-01-01
+"""
+
+
+def ask(kit, program, *arguments, codes=(0,)):
+    done = subprocess.run([sys.executable, "-I", "-B", str(kit.source(program)), *map(str, arguments)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=1200)
+    if done.returncode not in codes:
+        raise job.Failed(f"{program}: exit code {done.returncode} {done.stdout[-800:]}{done.stderr[-800:]}")
+    return json.loads(done.stdout)
+
+
+def find_fix(kit, row):
+    """A small project with one bug that was fixed on two branches, and one that nobody fixed. Its history has the right answers."""
+    folder = kit.work / "find-fix"
+    folder.mkdir()
+    fix, copy = qualify_find_fix.make(folder)
+    start = kit.clock()
+    reply = job.answer(ask(kit, "scripts/spt", "find-fix", "--repo", folder / "project", "--cases", folder / "crashes", "--bad", "v1.0", "--releases", "v*",
+                           "--build", folder / "fuzz-build.sh", "--build-image", kit.image("native-rocky8"), "--qa-image", kit.image("qa-native"),
+                           "--output", folder / "result", "--json"))
+    kit.measure("find-fix", {"seconds": round(kit.clock() - start, 1)})
+    found = {}
+    for bug in reply["data"]["bugs"]:
+        found[bug["functions"][0]] = {
+            "inputs": sorted(bug["inputs"]), "kind": bug["kind"], "verdict": bug["verdict"], "fix": (bug["commit"] or {}).get("commit"),
+            "lines": [f"{change['before']['path']}:{change['before']['line']}" for change in bug["changes"]],
+            "fixed in": sorted(f"{one['first_release']} by {one['commit']}" for one in bug["releases"]), "affected": sorted(one["release"] for one in bug["affected"])}
+    # The project is made with fixed dates, so its commits have the same names each time.
+    # If qualify_find_fix.py changes the project, they get other names. Then raise `revision` of the question.
+    right = {"read_name": {"inputs": ["name", "other-name"], "kind": "out-of-bounds", "verdict": "fixed", "fix": fix, "lines": ["parse.c:9"],
+                           "fixed in": sorted([f"v1.1 by {fix}", f"v1.0.2 by {copy}"]), "affected": ["v1.0.1"]},
+             "read_table": {"inputs": ["table"], "kind": "huge-allocation", "verdict": "still_there", "fix": None, "lines": [], "fixed in": [],
+                            "affected": ["v1.0.1", "v1.0.2", "v1.1", "v2.0"]}}
+    kit.fact("find-fix", {"error": reply["error"], "gaps": sorted(reply["gaps"]), "bugs": found}, revision=row.get("revision", 1))
+    checks = [found.get(bug, {}).get(key) == value for bug, about in right.items() for key, value in about.items()] + [found.keys() == right.keys(), reply["error"] is None]
+    kit.score("find-fix", [sum(checks), len(checks)])
+
+
+def records(kit):
+    """One finding record for each planted bug, by the input that shows it."""
+    built, out = kit.work / "built", kit.work / "crashes"
+    built.mkdir()
+    out.mkdir()
+    job.bash(kit.image(fuzz.IMAGE), "AFL_USE_ASAN=1 afl-gcc-fast -g -O1 -fno-delete-null-pointer-checks /source/campaign_file.c -o /built/asan",
+             mounts=[(kit.input("fuzz"), "/source:ro"), (built, "/built")], options=fuzz.ROOM)
+    job.run(kit.image(fuzz.IMAGE), "replay", "--target", "/built/asan", "--cases", "planted", "--timeout", "3", codes=(0, 1),
+            mounts=[(kit.input("fuzz"), "/workspace:ro"), (built, "/built:ro"), (out, "/artifacts")], options=fuzz.ROOM)
+    made = {}
+    for finding in json.loads((out / "results/replay-runner/tool-result.json").read_text())["findings"]:
+        case = finding["raw_source"]
+        if case in fuzz.PLANTED:
+            (out / f"{case}.json").write_text(json.dumps(finding))
+            made[case] = ask(kit, "commands/finding_report.py", "build", out / f"{case}.json", "--where", "library", "--found-by", "fuzzing")
+    return out, made
+
+
+def how_bad(kit, row, made):
+    """The source of each planted bug says what it does. docs/tasks/finding-report.md says how bad that is, from 0 to 3."""
+    scores = {case: record["scores"]["bad"]["score"] for case, record in made.items()}
+    kit.fact("how-bad", {case: {"bad": scores[case], "basis": record["scores"]["bad"]["basis"], "kind": record["what"]["detail_kind"]} for case, record in sorted(made.items())})
+    kit.score("how-bad", [sum(scores.get(case) == right for case, right in row["right"].items()), len(row["right"])])
+
+
+def store(kit, row, out, made):
+    """Seven bugs go in. One is then accepted by a rule. The store has to know which, and what it said before."""
+    file, program = kit.work / "bugs.sqlite", "commands/finding_store.py"
+    ask(kit, program, "init", file)
+
+    def put(case, record):
+        path = out / f"{case}-record.json"
+        path.write_text(json.dumps(record))
+        ask(kit, program, "put", file, path, "--who", "regression")
+
+    def listed(*options):
+        return {one["key"] for one in ask(kit, program, "list", file, *options)["data"]["findings"]}
+
+    for case, record in made.items():
+        put(case, record)
+    before = ask(kit, program, "list", file)["data"]["cursor"]
+    division = made["DIV"]["key"]
+    (out / "rules.toml").write_text(RULE.format(key=made["DIV"]["what"]["crash_key"]["value"]))
+    put("DIV", ask(kit, "commands/finding_report.py", "build", out / "DIV.json", "--where", "library", "--found-by", "fuzzing", "--rules", out / "rules.toml"))
+    match = ask(kit, program, "match", file, "--crash-key", "sptCrashKey/v1:" + made["UAF"]["what"]["crash_key"]["value"])
+    history = ask(kit, program, "history", file, division)
+    everything = {record["key"] for record in made.values()}
+    checks = {
+        "has every bug": listed() == everything and len(everything) == len(made) == len(fuzz.PLANTED),
+        "the accepted one": listed("--accepted") == {division},
+        "all others": listed("--not-accepted") == everything - {division},
+        "only what is new since then": listed("--since", str(before)) == {division},
+        "a crash is found by its key": made["UAF"]["key"] in json.dumps(match["data"]) and made["HOF"]["key"] not in json.dumps(match["data"]),
+        "both changes are kept": [(one["what"], one["from"], one["to"]) for one in history["data"]["changes"]] == [("added", None, "normal"), ("changed", "normal", "normal")],
+    }
+    kit.fact("store", checks)
+    kit.score("store", [sum(checks.values()), len(checks)])
+
+
+def bugs(kit):
+    rows = {row["id"]: row for row in kit.questions("bugs")}
+    if "find-fix" in rows:
+        find_fix(kit, rows["find-fix"])
+    if "how-bad" in rows or "store" in rows:
+        out, made = records(kit)
+        if "how-bad" in rows:
+            how_bad(kit, rows["how-bad"], made)
+        if "store" in rows:
+            store(kit, rows["store"], out, made)
+
+
+PARTS = {"bugs": bugs}

@@ -86,7 +86,9 @@ python3 commands/finding_report.py build FINDING.json \
     --where library --found-by fuzzing \
     --committed-bytes 629145600 --measured-on "a test build" \
     [--frames FRAMES.txt] [--source-root DIR] \
-    [--reachability REACH.json] [--find-fix FINDFIX.json]
+    [--reachability REACH.json] [--find-fix FINDFIX.json] \
+    [--input CRASH.bin --replay-command COMMAND --replay-program TEXT] \
+    [--fix-check replay-result.json]
 ```
 
 `--where` is `product`, `library`, `harness`, `environment` or `unknown`.
@@ -101,15 +103,59 @@ line.
 `spt reachability`) and `--find-fix` a `spt.find-fix/1` answer (from
 `spt find-fix`). The command picks this bug's entry out of the run — by the
 original crash key for reachability (so a `no_path_found` result, which carries no
-observed key, still attaches), and by the crashing function for the fix, since the
-ids rarely match — and fills the matching block. With a reachability answer, "how
+observed key, still attaches), and by [the same crash](#which-fix-is-it) for the
+fix — and fills the matching block. With a reachability answer, "how
 easy" and the verdict are worked out from it instead of left unknown; a confirmed
 *reached* raises it, while a *different crash* or an unconfirmed crash leaves how
 easy it is not known and never reassures. A `/1` answer's *reached* was never
 compared with the original crash, so it is read as *crash unconfirmed*. With a
-fix answer, a bug fixed in the newest version drops to `none`. Without them the
+fix answer, a bug fixed in the newest version drops to `none`, if `find-fix` [tried an input of this crash](#which-fix-is-it). Without them the
 blocks stay `unknown` and the verdict errs toward `soon` for a serious bug, as
 above. The command prints the record (`spt.finding/1`), already scored.
+
+### Which fix is it?
+
+Two bugs can crash in one function, each with a fix of its own. So the crash key
+decides, or, if one side has none, the kind and the functions that a key has. If
+several bugs still fit, the one with the input of this crash is taken.
+
+If that does not decide it, the report names no fix. It lists the bugs that it can
+be, each with its versions and commit, and `versions.candidates` has them for a
+program. If you know which one it is, build the record again with
+`--find-fix-bug bug-2`.
+
+A crash key is a hint, not a proof: it has the innermost functions, not the place
+that freed the memory, for example. So the fix counts as sure only if SPT sees, by its
+name, that `find-fix` tried an input of this crash. If not, the report says that it may
+be another bug, and the verdict stays as if nothing was fixed. A finding of a replay
+names its inputs. One of a fuzzing job has the input only in its message ("The input is
+evidence/crashes/..."), so give that file with `--input`. If `find-fix` did not try it, run
+`find-fix` again with it.
+
+When `find-fix` names a commit but can't confirm it (`stopped`), the report has the
+commit and what was not confirmed, and doesn't call it fixed.
+
+### Let someone else replay it
+
+| Option | What the report gets |
+|---|---|
+| `--input FILE` | The name, size and SHA-256 of an input that crashes. Give it again for more inputs. The file itself has to go with the report |
+| `--replay-command TEXT` | The whole command, as your colleague runs it. The summary of a fuzzing job has one to start from |
+| `--replay-program TEXT` | Where to get the program, for example "the folder `package` beside this report", or a version and how to build it |
+
+With the command, the report also says which crash is the right one. SPT keeps what
+you give and does not run it, so try the command in an empty folder first. If one of
+the three is missing, the report says so, and the record has the gap `REPLAY_INCOMPLETE`.
+
+### Say whether your own fix helped
+
+Replay the crashes on the changed program with [`--baseline`, `--control` and
+`--change`](crash-key.md#did-the-changed-lines-run), and give its `replay-result.json`
+with `--fix-check`. The section "Your own fix" then names the diff and says whether this
+bug stopped, still crashes or crashes in another place, and whether the changed lines
+ran. The bug is found by its crash key. What makes the answer unsure, such as a replay
+without a good file, stands there too, with the gap `OWN_FIX_NOT_SURE`. Your own fix
+does not change the verdict, because it is in no release yet.
 
 ## Render the report
 
@@ -144,7 +190,7 @@ given as `--source-root` (and says plainly when none is attached). Memory is sho
 in one unit (MiB).
 
 So what comes first, then the triage of what it is and how it was found, then the
-two scales, what, where, versions, known-as (CVE), not-known, and proof. Each
+two scales, what, where, versions, your own fix, known-as (CVE), not-known, and proof. Each
 section stands alone so you can paste one into a ticket without hand-crafting wiki
 markup.
 

@@ -33,7 +33,7 @@ import job  # noqa: E402
 
 FORMAT = "spt.regression/2"
 EXPLAINED = HERE / "explained.json"
-AREAS = ("images", "build", "fuzz", "protocol", "scan", "commands", "source", "search", "web", "ghidra")
+AREAS = ("images", "build", "fuzz", "bugs", "protocol", "scan", "commands", "source", "search", "web", "ghidra")
 REGISTRY = "registry.internal/security-platform"
 # A difference in time, memory or size counts from this share on, if it is also more than the least.
 SHARE = {"seconds": 0.25, "peak_mb": 0.2, "size": 0.1, "runs_per_second": 0.3}

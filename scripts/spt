@@ -729,7 +729,12 @@ def display(result, *, prompt=False):
         print(f"Verified selection {result['revision']} in {result['root']}")
         print("Setup checks files only. Environments and workloads are untested.")
         if not result["active"]:
-            print("No active components. Start with spt init DELIVERY.")
+            print("No active components from a delivery. To add some, start with spt init DELIVERY.")
+            if program("servers"):
+                print("This command knows only those, not what the setup of SPT brought. For that:")
+                print("  spt images    the images on this machine")
+                print("  spt servers   whether the always-running servers are healthy (mcp-servers/status.py)")
+                print("  spt init      the setup itself, to add a job")
         if result.get("unchanged"):
             print("Already active. No changes.")
         items = result["active"]
@@ -767,7 +772,7 @@ def arguments():
         ("init", "Choose what you want to do and set up only that"),
         ("update", "Add or replace components in an existing selection"),
         ("tasks", "Check installed files and compare tasks with an optional delivery"),
-        ("status", "Verify active files and find the task guides"),
+        ("status", "Verify the files of components from a delivery, and find their guides"),
         ("rollback", "Restore the previous selection"),
     ]:
         op = commands.add_parser(command, help=help_text)

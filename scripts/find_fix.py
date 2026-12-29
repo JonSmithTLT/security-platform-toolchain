@@ -54,6 +54,9 @@ ELSEWHERE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY
              "GIT_PREFIX", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE",
              "GIT_INTERNAL_SUPER_PREFIX", "GIT_IMPLICIT_WORK_TREE", "GIT_EXTERNAL_DIFF", "GIT_DIFF_OPTS", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
              "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")
+# Lists of what changed. Nearly every commit of some projects adds to one, so it hardly ever fits on another version.
+# With an ending of a programming language it is another file, such as history.c.
+NOTES = re.compile(r"(changelog|changes|news|history)([-._]?\d[\d.-]*)?(\.(md|markdown|rst|txt|adoc|old))?", re.IGNORECASE)
 HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)")
 
 
@@ -290,6 +293,7 @@ class Lab:
         self.control_crashes = False
         self.tried, self.packages = set(), []
         self.seconds, self.built, self.replays = [], 0, 0
+        self.left_out = []
 
     @property
     def key(self):
@@ -338,7 +342,10 @@ class Lab:
         return done.returncode == 0, (done.stdout + done.stderr).strip()
 
     def _source(self, commit, change):
-        """Check the version out into a folder of its own. Return None, or why that is not possible."""
+        """Check the version out into a folder of its own. Return None, or why that is not possible.
+
+        `left_out` then has the lists of changes that the added commit changes too, if it fits only without them."""
+        self.left_out = []
         source = self.work / "source"
         if not (source / ".git").is_dir() or not (source / ".git/HEAD").is_file():
             _remove(source)
@@ -363,9 +370,35 @@ class Lab:
             good, text = self._git(source, what, "--no-commit", *merge, other)
             if not good:
                 self._git(source, "reset", "--quiet", "--hard")
-                return "CONFLICT"
+                made, lists = self._without_notes(source, other)
+                if not made or not self._git(source, what, "--no-commit", made)[0]:
+                    self._git(source, "reset", "--quiet", "--hard")
+                    return "CONFLICT"
+                self.left_out = lists
             return self._submodules(source, folders)     # The change can be a new version of one.
         return None
+
+    def _without_notes(self, source, commit):
+        """Make a copy of a commit that leaves the lists of changes as they were. Return it, and the lists that the commit changes."""
+        parent = self.repository.parents(commit)[0]
+        good, text = self._git(source, "diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", parent, commit)
+        rows, lists = text.split("\0"), {}
+        for row, path in zip(rows[::2], rows[1::2]):
+            old, new, blob = row.removeprefix(":").split()[:3]
+            # A link, a program or a submodule with such a name is something else.
+            if {old, new} <= {"100644", "000000"} and NOTES.fullmatch(path.rpartition("/")[2]):
+                lists[path] = old, blob
+        # A name that is no UTF-8 can't be given back to Git as it was.
+        if not good or not lists or "\ufffd" in text:
+            return None, []
+        steps = [("read-tree", commit), *(("update-index", "--force-remove", "--", path) if old == "000000" else ("update-index", "--add", "--cacheinfo", f"{old},{blob},{path}")
+                                          for path, (old, blob) in lists.items())]
+        made = tree = None
+        if all(self._git(source, *step)[0] for step in steps):
+            good, tree = self._git(source, "write-tree")
+            good, made = self._git(source, "commit-tree", "-p", parent, "-m", "without lists of changes", tree) if good else (False, None)
+        self._git(source, "reset", "--quiet", "--hard")
+        return (made, list(lists)) if good and made else (None, [])
 
     def _submodules(self, source, folders):
         """Take submodules from what the user's repository has of them, never from the network."""
@@ -472,8 +505,10 @@ class Lab:
         result = _read(kept)
         if result and result["problem"] and (self.args.retry or commit == self.bad) and str(kept) not in self.tried:
             result = None
+        if result and result["problem"] == "CONFLICT" and "left_out" not in result:
+            result = None       # From a version of SPT that gave up at a list of changes.
         self.tried.add(str(kept))
-        result = result or {"name": name, "commit": commit, "folder": str(folder.relative_to(self.output)), "turns": [], "problem": None}
+        result = result or {"name": name, "commit": commit, "folder": str(folder.relative_to(self.output)), "turns": [], "problem": None, "left_out": []}
         if result["problem"] or len(result["turns"]) >= times:
             return result
         package, ready = folder / "package", folder / f"built-{self.build_key}"
@@ -485,11 +520,14 @@ class Lab:
             made, problem = self._build(name, commit, folder, change)
             self.built += 1
             self.seconds.append(time.monotonic() - began)
+            result["left_out"] = self.left_out
             if made is None:
                 result["problem"] = problem
                 _write(kept, result)
                 return result
-            ready.touch()
+            _write(ready, {"left_out": self.left_out})
+        # The package can be from a run with other inputs. Older versions left this file empty.
+        result["left_out"] = (_read(ready) or {}).get("left_out", [])
         while len(result["turns"]) < times:
             tell("replay")
             self.replays += 1
@@ -672,7 +710,7 @@ class Hunt:
         for number, inputs in enumerate(sorted(groups.values(), key=lambda one: (-len(one), one)), 1):
             run = first["turns"][0][inputs[0]]
             stack = frames_of(folder / run["log"])
-            self.bugs.append({"id": f"bug-{number}", "kind": run["kind"] or "unknown", "functions": run["functions"], "inputs": inputs,
+            self.bugs.append({"id": f"bug-{number}", "kind": run["kind"] or "unknown", "crash_key": run["key"], "functions": run["functions"], "inputs": inputs,
                               "stack": stack, "verdict": None, "commit": None, "checks": [], "changes": [], "releases": []})
         tracked = self.repository.lines("ls-tree", "-r", "--name-only", self.bad)
         for bug in self.bugs:
@@ -795,9 +833,16 @@ class Hunt:
         """Is this commit the reason? Only then call it the fix."""
         checks = bug["checks"]
 
-        def add(name, good, text):
-            checks.append({"check": name, "passed": good, "text": text})
+        def add(name, good, text, left_out=()):
+            if left_out:
+                text += (f". It does not fit there with its part for {' and '.join(map(clean, left_out[:3]))}"
+                         f"{f' and {len(left_out) - 3} more' if len(left_out) > 3 else ''}, so that was left out")
+            checks.append({"check": name, "passed": good, "text": text, "left_out": [clean(one) for one in left_out]})
             return good
+
+        def changed(version, how):
+            result = self.look(version, change=(how, commit))
+            return state_of(result, bug["inputs"]), result.get("left_out", [])
 
         steady = self.there(bug, before, (SAME,)) is True and all(
             state_of({"problem": None, "turns": [turn]}, bug["inputs"]) == then for turn in self.look(commit, times=TIMES)["turns"])
@@ -807,17 +852,17 @@ class Hunt:
             f"In {TIMES} runs, this one did not do the same every time")
         moved = False
         if then == GONE:
-            state = state_of(self.look(self.bad, change=("cherry-pick", commit)), bug["inputs"])
+            state, left_out = changed(self.bad, "cherry-pick")
             moved = add("added", {GONE: True, SAME: False}.get(state), {
                 GONE: f"Added to {self.bad_name}, it stops the crash", SAME: f"Added to {self.bad_name}, it does not stop the crash alone",
                 UNKNOWN: f"It cannot be added to {self.bad_name}: the code around it differs, or that does not build or gives no answer",
-            }.get(state, f"Added to {self.bad_name}, the inputs crash in another way, or that is not clear"))
+            }.get(state, f"Added to {self.bad_name}, the inputs crash in another way, or that is not clear"), left_out)
             if not moved and end != commit:
-                state = state_of(self.look(end, change=("revert", commit)), bug["inputs"])
+                state, left_out = changed(end, "revert")
                 moved = add("removed", {SAME: True, GONE: False}.get(state), {
                     SAME: f"Taken out of {self.name(end)}, the crash is back", GONE: f"Taken out of {self.name(end)}, the crash stays away",
                     UNKNOWN: f"It cannot be taken out of {self.name(end)}: later changes build on it, or that does not build or gives no answer",
-                }.get(state, f"Taken out of {self.name(end)}, the inputs crash, but it is not known to be the same crash"))
+                }.get(state, f"Taken out of {self.name(end)}, the inputs crash, but it is not known to be the same crash"), left_out)
         level, bug["changes"] = self._touched(bug, before, commit) if steady else (None, [])
         add("place", level in ("line", "function"), {
             "line": "It changes a line on the crash's call stack", "function": "It changes the function that crashes",
@@ -1121,7 +1166,7 @@ def reply(hunt):
     bugs = []
     for bug in hunt.bugs:
         bugs.append({
-            "id": bug["id"], "verdict": bug["verdict"], "kind": bug["kind"], "functions": bug["functions"],
+            "id": bug["id"], "verdict": bug["verdict"], "kind": bug["kind"], "crash_key": bug["crash_key"], "functions": bug["functions"],
             "inputs": [hunt.lab.cases[one] for one in bug["inputs"]],
             "commit": hunt.repository.about(bug["commit"]) if bug["commit"] else None, "merge": bug.get("merge"),
             "changes": [{key: change[key] for key in ("near", "before", "after")} for change in bug["changes"]],

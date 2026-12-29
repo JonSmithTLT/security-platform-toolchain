@@ -163,6 +163,9 @@ def lines(found):
             if work["done"] is not None:
                 step += f": {work['done']:,}" + (f" of {work['total']:,} ({min(100, 100 * work['done'] // work['total'])}%)" if work["total"] else "")
             yield f"    {ui.sign('point')} {clean(work['tool'])} for {clean(work['client'])}, {span(work['seconds'])}: {step}"
+        if killed := health["resources"].get("killed_for_memory"):
+            yield "    " + ui.paint(f"Out of memory {killed:,} {'time' if killed == 1 else 'times'} since the start: a program of this server was stopped. "
+                                    "If that goes on, give it more memory", "warn")
         for fact in facts(name, health):
             yield "    " + ui.paint(clean(fact), "dim")
         if (last := health["calls"]["last_error"]):

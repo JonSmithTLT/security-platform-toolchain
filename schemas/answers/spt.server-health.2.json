@@ -216,6 +216,7 @@
       "required": [
         "memory_bytes",
         "memory_limit_bytes",
+        "killed_for_memory",
         "open_files",
         "threads"
       ],
@@ -228,6 +229,14 @@
           "minimum": 0
         },
         "memory_limit_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "killed_for_memory": {
+          "description": "How many programs of this container the kernel ended since its start, because the memory ran out. null: it can't be read",
           "type": [
             "integer",
             "null"

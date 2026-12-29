@@ -41,8 +41,10 @@ Use a private local filesystem with atomic rename and directory locks.
 3. Read the installed guide shown next to each task. In the example, open
    `image-config.md` and verify a known image configuration without Docker.
 4. On a later visit run `python3.12 -I /path/to/verified/spt status`. It
-   rechecks all active files and prints each guide location. The first visit
-   does not need to be repeated.
+   rechecks all active files and prints each guide location. It does not
+   show the images and servers of the setup of SPT. `~/spt/scripts/spt images`
+   and `~/spt/scripts/spt servers` do. The first visit does not need to be
+   repeated.
 
 ## See what is installed and what a delivery adds
 

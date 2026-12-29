@@ -554,5 +554,30 @@
   "arguments": {
    "path": "/"
   }
+ },
+ {
+  "id": "who-uses-a-field-on-the-stack",
+  "tool": "field_accesses",
+  "arguments": {
+   "program_id": "HANDLE",
+   "field": "P_retain.F"
+  },
+  "right": [
+   "persist__chunk_retain_read_v234",
+   "persist__restore",
+   "persist__retain_save"
+  ]
+ },
+ {
+  "id": "who-uses-a-field-of-a-list",
+  "tool": "field_accesses",
+  "arguments": {
+   "program_id": "HANDLE",
+   "field": "mosquitto__acl.access"
+  },
+  "right": [
+   "mosquitto_acl_check_default",
+   "aclfile__parse"
+  ]
  }
 ]
