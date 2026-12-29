@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import answers
 import jobs
+import jsonschema
 import pytest
 
 from commands.ghidra_reader import batch, local_batch, verbose_export
@@ -355,7 +356,7 @@ def test_analyze_rejects_bad_metadata_and_limits(tmp_path, fake_headless):
         local_batch.execute(_make_args(tmp_path, timeout_seconds=5))
 
 
-@pytest.mark.parametrize("digest,known", [("ab" * 32, "ab" * 32), ("null", None)])
+@pytest.mark.parametrize("digest,known", [("ab" * 32, "ab" * 32), ("unknown", None)])
 def test_a_program_that_ghidra_packed_keeps_the_digest_of_its_binary(tmp_path, fake_headless, digest, known):
     file = tmp_path / "other.name.gzf"
     file.write_bytes(DATA)
@@ -365,7 +366,9 @@ def test_a_program_that_ghidra_packed_keeps_the_digest_of_its_binary(tmp_path, f
     assert program["name"] == "sample" and program["sha256"] == known
     assert program["packed"] == {"name": "other.name.gzf", "sha256": SHA}
     assert json.loads((args.output / "normalized/ghidra-export.json").read_text(encoding="utf-8"))["program"] == program
-    fake_headless.record = b"sample\nwrong\nx86\n3\nfalse\n"
+    schema = json.loads((Path(__file__).parents[1] / "schemas/answers/spt.program-analysis.1.json").read_text(encoding="utf-8"))
+    jsonschema.validate(program, schema["properties"]["program"])
+    fake_headless.record = b" \nunknown\nx86\n3\nfalse\n"
     with pytest.raises(batch.BatchError, match="metadata"):
         local_batch.execute(args)
 
@@ -474,3 +477,11 @@ def test_a_failed_job_leaves_no_result_of_an_earlier_one(tmp_path, fake_headless
     with pytest.raises(batch.BatchError):
         local_batch.execute(args)
     assert [name for name in results if (args.output / name).exists()] == []
+
+
+@pytest.mark.parametrize(("name", "staged"), [("sample", "sample"), ("a:b", "a:b"), ("lib+c 1.GZF", "lib+c 1.gzf"),
+                                             ("a:b{1}.gzf", "a_b_1_.gzf"), ("caf\u00e9\u540d.gzf", "caf__.gzf"),
+                                             ("x" * 150 + ".gzf", "x" * 60 + ".gzf")])
+def test_a_packed_file_gets_a_name_that_ghidra_takes(name, staged):
+    assert batch.staged_name(name) == staged
+    assert batch.program_name(name) == staged.removesuffix(".gzf")

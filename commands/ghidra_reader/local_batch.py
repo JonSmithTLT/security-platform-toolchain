@@ -453,7 +453,7 @@ def _run_headless(
         os.chmod(root, 0o700)
         target_dir = root / "input"
         target_dir.mkdir()
-        target = target_dir / file.name
+        target = target_dir / batch.staged_name(file.name)
         expected_sha256 = _stage_binary(file, target, max_file_mib)
         # The results of an earlier job in the same output folder. If this one fails, they would look like its results.
         for name in RESULTS:

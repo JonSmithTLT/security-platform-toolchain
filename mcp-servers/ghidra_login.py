@@ -211,10 +211,10 @@ def _check_and_keep(image, volume, login, user, network, unchecked):
             if known is None:
                 raise
             login = known
-            say("The container does not know that name, but this machine does. SPT keeps the address with the login. If the "
-                "server moves, run this again.")
+            say("The container could not find the server. This machine knows its address, so SPT tries again with that.")
             keep(image, trial, login, volume)
             found = sign_in(image, trial, user, network)
+            say("That worked. SPT keeps the address with the login. If the server moves, run this again.", "good")
     except Refused as exc:
         if exc.code not in UNREACHABLE:
             raise

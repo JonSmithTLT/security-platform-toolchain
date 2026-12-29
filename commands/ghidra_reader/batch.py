@@ -70,9 +70,21 @@ def is_packed(file):
     return Path(file).suffix.lower() == ".gzf"
 
 
+def staged_name(name):
+    """The name for our copy of this file. Ghidra unpacks no file whose name is long or has a character that its own can't have."""
+    if not is_packed(name):
+        return name
+    return re.sub(r"[^\w .()\[\]~=@+-]", "_", Path(name).stem, flags=re.ASCII)[:60] + ".gzf"
+
+
 def program_name(name):
     """The name that Ghidra gives to the program of this file. It leaves out the ending of a packed one."""
-    return Path(name).stem if is_packed(name) else name
+    return Path(staged_name(name)).stem if is_packed(name) else name
+
+
+def noted(digest):
+    """The digest of the binary that Ghidra noted at the import, or None. Without one Ghidra says "unknown"."""
+    return digest.lower() if digest and re.fullmatch("[0-9a-fA-F]{64}", digest) else None
 
 
 def _metadata(report, name, expected_sha256):
@@ -87,7 +99,7 @@ def _metadata(report, name, expected_sha256):
     packed = {}
     if is_packed(name):
         # The digest is the one of the binary that the program was made from, if Ghidra has it. So keep the one of the file too.
-        if not imported.strip() or not re.fullmatch("[0-9a-f]{64}|null", digest.lower()):
+        if not imported.strip():
             raise BatchError("invalid Ghidra import metadata")
         packed = {"packed": {"name": name, "sha256": expected_sha256}}
     elif imported != name or digest.lower() != expected_sha256:
@@ -96,7 +108,7 @@ def _metadata(report, name, expected_sha256):
             or timed_out not in ("true", "false")):
         raise BatchError("invalid Ghidra import metadata")
     return {
-        "name": imported, "sha256": None if digest == "null" else digest.lower(), "processor": processor,
+        "name": imported, "sha256": noted(digest), "processor": processor,
         "function_count": int(count), "analysis": "disabled", **packed,
     }, timed_out == "true"
 
@@ -107,7 +119,7 @@ def describe(path: Path) -> dict:
     try:
         with tempfile.TemporaryDirectory(prefix="spt-import-", dir="/tmp") as scratch:
             root = Path(scratch)
-            target = root / "input" / path.name
+            target = root / "input" / staged_name(path.name)
             target.parent.mkdir()
             target.write_bytes(data)
             report = root / "import.txt"

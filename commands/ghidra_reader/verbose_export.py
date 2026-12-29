@@ -1346,7 +1346,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "created": now_text(),
         "program": {**data["program"], "file_name": program["name"], "size": program["size"],
                     # Of a server program, only what Ghidra noted about its binary when it was imported.
-                    "sha256": program["sha256"] or data["program"]["sha256"]},
+                    "sha256": program["sha256"] or batch.noted(data["program"]["sha256"])},
         "source": program.get("source"),
         "project": program.get("project"),
         "tools": {
@@ -1572,7 +1572,7 @@ def run(args) -> dict:
             sha256 = local_batch._stage_binary(args.file, target, args.max_file_mib)
             program = {"name": args.file.name, "sha256": sha256, "size": target.stat().st_size}
             if packed:
-                name = batch.program_name(args.file.name)
+                name = args.file.stem
                 program = {"name": name, "sha256": None, "size": None,
                            "project": {"name": args.file.name, "program_path": f"/{name}", "sha256": sha256}}
         expected = identity(program=program, kinds=kinds, function_seconds=args.function_seconds,

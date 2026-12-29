@@ -11,7 +11,9 @@ import java.lang.classfile.ClassModel;
 import java.lang.classfile.ClassTransform;
 import java.lang.classfile.CodeModel;
 import java.lang.classfile.MethodModel;
+import java.lang.classfile.instruction.InvokeDynamicInstruction;
 import java.lang.classfile.instruction.InvokeInstruction;
+import java.lang.constant.DirectMethodHandleDesc;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -74,17 +76,21 @@ public class SptKeepLogin {
         return method.methodName().equalsString(METHOD) && method.methodType().equalsString("()V");
     }
 
-    /** Ghidra's ways to set a password on a server. */
+    /** Whether the class can set a password on a server, by a call or a method reference to one of Ghidra's ways. */
     static boolean setsPassword(byte[] bytes) {
         return ClassFile.of().parse(bytes).methods().stream()
                 .flatMap(method -> method.code().stream())
                 .flatMap(CodeModel::elementStream)
-                .anyMatch(element -> element instanceof InvokeInstruction call
-                        && (call.owner().asInternalName().startsWith("ghidra/framework/client/Repository")
-                                && call.name().equalsString("setPassword")
-                            || call.owner().asInternalName().equals("ghidra/framework/remote/RepositoryServerHandle")
-                                && call.name().equalsString("setPassword")
-                            || call.owner().asInternalName().equals("ghidra/framework/client/ClientUtil")
-                                && call.name().equalsString("changePassword")));
+                .anyMatch(element -> switch (element) {
+                    case InvokeInstruction call -> setsPassword(call.owner().asInternalName(), call.name().stringValue());
+                    case InvokeDynamicInstruction call -> call.bootstrapArgs().stream()
+                            .anyMatch(argument -> argument instanceof DirectMethodHandleDesc method
+                                    && setsPassword(method.owner().descriptorString().substring(1), method.methodName()));
+                    default -> false;
+                });
+    }
+
+    static boolean setsPassword(String owner, String method) {
+        return owner.startsWith("ghidra/framework/") && (method.equals("setPassword") || method.equals("changePassword"));
     }
 }

@@ -175,6 +175,7 @@ class FakeScript:
         self.analyses = 0
         self.copy_outcome = "copied"
         self.copies = []
+        self.noted = hashlib.sha256(DATA).hexdigest()
         # The programs of the local project, in the order of their paths.
         self.programs = ["/firmware/sample"]
         self.repair_log = b"INFO  REPORT: Save succeeded for processed file: /sample (HeadlessAnalyzer)\n"
@@ -275,7 +276,7 @@ class FakeScript:
                 "totals": totals, "done": dict(done), "next": {"kind": next_kind, "index": next_index},
                 "parts": listed, "state": state, "stop_reason": "total_limit" if state == "stopped" else None,
                 "sequence": sequence, "runs": runs, "analysis": json.loads(cfg["analysis"]),
-                "program": {"name": "sample", "sha256": hashlib.sha256(DATA).hexdigest(), "format": "ELF",
+                "program": {"name": "sample", "sha256": self.noted, "format": "ELF",
                             "language": "x86:LE:64:default", "compiler": "gcc", "processor": "x86",
                             "image_base": "00400000", "function_count": totals.get("function", 0),
                             "analysis_timed_out": cfg["analysis_timed_out"] == "true",
@@ -1245,6 +1246,16 @@ def test_a_program_that_ghidra_packed_is_exported_as_it_was_saved(packed, capfd)
     assert manifest["program"]["file_name"] == "Sample 2" and manifest["program"]["size"] is None
     beats = [json.loads(line) for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
     assert beats[0]["data"]["phase"] == "copy" and "unpacks" in beats[0]["data"]["progress"]["text"]
+
+
+def test_a_program_without_a_noted_digest_is_exported_too(packed, local):
+    """Ghidra then says "unknown"."""
+    packed.script.noted = "unknown"
+    assert ve.run(args(packed, file=packed.packed))["state"] == "complete"
+    assert ve.run(marked(local, "project"))["state"] == "complete"
+    for name in ("export", "project"):
+        manifest, _ = records(packed.tmp / name)
+        assert manifest["program"]["sha256"] is None
 
 
 def test_a_packed_file_without_a_program_leaves_nothing(packed):

@@ -15,7 +15,7 @@ public class SptDescribe extends HeadlessScript {
         // The last line says whether Ghidra stopped its analysis at the time limit.
         Files.write(Path.of(getScriptArgs()[0]), List.of(
             currentProgram.getName(),
-            String.valueOf(currentProgram.getExecutableSHA256()),
+            currentProgram.getExecutableSHA256(),
             currentProgram.getLanguage().getProcessor().toString(),
             Integer.toString(currentProgram.getFunctionManager().getFunctionCount()),
             Boolean.toString(analysisTimeoutOccurred())

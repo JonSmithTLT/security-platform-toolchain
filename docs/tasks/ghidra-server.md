@@ -135,8 +135,8 @@ uses the address only while the container cannot find the name itself. If the se
 `ghidra_login.py` again.
 
 - In a folder, add the address to `server.json` yourself: `"address":"192.0.2.10"`.
-- It does not help if the server sends its clients on to another name (`-ip` in its `server.conf`) that only
-  `/etc/hosts` has. Then add that name to your DNS.
+- It does not help if the server sends its clients on to another name (`-ip` in its `server.conf`), because Java then
+  knows only the name that you gave. Give that other name as the name of the server, or put both into your DNS.
 - Java accepts no certificate for a name with an underscore. Use another name of the server, or its
   address, and its certificate must have that one.
 
@@ -214,8 +214,9 @@ certificate for its name. This changes no program and no account:
    It asks for a new password for the file.
 2. Put `server.p12` where only the server's account can read it. In `server/server.conf`,
    take the `#` off the two lines with `-Dghidra.keystore=` and `-Dghidra.password=`, and add
-   the full path of the file and its password.
+   the full path of the file and its password. Only the server's account may read `server.conf` then.
 3. Restart the Ghidra Server, and take the new `ca.crt` as [above](#server-certificates).
+   This certificate ends after 825 days. Then do these steps again.
 
 This was tested with servers of 10 and 11. A program that an older Ghidra saved is converted
 in memory only, as the start of this page says, so the server keeps it as it is. Bookmarks

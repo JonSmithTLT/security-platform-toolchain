@@ -633,14 +633,19 @@ public class Pack extends GhidraScript {
     @Override
     protected void run() throws Exception {
         currentProgram.getDomainFile().packFile(new File("/packed/Temperature 1.gzf"), monitor);
+        // As a program that was not imported from a file. The name of this file has a character that Ghidra's names can't have.
+        currentProgram.setExecutableSHA256("unknown");
+        end(true);
+        currentProgram.getDomainFile().save(monitor);
+        currentProgram.getDomainFile().packFile(new File("/packed/no:digest.gzf"), monitor);
     }
 }
 JAVA
 mkdir -m 700 "$work/packed"
 "${runner[@]}" --user "$operator" -e HOME=/tmp -e JAVA_TOOL_OPTIONS=-Duser.home=/tmp -v "$work/scripts:/scripts:ro,Z" \
     -v "$work/marked:/project:rw,Z" -v "$work/packed:/packed:rw,Z" --entrypoint /opt/ghidra/support/analyzeHeadless "$image" \
-    /project sample -process temperature -noanalysis -readOnly -scriptPath /scripts -postScript Pack.java > "$work/packed.log" 2>&1
-[[ -s "$work/packed/Temperature 1.gzf" ]] || { tail -n 40 "$work/packed.log" >&2; exit 1; }
+    /project sample -process temperature -noanalysis -scriptPath /scripts -postScript Pack.java > "$work/packed.log" 2>&1
+[[ -s "$work/packed/no:digest.gzf" ]] || { tail -n 40 "$work/packed.log" >&2; exit 1; }
 if ! "${verbose_run[@]}" -v "$work/packed:/packed:ro,Z" "$image" export-verbose "/packed/Temperature 1.gzf" \
     --output /artifacts/packed > "$work/verbose-packed.json" 2> /dev/null; then
     verbose_failed verbose-packed packed
@@ -652,6 +657,13 @@ diff <(cat "$work/verbose/marked/records"/*.jsonl) <(cat "$work/verbose/packed/r
 "${verbose_run[@]}" -v "$work/packed:/packed:ro,Z" "$image" describe "/packed/Temperature 1.gzf" > "$work/described-packed.json"
 jq -e --arg sha "$(sha256sum "$work/input/temperature" | cut -d " " -f 1)" '.data | .name == "temperature" and .sha256 == $sha
     and .packed.name == "Temperature 1.gzf"' "$work/described-packed.json"
+"${verbose_run[@]}" -v "$work/packed:/packed:ro,Z" "$image" describe "/packed/no:digest.gzf" > "$work/described-packed.json"
+jq -e '.data | .name == "temperature" and .sha256 == null and .packed.name == "no:digest.gzf"' "$work/described-packed.json"
+if ! "${verbose_run[@]}" -v "$work/packed:/packed:ro,Z" "$image" export-verbose "/packed/no:digest.gzf" \
+    --output /artifacts/no-digest > "$work/verbose-no-digest.json" 2> /dev/null; then
+    verbose_failed verbose-no-digest no-digest
+fi
+jq -e '.program.sha256 == null and .project.name == "no:digest.gzf"' "$work/verbose/no-digest/manifest.json"
 
 echo "Checking the tools that trace functions, data and fields against the source of a second program"
 mkdir "$work/settings"
