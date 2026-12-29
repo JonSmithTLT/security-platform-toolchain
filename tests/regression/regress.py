@@ -188,7 +188,7 @@ def run(args):
         raise SystemExit(f"{out} is there already, and a result is never changed. Choose another name.") from None
     commit = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     result = {"format": FORMAT, "name": args.name, "version": args.version or args.tag, "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-              "kit": {"commit": commit or None, "sha256": job.digest("".join(job.digest(path.read_text()) for path in sorted(HERE.rglob("*")) if path.suffix in (".py", ".json", ".sh")))},
+              "kit": {"commit": commit or None, "sha256": job.digest("".join(job.digest(path.read_text()) for path in sorted(HERE.rglob("*")) if path.suffix in (".py", ".json", ".sh", ".c")))},
               "inputs": inputs, "machine": machine(), "complete": False, "left_out": left_out, "parts": {}, "facts": {}, "scores": {}, "measures": {}, "about": {}}
     (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
     if left_out:

@@ -1,6 +1,7 @@
 """Native fuzzing. Finding is luck, so versions are compared on one fixed set of crashes: does each come back, and which are the same bug?"""
 
 import json
+import shutil
 from collections import Counter
 
 import job
@@ -100,9 +101,30 @@ def speed(kit, mounts):
         kit.measure(f"speed {engine}", {"runs_per_second": best})
 
 
+def nowhere(kit):
+    """A program that rejects every input: the campaign has to say that it gets almost nowhere. Of a program with nothing behind the check it must not."""
+    folder = kit.work / "nowhere"
+    (folder / "seeds").mkdir(parents=True)
+    (folder / "seeds/one").write_bytes(bytes(range(32)))
+    shutil.copy(kit.here / "questions/first-check.c", folder)
+    job.bash(kit.image(IMAGE), "for behind in 0 1; do afl-gcc-fast -g -O1 -DBEHIND=$behind /work/first-check.c -o /work/behind-$behind; done",
+             mounts=[(folder, "/work")], options=ROOM)
+    for behind, name in ((1, "large program"), (0, "tiny program")):
+        out = folder / f"out-{behind}"
+        out.mkdir()
+        job.run(kit.image(IMAGE), "fuzz", "--engine", "afl", "--target", f"/workspace/behind-{behind}", "--corpus", "seeds", "--cores", "1",
+                "--max-runs", "12000", "--timeout", "300",  # by runs, because a slow machine needs longer for them
+                mounts=[(folder, "/workspace:ro"), (out, "/artifacts")], options=ROOM)
+        # Where a site reads how a job is doing. The last state stays when the job has ended.
+        said = job.answer((out / "heartbeat.json").read_text())["data"].get("few_edges")
+        kit.fact(f"gets nowhere/{name}", {"few_edges": said})
+        kit.score(f"gets nowhere/{name}", [int(said is bool(behind)), 1])
+
+
 def fuzz(kit):
     mounts = planted(kit)
     campaigns(kit, mounts)
+    nowhere(kit)
     speed(kit, mounts)
 
 

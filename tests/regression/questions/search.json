@@ -29,6 +29,8 @@
  },
  {
   "id": "function-name-in-program",
+  "fields": ["decompiled.c", "callers", "disassembly"],
+  "fields_of_others": ["members"],
   "arguments": {
    "query": "db__message_insert",
    "collection": "mosquitto@379f749c5380"
@@ -131,6 +133,8 @@
  },
  {
   "id": "struct-in-program",
+  "fields": ["members", "size"],
+  "fields_of_others": ["callers"],
   "arguments": {
    "query": "mosquitto_msg_store",
    "kind": "data_type",
