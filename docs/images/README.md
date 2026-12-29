@@ -19,3 +19,17 @@ when it goes wrong.
 Every first run is checked in CI, on Linux. In WSL on Windows, only fuzzing a
 program and the servers for agents were tried by hand, with Docker inside WSL.
 Docker Desktop was not tried.
+
+## When a container can't use your folder
+
+This can happen with every image, most often on a network drive or in a folder
+that several people share.
+
+| You see | Why | Do this |
+|---|---|---|
+| Docker's `error while creating mount source path` or `invalid mount config` | Docker opens folders as root. A network drive, such as a home folder on NFS, often gives root no access, although you have it. Or the folder isn't there | Make the folder first, with `mkdir -p`. If it still fails, use one on a disk of this machine, for your project and for the results |
+| `Permission denied`, `EACCES` or `cannot write to` from the program in the image | `--user "$(id -u):$(id -g)"` gives the container your user and your first group only. The folder may be open to you through another group | Add `--group-add "$(stat -c %g FOLDER)"` to `docker run`, or use a folder of your own |
+
+No option of an image can help in the first case, because the image never
+starts. The setup, `spt init`, looks for such a folder and
+[asks for another](../tasks/testing-pack.md#if-your-home-folder-is-on-a-network-drive).

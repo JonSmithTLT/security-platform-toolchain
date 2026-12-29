@@ -136,6 +136,7 @@ vulnerabilities without a fix. Look at `fixable` in the job report first.
 | `no OSV database at /osv-db` | The OSV data isn't mounted | [Get it](#get-it) and add its `-v` line |
 | `the vulnerability database is missing` | The Grype data isn't imported or mounted | The same |
 | `more than 90 days ago, which is over the limit` | The Grype data is old | [Fetch a new one](../tasks/vulnerability-check.md#the-monthly-routine) |
+| `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 

@@ -8,6 +8,7 @@ ones for you. Checks that run in the real images are in
 |---|---|
 | **Set SPT up** | |
 | `first_run.py` | The guided setup behind `spt init`. It asks what you want to do, then loads or builds only that |
+| `spt-init.sh` | Finds the downloaded files of a release, checks and unpacks them, and starts the setup of the pack. `spt init` runs it too, and it is on the release page |
 | `replace_ghidra.py` | Puts your own Ghidra into the reader image, without internet: `spt replace-ghidra PACKAGE`. [Guide](../docs/tasks/ghidra-replace.md) |
 | `find_fix.py` | Finds the version and the commit that fixed a crash: `spt find-fix`. [Guide](../docs/tasks/find-fix.md) |
 | `image_names.py` | Shows the images here, or gives them the name of your own registry too: `spt images`. [Guide](../docs/tasks/image-names.md) |

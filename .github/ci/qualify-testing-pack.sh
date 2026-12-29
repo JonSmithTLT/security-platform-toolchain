@@ -17,8 +17,13 @@ if [[ ${1:-} != inside ]]; then
     rocky=$(sed -n 's/^FROM \(docker\.io\S*\) AS updated$/\1/p' "$here/../../images/tools-base/Dockerfile")
     store=$(docker volume create)
     home=$(docker volume create)
-    trap 'docker volume rm "$store" "$home" > /dev/null' EXIT
+    source=$(mktemp)
+    trap 'docker volume rm "$store" "$home" > /dev/null; rm -f "$source"' EXIT
+    # What the release page offers as the source: the files of this commit, without their history.
+    git -C "$here/../.." archive --prefix=source/ HEAD > "$source"
+    chmod 644 "$source"
     docker run --rm --privileged --network=none --ulimit core=-1 -v "$pack:/media/whole:ro" -v "$here:/ci:ro" "${data[@]}" \
+        -v "$source:/media/source.tar:ro" \
         -v "$store:/var/lib/docker" -v "$home:/home" "$rocky" bash /ci/qualify-testing-pack.sh inside
     exit
 fi
@@ -107,6 +112,40 @@ as_user 'cp -rs /home/few ~/few
     rm ~/few/images/shared-1.tar.gz*'
 if said=$(as_user 'bash ~/few/spt-pack.sh load search' 2>&1); then exit 1; fi
 grep -F 'Not here: images/shared-1, for search.' <<< "$said"
+
+step "With only the downloaded files next to the source, spt init finds, checks and unpacks them"
+useradd --create-home --uid 1236 visitor
+usermod -aG docker visitor
+as_visitor() { runuser -u visitor -- env -C /home/visitor HOME=/home/visitor bash -euo pipefail -c "$1"; }
+# A small release: the files of one job, as release_files.py makes them. The others were not downloaded, but its list names them.
+version=$(basename "$(readlink -f "$pack")")
+[[ $version == spt-* ]] || version=spt-small
+read -r -a needs <<< "$(awk -F'\t' '$1 == "native-rocky8" { print $4, $1 }' "$pack/images.tsv")"
+as_visitor "mkdir -p downloads small/$version/images small/$version/other
+    cd small/$version
+    for item in $pack/*; do [[ \$item == */images || \$item == */other || \$item == */data ]] || ln -s \$item .; done
+    ln -s $pack/other/tools.tar.gz* other/
+    cd ~/downloads
+    tar -c -h -C ~/small -f $version-start.tar $version
+    for name in ${needs[*]}; do
+        for item in $pack/images/\$name.tar.gz*; do
+            file=\${item##*/}
+            ln -s \$item ~/small/$version/images/
+            tar -c -h -C ~/small -f $version-\$name\${file#\$name.tar.gz}.tar $version/images/\$file
+        done
+    done
+    sha256sum $version-*.tar > $version.sha256
+    echo '$(printf '0%.0s' {1..64})  $version-search.tar' >> $version.sha256
+    tar -xf /media/source.tar
+    mv $version-start.tar ~/late"
+if said=$(as_visitor 'cd ~/downloads/source && scripts/spt init --for build' 2>&1); then exit 1; fi
+grep -F "MISSING  $version-start.tar" <<< "$said"
+as_visitor "mv ~/late ~/downloads/$version-start.tar
+    cd ~/downloads/source && scripts/spt init --for build | tee ~/said
+    grep -F 'Not downloaded: search.' ~/said
+    grep -F '\"pack\": \"/home/visitor/downloads/$version\"' ~/.config/spt/setup.json
+    ~/spt/scripts/spt init --for build
+    rm -rf ~/small ~/downloads ~/spt ~/spt-pack ~/spt-try ~/said"
 
 step "Load"
 as_user "bash $pack/spt-pack.sh load"

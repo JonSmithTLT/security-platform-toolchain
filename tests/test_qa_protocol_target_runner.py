@@ -405,6 +405,25 @@ def test_a_job_goes_on_after_a_crash_and_leaves_nothing(bench, capfd):
     assert jobs.told(capfd.readouterr().out) == jobs.told(bench.out / "job-report.json")
 
 
+def test_the_private_folder_goes_also_on_a_network_drive(bench, monkeypatch):
+    """There, a deleted file that is still open keeps a name, so its folder could not be deleted."""
+    seen, rmtree, OUTPUTS = [], shutil.rmtree, (qpt.FUZZER_OUTPUT, qpt.FUZZER_RESULT)
+
+    def remove(path, *args, **options):
+        if Path(path) == bench.private:
+            seen.extend(stat.S_IMODE(one.stat().st_mode) for one in (path, *sorted(path.iterdir())) if one.name not in OUTPUTS)
+            assert all(not stat.S_IMODE((path / name).stat().st_mode) & 0o077 for name in OUTPUTS if (path / name).exists())
+            opened = [os.readlink(f"/proc/self/fd/{name}") for name in os.listdir("/proc/self/fd") if os.path.exists(f"/proc/self/fd/{name}")]
+            seen.extend(name for name in opened if name.startswith(str(path)))
+        rmtree(path, *args, **options)
+
+    monkeypatch.setattr(qpt.shutil, "rmtree", remove)
+    os.umask(0)   # A share can give new files wide rights, whatever main() sets.
+    assert bench.run(GO_ON) == 0, (bench.home / "play.log").read_text()
+    # The engine gets through to what it mounts, also without the rights of the owner.
+    assert seen == [0o711, 0o700, 0o700] and not bench.private.exists()
+
+
 def test_the_log_and_the_threads_of_each_start_are_read_to_their_end(bench):
     bench.save(output="listening\nsrv: Resource deadlock avoided\nerror: bad request\nmy text\n")
     assert bench.run(GO_ON, "--target-log-text", "mine=my text", "--target-signal-off", "threads") == 0, (bench.home / "play.log").read_text()

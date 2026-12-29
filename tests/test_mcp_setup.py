@@ -23,7 +23,7 @@ def installed(tmp_path, monkeypatch):
     """The clients that got the skills. No test here writes into the real home folder."""
     clients = []
     monkeypatch.setattr(setup.Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(setup.skills, "install", lambda client: clients.append(client) or ([], []))
+    monkeypatch.setattr(setup.skills, "install", lambda client, folder=None: clients.append(client) or ([], []))
     return clients
 
 
@@ -32,6 +32,11 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(setup, "owner", lambda: (1234, 5678))
     (tmp_path / "code/app/.git").mkdir(parents=True)
     return tmp_path / "settings"
+
+
+def own_commands(commands):
+    """What was changed in Claude Code, without the questions where a client keeps its settings."""
+    return [command for command in commands if command[2] in ("add-json", "remove") and setup.clients.CHECK not in command]
 
 
 def options(home, **changes):
@@ -334,10 +339,32 @@ def test_variables_of_the_shell_do_not_change_the_servers(home, monkeypatch):
 
 @pytest.mark.parametrize("there, hint", [(1, "There is no image own:1"), (0, "If a port is in use")])
 def test_a_missing_image_is_named(home, monkeypatch, there, hint):
+    setup.configure(home, options(home))
     monkeypatch.setattr(setup.subprocess, "run", lambda command, **options: subprocess.CompletedProcess(
-        command, there if command[1] == "image" else 1))
+        command, {"image": there, "run": 0}.get(command[1], 1)))
     with pytest.raises(setup.Failure, match=hint):
         setup.start(home, {"--image": "own:1"})
+
+
+@pytest.mark.parametrize("closed", ["documents", "index", None])
+def test_a_folder_that_docker_cannot_open_is_named(home, monkeypatch, closed):
+    (home.parent / "documents, old").mkdir()
+    setup.configure(home, options(home, documents=str(home.parent / "documents, old")))
+    asked = []
+
+    def run(command, **_):
+        if command[1] == "run":
+            asked.append(command[command.index("--mount") + 1])
+            return subprocess.CompletedProcess(command, 126, "", f"stat {command[command.index('--mount') + 1]}: denied"
+                                               if closed and closed in asked[-1] else "no such command: true")
+        return subprocess.CompletedProcess(command, int(command[1] == "compose"), "")
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    with pytest.raises(setup.Failure) as said:
+        setup.start(home, {"--image": "own:1"})
+    names = {"documents": home.parent / "documents, old", "index": home / "index"}
+    assert (f"Docker cannot open {names[closed]}," if closed else "If a port is in use") in str(said.value)
+    assert f'"source={home.parent}/documents, old",type=bind,target=/check,readonly' in asked
 
 
 def skills_setup(home, monkeypatch, claude=True):
@@ -353,7 +380,7 @@ def test_a_client_that_is_not_there_gets_no_skills(home, monkeypatch, installed)
 
 
 def test_a_skill_that_was_left_alone_is_said_and_is_no_error(home, monkeypatch, capsys):
-    monkeypatch.setattr(setup.skills, "install", lambda client: (["yours"], []))
+    monkeypatch.setattr(setup.skills, "install", lambda client, folder: (["yours"], []))
     assert skills_setup(home, monkeypatch) == 0
     assert "Codex, skills and agents: yours" in capsys.readouterr().out
 
@@ -362,7 +389,7 @@ def test_a_skill_that_was_left_alone_is_said_and_is_no_error(home, monkeypatch, 
 def test_a_problem_with_the_skills_of_one_client_is_an_error_and_the_other_gets_its_own(home, monkeypatch, capsys, problem):
     clients = []
 
-    def install(client):
+    def install(client, folder):
         clients.append(client)
         if client == "claude" and problem:
             raise problem
@@ -397,7 +424,7 @@ def test_a_problem_with_one_client_leaves_the_other_one_up_to_date(home, tmp_pat
     if client == "claude":
         assert (home / "token").read_text().strip() in (tmp_path / "codex/config.toml").read_text()
     else:
-        assert commands[-1][:3] == ["claude", "mcp", "add-json"]
+        assert [command[:3] for command in own_commands(commands)][-1] == ["claude", "mcp", "add-json"]
 
 
 def test_a_folder_that_cannot_work_is_refused(home, tmp_path):
@@ -541,7 +568,8 @@ def test_an_old_claude_entry_that_stays_is_said(home, tmp_path, monkeypatch, pro
     assert program or setup.claude(home, URLS) is False
     entry = {"type": "http", "url": "http://127.0.0.1:1/mcp", "headersHelper": setup.helper(home)}
     (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {"spt-source": entry}}))
-    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 1, "", "no"))
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(
+        command, int(setup.clients.CHECK not in command), "", "no"))
     with pytest.raises(setup.Failure, match="still the old one: no" if program else "PATH"):
         setup.claude(home, URLS)
     (tmp_path / ".claude.json").write_text("{")
@@ -551,7 +579,7 @@ def test_an_old_claude_entry_that_stays_is_said(home, tmp_path, monkeypatch, pro
     else:
         assert setup.claude(home, URLS) is False
         # Such as a file that root wrote.
-        monkeypatch.setattr(setup, "claude_entries", lambda: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
+        monkeypatch.setattr(setup, "claude_entries", lambda _: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
         assert setup.claude(home, URLS) is False
 
 
@@ -573,7 +601,7 @@ def test_an_own_entry_for_one_server_leaves_the_other_one_up_to_date(home, tmp_p
                 client(home, both)
         servers = tomllib.loads((tmp_path / "config.toml").read_text())["mcp_servers"]
         assert servers[own] == {"url": "http://mine"} and servers[other]["url"] == both[other]
-        assert [command[5] for command in commands] == [other]
+        assert [command[5] for command in own_commands(commands)] == [other]
 
 
 def test_a_linked_codex_config_stays_a_link(home, tmp_path, monkeypatch):
@@ -603,7 +631,7 @@ def test_claude_gets_the_token_file_and_not_the_token(home, tmp_path, monkeypatc
     commands = []
 
     def run(command, **_):
-        commands.append(command)
+        commands.extend(own_commands([command]))
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(setup.shutil, "which", lambda name: name)
@@ -652,7 +680,7 @@ def test_what_claude_refuses_is_said_and_the_plain_entry_is_tried(home, tmp_path
     commands = []
 
     def run(command, **_):
-        commands.append(command)
+        commands.extend(own_commands([command]))
         return subprocess.CompletedProcess(command, int(command[2] == "add-json" and bad in command[-1]), "",
                                            "" if bad == "silent" else "no " + bad)
 
@@ -692,7 +720,7 @@ def test_a_setup_in_wsl_says_how_to_add_the_servers_on_windows(home, monkeypatch
     assert '$env:Path += ";$env:USERPROFILE\\.local\\bin"' in said
     assert (home / "token").read_text().strip() not in said
     # A setup that finds Claude Code has nothing to add.
-    monkeypatch.setattr(setup, "claude", lambda home, urls: True)
+    monkeypatch.setattr(setup, "claude", lambda *_: True)
     assert setup.main(arguments) == 0
     assert "PowerShell" not in capsys.readouterr().out
 

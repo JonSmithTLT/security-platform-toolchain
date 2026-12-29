@@ -634,8 +634,8 @@ def test_the_files_of_a_release_unpack_with_the_commands_of_its_notes(release, t
     assert made.returncode == 0, made.stderr
     output, title = tmp_path / "out", release.name
     names = {path.name for path in output.iterdir()} - {"RELEASE-NOTES.md"}
-    assert {f"{title}.sha256", f"{title}-start.tar", f"{title}-shared-1.tar", f"{title}-native-rocky8.tar", f"{title}-rebuild.tar",
-            f"{title}-qa-native.part-000.tar", f"{title}-qa-native.part-001.tar"} <= names and len(names) == 13
+    assert {f"{title}.sha256", "spt-init.sh", f"{title}-start.tar", f"{title}-shared-1.tar", f"{title}-native-rocky8.tar", f"{title}-rebuild.tar",
+            f"{title}-qa-native.part-000.tar", f"{title}-qa-native.part-001.tar"} <= names and len(names) == 14
     notes = (output / "RELEASE-NOTES.md").read_text()
     for name in names:
         assert f"`{name}`" in notes and testing_pack.digest(output / name) in notes
