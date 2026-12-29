@@ -47,11 +47,12 @@ def find_fix(kit, row):
             "lines": [f"{change['before']['path']}:{change['before']['line']}" for change in bug["changes"]],
             "fixed in": sorted(f"{one['first_release']} by {one['commit']}" for one in bug["releases"]), "affected": sorted(one["release"] for one in bug["affected"])}
     # The project is made with fixed dates, so its commits have the same names each time.
+    # If qualify_find_fix.py changes the project, they get other names. Then raise `revision` of the question.
     right = {"read_name": {"inputs": ["name", "other-name"], "kind": "out-of-bounds", "verdict": "fixed", "fix": fix, "lines": ["parse.c:9"],
                            "fixed in": sorted([f"v1.1 by {fix}", f"v1.0.2 by {copy}"]), "affected": ["v1.0.1"]},
              "read_table": {"inputs": ["table"], "kind": "huge-allocation", "verdict": "still_there", "fix": None, "lines": [], "fixed in": [],
                             "affected": ["v1.0.1", "v1.0.2", "v1.1", "v2.0"]}}
-    kit.fact("find-fix", {"error": reply["error"], "gaps": sorted(reply["gaps"]), "bugs": found})
+    kit.fact("find-fix", {"error": reply["error"], "gaps": sorted(reply["gaps"]), "bugs": found}, revision=row.get("revision", 1))
     checks = [found.get(bug, {}).get(key) == value for bug, about in right.items() for key, value in about.items()] + [found.keys() == right.keys(), reply["error"] is None]
     kit.score("find-fix", [sum(checks), len(checks)])
 
