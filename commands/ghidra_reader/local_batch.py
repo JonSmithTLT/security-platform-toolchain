@@ -454,7 +454,7 @@ def _run_headless(
         os.chmod(root, 0o700)
         target_dir = root / "input"
         target_dir.mkdir()
-        target = target_dir / file.name
+        target = target_dir / batch.staged_name(file.name)
         expected_sha256 = _stage_binary(file, target, max_file_mib)
         # The results of an earlier job in the same output folder. If this one fails, they would look like its results.
         for name in RESULTS:
@@ -575,7 +575,7 @@ def _run_headless(
                 raise batch.BatchError(message)
         if persistent_project and verbose_export._logged(log_path, 0, CONFLICT):
             raise batch.BatchError(
-                f"the project {project_name} in --project-dir already has a program {file.name}, and Ghidra did not touch it; "
+                f"the project {project_name} in --project-dir already has a program {batch.program_name(file.name)}, and Ghidra did not touch it; "
                 "use another --project-name, or run a script on the saved program as the guide says")
 
         program, timed_out = batch._metadata(report_file, file.name, expected_sha256)
