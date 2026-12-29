@@ -32,10 +32,11 @@ LIMITS = ["--rm", "--interactive", "--pull=never", "--log-driver=none", "--read-
 SECONDS = 180
 REASONS = {
     "LOGIN_REFUSED": "The server refused the username or the password.",
-    "CERTIFICATE_NOT_TRUSTED": "The certificate of the server does not match. It must also be for the name that you gave.",
+    "CERTIFICATE_NOT_TRUSTED": "The certificate of the server does not match. It must also be for the name that you gave. A server "
+                               "before 12.0.3 that made its own certificate names no host in it: docs/tasks/ghidra-server.md says what to do.",
     "SERVER_NOT_FOUND": "The container cannot find a server with that name.",
     "SERVER_VERSION_UNSUPPORTED": "The Ghidra in the image cannot connect to a server of this version. Ghidra 12.2 needs "
-                                  "12.1 or newer. docs/tasks/ghidra-replace.md says how to put your Ghidra into the image.",
+                                  "12.1 or newer. For an older server, put Ghidra 12.0.4 into the image, as docs/tasks/ghidra-replace.md says.",
     "CONNECTION_FAILED": "The container cannot connect to the server. Check the name, the port and the network.",
     "TIMEOUT": "The server did not answer in time.",
 }

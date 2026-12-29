@@ -131,6 +131,9 @@ def test_the_certificate_is_optional_but_never_ignored(tmp_path):
     ([b"ERROR Server access denied (example.invalid:13100). (RepositoryServerAdapter)\n"], "LOGIN_REFUSED"),
     ([b"INFO  x\n(certificate_unknown) Server authentic", b"ation failed: unable to find\n"],
      "CERTIFICATE_NOT_TRUSTED"),
+    # Ghidra 12.0.4, which somebody put into the image, with a server that made its own certificate.
+    ([b"ERROR An error occurred while connecting to the server (example.invalid:13100).\n(certificate_unk",
+      b"nown) No name matching example.invalid found (RepositoryServerAdapter)\n"], "CERTIFICATE_NOT_TRUSTED"),
     ([b"x" * 70000, b"ERROR Server Not Found (example.invalid).\n", b"Server access denied (\n"],
      "SERVER_NOT_FOUND"),
     ([b"ERROR An error occurred while connecting to the server (example.invalid:13100).\n",

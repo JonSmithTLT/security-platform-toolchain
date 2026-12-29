@@ -95,7 +95,8 @@ MIN_HEAP_MB, MAX_HEAP_MB = local_batch.MIN_HEAP_MB, local_batch.MAX_HEAP_MB
 # What SptCopyProgram.java can refuse, and what to tell the caller.
 REFUSED = {
     "CERTIFICATE_NOT_TRUSTED": "the server's certificate is not trusted, or it is not for this host name; "
-                               "check ca.crt and the host in server.json",
+                               "check ca.crt and the host in server.json; a server before 12.0.3 that made its own certificate "
+                               "names no host in it",
     "CONNECTION_FAILED": "no connection to the Ghidra Server; check its host, its ports, the network and "
                          "ca.crt; to see Ghidra's own message, use --resume with --backend-log",
     "LOGIN_REFUSED": "the Ghidra Server refused the username or password, or the password has expired",
@@ -104,7 +105,8 @@ REFUSED = {
     "REPOSITORY_NOT_FOUND": "the server has no such repository, or this account may not read it",
     "REVISION_NOT_FOUND": "the program has no such saved revision",
     "SERVER_NOT_FOUND": "the host name of the Ghidra Server cannot be resolved",
-    "SERVER_VERSION_UNSUPPORTED": "the Ghidra Server has a version that the Ghidra in this image cannot connect to; Ghidra 12.2 needs a server of 12.1 or newer",
+    "SERVER_VERSION_UNSUPPORTED": "the Ghidra Server has a version that the Ghidra in this image cannot connect to; Ghidra 12.2 needs "
+                                  "a server of 12.1 or newer; for an older one, put Ghidra 12.0.4 into the image with spt replace-ghidra",
 }
 LOG_EXISTS = "--backend-log already exists; use a new name"
 LOG_UNWRITABLE = "--backend-log cannot be created"

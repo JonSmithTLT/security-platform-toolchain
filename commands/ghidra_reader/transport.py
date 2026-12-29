@@ -121,13 +121,15 @@ class PrivateLog:
 class LoginWatch:
     """The backend's own output, read for the reason why it could not log in. The bridge does not say.
 
-    It looks only for these fixed texts of Ghidra 12.2 and keeps nothing else. When Ghidra words a
+    It looks only for these fixed texts of Ghidra and Java and keeps nothing else. When Ghidra words a
     reason in another way, the code stays CONNECTION_FAILED.
     """
 
     REASONS = {
         b"Server access denied (": "LOGIN_REFUSED",
         b"Server authentication failed: ": "CERTIFICATE_NOT_TRUSTED",
+        # Java's own words, with a Ghidra before 12.2: another host name, or an issuer that ca.crt does not have.
+        b"(certificate_unknown) ": "CERTIFICATE_NOT_TRUSTED",
         b"Server Not Found (": "SERVER_NOT_FOUND",
         b"Incompatible Ghidra Server": "SERVER_VERSION_UNSUPPORTED",
     }
