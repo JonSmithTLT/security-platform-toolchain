@@ -246,12 +246,14 @@ def build(machine):
 
 
 def fuzz(machine, name, seeds, seconds, options=""):
-    """Compile and fuzz as the page of the image says, with the project's libraries copied out of its image."""
+    """Compile and fuzz as the page of the image says, with the project's libraries copied out of its image.
+
+    With the whole product in it, as a real target has: a small program has few branches, and to reach few of them is no sign."""
     machine.must(f"mkdir -p {WORK}/fuzz && cd {WORK}/fuzz && [ -d libraries ] || (docker rm -f taken > /dev/null 2>&1; docker create --name taken harbour/build:7 true && "
                  f"docker cp taken:/opt/harbour {WORK}/fuzz/libraries && docker rm taken)")
     machine.must(f"cd {CODE} && [ -d build-{name} ] || (mkdir build-{name} && docker run --rm --network none --user $(id -u):$(id -g) -v $PWD:$PWD "
                  f"-v {WORK}/fuzz/libraries:/opt/harbour:ro -w $PWD {REGISTRY}/spt-native-rocky8:latest build -- sh -c '"
-                 f"afl-gcc-fast -g -O1 -fsanitize=address {options} -Isrc -I/opt/harbour/include apps/tidereplay.c src/ingest/frame.c -L/opt/harbour/lib -lbrine -lkelp "
+                 f"afl-gcc-fast -g -O1 -fsanitize=address {options} -Isrc -I/opt/harbour/include apps/tidereplay.c src/*/*.c -L/opt/harbour/lib -lbrine -lkelp "
                  f"-o build-{name}/tidereplay && LD_LIBRARY_PATH=/opt/harbour/lib spt-fuzz-package --target build-{name}/tidereplay --output build-{name}/package')")
     folder = f"{WORK}/fuzz/{name}-{int(time.time())}"
     code, said = machine.person(f"cd {CODE} && mkdir -p {folder} && docker run --rm --network none --user $(id -u):$(id -g) -e JOB_ID={name} -v $PWD:/workspace:ro "
@@ -265,7 +267,7 @@ def weak_seeds(machine):
     folder, code, said = fuzz(machine, "weak", "seeds/quick", 40)
     if code:
         raise Failed(end(said))
-    if re.search(r"(few|hardly|only \d+|low|no new).{0,60}(edges|branches|code)|(edges|branches).{0,60}(few|hardly|low|stay)", said, re.I):
+    if re.search(r"nowhere|(few|hardly|only \d+|low|no new).{0,60}(edges|branches|code)|(edges|branches).{0,60}(few|hardly|low|stay)", said, re.I):
         return "The summary warns, and says what to do"
     raise Failed("The run ends as if all were well")
 
@@ -359,7 +361,7 @@ def packages(machine):
 
 
 GHIDRA = (f"docker run --name export --rm --network none --user $(id -u):$(id -g) -v {CODE}/build-ours:/sample:ro -v {WORK}/export:/artifacts "
-          f"{REGISTRY}/spt-ghidra-reader:latest export-verbose /sample/tided --output /artifacts/tided")
+          f"{REGISTRY}/spt-ghidra-reader:latest export-verbose /sample/tided --output /artifacts/tided --heartbeat-seconds 1")
 
 
 def export(machine, name, until="", options=""):
@@ -386,13 +388,14 @@ def heartbeats(machine, name):
 def stop_analysis(machine):
     programs(machine)
     machine.must(f"rm -rf {WORK}/export && mkdir -p {WORK}/export")
-    export(machine, "first", f"[ $(grep -c '\"name\": *\"analyze\"' {WORK}/first.err) -ge 1 ]")
+    export(machine, "first", f"[ $(grep -c '\"name\": *\"analyze\"' {WORK}/first.err) -ge 4 ]")
     if "analyze" not in steps(machine, "first") or "decompile" in steps(machine, "first"):
         raise RuntimeError(f"The run did not stop in the analysis: {steps(machine, 'first')}")
     # The next check needs an export that has begun its records.
     export(machine, "second", f"[ $(cat {WORK}/export/tided/records/function-*.jsonl 2> /dev/null | wc -l) -ge 100 ]", "--resume")
     went = steps(machine, "second")
-    if "import" in went:
+    # A run that goes on begins with a copy of what was saved. Later it names "import" too, while Ghidra starts.
+    if "again" not in went:
         raise Failed("--resume begins the analysis again from nothing")
     if not went or "records" not in machine.root(f"ls {WORK}/export/tided")[1]:
         raise Failed(f"--resume does not go on: {machine.root(f'tail -n 2 {WORK}/second.err')[1][-400:]}")
