@@ -421,10 +421,10 @@ def questions(folder=SERVERS / "index"):
     index = folder / "index.sqlite"
     if index.is_file():
         with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(f"{index.as_uri()}?mode=ro", uri=True)) as db:
+            versions = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'has'").fetchone()     # An index of before has none.
             # Not a record that is only in another version of a repository, which a plain question does not find.
             for name, collection in db.execute("SELECT record.name, program.name FROM record JOIN program ON program.id = "
-                                               "record.program LEFT JOIN file ON file.id = record.file WHERE (file.id IS NULL OR file.program = "
-                                               "record.program) AND length(record.name) BETWEEN 6 AND 60 LIMIT 2000"):
+                                               f"record.program WHERE {'' if versions is None else 'record.id NOT IN (SELECT record.id FROM record JOIN has USING (file)) AND '}length(record.name) BETWEEN 6 AND 60 LIMIT 2000"):
                 if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]+", name) and re.fullmatch(r"[\w@./ -]+", collection, re.ASCII):
                     found.append({"port": now["SPT_SEARCH_PORT"], "tool": "search",
                                   "arguments": {"query": name, "collection": collection}, "answer": [name, collection]})

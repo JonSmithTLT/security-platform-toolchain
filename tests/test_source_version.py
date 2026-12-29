@@ -849,3 +849,27 @@ def test_the_same_text_in_several_checkouts_is_one_hit(deep, tmp_path):
         pages += [hit["evidence"] for hit in reply["data"]["hits"]]
         reply = reply["next"] and hits(**reply["next"])[1]
     assert pages == whole and len(set(whole)) == len(whole) == 7
+
+
+def test_the_check_of_an_upgrade_asks_only_what_the_servers_know(projects, tmp_path, monkeypatch):
+    from scripts import spt_version
+    root, settings = tmp_path / "layered", tmp_path / "settings"
+    for place, name in ((".cache/tool", "hidden_words"), ("team/main/demo", "known_words"), ("team/main/demo/vendor/lib", "vendor_words")):
+        repo = root / place
+        repo.mkdir(parents=True)
+        (repo / "a.c").write_text(f"int {name}(void) {{ return 1; }}\n")
+        git(repo, "init", "-q")
+        git(repo, "add", "a.c")
+        git(repo, "commit", "-qm", "start")
+    settings.mkdir()
+    fill(settings / "index.sqlite", root)
+    # An edit that the index has as another version, and that the files do not have any more.
+    text_ = (root / "team/main/demo/a.c").read_text()
+    (root / "team/main/demo/a.c").write_text("int aaa_only_once(void) { return 1; }\n" + text_)
+    service = search_http.Service(settings / "index.sqlite", tmp_path, projects=root)
+    assert asyncio.run(service.call("search", {"query": "aaa_only_once"}))["data"]["hits"]
+    (root / "team/main/demo/a.c").write_text(text_)
+    monkeypatch.setattr(spt_version, "settings", lambda: {"SPT_PROJECTS": str(root), "SPT_SOURCE_PORT": "1", "SPT_SEARCH_PORT": "2"})
+    first, second = spt_version.questions(settings)
+    assert first["arguments"] == {"repository": "team/main/demo", "query": "known_words"}
+    assert second["arguments"]["query"] == "known_words"
