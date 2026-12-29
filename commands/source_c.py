@@ -974,6 +974,7 @@ class Function:
     def __init__(self, name, path, line):
         self.name, self.path, self.line, self.end = name, path, line, line
         self.static = False
+        self.private = False        # whether it is static in every build, as far as its own line says
         self.type = None            # return type
         self.params = 0
         self.variables = []         # (name, type, parameter index or None, line)
@@ -1589,6 +1590,10 @@ class Parser:
         function.static = "static" in flags
         function.type = (full[0], full[1][1:])
         function.when = self.source.when(self.t[start][2])
+        # Not if the word comes from a macro or stands under an #if of its own. Another build can then do without it.
+        named = next((index for index in range(start, self.i) if self.t[index][0] == name), start)
+        function.private = any(token[0] == "static" and not token[4] and self.source.when(token[2]) == self.source.when(self.t[named][2])
+                               for token in self.t[start:named])
         function.params = len(params)
         self.function = function
         self.scopes = [{}]
