@@ -405,12 +405,13 @@ def questions(folder=SERVERS / "index"):
     if not now:
         return found
     with contextlib.suppress(OSError):
-        for checkout in sorted(Path(now["SPT_PROJECTS"]).iterdir()):
-            # Unlike exists(), this takes a folder that can't be read, such as lost+found.
-            if os.path.lexists(checkout / ".git") and (known := in_one_file(checkout)):
+        # A checkout can lie up to three folders deeper, such as in PROJECT/BRANCH.
+        folder = Path(now["SPT_PROJECTS"])
+        for checkout in (git.parent for depth in range(4) for git in sorted(folder.glob("*/" * depth + "*/.git"))):
+            if known := in_one_file(checkout):
                 word, path = known
                 found.append({"port": now["SPT_SOURCE_PORT"], "tool": "search_source",
-                              "arguments": {"repository": checkout.name, "query": word}, "answer": [path]})
+                              "arguments": {"repository": str(checkout.relative_to(folder)), "query": word}, "answer": [path]})
                 break
     index = folder / "index.sqlite"
     if index.is_file():

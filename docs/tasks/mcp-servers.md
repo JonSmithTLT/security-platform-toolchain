@@ -21,11 +21,13 @@ make search
 python3.12 mcp-servers/setup.py --projects ~/code
 ```
 
-`--projects` is the folder that **contains** your checkouts. A new checkout in
-it shows up by itself. Agents can read every committed file in all of them,
+`--projects` is the folder that **contains** your checkouts, in it or up to three
+folders deeper, such as `PROJECT/CHECKOUT` or `PROJECT/BRANCH/CHECKOUT`. That path is
+the name of the checkout for the tools, and its last part is enough if no other checkout has it. A new checkout
+shows up by itself. Agents can read every committed file in all of them,
 old commits and all branches included, so choose a folder that holds only what they may see.
-With `commit` set to `uncommitted` they also read files that you have not committed yet, except those that
-`.gitignore` names. [Search a branch or your edits](#search-a-branch-or-your-edits) says how.
+They also read files that you have not committed yet, except those that `.gitignore` names, and those that look as if they
+hold a password or a key, such as `.env`, `id_rsa` or `secrets.json`. That is a guess by the name, so put such files into `.gitignore`. [Search a branch or your edits](#search-a-branch-or-your-edits) says more.
 Only a trace also uses a `compile_commands.json` that it finds in the checkout.
 
 The setup also makes `~/spt-exports`. Full Ghidra exports that you put there
@@ -235,8 +237,7 @@ In `spt-source`:
   names the folders that it cannot search, with the reason.
 - `search_source` finds text in one repository, like `rg`. It prints
   `path:line:text`, and at the end how many lines match. Agents should use it
-  first for any name or text. Without `commit` it reads the commit that is
-  checked out at that moment. The [rules for agents](source-agent.md#give-the-agent-these-rules)
+  first for any name or text. It reads the files as they are at that moment, with your edits. The [rules for agents](source-agent.md#give-the-agent-these-rules)
   explain the options.
 - `trace_source` answers which code changes a C field, under which conditions,
   and which calls lead there. It needs no build. The first question about a
@@ -254,13 +255,14 @@ server also has `server_status`, which says [what it does now](server-status.md)
 
 ### Search a branch or your edits
 
-`commit` is an argument of `search_source`, `trace_source`, `source_history`, `list_changes` and `search`:
+An agent needs no instruction for this. Each tool reads the files as they are now, on the branch that is checked out, with your
+uncommitted edits. For anything else, `search_source`, `trace_source`, `source_history`, `list_changes` and `search` take `commit`:
 
 | `commit` | What is read |
 |---|---|
-| Left out | The commit that is checked out. For `list_changes`, your uncommitted work |
-| `uncommitted` | The files as they are now: edits, new files and deleted ones, but not what `.gitignore` names |
-| `feature/x` | That branch of the checkout. If there is none, the one of a remote, and then a tag |
+| Left out | The files as they are now: edits, new files and deleted ones, but not what `.gitignore` names |
+| `HEAD` | The last commit of the branch that is checked out, without edits |
+| `feature/x` | That branch. If it is checked out, also in a `git worktree` in the projects folder, with the edits there. If the checkout has no such branch, the one of a remote, and then a tag |
 | `origin/x` | The branch as the last `git fetch` got it |
 | `1a2b3c4` | That commit |
 
@@ -268,11 +270,16 @@ Every answer has the full ID of the commit that it read, and the name of the bra
 files. The next page stays on the same commit, also if somebody edits a file meanwhile.
 
 For uncommitted work, the server makes a commit of its own from the files at one moment. It puts it into its own
-folder and changes nothing in your checkout. If files change all the time, such as during a build, the answer is `SEARCH_BUSY`.
+folder and changes nothing in your checkout. If the edits cannot be read, such as while a build changes files all the time, the
+answer is about the last commit, says so, and has the gap `EDITS_NOT_READ`.
 Files over 32 MiB, and those after the first 20,000 files or 256 MiB, are left out, and the gap `FILES_LEFT_OUT` names them.
+A new file that may hold a password or a key is left out too, with the gap `SECRETS_LEFT_OUT`.
 Edits inside a submodule are not read.
+The look for edits may take 8 seconds. On a network drive it needs about as long as `git status` there; if that takes longer, answers are about the last commit and have `EDITS_NOT_READ`.
+Several checkouts of one project, such as one for each branch, are searched together. Text that is the same in the same place is one hit of `search`, and its `also_in` names the other checkouts.
 
-A trace of a new version reads the whole project again. That takes minutes for a very large one. Give `path` to read only one directory.
+A trace reads the whole project again after an edit of a C file. That takes minutes for a very large one. Until then the answer is
+from the last version that was read, and the gap `EDITS_NOT_READ` names the files that changed since. Give `path` to read only one directory.
 
 Several agents can search at once. Two source searches, one trace and four
 program searches run together, and the others wait their turn. A call that waits
@@ -313,7 +320,7 @@ mistake.
 | You see | Do this |
 |---|---|
 | `401` or a failed connection in the client | Run `setup.py` again. It writes the current token into both clients. |
-| A repository is missing | Ask the agent for `list_repositories` and read `skipped`. Only folders directly in the projects folder count. |
+| A repository is missing | Ask the agent for `list_repositories` and read `skipped`. A checkout counts if it lies in the projects folder or up to three folders deeper, such as `PROJECT/BRANCH/CHECKOUT`. |
 | A linked worktree is skipped | Its main checkout must be in the projects folder too. A projects folder under `/tmp`, `/opt` or `/var`, or on Windows, cannot serve linked worktrees. |
 | A Ghidra program is missing | Ask the agent for `collection_status`. It names exports that are unfinished, unreadable or failed. |
 | The server does not come back after a reboot | The folders for projects, exports and documents must be there when Docker starts. A network drive that is mounted later is not. Run `docker compose up -d`. |

@@ -17,7 +17,7 @@ trace() {
 trace --name g_stats.tcp.drop
 ```
 
-Uncommitted edits are not read. For a submodule, first run
+The always-running server also reads [uncommitted edits](mcp-servers.md#search-a-branch-or-your-edits). The command line reads one commit. For a submodule, first run
 `git submodule update --init --recursive`. It is read at the commit that the
 project pins.
 

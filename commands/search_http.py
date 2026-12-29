@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-from commands import answer, mcp_http, program_search, search_files, search_index, search_jobs, server_state, source_git, source_http, source_version
+from commands import answer, mcp_http, program_search, search_files, search_index, search_jobs, server_state, source_answer, source_git, source_http, source_version
 from commands.search_index import FIELDS, GROUPS, MAX_LIMIT, MAX_QUERY, Problem, require
 
 
@@ -54,7 +54,7 @@ DESCRIPTIONS = {
         "Use it for programs without source, and to get from one side to the other. For plain text in a checkout, rg or "
         "search_source is quicker. Every word must match; matched is any_word when no record has them all, and nearly counts others that lack one. "
         "Status unknown means that nothing was found but something could not be searched: gaps says what, so do not report that it is not there. "
-        "For more hits, call it again with exactly the arguments in next. trust stands at a function whose C is blank, cut or missing. Open the evidence before you rely on a hit."),
+        "For more hits, call it again with exactly the arguments in next. also_in names other checkouts with the same text in the same place, so give collection to stay in yours. trust stands at a function whose C is blank, cut or missing. Open the evidence before you rely on a hit."),
     EVIDENCE: (
         "Open one hit or link: the decompiled code with strings, callers and callees as \"name address\" and how often, or the lines "
         "of a file, the first of which is line first, with its links. "
@@ -145,7 +145,7 @@ class Service:
         require(len(found) == 1, "COLLECTION_AMBIGUOUS", choices=found[:20])
         name, checkout = found[0], Path(self._projects) / found[0]
         try:
-            version = source_version.resolve(checkout, commit)
+            version = source_version.resolve(checkout, commit, projects=self._projects)
             require(not version.missed, "SEARCH_BUSY")
         except source_git.SourceError as exc:
             if isinstance(exc, source_version.Changing):
@@ -169,12 +169,12 @@ class Service:
 
     def _now(self, collection=None):
         """The files as they are now, of each repository that a question is about: its versions that differ from what the index has of it,
-        and why others could not be had."""
+        why others could not be had, and all that were looked at."""
         if self._projects is None:
-            return {}, {}
+            return {}, {}, {}
         rows = {row["collection"]: row.get("commit") for row in search_index.collections(self._index) if row["type"] == "repository"}
         names = [collection] if collection in rows else [name for name in rows if collection is None or str(collection).lower() in name.lower()]
-        end, found, late = time.monotonic() + NOW_SECONDS, {}, {}
+        end, found, late, seen = time.monotonic() + NOW_SECONDS, {}, {}, {}
 
         def look(name):
             require(time.monotonic() < end, "SEARCH_BUSY")
@@ -182,7 +182,7 @@ class Service:
         with concurrent.futures.ThreadPoolExecutor(NOW_WORKERS) as pool:
             for name, asked in {name: pool.submit(look, name) for name in names}.items():
                 try:
-                    version = asked.result()
+                    version = seen[name] = asked.result()
                     if version.missed:
                         late[name] = version.missed
                     if version.commit != rows[name]:
@@ -191,7 +191,7 @@ class Service:
                 except (Problem, source_git.SourceError, subprocess.TimeoutExpired, OSError) as exc:
                     if str(exc) not in ("REPOSITORY_UNAVAILABLE", "COMMIT_UNAVAILABLE"):   # Of these, the list of collections tells.
                         late[name] = {"VERSION_NOT_INDEXED": "very many files changed", "INDEX_BUSY": "the index is being filled"}.get(str(exc), "looking for them took too long")
-        return found, late
+        return found, late, seen
 
     def _evidence(self, evidence, brief=False, **options):
         # An evidence of another version has its commit after the name.
@@ -210,8 +210,9 @@ class Service:
         if commit:
             name, version = self._version(asked.get("collection"), commit)
             asked["collection"], versions = name, {name: version}
+            seen = versions
         else:
-            versions, late = self._now(asked.get("collection"))
+            versions, late, seen = self._now(asked.get("collection"))
         found = self._folders.result
         if not isinstance(found, dict) or time.monotonic() - self._folders.ended > FOLDERS_OLD:
             found = {"folders_unknown": True}
@@ -221,6 +222,10 @@ class Service:
             for name, version in versions.items():
                 reply["data"] = _marked(reply["data"], name, version.commit)
             reply["data"]["versions"] = [{"repository": name, "commit": version.commit, **version.told()} for name, version in versions.items()]
+        if reply["data"] is not None:
+            for key in ("secrets", "left_out"):
+                if files := [f"{name}/{path}" for name, version in seen.items() for path in getattr(version, key)]:
+                    source_http._lacks(reply, *source_answer.NOT_COMPARED[key], files)
         if reply["next"] is not None and asked.get("collection") in versions:
             reply["next"]["commit"] = versions[asked["collection"]].commit
         return reply

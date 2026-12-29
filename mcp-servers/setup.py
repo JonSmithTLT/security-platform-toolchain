@@ -20,6 +20,7 @@ import ghidra_login  # noqa: E402
 import person  # noqa: E402
 import skills  # noqa: E402
 from person import say  # noqa: E402
+import git_checkouts  # noqa: E402  (person finds the folder common)
 
 
 HERE = Path(__file__).resolve().parent
@@ -68,8 +69,8 @@ def projects_folder(value):
     # lexists() skips a folder that cannot be read, where Path.exists() stops with an error.
     if os.path.lexists(folder / ".git"):
         raise Failure(f"{folder} is a checkout. Give the folder that contains your checkouts, such as {folder.parent}.")
-    if not any(os.path.lexists(child / ".git") for child in folder.iterdir()):
-        raise Failure(f"No folder directly in {folder} is a Git checkout. Give the folder that contains your checkouts.")
+    if next(git_checkouts.find(folder), None) is None:
+        raise Failure(f"No folder in {folder} is a Git checkout, and none in the {git_checkouts.DEPTH - 1} levels below. Give the folder that contains your checkouts.")
     if any(character in str(folder) for character in "\n\r'"):
         raise Failure("The path of the projects folder cannot contain a quote or a line break.")
     return folder

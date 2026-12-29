@@ -141,6 +141,8 @@ NOT_COMPARED = {
     "unread": ("FILES_NOT_COMPARED", "The functions of these files were not compared, because there are too many or they are too large. Give path."),
     "callers": ("CALLERS_NOT_COMPLETE", "There was not enough time or room to find all callers. Give path, or ask trace_source with function."),
     "names": ("CALLERS_NOT_LOOKED_FOR", "So many functions changed that nobody looked for the callers of these. Give path."),
+    "secrets": ("SECRETS_LEFT_OUT", "These files are not committed and may hold a password or a key, so they are not read. To have one read, commit it, or open it yourself. "
+                "To hide this, name it in .gitignore."),
     "left_out": ("FILES_LEFT_OUT", "These files are not in Git and too large or too many, or they are in repositories of their own. They are not in this version."),
 }
 

@@ -400,8 +400,14 @@ def test_a_problem_with_one_client_leaves_the_other_one_up_to_date(home, tmp_pat
         assert commands[-1][:3] == ["claude", "mcp", "add-json"]
 
 
+def test_a_checkout_can_lie_deeper_in_the_projects_folder(tmp_path):
+    (tmp_path / "meter/feature/x/gauge/.git").mkdir(parents=True)
+    assert setup.projects_folder(tmp_path) == tmp_path.resolve()
+
+
 def test_a_folder_that_cannot_work_is_refused(home, tmp_path):
-    for folder, words in (("gone", "no folder"), ("code/app", "contains your checkouts"), ("", "Git checkout")):
+    (tmp_path / "none/of/these").mkdir(parents=True)
+    for folder, words in (("gone", "no folder"), ("code/app", "contains your checkouts"), ("none", "Git checkout")):
         with pytest.raises(setup.Failure, match=words):
             setup.projects_folder(tmp_path / folder)
 
@@ -410,8 +416,7 @@ def test_a_folder_that_cannot_be_read_does_not_stop_the_setup(home, monkeypatch)
     # As root every folder can be read, so stand in for the refusal.
     code = home.parent / "code"
     (code / "aaa").mkdir()
-    # The unreadable folder comes first, so that the search for a checkout reaches it.
-    monkeypatch.setattr(Path, "iterdir", lambda folder: iter([code / "aaa", code / "app"]))
+    # The name puts the unreadable folder first, so that the search for a checkout reaches it.
     real = setup.os.stat
 
     def refuse(path, *args, **options):

@@ -173,6 +173,13 @@
           "evidence": {
             "type": "string",
             "description": "What get_evidence and /v1/evidence take"
+          },
+          "also_in": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Other checkouts that have the same text in the same place"
           }
         }
       }
@@ -299,6 +306,11 @@
           "edits_not_read": {
             "type": "string",
             "description": "Why uncommitted edits are not in the answer"
+          },
+          "secrets_left_out": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "New files that may hold a password or a key"
           }
         },
         "description": "A repository of which another version than the indexed commit was searched, such as with uncommitted edits"

@@ -242,6 +242,8 @@ def changes(checkout, version, base=None, *, repository, path=None, limit=20, sk
                 raws = _contents(history, [(start, files[0].get("old_path", path)), (commit, files[0]["path"])])
                 lines = _hunks(raws.get((start, files[0].get("old_path", path))), raws.get((commit, files[0]["path"])))
                 result["diff"], result["diff_total"] = [line[:300] for line in lines[:400]], len(lines)
+            if version.secrets:
+                gaps.append({"why": "secrets", "at": list(version.secrets)})
             if version.left_out:
                 gaps.append({"why": "left_out", "at": list(version.left_out)})
             result["gaps"] = gaps

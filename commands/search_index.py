@@ -1186,21 +1186,35 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         sides = dict(db.execute(f"SELECT r.id, {SIDE} FROM record r WHERE r.id IN (SELECT value FROM json_each(?))", (json.dumps(list(named)),)))
         first = [[number for number in named if sides[number] == side] for side in range(SIDES)]
         wanted = offset + limit + 1
-        for matched, joint in ways:
-            expression = joint.join(expression for _, expression, _ in terms)
-            if field:
-                expression = f"{{{field}}} : ({expression})"
+        repositories = dict(db.execute("SELECT id, name FROM program WHERE type = 'repository'")) if collection is None else {}
+
+        def ranked(expression, most):
+            """The records of all sides in their order, at most so many words hits of each side. True if there are no others."""
             more = db.execute(
                 "SELECT id, side FROM (SELECT id, score, row_number() OVER (PARTITION BY side ORDER BY score, id) AS place, side FROM ("
                 f"SELECT r.id AS id, {SIDE} AS side, bm25(words, {', '.join(map(str, WEIGHTS))}) * {IMPORTANCE} AS score "
                 f"FROM words JOIN record r ON r.id = words.rowid WHERE words MATCH ?{where} "
                 "AND r.id NOT IN (SELECT value FROM json_each(?)))) WHERE place <= ? ORDER BY place, score, id",
-                (expression, *values, json.dumps(list(named)), wanted)).fetchall()
-            if more or named or len(terms) == 1:
+                (expression, *values, json.dumps(list(named)), most)).fetchall()
+            # The names of each side come before its other hits, and the sides take turns.
+            sides_ = [[number for number, where_ in more if where_ == side] for side in range(SIDES)]
+            turns = itertools.zip_longest(*(first[side] + sides_[side] for side in range(SIDES)))
+            return [number for turn in turns for number in turn if number is not None], max(map(len, sides_)) < most
+
+        for matched, joint in ways:
+            expression = joint.join(expression for _, expression, _ in terms)
+            if field:
+                expression = f"{{{field}}} : ({expression})"
+            most = wanted
+            while True:
+                rows, all_ = ranked(expression, most)
+                rows = _once(db, rows, repositories) if len(repositories) > 1 else rows
+                if len(rows) >= wanted or all_:
+                    break
+                most *= 4       # The first ones were mostly copies.
+            if rows or len(terms) == 1:
                 break
-        # The names of each side come before its other hits, and the sides take turns.
-        turns = itertools.zip_longest(*(first[side] + [number for number, where_ in more if where_ == side] for side in range(SIDES)))
-        rows = [number for turn in turns for number in turn if number is not None][offset:wanted]
+        rows = rows[offset:wanted]
         hits, links = [], search_links.Links(db, load, LINK_SECONDS)
         late, unchecked = False, set()
         # The hits are there. Nothing after this may take them away again.
@@ -1234,7 +1248,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
                 # Whoever only reads the hits must not take a function for understood that Ghidra did not understand.
                 **({"trust": {part: doubt[part] for part in ("grade", "text")}} if doubt else {}),
                 "match": named.get(number, "words"), "links": _best(found or []), "links_total": None if found is None else len(found), "excerpts": _excerpts(record, terms, [field] if field else FIELDS),
-                "evidence": f"{name}#{digest.hex()[:16]}"})
+                "evidence": f"{name}#{digest.hex()[:16]}", **({"also_in": same} if program in repositories and (same := _also_in(db, name, body, repositories)) else {})})
         following = offset + limit
         more = len(rows) > limit
         # Without the check of the whole program, a hit without a warning says less.
@@ -1260,6 +1274,25 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
                 **({"not_checked": {"collections": alone, "text": NOT_CHECKED["headline"]}} if alone else {}),
                 "next_cursor": f"{generation}-{matched[:3]}-{following}-{question}" if more and following <= MAX_OFFSET else None,
                 "incomplete": cut or more and following > MAX_OFFSET}
+
+
+def _once(db, rows, repositories):
+    """Leave out records of a checkout that are in the same place with the same text in one before it."""
+    seen, kept = set(), []
+    for number in rows:
+        program, body = db.execute("SELECT program, body FROM record WHERE id = ?", (number,)).fetchone()
+        same = hashlib.sha256(body).digest() if program in repositories else number
+        if same not in seen:
+            seen.add(same)
+            kept.append(number)
+    return kept
+
+
+def _also_in(db, name, body, repositories):
+    """The other checkouts that have this record too."""
+    line = zlib.decompress(body)
+    return sorted(other for other in repositories.values() if other != name and db.execute(
+        "SELECT 1 FROM record WHERE digest = ?", (hashlib.sha256(other.encode() + b"\0" + line).digest(),)).fetchone())
 
 
 def _best(links):

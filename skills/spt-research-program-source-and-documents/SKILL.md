@@ -51,7 +51,7 @@ Do not pick one. First check whether they are of the same version: a version tex
 
 ## Traps
 
-- Without `commit`, a repository is read as it was committed last, on the branch that is checked out. Edits are not in it. While you change code, give `commit: uncommitted`, and for another branch its name. The answer says which commit it read.
+- A repository is read as its files are now, with edits, on the branch that is checked out. For another branch, or in a `git worktree`, give the branch as `commit`. The answer says which version it read.
 - `search` finds words, not meanings. No hit for `timeout` says nothing about `deadline`. Try three spellings before you say that something is not there. `matched: any_word` means that no record had all your words. `nearly` counts records that lack only one: search again without that word. Open the files that the gap `FILES_NOT_READ` names. Status `empty` means that nothing known stood in the way. With `unknown` something could not be searched, and `gaps` says what: say so in your answer. With `NOT_INDEXED_YET` it is still being read, so ask again later.
 - One repository can hold several programs, such as a server and its clients. If the question is about one of them, give `trace_source` its `program`: the file with its `main()`, from `programs` in `paths`. Without it, a path can go through a client.
 - A call path in `paths` with `if` exists only in builds with that `#if` line. Find out whether this build has it, or say that you do not know.

@@ -44,7 +44,7 @@ it, and only the export has the memory, the fields of the globals and the
 
 | You have | What to do | What the index holds |
 |---|---|---|
-| Git repositories | Nothing. The setup gave the server your projects folder. | The commit that is checked out, with submodules that are there. With `commit`, `search` also reads [a branch or your edits](mcp-servers.md#search-a-branch-or-your-edits). C and C++ files are cut into functions, types, macros and variables. Other files are cut into pieces of up to 60 lines. |
+| Git repositories | Nothing. The setup gave the server your projects folder. | The commit that is checked out, with submodules that are there. `search` on the server adds your uncommitted edits, or reads [another branch](mcp-servers.md#search-a-branch-or-your-edits). C and C++ files are cut into functions, types, macros and variables. Other files are cut into pieces of up to 60 lines. |
 | Text documents | Put them in `~/spt-documents`, or give your folder to the setup with `--documents`. Folders in it are fine. | Markdown, RST, HTML, AsciiDoc and plain text, cut at their headings, and JSON, YAML, CSV, XML and other text. A row of an HTML table is one line, and a [merged cell](#tables-in-html) stands in each row and column that it covers. |
 
 The server looks every 15 seconds. After a new commit or an edited document it

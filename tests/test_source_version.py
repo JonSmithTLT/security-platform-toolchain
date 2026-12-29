@@ -4,8 +4,10 @@ import asyncio
 import shutil
 import re
 import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -189,6 +191,56 @@ def test_a_file_that_is_too_large_is_named(projects, monkeypatch):
     (projects / "demo/big.log").write_text("int big;\n" * 1000)
     reply = ask(projects, "search_source", query="big", commit="uncommitted")
     assert reply["status"] == answer.UNKNOWN and reply["gaps"][0]["code"] == "FILES_LEFT_OUT" and reply["gaps"][0]["at"] == ["big.log"]
+
+
+SECRETS = (".env", ".env.local", "prod.env", "deploy/id_rsa", "server.key", "db_password.txt", "secrets.json", "aws-credentials.yml", ".netrc", "notes.txt")
+
+
+def test_a_shallow_clone_is_read_with_its_edits(projects, tmp_path):
+    repo = projects / "demo"
+    (repo / "later.c").write_text("int later;\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "later")
+    shallow = tmp_path / "shallow"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{repo}", str(shallow)], check=True)
+    (shallow / "later.c").write_text("int later, now;\n")
+    version = source_version.current(shallow)
+    assert version.missed is None and version.files == 1
+    changes = ask(tmp_path, "list_changes", repository="shallow")
+    assert [row["path"] for row in changes["data"]["files"]] == ["later.c"]
+
+
+def test_a_new_file_that_looks_secret_is_not_read(projects, tmp_path):
+    repo = projects / "demo"
+    (repo / "deploy").mkdir()
+    for name in SECRETS:
+        (repo / name).write_text(f"hunter2 {name}\n" if name != "notes.txt" else "-----BEGIN RSA PRIVATE KEY-----\nhunter2\n")
+    git(repo, "add", "-f", "server.key", ".env")    # Staged is not committed.
+    # These only sound like it.
+    kept = [".env.example", "token.c", "password_reset.c", "secret_sharing.h", "tokenizer.txt", "keyboard.txt"]
+    for name in kept:
+        (repo / name).write_text("hunter2\n")
+    reply = ask(projects, "search_source", query="hunter2")
+    assert sorted({path for path, _ in found(reply)}) == sorted(kept)
+    gap, = reply["gaps"]
+    assert (gap["code"], sorted(gap["at"]), gap["count"]) == ("SECRETS_LEFT_OUT", sorted(SECRETS), len(SECRETS))
+    assert "10 left out that may hold a password or key" in text(projects, query="hunter2")[1]
+    # Not by its commit either, in no tool, and not from the store of frozen files.
+    commit = reply["data"]["source"]["commit"]
+    assert ask(projects, "search_source", query="hunter2", commit=commit, path="deploy")["status"] == answer.ERROR
+    assert not {row["path"] for row in ask(projects, "list_changes")["data"]["files"]} & set(SECRETS)
+    stored = {path.parent.name + path.name for path in (tmp_path / "frozen").rglob("*") if path.is_file()}
+    assert out(repo, "hash-object", "token.c") in stored and not {out(repo, "hash-object", name) for name in SECRETS} & stored
+    index = tmp_path / "index.sqlite"
+    fill(index, projects)
+    reply = answers.check(asyncio.run(search_http.Service(index, tmp_path, projects=projects).call("search", {"query": "hunter2", "limit": 50})))
+    assert sorted({hit["path"] for hit in reply["data"]["hits"]}) == sorted(kept[1:])   # It does not read files of the first kind.
+    assert sorted(next(gap["at"] for gap in reply["gaps"] if gap["code"] == "SECRETS_LEFT_OUT")) == sorted(f"demo/{name}" for name in SECRETS)
+    # One that is committed is no secret any more.
+    git(repo, "add", "-f", ".env")
+    git(repo, "commit", "-qm", "oops", "--", ".env")
+    (repo / ".env").write_text("hunter3\n")
+    assert found(ask(projects, "search_source", query="hunter3")) == [(".env", 1)]
 
 
 def test_an_answer_never_mixes_two_moments(projects):
@@ -477,7 +529,7 @@ def test_the_combined_search_reads_the_edits_of_every_repository(projects, tmp_p
         return answers.check(asyncio.run(service.call("search", {"kind": "source_function", **arguments})))
 
     def where(reply):
-        return sorted((hit["collection"], hit["name"]) for hit in reply["data"]["hits"])
+        return sorted((name, hit["name"]) for hit in reply["data"]["hits"] for name in (hit["collection"], *hit.get("also_in", ())))
 
     assert where(look(query="far")) == [("demo", "far"), ("twin", "far")] and "versions" not in look(query="far")["data"]
     (projects / "demo/new.c").write_text("int brand_new(void) { return 1; }\n")
@@ -497,3 +549,75 @@ def test_the_combined_search_reads_the_edits_of_every_repository(projects, tmp_p
         reply = look(query="later")
     assert reply["status"] == answer.UNKNOWN and {tuple(gap["at"]) for gap in reply["gaps"] if gap["code"] == "EDITS_NOT_READ"} == {("demo",)}, reply
     assert where(look(query="later")) == [("demo", "later")]
+
+
+# ---------------------------------------------------------------- checkouts in folders of their own
+
+
+@pytest.fixture
+def deep(projects, tmp_path):
+    """The same project in a folder for each branch, one of them as a git worktree."""
+    root, repo = tmp_path / "deep", projects / "demo"
+    shutil.copytree(repo, root / "meter/main/demo")
+    shutil.copytree(repo, root / "meter/feature/x/demo")
+    git(root / "meter/feature/x/demo", "switch", "-q", "topic/one")
+    git(root / "meter/main/demo", "branch", "side")
+    git(root / "meter/main/demo", "worktree", "add", "-q", str(root / "meter/side/tree"), "side")
+    shutil.copytree(repo, root / "gauge")
+    git(root / "gauge", "commit", "-q", "--allow-empty", "-m", "gauge")
+    # None of these is a place to look in.
+    (root / "meter/main/demo/vendor/lib/.git").mkdir(parents=True)
+    (root / "meter/.cache/demo/.git").mkdir(parents=True)
+    (root / "meter/loop").symlink_to(root)
+    (root / "a/b/c/d/demo/.git").mkdir(parents=True)
+    (root / "meter/my branch/demo/.git").mkdir(parents=True)
+    return root
+
+
+NAMES = ["gauge", "meter/feature/x/demo", "meter/main/demo", "meter/side/tree"]
+
+
+def test_checkouts_are_found_in_folders_for_projects_and_branches(deep):
+    reply = source_http.list_repositories(deep)
+    assert [row["repository"] for row in reply["repositories"]] == NAMES == source_http.names(deep)
+    assert {row["repository"]: row["branch"] for row in reply["repositories"]}["meter/feature/x/demo"] == "topic/one"
+    assert [(row["folder"], row["reason"][:6]) for row in reply["skipped"]] == [("meter/my branch/demo", "Rename")]
+    for name in (*NAMES, "gauge/.git", "meter/main/demo/vendor/lib", "meter/loop/gauge", "meter", "a/b/c/d/demo", "../deep/gauge", "/gauge", "gauge/"):
+        assert (source_http.place(deep, name) is not None) == (name in NAMES), name
+    sys.path.insert(0, str(Path(__file__).parents[1] / "common"))
+    import git_checkouts
+    assert sorted(name for name, _ in git_checkouts.find(deep)) == sorted([*NAMES, "meter/my branch/demo"])
+
+
+def test_every_tool_takes_the_path_or_a_last_part_that_only_one_has(deep):
+    for name in ("meter/feature/x/demo", "x/demo"):
+        assert found(ask(deep, "search_source", repository=name, query="fresh")) == [("a.c", 3)]
+        reply = ask(deep, "list_changes", repository=name, base="main")
+        assert reply["data"]["repository"] == "meter/feature/x/demo" if "repository" in reply["data"] else reply["data"]["source"]["repository"] == "meter/feature/x/demo"
+    assert ask(deep, "trace_source", repository="x/demo", function="fresh")["data"]["function"]["file"] == "a.c"
+    assert ask(deep, "source_history", repository="tree", at="a.c:3")["data"]["changes"][0]["title"] == "start"
+    good, words = text(deep, repository="demo", query="fresh")
+    assert not good and "REPOSITORY_UNAVAILABLE" in words and "meter/main/demo" in words      # Two have this last part.
+
+
+def test_a_branch_in_a_worktree_in_another_folder_of_the_project_has_its_edits(deep):
+    (deep / "meter/side/tree/a.c").write_text(MAIN + "int beside;\n")
+    assert found(ask(deep, "search_source", repository="meter/main/demo", commit="side", query="beside")) == [("a.c", 4)]
+
+
+def test_the_same_text_in_several_checkouts_is_one_hit(deep, tmp_path):
+    fill(index := tmp_path / "index.sqlite", deep)
+    service = search_http.Service(index, None, projects=deep)
+    def hits(**arguments):
+        reply = answers.check(asyncio.run(service.call("search", arguments)))
+        return [(hit["collection"], hit["path"], hit.get("also_in")) for hit in reply["data"]["hits"]], reply
+    assert hits(query="far")[0] == [("gauge", "b.c", NAMES[1:])]
+    # The branch has another form of it, and that is another hit.
+    assert sorted(hits(query="helper", field="name")[0]) == sorted([("gauge", "a.c", NAMES[2:]), ("meter/feature/x/demo", "a.c", None)])
+    assert hits(query="far", collection="meter/main/demo")[0] == [("meter/main/demo", "b.c", None)]
+    whole = [hit["evidence"] for hit in hits(query="int", limit=20)[1]["data"]["hits"]]
+    pages, reply = [], hits(query="int", limit=1)[1]
+    while reply:
+        pages += [hit["evidence"] for hit in reply["data"]["hits"]]
+        reply = reply["next"] and hits(**reply["next"])[1]
+    assert pages == whole and len(set(whole)) == len(whole) == 7

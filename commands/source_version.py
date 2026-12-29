@@ -25,11 +25,15 @@ COMMIT = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
 NAME = r"(?!-)(?!.*(?:\.\.|@\{))[^\s\x00-\x1f\x7f:?*\[\\{}]{1,250}"
 # A log that somebody forgot to ignore must not fill the memory. What is over these limits is named.
 MAX_FILE, MAX_FILES, MAX_TOTAL = 32 << 20, 20_000, 256 << 20
+# Files that often hold a password or a key. One that is committed is read like any other, because everybody has it already.
+SECRET = re.compile(r"\.env(\..+)?|.+\.env|.*\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk|ovpn)|id_(rsa|dsa|ecdsa|ed25519)(_.*)?|\.(netrc|pgpass|npmrc|pypirc|git-credentials|htpasswd|my\.cnf)"
+                    r"|_netrc|credentials|(.*[._-])?(passwords?|passwd|secrets?|credentials?|tokens?|api[_-]?keys?)([._-].*)?(\.(txt|json|ya?ml|ini|cfg|conf|toml|properties|xml|csv))|passwords?|secrets?|token")
 MAX_STATUS, MAX_INDEX = 64 << 20, 512 << 20
 MAX_SHOWN = 20
 SETTLE = 3        # seconds to wait for a moment in which nobody changes a file
 MAX_STORE = 128 << 20
 MAX_BRANCHES, MAX_WORKTREES = 20, 100
+HEAD_LEFT = 5       # seconds that the way back to the commit has at least
 FREEZE_SECONDS = 8      # Then the answer is about the commit, and says so.
 # How files of this checkout differ from those in Git without an edit. No other setting is taken over, because one can start a program.
 SETTINGS = {"core.filemode": r"true|false", "core.symlinks": r"true|false", "core.ignorecase": r"true|false",
@@ -44,6 +48,7 @@ class Version(NamedTuple):
     on: str | None = None           # for files that are not committed: the commit that is checked out
     files: int = 0                  # how many files differ from it
     left_out: tuple = ()            # files that are too large or too many
+    secrets: tuple = ()             # new files that look as if they hold a password or a key
     missed: str | None = None       # why edits in the checkout are not in it, if that is so
 
     def told(self):
@@ -51,7 +56,8 @@ class Version(NamedTuple):
         if self.missed:
             return {**({"ref": self.ref} if self.ref else {}), "edits_not_read": self.missed}
         if self.on is not None:
-            return {**({"ref": self.ref} if self.ref else {}), "uncommitted": self.files, "on": self.on, **({"left_out": list(self.left_out[:MAX_SHOWN]), "left_out_total": len(self.left_out)} if self.left_out else {})}
+            return {**({"ref": self.ref} if self.ref else {}), "uncommitted": self.files, "on": self.on, **({"left_out": list(self.left_out[:MAX_SHOWN]), "left_out_total": len(self.left_out)} if self.left_out else {}),
+                    **({"secrets_left_out": len(self.secrets)} if self.secrets else {})}
         return {"ref": self.ref} if self.ref else {}
 
     def text(self):
@@ -61,6 +67,7 @@ class Version(NamedTuple):
             return f"{name + ', ' if name else ''}WITHOUT uncommitted edits: {self.missed}"
         if self.on is not None:
             left = f", {len(self.left_out)} left out because of their size or number" if self.left_out else ""
+            left += f", {len(self.secrets)} left out that may hold a password or key" if self.secrets else ""
             return f"{name or 'no branch'}, " + (f"with {self.files:,} uncommitted file{'s' * (self.files != 1)} on {self.on[:12]}{left}" if self.files or left else "nothing uncommitted")
         return name
 
@@ -163,17 +170,18 @@ def current(checkout, deadline=None):
         if str(exc) in ("REPOSITORY_UNAVAILABLE", "COMMIT_UNAVAILABLE"):
             raise
         why = "looking for them took too long" if str(exc) == "SEARCH_TIMEOUT" else "they could not be read"
-    return Version(source_http.head(checkout, deadline), _branch(_own(checkout)), missed=why)
+    # A drive that was too slow for the edits must still get the time for this.
+    return Version(source_http.head(checkout, max(deadline, time.monotonic() + HEAD_LEFT)), _branch(_own(checkout)), missed=why)
 
 
-def _worked_on(checkout, ref, commit, deadline):
+def _worked_on(checkout, ref, commit, deadline, projects=None):
     """A branch with its edits, if it is checked out: somebody works on it there."""
     here = checkout.resolve()
     for folder, branch in worktrees(checkout, deadline).items():
         if branch != ref:
             continue
         # Who set the server up chose the folder of the projects. Nothing outside may be read.
-        if not any(folder.resolve().is_relative_to(place) for place in (here, checkout.parent.resolve())):
+        if not any(folder.resolve().is_relative_to(place) for place in (here, Path(projects or checkout.parent).resolve())):
             return Version(commit, ref, missed="the branch is checked out in a folder that is not in the projects folder")
         if not os.path.lexists(folder / ".git"):
             continue        # git worktree prune would forget it.
@@ -181,7 +189,7 @@ def _worked_on(checkout, ref, commit, deadline):
     return Version(commit, ref)
 
 
-def resolve(checkout, text, deadline=None, committed=False):
+def resolve(checkout, text, deadline=None, committed=False, projects=None):
     """The version that `text` names. A branch of this checkout comes before one of a remote, and both before a tag.
 
     A branch that is checked out has its uncommitted edits too, unless only what is `committed` counts."""
@@ -206,7 +214,7 @@ def resolve(checkout, text, deadline=None, committed=False):
     # HEAD is what is checked out here, and not what a remote calls so.
     for name in () if text == "HEAD" else (f"refs/heads/{text}", f"refs/remotes/{text}", *remotes, f"refs/tags/{text}"):
         if found := commit(name):
-            return Version(found, name) if committed or not name.startswith("refs/heads/") else _worked_on(checkout, name, found, deadline)
+            return Version(found, name) if committed or not name.startswith("refs/heads/") else _worked_on(checkout, name, found, deadline, projects)
     if found := commit(text):
         return Version(found, None if found.startswith(text) else text)
     raise Unknown(text, _like(checkout, text, deadline))
@@ -240,17 +248,31 @@ def _absent(row):
     return fields[4] == b"160000" and fields[5] == b"000000"
 
 
-def _changed(status, known=()):
-    """The paths in the output of git status, and folders that are repositories of their own and not `known`."""
-    paths, inner = [], []
+def _secret(root, path):
+    """Whether a file that nobody committed looks as if it holds a password or a key, by its name or because it is a private key."""
+    name = os.path.basename(path).decode("utf-8", "replace").lower()
+    if SECRET.fullmatch(name) and not name.endswith((".example", ".sample", ".template", ".dist")):
+        return True
+    try:
+        with os.fdopen(os.open(os.path.join(os.fsencode(root), path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            return re.search(rb"^\s*-----BEGIN [A-Z ]{0,30}PRIVATE KEY", stream.read(1024), re.M) is not None
+    except OSError:
+        return False
+
+
+def _changed(status, root, known=()):
+    """The paths in the output of git status, folders that are repositories of their own and not `known`, and new files that look secret."""
+    paths, inner, secrets = [], [], []
     for row in status.split(b"\0"):
         if row[:2] == b"1 " and not _absent(row):
-            paths.append(row.split(b" ", 8)[8])
+            path = row.split(b" ", 8)[8]
+            # One that was only staged is not committed either.
+            (secrets if row[2:3] == b"A" and _secret(root, path) else paths).append(path)
         elif row[:2] == b"u ":
             paths.append(row.split(b" ", 10)[10])
         elif row[:2] == b"? ":
-            (inner if row.endswith(b"/") else paths).append(row[2:])
-    return paths, [path for path in inner if os.fsdecode(path).rstrip("/") not in known]
+            (inner if row.endswith(b"/") else secrets if _secret(root, row[2:]) else paths).append(row[2:])
+    return paths, [path for path in inner if os.fsdecode(path).rstrip("/") not in known], secrets
 
 
 def _fitting(root, paths):
@@ -301,10 +323,16 @@ def freeze(checkout, deadline):
         if not _copy(git / "index", directory / "index", MAX_INDEX):
             run("read-tree", head)
         # The other worktrees of this project have branches of their own, and count as nothing here.
-        paths, inner = _changed(status(), {str(folder.relative_to(store.root)) for folder in worktrees(checkout, deadline)
+        paths, inner, secrets = _changed(status(), store.root, {str(folder.relative_to(store.root)) for folder in worktrees(checkout, deadline)
                                            if folder != store.root and folder.is_relative_to(store.root)})
         branch = _branch(git)
         fine, others = _fitting(store.root, paths)
+        secrets = [path.decode("utf-8", "replace") for path in secrets]
+        if secrets:
+            with tempfile.TemporaryFile(dir=directory) as requests:
+                requests.write(b"".join(os.fsencode(path) + b"\0" for path in secrets))
+                requests.seek(0)
+                run("update-index", "--force-remove", "-z", "--stdin", requests=requests)
         end = min(deadline, time.monotonic() + SETTLE)
         while True:
             with tempfile.TemporaryFile(dir=directory) as requests:
@@ -312,8 +340,14 @@ def freeze(checkout, deadline):
                 requests.seek(0)
                 run("update-index", "--add", "--remove", "-z", "--stdin", requests=requests)
             # Somebody can save another file meanwhile. Then the files that were read belong to no single moment.
-            known = set(others)
-            now = [path for path in _still(status()) if path.decode("utf-8", "replace") not in known]
+            known = {*others, *secrets}
+            now = []
+            for path in _still(status()):
+                if (shown := path.decode("utf-8", "replace")) not in known:
+                    if _secret(store.root, path) and _new(run, head, path):
+                        secrets.append(shown)
+                    else:
+                        now.append(path)
             if not now:
                 break
             if time.monotonic() > end:
@@ -322,14 +356,21 @@ def freeze(checkout, deadline):
             others += more
         tree = run("write-tree").decode().strip()
         if tree == run("rev-parse", f"{head}^{{tree}}").decode().strip():
-            return Version(head, branch, on=head, left_out=(*others, *(path.decode("utf-8", "replace") for path in inner)))
+            return Version(head, branch, on=head, left_out=(*others, *(path.decode("utf-8", "replace") for path in inner)), secrets=tuple(secrets))
         # The same files on the same commit always give the same ID, so what was read of them is of use again.
+        # git log would also look for the parents, which a shallow clone does not have.
+        date = re.search(rb"^committer .*> ([0-9]+ [+-][0-9]{4})$", run("cat-file", "commit", head).partition(b"\n\n")[0], re.M)
         who = {f"GIT_{role}_{what}": value for role in ("AUTHOR", "COMMITTER") for what, value in
-               (("NAME", "Uncommitted work"), ("EMAIL", "uncommitted@localhost"), ("DATE", run("log", "-1", "--format=%cI", head).decode().strip()))}
+               (("NAME", "Uncommitted work"), ("EMAIL", "uncommitted@localhost"), ("DATE", f"@{date[1].decode()}" if date else "@0 +0000"))}
         commit = source_git._git(directory, {**env, **who}, ["commit-tree", "-p", head, "-m", "Files that are not committed", tree], 128, deadline).getvalue().decode().strip()
         check(re.fullmatch(COMMIT, commit))
         count = run("diff-tree", "-r", "-z", "--name-only", head, commit).count(b"\0")
-        return Version(commit, branch, on=head, files=count, left_out=(*others, *(path.decode("utf-8", "replace") for path in inner)))
+        return Version(commit, branch, on=head, files=count, left_out=(*others, *(path.decode("utf-8", "replace") for path in inner)), secrets=tuple(secrets))
+
+
+def _new(run, head, path):
+    """Whether the commit that is checked out does not have this file."""
+    return not run("ls-tree", "-z", head, "--", os.fsdecode(path))
 
 
 def _still(status):

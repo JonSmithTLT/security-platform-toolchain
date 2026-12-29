@@ -40,6 +40,11 @@
         "edits_not_read": {
           "type": "string",
           "description": "Why uncommitted edits are not in the answer"
+        },
+        "secrets_left_out": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "New files that may hold a password or a key"
         }
       },
       "required": [

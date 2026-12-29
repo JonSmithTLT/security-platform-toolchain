@@ -1,6 +1,7 @@
 """Serve read-only text search, C tracing and Git history over HTTP for every Git checkout in one folder."""
 
 import argparse
+import collections
 import contextlib
 import functools
 import json
@@ -47,12 +48,18 @@ SLICE = 2           # seconds that a new question waits at most for a project th
 # Far more than any real question. A longer one could fill the pipe to that process.
 MAX_QUESTION = 32_000
 MAX_FOLDERS = 1_000
-NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+PART = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+# A checkout can lie in the projects folder itself, or below folders such as PROJECT/BRANCH.
+DEPTH = 4
+NAME = rf"{PART}(?:/{PART}){{0,{DEPTH - 1}}}"
+# Folders to look through for checkouts, for each one in the projects folder, and how many of those deeper down that cannot be read are named.
+MAX_LOOKED, MAX_CLOSED = 500, 20
 COMMIT = source_version.COMMIT
 END = r"(?![\s\S])"
 LIST = "list_repositories"
 LIST_DESCRIPTION = (
     "List the repositories that search_source can read, with the branch and commit checked out now and the newest branches. "
+    "Its name is the path of the checkout from the projects folder, so your working directory tells which one is yours. "
     "skipped names folders that cannot be searched, with the reason."
 )
 SEARCH_DESCRIPTION = source_mcp.DESCRIPTION.replace(
@@ -130,24 +137,84 @@ def head(checkout, deadline=None):
     return commit
 
 
+def checkouts(root):
+    """What lies in the projects folder: {name: folder} of every checkout, and {name: reason} of what cannot be looked into.
+
+    A checkout is not searched for others, and a link is followed only if it leads to a checkout. So no loop is possible."""
+    found, closed, level = {}, {}, [("", Path(root))]
+    looked = collections.Counter()
+    for depth in range(DEPTH):
+        below = []
+        for start, folder in level:
+            top = start.partition("/")[0]
+            looked[top] += 1
+            if looked[top] > MAX_LOOKED:
+                closed[top] = "It holds too many folders to look for checkouts in all of them. Move the checkouts that you miss out of it, or choose another projects folder."
+                continue
+            try:
+                entries = sorted(os.scandir(folder), key=lambda entry: entry.name)
+            except OSError:
+                if not depth:
+                    raise
+                if len(closed) < MAX_CLOSED:
+                    closed[start.rstrip("/")] = "It cannot be read."
+                continue
+            for entry in entries:
+                name, path = start + entry.name, Path(entry.path)
+                if depth and entry.name.startswith(".") or not (entry.is_symlink() or entry.is_dir()):
+                    continue
+                if os.path.lexists(path / ".git"):
+                    found[name] = path
+                elif entry.is_symlink():
+                    if not os.path.exists(path) and (not depth or len(closed) < MAX_CLOSED):
+                        closed[name] = "It is a link to a place that cannot be read here."
+                elif not os.access(path, os.X_OK):
+                    if not depth or len(closed) < MAX_CLOSED:
+                        closed[name] = "It cannot be read."
+                elif not entry.name.startswith("."):
+                    below.append((f"{name}/", path))
+        level = below
+    return found, closed
+
+
 def names(root):
-    """The folders that can be searched by name, without a look inside."""
+    """The checkouts that can be searched by name, without a look inside."""
     try:
-        return sorted(entry.name for entry in Path(root).iterdir()
-                      if re.fullmatch(NAME, entry.name) and os.path.lexists(entry / ".git"))
+        return sorted(name for name in checkouts(root)[0] if re.fullmatch(NAME, name))
     except OSError:
         return []
+
+
+def place(root, name):
+    """The folder of the checkout with this name, or None."""
+    if type(name) is not str or not re.fullmatch(NAME, name):
+        return None
+    folder, *inner = name.split("/")
+    folder = Path(root) / folder
+    for part in inner:
+        # Only what checkouts() finds counts, and it looks into no link and no checkout.
+        if folder.is_symlink() or os.path.lexists(folder / ".git"):
+            return None
+        folder /= part
+    return folder if os.path.lexists(folder / ".git") else None
+
+
+def called(root, name):
+    """The full name of a checkout. The last part of it is enough if only one checkout has it."""
+    if type(name) is not str or not re.fullmatch(NAME, name) or place(root, name):
+        return name
+    fitting = [one for one in names(root) if one.endswith(f"/{name}")]
+    return fitting[0] if len(fitting) == 1 else name
 
 
 def list_repositories(root, only=None, branches=False):
     """Every checkout below root with its commit, or the one that is asked for. With `branches`, the newest ones of each."""
     found, skipped = [], []
     try:
-        # os.path.exists() is false for a link that cannot be followed, where Path.exists() stops with an error.
-        folders = sorted(entry for entry in Path(root).iterdir()
-                         if os.path.lexists(entry / ".git") or entry.is_symlink() and not os.path.exists(entry)
-                         or os.path.isdir(entry) and not os.access(entry, os.X_OK))
-        folders = [entry for entry in folders if only in (None, entry.name)]
+        if only is None:
+            folders, closed = checkouts(root)
+        else:
+            folders, closed = {only: path} if (path := place(root, only)) else {}, {}
     except OSError:
         folders = None
     if folders is None or len(folders) > MAX_FOLDERS:
@@ -155,15 +222,13 @@ def list_repositories(root, only=None, branches=False):
             "code": "PROJECTS_UNAVAILABLE",
             "message": "The projects folder cannot be read or holds too many checkouts. Tell the person who set it up."}}
     deadline = time.monotonic() + LIST_SECONDS
-    for folder in folders:
-        name = folder.name.encode("utf-8", "replace").decode()
-        if not re.fullmatch(NAME, name):
-            skipped.append({"folder": name, "reason":
-                            "Rename the folder: use up to 64 letters, digits, dots, hyphens or underscores."
-                            if os.access(folder, os.X_OK) else "It cannot be read."})
+    for name, folder in sorted({**folders, **closed}.items()):
+        name = name.encode("utf-8", "replace").decode()
+        if not isinstance(folder, Path):
+            skipped.append({"folder": name, "reason": folder})
             continue
-        if folder.is_symlink() and not os.path.exists(folder):
-            skipped.append({"folder": name, "reason": "It is a link to a place that cannot be read here."})
+        if not re.fullmatch(NAME, name):
+            skipped.append({"folder": name, "reason": "Rename the folder: use up to 64 letters, digits, dots, hyphens or underscores."})
             continue
         try:
             # One slow folder must leave time for the others.
@@ -204,12 +269,12 @@ def search(root, arguments, tool=source_mcp.TOOL, plain=True):
         if len(only := names(root)) != 1:
             return failed("REPOSITORY_UNAVAILABLE", "Say which repository to search.")
         arguments["repository"], = only
-    name, commit = arguments.pop("repository", None), arguments.pop("commit", "")
+    name, commit = called(root, arguments.pop("repository", None)), arguments.pop("commit", "")
     if type(name) is not str or not re.fullmatch(NAME, name) or type(commit) is not str:
         return failed("INVALID_ARGUMENTS")
-    checkout = Path(root) / name
+    checkout = place(root, name)
     try:
-        source_git.check(os.path.lexists(checkout / ".git"), "REPOSITORY_UNAVAILABLE")
+        source_git.check(checkout is not None, "REPOSITORY_UNAVAILABLE")
         target = SimpleNamespace(repo=checkout, repository=name, commit=commit or head(checkout))
     except source_git.SourceError as exc:
         # A trace has no code for a slow start. The same call can go on.
@@ -228,15 +293,15 @@ def search(root, arguments, tool=source_mcp.TOOL, plain=True):
 
 def pinned(root, arguments, tool=None):
     """The arguments with a commit ID in place of a name, and the version that it is. So no answer can mix two versions."""
-    name, text = arguments.get("repository"), arguments.get("commit")
+    name, text = called(root, arguments.get("repository")), arguments.get("commit")
     if name is None and tool == source_mcp.TOOL and len(only := names(root)) == 1:
         name = only[0]
-    checkout = Path(root) / name if type(name) is str and re.fullmatch(NAME, name) else None
-    if checkout is None or not os.path.lexists(checkout / ".git"):
+    checkout = place(root, name)
+    if checkout is None:
         return arguments, None      # What is wrong with it, the search says.
     # Whoever names no version means the files in front of them, and need not know that there is a choice.
-    version = source_version.current(checkout) if text in (None, "") else source_version.resolve(checkout, text)
-    return {**arguments, "commit": version.commit}, version
+    version = source_version.current(checkout) if text in (None, "") else source_version.resolve(checkout, text, projects=root)
+    return {**arguments, "repository": name, "commit": version.commit}, version
 
 
 def compare(root, arguments, version):
@@ -246,8 +311,9 @@ def compare(root, arguments, version):
     arguments.pop("commit", None)
     if version is None:
         return _error("REPOSITORY_UNAVAILABLE", source_changes)
-    checkout = Path(root) / name
+    checkout = place(root, name := called(root, name))
     try:
+        source_git.check(checkout is not None, "REPOSITORY_UNAVAILABLE")
         other = None if base is None else source_version.resolve(checkout, base, committed=True)
     except (source_git.SourceError, subprocess.TimeoutExpired) as exc:
         reply = _error("SEARCH_TIMEOUT" if isinstance(exc, subprocess.TimeoutExpired) else str(exc), source_changes)
@@ -822,6 +888,8 @@ class Service:
         if name == source_mcp.TRACE and older and found["status"] != "error":
             _lacks(found, "EDITS_NOT_READ", "These files changed after the version that was read here, and the new ones are still being read. Look at them with "
                    f"{source_mcp.TOOL}, or ask again in a few minutes. With path of one directory a trace is quicker.", older)
+        if version is not None and version.secrets and name != CHANGES and found["status"] != "error":
+            _lacks(found, *source_answer.NOT_COMPARED["secrets"], version.secrets)
         if version is not None and version.left_out and name != CHANGES and found["status"] != "error":
             _lacks(found, *source_answer.NOT_COMPARED["left_out"], version.left_out)
         return found
