@@ -164,7 +164,7 @@ def checkouts(root):
                     continue
                 if os.path.lexists(path / ".git"):
                     found[name] = path
-                elif entry.is_symlink() and os.path.exists(path):
+                elif entry.is_symlink() and os.path.exists(path) and (not path.is_dir() or os.access(path, os.X_OK)):
                     continue
                 elif entry.is_symlink() or not os.access(path, os.X_OK):
                     why = "It is a link to a place that cannot be read here." if entry.is_symlink() else "It cannot be read."

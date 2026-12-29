@@ -28,6 +28,9 @@ def out(repo, *args):
 @pytest.fixture(autouse=True)
 def frozen(tmp_path, monkeypatch):
     monkeypatch.setenv(source_git.FROZEN, str(tmp_path / "frozen"))
+    for name in ("AUTHOR", "COMMITTER"):    # for the git commands of these tests that make a commit on a computer without a name
+        monkeypatch.setenv(f"GIT_{name}_NAME", "test")
+        monkeypatch.setenv(f"GIT_{name}_EMAIL", "test@example.com")
 
 
 @pytest.fixture
