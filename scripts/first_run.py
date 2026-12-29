@@ -425,9 +425,12 @@ def refused(folder, image):
     try:
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".spt-check-", dir=folder) as place:
-            (Path(place) / "in").write_text("in", encoding="utf-8")
-            problem = container(image, f"{place}:/check", "cat /check/in && echo out > /check/out")
-            if not problem and not (Path(place) / "out").is_file():
+            # One level down: the servers keep files in a folder that only you may enter, and so is this one.
+            inside = Path(place) / "inside"
+            inside.mkdir()
+            (inside / "in").write_text("in", encoding="utf-8")
+            problem = container(image, f"{inside}:/check", "cat /check/in && echo out > /check/out")
+            if not problem and not (inside / "out").is_file():
                 problem = "A container did not see the files there."
             return problem
     except server_setup().Failure as exc:
