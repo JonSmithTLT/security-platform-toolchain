@@ -1674,15 +1674,26 @@ def in_docker_storage(folder: Path) -> bool:
     return Path("/.dockerenv").exists() and folder.stat().st_dev == Path("/").stat().st_dev
 
 
-def on_share(folder: Path) -> bool:
-    """Whether the folder is on another machine, where Ghidra's many small writes are slow."""
+def disk_kind(folder: Path) -> str:
+    """The kind of file system that a folder is on, such as xfs or nfs4."""
     best, kind = Path(), ""
     with suppress(OSError, ValueError):
         for line in Path("/proc/self/mounts").read_text(encoding="utf-8", errors="replace").splitlines():
             _, place, name, *_ = line.split(" ")
             if folder.is_relative_to(place) and len(Path(place).parts) >= len(best.parts):
                 best, kind = Path(place), name
-    return kind.startswith(("nfs", "cifs", "smb", "afs", "lustre", "gpfs", "ceph", "9p", "fuse.sshfs"))
+    return kind
+
+
+def on_share(folder: Path) -> bool:
+    """Whether the folder is on another machine, where Ghidra's many small writes are slow."""
+    return disk_kind(folder).startswith((
+        "nfs", "cifs", "smb", "afs", "lustre", "gpfs", "ceph", "beegfs", "9p", "fuse.sshfs", "fuse.glusterfs"))
+
+
+def on_own_disk(folder: Path) -> bool:
+    """Whether no other machine can have a run there, whose hold this one might not see."""
+    return disk_kind(folder) in ("ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "bcachefs", "overlay", "tmpfs")
 
 
 def _beside(output: Path) -> str:
@@ -1695,11 +1706,11 @@ def remove_old_scratch(output: Path) -> None:
     """Delete what killed runs left beside this export. A run that is still there holds its folder.
 
     Of other exports only folders with a mark. A run writes it when it holds its folder. Readers before 2.0 do not hold theirs.
-    And nothing on a share, where another machine's hold may not be seen.
+    And only on a disk of this machine, because the hold of another one may not be seen.
 
     Not in --scratch-dir: other exports can use that too, even from another machine, where a lock may not be seen."""
     beside = output.parent.resolve()
-    for path in beside.glob("spt-scratch-*" if not on_share(beside) else f"{_beside(output)}*"):
+    for path in beside.glob("spt-scratch-*" if on_own_disk(beside) else f"{_beside(output)}*"):
         if not re.fullmatch(r"spt-scratch-[0-9a-f]{16}-[a-z0-9_]{8}", path.name):
             continue
         if not path.name.startswith(_beside(output)) and not (path / HELD).is_file():

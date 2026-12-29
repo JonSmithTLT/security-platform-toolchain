@@ -3484,9 +3484,9 @@ def test_the_folder_of_a_share_is_known_by_its_nearest_mount(monkeypatch):
     assert [ve.on_share(Path(name)) for name in ("/home/me", "/home/me/local/x", "/homes", "/")] == [True, False, False, False]
 
 
-@pytest.mark.parametrize("share", [False, True])
-def test_a_run_deletes_what_killed_runs_of_other_exports_left(env, monkeypatch, share):
-    monkeypatch.setattr(ve, "on_share", lambda folder: share)
+@pytest.mark.parametrize("disk, stays", [("xfs", False), ("nfs4", True), ("something-new", True)])
+def test_a_run_deletes_what_killed_runs_of_other_exports_left(env, monkeypatch, disk, stays):
+    monkeypatch.setattr(ve, "disk_kind", lambda folder: disk)
     killed, working, older = (env.tmp / f"{ve._beside(Path(name))}abcdefgh" for name in ("killed", "working", "older"))
     for folder in (killed, working, older):
         folder.mkdir()
@@ -3499,7 +3499,7 @@ def test_a_run_deletes_what_killed_runs_of_other_exports_left(env, monkeypatch, 
         assert ve.run(args(env, scratch_dir=None))["state"] == "complete"
     finally:
         os.close(fd)
-    assert (killed.exists(), working.exists(), older.exists()) == (share, True, True)
+    assert (killed.exists(), working.exists(), older.exists()) == (stays, True, True)
 
 
 def test_a_scratch_folder_that_was_given_is_used(env, monkeypatch):
