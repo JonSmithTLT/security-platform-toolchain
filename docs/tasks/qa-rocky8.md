@@ -275,7 +275,7 @@ A field that is not known yet is missing. If the file cannot be written, for exa
 
 Many programs check an input first, and drop it if anything is wrong. A fuzzer can then make a million runs and test only these checks. SPT says so, in the dashboard, in the lines and in the summary: `The fuzzer gets almost nowhere: 1,000,000 runs reached 8 edges, and the program has about 1,514.` For a program, it is a gap of the answer, `few_edges` in the heartbeat, and a text in `limitations` of `fuzz-campaign.json`.
 
-It says so after 10 seconds and 10,000 runs, or for a slow program after 5 minutes and 1,000 runs, if the campaign has reached 50 edges or fewer and less than 5% of all. So a small program gets no warning. A job that found a crash gets none either, because the crash can be what stops it. What helps:
+It says so after 10 seconds and 10,000 runs, or for a slow program after 5 minutes and 1,000 runs, if the campaign has reached 50 edges or fewer and less than 5% of all. So a small program gets no warning. A job that found a crash gets none either, because the crash can be what stops it. If the fuzzer gets past 50 edges later, the lines and the dashboard say that too. What helps:
 
 1. Give it valid inputs with `--corpus`, such as recorded messages or the inputs of your tests.
 2. Leave out a checksum or signature in the build that you fuzz. Changed inputs never have the right one.

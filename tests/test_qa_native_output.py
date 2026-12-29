@@ -400,6 +400,13 @@ def test_the_lines_say_once_that_a_campaign_gets_nowhere(capsys):
         table.show({**fields, "elapsed_seconds": elapsed, "few_edges": few})
     told = [line for line in capsys.readouterr().err.splitlines() if "almost nowhere" in line]
     assert len(told) == 1 and "1,000,000 runs reached 8 edges" in told[0] and "about 1,514" in told[0] and "--corpus" in told[0]
+    # A crash also ends the warning, and doesn't mean that it got further.
+    table.show({**fields, "elapsed_seconds": 20.0, "few_edges": False, "crash_count": 1})
+    assert "further" not in capsys.readouterr().err
+    for elapsed, found in ((25.0, 728), (30.0, 728), (35.0, 8), (40.0, 728)):  # a process that starts again counts from the start
+        table.show({**fields, "elapsed_seconds": elapsed, "few_edges": found == 8, "edges_found": found})
+    said = capsys.readouterr().err
+    assert said.count("got further: it has reached 728 edges") == 1 and "almost nowhere" not in said
 
 
 def test_a_job_that_gets_nowhere_says_so_in_every_result(tmp_path, job):  # noqa: F811
