@@ -18,12 +18,13 @@ unread() {
 
 # The user's list of what to leave out: a path or pattern in each line. Everything that it leaves out is in the result.
 readonly EXCLUDES_NAME=.spt-scan-exclude
-export SPT_EXCLUDES=""
+export SPT_EXCLUDES="" SPT_EXCLUDES_FOR=""
 
 # leave_out TARGET KIND: find the list, name what it leaves out, and fill EXCLUDE_ARGS for syft or osv. Calls not_scanned if
 # that can't be done. SCAN_EXCLUDE_FILE names another list, or none.
 leave_out() {
     local said rc=0 found
+    SPT_EXCLUDES_FOR="$2"
     if [[ "${SCAN_EXCLUDE_FILE:-}" == none ]]; then
         [[ ! -e "$1/${EXCLUDES_NAME}" ]] || log_info "SCAN_EXCLUDE_FILE is none, so ${EXCLUDES_NAME} is not used"
         return 0
@@ -41,7 +42,7 @@ leave_out() {
     if [[ ! -f "${SPT_EXCLUDES}" || ! -r "${SPT_EXCLUDES}" ]]; then
         not_scanned "the list of what to leave out is not a file that can be read: ${SPT_EXCLUDES}"
         return 0
-    elif ! found=$(unread patterns "$2" 2>&1); then
+    elif ! found=$(unread patterns 2>&1); then
         not_scanned "$(tail -n 1 <<< "${found}" | sed 's/^[A-Za-z]*Error: //' | cut -c 1-300)"
         return 0
     fi
@@ -56,7 +57,7 @@ leave_out() {
     [[ "$2" != gitleaks ]] || return 0
     while IFS= read -r found; do
         if [[ "$2" == osv ]]; then EXCLUDE_ARGS+=(--x-exclude "${found}"); else EXCLUDE_ARGS+=(--exclude "${found}"); fi
-    done < <(unread patterns "$2")
+    done < <(unread patterns)
 }
 
 # Whether a folder has something, but no file in it can be read.

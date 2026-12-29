@@ -25,7 +25,7 @@ spt_stoppable "$@"
 
 readonly EXIT_CLEAN=0 EXIT_FINDINGS=10 EXIT_NOT_SCANNED=20
 # osv-scanner's own codes: 0 clean, 1 vulnerabilities, 128 no package sources.
-readonly OSV_CLEAN=0 OSV_FOUND=1 OSV_NO_SOURCES=128
+readonly OSV_CLEAN=0 OSV_FOUND=1 OSV_ERROR=127 OSV_NO_SOURCES=128
 
 # The wrapper works from /, so make relative paths absolute first.
 [[ "${TARGET_REPO}" == /* ]] || TARGET_REPO="${PWD}/${TARGET_REPO}"
@@ -359,21 +359,25 @@ if (( ${#REASONS[@]} == 0 )); then
         printf '%s files read' \
             "$(grep -ac '^Scanned .* file and found ' "${WORK}/osv.log")"
     }
+    osv_scan() {  # REPORT [option]
+        # A failed cd gives 126, which is not one of OSV Scanner's codes.
+        cd -- "${TARGET}" || exit 126
+        OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="${CACHE_DIR}" exec osv-scanner scan source \
+            --recursive \
+            --offline \
+            --no-ignore \
+            --config "${WORK}/osv-scanner.toml" \
+            --format json \
+            --output-file "$1" \
+            "${@:2}" \
+            "${LOCK_ARGS[@]}" \
+            "${EXCLUDE_ARGS[@]}" \
+            "${TARGET}"
+    }
     log_step "Read and compare the lockfiles"
     set +e
     log_watch_start osv_step
-    # A failed cd gives 126, which is not one of OSV Scanner's codes.
-    (cd -- "${TARGET}" || exit 126
-     OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="${CACHE_DIR}" exec osv-scanner scan source \
-        --recursive \
-        --offline \
-        --no-ignore \
-        --config "${WORK}/osv-scanner.toml" \
-        --format json \
-        --output-file "${RAW_OUT}" \
-        "${LOCK_ARGS[@]}" \
-        "${EXCLUDE_ARGS[@]}" \
-        "${TARGET}") 2>&1 | tee -a "${LOG_FILE}" "${WORK}/osv.log" >&2
+    (osv_scan "${RAW_OUT}") 2>&1 | tee -a "${LOG_FILE}" "${WORK}/osv.log" >&2
     OSV_RC=${PIPESTATUS[0]}
     log_watch_stop
     set -e
@@ -381,7 +385,9 @@ if (( ${#REASONS[@]} == 0 )); then
     if (( OSV_RC == OSV_NO_SOURCES )); then
         not_scanned "osv-scanner found no package sources in ${TARGET_REPO} (it reads lockfiles and some manifests; for C/C++ only conan.lock)"
     else
-        if (( OSV_RC != OSV_CLEAN && OSV_RC != OSV_FOUND )); then
+        # Also a lockfile that it can't read, if it finds nothing in the others. That is a gap, see below.
+        if (( OSV_RC != OSV_CLEAN && OSV_RC != OSV_FOUND )) \
+            && { (( OSV_RC != OSV_ERROR )) || ! grep -aqE '^Error running [^ ]+ extractor: ' "${WORK}/osv.log"; }; then
             not_scanned "osv-scanner failed with exit code ${OSV_RC}"
         fi
         # osv-scanner can exit 0 or 1 although an ecosystem's database did not load.
@@ -409,26 +415,31 @@ if (( ${#REASONS[@]} == 0 )); then
         else
             read -r AFFECTED VULNS <<< "${COUNTS}"
             ALL_VULNS=${VULNS}
+            # It names each database that it compares with, so without one it compared nothing.
+            COMPARED=1
+            grep -aq '^Loaded .* local db from ' "${WORK}/osv.log" || COMPARED=0
+            if [[ -n "${SPT_EXCLUDES}" ]]; then
+                KEPT=$(unread lockfiles "${TARGET}" "${RAW_OUT}" "${WORK}/osv.log") || not_scanned "cannot leave out the lockfiles that ${SPT_EXCLUDES} names"
+                read -r AFFECTED VULNS <<< "${KEPT:-0 0}"
+            fi
             # The report lists affected packages only; the log says how many were read,
             # and how many of those were left out of the comparison.
             PACKAGES=$(sed -nE 's/^Scanned .* file and found ([0-9]+) packages?$/\1/p' "${WORK}/osv.log" \
                 | awk '{ total += $1; seen = 1 } END { if (seen) print total }')
             READ=${PACKAGES:-0}
             if (( READ > 0 )); then
+                GO=$(go_versions)
                 NOT_COMPARED=$(( $(sed -nE 's/^Filtered ([0-9]+) .*package\/s from the scan\.$/\1/p' "${WORK}/osv.log" \
-                    | awk '{ total += $1 } END { print total + 0 }') + $(go_versions) ))
-                # It names each database that it compares with, so without one it compared nothing.
-                if (( NOT_COMPARED > READ )) || ! grep -aq '^Loaded .* local db from ' "${WORK}/osv.log"; then
-                    NOT_COMPARED=${READ}
+                    | awk '{ total += $1 } END { print total + 0 }') + GO ))
+                # That number does not say which file they are from, and it can be one that the list leaves out. If it matters,
+                # ask for each package.
+                if [[ -n "${SPT_EXCLUDES}" ]] && (( NOT_COMPARED >= READ && GO < READ )); then
+                    (osv_scan "${WORK}/all.json" --all-packages) > /dev/null 2>&1 || true
+                    KEPT=$(unread compared "${TARGET}" "${WORK}/all.json") || { KEPT=0; not_scanned "cannot tell which packages osv-scanner compared"; }
+                    NOT_COMPARED=$(( READ - KEPT ))
                 fi
+                if (( NOT_COMPARED > READ || ! COMPARED )); then NOT_COMPARED=${READ}; fi
                 PACKAGES=$(( READ - NOT_COMPARED ))
-            fi
-            # The log does not say which file the packages that were not compared are from, so count before this.
-            if [[ -n "${SPT_EXCLUDES}" ]]; then
-                KEPT=$(unread lockfiles "${TARGET}" "${RAW_OUT}" "${WORK}/osv.log") || not_scanned "cannot leave out the lockfiles that ${SPT_EXCLUDES} names"
-                read -r KEPT AFFECTED VULNS <<< "${KEPT:-0 0 0}"
-                (( KEPT >= ${PACKAGES:-0} )) || PACKAGES=${KEPT}
-                (( KEPT )) || READ=0
             fi
             log_step_note "$(grep -ac '^Scanned .* file and found ' "${WORK}/osv.log") files, ${PACKAGES:-0} packages"
             say info "Packages checked: ${PACKAGES:-unknown}, not compared: ${NOT_COMPARED}, affected: ${AFFECTED}, vulnerabilities: ${VULNS}"

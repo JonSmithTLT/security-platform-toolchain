@@ -8,13 +8,14 @@ Each command adds lines to ROWS, a file of JSON lines with `code`, `path`, `why`
     not_scanned.py osv LOG TARGET ROWS                         the same for OSV Scanner
     not_scanned.py excluded TARGET ROWS                        what the list leaves out. Exit 3: everything
     not_scanned.py names PATH                                  exit 0 if the list leaves it out
-    not_scanned.py patterns gitleaks|syft|osv                  print the list as this scanner wants it
+    not_scanned.py patterns                                    print the list as this scanner wants it
     not_scanned.py lockfiles TARGET REPORT LOG                 take what the list names out of OSV Scanner's result
+    not_scanned.py compared TARGET REPORT                      print how many packages OSV Scanner compared, without those
     not_scanned.py report ROWS FILE                            write each once to FILE. Print the gaps as one JSON list
 
 KNOWN has names that are looked at in another way, or are named already: each `COMMIT`, a tab, the path and a NUL.
 COPIES has the copies that gitleaks read in place of files, and their names, see secrets/archive_names.py.
-SPT_EXCLUDES in the environment is the user's list of what to leave out. Each scanner has its own way for that, see `patterns`.
+SPT_EXCLUDES in the environment is the user's list of what to leave out, and SPT_EXCLUDES_FOR is gitleaks, syft or osv. Each scanner has its own way for that, see `patterns`.
 """
 
 import functools
@@ -45,7 +46,10 @@ NOT_PACKAGES = re.compile(r"^[^:]*(binary|executable|elf)[^:]*-cataloger: |archi
 def excludes():
     """The lines of the user's list, by line number: paths from the top of the target, with *, ? and **. SPT_EXCLUDES is its path."""
     found, place = {}, os.environ.get("SPT_EXCLUDES")
-    lines = Path(place).read_text(encoding="utf-8").split("\n") if place else []
+    try:
+        lines = Path(place).read_text(encoding="utf-8").split("\n") if place else []
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{place} is not a text in UTF-8") from error
     for number, item in enumerate(lines, 1):
         item = item.strip()
         if not item or item.startswith("#"):
@@ -55,7 +59,8 @@ def excludes():
         while item.endswith("/**"):  # The folder, with all that is in it.
             item = item[:-3]
         parts = item.split("/")
-        if set("\\!") & set(item) or {"", ".", ".."} & set(parts) or any("**" in part and part != "**" for part in parts) or not item.isprintable():
+        if set("\\!") & set(item) or {"", ".", ".."} & set(parts) or any("**" in part and part != "**" for part in parts) or not item.isprintable() \
+                or "\ufffd" in item:  # The scanners read that as any byte that is not UTF-8.
             raise ValueError(f"Line {number} of {place} is {whole[:100]!r}. Write a path from the top of the scanned folder, "
                              "such as docs/samples or **/*.zip")
         found[number] = item
@@ -66,31 +71,64 @@ def by(line):
     return f"Line {line} of {os.path.basename(os.environ['SPT_EXCLUDES'])} leaves it out: {excludes()[line]}"
 
 
-def regex(item, archives=False):
-    """A pattern for Python, gitleaks and OSV Scanner. What is in a folder that it names is left out too.
-
-    For gitleaks, app.zip!key.pem is a file in an archive. ARCHIVES is for such paths. The list is about files in the folder,
-    so there * does not go past the mark.
+def archives():
+    """Whether the list is for gitleaks, where app.zip!key.pem is a file in an archive. The list is about files in the folder,
+    so there * does not go past the mark, and app.zip leaves out all that is in it. The others see only a name with a ! in it.
     """
-    text, mark = "", "!" if archives else ""
-    parts = item.split("/")
+    return os.environ.get("SPT_EXCLUDES_FOR") == "gitleaks"
+
+
+def regex(item):
+    """A line of the list for gitleaks and OSV Scanner, whose patterns take no time to speak of. `names` says the same in Python.
+    What is in a folder that it names is left out too.
+    """
+    parts, text, mark = item.split("/"), "", "!" if archives() else ""
     if parts == ["**"]:
         return "^(?s:.+)$"
     for number, part in enumerate(parts):
-        last = number == len(parts) - 1
         if part == "**":
-            text += f"(?:[^{mark}]*/)?" if mark else "(?s:(?:.*/)?)"
+            text += "(?:[^!]*/)?" if mark else "(?s:(?:.*/)?)"
         else:
-            text += "".join({"*": f"[^/{mark}]*", "?": f"[^/{mark}]"}.get(char, re.sub(r"([^\w/ -])", r"\\\1", char, flags=re.ASCII) if char.isascii() else char) for char in part)
-            text += "" if last else "/"
-    return f"^{text}(?:[/!]|$)"
+            text += "".join({"*": f"[^/{mark}]*", "?": f"[^/{mark}]"}.get(char, re.sub(r"([^\w/ -])", r"\\\1", char, flags=re.ASCII) if char.isascii() else char)
+                            for char in part) + ("" if number == len(parts) - 1 else "/")
+    return f"^{text}(?:[/{mark}]|$)"
 
 
-def excluder(archives=False):
-    """Whether the list names a path."""
-    items = excludes().values()
-    whole = re.compile("|".join(regex(item, archives) for item in items)) if items else None
-    return lambda path: bool(whole and whole.match(path))
+def fits(pattern, name):
+    """Whether a name fits a pattern with * and ?. Quick for any pattern, because the list can come from the scanned folder."""
+    at = place = 0
+    star, tried = -1, 0
+    while place < len(name):
+        if at < len(pattern) and pattern[at] == "*":
+            star, tried, at = at, place, at + 1
+        elif at < len(pattern) and pattern[at] in ("?", name[place]):
+            at, place = at + 1, place + 1
+        elif star >= 0:
+            tried += 1
+            at, place = star + 1, tried
+        else:
+            return False
+    return not pattern[at:].strip("*")
+
+
+def names(item, path):
+    """Whether a line of the list leaves out this path, or a folder that it is in."""
+    parts, folders = item.split("/"), (path.split("!")[0] if archives() else path).split("/")
+    if parts == ["**"]:
+        return True
+    places = {0}
+    for part in parts:
+        if part == "**":
+            places = set(range(min(places), len(folders)))
+        else:
+            places = {place + 1 for place in places if place < len(folders) and fits(part, folders[place])}
+        if not places:
+            return False
+    return True
+
+
+def left_out(path):
+    return any(names(item, path) for item in excludes().values())
 
 
 def topmost(path):
@@ -98,17 +136,17 @@ def topmost(path):
     parts = path.split("/")
     for end in range(1, len(parts) + 1):
         for line, item in excludes().items():
-            if re.match(regex(item), "/".join(parts[:end])):
+            if names(item, "/".join(parts[:end])):
                 return "/".join(parts[:end]), line
     return None
 
 
-def patterns(kind):
+def patterns():
     """The list as one scanner wants it."""
-    items = excludes().values()
+    items, kind = excludes().values(), os.environ["SPT_EXCLUDES_FOR"]
     if kind == "gitleaks":  # a rule at the end of its settings
         if items:
-            print('\n[[allowlists]]\ndescription = "Left out by the user"\npaths = ' + json.dumps([regex(item, archives=True) for item in items], ensure_ascii=False))
+            print('\n[[allowlists]]\ndescription = "Left out by the user"\npaths = ' + json.dumps([regex(item) for item in items], ensure_ascii=False))
     elif kind == "syft":  # and Grype
         for item in items:
             print("./" + re.sub(r"([\[\]{}])", r"\\\1", item))
@@ -118,10 +156,8 @@ def patterns(kind):
 
 def lockfiles(target, report, log):
     """OSV Scanner can leave out folders only. So take the lockfiles that the list names out of its report and log."""
-    skip = excluder()
-
     def mine(path):
-        return skip(os.path.relpath(path, target))
+        return left_out(os.path.relpath(path, target))
 
     with open(report, encoding="utf-8") as file:
         whole = json.load(file)
@@ -134,14 +170,20 @@ def lockfiles(target, report, log):
     with open(log, "w", encoding="utf-8", errors="surrogateescape") as file:
         file.writelines(line for line in lines if not ((found := SCANNED.match(line)) and mine(found[1])))
     packages = [package for item in kept for package in item.get("packages") or []]
-    # What is left: packages, those with a vulnerability, and vulnerabilities.
-    print(sum(int(found[2]) for line in lines if (found := SCANNED.match(line)) and not mine(found[1])),
-          sum(bool(package.get("groups")) for package in packages), sum(len(package.get("groups") or []) for package in packages))
+    # What is left: packages with a vulnerability, and vulnerabilities.
+    print(sum(bool(package.get("groups")) for package in packages), sum(len(package.get("groups") or []) for package in packages))
+
+
+def compared(target, report):
+    """How many packages the database was asked about, from a report with all packages. The others have no version or no known kind."""
+    with open(report, encoding="utf-8") as file:
+        return sum(bool(package["package"].get("version") and package["package"].get("ecosystem")) for item in json.load(file)["results"]
+                   if not left_out(os.path.relpath((item.get("source") or {}).get("path") or target, target)) for package in item.get("packages") or [])
 
 
 def excluded(target, rows):
     """Name the topmost files and folders that are left out. False if nothing else is there."""
-    named, used, waiting, items, left = [], set(), [""], [(line, re.compile(regex(item))) for line, item in excludes().items()], False
+    named, used, waiting, items, left = [], set(), [""], excludes(), False
     while waiting:
         folder = waiting.pop()
         try:
@@ -151,14 +193,14 @@ def excluded(target, rows):
             continue
         for entry in entries:
             path = os.path.join(folder, entry.name)
-            lines = [line for line, form in items if form.match(path)]
+            lines = [line for line, item in items.items() if names(item, path)]
             used.update(lines)
             if lines:
                 named.append(row(ASKED, path, by(lines[0])))
             elif entry.is_dir(follow_symlinks=False):
                 waiting.append(path)
-            elif os.path.join(target, path) != os.environ["SPT_EXCLUDES"]:
-                left = True
+            elif os.path.join(target, path) != os.environ["SPT_EXCLUDES"] and (archives() or not path.startswith(".git/")):
+                left = True  # The history is something to scan only for gitleaks.
     add(rows, named)
     for line, item in excludes().items():
         if line not in used:
@@ -186,7 +228,7 @@ def add(place, rows):
 
 def paths(target, *options):
     """Folders that this user can't list or enter, and files that it can't read. Links are not followed, as the scanners do."""
-    waiting, skip = [""], excluder()
+    waiting = [""]
     while waiting:
         folder = waiting.pop()
         place = os.path.join(target, folder)
@@ -202,7 +244,7 @@ def paths(target, *options):
             continue
         for entry in entries:
             path = os.path.join(folder, entry.name)
-            if skip(path):
+            if left_out(path):
                 continue
             if entry.is_dir(follow_symlinks=False):
                 waiting.append(path)
@@ -276,8 +318,13 @@ def syft(log, report, target):
 
 
 def osv(log, target):
-    for line in Path(log).read_text(encoding="utf-8", errors="replace").splitlines():
-        if found := re.match(r"Error running \S+ extractor: (.*)", line):
+    more = False
+    for line in Path(log).read_text(encoding="utf-8", errors="replace").split("\n"):
+        # Several files of one kind are in the lines after it, each with a tab.
+        more = more and line.startswith("\t") or bool(re.fullmatch(r"Error running \S+ extractor: ?", line))
+        if more and not line.startswith("\t"):
+            continue
+        if found := re.match(r"\t(.*)" if more else r"Error running \S+ extractor: (.*)", line):
             path, _, why = re.split(r"(: could not extract: |: Open\(|: )", found[1], maxsplit=1) if ": " in found[1] else (found[1], "", "")
             if why.endswith("permission denied"):
                 yield row("NOT_READABLE", within(path, target), "a file that this user cannot read")
@@ -294,11 +341,12 @@ def within(path, target):
 
 
 def report(place, file):
-    rows, skip = {}, excluder(archives=True)
-    for line in Path(place).read_text(encoding="utf-8").splitlines():
-        item = json.loads(line)
-        if item["code"] != ASKED and skip(item["path"]):
-            continue  # A scanner can still have a word about it.
+    rows, lines = {}, [json.loads(line) for line in Path(place).read_text(encoding="utf-8").splitlines()]
+    named = {item["path"] for item in lines if item["code"] == ASKED}
+    for item in lines:
+        above = [item["path"][:mark.start()] for mark in re.finditer("[/!]" if archives() else "/", item["path"])]
+        if item["code"] != ASKED and named.intersection([item["path"], *above]):
+            continue  # A scanner can still have a word about what is left out.
         # A folder and what a scanner says about it are one thing. The first says the most.
         rows.setdefault((item["path"], item.get("commit", ""), "" if item["path"] else item["why"]), item)
     ordered = sorted(rows.values(), key=lambda item: (list(MESSAGES).index(item["code"]), item["path"], item.get("commit", "")))
@@ -317,13 +365,15 @@ def report(place, file):
 
 def main(command, *given):
     if command == "names":
-        return 0 if excluder()(*given) else 1
+        return 0 if left_out(*given) else 1
     if command == "excluded":
         return 0 if excluded(*given) else 3
     if command == "patterns":
         patterns(*given)
     elif command == "lockfiles":
         lockfiles(*given)
+    elif command == "compared":
+        print(compared(*given))
     elif command == "paths":
         add(given[1], paths(given[0], *given[2:]))
     elif command == "gitleaks":

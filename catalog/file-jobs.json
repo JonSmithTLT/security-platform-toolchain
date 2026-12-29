@@ -21,7 +21,7 @@
       "version": 10,
       "title": "Shared file job support only (select a task to run)",
       "requires": {
-        "reporting": 6
+        "reporting": 7
       },
       "guide": "docs/tasks/file-runner.md",
       "files": [
@@ -67,7 +67,7 @@
       "version": 20,
       "title": "Check a report, a complete job or a smoke fixture",
       "requires": {
-        "job-output": 9
+        "job-output": 10
       },
       "guide": "docs/tasks/file-validation.md",
       "module": "commands/file_jobs/validate.py",

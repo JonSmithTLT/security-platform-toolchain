@@ -233,7 +233,7 @@ class Report:
             (work / name).mkdir(parents=True)
         self.files = {name: (work / name).open("w", encoding="utf-8", errors="surrogateescape")
                       for name in ("copied.jsonl", "copied.txt", "archives.jsonl", "known.txt", "left.jsonl", "outer.txt", "probes.jsonl")}
-        self.excluded, self.left = not_scanned.excluder(), set()
+        self.excluded, self.left = not_scanned.left_out, set()
 
     def copy(self, path, name):
         place = Path(str(self.copies), os.path.dirname(path), name)
@@ -258,7 +258,10 @@ class Report:
     def left_out(self, path, commit):
         """Name what the user's list leaves out of the history. not_scanned.py names what the folder still has."""
         path, line = not_scanned.topmost(path)
-        if path not in self.left and not os.path.lexists(self.target / path):
+        parts = path.split("/")
+        # not_scanned.py does not follow links either.
+        there = os.path.lexists(self.target / path) and not any((self.target / Path(*parts[:end])).is_symlink() for end in range(1, len(parts)))
+        if path not in self.left and not there:
             row = not_scanned.row(not_scanned.ASKED, path, f"{not_scanned.by(line)}. Only the git history has it", commit[:7])
             print(json.dumps(row), file=self.files["left.jsonl"])
         self.left.add(path)

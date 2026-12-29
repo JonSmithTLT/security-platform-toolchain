@@ -235,7 +235,7 @@ add_excludes() {
     [[ -n "${SPT_EXCLUDES}" ]] && (( ${#REASONS[@]} == 0 )) || return 0
     POLICY="${WORK}/policy.toml"
     # gitleaks does not take the old form of a rule beside the new one.
-    { sed -E 's/^[[:space:]]*\[[[:space:]]*allowlist[[:space:]]*\]/[[allowlists]]/' "${SECRETS_CONFIG}" && unread patterns gitleaks; } > "${POLICY}" \
+    { sed -E 's/^[[:space:]]*\[[[:space:]]*allowlist[[:space:]]*\]/[[allowlists]]/' "${SECRETS_CONFIG}" && unread patterns; } > "${POLICY}" \
         || not_scanned "cannot add ${SPT_EXCLUDES} to the policy"
     # Git shows no content for a file that only moved. It could come from a folder that is left out.
     RENAMES=" --no-renames"

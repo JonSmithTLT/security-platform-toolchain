@@ -1,6 +1,7 @@
 """What the four scans say about things that they could not read."""
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -67,21 +68,56 @@ def listed(tmp_path, monkeypatch):
     ("v?/[x]+(1).c", ["v1/[x]+(1).c"], ["v12/[x]+(1).c", "v1/x.c"]),
     ("**", ["a", "a/b"], []),
 ])
-def test_a_line_of_the_list_names_these_paths(listed, line, left_out, scanned):
+def test_a_line_of_the_list_names_these_paths(listed, monkeypatch, line, left_out, scanned):
     listed("# a comment", "", f"  {line}  ")
-    for archives in (False, True):
-        skip = not_scanned.excluder(archives)
-        assert all(map(skip, left_out)) and not any(map(skip, scanned))
+    for scanner in ("gitleaks", "syft", "osv"):
+        monkeypatch.setenv("SPT_EXCLUDES_FOR", scanner)
+        form = re.compile(not_scanned.regex(not_scanned.excludes()[3]))
+        for skip in (not_scanned.left_out, form.match):
+            assert all(map(skip, left_out)) and not any(map(skip, scanned))
     assert not_scanned.topmost(left_out[-1])[1] == 3
 
 
-def test_a_name_with_a_star_is_about_files_and_not_about_those_in_an_archive(listed):
+def test_a_name_with_a_star_is_about_files_and_not_about_those_in_an_archive(listed, monkeypatch):
+    monkeypatch.setenv("SPT_EXCLUDES_FOR", "gitleaks")
     listed("*.pem", "app.zip")
-    skip = not_scanned.excluder(archives=True)
+    skip = not_scanned.left_out
     assert not skip("other.zip!key.pem") and skip("app.zip!key.txt") and skip("a.pem")
 
 
-@pytest.mark.parametrize("line", ["/lib", "../lib", "lib/../x", "lib//x", ".", "!lib", "a\\b", "a**/b", "a\x07"])
+def test_the_other_scanners_know_no_files_in_archives(listed, monkeypatch):
+    monkeypatch.setenv("SPT_EXCLUDES_FOR", "syft")
+    listed("conf")
+    assert not_scanned.left_out("conf/a") and not not_scanned.left_out("conf!d/a")
+
+
+def test_a_list_with_many_stars_takes_no_time(listed):
+    listed("*a" * 40 + "b")
+    assert not not_scanned.left_out("a" * 200) and not_scanned.left_out("a" * 200 + "b")
+
+
+def test_a_list_that_is_not_utf_8_is_refused(listed, tmp_path):
+    listed()
+    (tmp_path / "list").write_bytes(b"d\xff\n")
+    not_scanned.excludes.cache_clear()
+    with pytest.raises(ValueError, match="is not a text in UTF-8"):
+        not_scanned.excludes()
+
+
+def test_only_what_is_named_as_left_out_takes_a_gap_away(listed, tmp_path):
+    listed("old")
+    rows = tmp_path / "rows"
+    not_scanned.add(rows, [not_scanned.row("LEFT_OUT", "old", "asked")] + [not_scanned.row("FILE_NOT_READ", path, "bad") for path in ("old/a", "older", "new/old")])
+    assert {item["code"]: item["at"] for item in not_scanned.report(rows, tmp_path / "file")} == {"LEFT_OUT": ["old"], "FILE_NOT_READ": ["new/old", "older"]}
+
+
+def test_osv_scanner_names_several_broken_files_of_one_kind_in_lines_of_their_own(tmp_path):
+    log = tmp_path / "log"
+    log.write_text("Error running a/b extractor: \n\tw/x/go.mod: could not extract: bad\n\tw/go.mod: could not extract: bad\nError running c/d extractor: w/y.lock: could not extract: bad\nend\n")
+    assert [(item["code"], item["path"]) for item in not_scanned.osv(log, "/w")] == [("PACKAGES_NOT_READ", path) for path in ("x/go.mod", "go.mod", "y.lock")]
+
+
+@pytest.mark.parametrize("line", ["/lib", "../lib", "lib/../x", "lib//x", ".", "!lib", "a\\b", "a**/b", "a\x07", "d\ufffd"])
 def test_a_line_that_is_no_path_is_refused(listed, line):
     listed("fine", line)
     with pytest.raises(ValueError, match="Line 2 of .*Write a path from the top"):
@@ -95,5 +131,5 @@ def test_a_lockfile_that_is_left_out_goes_out_of_the_result(listed, tmp_path, ca
     report.write_text(json.dumps({"results": [kept, {"source": {"path": "/w/old/yarn.lock"}, "packages": [{"groups": [{}]}]}]}))
     log.write_text("Scanned /w/yarn.lock file and found 5 packages\nScanned /w/old/yarn.lock file and found 7 packages\nother\n")
     not_scanned.lockfiles("/w", report, log)
-    assert json.loads(report.read_text())["results"] == [kept] and capsys.readouterr().out == "5 1 2\n"
+    assert json.loads(report.read_text())["results"] == [kept] and capsys.readouterr().out == "1 2\n"
     assert log.read_text() == "Scanned /w/yarn.lock file and found 5 packages\nother\n"

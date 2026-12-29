@@ -195,6 +195,21 @@ cp "$clean/requirements.txt" "$unreadable/fine/"
 printf 'locked\n*/package-lock.json\nrequirements.txt\n' > "$unreadable/.spt-scan-exclude"
 run left-out 0 "$unreadable" "$db" '.vulnerability_count == 0 and .package_count == 1 and [.gaps[] | select(.code == "LEFT_OUT").at[]]
     == ["broken/package-lock.json", "locked", "requirements.txt"]'
+# With no vulnerability at all, OSV Scanner calls a broken file an error of its own (127).
+quiet="$work/quiet"
+mkdir -p "$quiet/fine" "$quiet/old"
+cp "$clean/requirements.txt" "$quiet/fine/"
+cp "$unreadable/broken/package-lock.json" "$quiet/"
+cp "$unreadable/broken/package-lock.json" "$quiet/old/"
+run broken-only 30 "$quiet" "$db" '.osv_scanner_exit_code == 127 and .package_count == 1 and .not_scanned_count == 2'
+missing broken-only osv-scanner 'PACKAGES_NOT_READ package-lock.json' 'PACKAGES_NOT_READ old/package-lock.json'
+printf '**/package-lock.json\n' > "$quiet/.spt-scan-exclude"
+run broken-left-out 0 "$quiet" "$db" '.package_count == 1 and [.gaps[].code] == ["LEFT_OUT"] and .not_scanned_count == 2'
+# What is left can't be compared, although what was left out could.
+cp "$generic/"* "$quiet/fine/" && rm "$quiet/fine/requirements.txt"
+cp "$clean/requirements.txt" "$quiet/old/"
+printf '**/package-lock.json\nold/requirements.txt\n' > "$quiet/.spt-scan-exclude"
+run left-out-the-rest-not-compared 20 "$quiet" "$db" '.reason | test("^none of the packages .* can be compared")'
 mkdir "$work/out/screen-none"
 see screen-none 20 'DID NOT SCAN there is no result' 'can be compared with the database' -- \
     -v "$generic:/workspace:ro" -v "$db:/osv-db:ro" -v "$work/out/screen-none:/artifacts" "$image" run-osv-scanner

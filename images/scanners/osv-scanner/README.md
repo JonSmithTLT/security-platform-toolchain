@@ -140,7 +140,9 @@ The `data` of the job report records:
   Scanner doesn't say so: it counts in `package_count`, unless nothing else was
   compared. On 20, both counts can be wrong;
 - `extra_lockfile_count` and `excluded`, when `OSV_LOCKFILES` or `OSV_EXCLUDE`
-  is set. What `OSV_EXCLUDE` leaves out is also the gap `FOLDERS_LEFT_OUT`;
+  is set. What `OSV_EXCLUDE` leaves out is also the gap `FOLDERS_LEFT_OUT`.
+  OSV Scanner still reads a single lockfile that [your list](../README.md#leave-files-out-on-purpose)
+  names, so the database must have its kind. If it doesn't, name the folder;
 - `affected_package_count` and `vulnerability_count`. A vulnerability and its
   aliases count once per package;
 - `offline_db_cache`, `db_layout`, `db_ecosystem_count`, `db_ecosystems` and

@@ -69,7 +69,6 @@ jq -r '"\(.path): \(.why)"' ~/scan-results/secrets/results/secrets/not-scanned.j
 | `ARCHIVE_TOO_DEEP` | An archive in an archive, deeper than the limit | Raise `SECRETS_MAX_ARCHIVE_DEPTH` |
 | `FILE_NOT_READ` | A file that the tool gave up on | Look at `why` |
 | `PACKAGES_NOT_READ` | A lockfile, `.jar` or other package file that isn't understood | Repair it, or list its packages by hand |
-
 | `LEFT_OUT` | What your own list leaves out | See below |
 
 A check that could read nothing at all exits 20.
@@ -94,7 +93,8 @@ third_party/
   gives 30 again.
 - To use a list from another place, mount it and set `-e SCAN_EXCLUDE_FILE=/list`. For
   code that you don't trust, set `SCAN_EXCLUDE_FILE=none`: then its own list is not used.
-- A line can't have `!` or `\`. `*` does not match a name with a `!` in the secret scan.
+- A line can't have `!` or `\`. For the secret scan, a name ends at a `!`: `conf` also
+  leaves out `conf!old`, and says so.
 
 ## Vulnerability data
 

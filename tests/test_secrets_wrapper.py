@@ -487,6 +487,15 @@ def test_what_the_list_leaves_out_does_not_count_but_is_named(scan):
     assert code == 30 and jobs.lacks(job) == [("ARCHIVE_NOT_READ", 3)]  # one of them also in the history
 
 
+def test_a_file_of_the_history_is_named_although_a_link_leads_to_its_name_today(scan):
+    for folder in ("a", "b"):
+        (scan.target / folder).mkdir()
+        (scan.target / folder / "key.txt").write_text(folder, encoding="utf-8")
+    first, _ = commit_all(scan, ["rm", "-rq", "a"], ["commit", "-qm", "two"])
+    (scan.target / "a").symlink_to("b")
+    assert [row[:3] for row in left_out(scan, "a/key.txt")[2]] == [("LEFT_OUT", "a/key.txt", first[:7])]
+
+
 def test_the_list_can_leave_out_the_history(scan):
     commit_all(scan)
     code, job, rows = left_out(scan, ".git")
