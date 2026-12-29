@@ -190,6 +190,24 @@ def test_no_setting_of_the_project_starts_a_program(projects, tmp_path):
     assert not mark.exists()
 
 
+def test_no_setting_of_a_submodule_starts_a_program(projects, tmp_path):
+    repo, mark, library = projects / "demo", tmp_path / "ran", tmp_path / "library"
+    shutil.copytree(repo, library)
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "lib")
+    (repo / ".gitattributes").write_text("*.bin filter=evil\n")
+    (repo / "p.bin").write_text("before\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "library")
+    (repo / "p.bin").write_text("after it\n")
+    (repo / "lib/.gitattributes").write_text("*.c filter=evil\n")
+    (repo / "lib/a.c").write_text("int edited;\n")
+    git(repo / "lib", "config", "filter.evil.clean", f"touch {mark}; cat")
+    git(repo / "lib", "config", "core.fsmonitor", f"touch {mark}")
+    for name, arguments in (("search_source", {"query": "helper"}), ("list_changes", {}), ("source_history", {"at": "a.c:1"})):
+        assert ask(projects, name, **arguments)["gaps"][0]["at"] == ["p.bin"], name
+    assert not mark.exists()
+
+
 def test_a_file_that_is_too_large_is_named(projects, monkeypatch):
     monkeypatch.setattr(source_version, "MAX_FILE", 1000)
     (projects / "demo/big.log").write_text("int big;\n" * 1000)

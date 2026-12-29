@@ -129,11 +129,12 @@ def _room(objects):
         if known:
             os.utime(source_git.frozen_at(objects))
         _clear(objects, MAX_STORES)
+        # Whoever asked for this place writes into it, and can fail halfway.
+        _SIZES.pop(source_git.frozen_at(objects), None)
         if known and _used(known[0]) < MAX_STORE:
             return known[0]
         for old in known[1:]:
             shutil.rmtree(old, True)
-        _SIZES.pop(source_git.frozen_at(objects), None)
         place = source_git.frozen_at(objects) / str(int(known[0].name) + 1 if known else 0)
         place.mkdir(parents=True, mode=0o700, exist_ok=True)
         return place
@@ -425,7 +426,8 @@ def freeze(checkout, deadline):
                 index = directory / "index"
                 before = os.stat(index).st_mtime
                 os.utime(index, (before + 3600, before + 3600))
-                changed = {*run("diff-files", "-z", "--name-only").split(b"\0"), *(row[2:] for row in rows if row[:2] == b"? ")}
+                # Without --ignore-submodules, Git would start another one in each submodule, with the settings there.
+                changed = {*run("diff-files", "--ignore-submodules=dirty", "-z", "--name-only").split(b"\0"), *(row[2:] for row in rows if row[:2] == b"? ")}
                 os.utime(index, (before, before))
                 settled.update(filtered - changed)
                 others += sorted(filtered & changed)
