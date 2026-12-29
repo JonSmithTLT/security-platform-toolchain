@@ -68,9 +68,8 @@ servers' settings, and later visits and the commands of the guides use it. The g
 folder. So do not change `HOME` instead: Claude Code and Codex read their settings from it, and one
 that you start the usual way would not see SPT's servers.
 
-If you did change `HOME` for 1.0, go on with your usual one. Start `init` of the 2.0 pack with `--work` and the folder that
-was your `HOME` then. It finds the servers that run, updates them with their token, ports and index, and keeps the exports
-where they are. The clients of your usual `HOME` then see the servers.
+If you did change `HOME` for 1.0, go back to your usual one, and [move to the new pack](#move-to-a-newer-pack) from
+there. It finds the old setup by its servers, which must run.
 
 This does not move your own code. A container cannot use a project in such a home folder
 either, so keep the folder for `--projects` on a disk of the machine too.
@@ -100,6 +99,10 @@ It moves the images that you already use, and starts them for the same jobs. To 
 documents that agents search, the vulnerability data, and the servers' token, ports, memory limits and entries in
 Claude Code and Codex. Your own changes to files in `~/spt` stay with the old version. Read what changed for scripts and
 sites of your own in [the guide for moving to 2.0](../../MIGRATING-2.0.md).
+
+**If you set up 1.0 with another `HOME`**, run `upgrade` with your usual one. It says which folder it found. The servers
+go on with their token, ports, index and exports, and the clients of your usual `HOME` get them. The files in the other
+folder stay, and `spt-version back` uses them again.
 
 **Before:** let running jobs end, or stop fuzzing with Ctrl+C. The command does not start while one of SPT's images
 runs a job. A campaign with a `--state-dir` goes on later with `--resume`. AFL++ and libFuzzer do that only while the

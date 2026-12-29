@@ -246,7 +246,7 @@ commit_of_pack() {
 # Check, get the repository, and let its setup do the rest. Until the repository is here, only Bash is needed.
 init() {
     local name commit heads absent=() repository=$HOME/spt tools=$HOME/spt-pack
-    local moving
+    local moving place
     moving="Or move to this version, which keeps the old one: bash $(printf %q "$pack/spt-pack.sh") upgrade"
     [[ $(id -u) != 0 ]] || fail "Run this as yourself and not as root."
     for name in docker git python3.12; do
@@ -273,6 +273,14 @@ init() {
     [[ $commit ]] || fail "CONTENTS.md does not name the SPT commit."
     check_once
     if ! git -C "$repository" merge-base --is-ancestor "$commit" HEAD 2> /dev/null; then
+        place=$(docker ps --filter label=com.docker.compose.service=source \
+            --format '{{.Label "com.docker.compose.project.working_dir"}}' 2> /dev/null | sed -n '/\/\.config\/spt-mcp$/p' || true)
+        place=${place%%$'\n'*}
+        # Set up with another HOME. Only upgrade keeps a way back to it.
+        if [[ $place && -w $place/.env && ! -e $HOME/.config/spt-mcp && ! -e $repository && " $* " != *" --work"* &&
+            -f ${place%/.config/spt-mcp}/spt/mcp-servers/setup.py ]]; then
+            fail "The SPT in use was set up with HOME=${place%/.config/spt-mcp}. ${moving/#Or move/Move}. To set up this version without a way back, add --work FOLDER."
+        fi
         [[ ! -e $repository ]] || fail "$repository is not from this version of SPT. Move it away, then run this again. $moving"
         heads=$(git bundle list-heads "$tools/tools/spt.bundle" 2> /dev/null || true)
         if [[ -e $tools/tools && $heads != "$commit "* ]]; then

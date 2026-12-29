@@ -671,3 +671,24 @@ def test_a_release_has_no_vulnerability_data_and_needs_notes(release, tmp_path):
     assert "Write the notes" in release_files(other, tmp_path / "out").stderr
     assert "not the folder of a release" in release_files(other.rename(tmp_path / "spt-testing-1"), tmp_path / "out").stderr
     assert not (tmp_path / "out").exists()
+
+
+def test_init_names_upgrade_if_the_spt_in_use_was_set_up_with_another_home(pack, tmp_path, monkeypatch):
+    """Upgrade keeps a way back to it, and init does not."""
+    other = tmp_path / "other"
+    (other / "spt/mcp-servers").mkdir(parents=True)
+    (other / "spt/mcp-servers/setup.py").touch()
+    (other / ".config/spt-mcp").mkdir(parents=True)
+    (other / ".config/spt-mcp/.env").touch()
+    (tmp_path / "bin").mkdir()
+    for name, text in (("docker", f"echo /somebody/else\necho {other}/.config/spt-mcp"), ("python3.12", "true"), ("git", "exit 1")):
+        (tmp_path / "bin" / name).write_text(f"#!/bin/sh\n{text}\n")
+        (tmp_path / "bin" / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}/bin:{os.environ['PATH']}")
+    (pack / "CONTENTS.md").write_text("SPT commit `abc123`, packed now.\n")
+    testing_pack.checksums(pack)
+    done = receive(pack, "init", "--for", "search")
+    assert done.returncode and f"HOME={other}" in done.stderr and "spt-pack.sh upgrade" in done.stderr
+    assert not (tmp_path / "home/spt").exists()
+    # Whoever names the folder wants it without a way back.
+    assert "HOME=" not in receive(pack, "init", "--for", "search", "--work", other).stderr

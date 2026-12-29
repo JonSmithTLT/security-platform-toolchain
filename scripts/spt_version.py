@@ -32,6 +32,8 @@ DATA = HOME / ".local/share/spt-version"
 COMMAND = HOME / ".local/bin/spt-version"
 SAVED = HOME / ".config/spt/setup.json"
 SERVERS = HOME / ".config/spt-mcp"
+# The one line with the path of SPT's folder, as in mcp-servers/spt_folder.py.
+FOLDER = HOME / ".config/spt/folder"
 REGISTRY = "registry.internal/security-platform"
 # The second name of the images on this machine, and which images SPT gave it to. `spt images --name` writes it.
 SECOND = HOME / ".config/spt/image-name.json"
@@ -322,8 +324,56 @@ def compose(*arguments):
                *arguments, env=env)
 
 
+def other_home():
+    """The home folder that an SPT was set up with, if its servers run and it was another one than now. None otherwise.
+
+    People changed HOME for 1.0 where Docker could not use their own. Clients read their settings from the usual one.
+    """
+    if settings() or os.path.lexists(SERVERS):
+        return None
+    homes = set()
+    for number in run("docker", "container", "ls", "--quiet").split():
+        place = Path(attempt("docker", "container", "inspect", "--format",
+                             '{{index .Config.Labels "com.docker.compose.project.working_dir"}}', number) or "/")
+        # Nobody else can write to yours.
+        if place.parts[-2:] == (".config", SERVERS.name) and os.access(place / ".env", os.W_OK):
+            homes.add(place.parent.parent)
+    if not homes:
+        return None
+    if len(homes) > 1 or ITEMS["spt"].exists() or not (max(homes) / "spt/mcp-servers/setup.py").is_file():
+        raise Problem(f"The servers that run were set up with HOME={' and '.join(map(str, sorted(homes)))}, and this can't move them together with "
+                      f"{ITEMS['spt']}. Nothing was changed. The setup of this pack takes them over and keeps the old files, but has no "
+                      f"command that leads back:\n    bash spt-pack.sh init --work {shlex.quote(str(max(homes)))}\n"
+                      f"If {ITEMS['spt']} is there, move it away first.")
+    return homes.pop()
+
+
+@contextlib.contextmanager
+def taken_over(home):
+    """Let an SPT of another home folder be the one of this one too, with links. They go away if the move does not begin."""
+    made = []
+    try:
+        if home:
+            saved = home / ".config/spt/setup.json"
+            for live in (*ITEMS.values(), SERVERS):
+                there = home / live.relative_to(HOME)
+                if there.exists() and not os.path.lexists(live):
+                    live.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    live.symlink_to(there)
+                    made.append(live)
+            if saved.is_file() and not SAVED.exists():
+                write(SAVED, saved.read_text(encoding="utf-8"))
+                made.append(SAVED)
+        yield made
+    finally:
+        for path in made:
+            path.unlink(missing_ok=True)
+
+
 def known_to_a_client():
     """Whether Claude Code or Codex has the servers. A setup can have left them out on purpose."""
+    if SERVERS.is_symlink() and SERVERS.resolve().parts[-2:] == (".config", SERVERS.name):
+        return True  # Taken over from another home folder, and the clients read this one.
     claude = os.environ.get("CLAUDE_CONFIG_DIR")
     for path in (Path(claude or HOME / ".claude") / ".config.json", Path(claude or HOME) / ".claude.json",
                  Path(os.environ.get("CODEX_HOME") or HOME / ".codex") / "config.toml"):
@@ -932,33 +982,42 @@ def fits(pack, plan):
     return needed
 
 
-def movable(active):
+def movable(active, home):
     """The folders of a version must be plain ones that a rename can move, without anything of yours in them."""
     now = settings() or {}
     for item, live in ITEMS.items():
         if live.exists() and (DATA / active / item).exists():
             raise Problem(f"{active} seems to be in use, but its folder {DATA / active / item} is kept apart, and {live} is there too. "
                           f"Nothing was changed. Look at both with git log. If {live} is from another version, move the older one of them away.")
-        if live.is_symlink():
+        # The links of taken_over() are fine: a rename moves the link.
+        if live.is_symlink() and not (home and live.resolve() == (Path(home) / live.relative_to(HOME)).resolve()):
             raise Problem(f"{live} is a link. Put the folder itself there, then run this again.")
-        if live.exists() and live.stat().st_dev != DATA.stat().st_dev:
+        if live.exists() and live.lstat().st_dev != DATA.stat().st_dev:
             raise Problem(f"{live} is on another disk than {DATA}, so it can't be moved there in one step.")
         for name in ("SPT_PROJECTS", "SPT_EXPORTS", "SPT_DOCUMENTS"):
-            if now.get(name) and Path(now[name]).is_relative_to(live):
+            if now.get(name) and Path(now[name]).is_relative_to(live.resolve()):
                 raise Problem(f"The servers read {now[name]}, which is inside {live}. Move that folder out, and run "
                               "mcp-servers/setup.py with its new place first.")
 
 
 def upgrade(pack, yes):
-    now = state()
     unfinished()
+    home = other_home()
+    with taken_over(home) as taken:
+        upgrade_here(pack, yes, home, taken)
+
+
+def upgrade_here(pack, yes, home, taken):
+    now = state()
     plan = look(pack, now)
     active, target, found = plan["active"], plan["target"], plan["found"]
-    movable(active)
+    movable(active, home or now.get("home"))
     no_jobs(found)
     can_start(active, ITEMS["spt"])
     needed = fits(pack, plan)
     say(f"MOVE FROM {active} TO {target}", "1")
+    if home:
+        say(f"  From      {home}, which was HOME when {active} was set up. Its files stay there, and from now on SPT is used from {HOME}")
     say(f"  Images    {', '.join(plan['names'])}")
     say(f"  Space     about {needed / 1e9:.0f} GB more for Docker, until you remove {active}")
     if now_set := settings():
@@ -1023,6 +1082,14 @@ def upgrade(pack, yes):
     now["active"] = active
     save(now)
     no_jobs(found)
+    if home and not FOLDER.exists():
+        # The new exports and results go where Docker can use the disk.
+        write(FOLDER, f"{home / 'spt-data'}\n")
+    # From here on `back` and `finish` need the links, and the next upgrade has to know them.
+    if home:
+        now["home"] = str(home)
+        save(now)
+    taken.clear()
     say(f"\nSWITCHING TO {target}", "1")
     carry_out(target, active, now, asked)
     say(f"\n{target} is in use", "32")
