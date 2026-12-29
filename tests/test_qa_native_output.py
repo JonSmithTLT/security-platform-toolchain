@@ -359,6 +359,61 @@ def test_the_numbers_of_libfuzzer_are_read_from_its_log():
     assert qa_tools._libfuzzer_details("nothing yet") == {}
 
 
+def test_the_size_of_the_program_comes_from_the_engine_if_it_knows_it(tmp_path):
+    stats = tmp_path / "fuzzer_stats"
+    stats.write_text(AFL_STATS.replace("total_edges       : 65536", "total_edges       : 1835"), encoding="utf-8")
+    assert qa_tools._afl_details(stats)["edges_total"] == 1835
+    for text in ("1 modules   (1666 inline 8-bit counters): 1666 [0x5a, 0x5b), ", "2 modules   (1666 inline 8-bit counters): 1600 [0x5a, 0x5b), 66 [1, 2), "):
+        assert qa_tools._libfuzzer_details(f"INFO: Seed: 1\nINFO: Loaded {text}\nINFO: Loaded 1 PC tables (9 PCs): 9 [1,2), \n") == {"edges_total": 1666}
+    # GCC's plugin leaves no number, so its stores are counted. The C library has the same ones, but not the map.
+    built, other, shorter = tmp_path / "built", tmp_path / "libc.so.6", tmp_path / "empty"
+    stores = b"\x64\xc7\x04\x25" + b"\x64\x41\xc7\x00" + b"\x64\x89\x0a" + b"\x64\x89\x04\x25" + b"\x64\x8b\x12"
+    built.write_bytes(b"\x7fELF" + b"__afl_area_ptr\0" + stores * 10)
+    other.write_bytes(b"\x7fELF" + stores * 10)
+    shorter.write_bytes(b"")
+    assert qa_tools.gcc_block_count([built, other, shorter, tmp_path / "missing"]) == 30
+
+
+@pytest.mark.parametrize("found, total, runs, seconds, few", [
+    (8, 1514, 1_000_000, 60, True),
+    (50, 1514, 1_000_000, 60, True), (51, 20_000, 1_000_000, 60, False),  # it got into the program
+    (11, 11, 1_000_000, 60, False), (2, 16, 1_000_000, 60, False), (8, 160, 1_000_000, 60, False),  # a small program
+    (8, 1514, 9_999, 60, False), (8, 1514, 1_000_000, 9, False),  # it can still be on its way
+    (8, 1514, 1_000, 300, True), (8, 1514, 999, 3000, False)])  # a slow program
+def test_a_campaign_that_gets_nowhere_is_told_from_a_small_program(found, total, runs, seconds, few):
+    assert qa_tools.with_few_edges({"edges_found": found, "edges_total": total}, runs, seconds)["few_edges"] is few
+
+
+def test_a_campaign_of_unknown_size_is_not_judged():
+    for known in ({"edges_found": 8}, {"edges_total": 1514}, {}):
+        assert qa_tools.with_few_edges(known, 1_000_000, 60) == known
+    # A crash at the first checks also stops the way, and it is told anyway.
+    assert not qa_tools.with_few_edges({"edges_found": 8, "edges_total": 1514}, 1_000_000, 60, crashed=True)["few_edges"]
+    # At its end, a short one is judged too.
+    assert qa_tools.with_few_edges({"edges_found": 8, "edges_total": 1514}, 1_000_000, 5, last=True)["few_edges"]
+
+
+def test_the_lines_say_once_that_a_campaign_gets_nowhere(capsys):
+    table = qa_tools.Progress()
+    fields = {"state": "running", "exec_count": 1_000_000, "edges_found": 8, "edges_total": 1514}
+    for elapsed, few in ((5.0, False), (10.0, True), (15.0, True)):
+        table.show({**fields, "elapsed_seconds": elapsed, "few_edges": few})
+    told = [line for line in capsys.readouterr().err.splitlines() if "almost nowhere" in line]
+    assert len(told) == 1 and "1,000,000 runs reached 8 edges" in told[0] and "about 1,514" in told[0] and "--corpus" in told[0]
+
+
+def test_a_job_that_gets_nowhere_says_so_in_every_result(tmp_path, job):  # noqa: F811
+    log = ("INFO: Loaded 1 modules   (1666 inline 8-bit counters): 1666 [0x5a, 0x5b), \n"
+           "#50000\tDONE   cov: 9 ft: 9 corp: 1/1b lim: 4 exec/s: 25000 rss: 30Mb\nDone 50000 runs in 2 second(s)\n")
+    target = _fuzzer(tmp_path, "T", log.encode(), extra="exit 0")
+    _code, out, _result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "90", "--allow-default-seed")
+    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    assert any(gap["code"] == "LIMITATION" and "almost nowhere" in gap["message"] for gap in report["gaps"])
+    assert jobs.beat(out / "heartbeat.json")["few_edges"] is True
+    summary = (out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
+    assert "almost nowhere" in summary and "9 of about 1,666" in summary
+
+
 def test_the_table_shows_what_the_engine_knows(capsys):
     beats = qa_tools.HeartbeatWriter(None, {}, progress=qa_tools.Progress())
     beats.emit(state="running", elapsed_seconds=5.0, exec_count=1234567, crash_count=3, hang_count=0, execs_per_second=244.7,
