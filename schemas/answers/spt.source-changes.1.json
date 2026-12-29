@@ -29,7 +29,7 @@
         },
         "ref": {
           "type": "string",
-          "description": "The branch or tag that was asked for"
+          "description": "The branch or tag that was read"
         },
         "uncommitted": {
           "type": "integer",
@@ -50,6 +50,10 @@
         "left_out_total": {
           "type": "integer",
           "minimum": 0
+        },
+        "edits_not_read": {
+          "type": "string",
+          "description": "Why uncommitted edits are not in the answer"
         }
       }
     },
@@ -64,7 +68,7 @@
         },
         "ref": {
           "type": "string",
-          "description": "The branch or tag that was asked for"
+          "description": "The branch or tag that was read"
         },
         "uncommitted": {
           "type": "integer",
@@ -85,6 +89,10 @@
         "left_out_total": {
           "type": "integer",
           "minimum": 0
+        },
+        "edits_not_read": {
+          "type": "string",
+          "description": "Why uncommitted edits are not in the answer"
         }
       }
     },

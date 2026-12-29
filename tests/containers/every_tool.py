@@ -278,7 +278,8 @@ async def source(client, http, commits, url, token):
     await large_trace(ask, commits[2])
 
     async def trace(**arguments):
-        return await ask("trace_source", **gauge, **arguments)
+        # What is committed, without the draft that calls one of these functions too.
+        return await ask("trace_source", **gauge, **{"commit": "HEAD", **arguments})
 
     def told(site):
         return site["at"], site["function"], site["kind"], site["code"], [(row["text"], row["line"]) for row in site.get("when", ())]
@@ -333,12 +334,17 @@ async def source(client, http, commits, url, token):
     # A branch by its name, and the files as they are now. Each answer says which one it read, and no other one shows in it.
     assert {row["branch"] for row in listed["repositories"][0]["branches"]} == {"main", "topic/louder"}, listed
     main = listed["repositories"][0]["commit"]
-    for commit, name, place, text in (("topic/louder", "louder_report", ("src/gauge.c", 26), "refs/heads/topic/louder"),
-                                      ("uncommitted", "draft_report", ("src/draft.c", 2), f"1 uncommitted file on {main[:12]}")):
+    for commit, name, place, text in (("topic/louder", "louder_report", ("src/gauge.c", 26), "(topic/louder)"),
+                                      ("uncommitted", "draft_report", ("src/draft.c", 2), f"main, with 1 uncommitted file on {main[:12]}")):
         found, note = await find(**gauge, query="[a-z]+_report\\(void", mode="regex", commit=commit)
         assert [row[:2] for row in found] == sorted([place, ("src/gauge.c", 19)]) and text in note, (found, note)
         found = await trace(function="readSensorValue@src/gauge.c", commit=commit)
         assert sorted(row["function"] for row in found["callers"]) == sorted([name, "station_report"]), found
+    # An agent that was told nothing gets the files in front of it.
+    found, note = await find(**gauge, query="draft_report")
+    assert [row[:2] for row in found] == [("src/draft.c", 2)] and "main, with 1 uncommitted file" in note, note
+    found = await ask("trace_source", **gauge, function="readSensorValue@src/gauge.c")
+    assert (sorted(row["function"] for row in found["callers"]), found["source"]["uncommitted"]) == (["draft_report", "station_report"], 1), found
     found = await ask("source_history", **gauge, at="src/gauge.c:28", commit="topic/louder")
     assert [change["title"] for change in found["changes"]] == ["louder"] and found["source"]["ref"] == "refs/heads/topic/louder", found
     told_ = lambda part: (part["change"], part["name"], part["at"], [caller["function"] for caller in part["callers"]])  # noqa: E731
@@ -375,7 +381,7 @@ async def source(client, http, commits, url, token):
     assert await http("/v1/list_repositories", {}) == listed
     assert await http("/v1/trace_source", following) == after
     assert await http("/v1/source_history", past) == first
-    rows, where = [], {**gauge, "query": "lost", "limit": 4}
+    rows, where = [], {**gauge, "query": "lost", "limit": 4, "commit": after["source"]["commit"]}
     for offset in (0, 4):
         page = await http("/v1/search_source", {**where, "offset": offset})
         assert page["total"] == 6 and page["source"] == after["source"] and page["coverage"]["skipped"]["binary"] == 1, page
@@ -450,12 +456,14 @@ async def search(client, http, url, token):
 
     # A branch and the files as they are now, without the other ones. A reference to a record keeps its version.
     for commit, name, place in (("topic/louder", "louder_report", ("src/gauge.c", 26)), ("uncommitted", "draft_report", ("src/draft.c", 2))):
-        assert not await hits(name, kind="source"), name
+        # Without commit it is the files as they are now, whether somebody knows about that or not.
+        assert bool(await hits(name, kind="source_function")) == (commit == "uncommitted"), name
         found = await ask("search", query="report", kind="source_function", collection="gauge", commit=commit, limit=50)
         assert {(hit["name"], hit["path"], hit["line"]) for hit in found["hits"]} == {(name, *place), ("station_report", "src/gauge.c", 19)}, found
         version, = {hit["commit"] for hit in found["hits"]}
-        assert found["version"]["commit"] == version and (found["version"].get("ref"), found["version"].get("uncommitted")) == (
-            ("refs/heads/topic/louder", None) if commit != "uncommitted" else (None, 1)), found
+        told, = found["versions"]
+        assert told["commit"] == version and (told["ref"], told.get("uncommitted")) == (
+            ("refs/heads/topic/louder", None) if commit != "uncommitted" else ("refs/heads/main", 1)), found
         reference, = [hit["evidence"] for hit in found["hits"] if hit["name"] == name]
         opened = await ask("get_evidence", evidence=reference)
         assert f"@{version}#" in reference and opened["record"]["text"][0] == f"int {name}(void)", opened

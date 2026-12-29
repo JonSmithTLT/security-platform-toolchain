@@ -284,13 +284,13 @@ def broken(path, error, code="INDEX_UNAVAILABLE"):
 
 
 @contextlib.contextmanager
-def opened(path, *, write=False):
+def opened(path, *, write=False, patience=WRITE_SECONDS):
     path = Path(path)
     require(write or path.is_file(), "INDEX_UNAVAILABLE")
     db = None
     try:
         # A reader also needs write access to the folder, for the lock file of SQLite's write-ahead log.
-        db = sqlite3.connect(path, timeout=WRITE_SECONDS if write else 5, isolation_level=None)
+        db = sqlite3.connect(path, timeout=patience if write else 5, isolation_level=None)
         if write:
             path.chmod(0o600)
             db.execute("PRAGMA journal_mode = WAL")
@@ -856,12 +856,13 @@ def version_name(name, label):
     return f"{name}@{label}"      # No repository has this sign in its name.
 
 
-def add_version(path, name, label, details, listed, others, read, peek, progress=lambda done: None):
+def add_version(path, name, label, details, listed, others, read, peek, progress=lambda done: None, most=None, patience=WRITE_SECONDS):
     """Add or update one version of a repository that is in the index. Only the files that differ from it are read and kept.
 
     `listed`, `others`, `read` and `peek` are those of add_files(). `label` is what the version is called: the next commit of the same
-    branch takes the place of this one."""
-    with opened(path, write=True) as db, transaction(db):
+    branch takes the place of this one. With more than `most` files to read, or if another import takes longer than `patience`, nothing changes
+    and there is a problem."""
+    with opened(path, write=True, patience=patience) as db, transaction(db):
         base = db.execute("SELECT id, manifest FROM program WHERE name = ? AND type = 'repository'", (name,)).fetchone()
         require(base, "COLLECTION_UNKNOWN")
         old = db.execute("SELECT id, details FROM program WHERE name = ?", (version_name(name, label),)).fetchone()
@@ -883,6 +884,7 @@ def add_version(path, name, label, details, listed, others, read, peek, progress
             (len(name) + 1, f"{name}@"))} if new else {}
         shared = [known[place, wanted[place]] for place in new if (place, wanted[place]) in known]
         new = [place for place in new if (place, wanted[place]) not in known]
+        require(most is None or len(new) <= most, "VERSION_NOT_INDEXED")
         for done, (place, raw) in enumerate(read(new)):
             progress(done)
             _add_file(db, base[0], name, place, wanted[place], raw, False, version)
@@ -910,44 +912,45 @@ def require_version(path, name, commit):
         require(any((row := json.loads(text))["collection"] == name and row["state"] == [commit, base[0]] for text, in rows), "VERSION_NOT_INDEXED")
 
 
-def seen(db, version=None):
-    """Hide from this connection the records of all versions but one. `version` is (repository, commit), or None for what is checked out.
+def seen(db, versions=()):
+    """Hide from this connection the records of all versions but these, as (repository, commit), one for each repository. The others are as they
+    were checked out when they were indexed.
 
     A name without a schema finds a temporary view first, so whatever asks for records from now on gets only those of one version."""
     if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'has'").fetchone() is None:
-        require(version is None, "VERSION_NOT_INDEXED")
-        return None
+        require(not versions, "VERSION_NOT_INDEXED")
+        return
     others = [number for number, in db.execute("SELECT id FROM program WHERE type = ?", (VERSION_TYPE,))]
-    require(others or version is None, "VERSION_NOT_INDEXED")
+    require(others or not versions, "VERSION_NOT_INDEXED")
     if not others:
-        return None
+        return
     db.execute("PRAGMA query_only = OFF")      # For views that only this connection has.
-    mine, details = None, {}
-    if version is not None:
+    mine = []
+    for version in versions:
         base = db.execute("SELECT id, manifest, details FROM program WHERE name = ? AND type = 'repository'", version[:1]).fetchone()
         rows = db.execute("SELECT id, details FROM program WHERE type = ? AND manifest = ?", (VERSION_TYPE, version[1])).fetchall()
         # What is checked out can have changed since. Then the two parts do not belong together.
         rows = [(number, row) for number, text in rows if base and (row := json.loads(text))["state"] == [version[1], base[1]] and row["collection"] == version[0]]
         require(rows, "VERSION_NOT_INDEXED")
-        mine, details = rows[0]
-        details = {**json.loads(base[2]), **{key: value for key, value in details.items() if key != "state"}}
-    this, place = (mine, base[0]) if mine is not None else (-1, -1)
+        number, details = rows[0]
+        mine.append((number, base[0], json.dumps({**json.loads(base[2]), **{key: value for key, value in details.items() if key != "state"}})))
+    these = f"({', '.join(str(row[0]) for row in mine)})"
 
     def visible(file):
         """Whether a file belongs to this version. One without an entry in `has` is of a repository as it is checked out."""
-        return (f"CASE WHEN EXISTS (SELECT 1 FROM main.has WHERE file = {file}) THEN EXISTS (SELECT 1 FROM main.has WHERE file = {file} AND version = {this}) "
-                f"ELSE NOT EXISTS (SELECT 1 FROM main.hides WHERE version = {this} AND file = {file}) END")
+        return (f"CASE WHEN EXISTS (SELECT 1 FROM main.has WHERE file = {file}) THEN EXISTS (SELECT 1 FROM main.has WHERE file = {file} AND version IN {these}) "
+                f"ELSE NOT EXISTS (SELECT 1 FROM main.hides WHERE version IN {these} AND file = {file}) END")
 
     db.execute(f"CREATE TEMP VIEW record AS SELECT * FROM main.record r WHERE r.file IS NULL OR {visible('r.file')}")
-    shown = "'" + json.dumps(details).replace("'", "''") + "'" if mine is not None else "details"
+    shown = "CASE id " + " ".join(f"WHEN {base} THEN '" + details.replace("'", "''") + "'" for _, base, details in mine) + " ELSE details END" if mine else "details"
     db.execute("CREATE TEMP VIEW program AS SELECT id, name, type, revision, created, manifest, "
-               f"CASE id WHEN {place} THEN {shown} ELSE details END AS details FROM main.program WHERE type != '{VERSION_TYPE}'")
-    db.execute(f"CREATE TEMP VIEW file AS SELECT f.id AS id, CASE WHEN EXISTS (SELECT 1 FROM main.has WHERE file = f.id) THEN {place} ELSE f.program END AS program, "
+               f"{shown} AS details FROM main.program WHERE type != '{VERSION_TYPE}'")
+    db.execute(f"CREATE TEMP VIEW file AS SELECT f.id AS id, COALESCE((SELECT o.program FROM own o JOIN main.has h ON h.version = o.version WHERE h.file = f.id), f.program) AS program, "
                f"f.path AS path, f.digest AS digest, f.problem AS problem FROM main.file f WHERE {visible('f.id')}")
-    db.execute(f"CREATE TEMP VIEW unseen AS SELECT place FROM main.hides_unread WHERE version = {this}")
-    db.execute(f"CREATE TEMP TABLE own AS SELECT {this} AS version, {place} AS program")
+    db.execute(f"CREATE TEMP VIEW unseen AS SELECT place FROM main.hides_unread WHERE version IN {these}")
+    db.execute("CREATE TEMP TABLE own (version INTEGER PRIMARY KEY, program INTEGER)")
+    db.executemany("INSERT INTO own VALUES (?, ?)", [row[:2] for row in mine])
     db.execute("PRAGMA query_only = ON")
-    return mine
 
 
 def remove(path, name):
@@ -1105,7 +1108,7 @@ def _in_unread(db, terms, program, found, lost):
         return None
     owner, hidden = "unread.program", ""
     if db.execute("SELECT 1 FROM sqlite_temp_master WHERE name = 'own'").fetchone():
-        owner = "CASE unread.program WHEN (SELECT version FROM own) THEN (SELECT program FROM own) ELSE unread.program END"
+        owner = "COALESCE((SELECT o.program FROM own o WHERE o.version = unread.program), unread.program)"
         hidden = " AND unread.rowid NOT IN (SELECT place FROM unseen)"
     where, values = ("", ()) if program is None else (f" AND {owner} = ?", (program,))
     asked = [("unread MATCH ?", " AND ".join(expression for _, expression, _ in terms), "the words")]
@@ -1149,7 +1152,7 @@ def _deadline(db, seconds):
     db.set_progress_handler(lambda: time.monotonic() > end, 20_000)
 
 
-def search(path, query, *, collection=None, kind=None, field=None, limit=10, cursor=None, version=None):
+def search(path, query, *, collection=None, kind=None, field=None, limit=10, cursor=None, versions=()):
     """Find records, best first. Every word must match. If no record has them all, any word may match."""
     terms = _terms(query)
     require(kind in (None, *GROUPS) and field in (None, *FIELDS) and type(limit) is int and 1 <= limit <= MAX_LIMIT,
@@ -1157,10 +1160,10 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
     with opened(path) as db:
         _deadline(db, SEARCH_SECONDS)
         db.execute("BEGIN")   # One state for the whole search.
-        seen(db, version)
+        seen(db, versions)
         generation, identity = db.execute("SELECT generation, identity FROM state").fetchone()
         # A cursor counts hits, so it means nothing for another question or another index.
-        question = hashlib.sha256(json.dumps([identity, query, collection, kind, field, *([version] if version else [])]).encode()).hexdigest()[:12]
+        question = hashlib.sha256(json.dumps([identity, query, collection, kind, field, *([versions] if versions else [])]).encode()).hexdigest()[:12]
         offset, ways = 0, [("all_words", " AND "), ("any_word", " OR ")]
         if cursor is not None:
             match = re.fullmatch(r"([0-9]{1,12})-(all|any)-([0-9]{1,5})-([0-9a-f]{12})", cursor) if isinstance(cursor, str) else None
@@ -1318,7 +1321,7 @@ def _brief(parts):
     return short
 
 
-def evidence(path, reference, *, field=None, offset=0, brief=False, version=None):
+def evidence(path, reference, *, field=None, offset=0, brief=False, versions=()):
     """Open one record. Long fields are named in omitted, and can be read one at a time.
 
     brief keeps to the code, the names of what calls and is called, the strings and the links, and names the rest in omitted."""
@@ -1328,7 +1331,7 @@ def evidence(path, reference, *, field=None, offset=0, brief=False, version=None
     first = bytes.fromhex(match[2])
     with opened(path) as db:
         db.execute("BEGIN")
-        seen(db, version)
+        seen(db, versions)
         row = db.execute(
             "SELECT p.details, r.body, r.digest, r.id, p.id FROM record r JOIN program p ON p.id = r.program "
             "WHERE p.name = ? AND r.digest >= ? AND r.digest <= ?",

@@ -8,6 +8,7 @@ the same functions, and start an import, with a JSON POST.
 
 import argparse
 import asyncio
+import concurrent.futures
 import contextlib
 import json
 import os
@@ -29,6 +30,9 @@ STUCK_SECONDS = 4 * search_index.SEARCH_SECONDS
 RESTART_SECONDS = 5
 # An indexing process that neither worked nor looked at the folders for this long is stuck.
 FROZEN_SECONDS, LOOK_SECONDS = 120, 10
+# A search without commit is about the files as they are now. It looks for edits this long, in so many repositories at once, and reads up to
+# so many files for them. A branch switch can change more: then the process that fills the index does it.
+NOW_SECONDS, NOW_WORKERS, NOW_FILES = 5, 4, 200
 # A folder that does not answer for this long is a problem of its own.
 SILENT_SECONDS = 30
 # How long a search waits for a look at what cannot be indexed, and how long it uses that look again.
@@ -46,6 +50,7 @@ DESCRIPTIONS = {
     SEARCH: (
         "Find a function, type, string, number, address or topic in Ghidra programs, source and documents at once, and see what "
         "belongs together: links lead from a decompiled function to its source and to documents that name it, and back. "
+        "Repositories are searched as their files are now, with uncommitted edits, or with commit in another branch. "
         "Use it for programs without source, and to get from one side to the other. For plain text in a checkout, rg or "
         "search_source is quicker. Every word must match; matched is any_word when no record has them all, and nearly counts others that lack one. "
         "Status unknown means that nothing was found but something could not be searched: gaps says what, so do not report that it is not there. "
@@ -75,8 +80,8 @@ INPUTS = {
         "query": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY, "description": "A final * matches any ending."},
         "collection": {"type": "string", "minLength": 1, "maxLength": 1000,
                        "description": "One from collection_status, or a part of its name that only one has. Omit for all."},
-        "commit": dict(source_http.REVISION, description="Search this version of the repository in collection: a branch such as feature/x or origin/x, a tag, a "
-                                                         "commit ID, or uncommitted for the files as they are now, with edits. Omit for the commit checked out now."),
+        "commit": dict(source_http.REVISION, description="Omit for the files as they are now, with uncommitted edits. Or a branch such as feature/x or origin/x, a tag or a commit ID of "
+                                                         "the repository in collection. If you work in a git worktree, give its branch."),
         "kind": {"enum": list(GROUPS), "description": "program, source and document stand for everything from that side."},
         "field": {"enum": list(FIELDS), "description": "Look only here. string: used strings. number: constants. "
                                                        "code: decompiled C, source lines or the text of a document."},
@@ -141,45 +146,83 @@ class Service:
         name, checkout = found[0], Path(self._projects) / found[0]
         try:
             version = source_version.resolve(checkout, commit)
+            require(not version.missed, "SEARCH_BUSY")
         except source_git.SourceError as exc:
             if isinstance(exc, source_version.Changing):
                 raise Problem("SEARCH_BUSY", text=exc.detail) from None
             raise Problem("VERSION_UNKNOWN", **({"text": exc.detail} if getattr(exc, "detail", None) else {})) from None
-        label = version.ref or (source_version.UNCOMMITTED if version.on else version.commit)
+        self._bring(name, version)
+        return name, version
+
+    def _bring(self, name, version, **limits):
+        """See that the index has this version."""
+        # What somebody works on in a branch stays beside the branch as it is committed.
+        label = f"{version.ref or ''}+{source_version.UNCOMMITTED}" if version.on else version.ref or version.commit
         try:
             search_index.require_version(self._index, name, version.commit)
         except Problem as exc:
             if exc.code != "VERSION_NOT_INDEXED":
                 raise
-            source = search_files.Repository(checkout, name, version.commit)
+            source = search_files.Repository(Path(self._projects) / name, name, version.commit)
             listed, details = source.list()
-            details |= version.told()
-            search_index.add_version(self._index, name, label, details, listed, source.others, source.read, source.peek)
-        return name, version
+            search_index.add_version(self._index, name, label, details | version.told(), listed, source.others, source.read, source.peek, **limits)
+
+    def _now(self, collection=None):
+        """The files as they are now, of each repository that a question is about: its versions that differ from what the index has of it,
+        and why others could not be had."""
+        if self._projects is None:
+            return {}, {}
+        rows = {row["collection"]: row.get("commit") for row in search_index.collections(self._index) if row["type"] == "repository"}
+        names = [collection] if collection in rows else [name for name in rows if collection is None or str(collection).lower() in name.lower()]
+        end, found, late = time.monotonic() + NOW_SECONDS, {}, {}
+
+        def look(name):
+            require(time.monotonic() < end, "SEARCH_BUSY")
+            return source_version.current(Path(self._projects) / name, end)
+        with concurrent.futures.ThreadPoolExecutor(NOW_WORKERS) as pool:
+            for name, asked in {name: pool.submit(look, name) for name in names}.items():
+                try:
+                    version = asked.result()
+                    if version.missed:
+                        late[name] = version.missed
+                    if version.commit != rows[name]:
+                        self._bring(name, version, most=NOW_FILES, patience=1)
+                        found[name] = version
+                except (Problem, source_git.SourceError, subprocess.TimeoutExpired, OSError) as exc:
+                    if str(exc) not in ("REPOSITORY_UNAVAILABLE", "COMMIT_UNAVAILABLE"):   # Of these, the list of collections tells.
+                        late[name] = {"VERSION_NOT_INDEXED": "very many files changed", "INDEX_BUSY": "the index is being filled"}.get(str(exc), "looking for them took too long")
+        return found, late
 
     def _evidence(self, evidence, brief=False, **options):
         # An evidence of another version has its commit after the name.
         if match := re.fullmatch(rf"(.+)@({source_version.COMMIT})(#[0-9a-f]{{16}})", evidence):
-            found = search_index.evidence(self._index, match[1] + match[3], brief=brief, version=(match[1], match[2]), **options)
+            found = search_index.evidence(self._index, match[1] + match[3], brief=brief, versions=[(match[1], match[2])], **options)
             return program_search.opened(_marked(found, match[1], match[2]), {"evidence": evidence, **options})
-        return program_search.opened(search_index.evidence(self._index, evidence, brief=brief, **options),
-                                     {"evidence": evidence, **options})
+        # Links lead to the source as it is now. A record of a repository itself stays the one that a search found.
+        now = {} if evidence.partition("#")[0] in source_http.names(self._projects or os.devnull) else self._now()[0]
+        found = search_index.evidence(self._index, evidence, brief=brief, versions=[(name, version.commit) for name, version in now.items()], **options)
+        for name, version in now.items():
+            found = _marked(found, name, version.commit)
+        return program_search.opened(found, {"evidence": evidence, **options})
 
     def _search(self, brief=False, **asked):
-        version = None
-        if commit := asked.pop("commit", None):
+        commit, late = asked.pop("commit", None), {}
+        if commit:
             name, version = self._version(asked.get("collection"), commit)
-            asked["collection"] = name
+            asked["collection"], versions = name, {name: version}
+        else:
+            versions, late = self._now(asked.get("collection"))
         found = self._folders.result
         if not isinstance(found, dict) or time.monotonic() - self._folders.ended > FOLDERS_OLD:
             found = {"folders_unknown": True}
-        if version is None:
-            return program_search.search(self._index, asked, brief=brief, folders=found, **self._problems())
-        reply = program_search.search(self._index, asked, brief=brief, folders=found, version=(name, version.commit), **self._problems())
-        if reply["data"] is not None:
-            reply["data"] = {"version": {"repository": name, "commit": version.commit, **version.told()}, **_marked(reply["data"], name, version.commit)}
-        if reply["next"] is not None:
-            reply["next"]["commit"] = version.commit
+        reply = program_search.search(self._index, asked, brief=brief, folders=found, versions=[(name, version.commit) for name, version in versions.items()],
+                                      late=late, **self._problems())
+        if reply["data"] is not None and versions:
+            for name, version in versions.items():
+                reply["data"] = _marked(reply["data"], name, version.commit)
+            reply["data"]["versions"] = [{"repository": name, "commit": version.commit, **version.told()} for name, version in versions.items()]
+        if reply["next"] is not None and asked.get("collection") in versions:
+            reply["next"]["commit"] = versions[asked["collection"]].commit
         return reply
 
     def _problems(self):

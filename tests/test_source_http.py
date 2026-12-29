@@ -195,7 +195,7 @@ def test_trace_uses_the_commit_checked_out_now(projects, tmp_path):
     # Only the person who runs the server may name a compile database.
     reply = source_http.search(tmp_path, dict(query, compile_commands="/etc/passwd"), "trace_source")
     assert reply["error"]["code"] == "INVALID_ARGUMENTS"
-    assert "commit checked out now" in source_http.TRACE_DESCRIPTION
+    assert "files as they are now" in source_http.TRACE_DESCRIPTION
 
 
 def test_the_schema_accepts_any_repository_and_commit():
@@ -295,7 +295,7 @@ def test_several_clients_over_http(projects, tmp_path):
         for replies in asyncio.run(main()):
             for reply in replies:
                 found, note = lines(reply)
-                assert len(found) == 2 and note == f"meter at {commit}. 2 lines."
+                assert len(found) == 2 and note == f"meter at {commit} (main, nothing uncommitted). 2 lines."
     finally:
         process.terminate()
         _, errors = process.communicate(timeout=20)
@@ -554,7 +554,7 @@ def test_a_program_gets_a_list_and_a_trace(projects, tmp_path):
     # Two files have it. That is an answer with choices, and no failure of the server.
     assert (status, reply["error"]["code"], len(reply["data"]["candidates"])) == (200, "NAME_AMBIGUOUS", 2)
     _, reply = ask(root, "trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
-    assert reply["data"]["source"] == {"repository": "meter", "commit": second} and reply["data"]["calls"]
+    assert reply["data"]["source"] == {"repository": "meter", "commit": second, "ref": "refs/heads/main", "uncommitted": 0, "on": second} and reply["data"]["calls"]
     _, reply = ask(root, "trace_source", {"repository": "meter", "name": "nothing_here"})
     assert reply["status"] == "unknown" and reply["gaps"]
     status, reply = ask(root, "trace_source", {"repository": "meter", "name": "x"}, lambda _: {"status": "ok", "result": str(root), "error": None})

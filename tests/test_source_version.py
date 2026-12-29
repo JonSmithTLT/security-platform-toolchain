@@ -2,13 +2,14 @@
 
 import asyncio
 import shutil
+import re
 import subprocess
 import threading
 import time
 
 import pytest
 
-from commands import answer, mcp_http, search_files, search_index, search_jobs, source_git, source_http, source_version
+from commands import answer, mcp_http, search_files, search_http, search_index, search_jobs, source_git, source_http, source_version
 from containers.source_sample import git
 from tests import answers
 
@@ -68,7 +69,7 @@ def test_every_tool_takes_the_name_of_a_branch_and_says_which_commit_it_was(proj
     assert reply["data"]["source"] == {"repository": "demo", "commit": tip, "ref": "refs/heads/topic/one"}
     assert ask(projects, "search_source", query="fresh")["status"] == answer.EMPTY
     assert ask(projects, "search_source", query="other", commit=tip[:9])["status"] == answer.EMPTY
-    assert text(projects, query="fresh", commit="topic/one") == (True, f"a.c:3:int fresh(void) {{ return user(3); }}\n[demo at {tip} (refs/heads/topic/one). 1 line.]")
+    assert text(projects, query="fresh", commit="topic/one") == (True, f"a.c:3:int fresh(void) {{ return user(3); }}\n[demo at {tip} (topic/one). 1 line.]")
     trace = ask(projects, "trace_source", function="fresh", commit="topic/one")
     assert trace["data"]["function"]["file"] == "a.c" and trace["data"]["source"]["commit"] == tip
     assert ask(projects, "source_history", at="a.c:3", commit="topic/one")["data"]["changes"][0]["title"] == "topic"
@@ -126,12 +127,12 @@ def test_uncommitted_files_are_read_and_nothing_in_the_checkout_changes(projects
     assert state(repo) == before
     # The same files have the same ID, so what was read of them is of use again.
     assert ask(projects, "search_source", query="edited", commit="uncommitted")["data"]["source"] == source
-    assert "(4 uncommitted files on " in text(projects, query="edited", commit="uncommitted")[1]
+    assert "(main, with 4 uncommitted files on " in text(projects, query="edited", commit="uncommitted")[1]
 
 
 def test_without_edits_it_is_the_commit_that_is_checked_out(projects):
     head = out(projects / "demo", "rev-parse", "HEAD")
-    assert ask(projects, "search_source", query="helper", commit="uncommitted")["data"]["source"] == {"repository": "demo", "commit": head, "uncommitted": 0, "on": head}
+    assert ask(projects, "search_source", query="helper", commit="uncommitted")["data"]["source"] == {"repository": "demo", "commit": head, "ref": "refs/heads/main", "uncommitted": 0, "on": head}
 
 
 def test_the_process_for_traces_finds_files_that_are_frozen_later(projects, monkeypatch):
@@ -226,6 +227,100 @@ def test_an_answer_never_mixes_two_moments(projects):
     assert seen >= 5
 
 
+# ---------------------------------------------------------------- without being told
+
+
+def test_a_question_that_names_no_version_is_about_the_files_as_they_are(projects):
+    """Nobody has to know that there is a choice."""
+    repo = projects / "demo"
+    git(repo, "switch", "-q", "topic/one")
+    (repo / "a.c").write_text((repo / "a.c").read_text() + "int newest(void) { return fresh(); }\n")
+    (repo / "b.c").write_text("// another file\n")
+    head = out(repo, "rev-parse", "HEAD")
+    known = {"repository": "demo", "ref": "refs/heads/topic/one", "uncommitted": 2, "on": head}
+    for name, more in (("search_source", {"query": "newest"}), ("trace_source", {"function": "newest"}), ("source_history", {"at": "a.c:4"}), ("list_changes", {})):
+        reply = ask(projects, name, **more)
+        assert {**known, "commit": reply["data"]["source"]["commit"]} == reply["data"]["source"], reply
+    assert {part["name"] for part in reply["data"]["parts"]} == {"helper", "other", "fresh", "newest", "far"}
+    # The branch by its name is the same work. HEAD and an ID are what is committed, and a base always is.
+    assert found(ask(projects, "search_source", query="newest", commit="topic/one")) == [("a.c", 4)]
+    for commit in ("HEAD", head):
+        assert ask(projects, "search_source", query="newest", commit=commit)["status"] == answer.EMPTY
+    assert ask(projects, "list_changes", base="topic/one")["data"]["base"] == {"commit": head, "ref": "refs/heads/topic/one"}
+
+
+def test_head_is_not_the_main_branch_of_a_remote(projects):
+    repo = projects / "demo"
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    git(repo, "switch", "-q", "topic/one")
+    assert found(ask(projects, "search_source", query="fresh", commit="HEAD")) == [("a.c", 3)]
+
+
+@pytest.mark.parametrize("place", ["projects/demo/.agent/worktrees/one", "projects/one", "elsewhere/one"])
+def test_a_branch_in_a_worktree_has_the_edits_there(projects, tmp_path, place):
+    git(projects / "demo", "worktree", "add", "-q", str(tmp_path / place), "topic/one")
+    (tmp_path / place / "a.c").write_text("int in_worktree;\n")
+    reply = ask(projects, "search_source", query="in_worktree", commit="topic/one")
+    if place.startswith("elsewhere"):
+        # That folder is not one that the server may read. The answer must not look as if there was nothing.
+        assert reply["status"] == answer.UNKNOWN and reply["gaps"][0]["code"] == "EDITS_NOT_READ", reply
+        assert "WITHOUT uncommitted edits" in text(projects, query="helper", commit="topic/one")[1]
+    else:
+        assert found(reply) == [("a.c", 1)] and reply["data"]["source"]["uncommitted"] == 1
+    reply = ask(projects, "search_source", query="in_worktree")
+    assert reply["status"] == answer.EMPTY and reply["data"]["source"]["uncommitted"] == 0 and not reply["gaps"], reply
+
+
+def test_when_the_edits_cannot_be_read_the_answer_says_so(projects, monkeypatch):
+    def changing(*_):
+        raise source_version.Changing
+    monkeypatch.setattr(source_version, "freeze", changing)
+    (projects / "demo/a.c").write_text("int edited;\n")
+    reply = ask(projects, "search_source", query="helper")
+    assert reply["status"] == answer.PARTIAL and [gap["code"] for gap in reply["gaps"]] == ["EDITS_NOT_READ"]
+    assert "WITHOUT uncommitted edits: files are being changed right now" in text(projects, query="helper")[1]
+
+
+def test_a_slow_trace_answers_from_the_last_version_and_names_what_changed(projects):
+    """Somebody saves a file more often than a large project can be read."""
+    repo, read, asked = projects / "demo", set(), []
+
+    def trace(given, wait=None):
+        asked.append(given["commit"])
+        if given["commit"] not in read:
+            return source_http._error("TRACE_NOT_READY", source_http.source_trace)
+        return source_http.search(projects, given, "trace_source")
+
+    service = source_http.Service(projects, mcp_http.Queue(2, 30, 60), mcp_http.Queue(1, 30, 60), trace)
+
+    def ask_():
+        reply = answers.check(asyncio.run(service.call("trace_source", {"repository": "demo", "function": "helper@a.c"})))
+        gap = next((gap["at"] for gap in reply["gaps"] if gap["code"] == "EDITS_NOT_READ"), None)
+        return (reply["error"] or {}).get("code"), reply["data"] and sorted(row["function"] for row in reply["data"]["callers"]), gap
+
+    assert ask_() == ("TRACE_NOT_READY", None, None)
+    read.add(asked[-1])
+    assert ask_() == (None, ["far", "user"], None)
+    # A file that no trace reads changes nothing.
+    (repo / "notes.md").write_text("text\n")
+    assert ask_() == (None, ["far", "user"], None)
+    (repo / "one.c").write_text("int helper(int a);\nint first(void) { return helper(1); }\n")
+    assert ask_() == (None, ["far", "user"], ["one.c"])
+    first = asked[-2]
+    # The next edit does not start again from the beginning.
+    (repo / "two.c").write_text("int helper(int a);\nint second(void) { return helper(1); }\n")
+    assert ask_() == (None, ["far", "user"], ["one.c", "two.c"]) and asked[-2] == first
+    read.add(first)
+    assert ask_() == (None, ["far", "first", "user"], ["two.c"])
+    read.add(asked[-2])
+    assert ask_() == (None, ["far", "first", "second", "user"], None)
+    # Another branch never answers for this one.
+    git(repo, "stash", "-qu")
+    git(repo, "switch", "-q", "topic/one")
+    assert ask_()[0] == "TRACE_NOT_READY"
+
+
 # ---------------------------------------------------------------- what changed
 
 
@@ -314,7 +409,7 @@ def test_a_version_in_the_index_answers_like_a_whole_index_of_it(projects, tmp_p
         whole = alone / "index/index.sqlite"
         fill(whole, alone / "projects")
         for query in ("helper", "user", "other", "fresh", "far", "edited_now", "return helper", "explained", "strange_word", "nowhere"):
-            one, other = search_index.search(index, query, version=version), search_index.search(whole, query)
+            one, other = search_index.search(index, query, versions=[version]), search_index.search(whole, query)
             assert [row[2:] for row in hits(one)] == [row[2:] for row in hits(other)], query
             assert [hit["links"] for hit in one["hits"]] == [
                 [{**link, **({"commit": version[1]} if "commit" in link else {})} for link in hit["links"]] for hit in other["hits"]], query
@@ -350,8 +445,8 @@ def test_versions_share_files_and_leave_nothing_behind(projects, tmp_path, monke
     git(repo, "branch", "topic/three", "main")
     three, _ = bring(index, projects, "topic/three")
     with pytest.raises(search_index.Problem, match="VERSION_NOT_INDEXED"):
-        search_index.search(index, "fresh", version=first)
-    assert not search_index.search(index, "fresh", version=three)["hits"]
+        search_index.search(index, "fresh", versions=[first])
+    assert not search_index.search(index, "fresh", versions=[three])["hits"]
     assert {**rows(index), "program": 1} == clean
     search_index.remove(index, "demo")
     assert not any(rows(index).values())
@@ -365,8 +460,40 @@ def test_a_checkout_that_moves_on_never_mixes_with_an_old_version(projects, tmp_
     git(repo, "commit", "-qam", "on")
     fill(index, projects)
     with pytest.raises(search_index.Problem, match="VERSION_NOT_INDEXED"):
-        search_index.search(index, "far", version=version)
+        search_index.search(index, "far", versions=[version])
     version, done = bring(index, projects, "topic/one")
     assert done["read"] == 1
-    assert [hit["name"] for hit in search_index.search(index, "far", version=version)["hits"]] == ["far"]
-    assert not search_index.search(index, "nearer", version=version)["hits"]
+    assert [hit["name"] for hit in search_index.search(index, "far", versions=[version])["hits"]] == ["far"]
+    assert not search_index.search(index, "nearer", versions=[version])["hits"]
+
+
+def test_the_combined_search_reads_the_edits_of_every_repository(projects, tmp_path):
+    shutil.copytree(projects / "demo", projects / "twin")
+    index = tmp_path / "index.sqlite"
+    fill(index, projects)
+    service = search_http.Service(index, tmp_path, projects=projects)
+
+    def look(**arguments):
+        return answers.check(asyncio.run(service.call("search", {"kind": "source_function", **arguments})))
+
+    def where(reply):
+        return sorted((hit["collection"], hit["name"]) for hit in reply["data"]["hits"])
+
+    assert where(look(query="far")) == [("demo", "far"), ("twin", "far")] and "versions" not in look(query="far")["data"]
+    (projects / "demo/new.c").write_text("int brand_new(void) { return 1; }\n")
+    (projects / "twin/b.c").write_text("int twin_only(void) { return 1; }\n")
+    reply = look(query="brand_new")
+    assert where(reply) == [("demo", "brand_new")] and [row["uncommitted"] for row in reply["data"]["versions"]] == [1, 1]
+    assert where(look(query="far")) == [("demo", "far")] and where(look(query="twin_only")) == [("twin", "twin_only")]
+    evidence = reply["data"]["hits"][0]["evidence"]
+    assert re.fullmatch(r"demo@[0-9a-f]{40}#[0-9a-f]{16}", evidence)
+    (projects / "demo/new.c").write_text("int renamed(void) { return 1; }\n")
+    assert where(look(query="renamed")) == [("demo", "renamed")] and where(look(query="brand_new")) == []
+    # A branch that is only committed, by its name.
+    assert where(look(query="fresh", collection="demo", commit="topic/one")) == [("demo", "fresh")] and where(look(query="fresh")) == []
+    # While an import holds the index, the answer says what it lacks.
+    (projects / "demo/new.c").write_text("int later(void) { return 1; }\n")
+    with search_index.opened(index, write=True) as db, search_index.transaction(db):
+        reply = look(query="later")
+    assert reply["status"] == answer.UNKNOWN and {tuple(gap["at"]) for gap in reply["gaps"] if gap["code"] == "EDITS_NOT_READ"} == {("demo",)}, reply
+    assert where(look(query="later")) == [("demo", "later")]
