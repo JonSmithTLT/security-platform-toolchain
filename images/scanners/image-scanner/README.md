@@ -70,9 +70,13 @@ read `data.results.summary` and `data.results.fixable`, or run Grype directly wi
 An empty target folder, as when nothing is mounted, gives 20.
 
 A file or folder that the user cannot read does not stop the scan. The result
-names it, and the exit code is 10 with findings and 30 without. Grype does not
-say when it cannot understand a package file, such as a damaged `.jar`. `run-sbom`
-names those, except in other archives.
+names it, and the exit code is 10 with findings and 30 without. The same goes for a
+package file that Grype cannot understand, such as a damaged `.jar`
+(`PACKAGES_NOT_READ`). Grype does not say so itself, so the image also asks Syft,
+which finds the packages for Grype. A damaged `.jar` inside another archive is not named,
+and `.whl`, `.tar` and `.tar.gz` files are not opened at all. An empty `.jar` or lockfile
+is named too. To leave such a file out, use `.spt-scan-exclude`, because Syft does not
+read the `.grype.yaml` of the target.
 
 Grype reads a `.grype.yaml` in the folder that you scan, and it can leave out matches.
 Review it before you accept a clean result.

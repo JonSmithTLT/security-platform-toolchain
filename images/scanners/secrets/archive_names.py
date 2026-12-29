@@ -40,6 +40,7 @@ import not_scanned  # noqa: E402 - Python -I does not look beside this file
 
 # gitleaks looks for .lz and .mz at the end only.
 NAME = re.compile(r"\.(7z|br|bz2|gz|lz4|rar|s2|sz|tar|xz|zip|zst|zz|(?:lz|mz)$)", re.IGNORECASE)
+ENDING = re.compile(rf"(?:{NAME.pattern})$", re.IGNORECASE)
 MAGIC = (
     (b"PK\3\4", "zip"), (b"PK\5\6", "zip"), (b"\x1f\x8b", "gz"), (b"BZh", "bz2"), (b"\xfd7zXZ\0", "xz"),
     (b"\x28\xb5\x2f\xfd", "zst"), (b"\x04\x22\x4d\x18", "lz4"), (b"LZIP", "lz"), (b"7z\xbc\xaf\x27\x1c", "7z"),
@@ -331,7 +332,8 @@ class Report:
                                  + (f". It skips what comes after it in {parts[-1]}" if stops else ""), commit)
                     continue
                 inner = content_type(start, named)
-                if (inner in ARCHIVES or inner and "tar" in named) and len(inside) <= self.depth:
+                # Brotli data has no mark, so a tar file in it has no type here. SPT can't look into it, and says so.
+                if (inner in ARCHIVES or start and "tar" in named) and len(inside) <= self.depth:
                     with opened() as stream, in_a_file(stream, self.work) as copy:
                         if found := self.archive(copy, inner, inside, commit):
                             stop = found
@@ -416,7 +418,7 @@ def history(report):
                         copy.seek(0)
                         if b"\0" in start[:8000]:  # what git takes for no text
                             report.look(path, copy, commit)
-                        elif content_type(start, set()):
+                        elif content_type(start, set()) or ENDING.search(path) and not is_text(start):
                             report.missing("ARCHIVE_NOT_READ", [path], "Git takes it for text, so gitleaks does not open it", commit)
             elif token.lstrip(b"\n").startswith(b":"):
                 _, mode, _, new, _ = token.split()

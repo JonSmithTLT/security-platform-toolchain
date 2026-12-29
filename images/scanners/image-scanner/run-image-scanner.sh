@@ -40,6 +40,7 @@ RAW_OUT="${RAW_DIR}/grype.json"
 DB_STATUS_OUT="${RAW_DIR}/grype-db-status.json"
 RESULT="${RESULTS_DIR}/tool-result.json"
 NOT_SCANNED_ROWS="${RESULTS_DIR}/.rows.jsonl"
+SYFT_WORK="${RESULTS_DIR}/.syft"
 FINDING_COUNT=""
 REASON=""
 ERROR_CODE=NOT_SCANNED
@@ -61,7 +62,7 @@ not_scanned() {
           status: "error", reason: $reason, findings: []}
          + (if $database == null then {} else {database: $database} end)' > "${RESULT}"
     collect_gaps "${RESULTS_DIR}"
-    rm -f -- "${NOT_SCANNED_ROWS}"
+    rm -rf -- "${NOT_SCANNED_ROWS}" "${SYFT_WORK}"
     SPT_REPORT=""
     if emit-job-report \
         --tool image-scanner \
@@ -106,6 +107,7 @@ fi
 # Never leave results from an earlier run in place.
 rm -f -- "${RAW_OUT}" "${DB_STATUS_OUT}" "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json" \
     "${RESULTS_DIR}/not-scanned.jsonl" "${NOT_SCANNED_ROWS}"
+rm -rf -- "${SYFT_WORK}"
 : > "${NOT_SCANNED_ROWS}"
 : > "${LOG_FILE}"
 # A mistyped option must not look like a clean scan.
@@ -327,9 +329,40 @@ if ! SEVERITIES=$(jq -e '
     not_scanned "grype wrote an unreadable report: its matches have no readable severity (see logs/image-scanner.log)"
 fi
 
+# Grype finds the packages with Syft, but does not say which files Syft could not read or understand, such as a damaged .jar.
+# So ask Syft. A .syft.yaml in the target must not hide a file here. An SBOM has no files.
+unread_packages() (
+    [[ ! "${IMAGE_SCAN_TARGET}" =~ ^(sbom|purl|cpe|pkg): ]] || exit 0
+    # Syft must read what Grype read, so it gets the settings of Grype that say what that is, and no others.
+    for name in "${!SYFT_@}"; do [[ "${name}" == SYFT_WORK ]] || unset -v "${name}"; done
+    for name in "${!GRYPE_REGISTRY_@}" "${!GRYPE_PLATFORM@}" "${!GRYPE_FROM@}" "${!GRYPE_EXCLUDE@}"; do
+        export "SYFT_${name#GRYPE_}=${!name}"
+    done
+    [[ -z "${GRYPE_SEARCH_SCOPE:-}" ]] || export SYFT_SCOPE="${GRYPE_SEARCH_SCOPE}"
+    [[ -z "${GRYPE_SEARCH_INDEXED_ARCHIVES:-}" ]] || export SYFT_PACKAGE_SEARCH_INDEXED_ARCHIVES="${GRYPE_SEARCH_INDEXED_ARCHIVES}"
+    [[ -z "${GRYPE_SEARCH_UNINDEXED_ARCHIVES:-}" ]] || export SYFT_PACKAGE_SEARCH_UNINDEXED_ARCHIVES="${GRYPE_SEARCH_UNINDEXED_ARCHIVES}"
+    [[ -z "${GRYPE_DEFAULT_IMAGE_PULL_SOURCE:-}" ]] || export SYFT_SOURCE_IMAGE_DEFAULT_PULL_SOURCE="${GRYPE_DEFAULT_IMAGE_PULL_SOURCE}"
+    export SYFT_CHECK_FOR_APP_UPDATE=false
+    mkdir "${SYFT_WORK}" && printf '{}\n' > "${SYFT_WORK}/config.yaml" || exit 1
+    syft "${IMAGE_SCAN_TARGET}" --config "${SYFT_WORK}/config.yaml" --output "syft-json=${SYFT_WORK}/files.json" "${EXCLUDE_ARGS[@]}" \
+        > "${SYFT_WORK}/log" 2>&1 || exit 1
+    unread syft "${SYFT_WORK}/log" "${SYFT_WORK}/files.json" "${FOLDER}" "${NOT_SCANNED_ROWS}"
+)
+syft_step() { printf 'looking for package files that could not be read'; }
+SYFT_FAILED=""
+log_watch_start syft_step
+if ! unread_packages; then
+    SYFT_FAILED=1
+    printf '{"code": "FILE_NOT_READ", "path": "", "why": "Syft could not say which package files it did not understand"}\n' >> "${NOT_SCANNED_ROWS}"
+fi
+log_watch_stop
+log_step_note "${PACKAGES:+${PACKAGES} packages}"
+
 log_step_end
 log_tool_said "${LOG_FILE}"
 mapfile -t TOLD < <(gaps_of grype "${LOG_FILE}")
+# After that, because these are no words of Grype.
+[[ -z "${SYFT_FAILED}" ]] || { echo 'Syft, asked which files it did not understand:'; tail -n 20 "${SYFT_WORK}/log" 2> /dev/null || true; } >> "${LOG_FILE}"
 jq -n --arg target "${IMAGE_SCAN_TARGET}" --argjson count "${FINDING_COUNT}" \
     --argjson severities "${SEVERITIES}" --argjson database "${DATABASE}" \
     '$severities.by_severity as $s
@@ -348,7 +381,7 @@ if [[ -n "${WARNING}" ]]; then
 fi
 
 collect_gaps "${RESULTS_DIR}" || not_scanned "cannot name what was not scanned"
-rm -f -- "${NOT_SCANNED_ROWS}"
+rm -rf -- "${NOT_SCANNED_ROWS}" "${SYFT_WORK}"
 # Every match counts, whatever its severity and whether it has a fix.
 if (( FINDING_COUNT > 0 )); then
     STATUS=failure
