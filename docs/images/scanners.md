@@ -109,10 +109,10 @@ its folder with `-v "$PWD:/target:ro"`, and add
 | Exit code | Meaning |
 |---|---|
 | 0 | Nothing found. For `run-sbom`: the list is written |
-| 10 | It scanned and found something. The job report is still `ok` or `partial`: findings are no error |
+| 10 | Something found. The job report is still `ok` or `partial`: findings are no error |
 | 30 | Nothing found, but [not all scanned](../../images/scanners/README.md#what-a-scan-could-not-read) |
-| 20 | It did not scan. `error.message` in `job-report.json` says why |
-| Any other | It did not scan |
+| 20 | Not scanned. `error.message` in `job-report.json` says why |
+| Any other | Not scanned |
 
 In CI, never treat 20 or 30 as clean. Known files go in a
 [list](../../images/scanners/README.md#leave-files-out-on-purpose). The result folder has:
@@ -123,7 +123,7 @@ In CI, never treat 20 or 30 as clean. Known files go in a
 | `logs/` | What was printed, with the place of each secret |
 | `results/` | The full report of the tool |
 | `sbom/` | The package list, from `run-sbom` |
-| `results/CHECK/not-scanned.jsonl` | What it couldn't scan |
+| `results/CHECK/not-scanned.jsonl` | What was not scanned |
 
 `run-image-scanner` gives 10 for almost every image, because it also counts
 vulnerabilities without a fix. Look at `fixable` in the job report first.

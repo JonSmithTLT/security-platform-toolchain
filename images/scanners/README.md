@@ -58,7 +58,8 @@ switch on.
 To see the list of a secret scan:
 
 ```bash
-jq -r '"\(.path): \(.why)"' ~/scan-results/secrets/results/secrets/not-scanned.jsonl
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+jq -r '"\(.path): \(.why)"' $spt/results/secrets/results/secrets/not-scanned.jsonl
 ```
 
 | `code` | What it is | What helps |
