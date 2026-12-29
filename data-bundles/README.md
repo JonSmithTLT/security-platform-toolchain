@@ -38,7 +38,8 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
   registry.internal/security-platform/spt-scanners:latest run-osv-scanner
 ```
 
-`run-osv-scanner` exits 0 clean, 10 with findings and 20 when it did not scan.
+`run-osv-scanner` exits 0 clean, 10 with findings, 30 when it could not read
+everything and 20 when it did not scan.
 
 ## Settings
 

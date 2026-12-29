@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # images/scanners/sbom/run-sbom.sh
 # Generates an SBOM using Syft in the requested format.
-# Exit codes: 0 wrote the list, 20 did not.
+# Exit codes: 0 wrote the list, 20 did not, 30 wrote a list that lacks what it could not read.
 
 set -euo pipefail
 # shellcheck source=/usr/local/lib/spt/logging.sh
 source /usr/local/lib/spt/logging.sh
+# shellcheck source=images/scanners/not-scanned.sh
+source /usr/local/lib/spt/not-scanned.sh
 spt_screen "$@"
 spt_stoppable "$@"
 
@@ -18,6 +20,8 @@ RESULTS_DIR="${ARTIFACTS_DIR}/results/sbom"
 RAW_DIR="${RESULTS_DIR}/raw"
 LOG_FILE="${ARTIFACTS_DIR}/logs/sbom.log"
 RESULT="${RESULTS_DIR}/tool-result.json"
+NOT_SCANNED_ROWS="${RESULTS_DIR}/.rows.jsonl"
+DETAILS="${RESULTS_DIR}/.syft.json"
 START_TIME=$(date +%s)
 
 # Derive a sensible file extension
@@ -38,6 +42,7 @@ report() {
         {schema_version: "1.0.0", tool: "sbom", target: $target,
          summary: {total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0}, findings: []}
         + (if $reason == "" then {} else {status: "error", reason: $reason} end)' > "${RESULT}" || return
+    rm -f -- "${NOT_SCANNED_ROWS}" "${DETAILS}"
     emit-job-report \
         --tool sbom \
         --status "${status}" \
@@ -52,7 +57,8 @@ not_scanned() {
     log_error "No list: $1"
     set +e
     rm -f -- "${SBOM_DIR}"/sbom.* "${RAW_DIR}"/sbom.*
-    report error 20 "$1" --extra-string "reason=$1" || log_error "Could not write the job report"
+    collect_gaps "${RESULTS_DIR}"
+    report error 20 "$1" --extra-string "reason=$1" "${GAP_ARGS[@]}" || log_error "Could not write the job report"
     exit 20
 }
 
@@ -61,7 +67,7 @@ on_exit() {
     local rc=$?
     trap - EXIT
     trap "" HUP INT TERM
-    if (( rc != 0 && rc != 20 )); then
+    if (( rc != 0 && rc != 20 && rc != EXIT_INCOMPLETE )); then
         not_scanned "the wrapper ${SPT_ENDED} with exit code ${rc}"
     fi
     exit "${rc}"
@@ -75,7 +81,9 @@ if ! mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
     exit 20
 fi
 # Never leave a list from an earlier run in place, in any format.
-rm -f -- "${SBOM_DIR}"/sbom.* "${RAW_DIR}"/sbom.* "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
+rm -f -- "${SBOM_DIR}"/sbom.* "${RAW_DIR}"/sbom.* "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json" \
+    "${RESULTS_DIR}/not-scanned.jsonl" "${NOT_SCANNED_ROWS}" "${DETAILS}"
+: > "${NOT_SCANNED_ROWS}"
 
 log_info "Generating SBOM"
 log_about "Syft, offline"
@@ -84,8 +92,7 @@ log_info "  Target : ${TARGET_REPO}"
 log_info "  Format : ${SBOM_FORMAT}"
 log_info "  Output : ${SBOM_FILE}"
 
-# A folder that is empty, or that this user cannot read in full, would look like a
-# complete list: Syft only warns about it.
+# An empty folder would look like a complete list. What this user cannot read is named: Syft goes on without it.
 FOLDER="${TARGET_REPO#dir:}"
 if [[ -d "${FOLDER}" ]]; then
     # find does not follow a link given as its start, and reads a name like -x as an option.
@@ -95,11 +102,8 @@ if [[ -d "${FOLDER}" ]]; then
     elif [[ -z "$(find "${FOLDER}" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
         not_scanned "target folder is empty: ${FOLDER} (is anything mounted there?)"
     fi
-    UNREADABLE=$({ find "${FOLDER}" \( -type d \( ! -readable -o ! -executable \) -o -type f ! -readable \) \
-        -printf . 2> /dev/null || true; } | wc -c)
-    if (( UNREADABLE > 0 )); then
-        not_scanned "${UNREADABLE} files or folders in ${FOLDER} are not readable (run with --user as their owner)"
-    fi
+    unread paths "${FOLDER}" "${NOT_SCANNED_ROWS}" || not_scanned "cannot look for files that are not readable in ${FOLDER}"
+    ! nothing_readable "${FOLDER}" || not_scanned "nothing in ${FOLDER} can be read (run with --user as its owner)"
 fi
 
 # Syft names its steps in the log. The screen gets them now and then, in plain words.
@@ -111,9 +115,12 @@ syft_step() {
     fi
 }
 
+# Only Syft's own format says which files it did not understand.
+OUTPUTS=(--output "${SBOM_FORMAT}=${SBOM_FILE}")
+if [[ "${SBOM_FORMAT}" == syft-json || "${SBOM_FORMAT}" == json ]]; then DETAILS_FROM="${SBOM_FILE}"; else DETAILS_FROM="${DETAILS}"; OUTPUTS+=(--output "syft-json=${DETAILS}"); fi
 set +e
 log_watch_start syft_step
-syft "${TARGET_REPO}" --output "${SBOM_FORMAT}=${SBOM_FILE}" -v 2>&1 | tee "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d'
+syft "${TARGET_REPO}" "${OUTPUTS[@]}" -v 2>&1 | tee "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d'
 SYFT_RC=${PIPESTATUS[0]}
 log_watch_stop
 log_step_note ""
@@ -134,5 +141,13 @@ if [[ "${SBOM_FORMAT}" == cyclonedx-json ]]; then
 fi
 cp -- "${SBOM_FILE}" "${RAW_DIR}/${SBOM_FILE##*/}"
 log_step_end
+if ! unread syft "${LOG_FILE}" "${DETAILS_FROM}" "${FOLDER}" "${NOT_SCANNED_ROWS}" || ! collect_gaps "${RESULTS_DIR}"; then
+    not_scanned "cannot tell what syft did not read (see logs/sbom.log)"
+fi
+if [[ "${GAPS}" != '[]' ]]; then
+    report failure "${EXIT_INCOMPLETE}" "" --extra-string "reason=$(gaps_text)" "${GAP_ARGS[@]}" "${COMPONENTS[@]}"
+    log_info "SBOM written, without the files named above"
+    exit "${EXIT_INCOMPLETE}"
+fi
 report success 0 "" "${COMPONENTS[@]}"
 log_info "SBOM written"

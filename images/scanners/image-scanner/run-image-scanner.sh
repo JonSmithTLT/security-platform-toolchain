@@ -2,7 +2,8 @@
 # images/scanners/image-scanner/run-image-scanner.sh
 # Runs Grype against a filesystem path, SBOM, or image reference.
 # Exit codes: 0 scanned with no matches, 10 scanned with matches, 20 did not
-# scan. Every match counts, whatever its severity and whether it has a fix.
+# scan, 30 scanned with no matches, but not everything could be read. Every
+# match counts, whatever its severity and whether it has a fix.
 #
 # Before the scan it reads the database's build date. It warns when the
 # database is older than IMAGE_SCAN_DB_WARN_DAYS (default 35) and does not scan
@@ -10,6 +11,8 @@
 
 set -euo pipefail
 source /usr/local/lib/spt/logging.sh
+# shellcheck source=images/scanners/not-scanned.sh
+source /usr/local/lib/spt/not-scanned.sh
 spt_screen "$@"
 spt_stoppable "$@"
 
@@ -36,6 +39,7 @@ START_TIME=$(date +%s)
 RAW_OUT="${RAW_DIR}/grype.json"
 DB_STATUS_OUT="${RAW_DIR}/grype-db-status.json"
 RESULT="${RESULTS_DIR}/tool-result.json"
+NOT_SCANNED_ROWS="${RESULTS_DIR}/.rows.jsonl"
 FINDING_COUNT=""
 REASON=""
 WARNING=""
@@ -54,6 +58,8 @@ not_scanned() {
         '{schema_version: "1.0.0", tool: "image-scanner", target: $target,
           status: "error", reason: $reason, findings: []}
          + (if $database == null then {} else {database: $database} end)' > "${RESULT}"
+    collect_gaps "${RESULTS_DIR}"
+    rm -f -- "${NOT_SCANNED_ROWS}"
     if ! emit-job-report \
         --tool image-scanner \
         --status error \
@@ -61,7 +67,7 @@ not_scanned() {
         --extra "duration_seconds=$(( $(date +%s) - START_TIME ))" \
         --extra "exit_code=${EXIT_NOT_SCANNED}" \
         --extra-string "reason=${REASON}" \
-        "${DB_FIELDS[@]}"; then
+        "${DB_FIELDS[@]}" "${GAP_ARGS[@]}"; then
         log_error "Could not write the job report"
     fi
     exit "${EXIT_NOT_SCANNED}"
@@ -72,7 +78,7 @@ on_exit() {
     local rc=$?
     trap - EXIT
     trap "" HUP INT TERM
-    if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED )); then
+    if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED && rc != EXIT_INCOMPLETE )); then
         not_scanned "the wrapper ${SPT_ENDED} with exit code ${rc} (see logs/image-scanner.log)"
     fi
     exit "${rc}"
@@ -86,7 +92,9 @@ if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
     exit "${EXIT_NOT_SCANNED}"
 fi
 # Never leave results from an earlier run in place.
-rm -f -- "${RAW_OUT}" "${DB_STATUS_OUT}" "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
+rm -f -- "${RAW_OUT}" "${DB_STATUS_OUT}" "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json" \
+    "${RESULTS_DIR}/not-scanned.jsonl" "${NOT_SCANNED_ROWS}"
+: > "${NOT_SCANNED_ROWS}"
 : > "${LOG_FILE}"
 
 day_limit() {
@@ -106,8 +114,7 @@ log_plan "Check the vulnerability data" "Read and compare the packages"
 log_info "  Target : ${IMAGE_SCAN_TARGET}"
 log_info "  Offline: GRYPE_DB_AUTO_UPDATE=${GRYPE_DB_AUTO_UPDATE}, GRYPE_CHECK_FOR_APP_UPDATE=${GRYPE_CHECK_FOR_APP_UPDATE}"
 
-# A folder that is empty, or that this user cannot read in full, would look like a
-# clean result: Grype only warns about it.
+# An empty folder would look like a clean result. What this user cannot read is named: Grype goes on without it.
 FOLDER="${IMAGE_SCAN_TARGET#dir:}"
 if [[ -d "${FOLDER}" ]]; then
     # find does not follow a link given as its start, and reads a name like -x as an option.
@@ -117,11 +124,8 @@ if [[ -d "${FOLDER}" ]]; then
     elif [[ -z "$(find "${FOLDER}" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
         not_scanned "target folder is empty: ${FOLDER} (is anything mounted there?)"
     fi
-    UNREADABLE=$({ find "${FOLDER}" \( -type d \( ! -readable -o ! -executable \) -o -type f ! -readable \) \
-        -printf . 2> /dev/null || true; } | wc -c)
-    if (( UNREADABLE > 0 )); then
-        not_scanned "${UNREADABLE} files or folders in ${FOLDER} are not readable (run with --user as their owner)"
-    fi
+    unread paths "${FOLDER}" "${NOT_SCANNED_ROWS}" || not_scanned "cannot look for files that are not readable in ${FOLDER}"
+    ! nothing_readable "${FOLDER}" || not_scanned "nothing in ${FOLDER} can be read (run with --user as its owner)"
 fi
 
 # ── The database: identity and age ──────────────────────────────────────────
@@ -321,10 +325,16 @@ if [[ -n "${WARNING}" ]]; then
     log_warn "${WARNING}"
 fi
 
+collect_gaps "${RESULTS_DIR}" || not_scanned "cannot name what was not scanned"
+rm -f -- "${NOT_SCANNED_ROWS}"
 # Every match counts, whatever its severity and whether it has a fix.
 if (( FINDING_COUNT > 0 )); then
     STATUS=failure
     CODE=${EXIT_FINDINGS}
+elif [[ "${GAPS}" != '[]' ]]; then
+    STATUS=failure
+    CODE=${EXIT_INCOMPLETE}
+    GAP_ARGS+=(--extra-string "reason=$(gaps_text)")
 else
     STATUS=success
     CODE=${EXIT_CLEAN}
@@ -337,7 +347,7 @@ if ! emit-job-report \
     --extra "exit_code=${CODE}" \
     --extra "finding_count=${FINDING_COUNT}" \
     --extra "fixable_count=${FIXABLE_COUNT}" \
-    "${DB_FIELDS[@]}"; then
+    "${DB_FIELDS[@]}" "${GAP_ARGS[@]}"; then
     log_error "Could not write the job report"
     exit "${EXIT_NOT_SCANNED}"
 fi

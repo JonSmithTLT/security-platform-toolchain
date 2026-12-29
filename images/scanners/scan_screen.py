@@ -31,10 +31,36 @@ import terminal_ui as ui
 from result_screen import ROWS, SCREEN, Progress, band, cut, fact, fit, host_path, many, note, out, paint, rest, sign, title, width
 
 FINDINGS = 10
+INCOMPLETE = 30  # nothing found, but not everything could be scanned
 # A line of SPT's own log.
 LINE = re.compile(r"(?:\S+ )?\[(DEBUG|INFO|WARN|ERROR) *\]")
 LEVELS = ("critical", "high", "medium", "low")
 ROLES = {"critical": "bad", "high": "bad", "medium": "warn", "low": "dim"}
+
+
+MISSED = []  # what the scan could not look at, from its not-scanned.jsonl
+
+
+def clean(text, beside=""):
+    """The band of a scan that found nothing. It is not green if something was not looked at."""
+    if MISSED:
+        band("warn", text + " IN WHAT WAS SCANNED" if text.startswith("NO ") else text, "but not everything could be scanned")
+    else:
+        band("good", text, beside)
+
+
+def missed(folder):
+    """Name what was not looked at, after the result."""
+    if not MISSED:
+        return
+    title("Not scanned", many(len(MISSED), "thing"))
+    for item in MISSED[:ROWS]:
+        path = (item["path"] or "a file without a name") + (f" in commit {item['commit']}" if "commit" in item else "")
+        room = max((width() - 6) // 2, 10)
+        out(f"  {paint(sign('dim'), 'warn')} {fit(path if len(path) <= room else sign('more') + cut(path[len(path) + 1 - room:], room), room, 2)}"
+            + paint(cut(item["why"], room), "dim"))
+    rest(len(MISSED) - ROWS, "in results/" + folder.name + "/not-scanned.jsonl")
+    out()
 
 
 def severities(counts, fixable):
@@ -133,7 +159,7 @@ def updates(findings):
 def vulnerabilities(findings, beside_clean, checked):
     """The part that the two vulnerability scans share. checked: the version to update to was compared with the ranges."""
     if not findings:
-        band("good", "NO KNOWN VULNERABILITIES", beside_clean)
+        clean("NO KNOWN VULNERABILITIES", beside_clean)
         return
     fixable = [finding for finding in findings if finding["fixes"]]
     band("bad", many(len(findings), "KNOWN VULNERABILITY", "KNOWN VULNERABILITIES"),
@@ -284,7 +310,7 @@ def secret_scan(folder):
             current.setdefault(place, []).append(found["StartLine"])
     count, older = sum(map(len, current.values())), {place: commits for place, commits in history.items() if place not in current}
     if not current and not older:
-        band("good", "NO SECRETS FOUND")
+        clean("NO SECRETS FOUND")
         return folder
     # The values are redacted, so whether two findings are the same secret is not known. Files can be counted.
     files = many(len({path for path, _ in older}), "file")
@@ -335,7 +361,7 @@ KINDS = {"npm": "npm", "pypi": "Python", "rpm": "RPM", "deb": "Debian", "maven":
 def package_list(folder):
     path = next((folder / "sbom").glob("sbom.*"))
     if path.name != "sbom.cyclonedx.json":
-        band("good", "PACKAGE LIST WRITTEN", os.environ.get("SBOM_FORMAT", ""))
+        clean("PACKAGE LIST WRITTEN", os.environ.get("SBOM_FORMAT", ""))
         return path
     parts = [part for part in load(path).get("components") or [] if part.get("type") not in ("file", "operating-system")]
     if not parts:
@@ -344,7 +370,7 @@ def package_list(folder):
         return path
     kinds = collections.Counter(KINDS.get(kind, kind) if (kind := (part.get("purl") or "").removeprefix("pkg:").split("/")[0]) else "Other"
                                 for part in parts)
-    band("good", many(len(parts), "PACKAGE", "PACKAGES") + " LISTED")
+    clean(many(len(parts), "PACKAGE", "PACKAGES") + " LISTED")
     rows = kinds.most_common()
     for start in range(0, len(rows[:ROWS]), 4):
         across = rows[:ROWS][start:start + 4]
@@ -372,6 +398,8 @@ SCANS = {
     "run-sbom": ("Package List", "TARGET_REPO", "NO LIST", package_list),
     "import-grype-db": ("Vulnerability Data", None, "NOT IMPORTED", database),
 }
+
+PLACES = {"run-image-scanner": "image-scanner", "run-osv-scanner": "osv-scanner", "run-secrets": "secrets", "run-sbom": "sbom"}
 
 
 def subject(variable):
@@ -516,7 +544,7 @@ def show(name, command):
     finally:
         out("\x1b[?25h", end="")
     # A signal after the end of a scan that has a result did not stop it.
-    good = code in (0, FINDINGS)
+    good = code in (0, FINDINGS, INCOMPLETE)
     steps.stopped = stopped and not good
     steps.end(good)
     SCREEN.finish()
@@ -524,7 +552,11 @@ def show(name, command):
     where = folder
     try:
         if good:
+            place = folder / "results" / PLACES.get(name, "")
+            if (place / "not-scanned.jsonl").is_file():
+                MISSED.extend(map(json.loads, (place / "not-scanned.jsonl").read_text(encoding="utf-8").splitlines()))
             where = result(folder)
+            missed(place)
             # What Grype says of itself, such as a distribution without support, before what it logs as a warning.
             tool = sorted(steps.said["tool"], key=lambda line: line.startswith("WARN")) if name != "import-grype-db" else []
             warnings([*steps.said["warn"], *tool])

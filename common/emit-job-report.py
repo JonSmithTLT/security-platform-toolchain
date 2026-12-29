@@ -18,6 +18,7 @@ Options:
     --manifest-file PATH  Path to an artifact-manifest JSON file to embed
     --extra KEY=VALUE     Extra top-level fields (may be repeated)
     --extra-string KEY=VALUE  Preserve label text including leading zeros
+    --gaps JSON           What the job could not do: a list of objects with code, message, count and at
 
 Environment variables (all overridable by CLI flags):
     JOB_ID        — unique identifier for this pipeline run
@@ -186,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="Extra text labels, preserving the exact value (repeatable)",
     )
+    parser.add_argument("--gaps", type=json.loads, default=None, metavar="JSON", help="What the job could not do, as a list")
     args = parser.parse_args(argv)
 
     # ── Resolve output path ────────────────────────────────────────────────
@@ -207,6 +209,8 @@ def main(argv: list[str] | None = None) -> int:
     if extra.keys() & labels.keys():
         parser.error("choose only one type for each extra field")
     extra.update(labels)
+    if args.gaps:
+        extra["gaps"] = args.gaps
     report = build_report(
         tool=args.tool,
         job_id=args.job_id,

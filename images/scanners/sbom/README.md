@@ -48,14 +48,18 @@ Offline it exits 20.
 | Code | Job report `status` | Meaning |
 |------|---------------------|---------|
 | `0` | `success` | Syft wrote the list. |
+| `30` | `failure` | Syft wrote the list, but [not everything could be read](../README.md#what-a-scan-could-not-read). `results/sbom/not-scanned.jsonl` names what is missing. |
 | `20` | `error` | No list. `reason` says why, and the full output is in `logs/sbom.log`. |
 
 The job report has the same code in `exit_code`. In v0.1.2 the command exited 0
 also when Syft failed, with `"status": "failure"`.
 
-It also exits 20 when the target folder is empty, as when nothing is mounted, or
-holds a file or folder that the user cannot read, because the list would be
-incomplete. Run it with `--user` as the owner of the files.
+It also exits 20 when the target folder is empty, as when nothing is mounted.
+
+It exits 30 when the folder holds a file or folder that the user cannot read, or
+a package file, such as a `.jar` or a lockfile, that Syft does not understand. The
+list has everything else. Syft does not say when a `.jar` inside another `.jar` is
+damaged, or when a `.jar` has no name and version in it.
 
 - `component_count` is in the job report only for `cyclonedx-json`.
 - A static library, or a shared library built from one, lists no packages and

@@ -190,6 +190,23 @@ def test_package_list(screen):
     has(lines, "NO PACKAGES FOUND")
 
 
+@pytest.mark.parametrize("name,files,text", [
+    ("run-secrets", secrets(), "NO SECRETS FOUND IN WHAT WAS SCANNED but not everything could be scanned"),
+    ("run-image-scanner", grype(), "NO KNOWN VULNERABILITIES IN WHAT WAS SCANNED but not everything could be scanned"),
+    ("run-sbom", {"sbom/sbom.cyclonedx.json": {"components": [{"purl": "pkg:npm/a@1"}]}}, "1 PACKAGE LISTED but not everything could be scanned"),
+])
+def test_a_scan_with_gaps_is_not_green(screen, name, files, text):
+    where = screen.out / "results" / name.replace("run-", "")
+    where.mkdir(parents=True)
+    rows = [{"code": "NOT_READABLE", "path": f"dir{n}\x1b[2J", "why": "a folder that this user cannot open"} for n in range(9)]
+    rows[1]["commit"] = "0123abc"
+    (where / "not-scanned.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    lines, shown, code = screen(name, files, EXIT="30")
+    assert code == 30
+    has(lines, text, "Not scanned 9 things", "a folder that this user cannot open", "in commit 0123abc", "more in results/", "Results")
+    assert "\x1b[32;1;7m" not in shown and not controls(shown)
+
+
 def test_a_failure_says_why_and_never_looks_clean(screen):
     lines, _, code = screen("run-secrets", EXIT="20", SAYS='log_warn "a warning"; log_error "Did not scan: the folder is empty"')
     assert code == 20

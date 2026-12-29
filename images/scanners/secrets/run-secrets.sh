@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # images/scanners/secrets/run-secrets.sh
 # Scans a folder with gitleaks, and its git history when .git exists.
-# Exit codes: 0 clean, 10 findings, 20 did not scan or error.
+# Exit codes: 0 clean, 10 findings, 20 did not scan or error, 30 nothing found, but not everything could be scanned.
 
 set -euo pipefail
 # shellcheck source=/usr/local/lib/spt/logging.sh
 source /usr/local/lib/spt/logging.sh
+# shellcheck source=images/scanners/not-scanned.sh
+source /usr/local/lib/spt/not-scanned.sh
 spt_screen "$@"
 spt_stoppable "$@"
 
@@ -38,8 +40,6 @@ DIR_COUNT=""
 GIT_COUNT=""
 FINDINGS=""
 IGNORE_FILE=""
-UNREADABLE=""
-UNCHECKED=0
 DIR_BYTES=""
 GIT_BYTES=""
 IGNORE_ENTRIES=0
@@ -87,29 +87,41 @@ write_job_report() {
     [[ -n "${FINDINGS}" ]] && args+=(--extra "finding_count=${FINDINGS}")
     [[ -n "${DIR_COUNT}" ]] && args+=(--extra "gitleaks_dir_findings=${DIR_COUNT}")
     [[ -n "${GIT_COUNT}" ]] && args+=(--extra "gitleaks_git_findings=${GIT_COUNT}")
-    [[ -n "${UNREADABLE}" ]] && args+=(--extra "unreadable_paths=${UNREADABLE}")
-    (( UNCHECKED )) && args+=(--extra "unchecked_archives=${UNCHECKED}")
+    if [[ "${GAPS}" != '[]' ]]; then
+        args+=("${GAP_ARGS[@]}"
+            --extra "unreadable_paths=$(jq '[.[] | select(.code == "NOT_READABLE").count] | add // 0' <<< "${GAPS}")"
+            --extra "unchecked_archives=$(jq '[.[] | select(.code == "ARCHIVE_NOT_CHECKED").count] | add // 0' <<< "${GAPS}")")
+    fi
     [[ -n "${DIR_BYTES}" ]] && args+=(--extra "gitleaks_dir_bytes=${DIR_BYTES}")
     [[ -n "${GIT_BYTES}" ]] && args+=(--extra "gitleaks_git_bytes=${GIT_BYTES}")
+    [[ -n "${GIT_SHALLOW:-}" ]] && args+=(--extra "gitleaks_git_shallow=true")
     [[ -n "${GITLEAKS_VERSION}" ]] && args+=(--extra-string "gitleaks_version=${GITLEAKS_VERSION}")
     [[ -n "${CONFIG_SHA256}" ]] && args+=(--extra-string "gitleaks_config_sha256=${CONFIG_SHA256}")
     if [[ -n "${IGNORE_FILE}" ]]; then
         args+=(--extra-string "source_gitleaksignore=${IGNORE_FILE}")
         args+=(--extra "source_gitleaksignore_entries=${IGNORE_ENTRIES}")
     fi
-    (( ${#REASONS[@]} )) && args+=(--extra-string "reason=$(join_reasons)")
+    if (( ${#REASONS[@]} )); then
+        args+=(--extra-string "reason=$(join_reasons)")
+    elif (( code == EXIT_INCOMPLETE )); then
+        args+=(--extra-string "reason=$(gaps_text)")
+    fi
     REPORTED=1
     emit-job-report "${args[@]}"
 }
 
 finish() {
     local status code
+    collect_gaps "${RESULTS_DIR}" || not_scanned "cannot name what was not scanned"
     if (( ${#REASONS[@]} )); then
         status=error
         code=${EXIT_NOT_SCANNED}
     elif (( FINDINGS > 0 )); then
         status=failure
         code=${EXIT_FINDINGS}
+    elif [[ "${GAPS}" != '[]' ]]; then
+        status=failure
+        code=${EXIT_INCOMPLETE}
     else
         status=success
         code=${EXIT_CLEAN}
@@ -129,7 +141,7 @@ on_exit() {
     trap "" HUP INT TERM
     set +e
     [[ -n "${WORK}" ]] && rm -rf -- "${WORK}"
-    if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED )); then
+    if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED && rc != EXIT_INCOMPLETE )); then
         rc=${EXIT_NOT_SCANNED}
         # A signal can come while the report of a finished scan is being written.
         if (( ! REPORTED )) || [[ "${SPT_ENDED}" == "was stopped" ]]; then
@@ -153,13 +165,15 @@ LOG_READY=1
 log_about "Gitleaks, offline. It never shows or saves a secret's value"
 # Never leave results from an earlier run in place. Older images also wrote
 # trufflehog.jsonl, and the result normalizer would still convert it.
-rm -f -- "${REPORT}" "${RAW_DIR}/trufflehog.jsonl" "${ARTIFACTS_DIR}/job-report.json"
+rm -f -- "${REPORT}" "${RAW_DIR}/trufflehog.jsonl" "${RESULTS_DIR}/not-scanned.jsonl" "${ARTIFACTS_DIR}/job-report.json"
 # Keep the work files out of ARTIFACTS_DIR: the per-mode reports are not yet cleaned.
 if ! WORK=$(mktemp -d 2>/dev/null); then
     WORK=""
     not_scanned "cannot create a temporary folder in ${TMPDIR:-/tmp} (with --read-only, mount a tmpfs at /tmp)"
     finish
 fi
+NOT_SCANNED_ROWS="${WORK}/rows.jsonl"
+: > "${NOT_SCANNED_ROWS}"
 
 # ── Tools ──────────────────────────────────────────────────────────────────
 IFS=',' read -ra ITEMS <<< "${SECRETS_TOOLS}"
@@ -203,51 +217,23 @@ fi
 
 # ── gitleaks ───────────────────────────────────────────────────────────────
 # archive_names.py finds the files that gitleaks takes for archives by their names, such as main.browser.ts, and the
-# archives that have one. Copies of the first are scanned under other names. The second stop gitleaks half way.
-declare -A COPIED=()
-check_archive_names() {
-    local path
+# archives that it does not read to the end. Copies of the first are scanned under other names. The second are named.
+# check_archives MODE [COMMAND...]: MODE is files or history, and COMMAND runs it with other settings.
+COPIES=0
+check_archives() {
+    local mode="$1" place="${WORK}/$1" skipped
+    shift
     # -I: do not import from the scanned folder, which can be the current one.
-    python3 -I /usr/local/lib/spt/archive_names.py "${TARGET}" "${WORK}" "${SECRETS_MAX_ARCHIVE_DEPTH}" || return 1
-    while IFS= read -r -d '' path; do COPIED["${path}"]=1; done < "${WORK}/copied.txt"
-}
-
-# Leave out the archives, and the files in them, that the policy skips. gitleaks does not open those.
-stopping_members() {
-    [[ -s "${WORK}/members.txt" ]] || return 0
-    (cd "${WORK}/probe" && gitleaks dir --config "${SECRETS_CONFIG}" --no-banner --no-color --log-level debug \
-        --exit-code 0 .) > "${WORK}/probe.log" 2>&1 || return 1
-    sed -nE 's/.* skipping (file|directory): global allowlist path="?([0-9]+)\/.*/\2/p' "${WORK}/probe.log" \
-        | awk 'FILENAME == "-" { skipped[$1] = 1; next } !(FNR in skipped)' - "${WORK}/members.txt"
-}
-
-# Say which archives gitleaks does not read to the end, or may not.
-report_archives() {
-    local path
-    if [[ -s "${WORK}/stopping.txt" ]]; then
-        not_scanned "gitleaks stops reading an archive at a file that is named like one;" \
-            "unpack it and scan the folder: $(head -n 1 "${WORK}/stopping.txt")"
-        STATE[gitleaks]=error
-        head -n 50 "${WORK}/stopping.txt" | while IFS= read -r path; do say warn "  not read to the end: ${path}"; done
-    fi
-    UNCHECKED=$(wc -l < "${WORK}/unchecked.txt")
-    if (( UNCHECKED > 0 )); then
-        say warn "${UNCHECKED} archives are damaged or of a kind that can't be checked." \
-            "gitleaks may not have read all of them:"
-        head -n 50 "${WORK}/unchecked.txt" | while IFS= read -r path; do say warn "  ${path}"; done
-    fi
-}
-
-# Whether every error of a folder scan is about a file that copy_misnamed copied.
-only_misnamed() {
-    local line path
-    while IFS= read -r line; do
-        [[ "${line}" =~ (could\ not\ read\ file|could\ read\ compressed\ file).*\ path=(.+)$ ]] || return 1
-        path=${BASH_REMATCH[2]}
-        # gitleaks quotes a name that has a space.
-        if [[ "${path}" == \"* ]]; then path=$(jq -r . <<< "${path}" 2>/dev/null) || return 1; fi
-        [[ -n "${path}" && -n "${COPIED["${path}"]:-}" ]] || return 1
-    done < <(grep -E '(^|[[:space:]])ERR([[:space:]]|$)' "${WORK}/dir.log")
+    "$@" python3 -I /usr/local/lib/spt/archive_names.py "${mode}" "${TARGET}" "${place}" "${SECRETS_MAX_ARCHIVE_DEPTH}" || return 1
+    COPIES=$(wc -l < "${place}/copied.jsonl")
+    [[ -s "${place}/archives.jsonl" ]] || return 0
+    # Leave out the archives, and the files in them, that the policy skips. gitleaks does not open those.
+    (cd "${place}/probe" && gitleaks dir --config "${SECRETS_CONFIG}" --no-banner --no-color --log-level debug \
+        --exit-code 0 .) > "${place}/probe.log" 2>&1 || return 1
+    # A name in the folder can have such a text too, so read only the start of a line.
+    skipped=$(sed -nE 's/^[^ ]+ DBG skipping (file|directory): global allowlist path="?([0-9]+)\/.*/\2/p' "${place}/probe.log") || return 1
+    awk 'FILENAME == "-" { skipped[$1] = 1; next } !(FNR in skipped)' - "${place}/archives.jsonl" <<< "${skipped}" \
+        >> "${NOT_SCANNED_ROWS}"
 }
 
 # Add the findings in the copies to those of the folder, under the files' own names.
@@ -256,7 +242,7 @@ scan_copies() {
     if [[ -f "${TARGET}/.gitleaksignore" ]]; then ignore="${TARGET}/.gitleaksignore"; fi
     run_gitleaks plain "${WORK}/plain.json" || return 1
     # gitleaks trims the lines of the ignore file, and reads \ as /.
-    jq -s --slurpfile copied "${WORK}/copied.jsonl" --rawfile ignore "${ignore}" '
+    jq -s --slurpfile copied "${WORK}/files/copied.jsonl" --rawfile ignore "${ignore}" '
         def place: [.File, .RuleID, .StartLine, .StartColumn];
         ($ignore | split("\n") | map(gsub("^\\s+|\\s+$"; "") | gsub("\\\\"; "/"))) as $ignored
         | (.[0] | map({key: (place | tojson), value: true}) | from_entries) as $known
@@ -270,15 +256,40 @@ scan_copies() {
     DIR_BYTES=$(( DIR_BYTES + MODE_BYTES ))
 }
 
+# A checkout has many settings that hide a part of its history: attributes, replaced commits, colors, and more to come. So
+# search it from an empty repository of our own, which has only its objects and its newest commits.
+HISTORY_ENV=()
+prepare_history() {
+    local own="${WORK}/history.git" objects shallow url
+    objects=$(cd "${TARGET}" && realpath -e -- "$("${GIT_ENV[@]}" git rev-parse --git-path objects)") || return 1
+    shallow=$(cd "${TARGET}" && realpath -- "$("${GIT_ENV[@]}" git rev-parse --git-path shallow)") || return 1
+    "${GIT_ENV[@]}" git init -q --bare --template= \
+        --object-format="$(cd "${TARGET}" && "${GIT_ENV[@]}" git rev-parse --show-object-format)" "${own}" || return 1
+    "${GIT_ENV[@]}" git --git-dir="${own}" config core.commitGraph false || return 1
+    # Each commit that --all starts with, also those of other worktrees.
+    (cd "${TARGET}" && "${GIT_ENV[@]}" git rev-list --all --no-walk) \
+        | awk '{ printf "%s refs/heads/%09d\n", $1, NR }' > "${own}/packed-refs" || return 1
+    if [[ -s "${shallow}" ]]; then
+        cp -- "${shallow}" "${own}/shallow" || return 1
+        GIT_SHALLOW=true
+        say warn "The checkout is shallow (git clone --depth), so only the part of the history that it has is scanned"
+    fi
+    # For the links to the findings. A checkout without a remote has none.
+    if url=$(cd "${TARGET}" && "${GIT_ENV[@]}" git ls-remote --quiet --get-url 2> /dev/null); then
+        "${GIT_ENV[@]}" git --git-dir="${own}" config remote.origin.url "${url}" || return 1
+    fi
+    HISTORY_ENV=("${GIT_ENV[@]}" "GIT_DIR=${own}" "GIT_OBJECT_DIRECTORY=${objects}")
+}
+
 # Only for the screen, so that a person knows how much a long search has to read.
 COMMITS=""
 count_commits() {
-    [[ -z "${SPT_STEPS:-}" ]] || COMMITS=$(cd "${TARGET}" && "${GIT_ENV[@]}" git rev-list --all --no-merges --count 2> /dev/null) || COMMITS=""
+    [[ -z "${SPT_STEPS:-}" ]] || COMMITS=$(cd "${TARGET}" && "${HISTORY_ENV[@]}" git rev-list --all --no-merges --count 2> /dev/null) || COMMITS=""
 }
 
 plan_steps() {
     local steps=("Search the files")
-    (( ${#COPIED[@]} == 0 )) || steps+=("Search files named like archives")
+    (( COPIES == 0 )) || steps+=("Search files named like archives")
     [[ ! -e "${TARGET}/.git" ]] || steps+=("Search the git history")
     log_plan "${steps[@]}"
 }
@@ -286,10 +297,11 @@ plan_steps() {
 # Run one gitleaks mode from inside the target, so reported paths are relative.
 # Sets MODE_COUNT on success; records a reason and returns 1 otherwise.
 run_gitleaks() {
-    local mode="$1" out="$2" rc prefix=() from="${TARGET}"
+    local mode="$1" out="$2" rc known=files copies=() prefix=() from="${TARGET}"
     shift 2
-    [[ "${mode}" == plain ]] && from="${WORK}/plain"
-    [[ "${mode}" == git ]] && prefix=("${GIT_ENV[@]}")
+    [[ "${mode}" == plain ]] && from="${WORK}/files/plain"
+    [[ "${mode}" == plain ]] && copies=("${WORK}/files/copied.jsonl")
+    [[ "${mode}" == git ]] && known=history && prefix=("${HISTORY_ENV[@]}")
     MODE_COUNT=""
     MODE_BYTES=""
     rm -f -- "${out}" "${WORK}/${mode}.log"
@@ -331,9 +343,8 @@ run_gitleaks() {
         not_scanned "gitleaks ${mode} failed with exit code ${rc}"
         return 1
     fi
-    # gitleaks exits 0 when git fails part way, so read its error lines too.
-    if grep -qE '(^|[[:space:]])ERR([[:space:]]|$)' "${WORK}/${mode}.log" \
-        && ! { [[ "${mode}" == dir ]] && only_misnamed; }; then
+    # gitleaks exits 0 when git fails part way, so read its error lines too. Those about one file are gaps.
+    if ! unread gitleaks "${WORK}/${mode}.log" "${NOT_SCANNED_ROWS}" "${WORK}/${known}/known.txt" "${copies[@]}"; then
         not_scanned "gitleaks ${mode} reported an error (see logs/secrets.log)"
         return 1
     fi
@@ -389,28 +400,18 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
 
         STATE[gitleaks]=ran
         DIR_STATE=error
-        if ! check_archive_names || ! stopping_members > "${WORK}/stopping.txt"; then
-            not_scanned "cannot check the files that are named like archives (needs room in ${WORK} for a copy of them)"
+        if ! check_archives files; then
+            not_scanned "cannot check the files that are named like archives"
             STATE[gitleaks]=error
-        elif report_archives; plan_steps; run_gitleaks dir "${WORK}/dir.json"; then
+        elif ! unread paths "${TARGET}" "${NOT_SCANNED_ROWS}"; then
+            not_scanned "cannot look for files that are not readable"
+            STATE[gitleaks]=error
+        elif plan_steps; run_gitleaks dir "${WORK}/dir.json"; then
             DIR_STATE=ran
             DIR_COUNT=${MODE_COUNT}
             DIR_BYTES=${MODE_BYTES}
-            # gitleaks skips files and folders it cannot read and still exits 0.
-            # Count them ourselves, and from its warnings in case it skips others.
-            find "${TARGET}" -path "${TARGET}/.git" -prune -o \
-                \( -type d \( ! -readable -o ! -executable \) -o -type f ! -readable \) -print \
-                > "${WORK}/unreadable.txt" 2>/dev/null || true
-            found=$(wc -l < "${WORK}/unreadable.txt")
-            warned=$(grep -cE '[[:space:]]WRN[[:space:]]+skipping (file|directory|symlink: could not)' "${WORK}/dir.log" || true)
-            UNREADABLE=$(( found > warned ? found : warned ))
-            if (( UNREADABLE > 0 )); then
-                not_scanned "gitleaks could not read ${UNREADABLE} files or folders (run with --user as their owner; see logs/secrets.log)"
-                STATE[gitleaks]=error
-                head -n 50 "${WORK}/unreadable.txt" | while IFS= read -r path; do say warn "  not read: ${path#"${TARGET}"/}"; done
-            fi
-            if (( ${#COPIED[@]} )); then
-                say info "Reading ${#COPIED[@]} files that are named like archives"
+            if (( COPIES )); then
+                say info "Reading ${COPIES} files that are named like archives"
                 if ! scan_copies; then
                     not_scanned "the scan of the files that are named like archives failed"
                     STATE[gitleaks]=error
@@ -427,9 +428,11 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
             # The ceiling stops git from using a repository above the target.
             GIT_ENV=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY
                 "GIT_CEILING_DIRECTORIES=$(dirname "${TARGET}")" "GIT_CONFIG_GLOBAL=${WORK}/gitconfig"
-                GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+                GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1
                 GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=log.showSignature GIT_CONFIG_VALUE_0=false
                 GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false)
+            # A .gitattributes in the target can keep files out of the history that git shows. Read none.
+            if NO_TREE=$(git hash-object -t tree /dev/null 2>/dev/null); then GIT_ENV+=("GIT_ATTR_SOURCE=${NO_TREE}"); fi
             GIT_STATE=error
             # Trust this checkout only, whoever owns it. HOME may not be writable.
             # Run from / so that a broken .git in the target cannot stop git config.
@@ -450,8 +453,14 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
                 say info "The checkout has no commits, so there is no history to scan"
                 log_step_note "no commits"
                 GIT_STATE=skipped
+            elif ! prepare_history; then
+                not_scanned "cannot prepare the scan of the git history"
+                STATE[gitleaks]=error
+            elif ! check_archives history "${HISTORY_ENV[@]}"; then
+                not_scanned "cannot check the archives in the git history"
+                STATE[gitleaks]=error
             elif count_commits; run_gitleaks git "${WORK}/git.json" \
-                    --log-opts="--full-history --all --diff-filter=tuxdb --no-textconv --no-ext-diff --no-show-signature"; then
+                    --log-opts="--full-history --all --diff-filter=uxdb --no-textconv --no-ext-diff --no-show-signature"; then
                 GIT_STATE=ran
                 GIT_COUNT=${MODE_COUNT}
                 GIT_BYTES=${MODE_BYTES}
@@ -466,7 +475,11 @@ if (( ${#REASONS[@]} == 0 )) && [[ -n "${STATE[gitleaks]:-}" ]]; then
 
         # Symbolic links, empty files and empty folders give gitleaks nothing to read.
         if [[ "${DIR_STATE}" == ran ]] && (( DIR_BYTES == 0 )) && [[ "${GIT_STATE}" != ran || "${GIT_BYTES}" == 0 ]]; then
-            not_scanned "gitleaks found nothing to scan in ${TARGET_REPO} (0 bytes; symbolic links are not followed)"
+            if [[ -s "${NOT_SCANNED_ROWS}" ]]; then
+                not_scanned "gitleaks could read nothing in ${TARGET_REPO}. results/secrets/not-scanned.jsonl says why"
+            else
+                not_scanned "gitleaks found nothing to scan in ${TARGET_REPO} (0 bytes; symbolic links are not followed)"
+            fi
             STATE[gitleaks]=error
         fi
 

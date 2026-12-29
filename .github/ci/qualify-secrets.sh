@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Check the scanners image's run-secrets and its exit codes offline:
-# 0 clean, 10 findings, 20 did not scan. Planted secrets are made at run time
+# 0 clean, 10 findings, 30 not everything scanned, 20 did not scan. Planted secrets are made at run time
 # and must not appear in any output. Run from the repository root as a
 # non-root user on a disposable Linux x86-64 Docker host with Git and jq.
 set -euo pipefail
 umask 077
 (( EUID != 0 )) || { echo 'Run as a non-root user: root can read the locked test folders.' >&2; exit 2; }
-for command in docker git jq; do
+for command in docker git jq python3; do
     command -v "$command" > /dev/null || { echo "$command is required" >&2; exit 2; }
 done
 
@@ -114,6 +114,7 @@ packed="$work/packed"
 mkdir "$packed"
 printf '\211\0\1' > "$work/app.tar.gz.sig"
 tar -czf "$packed/code.tar.gz" -C "$work" app.tar.gz.sig -C "$planted" token.txt
+echo "int main(void) { return 0; }" > "$packed/main.c"
 # gitleaks does not open an archive in a folder that its policy skips.
 skipped_archive="$work/skipped-archive"
 mkdir -p "$skipped_archive/node_modules/x"
@@ -148,6 +149,54 @@ fixture_git "$corrupt" commit -qm 'Add b'
 blob=$(fixture_git "$corrupt" rev-parse HEAD:b.c)
 rm -f -- "$corrupt/.git/objects/${blob:0:2}/${blob:2}"
 
+# Each has a token after the thing that cannot be read, or none. gitleaks does not say that it stopped in the last two.
+archives="$work/archives"
+mkdir "$archives"
+python3 -I - "$archives" "$planted/token.txt" << 'PY'
+import io, sys, tarfile, zipfile
+folder, token = sys.argv[1], open(sys.argv[2], "rb").read()
+def packed(*files):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in files:
+            archive.writestr(name, content)
+    return bytearray(data.getvalue())
+def write(name, data):
+    open(f"{folder}/{name}", "wb").write(data)
+member = tarfile.TarInfo("inside.txt")
+member.size = len(token)
+number = bytearray(member.tobuf(tarfile.GNU_FORMAT))
+number[341] = 255  # A number that is none, with a right checksum.
+number[148:156] = b"%06o\0 " % tarfile.calc_chksums(number)[0]
+password = packed(("inside.txt", token))
+password[6] |= 1  # The mark of a file with a password, in both of its places.
+directory = password.index(b"PK\1\2")
+password[directory + 8] |= 1
+password[40:directory] = bytes(byte ^ 85 for byte in password[40:directory])  # The content can't be read without it.
+write("password.zip", password)
+write("number.tar", number + token.ljust(512, b"\0") + bytes(1024))
+write("good.zip", packed(("inside.txt", token)))
+write("nested.zip", packed(("broken.zip", b"PK\3\4" + b"\1" * 400)))
+write("cut.zip", packed(("noise.bin", bytes(range(256)) * 40), ("inside.txt", token))[:120])
+PY
+# The same archives, but only in the history, and a file that tells git to show no differences.
+history="$work/history"
+mkdir "$history"
+cp "$archives"/{password,nested,cut}.zip "$history/"
+cp "$clean/src/main.c" "$history/"
+printf '* -diff\n' > "$history/.gitattributes"
+fixture_git "$history" init -q
+fixture_git "$history" add -A
+fixture_git "$history" commit -qm 'Add the archives'
+fixture_git "$history" rm -q '*.zip'
+fixture_git "$history" commit -qm 'Remove the archives'
+hidden="$work/hidden"
+cp -r "$findings" "$hidden"
+printf '* -diff\n' | tee "$hidden/.gitattributes" > "$hidden/.git/info/attributes"
+fixture_git "$hidden" config log.showRoot false
+fixture_git "$hidden" config color.diff always
+fixture_git "$hidden" config diff.default.binary true
+
 # ── Runs ───────────────────────────────────────────────────────────────────
 # run CASE EXPECTED_EXIT TARGET JQ_FILTER. TARGET "-" mounts nothing.
 run() {
@@ -166,8 +215,9 @@ run() {
     if [[ $rc != "$expected" ]] || ! jq -e --arg job "secrets-ci-$name" --argjson rc "$rc" --arg pin "$pin" '
             .schema_version and .timestamp and .tool == "secrets" and .job_id == $job
             and .exit_code == $rc and .tools_requested == "gitleaks"
-            and (.status == {"0": "success", "10": "failure", "20": "error"}[$rc | tostring])
-            and ((.reason // "") != "") == ($rc == 20)
+            and (.status == {"0": "success", "10": "failure", "20": "error", "30": "failure"}[$rc | tostring])
+            and ((.reason // "") != "") == ($rc >= 20)
+            and ($rc != 30 or (.gaps | length) > 0) and ($rc != 0 or (has("gaps") | not))
             and (if .gitleaks_version then (.gitleaks_version | ltrimstr("v")) == $pin else true end)
         ' "$report" > /dev/null; then
         jq . "$report" >&2
@@ -178,6 +228,14 @@ run() {
         fail "$name: the job report does not match: $filter"
     fi
     echo "PASS $name: exit $rc, $(jq -r '.status + (if .reason then ": " + .reason else "" end)' "$report")"
+}
+
+# missing CASE TOOL LINE...: the list of what was not scanned has exactly these, as "code path".
+missing() {
+    local list="$work/out/$1/results/$2/not-scanned.jsonl" name=$1
+    shift 2
+    diff <(printf '%s\n' "$@" | sort) <(jq -r '"\(.code) \(.path)"' "$list" | sort) || fail "$name: the list of what was not scanned is wrong"
+    echo "PASS $name: names what it did not scan"
 }
 
 ran='.gitleaks_state == "ran" and .gitleaks_dir_state == "ran" and .gitleaks_version != null'
@@ -214,7 +272,15 @@ diff <(printf '%s\n' "${names[@]}" 'real.tar.gz!token.txt' | sort) \
     <(jq -r '.[].File' "$work/out/misnamed/results/secrets/raw/gitleaks.json" | sort) \
     || fail "misnamed: these are not the files with a planted token"
 
-run packed 20 "$packed" '.gitleaks_state == "error" and (.reason | test("code.tar.gz!app.tar.gz.sig"))'
+run packed 30 "$packed" "$ran"' and .finding_count == 0'
+missing packed secrets 'ARCHIVE_NOT_READ code.tar.gz!app.tar.gz.sig'
+run archives 10 "$archives" "$ran"' and .finding_count == 1 and .not_scanned_count == 5'
+missing archives secrets 'ARCHIVE_NOT_READ number.tar' 'ARCHIVE_NOT_READ password.zip' 'ARCHIVE_NOT_READ nested.zip' 'ARCHIVE_NOT_READ nested.zip!broken.zip' 'ARCHIVE_NOT_READ cut.zip'
+jq -e '.[0].File == "good.zip!inside.txt"' "$work/out/archives/results/secrets/raw/gitleaks.json" > /dev/null \
+    || fail "archives: the token in the good archive is not found"
+run history 30 "$history" "$ran"' and .finding_count == 0 and .not_scanned_count == 4'
+missing history secrets 'ARCHIVE_NOT_READ password.zip' 'ARCHIVE_NOT_READ nested.zip' 'ARCHIVE_NOT_READ nested.zip!broken.zip' 'ARCHIVE_NOT_READ cut.zip'
+run hidden 10 "$hidden" '.gitleaks_git_findings == 1'
 run skipped-archive 0 "$skipped_archive" '.gitleaks_state == "ran"'
 
 skipped='.gitleaks_dir_state == "skipped" and .gitleaks_git_state == "skipped" and (has("finding_count") | not)'
@@ -223,8 +289,11 @@ run nothing-mounted 20 - "$skipped"' and (.reason | test("nothing is mounted at 
 run locked 20 "$locked" "$skipped"' and (.reason | test("not readable"))'
 run hollow 20 "$hollow" '.gitleaks_state == "error" and .gitleaks_dir_bytes == 0
     and (.reason | test("found nothing to scan"))'
-run partial 20 "$partial" '.gitleaks_state == "error" and .unreadable_paths == 1
-    and (.reason | test("could not read 1 files"))'
+run partial 30 "$partial" "$ran"' and .unreadable_paths == 1 and .finding_count == 0'
+missing partial secrets 'NOT_READABLE private.txt'
+mkdir "$work/out/screen-partial"
+see screen-partial 30 'NO SECRETS FOUND IN WHAT WAS SCANNED' 'Not scanned 1' 'private.txt' -- \
+    -v "$partial:/workspace:ro" -v "$work/out/screen-partial:/artifacts" "$image" run-secrets
 run corrupt 20 "$corrupt" '.gitleaks_git_state == "error"
     and (.reason | test("gitleaks git reported an error"))'
 echo "All secrets checks passed"

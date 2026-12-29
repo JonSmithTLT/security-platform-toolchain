@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check the scanners image's run-image-scanner and its exit codes offline:
-# 0 clean, 10 findings, 20 did not scan. It first fetches the current Grype
+# 0 clean, 10 findings, 30 not everything scanned, 20 did not scan. It first fetches the current Grype
 # database, as a site does each month, which needs internet access. The runs do
 # not. Run from the repository root as a non-root user on a disposable Linux
 # x86-64 Docker host with curl, python3 and jq, and about 5 GB free.
@@ -16,6 +16,7 @@ image=${SCANNERS_IMAGE:?Run .github/ci/qualify-scanners.sh, which builds the ima
 saved_image="spt-image-scanner-saved:$$"
 cleanup() {
     docker image rm "$saved_image" > /dev/null 2>&1 || true
+    chmod -R u+rwX -- "$work" 2> /dev/null || true
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -88,8 +89,9 @@ run() {
     if [[ $rc != "$expected" ]] || ! jq -e --arg job "image-scanner-ci-$name" --argjson rc "$rc" '
             .schema_version and .timestamp and .tool == "image-scanner" and .job_id == $job
             and .exit_code == $rc
-            and (.status == {"0": "success", "10": "failure", "20": "error"}[$rc | tostring])
-            and ((.reason // "") != "") == ($rc == 20)
+            and (.status == {"0": "success", "10": "failure", "20": "error", "30": "failure"}[$rc | tostring])
+            and ((.reason // "") != "") == ($rc >= 20)
+            and ($rc != 30 or (.gaps | length) > 0) and ($rc != 0 or (has("gaps") | not))
             and has("finding_count") == ($rc != 20)
             and .results.tool == "image-scanner"
         ' "$report" > /dev/null; then
@@ -163,6 +165,17 @@ run cut-image 20 "$saved/target" '(.reason | test("^grype failed")) and (has("fi
 run warn 10 "$findings" '.grype_db_freshness == "warn" and (.warning | test("more than 0 days ago"))
     and .finding_count >= 1 and .results.database.warn_after_days == 0' \
     IMAGE_SCAN_DB_WARN_DAYS=0
+
+# A folder that nobody can open does not stop the scan, and does not make it clean.
+for case in clean findings; do
+    cp -r "${!case}" "$work/locked-$case"
+    mkdir "$work/locked-$case/locked"
+    chmod 000 "$work/locked-$case/locked"
+    [[ $case == clean ]] && expected=30 || expected=10
+    run "locked-$case" "$expected" "$work/locked-$case" '.not_scanned_count == 1'
+    jq -se 'map([.code, .path]) == [["NOT_READABLE", "locked"]]' \
+        "$work/out/locked-$case/results/image-scanner/not-scanned.jsonl" > /dev/null || fail "locked-$case: the folder is not named"
+done
 
 run missing-target 20 "$clean" '(.reason | test("^grype failed")) and .grype_db_freshness == "ok"' \
     IMAGE_SCAN_TARGET=/workspace/does-not-exist

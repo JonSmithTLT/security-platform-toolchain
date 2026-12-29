@@ -22,6 +22,9 @@ def installed(tmp_path):
     for program in ("emit-job-report", "emit-artifact-manifest"):
         shutil.copy(ROOT / f"common/{program}.py", lib / program)
         (lib / program).chmod(0o700)
+    for file in ("not_scanned.py", "not-scanned.sh"):
+        text = (ROOT / "images/scanners" / file).read_text(encoding="utf-8")
+        (lib / file).write_text(text.replace("/usr/local/lib/spt/", '"$SPT_LIB"/'), encoding="utf-8")
     for image in (
         "secrets", "osv-scanner", "image-scanner", "sbom",
     ):
