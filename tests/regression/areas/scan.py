@@ -55,6 +55,7 @@ def unreadable(kit):
     closed = folder / "closed"
     closed.mkdir(parents=True)
     (closed / "notes.txt").write_text("nobody reads this\n")
+    (folder / "main.c").write_text("int main(void) { return 0; }\n")
     (folder / "token.txt").write_text(f"token: ghp_{''.join(choose.choices(string.ascii_letters + string.digits, k=36))}\n")
     with zipfile.ZipFile(folder / "locked.zip", "w") as archive:
         archive.writestr(zipfile.ZipInfo("inside.txt"), "x" * 100)
@@ -64,19 +65,29 @@ def unreadable(kit):
         data[data.index(name) + flags] |= 1
     (folder / "locked.zip").write_bytes(data)
     closed.chmod(0)
+
+    def ask(name, tool, right, wanted):
+        """The files that the scan names have to be exactly these, with this exit code."""
+        code, reply, out = scan(kit, f"{name}-{tool}", f"run-{tool}", folder)
+        path = out / tool / "not-scanned.jsonl"
+        left = {(row["path"].rstrip("/"), row["code"]) for row in map(json.loads, path.read_text().splitlines())} if path.exists() else set()
+        kit.lines(f"{name}/{tool}", {f"{file} {why}" for file, why in left}, extra={"exit_code": code, "error": reply["error"], "gaps": reply["gaps"]})
+        checks = [{file for file, _ in left} == right, code == wanted]
+        raw = out / "secrets/raw/gitleaks.json"
+        if wanted == 10:
+            checks.append(raw.exists() and any(row["RuleID"].startswith("github-pat") and row["File"].endswith("token.txt") for row in json.loads(raw.read_text())))
+        if name == "left-out":
+            checks.append(bool(left) and all(why == "LEFT_OUT" for _, why in left))
+        kit.score(f"{name}/{tool}", [sum(checks), len(checks)])
+
     try:
-        for tool, right in (("secrets", {"closed", "locked.zip"}), ("sbom", {"closed"})):
-            code, reply, out = scan(kit, f"unreadable-{tool}", f"run-{tool}", folder)
-            path = out / tool / "not-scanned.jsonl"
-            left = {(row["path"].rstrip("/"), row["code"]) for row in map(json.loads, path.read_text().splitlines())} if path.exists() else set()
-            kit.lines(f"unreadable/{tool}", {f"{name} {why}" for name, why in left}, extra={"exit_code": code, "error": reply["error"], "gaps": reply["gaps"]})
-            checks = [{name for name, _ in left} == right]  # a scan that names what it did read is wrong too
-            if tool == "secrets":
-                raw = out / "secrets/raw/gitleaks.json"
-                checks += [code == 10, raw.exists() and any(row["RuleID"].startswith("github-pat") and row["File"].endswith("token.txt") for row in json.loads(raw.read_text()))]
-            else:
-                checks.append(code == 30)
-            kit.score(f"unreadable/{tool}", [sum(checks), len(checks)])
+        ask("unreadable", "secrets", {"closed", "locked.zip"}, 10)
+        ask("unreadable", "sbom", {"closed"}, 30)
+        # The same without the token, and with a list of what to leave out. Then nothing is wrong, and the result still says what is missing.
+        (folder / "token.txt").unlink()
+        (folder / ".spt-scan-exclude").write_text("# known\nclosed/\nlocked.zip\n")
+        for tool in ("secrets", "sbom"):
+            ask("left-out", tool, {"closed", "locked.zip"}, 0)
     finally:
         closed.chmod(0o755)
 
