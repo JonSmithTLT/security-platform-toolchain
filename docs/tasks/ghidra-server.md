@@ -126,6 +126,20 @@ read it too, or can change the settings, the reader stops with
 `PASSWORD_EXPOSED`. `chmod 700` on the folder is enough. Docker Desktop can
 show a folder of Windows as open to everyone, so use the stored login there.
 
+### A name that only your machine knows
+
+A container asks the network for names, and does not see the `/etc/hosts` of the machine. If the sign-in
+does not find the server but your machine does, `ghidra_login.py` stores the server's IPv4 address
+with the login, and says so. The certificate is still checked for the name. SPT
+uses the address only while the container cannot find the name itself. If the server moves, run
+`ghidra_login.py` again.
+
+- In a folder, add the address to `server.json` yourself: `"address":"192.0.2.10"`.
+- It does not help if the server sends its clients on to another name (`-ip` in its `server.conf`) that only
+  `/etc/hosts` has. Then add that name to your DNS.
+- Java accepts no certificate for a name with an underscore. Use another name of the server, or its
+  address, and its certificate must have that one.
+
 ## Server certificates
 
 With the Ghidra of the image, the reader always checks the certificate of
@@ -188,16 +202,16 @@ If that prints only `CN = GhidraServer`, the administrator of the server gives i
 certificate for its name. This changes no program and no account:
 
 1. On the server, make a key with the server's own Java. Replace `GHIDRA_HOST` with the name that
-   the reader uses:
+   the reader uses, and `ADDRESS` with the server's IPv4 address. It needs both: without the
+   option `-ip`, the server sends its clients on to its address.
 
    ```bash
    keytool -genkeypair -keystore server.p12 -storetype PKCS12 -alias server \
      -keyalg RSA -keysize 2048 -validity 825 -dname "CN=GHIDRA_HOST" \
-     -ext "SAN=DNS:GHIDRA_HOST" -ext KU=digitalSignature,keyEncipherment -ext EKU=serverAuth
+     -ext "SAN=DNS:GHIDRA_HOST,IP:ADDRESS" -ext KU=digitalSignature,keyEncipherment -ext EKU=serverAuth
    ```
 
-   It asks for a new password for the file. For a server that is reached by its
-   address, use `SAN=IP:ADDRESS`.
+   It asks for a new password for the file.
 2. Put `server.p12` where only the server's account can read it. In `server/server.conf`,
    take the `#` off the two lines with `-Dghidra.keystore=` and `-Dghidra.password=`, and add
    the full path of the file and its password.
@@ -429,7 +443,7 @@ short diagnostic on stderr and exits before exposing tools.
 | `BACKEND_FAILED`, `BRIDGE_INCOMPATIBLE`, `UNEXPECTED_SESSION` | Check `doctor` and the selected versions. Rebuild only from a reviewed profile. |
 | `LOGIN_REFUSED` | The server refused the account or the password. Ghidra does not say which. The first password of a new account, or one that an administrator reset, works for a day only, however often the reader signs in with it. Change it in the Ghidra desktop application, because the reader never sets a password. Then run `ghidra_login.py` again. |
 | `CERTIFICATE_NOT_TRUSTED` | See [server certificates](#server-certificates), and [an older server](#an-older-server) if yours is from before 12.0.3. |
-| `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. |
+| `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. A container does not know the names of the machine's own `/etc/hosts`. Run `ghidra_login.py` again: it [keeps the address](#a-name-that-only-your-machine-knows) with the login. |
 | `SERVER_VERSION_UNSUPPORTED` | The Ghidra in the image cannot connect to a Ghidra Server of this version. Ghidra 12.2 needs a server of 12.1 or newer. For [an older server](#an-older-server), put Ghidra 12.0.4 into the image. Or copy the programs in Ghidra into a project that is not shared, and [read it as a local project](ghidra-local.md#read-a-local-project-with-an-agent). |
 | `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network, and that `ca.crt` holds a PEM certificate. `--backend-log` keeps Ghidra's own message. |
 | `INVALID_ARGUMENTS`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. A research tool names the wrong `argument`, or lists the `arguments` that it takes. With neither, two arguments do not go together, or the tool needs one of two. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |

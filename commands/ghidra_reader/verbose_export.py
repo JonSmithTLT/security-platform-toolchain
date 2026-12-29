@@ -104,7 +104,7 @@ REFUSED = {
     "PATH_NOT_FOUND": "the repository has no file at --path",
     "REPOSITORY_NOT_FOUND": "the server has no such repository, or this account may not read it",
     "REVISION_NOT_FOUND": "the program has no such saved revision",
-    "SERVER_NOT_FOUND": "the host name of the Ghidra Server cannot be resolved",
+    "SERVER_NOT_FOUND": "the host name of the Ghidra Server cannot be resolved inside the container; run ghidra_login.py again",
     "SERVER_VERSION_UNSUPPORTED": "the Ghidra Server has a version that the Ghidra in this image cannot connect to; Ghidra 12.2 needs "
                                   "a server of 12.1 or newer; for an older one, put Ghidra 12.0.4 into the image with spt replace-ghidra",
 }
