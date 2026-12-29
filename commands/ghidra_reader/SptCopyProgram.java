@@ -1,5 +1,5 @@
-// Copy one program into the open local project: a saved revision from a Ghidra Server, or a program
-// of another local project. It reads the server and never checks a file out. The other project is the
+// Copy one program into the open local project: a saved revision from a Ghidra Server, a program
+// of another local project, or one that Ghidra packed into a .gzf file. It reads the server and never checks a file out. The other project is the
 // reader's own copy of the user's. The reader supplies one properties file, and for a server the login
 // in two environment variables; see commands/ghidra_reader/verbose_export.py.
 //@category SPT
@@ -20,11 +20,15 @@ import ghidra.framework.protocol.ghidra.GhidraURLConnection;
 import ghidra.framework.remote.RMIServerPortFactory;
 import ghidra.framework.remote.RepositoryItem;
 import ghidra.framework.store.Version;
+import ghidra.framework.store.local.ItemSerializer;
+import ghidra.util.InvalidNameException;
 import ghidra.util.exception.UserAccessException;
 import ghidra.util.task.TaskMonitorAdapter;
 
 import com.google.gson.Gson;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
@@ -59,7 +63,9 @@ public class SptCopyProgram extends HeadlessScript {
         }
         String outcome;
         try {
-            if (config.containsKey("project")) {
+            if (config.containsKey("packed")) {
+                unpack(config);
+            } else if (config.containsKey("project")) {
                 copyFromProject(config);
             } else {
                 copyFromServer(config);
@@ -152,6 +158,28 @@ public class SptCopyProgram extends HeadlessScript {
             copy(source, DomainFile.DEFAULT_VERSION, source.getName(), config);
         } finally {
             other.close();
+        }
+    }
+
+    /** Put the program of a packed file into the project, as it was saved. */
+    void unpack(Properties config) throws Exception {
+        File packed = new File(config.getProperty("packed"));
+        try (InputStream in = new FileInputStream(packed)) {
+            if (!ItemSerializer.isPackedFile(in)) {
+                throw new Refused("NOT_A_PROGRAM");
+            }
+        }
+        DomainFolder target = state.getProject().getProjectData().getRootFolder();
+        String name = config.getProperty("name");
+        DomainFile file;
+        try {
+            file = target.createFile(name, packed, monitor);
+        } catch (InvalidNameException | IllegalArgumentException error) {
+            // A file can have a name that Ghidra does not take. The caller knows it.
+            file = target.createFile("program", packed, monitor);
+        }
+        if (!"Program".equals(file.getContentType())) {
+            throw new Refused("NOT_A_PROGRAM");
         }
     }
 

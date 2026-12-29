@@ -13,13 +13,15 @@ project](ghidra-local.md#read-a-local-project-with-an-agent).
 
 This works on Linux x86-64, with a read-only username and password, and a
 server certificate that is checked. The image has Ghidra 12.2, which
-connects only to a Ghidra Server of version 12.1 or newer. For a server of
-version 12.0, [put its Ghidra into the image](ghidra-replace.md). It was tested
+connects only to a Ghidra Server of version 12.1 or newer. For an older one,
+see [an older server](#an-older-server). It was tested
 with a server of version 12.2. It reads
 the **current saved revision** of one exact path. If revision 4 has been
 replaced by revision 5, asking for 4 fails. A different product version
 stored under a different folder has its own path and Ghidra revision.
-The reader starts no automatic analysis and saves nothing. If an older Ghidra
+The reader starts no automatic analysis and saves nothing. It also changes
+nothing about the account: the server's log shows the sign-in, and that is all.
+If an older Ghidra
 saved the program, Ghidra 12.2 converts it in memory each time the reader
 opens it, and disassembles it again. In a test with 53,000 functions that
 took 83 seconds, and 6 once Ghidra 12.2 had saved the program. An update of
@@ -124,6 +126,20 @@ read it too, or can change the settings, the reader stops with
 `PASSWORD_EXPOSED`. `chmod 700` on the folder is enough. Docker Desktop can
 show a folder of Windows as open to everyone, so use the stored login there.
 
+### A name that only your machine knows
+
+A container asks the network for names, and does not see the `/etc/hosts` of the machine. If the sign-in
+does not find the server but your machine does, `ghidra_login.py` stores the server's IPv4 address
+with the login, and says so. The certificate is still checked for the name. SPT
+uses the address only while the container cannot find the name itself. If the server moves, run
+`ghidra_login.py` again.
+
+- In a folder, add the address to `server.json` yourself: `"address":"192.0.2.10"`.
+- It does not help if the server sends its clients on to another name (`-ip` in its `server.conf`), because Java then
+  knows only the name that you gave. Give that other name as the name of the server, or put both into your DNS.
+- Java accepts no certificate for a name with an underscore. Use another name of the server, or its
+  address, and its certificate must have that one.
+
 ## Server certificates
 
 With the Ghidra of the image, the reader always checks the certificate of
@@ -132,8 +148,8 @@ Without it, it trusts the public authorities that the image and its Java
 trust. Most Ghidra Servers have a certificate of their own or of the
 site, and then the reader stops with `CERTIFICATE_NOT_TRUSTED`.
 
-If you [put in a Ghidra before 12.2](ghidra-replace.md), nothing is checked
-without `ca.crt`, so always give the certificate there.
+If you [put in a Ghidra before 12.2](ghidra-replace.md), it does not check who
+issued the certificate without `ca.crt`, so always give the certificate there.
 
 If nobody can send you the certificate, answer `server` when
 `ghidra_login.py` asks for it. It shows the fingerprint of the certificate
@@ -157,6 +173,54 @@ Until then you only know that you talk to the same server each time. A
 server without a configured keystore makes a new certificate when it
 starts, so the file can stop working after a restart. Ask for a fixed
 keystore (`ghidra.keystore` in `server.conf`).
+
+## An older server
+
+You do not have to update the server to read it. Two things stand in the way,
+and each has its own fix:
+
+| Server | Its version | The certificate that it makes itself |
+|---|---|---|
+| 12.1 or newer | Works with the image as it is | Names its host |
+| 12.0.3, 12.0.4 | Needs Ghidra 12.0.4 in the image | Names its host |
+| 9.0 to 12.0.2 | Needs Ghidra 12.0.4 in the image | Names no host, so the reader refuses it |
+
+**The version.** The reader says `SERVER_VERSION_UNSUPPORTED`. [Put Ghidra
+12.0.4 into the image](ghidra-replace.md), not the version of the server:
+Ghidra 12.0.4 still connects to servers from 9.0 on, by its source code, and SPT
+needs 12.0 or newer for exports. It was tested with servers of 10, 11 and 12.0.
+
+**The certificate.** The reader checks it first, so you can see
+`CERTIFICATE_NOT_TRUSTED` before anything about the version, also with the right
+`ca.crt`. No host name helps then, because the certificate has none:
+
+```bash
+openssl x509 -in ca.crt -noout -subject -ext subjectAltName
+```
+
+If that prints only `CN = GhidraServer`, the administrator of the server gives it a
+certificate for its name. This changes no program and no account:
+
+1. On the server, make a key with the server's own Java. Replace `GHIDRA_HOST` with the name that
+   the reader uses, and `ADDRESS` with the server's IPv4 address. It needs both: without the
+   option `-ip`, the server sends its clients on to its address.
+
+   ```bash
+   keytool -genkeypair -keystore server.p12 -storetype PKCS12 -alias server \
+     -keyalg RSA -keysize 2048 -validity 825 -dname "CN=GHIDRA_HOST" \
+     -ext "SAN=DNS:GHIDRA_HOST,IP:ADDRESS" -ext KU=digitalSignature,keyEncipherment -ext EKU=serverAuth
+   ```
+
+   It asks for a new password for the file.
+2. Put `server.p12` where only the server's account can read it. In `server/server.conf`,
+   take the `#` off the two lines with `-Dghidra.keystore=` and `-Dghidra.password=`, and add
+   the full path of the file and its password. Only the server's account may read `server.conf` then.
+3. Restart the Ghidra Server, and take the new `ca.crt` as [above](#server-certificates).
+   This certificate ends after 825 days. Then do these steps again.
+
+This was tested with servers of 10 and 11. A program that an older Ghidra saved is converted
+in memory only, as the start of this page says, so the server keeps it as it is. Bookmarks
+are the one thing that an [export](ghidra-verbose-export.md) leaves out.
 
 ## Find and check the exact file
 
@@ -378,10 +442,10 @@ short diagnostic on stderr and exits before exposing tools.
 | `CONFIG_INVALID` | The login is missing or not valid, or the container does not run with the group `60999`. Run `ghidra_login.py` again. For a folder, check the filenames, settings keys, file permissions and format. |
 | `PASSWORD_EXPOSED` | Other users can read the password in the mounted folder, or change the settings. Run `chmod 700` on the folder, and change the password if somebody may have read it. Better, let SPT [keep the login](#where-the-login-is-kept). |
 | `BACKEND_FAILED`, `BRIDGE_INCOMPATIBLE`, `UNEXPECTED_SESSION` | Check `doctor` and the selected versions. Rebuild only from a reviewed profile. |
-| `LOGIN_REFUSED` | The server refused the account or the password. Ghidra does not say which. The first password of a new account, or one that an administrator reset, works for a day only. Change it in the Ghidra desktop application, because the reader cannot. Then run `ghidra_login.py` again. |
-| `CERTIFICATE_NOT_TRUSTED` | See [server certificates](#server-certificates). |
-| `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. |
-| `SERVER_VERSION_UNSUPPORTED` | The Ghidra in the image cannot connect to a Ghidra Server of this version. Ghidra 12.2 needs a server of 12.1 or newer. [Put the Ghidra of the server into the image](ghidra-replace.md): exports need 12.0 or newer, and agents were also tried with 11.4.3. Or copy the programs in Ghidra into a project that is not shared, and [read it as a local project](ghidra-local.md#read-a-local-project-with-an-agent). |
+| `LOGIN_REFUSED` | The server refused the account or the password. Ghidra does not say which. The first password of a new account, or one that an administrator reset, works for a day only, however often the reader signs in with it. Change it in the Ghidra desktop application, because the reader never sets a password. Then run `ghidra_login.py` again. |
+| `CERTIFICATE_NOT_TRUSTED` | See [server certificates](#server-certificates), and [an older server](#an-older-server) if yours is from before 12.0.3. |
+| `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. A container does not know the names of the machine's own `/etc/hosts`. Run `ghidra_login.py` again: it [keeps the address](#a-name-that-only-your-machine-knows) with the login. |
+| `SERVER_VERSION_UNSUPPORTED` | The Ghidra in the image cannot connect to a Ghidra Server of this version. Ghidra 12.2 needs a server of 12.1 or newer. For [an older server](#an-older-server), put Ghidra 12.0.4 into the image. Or copy the programs in Ghidra into a project that is not shared, and [read it as a local project](ghidra-local.md#read-a-local-project-with-an-agent). |
 | `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network, and that `ca.crt` holds a PEM certificate. `--backend-log` keeps Ghidra's own message. |
 | `INVALID_ARGUMENTS`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. A research tool names the wrong `argument`, or lists the `arguments` that it takes. With neither, two arguments do not go together, or the tool needs one of two. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
 | `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is four programs per reader. Open programs need different file names, because upstream names a program in its replies by the file name only. |

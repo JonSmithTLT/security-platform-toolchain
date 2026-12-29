@@ -66,9 +66,11 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `run-secrets`, `run-sbom`, `run-osv-scanner` and `run-image-scanner` with a word after them, such as a mistyped option | It was ignored | Exit code 20 with `INVALID_ARGUMENTS`, and nothing is scanned |
 | The next page of `program_search search` and `evidence` | The question as a word | The question as a word, or as `--query` or `--evidence`, so that `next` can be sent as options |
 | `check_runtime_mounts.py`, `qualify_frontend.py`, `examples/frontend-browser-smoke/run.cjs` and `common/spt_export.py` | `status`, `result`, `error` | The seven keys, and codes in capitals, such as `MISSING_BROWSER` |
-| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 19, `job-output` 9 and `reporting` 6 |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 12, `report-directory` 19, `reporting` 6, and the others 9. `spt update` offers them |
+| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 21, `job-output` 9 and `reporting` 6 |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 12, `report-directory` 21, `reporting` 6, and the others 9. `spt update` offers them |
 | What a target prints for one input of a `qa-native replay` | Kept whole | The start and the end, up to 20 MB of each output. The gap `OUTPUT_SHORTENED` says so. `--max-output-mb 0` keeps everything |
+| Where SPT keeps your files | `~/spt-exports`, `~/spt-documents`, `~/spt-try`, `~/grype-db`, `~/spt-pack/vulnerability-data` and `~/.config/spt-mcp` | One folder, `spt-data`, in the place that you name. Folders that you have stay where they are. It gets links to those in the same place, and to the exports and documents that the servers read. [What is in it](docs/images/README.md#where-your-files-go) |
+| Temporary files of a Ghidra export in a container without a `/tmp` of its own | In Docker's storage | Beside `--output` if there is room, and deleted at the end |
 | Files of an export | JSON | The same, and also `export.sqlite` with its checksum. `--no-sqlite` leaves them out |
 
 HTTP status codes and the other exit codes are as before.
@@ -170,6 +172,19 @@ helper into `helper.columns([...])`. It is meant for the time of the move, and i
 
 The packages bring the full guide along: the checklist in `node_modules/@tanstack/table-core/skills/migrate-v8-to-v9/`,
 and the React part in the same folder of `@tanstack/react-table`.
+
+## Ghidra Server accounts
+
+In 1.0, `mcp`, `serve`, `repositories`, `browse`, `read` and `export` set the password of the account again on the Ghidra
+Server each time they signed in, to the same password. The programs on the server did not change. 2.0 never does this.
+
+- **The first password of a new account, or one that an administrator reset, now ends after a day,** as Ghidra Server
+  wants it. In 1.0, the first sign-in of the reader ended that limit without a word. Change such a password in the Ghidra
+  desktop application first, then run `python3.12 mcp-servers/ghidra_login.py` again.
+- An account that 1.0 already used keeps its password, and that has no end any more. If you want another one, change it.
+
+A login of 2.0 can have the server's [address](docs/tasks/ghidra-server.md#a-name-that-only-your-machine-knows), which 1.0 does
+not know. If 1.0 then says `CONFIG_INVALID`, run its `ghidra_login.py` once.
 
 ## Building images
 

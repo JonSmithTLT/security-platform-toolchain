@@ -43,7 +43,7 @@ Paste it in the repository folder, which is
 `~/spt` if you used the [SPT pack](../tasks/testing-pack.md#load-it).
 
 ```bash
-try=~/spt-try/native-rocky8
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/native-rocky8
 # Keep an earlier build under another name.
 if [ -e $try/build ]; then mv $try/build $try/build.$(date +%s); fi
 mkdir -p $try
@@ -66,7 +66,7 @@ A good run ends like this:
 100% tests passed, 0 tests failed out of 2
 ```
 
-The program is in `~/spt-try/native-rocky8/build/debug/example`, and it belongs
+The program is in [SPT's folder](README.md#where-your-files-go), in `examples/native-rocky8/build/debug/example`, and it belongs
 to you.
 
 ## Use it on your own work
@@ -124,6 +124,7 @@ first run with `failing` in place of `debug`. It ends with:
 | `No such file or directory` for a header such as `openssl/ssl.h` | The library isn't in the image | [Make a project image](../tasks/native-build.md#make-a-project-image) |
 | `git: command not found`, or another tool | The image has no `git`, `perl`, `patch` or `unzip` | The same: add it to a project image |
 | `permission denied` for `docker.sock` | Your user may not use Docker | Ask for the `docker` group, then sign in again |
+| `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 

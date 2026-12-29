@@ -74,6 +74,38 @@ def test_only_a_login_that_works_replaces_the_stored_one(monkeypatch, tmp_path, 
     assert removed == ["volume", "volume"] and places[0].startswith("volume-new-")
 
 
+@pytest.mark.parametrize("addresses, stored", [(["192.0.2.7"], "192.0.2.7"), (["127.0.1.1"], None), ([], None)])
+def test_a_name_that_only_this_machine_knows_gets_its_address(monkeypatch, tmp_path, addresses, stored):
+    """The certificate is still checked for the name, so the address only says where to go."""
+    places, tries = [], []
+
+    def lookup(host, *_):
+        if not addresses:
+            raise socket.gaierror
+        return [(socket.AF_INET, 1, 6, "", (address, 0)) for address in addresses]
+
+    def sign_in(*_):
+        tries.append(json.loads(places[-1][1]["server.json"]).get("address"))
+        if tries[-1] is None:
+            raise login.Refused("SERVER_NOT_FOUND")
+        return ["Weather"]
+
+    monkeypatch.setattr(login.socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(login, "keep", lambda image, volume, data, *_: places.append((volume, data)))
+    monkeypatch.setattr(login, "sign_in", sign_in)
+    monkeypatch.setattr(login, "clean", lambda volume: None)
+    monkeypatch.setattr(login.Path, "home", lambda: tmp_path)
+    data = {"server.json": json.dumps({"id": "lab", "host": "lab-ghidra", "port": 13100, "username": "viewer"}), "password": PASSWORD}
+    if stored:
+        assert login.check_and_keep("image", "volume", data, 1, "bridge", lambda exc: False) == ["Weather"]
+        assert places[-1][0] == "volume" and json.loads(places[-1][1]["server.json"])["address"] == stored
+        assert json.loads(places[-1][1]["server.json"])["host"] == "lab-ghidra" and tries == [None, stored]
+    else:
+        with pytest.raises(login.Refused, match="SERVER_NOT_FOUND"):
+            login.check_and_keep("image", "volume", data, 1, "bridge", lambda exc: False)
+        assert tries == [None]
+
+
 def test_a_login_from_the_questions(answers, tmp_path, monkeypatch):
     ca = tmp_path / "ca.pem"
     ca.write_text("certificate")
@@ -93,6 +125,9 @@ def test_a_login_from_the_questions(answers, tmp_path, monkeypatch):
     assert login.ask() is None
     answers += ["localhost"]
     with pytest.raises(login.Failure, match="container itself"):
+        login.ask()
+    answers += ["build_server.example.invalid"]
+    with pytest.raises(login.Failure, match="underscore"):
         login.ask()
 
 

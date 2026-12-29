@@ -14,7 +14,7 @@ not meanings.
 ## Add a program
 
 1. [Set up the servers](mcp-servers.md) once. The setup makes the folder
-   `~/spt-exports`, or takes yours with `--exports`.
+   `exports` in [SPT's folder](../images/README.md#where-your-files-go), or takes yours with `--exports`.
 2. [Export the program](ghidra-verbose-export.md) with `export-verbose`, into a
    folder of its own in there.
 
@@ -45,7 +45,7 @@ it, and only the export has the memory, the fields of the globals and the
 | You have | What to do | What the index holds |
 |---|---|---|
 | Git repositories | Nothing. The setup gave the server your projects folder. | The commit that is checked out, with submodules that are there. Uncommitted edits are not in it. C and C++ files are cut into functions, types, macros and variables. Other files are cut into pieces of up to 60 lines. |
-| Text documents | Put them in `~/spt-documents`, or give your folder to the setup with `--documents`. Folders in it are fine. | Markdown, RST, HTML, AsciiDoc and plain text, cut at their headings, and JSON, YAML, CSV, XML and other text. A row of an HTML table is one line, and a [merged cell](#tables-in-html) stands in each row and column that it covers. |
+| Text documents | Put them in `documents` in SPT's folder, or give your folder to the setup with `--documents`. Folders in it are fine. | Markdown, RST, HTML, AsciiDoc and plain text, cut at their headings, and JSON, YAML, CSV, XML and other text. A row of an HTML table is one line, and a [merged cell](#tables-in-html) stands in each row and column that it covers. |
 
 The server looks every 15 seconds. After a new commit or an edited document it
 reads only the files that changed. A repository or document that you delete
@@ -79,7 +79,7 @@ A table where two rows share the code `0x5a` is in the index like this:
 |---|---|
 | `collection_status` | The programs, repositories and documents with their revision, digest or commit, what is missing from each, and imports that run or failed. `check` says in one headline how much of each can be relied on |
 | `search` | The best records from each side in turn, with where they are, up to three lines that match, and up to three links |
-| `get_evidence` | One record: the decompiled C with its strings, the names of its callers and callees with how often they call and up to five links, or the lines of the file. `omitted` names every other field, such as constants, parameters and instructions, and `field` reads one of them, or every call site in `callers` |
+| `get_evidence` | One record: the decompiled C with its strings, the names of its callers and callees with how often they call and up to five links, or the lines of the file. `omitted` names every other field, such as constants, parameters and instructions, and `field` reads one of them, or every call site in `callers`. The error for a wrong `field` has the right names in `choices` |
 
 What a query finds:
 
@@ -242,7 +242,8 @@ The command and the module need only Python 3.12 with SQLite, from a checkout.
 They keep an index of their own in `~/.local/share/spt-search`.
 
 ```bash
-python3.12 -m commands.program_search import ~/spt-exports/temperature
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+python3.12 -m commands.program_search import $spt/exports/temperature
 python3.12 -m commands.program_search import-files --projects ~/code --documents ~/notes
 python3.12 -m commands.program_search search 'sensor value' --limit 5
 python3.12 -m commands.program_search evidence 'temperature@0123456789ab#0123456789abcdef'
@@ -267,7 +268,8 @@ program that failed a moment ago is still tried again. If `remove` answers
 To make the index again, delete the files `index.sqlite*` in
 `~/.config/spt-mcp/index`. The server notices when it has finished the imports
 that already wait. Only programs whose export is still in the exports folder
-come back, also those that you took out with `remove`. To put back a copy of the
+come back, also those that you took out with `remove`. So copy the index first if you
+deleted exports. To put back a copy of the
 index, stop the server, replace the files and start the server again before you
 change the index with the command.
 

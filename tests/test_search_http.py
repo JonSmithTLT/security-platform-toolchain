@@ -578,6 +578,14 @@ def test_a_record_that_ghidra_did_not_finish_is_a_gap(clean, tmp_path):
         assert (reply["status"], *gaps(reply)) == ("partial", "RECORD_NOT_EXPORTED")
 
 
+def test_a_wrong_field_gets_the_names_of_the_right_ones(service):
+    hit, = [hit for hit in call(service, "search", {"query": "station_report"})["data"]["hits"] if hit["name"] == "station_report"]
+    error = call(service, "get_evidence", {"evidence": hit["evidence"], "field": "code"})["error"]
+    assert error["code"] == "FIELD_UNKNOWN" and "choices" in error["message"]
+    assert {"decompiled.c", "strings"} <= set(error["choices"])
+    assert call(service, "get_evidence", {"evidence": hit["evidence"], "field": "decompiled.c"})["status"] == "ok"
+
+
 def test_a_lost_list_of_imports_and_a_failed_look_are_said(clean, tmp_path):
     service, update, ask = clean
     (tmp_path / "exports/half/records").mkdir(parents=True)

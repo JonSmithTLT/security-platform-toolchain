@@ -55,7 +55,7 @@ Images differ, so these may change:
 - A block works when it is pasted whole. If it must start in the repository
   folder, the text above it says so. It leaves the reader in the folder where they
   were: use full paths and no `cd`.
-- A first run writes only below `~/spt-try/`, never into the repository, and
+- A first run writes only below `examples` in SPT's folder, never into the repository, and
   works again when you repeat it. Every command in it exits with 0, or ends in
   `|| ...`, because the guided setup stops at the first one that fails. Work that must
   run before the end, such as stopping a server, goes in a `trap`. It never removes a file that the reader
@@ -129,5 +129,5 @@ python3.12 scripts/check_docs.py --run native-rocky8
 The qualification workflow of each image runs this too. Add it there with the page.
 
 It can't check whether a page is clear, whether the other commands work, or
-whether a run writes outside `~/spt-try/`. That is for the author and for a
+whether a run writes outside SPT's folder. That is for the author and for a
 reviewer who did not write the page and tries its commands.

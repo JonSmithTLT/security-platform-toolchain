@@ -60,6 +60,27 @@ def program(**more):
             "project_state": "fresh_headless_analysis", "post_script": "Probe.java"}
 
 
+def test_the_whole_analysis_is_told_with_its_basis(made):
+    shown = made("export-verbose")
+    before = {"export": "old", "program": "app", "same_name": True, "seconds": 4000, "seconds_left": 2400}
+    whole = {"steps_ran": 16, "steps_waiting": 20, "slowest": [{"name": "Stack", "seconds": 130}, {"name": "Strings", "seconds": 2}],
+             "estimate": before}
+    shown.show(beat("analysis", "analyze", detail="Stack", analysis=whole))
+    assert shown.progress.below[1:4] == [
+        "16 steps done, 20 to go. Ghidra can still add some", "Slowest so far: Stack 2:10",
+        "An earlier export of this name took 1:06:40 for this step. By that, about 40 minutes left"]
+    late = {**before, "same_name": False, "program": "other", "seconds_left": None}
+    shown.show(beat("analysis", "analyze", detail="Stack", stopping=True, analysis={**whole, "estimate": late}))
+    assert shown.progress.below[3].startswith("An export of other, of about the same size, took") and "nobody knows" in shown.progress.below[3]
+    assert shown.progress.below[4].startswith("Stopping:") and "again ends it at once" in shown.progress.below[5]
+    # A full disk keeps Ghidra from saving, and only a person can make room.
+    shown.show(beat("analysis", "room", stopping=True))
+    assert shown.progress.below[-2].startswith("Stopping: Ghidra waits for room") and "again ends it at once" in shown.progress.below[-1]
+    for name in ("save", "again"):
+        shown.show(beat("analysis", name))
+        assert shown.progress.below[-1].startswith("Ctrl+C is safe now")
+
+
 def test_the_steps_of_an_export(made):
     shown = made("export-verbose")
     assert shown.progress.plan[:3] == ["Read the file", "Analyze the program", "Save the analysis"]
@@ -67,7 +88,7 @@ def test_the_steps_of_an_export(made):
     # The count of one part would look like that of the whole analysis.
     assert shown.progress.text == "1,234 functions"
     assert shown.progress.below[0].startswith("Stack") and shown.progress.below[0].endswith(", 25 % of this part, for 1:10")
-    assert shown.progress.below[1:] == ["No time limit", "Ctrl+C loses this work"] and "\x1b" not in shown.progress.below[0]
+    assert shown.progress.below[1:] == ["No time limit", "Ctrl+C saves what is done, and --resume goes on with it"] and "\x1b" not in shown.progress.below[0]
     shown.show(beat("analysis", "room", detail="3 GiB", text="the disk is too full"))
     assert (shown.progress.name, shown.progress.text) == ("Analyze the program", "waiting for room on the disk")
     assert shown.progress.below[0] == "The disk is too full"
@@ -241,6 +262,9 @@ def test_a_run_that_fills_gaps_has_its_own_steps_and_result(made, tmp_path, monk
     assert shown.progress.below[-1] == "Ctrl+C is safe now: the same command goes on from here"
     shown.succeeded(export(output=str(tmp_path), timeouts=7, fill_gaps=FILL))
     text = made.read()
+    # The folder that the end speaks of stands below it, and nobody here knows which one the search server reads.
+    assert "if the folder below is inside" in " ".join(text.split()) and "spt-exports" not in text
+    assert text.index("Agents can ask") < text.rindex(str(tmp_path)[:20])
     assert "only what is missing" in text and "big" in text and "Analyze the program" not in text
     assert "10 OF 17 GAPS FILLED" in text and "5 items were not tried, because" in text and "Write the records 12" not in text
     assert "Of 12 items that were tried, 9 came out better. 2 ran out of time and 1 ran out of memory" in " ".join(text.split()) and "f4 and 2 more" in text

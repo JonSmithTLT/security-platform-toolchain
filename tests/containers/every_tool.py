@@ -159,6 +159,7 @@ class Asked:
         assert reply.isError and body["status"] == "error" and body["error"]["code"] == code, (tool, arguments, body)
         assert len(body["error"]["message"]) > 20, body
         self.refused.add(tool)
+        return body["error"]
 
     async def complete(self):
         """Fail for anything that the server offers and that was not asked."""
@@ -459,7 +460,8 @@ async def search(client, http, url, token):
     await ask.refuses("search", "COLLECTION_UNKNOWN", query="sensor", collection="other")
     await ask.refuses("search", "INVALID_ARGUMENTS", query="sensor", kind="functions")
     await ask.refuses("get_evidence", "EVIDENCE_UNKNOWN", evidence=evidence[:-16] + "0" * 16)
-    await ask.refuses("get_evidence", "FIELD_UNKNOWN", evidence=evidence, field="code")
+    wrong = await ask.refuses("get_evidence", "FIELD_UNKNOWN", evidence=evidence, field="code")
+    assert "decompiled.c" in wrong["choices"], wrong
     done = await ask.complete()
 
     # The same questions without MCP, as a dashboard sends them.
