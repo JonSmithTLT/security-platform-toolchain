@@ -16,5 +16,17 @@
   "static-in-some-builds": {
     "src/main.c": "int low(int);\nint main(void) { return low(3); }\n",
     "lib/u.c": "#ifdef ONE_FILE\n#define API static\n#else\n#define API\n#endif\nAPI int low(int x) { return x; }\n"
+  },
+  "branch-and-edits": {
+    "app.c": "int scale(int value) { return value * 2; }\nint report(void) { return scale(3); }\nint main(void) { return report(); }\n",
+    "part.c": "int part_size(void) { return 10; }\n",
+    "branch topic/louder": {
+      "app.c": "int scale(int value) { return value * 3; }\nint report(void) { return scale(3); }\nint main(void) { return report(); }\nint louder_report(void) { return scale(4); }\n"
+    },
+    "uncommitted": {
+      "draft.c": "int scale(int value);\nint draft_report(void) { return scale(5); } /* open_word */\n",
+      "part.c": "int part_size(void) { return 11; }\nint part_report(void) { return part_size(); }\n",
+      ".env": "open_word=never_show_this\n"
+    }
   }
 }

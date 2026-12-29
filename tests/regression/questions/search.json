@@ -232,5 +232,83 @@
   "beside": [
    "\"word\":\"refused\""
   ]
+ },
+ {
+  "id": "edits-are-found",
+  "since": "2.0",
+  "small": true,
+  "arguments": {
+   "query": "report",
+   "collection": "branch-and-edits",
+   "kind": "source_function"
+  },
+  "among": 10,
+  "right": [
+   "draft_report - draft.c:2",
+   "part_report - part.c:2",
+   " report - app.c:2"
+  ],
+  "wrong": [
+   "louder_report"
+  ]
+ },
+ {
+  "id": "branch-is-found",
+  "since": "2.0",
+  "small": true,
+  "arguments": {
+   "query": "report",
+   "collection": "branch-and-edits",
+   "kind": "source_function",
+   "commit": "topic/louder"
+  },
+  "among": 10,
+  "right": [
+   "louder_report - app.c:4",
+   " report - app.c:2"
+  ],
+  "wrong": [
+   "draft_report",
+   "part_report"
+  ]
+ },
+ {
+  "id": "head-without-edits",
+  "since": "2.0",
+  "small": true,
+  "arguments": {
+   "query": "report",
+   "collection": "branch-and-edits",
+   "kind": "source_function",
+   "commit": "HEAD"
+  },
+  "among": 10,
+  "right": [
+   " report - app.c:2"
+  ],
+  "wrong": [
+   "draft_report",
+   "louder_report",
+   "part_report"
+  ]
+ },
+ {
+  "id": "secrets-are-not-found",
+  "since": "2.0",
+  "small": true,
+  "arguments": {
+   "query": "open_word",
+   "collection": "branch-and-edits"
+  },
+  "among": 10,
+  "wrong": [
+   ".env"
+  ],
+  "right": [
+   "draft.c:2"
+  ],
+  "gaps": [
+   "SECRETS_LEFT_OUT"
+  ]
  }
 ]
