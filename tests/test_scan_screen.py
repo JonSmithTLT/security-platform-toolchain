@@ -213,7 +213,7 @@ def test_what_the_list_leaves_out_is_shown_and_the_result_is_green(screen):
     (where / "not-scanned.jsonl").write_text('{"code": "LEFT_OUT", "path": "lib/a.zip", "why": "Line 1 of the list"}\n', encoding="utf-8")
     lines, shown, code = screen("run-secrets", secrets())
     assert code == 0
-    has(lines, "NO SECRETS FOUND without the 1 thing that your list leaves out", "Left out by your list 1 thing", "lib/a.zip", "Line 1 of the list")
+    has(lines, "NO SECRETS FOUND without the 1 thing that your list leaves out", "Left out by your list 1 thing", "lib/a.zip Line 1 of the list")
     assert "\x1b[32;1;7m" in shown and "Not scanned" not in shown
 
 
