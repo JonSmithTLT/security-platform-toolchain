@@ -101,8 +101,9 @@ Claude Code and Codex. Your own changes to files in `~/spt` stay with the old ve
 sites of your own in [the guide for moving to 2.0](../../MIGRATING-2.0.md).
 
 **If you set up 1.0 with another `HOME`**, run `upgrade` with your usual one. It says which folder it found. The servers
-go on with their token, ports, index and exports, and the clients of your usual `HOME` get them. The files in the other
-folder stay, and `spt-version back` uses them again.
+go on with their token, ports, index and exports, and the `claude` and `codex` that your shell finds get them. If there are others, it
+names the command for them. Keep the other folder: the servers' settings, the index and your exports stay in it, and
+`spt-version back` needs its `spt` and `spt-pack`.
 
 **Before:** let running jobs end, or stop fuzzing with Ctrl+C. The command does not start while one of SPT's images
 runs a job. A campaign with a `--state-dir` goes on later with `--resume`. AFL++ and libFuzzer do that only while the

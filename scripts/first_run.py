@@ -221,8 +221,8 @@ def check_machine(pack):
                "settings from HOME, so one that you start the usual way will not see SPT's servers, skills and agents. If you "
                f"changed HOME because Docker cannot use {home}, change it back and use --work FOLDER instead.")
         if (SERVERS / ".env").is_file():
-            status("note", "Servers of an earlier setup with this HOME hold their ports. Before you change it back, stop them:\n"
-                   f"    docker compose --project-directory {shlex.quote(str(SERVERS))} down")
+            status("note", "Servers run from a setup with this HOME. Leave them running when you change it back, because SPT finds "
+                   "them by that and goes on with them.")
     status("ok", f"Docker {output('docker', 'info', '--format', '{{.ServerVersion}}')}")
     missing = [name for name in dict.fromkeys(sum((needs for _, _, needs in JOBS.values()), [])) if not has(name)]
     for name in missing:
@@ -568,6 +568,13 @@ def server_setup():
     return module
 
 
+def account_home():
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        return Path.home()
+
+
 def servers_home():
     """The folder with the settings of your servers. A setup that ran with another HOME left them there, and they still
     have the ports."""
@@ -577,6 +584,8 @@ def servers_home():
         # The one of an example has another name, and nobody can write to those of another person.
         found = {Path(line) for line in running.splitlines()
                  if Path(line).name in (SERVERS.name, "servers") and os.access(Path(line) / ".env", os.W_OK)}
+        # With a HOME for a trial, the servers of the real one are not to be touched.
+        found -= {account_home() / ".config" / SERVERS.name}
         if len(found) == 1:
             return found.pop()
     return SERVERS

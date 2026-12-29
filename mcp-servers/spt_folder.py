@@ -17,16 +17,21 @@ EARLIER = {"exports": "spt-exports", "documents": "spt-documents", "grype-db": "
 
 
 # The layout of the folder. A version that changes it so that an older SPT would do harm raises the number.
-LAYOUT, MARK = 1, ".spt-folder.json"
+LAYOUT = 1
+MARK = ".spt-folder.json"
+
+
+def layout(folder):
+    """The number of the folder's layout. SPT 1.0 knows no such file."""
+    try:
+        return int(json.loads((folder / MARK).read_text(encoding="utf-8"))["layout"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
 
 
 def newer(folder):
     """Why this SPT must not use the folder, or None. A later version can have changed what is where."""
-    try:
-        layout = json.loads((folder / MARK).read_text(encoding="utf-8"))["layout"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None         # SPT 1.0 knows no such file.
-    if isinstance(layout, int) and layout > LAYOUT:
+    if layout(folder) > LAYOUT:
         return (f"{folder} was changed by a newer SPT, and this one could damage it. Use the newer SPT, or name another place with "
                 "--work.")
     return None
@@ -58,7 +63,7 @@ def current():
 
 
 def record(folder):
-    if folder.is_dir() and not (folder / MARK).exists():
+    if folder.is_dir() and layout(folder) < LAYOUT:
         (folder / MARK).write_text(json.dumps({"layout": LAYOUT}) + "\n", encoding="utf-8")
     if recorded() != folder:
         NOTE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

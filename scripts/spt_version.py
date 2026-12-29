@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shlex
 import shutil
@@ -324,6 +325,12 @@ def compose(*arguments):
                *arguments, env=env)
 
 
+def account_home():
+    with contextlib.suppress(KeyError):
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    return None
+
+
 def other_home():
     """The home folder that an SPT was set up with, if its servers run and it was another one than now. None otherwise.
 
@@ -340,6 +347,10 @@ def other_home():
             homes.add(place.parent.parent)
     if not homes:
         return None
+    account = account_home()
+    if account in homes and not (HOME.exists() and account.samefile(HOME)):
+        raise Problem(f"The SPT in use is the one of your home folder {account}, but HOME is {HOME} now. Nothing was changed. To move it, run this "
+                      f"with HOME={account}.")
     if len(homes) > 1 or ITEMS["spt"].exists() or not (max(homes) / "spt/mcp-servers/setup.py").is_file():
         raise Problem(f"The servers that run were set up with HOME={' and '.join(map(str, sorted(homes)))}, and this can't move them together with "
                       f"{ITEMS['spt']}. Nothing was changed. The setup of this pack takes them over and keeps the old files, but has no "
@@ -351,9 +362,11 @@ def other_home():
 @contextlib.contextmanager
 def taken_over(home):
     """Let an SPT of another home folder be the one of this one too, with links. They go away if the move does not begin."""
-    made = []
+    made, before = [], state()
     try:
         if home:
+            # First, so that a run that is killed before the switch leaves links that the next one knows.
+            save(before | {"home": str(home)})
             saved = home / ".config/spt/setup.json"
             for live in (*ITEMS.values(), SERVERS):
                 there = home / live.relative_to(HOME)
@@ -368,6 +381,8 @@ def taken_over(home):
     finally:
         for path in made:
             path.unlink(missing_ok=True)
+        if made and "home" not in before:
+            save(before)
 
 
 def known_to_a_client():
@@ -433,6 +448,9 @@ def start_servers():
         raise Problem("The servers did not start:\n" + "\n".join(lines[-15:]))
     for line in lines if os.environ.get("WSL_DISTRO_NAME") else [line for line in lines if "NOT set up" in line or "skills and agents" in line]:
         say(f"  {line}")
+    if found := re.search(r"also here, and not set up.*(--(?:claude|codex) \S+)", done.stdout):
+        say(f"  LOOK AT THIS: there is another Claude Code or Codex. If you start that one, set it up too:\n"
+            f"    {ITEMS['spt']}/scripts/spt init --for search {found[1]}", "33")
 
 
 def ask_server(port, tool, arguments):
@@ -555,9 +573,17 @@ def check(version, latest, asked, strict):
 
 def can_start(version, folder):
     """What the setup of a version needs to start the servers. Without it, nothing may stop."""
+    for item, live in ITEMS.items():
+        for path in (DATA / version / item, live):
+            if path.is_symlink() and not path.exists():
+                raise Problem(f"{version} is not whole any more: {path} leads to {os.readlink(path)}, which is gone. Nothing was changed.")
     now = settings()
     if not now:
         return
+    known = attempt("grep", "-ohE", "^LAYOUT = [0-9]+", folder / "mcp-servers/spt_folder.py")
+    layout = load_json(own_folder() / ".spt-folder.json", {}).get("layout", 0) if own_folder() else 0
+    if known and layout > int(known.split()[-1]):
+        raise Problem(f"A newer SPT changed {own_folder()}, and {version} could damage it. Nothing was changed.")
     if not (folder / "mcp-servers/setup.py").is_file():
         raise Problem(f"The servers are set up, but the repository of {version} is not in {folder}, so nothing could start them again. "
                       "Nothing was changed.")
@@ -566,9 +592,18 @@ def can_start(version, folder):
             raise Problem(f"The servers read {now[name]}, which is not there, so they could not start again. Nothing was changed.")
 
 
+def own_folder():
+    """SPT's folder, if it was named."""
+    with contextlib.suppress(OSError):
+        line = FOLDER.read_text(encoding="utf-8").strip()
+        return Path(line) if line.startswith("/") else None
+    return None
+
+
 def try_examples(names):
     """Run the example of each image, as the guided setup does, but in a folder of its own."""
-    work = DATA / "examples"
+    # Docker can be unable to open the home folder, and was able to open SPT's folder when it got its place.
+    work = (own_folder() or DATA) / "upgrade-check"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     code = ("import sys\nsys.path.insert(0, 'scripts')\nimport first_run\n"
@@ -1002,7 +1037,9 @@ def movable(active, home):
 
 def upgrade(pack, yes):
     unfinished()
-    home = other_home()
+    home, known = other_home(), state()
+    if not home and known.get("home") and not known["versions"]:
+        home = Path(known["home"])      # The run before this one was killed while it prepared.
     with taken_over(home) as taken:
         upgrade_here(pack, yes, home, taken)
 
@@ -1085,10 +1122,7 @@ def upgrade_here(pack, yes, home, taken):
     if home and not FOLDER.exists():
         # The new exports and results go where Docker can use the disk.
         write(FOLDER, f"{home / 'spt-data'}\n")
-    # From here on `back` and `finish` need the links, and the next upgrade has to know them.
-    if home:
-        now["home"] = str(home)
-        save(now)
+    # From here on `back` and `finish` need the links.
     taken.clear()
     say(f"\nSWITCHING TO {target}", "1")
     carry_out(target, active, now, asked)

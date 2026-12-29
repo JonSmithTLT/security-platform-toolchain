@@ -124,9 +124,13 @@ if args.no_clients:
     sys.exit(0)
 (home / "skills").write_text(version)
 print("skills and agents: up to date")
+if os.environ.get("WRAPPER"):
+    print("Claude Code: also here, and not set up: /tools/wrapper. If you start one of these, run this again with --claude /tools/wrapper")
 sys.exit(3 if f"client {version}" in broken else 0)
 """
 FIRST_RUN = """import os, pathlib
+if os.environ.get("CLOSED") and pathlib.Path.home().is_relative_to(os.environ["CLOSED"]):
+    raise SystemExit("permission denied")
 JOBS = {"one": ("", ["build", "search", "ghidra-reader"], [])}
 def example(name):
     (pathlib.Path.home() / "spt-try").mkdir(exist_ok=True)
@@ -268,12 +272,13 @@ class World:
     def state(self):
         return json.loads(self.docker.read_text())
 
-    def run(self, *words, cut=None, how="os._exit(9)", **env):
+    def run(self, *words, cut=None, how="os._exit(9)", before="", **env):
         """The program as this repository has it. With `cut`, it ends at that place as if the machine had lost its power."""
         code = (f"import os, signal, sys, time\nsys.path.insert(0, {str(ROOT)!r})\nfrom scripts import spt_version\nplaces = []\n"
                 f"def reached(place):\n    places.append(place)\n    if {cut!r} in (len(places) - 1, place) and places.count(place) == 1:\n"
                 f"        print('CUT', place, flush=True)\n        {how}\n"
-                f"spt_version.reached = reached\ncode = spt_version.main(sys.argv[1:])\nprint('PLACES', len(places))\nsys.exit(code)")
+                f"spt_version.reached = reached\nspt_version.account_home = lambda: spt_version.Path(os.environ.get('ACCOUNT', '/none'))\n{before}"
+                f"code = spt_version.main(sys.argv[1:])\nprint('PLACES', len(places))\nsys.exit(code)")
         return subprocess.run([sys.executable, "-B", "-c", code, *map(str, words)], env=self.env | env, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=120)
 
@@ -1007,7 +1012,8 @@ def test_a_refused_move_from_another_home_leaves_nothing(world, moved, words):
         world.write(containers=world.state()["containers"] | {"job": {"image": f"build@{OLD}", "project": "", "running": True}})
     done = world.run("upgrade", "--pack", world.new, *words, HOME=str(moved))
     assert done.returncode == 1 and ("These jobs still run: job" if words else "Give --yes") in done.stderr
-    assert left_in(moved) == [".bashrc", ".local/share/spt-version/lock"]
+    assert left_in(moved) == [".bashrc", ".local/share/spt-version/lock", ".local/share/spt-version/state.json"]
+    assert "home" not in json.loads((moved / ".local/share/spt-version/state.json").read_text())
 
 
 @pytest.mark.parametrize("place", ["written down", "index placed", "spt aside", "spt in use", "servers started", "saved"])
@@ -1028,3 +1034,50 @@ def test_servers_of_another_home_that_cannot_move_are_named(world, moved, why):
     done = world.upgrade(HOME=str(moved))
     assert done.returncode == 1 and f"init --work {world.home}" in done.stderr and "Nothing was changed" in done.stderr
     assert {box["image"] for box in world.state()["containers"].values()} == {f"search@{OLD}", f"ghidra-reader@{OLD}"}
+
+
+def test_the_examples_run_where_docker_can_open_a_folder(world, moved):
+    """The usual home folder refuses Docker. That is why the other one was used."""
+    done = world.upgrade(HOME=str(moved), CLOSED=str(moved))
+    assert done.returncode == 0, done.stderr
+    assert not (world.home / "spt-data/upgrade-check").exists()
+
+
+def test_another_client_is_named(world, moved):
+    assert "spt init --for search --claude /tools/wrapper" in world.upgrade(HOME=str(moved), WRAPPER="1").stdout
+
+
+def test_a_move_from_another_home_that_was_killed_while_it_prepared(world, moved):
+    code = "spt_version.note_files = lambda *_: os._exit(9)\n"
+    done = world.run("upgrade", "--pack", world.new, "--yes", HOME=str(moved), before=code)
+    assert done.returncode == 9 and (moved / "spt").is_symlink()
+    assert (world.home / "spt/VERSION").read_text() == OLD
+    done = world.upgrade(HOME=str(moved))
+    assert done.returncode == 0, done.stderr
+    assert (moved / ".config/spt/folder").exists() and world.run("back", HOME=str(moved)).returncode == 0
+
+
+def test_back_is_refused_when_the_other_folder_is_gone(world, moved):
+    assert world.upgrade(HOME=str(moved)).returncode == 0
+    shutil.rmtree(world.home / "spt")
+    done = world.run("back", HOME=str(moved))
+    assert done.returncode == 1 and "is gone. Nothing was changed" in done.stderr
+    assert {box["image"] for box in world.state()["containers"].values()} == {f"search@{NEW}", f"ghidra-reader@{NEW}"}
+
+
+def test_a_home_for_a_trial_does_not_take_the_real_spt(world, moved):
+    done = world.upgrade(HOME=str(moved), ACCOUNT=str(world.home))
+    assert done.returncode == 1 and f"run this with HOME={world.home}" in done.stderr
+    assert not (moved / "spt").exists()
+
+
+def test_a_folder_that_a_newer_version_changed_stops_the_way_back_first(world, tmp_path):
+    assert world.upgrade().returncode == 0
+    (tmp_path / "spt-data").mkdir()
+    (tmp_path / "spt-data/.spt-folder.json").write_text('{"layout": 2}')
+    (world.home / ".config/spt/folder").write_text(f"{tmp_path}/spt-data\n")
+    kept = world.home / f".local/share/spt-version/{OLD}/spt/mcp-servers/spt_folder.py"
+    kept.write_text("LAYOUT = 1\n")
+    done = world.run("back")
+    assert done.returncode == 1 and "A newer SPT changed" in done.stderr
+    assert all(box["running"] for box in world.state()["containers"].values())

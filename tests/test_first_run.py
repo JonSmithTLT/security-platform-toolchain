@@ -975,3 +975,13 @@ def test_the_reason_why_the_servers_did_not_move_is_shown(machine, tmp_path, mon
     monkeypatch.setattr(first_run, "start_servers", full)
     assert first_run.main(["--for", "search", "--projects", str(tmp_path / "code")]) == 1
     assert "The index takes 9 GB, and 1 GB is free." in capfd.readouterr().out
+
+
+def test_a_home_for_a_trial_does_not_take_the_servers_of_the_real_one(machine, tmp_path, monkeypatch):
+    real = tmp_path / "real/.config/spt-mcp"
+    real.mkdir(parents=True)
+    (real / ".env").touch()
+    monkeypatch.setattr(first_run, "output", lambda *command: str(real))
+    assert first_run.servers_home() == real
+    monkeypatch.setattr(first_run, "account_home", lambda: tmp_path / "real")
+    assert first_run.servers_home() == first_run.SERVERS
