@@ -262,6 +262,9 @@ def test_a_run_that_fills_gaps_has_its_own_steps_and_result(made, tmp_path, monk
     assert shown.progress.below[-1] == "Ctrl+C is safe now: the same command goes on from here"
     shown.succeeded(export(output=str(tmp_path), timeouts=7, fill_gaps=FILL))
     text = made.read()
+    # The folder that the end speaks of stands below it, and nobody here knows which one the search server reads.
+    assert "if the folder below is inside" in " ".join(text.split()) and "spt-exports" not in text
+    assert text.index("Agents can ask") < text.rindex(str(tmp_path)[:20])
     assert "only what is missing" in text and "big" in text and "Analyze the program" not in text
     assert "10 OF 17 GAPS FILLED" in text and "5 items were not tried, because" in text and "Write the records 12" not in text
     assert "Of 12 items that were tried, 9 came out better. 2 ran out of time and 1 ran out of memory" in " ".join(text.split()) and "f4 and 2 more" in text

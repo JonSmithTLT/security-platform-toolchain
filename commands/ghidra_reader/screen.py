@@ -508,7 +508,8 @@ class GhidraScreen(Live):
             fact("More", f"{check['report']} has the whole answer of the check, and check-export shows it function by function.")
         if text := verbose_export.sqlite_note(result):
             fact("SQLite" if result["sqlite"]["state"] == "done" else "Note", text)
-        fact("Next", "Agents can ask about it through the search server, which reads ~/spt-exports.")
+        # The container knows neither whether there is a search server nor which folder it reads.
+        fact("Next", "Agents can ask about it if the folder below is inside the exports folder of your SPT search server.")
 
 
 def _manifest(output: Path) -> dict:
