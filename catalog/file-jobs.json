@@ -33,10 +33,10 @@
       ]
     },
     "report-convert": {
-      "version": 12,
+      "version": 13,
       "title": "Convert saved tool reports to JSON and SARIF",
       "requires": {
-        "job-output": 9
+        "job-output": 10
       },
       "guide": "docs/tasks/file-conversion.md",
       "module": "commands/file_jobs/convert.py",
@@ -49,10 +49,10 @@
       ]
     },
     "source-diff": {
-      "version": 9,
+      "version": 10,
       "title": "Compare local commits, a worktree or a source-only folder",
       "requires": {
-        "job-output": 9
+        "job-output": 10
       },
       "guide": "docs/tasks/file-diff.md",
       "module": "commands/file_jobs/diff.py",
@@ -64,7 +64,7 @@
       ]
     },
     "report-directory": {
-      "version": 20,
+      "version": 21,
       "title": "Check a report, a complete job or a smoke fixture",
       "requires": {
         "job-output": 10
@@ -107,10 +107,10 @@
       ]
     },
     "file-inventory": {
-      "version": 9,
+      "version": 10,
       "title": "Record and verify file sets, sizes and hashes",
       "requires": {
-        "job-output": 9
+        "job-output": 10
       },
       "guide": "docs/tasks/file-inventory.md",
       "module": "commands/file_jobs/inventory.py",

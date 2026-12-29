@@ -24,7 +24,7 @@ import termios
 import time
 import uuid
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -605,14 +605,14 @@ def screen(shown: str) -> str:
                      for row in range(1, max(rows, default=0) + 1))
 
 
-def _dashboard(name: str, engine: str, image: str, out_root: Path, args: list[str], *, stop_after: float) -> tuple[dict[str, str], str, str, dict]:
+def _dashboard(name: str, engine: str, image: str, out_root: Path, args: list[str], *, stop_after: float, mounts: Sequence[str] = ()) -> tuple[dict[str, str], str, str, dict]:
     """Run a campaign in a terminal as a person would, and press Ctrl+C. Returns the last numbers of the dashboard, its
     last picture, what the terminal has after it, and the last heartbeat."""
     job_id = f"qa-{name}-{uuid.uuid4().hex[:10]}"
     out = out_root / name
     out.mkdir(mode=0o700)
     print(f"Checking {name}", flush=True)
-    cmd = _base_cmd(engine, image, ["-it", "-v", f"{out}:/artifacts:rw,Z"], job_id) + args
+    cmd = _base_cmd(engine, image, ["-it", *mounts, "-v", f"{out}:/artifacts:rw,Z"], job_id) + args
     ours, theirs = pty.openpty()
     # Too low for the large digits, so that each number is there as text.
     fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 110, 0, 0))
@@ -1271,6 +1271,74 @@ int main(int argc, char **argv) {
 """
 
 
+# With -DLARGE, 1,200 pieces of code that no input reaches, because no fuzzer finds the sum that the first check wants.
+GUARDED_TARGET = r"""
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+static int handle(const uint8_t *d, size_t n) {
+  int r = 0;
+  if (n > 2 && d[0] == 'A') r = 1;
+  if (n > 5 && d[1] < 40) r += 2;
+#ifdef LARGE
+  if (n < 16) return r;
+  uint64_t a = 0, b = 0;
+  for (int i = 0; i < 8; i++) a = a << 8 | d[i], b = b << 8 | d[i + 8];
+  a ^= 0x2545f4914f6cdd1du;  // without it, zeros would do
+  for (int i = 0; i < 4; i++) a = (a ^ a >> 31) * 0x9e3779b97f4a7c15u, b = (b ^ b >> 29) * 0xbf58476d1ce4e5b9u;
+  if ((a ^ b) >> 16) return r;
+#define ONE(k) case k: r += d[n / 2] > 7 ? r ^ k : k; break;
+#define TEN(k) ONE(k) ONE(k + 1) ONE(k + 2) ONE(k + 3) ONE(k + 4) ONE(k + 5) ONE(k + 6) ONE(k + 7) ONE(k + 8) ONE(k + 9)
+#define ALL(k) TEN(k) TEN(k + 10) TEN(k + 20) TEN(k + 30) TEN(k + 40) TEN(k + 50) TEN(k + 60) TEN(k + 70) TEN(k + 80) TEN(k + 90)
+  switch (d[n - 1] | (d[n - 2] & 3) << 8) { ALL(0) ALL(100) ALL(200) ALL(300) }
+#endif
+  return r;
+}
+#ifdef LIBFUZZER
+int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) { volatile int r = handle(d, n); (void)r; return 0; }
+#else
+int main(int argc, char **argv) {
+  static uint8_t d[4096];
+  FILE *f = argc > 1 ? fopen(argv[1], "rb") : NULL;
+  if (!f) return 1;
+  size_t n = fread(d, 1, sizeof d, f);
+  fclose(f);
+  return handle(d, n) & 1;
+}
+#endif
+"""
+
+
+def qualify_few_edges(engine: str, image: str, ws: Path, bin_dir: Path, out_root: Path, summary: dict) -> None:
+    """A campaign says that it gets nowhere if a large program rejects every input. Of a tiny program it says nothing."""
+    (ws / "guarded.c").write_text(GUARDED_TARGET, encoding="utf-8")
+    mounts = ["-v", f"{ws}:/workspace:ro,Z"]
+    builds = {"gcc": ("afl-gcc-fast", ["-O1", "-fsanitize=address"], "afl"), "gcc-plain": ("afl-gcc-fast", ["-O0"], "afl"),
+              "clang": ("afl-clang-fast", ["-O1"], "afl"), "libfuzzer": ("clang", ["-O1", "-fsanitize=fuzzer", "-DLIBFUZZER"], "libfuzzer")}
+
+    def campaign(build: str, size: str) -> dict:
+        compiler, options, fuzzer = builds[build]
+        name = f"few-edges-{build}-{size}"
+        _compile_in_image(engine, image, ws, bin_dir, compiler, [*options, *(["-DLARGE"] if size == "large" else []), "/workspace/guarded.c"], name)
+        out, _, _ = _run_case(name, engine, image, out_root, mounts,
+                              ["fuzz", "--engine", fuzzer, "--target", f"bin/{name}", "--corpus", "seeds", "--cores", "1", "--timeout", "16"], expect_exit=0)
+        record = json.loads((out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+        text = (out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
+        said, beat, large = record["engine_details"], _last_heartbeat(out), size == "large"
+        about = f"{name}: {record['exec_count']} runs, {said}"
+        require(beat["few_edges"] is large, about)
+        require(1 <= said["edges_found"] < 50 and (said["edges_total"] > 400 if large else said["edges_total"] < 50), about)
+        require(("almost nowhere" in text) is large and any("almost nowhere" in item for item in record["limitations"]) is large, about)
+        return {"runs": record["exec_count"], "edges": [said["edges_found"], said["edges_total"]]}
+
+    asked = [(build, size) for size in ("large", "tiny") for build in builds]
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        summary["few_edges"] = {"-".join(case): result for case, result in zip(asked, pool.map(lambda case: campaign(*case), asked))}
+    *_, after, _beat = _dashboard("few-edges-dashboard", engine, image, out_root, [
+        "fuzz", "--engine", "afl", "--target", "bin/few-edges-clang-large", "--corpus", "seeds"], stop_after=15, mounts=mounts)
+    require("almost nowhere" in after, f"few edges: {after[-1500:]}")
+
+
 def qualify_shared_inputs(engine: str, image: str, ws: Path, bin_dir: Path, out_root: Path, summary: dict) -> None:
     """Inputs that several AFL++ processes have are stored once, and none writes into one, also with -N, which writes in place.
 
@@ -1638,6 +1706,7 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
 
     # P4b. The same on several cores.
     qualify_cores(engine, image, out_root, mounts, ws.parent, summary)
+    qualify_few_edges(engine, image, ws, bin_dir, out_root, summary)
     qualify_shared_inputs(engine, image, ws, bin_dir, out_root, summary)
 
     # P5. A resumed libFuzzer campaign continues from the saved corpus (patched build, so it never stops early).

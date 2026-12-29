@@ -20,9 +20,11 @@ import shutil
 import signal
 import sqlite3
 import sys
+import threading
 import time
 from contextlib import suppress
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,7 +35,7 @@ from jsonschema import Draft7Validator
 from commands import cores as machine_cores, ghidra_sqlite
 from commands.ghidra_reader import __main__ as cli
 from commands.ghidra_reader import config as server_config
-from commands.ghidra_reader import build, export_check, gaps, job_answers, local_project, runtime, verbose_export as ve
+from commands.ghidra_reader import build, earlier, export_check, gaps, job_answers, local_project, runtime, verbose_export as ve
 
 
 BUILD = "b" * 64
@@ -168,6 +170,7 @@ class FakeScript:
         self.analysis_crash = False
         self.analysis_timed_out = False
         self.cut = None
+        self.dies_going_on, self.unsaved_going_on = False, False
         self.save_fails = False
         self.program_missing = False
         self.launches = 0
@@ -208,9 +211,23 @@ class FakeScript:
             return 0
         if cfg["mode"] == "analysis":
             # The script analyzes, so that it can say how far it is. Ghidra's launcher must not do it too.
-            assert "-import" in command and "-process" not in command and "-noanalysis" in command
-            assert not any(project.iterdir())
+            assert "-noanalysis" in command and cfg["going"].endswith("/analysis-goes-on")
             self.analyses += 1
+            if "-process" in command:
+                # It goes on with a stopped analysis, in a copy.
+                assert "-import" not in command and project.name == "project-new" and (project.parent / "project").is_dir()
+                assert not (project / "spt-verbose.lock").exists()
+                (project / "went-on").write_bytes(b"")
+                if self.dies_going_on:
+                    return 1
+                Path(cfg["step"]).write_text(json.dumps({"step": "save", "ran_ms": {"Stack": 500, "ASCII Strings": 70}}))
+                status.write_text("analyzed false\n")
+                if not self.unsaved_going_on:
+                    with (project.parent / "logs/analyzeHeadless.log").open("ab") as log:
+                        log.write(b"INFO  REPORT: Save succeeded for processed file: /sample (HeadlessAnalyzer)\n")
+                return 0
+            assert "-import" in command and not any(project.iterdir())
+            Path(cfg["step"]).write_text(json.dumps({"step": "save", "ran_ms": {"Stack": 4000}}))
             if self.analysis_crash:
                 self.analysis_crash = False
                 (project / "spt-verbose.lock").write_bytes(b"")
@@ -483,7 +500,7 @@ def env(tmp_path, monkeypatch):
 def args(env, name="export", **overrides):
     values = dict(file=env.binary, output=env.tmp / name, resume=False, fill_gaps=False, retry_slow=False, kinds="all", function_seconds=120.0,
                   total_seconds=ve.DEFAULT_TOTAL_SECONDS, checkpoint_every=2, heartbeat_seconds=30, part_mib=64,
-                  analysis_seconds=3600, max_file_mib=128, cores="2", no_analysis=False,
+                  analysis_seconds=3600, max_file_mib=0, cores="2", no_analysis=False, export_now=False,
                   scratch_dir=env.tmp / "scratch", stall_function=None, heap_mb=None, no_sqlite=False, backend_log=None, repository=None, path=None,
                   revision=None, local_project=None)
     values.update(overrides)
@@ -819,6 +836,182 @@ def test_a_signal_in_either_step_reports_stopped_and_resumes(env, monkeypatch, s
     assert records(root)[1] == records(env.tmp / "reference")[1]
     # One analysis for the reference and one for this export: once saved, a resume does not analyze again.
     assert env.script.analyses == 2
+
+
+@pytest.fixture
+def person_stops(env, monkeypatch):
+    """A person who presses Ctrl+C in the first launch of the analysis. Then the script cuts it, and Ghidra saves it."""
+    real = ve._run_ghidra
+
+    def run(command, *a, watch, going=None, **k):
+        if going is not None and env.script.cut == "stop":
+            watch.stopping = True
+        return real(command, *a, watch=watch, going=going, **k)
+
+    monkeypatch.setattr(ve, "_run_ghidra", run)
+    env.script.cut = "stop"
+    with pytest.raises(ve.ExportError, match="--resume goes on with it, and --resume --export-now") as exc:
+        ve.run(args(env))
+    assert exc.value.code == "STOPPED"
+    env.script.cut = None
+    root = env.tmp / "export"
+    kept = ve.load_checkpoint(root)
+    assert kept["state"] == "analyzed" and kept["analysis"]["cut_by"] == "stop" and beat(root)["phase"] == "stopped"
+    return root
+
+
+def test_an_analysis_that_a_person_stopped_goes_on(env, person_stops):
+    # Also with another limit for the analysis, since this run gets that far.
+    result = ve.run(args(env, resume=True, analysis_seconds=7200))
+    manifest = json.loads((person_stops / "manifest.json").read_bytes())
+    assert manifest["analysis"]["cut_by"] is None and not result["analysis_timed_out"]
+    assert manifest["analysis"]["steps_ms"] == {"Stack": 4500, "ASCII Strings": 70}
+    assert manifest["identity"]["analysis_seconds"] == 7200
+    assert env.script.analyses == 2 and len(env.script.repairs) == 1
+    assert [run["analysis"] and run["analysis"]["cut_by"] for run in manifest["runs"]] == ["stop", None]
+    ve.run(args(env, name="reference", analysis_seconds=7200))
+    assert records(person_stops)[1] == records(env.tmp / "reference")[1]
+
+
+@pytest.mark.parametrize("fault", ["dies_going_on", "unsaved_going_on"])
+def test_a_failure_while_the_analysis_goes_on_keeps_the_stopped_one(env, person_stops, fault):
+    # Ghidra can also exit 0 without saving, and then only its log says so.
+    setattr(env.script, fault, True)
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env, resume=True))
+    kept = ve.load_checkpoint(person_stops)
+    assert kept["state"] == "analyzed" and kept["analysis"]["cut_by"] == "stop"
+    assert not (person_stops / "project/went-on").exists() and not (person_stops / "project-new").exists()
+    setattr(env.script, fault, False)
+    ve.run(args(env, resume=True))
+    assert env.script.analyses == 3
+
+
+@pytest.mark.parametrize("going_on", [False, True])
+def test_a_stop_between_the_end_of_ghidra_and_the_checkpoint_loses_nothing(env, request, monkeypatch, going_on):
+    """The signal comes while the reader looks at what Ghidra left. It is only noted, and ends the run after the checkpoint."""
+    if going_on:
+        request.getfixturevalue("person_stops")
+    real = ve.analysis_cut
+
+    def pressed(root):
+        os.kill(os.getpid(), signal.SIGINT)
+        return real(root)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ve, "analysis_cut", pressed)
+        with pytest.raises(ve.ExportError, match="has ended and is saved") as exc:
+            ve.run(args(env, resume=going_on))
+    kept = ve.load_checkpoint(env.tmp / "export")
+    assert exc.value.code == "STOPPED" and kept["state"] == "analyzed" and kept["analysis"]["cut_by"] is None
+    ve.run(args(env, resume=True))
+    assert env.script.analyses == 1 + going_on
+
+
+def test_a_stopped_analysis_does_not_go_on_without_room_for_the_copy(env, person_stops):
+    env.script.no_room = True
+    with pytest.raises(ve.ExportError, match="could not be copied") as exc:
+        ve.run(args(env, resume=True))
+    assert exc.value.code == "OUTPUT_UNWRITABLE" and (person_stops / "project/spt-verbose.gpr").exists()
+
+
+def test_a_stopped_analysis_can_be_exported_as_it_is(env, person_stops, capfd):
+    result = ve.run(args(env, resume=True, export_now=True))
+    manifest = json.loads((person_stops / "manifest.json").read_bytes())
+    assert manifest["analysis"]["cut_by"] == "stop" and result["analysis_timed_out"] and env.script.analyses == 1
+    assert "--export-now" in ve.summary(result)
+
+
+def test_export_now_needs_a_stopped_analysis(env):
+    with pytest.raises(ve.ExportError, match="--resume") as exc:
+        ve.run(args(env, export_now=True))
+    assert exc.value.code == "INVALID_ARGUMENTS" and not (env.tmp / "export").exists()
+    env.script.stops = 1
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env))
+    kept = (env.tmp / "export/checkpoint.json").read_bytes()
+    with pytest.raises(ve.ExportError, match="this export has none") as exc:
+        ve.run(args(env, resume=True, export_now=True))
+    assert exc.value.code == "INVALID_ARGUMENTS" and (env.tmp / "export/checkpoint.json").read_bytes() == kept
+
+
+@pytest.mark.parametrize("second", ["none", "at once", "later"])
+def test_the_first_stop_lets_ghidra_save_and_the_second_ends_it(tmp_path, monkeypatch, second):
+    """With a real process, which ends by itself when the file is gone."""
+    if second == "later":
+        monkeypatch.setattr(ve, "SECOND_STOP_SECONDS", 0)
+    going, watch = tmp_path / "going", ve.Watch(None, started=time.monotonic())
+    saves = "sleep 30" if second == "later" else "sleep 0.5"
+    send = threading.Thread(target=lambda: [
+        (time.sleep(0.5), os.kill(os.getpid(), signal.SIGINT)) for _ in range(1 if second == "none" else 2)] if second != "at once" else [
+        time.sleep(0.5), os.kill(os.getpid(), signal.SIGINT), time.sleep(0.05), os.kill(os.getpid(), signal.SIGINT)])
+    send.start()
+    began = time.monotonic()
+    run = partial(ve._run_ghidra, ["sh", "-c", f'while [ -e "$0" ]; do sleep 0.05; done; {saves}', str(going)], None, tmp_path,
+                  tmp_path / "log", watch=watch, phase="analysis", heartbeat_seconds=30, going=going)
+    try:
+        if second == "later":
+            with pytest.raises(ve.ExportError, match="stopped by a signal"):
+                run()
+        else:
+            assert run() == 0
+        send.join()
+    finally:
+        watch.take_noted_stop()
+    assert watch.stopping and not going.exists() and time.monotonic() - began < 10
+
+
+def earlier_export(parent, name, *, program="sample", size=1000, seconds=600, steps=None, timed_out=False, runs=1):
+    folder = parent / name
+    folder.mkdir()
+    (folder / "manifest.json").write_text(json.dumps({
+        "analysis": {"timed_out": timed_out, "seconds": seconds, **({"steps_ms": steps} if steps else {})},
+        "program": {"file_name": program, "size": size}, "identity": {"analysis": "enabled"}, "runs": [{"analysis": {"seconds": 1}}] * runs + [{"analysis": None}]}))
+    return folder
+
+
+def test_the_earlier_analysis_is_of_the_same_name_or_else_of_about_the_size(tmp_path):
+    new = tmp_path / "new"
+    assert earlier.find(new, "sample", 1000) is None
+    earlier_export(tmp_path, "large", program="other", size=5000)
+    earlier_export(tmp_path, "cut", timed_out=True)
+    (tmp_path / "odd").mkdir()
+    (tmp_path / "odd/manifest.json").write_text("[" * 100_000)
+    assert earlier.find(new, "sample", 1000) is None
+    earlier_export(tmp_path, "alike", program="other", size=1400)
+    assert earlier.find(new, "sample", 1000)["export"] == "alike"
+    earlier_export(tmp_path, "twice", runs=2)
+    assert earlier.find(new, "sample", 1000)["export"] == "twice"
+    earlier_export(tmp_path, "older", size=9000)
+    assert earlier.find(new, "sample", 1000)["export"] == "older"
+
+
+def test_the_time_left_comes_from_the_steps_of_the_earlier_analysis():
+    before = {"seconds": 1000, "steps_ms": {"Disassemble": 100_000, "Stack": 300_000, "Strings": 600_000}}
+    # Twice as slow as then: 200 s are used, and 600 and 1200 s are left.
+    assert earlier.left(before, 200, {"Disassemble": 200_000}, ["Strings"], "Stack") == 1800
+    # A step that was at it already takes less.
+    assert earlier.left(before, 200, {"Disassemble": 100_000, "Strings": 100_000}, ["Strings"], "Stack") == 800
+    # Without steps, as in an older export, only the total counts, and past it nobody knows.
+    assert earlier.left({"seconds": 1000, "steps_ms": {}}, 400, {}, [], None) == 600
+    assert earlier.left({"seconds": 1000, "steps_ms": {}}, 1400, {}, [], None) is None
+    assert [earlier.about(seconds) for seconds in (20, 61, 1500, 3000, 10800)] == [
+        "less than a minute", "about 1 minute", "about 25 minutes", "about 50 minutes", "about 3 hours"]
+
+
+def test_the_heartbeat_says_what_is_known_of_the_whole_analysis(tmp_path):
+    watch = ve.Watch(None, started=time.monotonic())
+    watch.live = tmp_path / "step.json"
+    watch.before = {"export": "old", "program": "sample", "same_name": True, "seconds": 90, "steps_ms": {}}
+    watch.live.write_text(json.dumps({"step": "analyze", "task": "Stack", "ran_ms": {"Disassemble": 9000, "Strings": 10}, "waiting": ["Strings", "Demangler"]}))
+    step = watch.beat("analysis")["step"]
+    whole = step["analysis"]
+    assert (whole["steps_ran"], whole["steps_waiting"], step["stopping"]) == (1, 2, False)
+    assert whole["slowest"] == [{"name": "Disassemble", "seconds": 9}]
+    assert whole["estimate"]["seconds"] == 90 and 80 < whole["estimate"]["seconds_left"] <= 90
+    # Ghidra is another program. Whatever it says must not end the run.
+    watch.live.write_text(json.dumps({"step": "analyze", "task": "Stack", "ran_ms": [1], "waiting": {"a": 1}}))
+    assert "analysis" not in watch.beat("analysis")["step"]
 
 
 def test_an_analysis_that_ghidra_cannot_open_once_is_kept(env):
@@ -1828,7 +2021,7 @@ def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd
     assert code == 0 and re.fullmatch(r"It uses [12] of [0-9]+ CPU cores \(--cores\)(, .*)?\.", lines.pop(0))
     assert lines == [
         "Part 1 of 3. Ghidra analyzes sample with up to 6000 MiB of memory (--heap-mb). A large program can take hours or "
-        "days, and a stop in this part loses its work. There is no time limit.",
+        "days. Ctrl+C saves what is done, and the same command with --resume goes on with it. There is no time limit.",
         "Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "
         "There is no time limit.",
         "Part 3 of 3. Checking every record."]
@@ -1920,7 +2113,7 @@ def test_every_step_of_ghidra_is_told_in_one_form(tmp_path, monkeypatch, capfd):
     first = step("analysis", 5, step="analyze", task="Stack\x1b", done=5, total=20, functions=1234)
     assert first == {"part": 1, "parts": 3, "name": "analyze", "detail": "Stack\x1b", "done": 5, "total": 20, "percent": 25,
                      "functions_found": 1234, "step_seconds": 0, "part_seconds": 5, "part_limit_seconds": 3600,
-                     "text": "analysis step Stack\\u{1b} (25%), 1,234 functions found so far"}
+                     "text": "analysis step Stack\\u{1b} (25%), 1,234 functions found so far", "stopping": False}
     # Ghidra does not always say how far a step is, so the time shows that it goes on.
     long = step("analysis", 90, step="analyze", task="Stack\x1b", done=None, total=None, functions=1234)
     assert (long["percent"], long["step_seconds"], long["part_seconds"]) == (None, 90, 95)

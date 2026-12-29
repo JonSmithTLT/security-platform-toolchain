@@ -246,7 +246,7 @@ class Index:
                 else:
                     self.system.add(path)
                     self.headers.add(name)
-        self.direct, self.closure = direct, {}
+        self.direct, self.closure, self.together = direct, {}, {}
         for path in direct:
             seen, queue = {path}, [path]
             while queue:
@@ -449,11 +449,29 @@ class Index:
                 found = files.get(near, found)
         return found
 
+    def _sees(self, path, other):
+        """Whether code in one file can use a static function of another, because some file has them both."""
+        if path == other or not other.endswith(".c") or other in self.closure.get(path, ()):
+            return True
+        if (path, other) not in self.together:
+            units = [files for files in self.closure.values() if path in files]
+            self.together[path, other] = any(other in files for files in units) or any(
+                self._may_include(one, other) for one in set().union(*units))
+        return self.together[path, other]
+
+    def _may_include(self, path, other):
+        """Whether an include that was not followed can be this file: one of a macro, or one that is in another place."""
+        base = posixpath.basename(other)
+        return any(posixpath.basename(name) == base or not quoted and any(
+            base in "".join(token[0] for token in macro.body) for macro in self.macros.get(name, ()))
+            for name, quoted, _, _ in self.sources[path].includes)
+
     def callee(self, name, path):
         """Every reading of the function a file means by this name."""
         found = self.functions.get(name, ())
         if len(found) < 2:
-            return found
+            # Nobody else can mean a private one, so this is another function, such as one in assembly.
+            return found if not found or not found[0].private or self._sees(path, found[0].path) else ()
         own = [f for f in found if f.path == path]
         if own and (own[0].static or name not in self.weak):
             return own
@@ -1509,11 +1527,13 @@ class Index:
                 """Whether only some builds have this, or have it in this form."""
                 return bool(place.when) or any(macro.when for macro in self.macros.get(place.macro, ()))
 
-            def need(user, definers, when=False):
+            def need(user, definers, when=False, name=None):
+                # A test often brings a stand-in for a real function, or for one that only a header from outside declares.
+                if not TESTS.search(user):
+                    known = name is None or any(not TESTS.search(item["path"]) for item in self.prototypes.get(name, ()))
+                    definers = [path for path in definers if not TESTS.search(path)] or (definers if known else ())
                 if definers and user not in definers:
-                    known = needs.setdefault(user, {})
-                    # A test often brings a stand-in for a real function.
-                    definers = frozenset([path for path in definers if not TESTS.search(path)] or definers)
+                    known, definers = needs.setdefault(user, {}), frozenset(definers)
                     known[definers] = known.get(definers, True) and bool(when)
 
             for function in self.everything():
@@ -1521,7 +1541,7 @@ class Index:
                     homes.setdefault(function.path, set()).add(function.name)
                 for call in function.calls:
                     if call.name and call.name != "main":
-                        need(function.path, {target.path for target in self.callee(call.name, function.path)}, some(call))
+                        need(function.path, {target.path for target in self.callee(call.name, function.path)}, some(call), call.name)
                 for access in function.accesses:
                     if access.chain[0][0] == "global":
                         item = self.variable(access.chain[0][1], function.path)
