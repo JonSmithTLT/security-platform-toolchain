@@ -6,14 +6,20 @@ it also skips everything after such a file, and everything after a damaged archi
 
     archive_names.py files TARGET WORK DEPTH      the files of a folder, without .git
     archive_names.py history TARGET WORK DEPTH    the archives in all commits of its git history
+    archive_names.py rows ROWS WORK DEPTH         what gitleaks itself says about the history, for the probe below
+    archive_names.py kept WORK POLICY             print the lines of files that the policy of gitleaks does not skip
 
 - WORK/plain/N/: a copy of each file with such a name, in its own folders, under a name that fits its content.
 - WORK/copied.jsonl: the name of each copied file, and of its copy. WORK/copied.txt: the names, each with a NUL.
 - WORK/archives.jsonl: what gitleaks does not read or may not read, as lines for not_scanned.py.
-- WORK/probe/N/: the paths of line N, so that gitleaks can say whether its policy skips them.
+- WORK/probe/N/: the paths of those lines, so that gitleaks can say whether its policy skips them. A path that is a file in
+  one line and a folder in another needs a second folder.
+- WORK/outer.txt: the names in the history that look like archives, each with a NUL.
 - WORK/known.txt: what gitleaks reports as an error although nothing is missing, or archives.jsonl has it. For not_scanned.py.
 """
 
+import bz2
+import gzip
 import json
 import lzma
 import os
@@ -28,6 +34,9 @@ import zipfile
 import zlib
 from pathlib import Path
 
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
+import not_scanned  # noqa: E402 - Python -I does not look beside this file
+
 # gitleaks looks for .lz and .mz at the end only.
 NAME = re.compile(r"\.(7z|br|bz2|gz|lz4|rar|s2|sz|tar|xz|zip|zst|zz|(?:lz|mz)$)", re.IGNORECASE)
 MAGIC = (
@@ -37,6 +46,7 @@ MAGIC = (
 )
 ARCHIVES = {"7z", "rar", "tar", "zip"}
 START = 8192
+MOST_PROBES, MOST_ALONE = 8, 200  # Each is one more start of gitleaks. What has none counts as not skipped.
 
 
 def endings(name):
@@ -64,11 +74,21 @@ def is_text(start):
     return start.startswith((b"\xff\xfe", b"\xfe\xff")) or not re.search(rb"[\0-\x08\x0e-\x1a\x1c-\x1f]", start)
 
 
-def fitting_name(name, start):
-    """The name that makes gitleaks read this content, or None if it already does."""
+def holds_tar(start, stream):
+    """Whether a compressed file is a tar file. STREAM is at its start. gitleaks looks into one only if its name says so."""
+    opener = {"gz": gzip.open, "bz2": bz2.open, "xz": lzma.open}.get(content_type(start, set()))
+    try:
+        block = opener(stream).read(tarfile.BLOCKSIZE) if opener else b""
+        return bool(block.strip(b"\0")) and content_type(block, {"tar"}) == "tar"  # Zeros can also start a disk image.
+    except (OSError, EOFError, RuntimeError, ValueError, NotImplementedError, zipfile.BadZipFile, zlib.error, lzma.LZMAError):
+        return False  # damaged
+
+
+def fitting_name(name, start, tar=False):
+    """The name that makes gitleaks read this content, or None if it already does. TAR is from holds_tar."""
     named = endings(name)
     kind = content_type(start, named)
-    wrapped_tar = "tar" in named and kind is not None and kind not in ARCHIVES
+    wrapped_tar = ("tar" in named or tar) and kind is not None and kind not in ARCHIVES
     if not named or named == ({kind, "tar"} if wrapped_tar else {kind}):
         return None
     # Brotli data has no mark of its own. gitleaks reports an error if it can't read it.
@@ -78,11 +98,11 @@ def fitting_name(name, start):
     return NAME.sub(r"-\1", name) + (".tar" if wrapped_tar else "") + (f".{kind}" if kind else "")
 
 
-def stops_at(name, start):
+def stops_at(name, start, tar):
     """Whether gitleaks gives up an archive at this file in it. It opens a link as an empty file."""
     if not start and endings(name) <= {"tar", "zst"}:
         return False
-    return fitting_name(name, start) is not None
+    return fitting_name(name, start, tar) is not None
 
 
 class NoRoom(OSError):
@@ -207,11 +227,11 @@ def members(handle, kind):
 class Report:
     def __init__(self, target, work, depth):
         self.target, self.work, self.depth = target, work, depth
-        self.copies = self.rows = 0
+        self.copies, self.probes = 0, []
         for name in ("plain", "probe"):
             (work / name).mkdir(parents=True)
         self.files = {name: (work / name).open("w", encoding="utf-8", errors="surrogateescape")
-                      for name in ("copied.jsonl", "copied.txt", "archives.jsonl", "known.txt")}
+                      for name in ("copied.jsonl", "copied.txt", "archives.jsonl", "known.txt", "outer.txt", "probes.jsonl")}
 
     def copy(self, path, name):
         place = Path(str(self.copies), os.path.dirname(path), name)
@@ -236,19 +256,31 @@ class Report:
     def known(self, parts, commit=""):
         print(f"{commit[:7]}\t{'!'.join(parts)}", end="\0", file=self.files["known.txt"])
 
-    def missing(self, code, parts, why, commit="", because=None):
-        """BECAUSE is the file in it that is the reason. If the policy skips that, nothing is missing."""
-        self.rows += 1
+    def missing(self, code, parts, why, commit="", because=None, history=False):
+        """BECAUSE is the file in it that is the reason. If the policy skips that, nothing is missing.
+
+        gitleaks uses its policy for a file, and for the files in it, but not for those in an archive in it.
+        """
         path = os.fsencode("!".join(parts)).decode("utf-8", "replace")
         print(json.dumps({"code": code, "path": path, "why": why, **({"commit": commit[:7]} if commit else {})}),
               file=self.files["archives.jsonl"])
-        for number, part in enumerate(because or parts):
-            probe = self.work / "probe" / str(self.rows) / str(number) / posixpath.normpath("/" + part).lstrip("/")
+        print(json.dumps([bool(commit) or history, *(self.probe(posixpath.normpath("/" + part).lstrip("/")) for part in (parts if because is None else because)[:2])]),
+              file=self.files["probes.jsonl"])
+
+    def probe(self, path):
+        for number in range(min(len(self.probes) + 1, MOST_PROBES) if path else 0):
+            place = self.work / "probe" / str(number)
             try:
-                probe.parent.mkdir(parents=True, exist_ok=True)
-                probe.write_text("x\n", encoding="utf-8")
+                (place / path).parent.mkdir(parents=True, exist_ok=True)
+                (place / path).write_text("x\n", encoding="utf-8")
+            except (FileExistsError, NotADirectoryError, IsADirectoryError):
+                continue
             except (OSError, ValueError):
-                pass  # A name that can't exist here. No policy skips it, so it counts.
+                break  # A name that can't exist here. No policy skips it, so it counts.
+            if number == len(self.probes):
+                self.probes.append(place)
+            return [number, path, os.fsencode(path).decode("utf-8", "replace")]
+        return None
 
     def archive(self, handle, kind, parts, commit):
         """None if gitleaks reads this archive to its end, or else the file at which it gives up the archive around it too."""
@@ -267,16 +299,18 @@ class Report:
                 if folder:
                     self.missing("ARCHIVE_NOT_READ", inside, "it is marked as a folder but has content", commit)
                     continue
-                named, start = endings(base), b""
+                named, start, tar = endings(base), b"", False
                 if not named:
                     continue
                 if opened and not password:
                     try:
                         with opened() as stream:
                             start = stream.read(START)
+                        with opened() as stream:
+                            tar = holds_tar(start, stream)
                     except (OSError, EOFError, RuntimeError, ValueError, NotImplementedError, zipfile.BadZipFile, zlib.error, lzma.LZMAError):
                         pass  # gitleaks can't read it either
-                if stops_at(base, start):
+                if stops_at(base, start, tar):
                     # gitleaks goes on after a file that it can't decompress, but not after one that it can't unpack.
                     stops = bool(named & ARCHIVES)
                     stop = inside if stops else stop
@@ -303,7 +337,9 @@ class Report:
         handle.seek(0)
         name = os.path.basename(path)
         named = endings(name)
-        better = fitting_name(name, start)
+        tar = bool(named) and holds_tar(start, handle)
+        better = fitting_name(name, start, tar)
+        handle.seek(0)
         kind = content_type(start, named)
         if kind is None and "zip" in named and zipfile.is_zipfile(handle):
             better, kind = None, "zip"  # A zip file can have other data in front, such as a program that unpacks it.
@@ -318,7 +354,7 @@ class Report:
             self.missing("ARCHIVE_NOT_READ", [path], "it is damaged, or not what its name says", commit)
             return
         # Whether it is an archive for gitleaks, under its own name or that of its copy.
-        if (kind in ARCHIVES or "tar" in named and (kind or not better)) and not (better and commit):
+        if (kind in ARCHIVES or tar or "tar" in named and (kind or not better)) and not (better and commit):
             self.archive(handle, kind, [path], commit)
 
 
@@ -353,6 +389,7 @@ def history(report):
                 blob = ""
                 if regular and endings(os.path.basename(path)) and item not in seen:
                     seen.add(item)
+                    print(path, end="\0", file=report.files["outer.txt"])
                     with tempfile.TemporaryFile(dir=report.work) as copy:
                         try:
                             subprocess.run([*git, "cat-file", "blob", item[0]], stdout=copy, check=True)
@@ -375,6 +412,47 @@ def history(report):
         sys.exit(f"git log failed with exit code {changes.returncode}")
 
 
+def rows(report):
+    """gitleaks opens an archive in the history even if its policy skips the file."""
+    names = set((report.work.parent / "history/outer.txt").read_bytes().decode("utf-8", "replace").split("\0"))
+    for line in report.target.read_text(encoding="utf-8").splitlines():
+        item = json.loads(line)
+        path = item["path"]
+        # A name can have a "!" too. If that leaves a doubt, no policy skips it.
+        files = [name for name in (path[:end] for end in [*(at.start() for at in re.finditer("!", path)), len(path)]) if name in names]
+        report.missing(item["code"], [path], item["why"], item.get("commit", ""), because=files if len(files) == 1 else [], history=True)
+
+
+def kept(work, policy):
+    """Print the rows of files that the policy of gitleaks does not skip."""
+
+    def skipped(place, what):
+        said = subprocess.run(["gitleaks", "dir", "--config", policy, "--no-banner", "--no-color", "--log-level", "debug",
+                               "--exit-code", "0", "--", what], cwd=place, capture_output=True, check=True).stderr
+        # A name in the folder can have such a text too, so read only the start of a line.
+        return {(found[1], not_scanned.quoted(found[2])) for found in
+                (re.match(r"\S+ DBG skipping (file|directory): global allowlist path=(.+)$", line)
+                 for line in said.decode("utf-8", "replace").split("\n")) if found}
+
+    places = {int(place.name): place for place in (work / "probe").iterdir()}
+    said, alone = {number: skipped(place, ".") for number, place in places.items()}, {}
+
+    def skips(probe, whole):
+        number, path, shown = probe
+        folders = any(("directory", shown[:at.start()]) in said[number] for at in re.finditer("/", shown))
+        if not whole or not folders:
+            return folders or ("file", shown) in said[number]
+        # In an archive and in the history, gitleaks looks at the whole path of a file and not at its folders. Ask about it alone.
+        if path not in alone and len(alone) < MOST_ALONE:
+            alone[path] = any(kind == "file" for kind, _ in skipped(places[number], path))
+        return alone.get(path, False)
+
+    lines = (work / "archives.jsonl").read_text(encoding="utf-8").splitlines()
+    for line, (history, *probes) in zip(lines, map(json.loads, (work / "probes.jsonl").read_text(encoding="utf-8").splitlines())):
+        if not any(probe and skips(probe, number or history) for number, probe in enumerate(probes)):
+            print(line)
+
+
 def tokens(stream):
     rest = b""
     while block := stream.read(1 << 16):
@@ -385,9 +463,11 @@ def tokens(stream):
 
 
 def main():
+    if sys.argv[1] == "kept":
+        return kept(Path(sys.argv[2]), sys.argv[3])
     mode, target, work, depth = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4])
     report = Report(target, work, depth)
-    (history if mode == "history" else files)(report)
+    {"files": files, "history": history, "rows": rows}[mode](report)
     for handle in report.files.values():
         handle.close()
 

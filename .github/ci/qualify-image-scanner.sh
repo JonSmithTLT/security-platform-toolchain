@@ -168,7 +168,7 @@ run warn 10 "$findings" '.grype_db_freshness == "warn" and (.warning | test("mor
 
 # A folder that nobody can open does not stop the scan, and does not make it clean.
 for case in clean findings; do
-    cp -r "${!case}" "$work/locked-$case"
+    cp -R "${!case}" "$work/locked-$case"
     mkdir "$work/locked-$case/locked"
     chmod 000 "$work/locked-$case/locked"
     [[ $case == clean ]] && expected=30 || expected=10

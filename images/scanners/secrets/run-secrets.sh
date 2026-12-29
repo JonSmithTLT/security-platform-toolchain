@@ -221,19 +221,20 @@ fi
 # check_archives MODE [COMMAND...]: MODE is files or history, and COMMAND runs it with other settings.
 COPIES=0
 check_archives() {
-    local mode="$1" place="${WORK}/$1" skipped
+    local mode="$1" place="${WORK}/$1"
     shift
     # -I: do not import from the scanned folder, which can be the current one.
     "$@" python3 -I /usr/local/lib/spt/archive_names.py "${mode}" "${TARGET}" "${place}" "${SECRETS_MAX_ARCHIVE_DEPTH}" || return 1
-    COPIES=$(wc -l < "${place}/copied.jsonl")
+    [[ "${mode}" != files ]] || COPIES=$(wc -l < "${place}/copied.jsonl")
+    name_archives "${place}"
+}
+
+# name_archives PLACE: add what archive_names.py wrote there to the rows.
+name_archives() {
+    local place="$1"
     [[ -s "${place}/archives.jsonl" ]] || return 0
     # Leave out the archives, and the files in them, that the policy skips. gitleaks does not open those.
-    (cd "${place}/probe" && gitleaks dir --config "${SECRETS_CONFIG}" --no-banner --no-color --log-level debug \
-        --exit-code 0 .) > "${place}/probe.log" 2>&1 || return 1
-    # A name in the folder can have such a text too, so read only the start of a line.
-    skipped=$(sed -nE 's/^[^ ]+ DBG skipping (file|directory): global allowlist path="?([0-9]+)\/.*/\2/p' "${place}/probe.log") || return 1
-    awk 'FILENAME == "-" { skipped[$1] = 1; next } !(FNR in skipped)' - "${place}/archives.jsonl" <<< "${skipped}" \
-        >> "${NOT_SCANNED_ROWS}"
+    python3 -I /usr/local/lib/spt/archive_names.py kept "${place}" "${SECRETS_CONFIG}" >> "${NOT_SCANNED_ROWS}"
 }
 
 # Add the findings in the copies to those of the folder, under the files' own names.
@@ -344,8 +345,15 @@ run_gitleaks() {
         return 1
     fi
     # gitleaks exits 0 when git fails part way, so read its error lines too. Those about one file are gaps.
-    if ! unread gitleaks "${WORK}/${mode}.log" "${NOT_SCANNED_ROWS}" "${WORK}/${known}/known.txt" "${copies[@]}"; then
+    : > "${WORK}/${mode}.rows"
+    if ! unread gitleaks "${WORK}/${mode}.log" "${WORK}/${mode}.rows" "${WORK}/${known}/known.txt" "${copies[@]}"; then
+        cat "${WORK}/${mode}.rows" >> "${NOT_SCANNED_ROWS}"
         not_scanned "gitleaks ${mode} reported an error (see logs/secrets.log)"
+        return 1
+    elif [[ "${mode}" != git ]]; then
+        cat "${WORK}/${mode}.rows" >> "${NOT_SCANNED_ROWS}"
+    elif ! python3 -I /usr/local/lib/spt/archive_names.py rows "${WORK}/git.rows" "${WORK}/rows" 0 || ! name_archives "${WORK}/rows"; then
+        not_scanned "cannot tell which archives in the git history the policy skips"
         return 1
     fi
     if [[ ! -s "${out}" ]]; then

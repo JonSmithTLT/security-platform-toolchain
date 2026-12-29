@@ -1,5 +1,6 @@
 """Run the secrets wrapper with a stand-in scanner, without a container daemon."""
 
+import gzip
 import io
 import json
 import os
@@ -31,7 +32,13 @@ for arg in "$@"; do [ "$prev" = --report-path ] && out=$arg; prev=$arg; done
 report=$FAKE_REPORT
 if [ "$1" = git ] && [ -n "${FAKE_REPORT_GIT:-}" ]; then report=$FAKE_REPORT_GIT; fi
 case "$(pwd)" in
-    */probe)
+    */probe/*)
+        for what in "$@"; do :; done
+        case "$what" in
+            .) ;;
+            *node_modules/*) echo "9:00PM DBG skipping file: global allowlist path=$what" >&2; exit 0 ;;
+            *) exit 0 ;;
+        esac
         find * -type d -name node_modules | sed 's/.*/9:00PM DBG skipping directory: global allowlist path=&/' >&2
         find * -type f -name '*.png' | sed 's/.*/9:00PM DBG skipping file: global allowlist path=&/' >&2
         exit "${FAKE_PROBE_RC:-0}"
@@ -40,6 +47,7 @@ case "$(pwd)" in
 esac
 [ "$report" = none ] || printf '%s' "$report" > "$out"
 [ -z "${FAKE_NULS:-}" ] || printf '\000\000' >> "$out"
+if [ "$1" = git ] && [ -n "${FAKE_STDERR_GIT:-}" ]; then FAKE_STDERR=$FAKE_STDERR_GIT; fi
 [ -z "${FAKE_STDERR:-}" ] || echo "$FAKE_STDERR" >&2
 bytes=${FAKE_BYTES:-100}
 if [ "$1" = git ] && [ -n "${FAKE_BYTES_GIT:-}" ]; then bytes=$FAKE_BYTES_GIT; fi
@@ -437,6 +445,85 @@ def test_archives_that_only_the_history_has_are_checked(scan):
     (scan.target / "link.zip").symlink_to("lib/cut one.zip")
     first, _ = commit_all(scan, ["rm", "-q", "-r", "lib", "app.tar.gz.sig", "notes.zip.txt", "link.zip"], ["commit", "-qm", "two"])
     assert incomplete(scan, FAKE_REPORT_GIT="[]") == [("ARCHIVE_NOT_READ", "lib/cut one.zip", first[:7])]
+
+
+def test_what_the_policy_skips_is_no_gap_in_the_history_either(scan):
+    # The policy of the fake skips images and node_modules.
+    for folder in ("node_modules", "libs"):
+        (scan.target / folder).mkdir()
+        write_zip(scan.target / folder / "lib.zip", a=b"x")
+    commit_all(scan)
+    said = '9:00PM ERR could not open archive inner file error="zip: unsupported compression algorithm" commit=1234567 path='
+    assert scan(FAKE_STDERR=f"{said}node_modules/lib.zip")[0].returncode == 30  # said for the folder
+    line = f"{said}node_modules/lib.zip"
+    assert scan(FAKE_STDERR_GIT=line)[0].returncode == 0
+    assert incomplete(scan, FAKE_STDERR_GIT=line.replace("node_modules", "libs")) == [("ARCHIVE_NOT_READ", "libs/lib.zip", "1234567")]
+
+
+def test_a_path_can_be_a_file_and_a_folder_in_two_commits(tmp_path):
+    report = archive_names.Report(tmp_path, tmp_path / "work", 4)
+    for path in ("lib.zip", "lib.zip/a.zip", "docs/b.zip", ""):
+        report.missing("ARCHIVE_NOT_READ", [path], "it is damaged")
+    for handle in report.files.values():
+        handle.close()
+    assert kept(tmp_path) == ["lib.zip", "docs/b.zip", ""]
+
+
+def kept(tmp_path):
+    """The rows that stay, for a policy that skips node_modules, s.bin and lib.zip/a.zip. A folder rule names no file in it."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/gitleaks").write_text("""#!/bin/sh
+for what in "$@"; do :; done
+say() { echo "9:00PM DBG skipping $1: global allowlist path=$2" >&2; }
+[ "$what" != . ] || find * -type d -name node_modules -prune -o -type d -name s.bin -prune | while read -r path; do say directory "$path"; done
+[ "$what" != . ] || for path in lib.zip/a.zip; do [ ! -f "$path" ] || say file "$path"; done
+case "$what" in *node_modules/*) say file "$what" ;; esac
+""", encoding="utf-8")
+    (tmp_path / "bin/gitleaks").chmod(0o700)
+    done = subprocess.run([sys.executable, "-I", archive_names.__file__, "kept", tmp_path / "work", "policy"], check=True,
+                          capture_output=True, text=True, env={**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+    return [json.loads(line)["path"] for line in done.stdout.splitlines()]
+
+
+def test_the_policy_counts_only_where_gitleaks_uses_it(tmp_path):
+    report = archive_names.Report(tmp_path, tmp_path / "work", 4)
+    skipped = (["s.bin/a.zip"], ["node_modules/a.zip", "b.zip"], ["a.zip", "node_modules/b.zip"])
+    for parts in (*skipped, ["a.zip", "s.bin/b.zip"], ["a.zip", "in.zip", "node_modules/c.zip"]):
+        report.missing("ARCHIVE_NOT_READ", parts, "it is damaged")
+    for name in ("s.bin/a.zip", "node_modules/a.zip"):
+        report.missing("ARCHIVE_NOT_READ", [name], "it is damaged", commit="1234567")
+    for handle in report.files.values():
+        handle.close()
+    assert kept(tmp_path) == ["a.zip!s.bin/b.zip", "a.zip!in.zip!node_modules/c.zip", "s.bin/a.zip"]
+
+
+def test_a_mark_in_the_name_of_a_folder_does_not_make_it_a_file_that_the_policy_skips(tmp_path):
+    (tmp_path / "history").mkdir()
+    names = ["s.bin/x.zip", "a!node_modules/x.zip", "node_modules/y.zip", "b", "b!node_modules/z.zip"]
+    (tmp_path / "history/outer.txt").write_text("".join(f"{name}\0" for name in names), encoding="utf-8")
+    (tmp_path / "rows").write_text("".join(json.dumps({"code": "ARCHIVE_NOT_READ", "path": path, "why": "x"}) + "\n"
+                                           for path in (names[0], names[1], names[2], f"{names[2]}!in.zip", names[4])), encoding="utf-8")
+    report = archive_names.Report(tmp_path / "rows", tmp_path / "work", 0)
+    archive_names.rows(report)
+    for handle in report.files.values():
+        handle.close()
+    assert kept(tmp_path) == [names[0], names[1], names[4]]
+
+
+def test_a_disk_image_that_starts_with_zeros_is_no_tar_file():
+    data = gzip.compress(bytes(4096) + b"x" * 512)
+    assert not archive_names.holds_tar(data, io.BytesIO(data))
+
+
+@pytest.mark.parametrize("name", ["backup.zip", "backup.gz"])
+def test_a_compressed_tar_file_is_scanned_whatever_its_name(tmp_path, name):
+    target, work = tmp_path / "target", tmp_path / "work"
+    target.mkdir()
+    with tarfile.open(target / name, "w:gz") as archive:
+        archive.add(__file__, "inside.py")
+    report = archive_names.Report(target, work, 4)
+    archive_names.files(report)
+    assert [path.name for path in (work / "plain").rglob("*") if path.is_file()] == [name.replace(".", "-") + ".tar.gz"]
 
 
 def test_attributes_of_the_target_do_not_hide_its_history(scan, tmp_path):

@@ -107,6 +107,7 @@ The image writes no `tool-result.json`. The
   often missed.
 - Archives are read, four deep, if the name has an ending such as `.zip`, `.tar.gz` or
   `.7z`. Files named `.tgz`, `.tbz2`, `.txz`, `.jar` and `.whl` are not read: unpack them first.
+- Zip files packed with LZMA, Deflate64 or PPMd can't be read. The result names them.
 - Gitleaks goes by the name alone, so `main.browser.js` (`.br`) or `app.tar.gz.sig` is an
   archive for it. The image scans a copy of each such file under another name. In a
   zip or tar file, gitleaks can stop at such a file, or at a link with such a name.
@@ -123,8 +124,10 @@ The image writes no `tool-result.json`. The
   the job report has `gitleaks_git_shallow`. Lines that only a merge commit added, and the history of a checkout in
   a subfolder, are not scanned.
 - Gitleaks skips a file that starts like a program or a picture.
-- An archive in a compressed file without the right name, such as a tar file in `backup.gz`,
-  is not read.
+- A tar file in a compressed file without `.tar` in its name is read if it is a `.gz`, `.bz2` or `.xz` file
+  of the folder, such as `backup.gz`. In an archive or in the history it is named, and in a file such as
+  `backup.zst` it is not read.
+- A zip or other archive in a compressed file, such as `x.zip.gz`, is not read, and the result does not say so. Unpack it first.
 - A rule of your own policy that matches the whole path, or such an ending, does not match
   the copy. Its path is `0/docs/notes-zip.md` for `docs/notes.zip.md`.
 
@@ -153,6 +156,15 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 ```
 
 Start it with `[extend]` and `useDefault = true` to keep the built-in rules.
+To let a file that gitleaks cannot read pass, such as a zip with an unusual compression, add its path as below. It
+is then not scanned, in the git history too, and the result does not name it.
+
+```toml
+[[allowlists]]
+description = "Built by the vendor. Checked by hand"
+paths = ['''^lib/vendor\.zip''']
+```
+
 Keep each exception narrow: one path and one rule. The job report records the
 policy's path and sha256.
 

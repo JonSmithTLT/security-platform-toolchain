@@ -175,6 +175,14 @@ password[directory + 8] |= 1
 password[40:directory] = bytes(byte ^ 85 for byte in password[40:directory])  # The content can't be read without it.
 write("password.zip", password)
 write("number.tar", number + token.ljust(512, b"\0") + bytes(1024))
+lzma = io.BytesIO()
+with zipfile.ZipFile(lzma, "w", zipfile.ZIP_LZMA) as archive:  # Gitleaks can't unpack this.
+    archive.writestr("inside.txt", token)
+write("lzma.zip", lzma.getvalue())
+tar = io.BytesIO()
+with tarfile.open(fileobj=tar, mode="w:gz") as archive:
+    archive.addfile(member, io.BytesIO(token))
+write("tar-gz.zip", tar.getvalue())
 write("good.zip", packed(("inside.txt", token)))
 write("nested.zip", packed(("broken.zip", b"PK\3\4" + b"\1" * 400)))
 write("cut.zip", packed(("noise.bin", bytes(range(256)) * 40), ("inside.txt", token))[:120])
@@ -182,7 +190,7 @@ PY
 # The same archives, but only in the history, and a file that tells git to show no differences.
 history="$work/history"
 mkdir "$history"
-cp "$archives"/{password,nested,cut}.zip "$history/"
+cp "$archives"/{password,nested,cut,lzma}.zip "$history/"
 cp "$clean/src/main.c" "$history/"
 printf '* -diff\n' > "$history/.gitattributes"
 fixture_git "$history" init -q
@@ -190,15 +198,22 @@ fixture_git "$history" add -A
 fixture_git "$history" commit -qm 'Add the archives'
 fixture_git "$history" rm -q '*.zip'
 fixture_git "$history" commit -qm 'Remove the archives'
+# Policies that leave out some of them, and all.
+policy() {
+    printf '[extend]\npath = "/usr/local/share/spt/secrets/gitleaks.toml"\n[[allowlists]]\npaths = ["^(%s)\\\\.zip"]\n' "$1"
+}
+policy 'password|nested|cut' > "$work/some.toml"
+policy 'password|nested|cut|lzma' > "$work/all.toml"
 hidden="$work/hidden"
-cp -r "$findings" "$hidden"
+cp -R "$findings" "$hidden"
 printf '* -diff\n' | tee "$hidden/.gitattributes" > "$hidden/.git/info/attributes"
 fixture_git "$hidden" config log.showRoot false
 fixture_git "$hidden" config color.diff always
 fixture_git "$hidden" config diff.default.binary true
 
 # ── Runs ───────────────────────────────────────────────────────────────────
-# run CASE EXPECTED_EXIT TARGET JQ_FILTER. TARGET "-" mounts nothing.
+# run CASE EXPECTED_EXIT TARGET JQ_FILTER. TARGET "-" mounts nothing. OPTIONS has more for docker.
+OPTIONS=()
 run() {
     local name=$1 expected=$2 target=$3 filter=$4 out="$work/out/$1" rc=0 mount=()
     current=$name
@@ -206,7 +221,7 @@ run() {
     [[ $target == - ]] || mount=(-v "$target:/workspace:ro")
     docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" \
         --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \
-        -e JOB_ID="secrets-ci-$name" "${mount[@]}" -v "$out:/artifacts" "$image" run-secrets \
+        -e JOB_ID="secrets-ci-$name" "${mount[@]}" "${OPTIONS[@]}" -v "$out:/artifacts" "$image" run-secrets \
         > "$work/out/$name.console" 2>&1 || rc=$?
     local report="$out/job-report.json"
     if [[ ! -s $report ]]; then
@@ -274,12 +289,18 @@ diff <(printf '%s\n' "${names[@]}" 'real.tar.gz!token.txt' | sort) \
 
 run packed 30 "$packed" "$ran"' and .finding_count == 0'
 missing packed secrets 'ARCHIVE_NOT_READ code.tar.gz!app.tar.gz.sig'
-run archives 10 "$archives" "$ran"' and .finding_count == 1 and .not_scanned_count == 5'
-missing archives secrets 'ARCHIVE_NOT_READ number.tar' 'ARCHIVE_NOT_READ password.zip' 'ARCHIVE_NOT_READ nested.zip' 'ARCHIVE_NOT_READ nested.zip!broken.zip' 'ARCHIVE_NOT_READ cut.zip'
-jq -e '.[0].File == "good.zip!inside.txt"' "$work/out/archives/results/secrets/raw/gitleaks.json" > /dev/null \
-    || fail "archives: the token in the good archive is not found"
-run history 30 "$history" "$ran"' and .finding_count == 0 and .not_scanned_count == 4'
-missing history secrets 'ARCHIVE_NOT_READ password.zip' 'ARCHIVE_NOT_READ nested.zip' 'ARCHIVE_NOT_READ nested.zip!broken.zip' 'ARCHIVE_NOT_READ cut.zip'
+run archives 10 "$archives" "$ran"' and .finding_count == 2 and .not_scanned_count == 6'
+missing archives secrets 'ARCHIVE_NOT_READ number.tar' 'ARCHIVE_NOT_READ lzma.zip' 'ARCHIVE_NOT_READ password.zip' 'ARCHIVE_NOT_READ nested.zip' 'ARCHIVE_NOT_READ nested.zip!broken.zip' 'ARCHIVE_NOT_READ cut.zip'
+jq -e 'map(.File) | sort == ["good.zip!inside.txt", "tar-gz.zip!inside.txt"]' "$work/out/archives/results/secrets/raw/gitleaks.json" > /dev/null \
+    || fail "archives: the tokens in the good archives are not found"
+run history 30 "$history" "$ran"' and .finding_count == 0 and .not_scanned_count == 5'
+missing history secrets 'ARCHIVE_NOT_READ password.zip' 'ARCHIVE_NOT_READ nested.zip' 'ARCHIVE_NOT_READ nested.zip!broken.zip' 'ARCHIVE_NOT_READ cut.zip' 'ARCHIVE_NOT_READ lzma.zip'
+OPTIONS=(-v "$work/some.toml:/policy.toml:ro" -e SECRETS_CONFIG=/policy.toml)
+run some-skipped 30 "$history" "$ran"' and .not_scanned_count == 1'
+missing some-skipped secrets 'ARCHIVE_NOT_READ lzma.zip'
+OPTIONS=(-v "$work/all.toml:/policy.toml:ro" -e SECRETS_CONFIG=/policy.toml)
+run all-skipped 0 "$history" "$ran"
+OPTIONS=()
 run hidden 10 "$hidden" '.gitleaks_git_findings == 1'
 run skipped-archive 0 "$skipped_archive" '.gitleaks_state == "ran"'
 
