@@ -42,7 +42,7 @@ builds it, all without a network. It takes about 20 seconds. Paste it in the rep
 `~/spt` if you used the [SPT pack](../tasks/testing-pack.md#load-it).
 
 ```bash
-try=~/spt-try/frontend-node-toolchain
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/frontend-node-toolchain
 mkdir -p $try
 cp -Ru --backup=numbered examples/frontend-build/. requirements/frontend/package.json \
     requirements/frontend/package-lock.json $try
@@ -66,7 +66,7 @@ The built app is in `dist/`. To see it, start a small server and open
 http://127.0.0.1:4173 in your browser. Ctrl-C stops it.
 
 ```bash
-try=~/spt-try/frontend-node-toolchain
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/frontend-node-toolchain
 docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$try:$try" -w "$try" -p 127.0.0.1:4173:4173 \
     registry.internal/security-platform/spt-frontend-node-toolchain:latest \

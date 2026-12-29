@@ -23,6 +23,8 @@ def installed(tmp_path, monkeypatch):
     """The clients that got the skills. No test here writes into the real home folder."""
     clients = []
     monkeypatch.setattr(setup.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(setup.spt_folder, "NOTE", tmp_path / ".config/spt/folder")
+    monkeypatch.setattr(setup.spt_folder, "SAVED", tmp_path / ".config/spt/setup.json")
     monkeypatch.setattr(setup.skills, "install", lambda client, folder=None: clients.append(client) or ([], []))
     return clients
 
@@ -301,9 +303,9 @@ def test_the_exports_folder_is_made_only_when_it_is_the_default(home, tmp_path, 
         setup.configure(home, options(home, exports=str(tmp_path / "typo")))
     assert not home.exists()
     setup.configure(home, options(home, exports=None, documents=None))
-    assert f"SPT_EXPORTS='{tmp_path / 'spt-exports'}'" in (home / ".env").read_text()
-    assert f"SPT_DOCUMENTS='{tmp_path / 'spt-documents'}'" in (home / ".env").read_text()
-    assert [stat.S_IMODE(folder.stat().st_mode) for folder in (tmp_path / "spt-exports", home / "index")] == [0o700, 0o700]
+    assert f"SPT_EXPORTS='{tmp_path / 'spt-data/exports'}'" in (home / ".env").read_text()
+    assert f"SPT_DOCUMENTS='{tmp_path / 'spt-data/documents'}'" in (home / ".env").read_text()
+    assert [stat.S_IMODE(folder.stat().st_mode) for folder in (tmp_path / "spt-data/exports", home / "index")] == [0o700, 0o700]
 
 
 def test_the_compose_file_restarts_and_confines_every_server():

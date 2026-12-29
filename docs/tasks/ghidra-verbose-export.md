@@ -77,9 +77,10 @@ itself. When the disk becomes full later, the export stops and says so. Make
 room, then rerun with `--resume`. The analysis is kept.
 
 Ghidra also writes temporary files, which can take gigabytes for a large
-program. They go to `/tmp`. If less than 32 times the size of the program is
-free there, and the disk of `--output` has more room, they go to a folder
-`spt-scratch-…` beside `--output` instead. It is deleted at the end, or by the next
+program. If you gave the container a `/tmp`, with `--tmpfs` or `-v`, they go there. Without one, `/tmp` is in
+Docker's own storage, so they go beside `--output`, unless that is on a network drive. If less than 32 times the size of the program is
+free in `/tmp`, and the disk of `--output` has more room, they go beside `--output` too. The folder there
+is `spt-scratch-…`. It is deleted at the end, or by the next
 run of the same export after a kill. `--scratch-dir` names another folder.
 Several exports can share that one, so after a kill, delete the `spt-verbose-…` folder in it yourself.
 

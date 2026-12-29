@@ -43,7 +43,7 @@ Paste it in the repository folder, which is
 `~/spt` if you used the [SPT pack](../tasks/testing-pack.md#load-it).
 
 ```bash
-try=~/spt-try/native-rocky8
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/native-rocky8
 # Keep an earlier build under another name.
 if [ -e $try/build ]; then mv $try/build $try/build.$(date +%s); fi
 mkdir -p $try
@@ -66,7 +66,7 @@ A good run ends like this:
 100% tests passed, 0 tests failed out of 2
 ```
 
-The program is in `~/spt-try/native-rocky8/build/debug/example`, and it belongs
+The program is in `~/spt-data/examples/native-rocky8/build/debug/example`, and it belongs
 to you.
 
 ## Use it on your own work

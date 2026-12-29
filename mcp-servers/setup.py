@@ -20,6 +20,7 @@ import clients  # noqa: E402
 import ghidra_login  # noqa: E402
 import person  # noqa: E402
 import skills  # noqa: E402
+import spt_folder  # noqa: E402
 from clients import Failure  # noqa: E402
 from person import say  # noqa: E402
 
@@ -123,14 +124,26 @@ def old_login(home, folder=None, checked=False):
 
 def own_folder(value, name):
     """The folder for exports or documents. The default one is made when it is missing, a mistyped one is not."""
-    folder = Path(value or Path.home() / f"spt-{name}").expanduser().resolve()
+    folder = Path(value or spt_folder.part(spt_folder.current(), name)).expanduser().resolve()
     if value is None:
+        folder.parent.mkdir(parents=True, exist_ok=True)
         folder.mkdir(mode=0o700, exist_ok=True)
     if not folder.is_dir():
         raise Failure(f"There is no folder {folder}.")
     if any(character in str(folder) for character in "\n\r'"):
         raise Failure(f"The path of the {name} folder cannot contain a quote or a line break.")
     return folder
+
+
+def lead_there(args):
+    """Let SPT's folder lead to the exports and documents that the servers read, so that a new export lands there."""
+    folder = spt_folder.current()
+    spt_folder.adopt(folder)
+    for name in ("exports", "documents"):
+        read = own_folder(getattr(args, name), name)
+        if not spt_folder.point(folder, name, read):
+            say(f"The servers read {read}, but {folder / name} has files too. Move them there, so that agents can search them.", "warn")
+    spt_folder.record(folder)
 
 
 def target(folder):
@@ -493,9 +506,9 @@ def main(argv=None):
     parser.add_argument("--projects", required=True, help="folder that contains your Git checkouts; agents can read "
                         "every committed file in all of them, including old commits")
     parser.add_argument("--exports", help="folder for finished Ghidra exports, which spt-search indexes by itself; "
-                        "default: ~/spt-exports, which is made if needed")
+                        "default: exports in SPT's folder, which is made if needed")
     parser.add_argument("--documents", help="folder with text documents, which spt-search indexes by itself; "
-                        "default: ~/spt-documents, which is made if needed")
+                        "default: documents in SPT's folder, which is made if needed")
     parser.add_argument("--image", default=IMAGE, help="default: %(default)s")
     parser.add_argument("--source-port", type=int, default=SERVERS["spt-source"][1], help="default: %(default)s")
     parser.add_argument("--search-port", type=int, default=SERVERS["spt-search"][1], help="default: %(default)s")
@@ -547,6 +560,8 @@ def main(argv=None):
         if args.ghidra:
             urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
         configure(home, args)
+        if home == parser.get_default("home").resolve():
+            lead_there(args)
         chosen = clients.kept(home) | given
         if given:
             write(home / clients.KEPT, json.dumps(chosen) + "\n")

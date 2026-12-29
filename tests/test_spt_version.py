@@ -922,3 +922,25 @@ def test_remove_without_a_version_only_shows_what_is_here(remove):
     assert done.returncode == 0 and left == set(images)
     assert re.search(r"^  1\.0\.0 +kept +2 images$", done.stdout, re.MULTILINE)
     assert re.search(r"^  2\.0\.0-rc\.1 +in use +1 images$", done.stdout, re.MULTILINE)
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_an_index_moves_to_another_disk_whole(tmp_path, monkeypatch, left):
+    """SPT's folder can be on another disk than the versions."""
+    source, target, rename = tmp_path / "a/index", tmp_path / "b/index", os.rename
+    (source / "sub").mkdir(parents=True)
+    (source / "sub/part").write_text("new")
+    target.parent.mkdir()
+    if left:  # by a move that was cut off
+        (tmp_path / "b/index.copy").mkdir()
+        (tmp_path / "b/index.copy/half").write_text("old")
+
+    def other_disk(one, two):
+        if Path(one).parent != Path(two).parent:
+            raise OSError(spt_version.errno.EXDEV, "Invalid cross-device link")
+        rename(one, two)
+
+    monkeypatch.setattr(spt_version.os, "rename", other_disk)
+    spt_version.move_index(source, target)
+    assert [str(path.relative_to(tmp_path)) for path in sorted(tmp_path.rglob("*"))] == ["a", "b", "b/index", "b/index/sub", "b/index/sub/part"]
+    assert (target / "sub/part").read_text() == "new"

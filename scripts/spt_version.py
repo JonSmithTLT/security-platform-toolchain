@@ -9,6 +9,7 @@ servers. Every step looks at what is there, so a switch that was cut off can be 
 
 import argparse
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -521,7 +522,7 @@ def try_examples(names):
             "sys.exit(sum([not first_run.example(name) for name in names]))")
     env = os.environ | {"HOME": str(work), "DOCKER_CONFIG": os.environ.get("DOCKER_CONFIG") or str(HOME / ".docker")}
     if start(["python3.12", "-B", "-c", code, *names], cwd=ITEMS["spt"], env=env).returncode:
-        raise Problem(f"An example failed. What it printed is in {work}/spt-try.")
+        raise Problem(f"An example failed. What it printed is in {work}.")
     shutil.rmtree(work, ignore_errors=True)
 
 
@@ -545,6 +546,25 @@ def format_of(repository):
         return None
 
 
+def move_index(source, target):
+    """Move an index. SPT's folder can be on another disk than the versions, where a folder must be copied."""
+    try:
+        os.rename(source, target)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    copy, gone = target.with_name(f"{target.name}.copy"), source.with_name(f"{source.name}.gone")
+    for left in (copy, gone):
+        shutil.rmtree(left, ignore_errors=True)
+    shutil.copytree(source, copy)
+    os.sync()
+    # A stop in between leaves no index, and the server makes a new one. It never leaves the same one under two versions.
+    os.rename(source, gone)
+    os.rename(copy, target)
+    shutil.rmtree(gone, ignore_errors=True)
+
+
 def place_index(target, other):
     """Give a version an index that it can read. The servers are stopped."""
     live, back, aside = SERVERS / "index", DATA / target / "index", DATA / other / "index"
@@ -553,9 +573,9 @@ def place_index(target, other):
         if live.exists():
             shutil.rmtree(aside, ignore_errors=True)
             aside.parent.mkdir(parents=True, exist_ok=True)
-            os.rename(live, aside)
+            move_index(live, aside)
             reached("index aside")
-        os.rename(back, live)
+        move_index(back, live)
         return
     here = repository(target)
     if live.is_dir() and not aside.exists() and (live / "index.sqlite").exists() and index_format(live) != format_of(here):

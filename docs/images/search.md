@@ -17,8 +17,7 @@ it up once, and Docker keeps it running.
 - Finding the source of a function in a program without symbols, and the documents that name it
 - Tracing which code changes a field of a C struct, and under which conditions
 
-To export a program first, or to let agents read your Ghidra Server, add
-[ghidra-reader](ghidra-reader.md).
+To export a program, or read your Ghidra Server, add [ghidra-reader](ghidra-reader.md).
 
 ## Get it
 
@@ -28,7 +27,7 @@ From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load search
 ```
 
-Or build it, which takes a few minutes and needs internet:
+Or build it, in minutes, with internet:
 
 ```bash
 make search
@@ -44,7 +43,7 @@ you already have alone. Paste it in the repository folder, which is
 `~/spt` if you used the [SPT pack](../tasks/testing-pack.md#load-it).
 
 ```bash
-try=~/spt-try/search
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/search
 mkdir -p $try/projects/sample $try/documents $try/exports
 cp -Ru --backup=numbered examples/native-ci/. $try/projects/sample
 git -C $try/projects/sample init -q
@@ -92,8 +91,8 @@ a text to paste into the app, unless WSL has a `claude` command too.
 | To search | Do this |
 |---|---|
 | A Git repository | Clone it into `~/code`. Only what you committed is searched |
-| Documents | Put them in `~/spt-documents`, as Markdown, HTML or text |
-| A program | [Export it from Ghidra](ghidra-reader.md#use-it-on-your-own-work). The command there puts it in `~/spt-exports` |
+| Documents | Put them in `~/spt-data/documents`, as Markdown, HTML or text |
+| A program | [Export it from Ghidra](ghidra-reader.md#use-it-on-your-own-work). It lands in the right folder |
 
 The server finds them by itself, small ones within about 15 seconds.
 

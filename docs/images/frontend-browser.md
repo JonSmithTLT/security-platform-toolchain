@@ -40,7 +40,7 @@ browsers with the second. It takes about 30 seconds. Paste it in the repository 
 `~/spt` if you used the [SPT pack](../tasks/testing-pack.md#load-it).
 
 ```bash
-try=~/spt-try/frontend-browser
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/frontend-browser
 mkdir -p $try
 cp -Ru --backup=numbered examples/browser-tests/. requirements/frontend/package.json \
     requirements/frontend/package-lock.json $try
@@ -67,7 +67,7 @@ To see each test with its screenshot, start the report and open
 http://127.0.0.1:9323 in your browser. Ctrl-C stops it.
 
 ```bash
-try=~/spt-try/frontend-browser
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/frontend-browser
 docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$try:$try" -w "$try" -p 127.0.0.1:9323:9323 \
     registry.internal/security-platform/spt-frontend-browser:latest \

@@ -57,17 +57,20 @@ folder that contains your Git checkouts.
 
 Docker opens folders as root, and an NFS server usually gives root no access. Then no container can use
 your home folder, although you can. The setup tries this before its examples. If it does not work, it
-says so and asks for another folder. Give one on a disk of the machine, or name it at the start:
+says so and asks for another place. Give one on a disk of the machine, or name it at the start:
 
 ```bash
-bash spt-pack.sh init --work /scratch/$USER/spt
+bash spt-pack.sh init --work /scratch/$USER
 ```
 
-The examples, the vulnerability data, and the settings, exports and documents of the servers then go
-there, and later visits remember it. Where a guide names `~/spt-try`, `~/grype-db`, `~/spt-exports` or
-`~/spt-pack/vulnerability-data`, use the same name in that folder. The guides and the login of your programs stay in your home
+[SPT's folder](../images/README.md#where-your-files-go) is then there, with the examples, results and exports and the
+servers' settings, and later visits and the commands of the guides use it. The guides and the login of your programs stay in your home
 folder. So do not change `HOME` instead: Claude Code and Codex read their settings from it, and one
 that you start the usual way would not see SPT's servers.
+
+If you did change `HOME` for 1.0, go on with your usual one. Start `init` of the 2.0 pack with `--work` and the folder that
+was your `HOME` then. It finds the servers that run, updates them with their token, ports and index, and keeps the exports
+where they are. The clients of your usual `HOME` then see the servers.
 
 This does not move your own code. A container cannot use a project in such a home folder
 either, so keep the folder for `--projects` on a disk of the machine too.
@@ -111,7 +114,7 @@ because the old version has to answer the same questions first. If they do not, 
 - If you put [your own Ghidra](ghidra-replace.md) into the image, do that again. The old image stays, with a name
   that begins with `own-` if it had no other one.
 - For clients on Windows, copy the [skills and agents](mcp-servers.md#skills-and-agents-that-come-with-it) again.
-- To scan with the vulnerability data of a newer pack, move `~/grype-db` and `~/spt-pack/vulnerability-data` away and
+- To scan with the vulnerability data of a newer pack, move `grype-db` and `vulnerability-data` in [SPT's folder](../images/README.md#where-your-files-go) away and
   [add the data](#add-the-data-later) again.
 
 If the new pack was made on the same day and from the same commit as the old
@@ -281,7 +284,7 @@ the data of the last good run, so go on only when both end without an error. `fe
 `metadata.json` of each folder says when the data was fetched.
 
 Carry `data-bundles/sources/grype-db` and `data-bundles/sources/osv` to the offline machine, and put
-both in the folder `~/spt-pack/vulnerability-data`. Not in the pack itself: `check`
+both in the folder `vulnerability-data` in [SPT's folder](../images/README.md#where-your-files-go). Not in the pack itself: `check`
 accepts only the files that it was made with. Then this imports the
 Grype database and tries a scan:
 
@@ -289,7 +292,7 @@ Grype database and tries a scan:
 ~/spt/scripts/spt init --for scan
 ```
 
-It keeps a database that is already in `~/grype-db`, so move an old one away first.
+It keeps a database that is already in `grype-db` there, so move an old one away first.
 
 ## What is in the images
 

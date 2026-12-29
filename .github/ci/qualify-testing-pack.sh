@@ -145,7 +145,7 @@ as_visitor "mv ~/late ~/downloads/$version-start.tar
     grep -F 'Not downloaded: search.' ~/said
     grep -F '\"pack\": \"/home/visitor/downloads/$version\"' ~/.config/spt/setup.json
     ~/spt/scripts/spt init --for build
-    rm -rf ~/small ~/downloads ~/spt ~/spt-pack ~/spt-try ~/said"
+    rm -rf ~/small ~/downloads ~/spt ~/spt-pack ~/spt-data ~/.config/spt ~/said"
 
 step "Load"
 as_user "bash $pack/spt-pack.sh load"
@@ -172,10 +172,10 @@ if [[ -e /media/whole/data ]]; then
         ls ~/spt-pack/vulnerability-data/grype-db/grype-db-manifest.json"
 else
     # Fetched later, as "Add the data later" in the guide says.
-    as_newcomer 'mkdir ~/spt-pack/vulnerability-data
-        cp -r /media/data/grype-db /media/data/osv ~/spt-pack/vulnerability-data/
+    as_newcomer 'mkdir ~/spt-data/vulnerability-data
+        cp -r /media/data/grype-db /media/data/osv ~/spt-data/vulnerability-data/
         ~/spt/scripts/spt init --for scan
-        ls ~/grype-db/grype-db-manifest.json'
+        ls ~/spt-data/grype-db/grype-db-manifest.json'
 fi
 
 step "Install the file jobs from the pack, as their guide says"
@@ -218,14 +218,14 @@ as_user 'mkdir -p ~/code && git clone --quiet ~/spt ~/code/sample
 step "The guided setup adds the other jobs on a later visit"
 as_newcomer 'mkdir ~/code && git clone --quiet ~/spt ~/code/sample
     ~/spt/scripts/spt init --for all --projects ~/code || {
-        grep -l "^This example failed" ~/spt-try/*.log | xargs -r tail -n 60
+        grep -l "^This example failed" ~/spt-data/examples/*.log | xargs -r tail -n 60
         # What a fuzzing example says comes from each of its crash reports.
-        find ~/spt-try -name "libfuzzer*.log" -exec tail -n 400 {} +
+        find ~/spt-data/examples -name "libfuzzer*.log" -exec tail -n 400 {} +
         exit 1
     }
     docker compose --project-directory ~/.config/spt-mcp ps
     docker compose --project-directory ~/.config/spt-mcp down
-    rm -rf ~/grype-db ~/spt-pack ~/spt-try'
+    rm -rf ~/spt-pack ~/spt-data ~/.config/spt/folder'
 
 step "Take the commands from the guide: add a package, and rebuild the images"
 cat > /home/guide.py <<'PY'

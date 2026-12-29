@@ -20,6 +20,26 @@ Every first run is checked in CI, on Linux. In WSL on Windows, only fuzzing a
 program and the servers for agents were tried by hand, with Docker inside WSL.
 Docker Desktop was not tried.
 
+## Where your files go
+
+SPT makes one folder, `spt-data`, in the place that you name in `spt init`. At first
+that is your home folder. The commands on these pages find it by themselves, because
+`~/.config/spt/folder` holds its path. Its parts:
+
+| In `spt-data` | What |
+|---|---|
+| `exports` | Programs that you exported with Ghidra. Agents can search them |
+| `documents` | Text documents that you put there. Agents can search them |
+| `results` | What fuzzing and the scanners wrote |
+| `servers` | Settings, token and search index of the servers |
+| `vulnerability-data`, `grype-db` | The data for the scanners |
+| `examples` | The first run of each page |
+
+To take another place, run `spt init --work PLACE`. An output folder in a command of your own can still be
+any folder. **From an earlier version**, your folders stay where they are, and `spt-data`
+gets links to them. Outside stay the images, which Docker keeps, the login
+of your Ghidra Server, and the settings of Claude Code and Codex.
+
 ## When a container can't use your folder
 
 This can happen with every image, most often on a network drive or in a folder

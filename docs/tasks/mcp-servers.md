@@ -27,9 +27,9 @@ old commits included, so choose a folder that holds only what they may see.
 A search reads commits. It never reads changes that you have not committed.
 Only a trace also uses a `compile_commands.json` that it finds in the checkout.
 
-The setup also makes `~/spt-exports`. Full Ghidra exports that you put there
+The setup also makes `exports` in [SPT's folder](../images/README.md#where-your-files-go). Full Ghidra exports that you put there
 become searchable by themselves. `--exports` names another folder. In the same
-way it makes `~/spt-documents` for text documents, and `--documents` names another.
+way it makes `documents` there for text documents, and `--documents` names another.
 
 The setup:
 

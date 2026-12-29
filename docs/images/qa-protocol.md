@@ -29,7 +29,7 @@ From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load qa-protocol
 ```
 
-Or build it, which takes a few minutes and needs internet:
+Or build it, in minutes, with internet:
 
 ```bash
 make qa-protocol
@@ -39,11 +39,10 @@ make qa-protocol
 
 ## First run
 
-This fuzzes a small server with a planted bug. Both the server and the script that
-describes its messages are in the image. It takes about 10 seconds.
+This fuzzes a small server with a planted bug, both from the image. It takes about 10 seconds.
 
 ```bash
-try=~/spt-try/qa-protocol
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/qa-protocol
 # Keep an earlier result under another name.
 if [ -e $try/result ]; then mv $try/result $try/result.$(date +%s); fi
 mkdir -p $try/result
@@ -81,15 +80,17 @@ nothing behind that check is tested. For a text with its length in front, use
 folder. After `--` comes the `docker run` line that starts your program:
 
 ```bash
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+mkdir -p $spt/results
 JOB_ID=my-first-job python3.12 commands/qa_protocol_target.py run \
     --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
-    --artifacts-dir ~/fuzz/job-1 --state-dir ~/fuzz/state \
-    --workspace ~/fuzz/scripts --campaign MY_CAMPAIGN.py \
+    --artifacts-dir $spt/results/job-1 --state-dir $spt/results/state \
+    --workspace $spt/scripts --campaign MY_CAMPAIGN.py \
     --port 9000 \
     -- docker run MY_IMAGE
 ```
 
-Make `~/fuzz` first, with your script in `~/fuzz/scripts`. `--port` is where
+Put your script in `$spt/scripts` first. `--port` is where
 your program listens. The job runs until you press Ctrl+C or no case is
 left. `--timeout 12h` sets an end, also in
 [a settings file](../tasks/settings.md). For UDP or TLS, add
@@ -101,10 +102,11 @@ a new container. To continue later, use a new `JOB_ID` and
 findings ends with this command, filled in:
 
 ```bash
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
 JOB_ID=my-replay python3.12 commands/qa_protocol_target.py replay \
     --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
-    --from-job ~/fuzz/job-1 --from-state-dir ~/fuzz/state \
-    --artifacts-dir ~/fuzz/replay-1 -- docker run MY_IMAGE
+    --from-job $spt/results/job-1 --from-state-dir $spt/results/state \
+    --artifacts-dir $spt/results/replay-1 -- docker run MY_IMAGE
 ```
 
 ## Read the result

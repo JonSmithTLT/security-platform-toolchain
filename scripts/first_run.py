@@ -27,20 +27,23 @@ import termios
 import threading
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "common")]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "common"), str(ROOT / "mcp-servers")]
 import check_docs  # noqa: E402
+import spt_folder  # noqa: E402
 import terminal_ui  # noqa: E402
 import spt_version  # noqa: E402
 import testing_pack  # noqa: E402
 
 REGISTRY = testing_pack.REGISTRY
 SAVED = Path.home() / ".config/spt/setup.json"
-# Containers use these three. use_work() moves them away from a home folder that Docker cannot use.
-WORK = Path.home()
-UNPACKED = WORK / "spt-pack"
-GRYPE = WORK / "grype-db"
+# SPT's folder, for all that containers use. use_folder() takes another one.
+FOLDER = spt_folder.current()
+# File systems on another machine.
+SHARES = ("nfs", "cifs", "smb", "afs", "lustre", "gpfs", "ceph", "fuse.sshfs", "fuse.glusterfs")
 DATA_GB = 5
 BLOCK = 64 * 1024
+# How the first run on each page finds its folder.
+TRY = f"try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/{spt_folder.NAME})/examples/"
 SERVERS = Path.home() / ".config/spt-mcp"
 # Name: (what you want to do, its images in the order of their examples, the programs that it needs here).
 # The example of a job, and what to do next, come from the page of each image.
@@ -410,14 +413,15 @@ def same_disk(one, other):
 
 # A folder that Docker can use
 
-def use_work(folder):
-    """Keep what containers use in this folder instead of the home folder."""
-    global WORK, UNPACKED, GRYPE
-    WORK, UNPACKED, GRYPE = folder, folder / "spt-pack", folder / "grype-db"
+def use_folder(place):
+    """Keep what containers use in SPT's folder there."""
+    global FOLDER
+    FOLDER = work_folder(place)
 
 
 def work_folder(value):
-    folder = Path(value).expanduser().absolute()
+    """SPT's folder in a place that a person named. It is made."""
+    folder = spt_folder.inside(Path(value).expanduser().absolute())
     if not re.fullmatch(r"[\w./+@-]+", str(folder)):
         raise Problem(f"SPT cannot use {folder}, because its commands need a path without spaces and special characters.")
     try:
@@ -425,6 +429,11 @@ def work_folder(value):
     except OSError as exc:
         raise Problem(f"{folder} cannot be made: {exc.strerror}.") from None
     return folder.resolve()
+
+
+def existing(folder):
+    """The folder, or the nearest one above it that is there."""
+    return next(place for place in (folder, *folder.parents) if place.exists())
 
 
 def filesystem(folder):
@@ -452,6 +461,9 @@ def container(image, mount, command):
 
 def refused(folder, image, private=False):
     """Try what every example does: a container of yours reads and writes a file there. Return what went wrong, or None."""
+    if private and not server_settings() and filesystem(existing(folder)).startswith(SHARES):
+        # SQLite's WAL mode, which lets agents search while the index grows, does not work on one.
+        return "The search index does not work on a network drive."
     try:
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".spt-check-", dir=folder) as place:
@@ -475,26 +487,40 @@ def why_refused(folder):
         return ("SELinux protects this machine, and lets containers use only folders with its label for them. To label this one:"
                 f"\n    chcon -R -t container_file_t {folder}")
     kind = filesystem(folder)
-    if kind.startswith(("nfs", "cifs", "smb", "fuse", "autofs", "afs", "lustre", "gpfs", "ceph")):
+    if kind.startswith((*SHARES, "fuse", "autofs")):
         return (f"It is on a network drive ({kind}). Docker opens folders as root, and such a drive often gives root no access. "
                 "A folder on a disk of this machine works.")
     return "Docker needs to get into the folder, and your user needs to write there."
 
 
+def settle():
+    """Keep SPT's folder for the next visits and the guides, now that it is known to work."""
+    spt_folder.adopt(FOLDER)
+    spt_folder.record(FOLDER)
+
+
+def ask_for_folder():
+    """The one question about files. Its answer is kept, so it comes only once."""
+    heading("2  SPT's folder", 2)
+    say(f"  SPT makes one folder, {spt_folder.NAME}, for its exports, results, search index and examples.\n"
+        "  Choose a place on a disk of this machine with room. A network drive often does not work with Docker.")
+    choose_folder("Where should it be?", FOLDER.parent, use_folder)
+
+
 def find_work(image, ask_for_one, servers=False):
-    """Make sure that containers can use the work folder, or ask for another one. Return the problem that is left, or None."""
-    while problem := refused(WORK / "spt-try", image, servers):
-        where = WORK / "spt-try"
+    """Make sure that containers can use SPT's folder, or ask for another one. Return the problem that is left, or None."""
+    while problem := refused(FOLDER, image, servers):
+        where = FOLDER
         status("PROBLEM", f"Docker cannot use {where}, so {'the servers cannot' if servers else 'no example can'} work there.\n{problem}\n{why_refused(where)}")
         if not ask_for_one:
             return (f"No example was tried, because Docker cannot use {where}. The reason is above. Fix it there, or run this again with "
                     "--work and a folder that Docker can use, on a disk of this machine.")
         while True:
-            answer = ask("Which folder can SPT use instead, for its examples, results and servers? It needs a few GB.\n"
+            answer = ask(f"In which place can SPT make its folder, {spt_folder.NAME}, instead? It needs a few GB.\n"
                          "  [Enter to try the same one again]: ")
             try:
                 if answer:
-                    use_work(work_folder(answer))
+                    use_folder(answer)
                 break
             except Problem as exc:
                 say(f"  {exc}")
@@ -538,10 +564,24 @@ def server_setup():
     return module
 
 
+def servers_home():
+    """The folder with the settings of your servers. A setup that ran with another HOME left them there, and they still
+    have the ports."""
+    if not (SERVERS / ".env").is_file():
+        running = output("docker", "ps", "--filter", "label=com.docker.compose.service=source", "--format",
+                         '{{.Label "com.docker.compose.project.working_dir"}}') or ""
+        # The one of an example has another name, and nobody can write to those of another person.
+        found = {Path(line) for line in running.splitlines()
+                 if Path(line).name in (SERVERS.name, "servers") and os.access(Path(line) / ".env", os.W_OK)}
+        if len(found) == 1:
+            return found.pop()
+    return SERVERS
+
+
 def server_settings():
     """The settings of an earlier setup of the servers."""
     try:
-        text = (SERVERS / ".env").read_text(encoding="utf-8")
+        text = (servers_home() / ".env").read_text(encoding="utf-8")
     except OSError:
         return {}
     return dict(re.findall(r"^(\w+)='(.*)'$", text, re.MULTILINE))
@@ -617,7 +657,7 @@ def choose_servers(args, chosen):
         value = args.projects or old.get("SPT_PROJECTS")
         result["projects"] = given(value, setup.projects_folder) if value else None
     else:
-        heading("2  Your code", 2)
+        heading("3  Your code", 2)
         say("  Agents can read every commit of every Git checkout in the folder that you name.")
         result["projects"] = choose_folder("Which folder contains your checkouts?",
                                            args.projects or old.get("SPT_PROJECTS") or checkouts(), setup.projects_folder)
@@ -641,8 +681,9 @@ def choose_servers(args, chosen):
 
 def has_data(pack):
     """Whether the Grype database is unpacked or in the pack, which can also have other data alone."""
-    if (UNPACKED / "vulnerability-data").is_dir():
-        return (UNPACKED / "vulnerability-data/grype-db/grype-db-manifest.json").is_file()
+    unpacked = spt_folder.part(FOLDER, "vulnerability-data")
+    if unpacked.is_dir():
+        return (unpacked / "grype-db/grype-db-manifest.json").is_file()
     archive = pack and pack / testing_pack.DATA
     return bool(archive and list(archive.parent.glob(f"{archive.name}.tar.gz*"))
                 and "  grype-db/" in (archive.parent / "FILES.sha256").read_text(encoding="utf-8"))
@@ -662,7 +703,7 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
         images.append("ghidra-reader")
         wanted.append("ghidra-reader")
     # import-grype-db writes the manifest last.
-    data = "scan" in chosen and not (GRYPE / "grype-db-manifest.json").is_file() and has_data(pack)
+    data = "scan" in chosen and not (spt_folder.part(FOLDER, "grype-db") / "grype-db-manifest.json").is_file() and has_data(pack)
     heading("SETUP REVIEW", 3)
     rows = [("Jobs", [JOBS[job][0] for job in chosen])]
     # With a pack nothing is built: the machine can be offline, and nobody asked for it.
@@ -684,14 +725,16 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
     if size:
         rows.append(("Space", f"about {need:.0f} GB for images{'' if free is None else f', {free:.0f} GB are free'}"))
     if data:
-        rows.append(("Data", [f"vulnerability data, {DATA_GB} GB in {UNPACKED} and {GRYPE}",
+        rows.append(("Data", [f"vulnerability data, {DATA_GB} GB in {FOLDER}",
                               "its advisories can quote exploit code, which some antivirus programs report"]))
-    elif "scan" in chosen and pack and not (GRYPE / "grype-db-manifest.json").is_file():
+    elif "scan" in chosen and pack and not (spt_folder.part(FOLDER, "grype-db") / "grype-db-manifest.json").is_file():
         rows.append(("Not here", "vulnerability data. Secrets and package lists work without it, known vulnerabilities do not"))
     if "search" in chosen:
         if servers["projects"]:
             rows.append(("Servers", f"spt-source and spt-search{', spt-ghidra' if servers['ghidra'] else ''}, always running, "
                          "for this machine only"))
+            if (former := servers_home()) != SERVERS:
+                rows.append(("", f"the ones that run now, with their settings in {former}, go on with this version"))
             rows.append(("Agents", f"may read {servers['projects']}"))
             rows.append(("Clients", "Claude Code and Codex get the servers, skills and agents of SPT, where they are "
                          "installed here"))
@@ -700,7 +743,8 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
                 rows.append(("Windows", "the steps for Claude Code and Codex there are shown at the end"))
         else:
             rows.append(("Servers", "none yet, because you named no folder with checkouts"))
-    rows.append(("Examples", f"one for each image, in {WORK / 'spt-try'}"))
+    rows.append(("Folder", f"{FOLDER}, for examples, results, exports and the servers"))
+    rows.append(("Examples", "one for each image"))
     if terminal_ui.styled():
         terminal_ui.box(rows)
         say()
@@ -728,7 +772,7 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
         needs.append("docker buildx")
     if needs:
         blocks.append(f"{', '.join(needs)} missing. To add:\n    {install(needs, pack)}")
-    home = WORK
+    home = existing(FOLDER)
     if data and free is not None and same_disk(root, home):
         if free < need + DATA_GB:
             blocks.append(f"There is not enough free space: {root} and {home} are on one disk with {free:.0f} GB free, "
@@ -835,18 +879,37 @@ def build_image(name):
 
 
 def add_data(pack):
-    if not (UNPACKED / "vulnerability-data").is_dir():
+    if not (FOLDER / "vulnerability-data").is_dir():
         run("bash", pack / "spt-pack.sh", "check", "--once")
-        run("bash", pack / "spt-pack.sh", "unpack", UNPACKED, testing_pack.DATA)
-    GRYPE.mkdir(exist_ok=True)
+        run("bash", pack / "spt-pack.sh", "unpack", FOLDER, testing_pack.DATA)
+    (FOLDER / "grype-db").mkdir(exist_ok=True)
     run("docker", "run", "--rm", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
-        "-v", f"{UNPACKED}/vulnerability-data/grype-db:/in:ro", "-v", f"{GRYPE}:/grype-db", tag("scanners"),
+        "-v", f"{FOLDER}/vulnerability-data/grype-db:/in:ro", "-v", f"{FOLDER}/grype-db:/grype-db", tag("scanners"),
         "import-grype-db", "/in")
 
 
+def stay(settings):
+    """Whether the settings of an earlier setup are where SPT's folder is too, so that they can stay."""
+    usual = [SERVERS.parent] if FOLDER.parent == Path.home() else [FOLDER.parent, FOLDER.parent / ".config"]
+    return (settings / ".env").is_file() and settings.parent in usual
+
+
+def link_servers(settings):
+    SERVERS.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if SERVERS.is_symlink():
+        SERVERS.unlink()
+    elif SERVERS.exists():
+        SERVERS.rename(SERVERS.with_name(f"spt-mcp.{datetime.now():%Y%m%d%H%M%S}"))
+    SERVERS.symlink_to(settings)
+
+
 def move_servers():
-    """Bring the settings of the servers to the work folder, and leave a link for `spt servers` and the next setup."""
-    own, former = WORK / "spt-mcp", SERVERS.resolve()
+    """Bring the settings of the servers to SPT's folder, and leave a link for `spt servers` and the next setup."""
+    own, former = FOLDER / "servers", servers_home().resolve()
+    if stay(former):
+        if former != SERVERS.resolve():
+            link_servers(former)
+        return former
     if former != own:
         if (former / ".env").is_file():
             # Docker names them after their folder, so the old ones would stay and hold the ports.
@@ -855,16 +918,11 @@ def move_servers():
                 env={name: value for name, value in os.environ.items() if not name.startswith(("COMPOSE_", "SPT_"))})
         if former.is_dir():
             if own.exists():
-                own.rename(own.with_name(f"spt-mcp.{datetime.now():%Y%m%d%H%M%S}"))
+                own.rename(own.with_name(f"servers.{datetime.now():%Y%m%d%H%M%S}"))
             # It gets its name only when it is complete.
-            shutil.rmtree(own.with_name("spt-mcp.new"), ignore_errors=True)
-            shutil.copytree(former, own.with_name("spt-mcp.new"), symlinks=True).rename(own)
-        SERVERS.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if SERVERS.is_symlink():
-            SERVERS.unlink()
-        elif SERVERS.exists():
-            SERVERS.rename(SERVERS.with_name(f"spt-mcp.{datetime.now():%Y%m%d%H%M%S}"))
-        SERVERS.symlink_to(own)
+            shutil.rmtree(own.with_name("servers.new"), ignore_errors=True)
+            shutil.copytree(former, own.with_name("servers.new"), symlinks=True).rename(own)
+        link_servers(own)
     own.mkdir(mode=0o700, exist_ok=True)
     return own
 
@@ -873,15 +931,17 @@ def start_servers(servers):
     """Run the setup of the servers, with what an earlier one was told."""
     old = server_settings()
     command = [sys.executable, "-B", "mcp-servers/setup.py", "--projects", servers["projects"]]
-    if WORK != Path.home():
-        before = [Path.home(), SERVERS.resolve().parent]
-        for name, folder in (("SPT_EXPORTS", "spt-exports"), ("SPT_DOCUMENTS", "spt-documents")):
-            if name not in old or Path(old[name]) in [place / folder for place in before]:
-                (WORK / folder).mkdir(mode=0o700, exist_ok=True)
-                if name in old and Path(old[name]) != WORK / folder:
-                    status("note", f"The servers now read {WORK / folder}. Copy what you need there from {old[name]}")
-                old[name] = str(WORK / folder)
-        command += ["--home", move_servers()]
+    former = servers_home().resolve()
+    for name, part in (("SPT_EXPORTS", "exports"), ("SPT_DOCUMENTS", "documents")):
+        folder, before = spt_folder.part(FOLDER, part).resolve(), old.get(name)
+        # A folder that a person chose stays. One that an earlier setup made stays only next to SPT's folder.
+        made = [place / kind for place in (Path.home(), former.parent) for kind in (spt_folder.EARLIER[part], part)]
+        if not before or Path(before) in made and Path(before) != folder:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if before:
+                status("note", f"The servers now read {folder}. Copy what you need there from {before}")
+            old[name] = str(folder)
+    command += ["--home", move_servers()]
     for option, name in (("--exports", "SPT_EXPORTS"), ("--documents", "SPT_DOCUMENTS"),
                          ("--source-port", "SPT_SOURCE_PORT"), ("--search-port", "SPT_SEARCH_PORT"),
                          ("--ghidra-port", "SPT_GHIDRA_PORT")):
@@ -928,9 +988,10 @@ def load_image(name, pack):
 def example(name, show=False):
     """Run the first run of an image's page. Return whether it printed what the page says."""
     command, expected = check_docs.first_run(page(name))
-    command = command.replace("try=~/spt-try/", f"try={WORK}/spt-try/")
-    folder = WORK / "spt-try"
-    folder.mkdir(exist_ok=True)
+    # The page reads the note with the folder, which is written only once the folder is known to work.
+    command = command.replace(TRY, f"try={FOLDER}/examples/")
+    folder = FOLDER / "examples"
+    folder.mkdir(parents=True, exist_ok=True)
     log = folder / f"{name}.log"
     if show:
         say("\n" + "".join(f"  {terminal_ui.paint(line, 'accent')}\n" for line in command.splitlines()))
@@ -964,7 +1025,7 @@ def set_up(chosen, pack, packed, lost, load, build, data, servers, ask_for_work)
         if here:
             tried.append(find_work(here, ask_for_work, "search" in chosen))
             if not tried[0]:
-                remember(pack, work=True)
+                settle()
 
     try_folder()
     if load:
@@ -997,7 +1058,7 @@ def set_up(chosen, pack, packed, lost, load, build, data, servers, ask_for_work)
     heading("TRYING the example of each image", 4)
     for name in images:
         if image_id(tag(name)) and not example(name):
-            problems.append(f"The example of {name} failed. If you changed files in {WORK / 'spt-try' / name}, move "
+            problems.append(f"The example of {name} failed. If you changed files in {FOLDER / 'examples' / name}, move "
                             "that folder away and run this again.")
             if name not in load + build and older([name], packed):
                 problems[-1] += f" The image is older than its files in this repository. {renewal([name], pack, packed, lost)}"
@@ -1121,12 +1182,10 @@ def workspace(states, interactive):
             say("  Enter a number from the list.")
 
 
-def remember(pack, work=False):
-    """Keep the pack for the next visit, and the work folder once it is known to work."""
+def remember(pack):
+    """Keep the pack for the next visit."""
     before = recall()
-    saved = {**before, **({"pack": str(pack)} if pack else {}), **({"work": str(WORK)} if work else {})}
-    if work and WORK == Path.home():
-        del saved["work"]
+    saved = {**before, **({"pack": str(pack)} if pack else {})}
     if saved != before:
         SAVED.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         SAVED.write_text(json.dumps(saved) + "\n", encoding="utf-8")
@@ -1152,8 +1211,8 @@ def main(argv=None):
                             "as a wrapper, or the folder with its settings")
     parser.add_argument("--pack", type=Path, metavar="FOLDER", help="SPT pack to load the images from; without one "
                         "they are built, which needs internet")
-    parser.add_argument("--work", metavar="FOLDER", help="where the examples, results and servers keep their files, for a "
-                        "home folder that Docker cannot use, such as one on a network drive")
+    parser.add_argument("--work", metavar="FOLDER", help=f"the place for SPT's folder, {spt_folder.NAME}, which holds exports, "
+                        "results, the search index and examples. Default: the one of the last visit, at first your home folder")
     parser.add_argument("--build", action="store_true", help="build the images from this folder, also when a pack is near")
     options = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(options)
@@ -1176,11 +1235,8 @@ def main(argv=None):
         if not args.build and (found or not pack) and use_nearby(args, options, found):
             # The pack of an earlier visit does not count either.
             pack, args.build = None, True
-        if args.work or recall().get("work"):
-            try:
-                use_work(work_folder(args.work or recall()["work"]))
-            except Problem as exc:
-                raise Problem(f"{exc} Name another folder with --work.") from None
+        if args.work:
+            use_folder(args.work)
         missing = check_machine(pack)
         packed = pack_images(pack)
         states = {job: all(ready(name, packed) for name in images) for job, (_, images, _) in JOBS.items()}
@@ -1188,6 +1244,8 @@ def main(argv=None):
         chosen = [job for job in JOBS if job in chosen or "all" in chosen]
         problems, servers = [], {"windows": False}
         if chosen:
+            if not (args.jobs or args.work or spt_folder.recorded()):
+                ask_for_folder()
             if "search" in chosen:
                 servers = choose_servers(args, chosen)
             # Also when the review stops it: the next visit must not build what this pack can have by then.

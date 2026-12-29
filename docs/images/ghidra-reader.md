@@ -46,7 +46,7 @@ which of its functions has the text "write error". It takes about 20 seconds, sh
 every few seconds, and needs `jq` for the question.
 
 ```bash
-try=~/spt-try/ghidra-reader
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/ghidra-reader
 # Keep an earlier export under another name.
 if [ -e $try/export ]; then mv $try/export $try/export.$(date +%s); fi
 mkdir -p $try/export
@@ -79,9 +79,10 @@ progress and a summary to read:
 
 ```bash
 cd MY_FOLDER
-mkdir -p ~/spt-exports
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+mkdir -p $spt/exports
 docker run -t --rm --network none --user "$(id -u):$(id -g)" \
-    -v "$PWD:/sample:ro" -v ~/spt-exports:/artifacts \
+    -v "$PWD:/sample:ro" -v $spt/exports:/artifacts \
     registry.internal/security-platform/spt-ghidra-reader:latest \
     export-verbose /sample/MY_PROGRAM --output /artifacts/MY_PROGRAM
 ```
@@ -94,7 +95,7 @@ docker run -t --rm --network none --user "$(id -u):$(id -g)" \
   it. [Set up the connection](../tasks/ghidra-server.md#configure-a-source), then
   [export it from there](../tasks/ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server).
 - **Agents can search it** as soon as it is complete: the
-  [search server](../tasks/program-search.md#add-a-program) looks in `~/spt-exports`.
+  [search server](../tasks/program-search.md#add-a-program) reads that folder.
 - **Your own script** must be Java: see
   [`run-script`](../tasks/ghidra-local.md#allowlisted-post-script-run-script).
 
