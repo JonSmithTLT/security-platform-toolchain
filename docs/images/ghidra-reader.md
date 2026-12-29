@@ -129,7 +129,7 @@ Before you rely on it, run `check-export /artifacts/MY_PROGRAM`: it says which f
 ## Limits
 
 - Decompiled C is Ghidra's reading of a program and can be wrong.
-- It reads a Ghidra Server and never writes to it. The image has Ghidra 12.2. For a server of another version, [put that Ghidra into the image](../tasks/ghidra-replace.md).
+- It reads a Ghidra Server and never writes to it, neither its programs nor its accounts. The image has Ghidra 12.2. For a server of another version, [put that Ghidra into the image](../tasks/ghidra-replace.md).
 - Python scripts don't run, only Java.
 - The format of the export is experimental and can still change.
 

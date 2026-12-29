@@ -27,6 +27,7 @@ SOURCES = (
     "commands/ghidra_reader/local_mcp.py",
     "commands/ghidra_reader/local_project.py",
     "commands/ghidra_reader/SptDataTypeReferenceFinder.java",
+    "commands/ghidra_reader/SptKeepLogin.java",
     "commands/ghidra_reader/SptDescribe.java",
     "commands/ghidra_reader/SptFindFunctions.java",
     "commands/ghidra_reader/SptRepairSwitches.java",

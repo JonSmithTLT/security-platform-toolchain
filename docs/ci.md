@@ -33,7 +33,7 @@ Then a [second script](../.github/ci/qualify-reader-server.sh) starts a
 real Ghidra Server from the same image, with its default options. It
 saves two programs there, reads and exports one as a read-only account,
 stops an export, finishes it with the server down, and checks that the
-server still holds the same bytes. It also calls each research tool against
+server still holds the same bytes, its accounts too. It also calls each research tool against
 that server, through the always-running reader and through a reader that an
 agent starts itself, and compares the answers with the compiled programs.
 The research tools run on a

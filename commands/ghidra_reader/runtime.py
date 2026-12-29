@@ -18,6 +18,9 @@ EXTENSION = Path("/opt/reader-extension.jar")
 # Compiled classes that Ghidra finds next to its own. A folder, because Ghidra does not search a single jar.
 CLASSES = Path("/opt/reader-classes")
 FINDER = Path(__file__).with_name("SptDataTypeReferenceFinder.java")
+# Writes the class of the extension that signs in to a server, without the password that it would set there.
+KEEP_LOGIN = Path(__file__).with_name("SptKeepLogin.java")
+SERVER_CLASS = "com/xebyte/headless/GhidraServerManager.class"
 VERSION = "1.0.0"
 REPLACED = profile.ROOT / profile.REPLACED
 
@@ -28,14 +31,16 @@ def build_id():
     return digest
 
 
-def compile_finder():
+def make_classes():
     """Build step. The classes also work with another Ghidra that somebody puts in later."""
     CLASSES.mkdir()
     subprocess.run([str(JDK / "bin/javac"), "-d", str(CLASSES), "-cp", _ghidra(), str(FINDER)], check=True)
+    subprocess.run([str(JDK / "bin/java"), str(KEEP_LOGIN), str(EXTENSION), str(CLASSES)], check=True)
 
 
 def classpath():
-    profile.require((CLASSES / f"{FINDER.stem}.class").is_file(), "missing reader classes")
+    for name in (f"{FINDER.stem}.class", SERVER_CLASS):
+        profile.require((CLASSES / name).is_file(), "missing reader classes")
     return os.pathsep.join([str(CLASSES), _ghidra()])
 
 

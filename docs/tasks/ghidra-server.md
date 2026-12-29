@@ -19,7 +19,9 @@ with a server of version 12.2. It reads
 the **current saved revision** of one exact path. If revision 4 has been
 replaced by revision 5, asking for 4 fails. A different product version
 stored under a different folder has its own path and Ghidra revision.
-The reader starts no automatic analysis and saves nothing. If an older Ghidra
+The reader starts no automatic analysis and saves nothing. It also changes
+nothing about the account: the server's log shows the sign-in, and that is all.
+If an older Ghidra
 saved the program, Ghidra 12.2 converts it in memory each time the reader
 opens it, and disassembles it again. In a test with 53,000 functions that
 took 83 seconds, and 6 once Ghidra 12.2 had saved the program. An update of
@@ -378,7 +380,7 @@ short diagnostic on stderr and exits before exposing tools.
 | `CONFIG_INVALID` | The login is missing or not valid, or the container does not run with the group `60999`. Run `ghidra_login.py` again. For a folder, check the filenames, settings keys, file permissions and format. |
 | `PASSWORD_EXPOSED` | Other users can read the password in the mounted folder, or change the settings. Run `chmod 700` on the folder, and change the password if somebody may have read it. Better, let SPT [keep the login](#where-the-login-is-kept). |
 | `BACKEND_FAILED`, `BRIDGE_INCOMPATIBLE`, `UNEXPECTED_SESSION` | Check `doctor` and the selected versions. Rebuild only from a reviewed profile. |
-| `LOGIN_REFUSED` | The server refused the account or the password. Ghidra does not say which. The first password of a new account, or one that an administrator reset, works for a day only. Change it in the Ghidra desktop application, because the reader cannot. Then run `ghidra_login.py` again. |
+| `LOGIN_REFUSED` | The server refused the account or the password. Ghidra does not say which. The first password of a new account, or one that an administrator reset, works for a day only, however often the reader signs in with it. Change it in the Ghidra desktop application, because the reader never sets a password. Then run `ghidra_login.py` again. |
 | `CERTIFICATE_NOT_TRUSTED` | See [server certificates](#server-certificates). |
 | `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. |
 | `SERVER_VERSION_UNSUPPORTED` | The Ghidra in the image cannot connect to a Ghidra Server of this version. Ghidra 12.2 needs a server of 12.1 or newer. [Put the Ghidra of the server into the image](ghidra-replace.md): exports need 12.0 or newer, and agents were also tried with 11.4.3. Or copy the programs in Ghidra into a project that is not shared, and [read it as a local project](ghidra-local.md#read-a-local-project-with-an-agent). |

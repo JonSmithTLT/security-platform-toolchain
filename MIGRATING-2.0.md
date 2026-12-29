@@ -171,6 +171,16 @@ helper into `helper.columns([...])`. It is meant for the time of the move, and i
 The packages bring the full guide along: the checklist in `node_modules/@tanstack/table-core/skills/migrate-v8-to-v9/`,
 and the React part in the same folder of `@tanstack/react-table`.
 
+## Ghidra Server accounts
+
+In 1.0, `mcp`, `serve`, `repositories`, `browse`, `read` and `export` set the password of the account again on the Ghidra
+Server each time they signed in, to the same password. The programs on the server did not change. 2.0 never does this.
+
+- **The first password of a new account, or one that an administrator reset, now ends after a day,** as Ghidra Server
+  wants it. In 1.0, the first sign-in of the reader ended that limit without a word. Change such a password in the Ghidra
+  desktop application first, then run `python3.12 mcp-servers/ghidra_login.py` again.
+- An account that 1.0 already used keeps its password, and that has no end any more. If you want another one, change it.
+
 ## Building images
 
 This is only for people who build SPT's images themselves. The finished images are used as before.
