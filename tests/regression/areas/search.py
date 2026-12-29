@@ -73,6 +73,13 @@ def questions_of(kit, exports, wanted, prefix):
                 body["links"] = sorted(f"{link['kind']} {link['name']} {link['where']} {link['certainty']}" for link in body.get("links") or [])
                 kit.lines(f"{prefix}{row['id']}, record", {f"{key} {short(value)}" for key, value in body.items()},
                           extra={"omitted": sorted(record["data"].get("omitted") or {}), "error": record["error"]}, revision=row.get("revision", 1))
+            if "fields" in row and hits:
+                # Who asks for a field by a wrong name has to learn the right ones from the error.
+                error = server.ask("evidence", evidence=hits[0]["evidence"], field="nonsense").get("error") or {}
+                choices = error.get("choices") or []
+                kit.fact(f"{prefix}{row['id']}, wrong field", {"error": error.get("code"), "choices": sorted(choices)}, revision=row.get("revision", 1))
+                kit.score(f"{prefix}{row['id']}, wrong field", [sum(name in choices for name in row["fields"]), len(row["fields"])])
+                kit.score(f"{prefix}{row['id']}, wrong field, names of other records", sum(name in choices for name in row["fields_of_others"]))
         kit.measure(f"{prefix}server", {"peak_mb": round((server.memory.peak or 0) / 2**20)})
     finally:
         server.close()

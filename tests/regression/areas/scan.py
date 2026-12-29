@@ -70,7 +70,7 @@ def unreadable(kit):
             path = out / tool / "not-scanned.jsonl"
             left = {(row["path"].rstrip("/"), row["code"]) for row in map(json.loads, path.read_text().splitlines())} if path.exists() else set()
             kit.lines(f"unreadable/{tool}", {f"{name} {why}" for name, why in left}, extra={"exit_code": code, "error": reply["error"], "gaps": reply["gaps"]})
-            checks = [any(name == one for name, _ in left) for one in sorted(right)]
+            checks = [{name for name, _ in left} == right]  # a scan that names what it did read is wrong too
             if tool == "secrets":
                 raw = out / "secrets/raw/gitleaks.json"
                 checks += [code == 10, raw.exists() and any(row["RuleID"].startswith("github-pat") and row["File"].endswith("token.txt") for row in json.loads(raw.read_text()))]

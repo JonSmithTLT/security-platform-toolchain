@@ -1,0 +1,20 @@
+{
+  "board-and-tool": {
+    "io.h": "void put(void);\nvoid work(void);\nvoid fence(void);\nstatic inline void sync(void) { fence(); }\n",
+    "board/start.S": "fence:\n  ret\n",
+    "board/main.c": "#include \"../io.h\"\nint main(void) { sync(); return 0; }\n",
+    "tool/tool.c": "void work(void);\nint main(void) { work(); return 0; }\n",
+    "tool/work.c": "void put(void);\nstatic void fence(void) { put(); }\nvoid work(void) { fence(); }\n",
+    "tool/put.c": "int written;\nvoid put(void) { written++; }\n"
+  },
+  "test-stand-in": {
+    "src/main.c": "#include <note.h>\nint main(void) { note(1); return 0; }\n",
+    "tests/note.c": "void deep(void);\nvoid note(int x) { deep(); }\n",
+    "lib/deep.c": "int g;\nvoid deep(void) { g++; }\n",
+    "tests/t.c": "void note(int);\nint main(void) { note(2); return 0; }\n"
+  },
+  "static-in-some-builds": {
+    "src/main.c": "int low(int);\nint main(void) { return low(3); }\n",
+    "lib/u.c": "#ifdef ONE_FILE\n#define API static\n#else\n#define API\n#endif\nAPI int low(int x) { return x; }\n"
+  }
+}

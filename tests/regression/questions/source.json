@@ -33,5 +33,8 @@
  {"id": "trace-large-client-flags", "tool": "trace_source", "arguments": {"repository": "redis", "name": "struct client.flags"}},
  {"id": "trace-one-program-broker", "since": "2.0", "tool": "trace_source", "arguments": {"repository": "mosquitto", "function": "send__connect", "program": "src/mosquitto.c"}, "right": ["\"calls_at\":\"src/mosquitto.c:592\"", "\"calls_at\":\"src/loop.c:202\"", "\"calls_at\":\"src/bridge.c:855\""], "wrong": ["\"calls_at\":\"client/pub_client.c:590\""]},
  {"id": "trace-one-program-client", "since": "2.0", "tool": "trace_source", "arguments": {"repository": "mosquitto", "function": "send__connect", "program": "client/pub_client.c"}, "right": ["\"calls_at\":\"client/pub_client.c:590\"", "\"calls_at\":\"client/client_shared.c:1381\"", "\"calls_at\":\"lib/connect.c:120\""], "wrong": ["\"calls_at\":\"src/mosquitto.c:592\""]},
- {"id": "trace-one-program-that-is-none", "since": "2.0", "tool": "trace_source", "arguments": {"repository": "mosquitto", "function": "send__connect", "program": "src/loop.c"}, "right": ["PROGRAM_NOT_FOUND"]}
+ {"id": "trace-one-program-that-is-none", "since": "2.0", "tool": "trace_source", "arguments": {"repository": "mosquitto", "function": "send__connect", "program": "src/loop.c"}, "right": ["PROGRAM_NOT_FOUND"]},
+ {"id": "path-ends-at-assembly", "tool": "trace_source", "arguments": {"repository": "board-and-tool", "function": "put"}, "right": ["\"calls_at\":\"tool/tool.c:2\""], "wrong": ["board/main.c"]},
+ {"id": "path-not-by-a-test-stand-in", "tool": "trace_source", "arguments": {"repository": "test-stand-in", "function": "deep"}, "right": ["\"calls_at\":\"tests/t.c:2\""], "wrong": ["src/main.c"]},
+ {"id": "path-static-in-some-builds", "tool": "trace_source", "arguments": {"repository": "static-in-some-builds", "function": "low"}, "right": ["\"calls_at\":\"src/main.c:2\""]}
 ]
