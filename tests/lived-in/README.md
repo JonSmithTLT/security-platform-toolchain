@@ -2,7 +2,7 @@
 
 **Bottom line:** `visit.py` takes the files of a release through an invented, messy workplace, as a new user with only the
 release's own guide would. At each step SPT either works, or says what is wrong and its advice then works. No release goes
-out before it passes. A visit takes about 15 minutes on four cores.
+out before it passes. A visit takes 15 to 25 minutes on four cores.
 
 SPT's other tests use clean machines and tidy projects. This one has what people really have.
 

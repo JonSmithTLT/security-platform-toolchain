@@ -137,7 +137,7 @@ def told(machine, client):
         missing = not_told(machine, client)
     if missing:
         raise Failed(f"Its model is not told about {', '.join(missing)}")
-    return "Its model knows the tools and skills"
+    return "Its model is told about SPT"
 
 
 @check("claude", "Claude Code offers SPT's tools and skills to its model", "1.0")
@@ -207,6 +207,22 @@ def branch(machine):
 @check("not-committed", "A function that is not committed yet is found", "2.0")
 def not_committed(machine):
     return both_find(machine, "drift_guard_apply", machine.facts["not_committed"]["file"])
+
+
+@check("trace", "Claude Code has the tools that say what changes a counter, and since when", "2.0")
+def trace(machine):
+    # Claude Code leaves out a tool whose form its API would refuse, and tells nobody.
+    counted = machine.facts["counted"]
+    changes, since = machine.ask("claude", [
+        {"tool": "mcp__spt-source__trace_source", "input": {"repository": "tidewatch", "name": "struct ingest_stats.rejected_frames"}},
+        {"tool": "mcp__spt-source__source_history", "input": {"repository": "tidewatch", "at": f"{counted['file']}:{counted['lines'][0]}"}}])[1]
+    missing = [line for line in counted["lines"] if not re.search(rf"{re.escape(counted['file'])}:{line}\b", changes)]
+    if missing:
+        raise Failed(f"trace_source does not name line {', '.join(map(str, missing))} of {counted['file']}: {changes[:300]}")
+    # Every answer has the number of the commit that was read. The title is only there if the change was found.
+    if "Collect frames and raise alarms" not in since:
+        raise Failed(f"source_history does not name the commit: {since[:300]}")
+    return "Both tools answer, and the answers are right"
 
 
 @check("switch", "After `git switch` and a commit, the next answer has the new line", "1.0")

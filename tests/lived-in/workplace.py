@@ -117,10 +117,11 @@ class Machine:
         """Start a real client with a stand-in for its model. Returns what the model was told, and what the tools answered."""
         port, log = 9911, f"{WORK}/model.jsonl"
         if client.endswith("claude"):
+            # No CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC here: with it, Claude Code repairs forms of tools that it otherwise leaves out.
             # Claude Code gives the tools of a server to the model only after the model has looked for them.
             if calls:
                 calls = [{"tool": "ToolSearch", "input": {"query": "select:" + ",".join(sorted({call["tool"] for call in calls}))}}, *calls]
-            start = (f"env ANTHROPIC_BASE_URL=http://127.0.0.1:{port} ANTHROPIC_API_KEY=none CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 {client} "
+            start = (f"env ANTHROPIC_BASE_URL=http://127.0.0.1:{port} ANTHROPIC_API_KEY=none {client} "
                      f"-p {shlex.quote(question)} --allowedTools mcp__spt-source mcp__spt-search")
         else:
             provider = f'{{name="standin",base_url="http://127.0.0.1:{port}/v1",wire_api="responses",env_key="NO_KEY"}}'
