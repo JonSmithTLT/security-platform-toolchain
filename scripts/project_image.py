@@ -12,6 +12,7 @@ from that file, for example after a newer SPT or on the machine of a colleague.
 
 import argparse
 import configparser
+import contextlib
 import hashlib
 import io
 import json
@@ -373,6 +374,15 @@ def send(stream, dockerfile, files):
 
 # The build
 
+def in_memory(value, cleanup):
+    """A path at which docker can read this. It is never on a disk, so a command that is killed leaves no password behind."""
+    number = os.memfd_create("spt-secret")
+    cleanup.callback(os.close, number)
+    while value:
+        value = value[os.write(number, value):]
+    return f"/proc/{os.getpid()}/fd/{number}"
+
+
 def build(dockerfile, files, secrets, tag, fresh, packages):
     """Run docker build and say which step it is at. The whole output goes to a file, which stays only after a failure."""
     installing = "Installing one package and what it needs" if packages == 1 else f"Installing {packages} packages and what they need"
@@ -389,12 +399,10 @@ def build(dockerfile, files, secrets, tag, fresh, packages):
                 say(f"  Still at it after {int(time.monotonic() - began)} seconds. The whole output so far is in {log.name}")
 
     log = tempfile.NamedTemporaryFile("w", prefix="spt-project-image-", suffix=".log", delete=False, encoding="utf-8")  # noqa: SIM115
-    # tempfile makes a folder that only this user can read.
-    with log, tempfile.TemporaryFile() as archive, tempfile.TemporaryDirectory(prefix="spt-project-image-") as private:
+    with log, tempfile.TemporaryFile() as archive, contextlib.ExitStack() as memory:
         command = ["docker", "build", "--progress=plain", *(["--no-cache"] if fresh else [])]
         for name, value in secrets.items():
-            Path(private, name).write_bytes(value)
-            command += ["--secret", f"id={name},src={private}/{name}"]
+            command += ["--secret", f"id={name},src={in_memory(value, memory)}"]
         command += ["--tag", tag, "-"]
         send(archive, dockerfile, files)
         archive.seek(0)
