@@ -112,7 +112,8 @@ def nowhere(kit):
     for behind, name in ((1, "large program"), (0, "tiny program")):
         out = folder / f"out-{behind}"
         out.mkdir()
-        job.run(kit.image(IMAGE), "fuzz", "--engine", "afl", "--target", f"/workspace/behind-{behind}", "--corpus", "seeds", "--timeout", "15", "--cores", "1",
+        job.run(kit.image(IMAGE), "fuzz", "--engine", "afl", "--target", f"/workspace/behind-{behind}", "--corpus", "seeds", "--cores", "1",
+                "--max-runs", "12000", "--timeout", "300",  # by runs, because a slow machine needs longer for them
                 mounts=[(folder, "/workspace:ro"), (out, "/artifacts")], options=ROOM)
         # Where a site reads how a job is doing. The last state stays when the job has ended.
         said = job.answer((out / "heartbeat.json").read_text())["data"].get("few_edges")
