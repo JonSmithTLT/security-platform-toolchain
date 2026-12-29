@@ -16,9 +16,12 @@ import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import clients  # noqa: E402
 import ghidra_login  # noqa: E402
 import person  # noqa: E402
 import skills  # noqa: E402
+import spt_folder  # noqa: E402
+from clients import Failure  # noqa: E402
 from person import say  # noqa: E402
 import git_checkouts  # noqa: E402  (person finds the folder common)
 
@@ -46,10 +49,6 @@ CORES = re.compile(r"half|all|[1-9][0-9]{0,3}")
 GHIDRA_EXTRA_MB = 4096  # What the Ghidra container gets on top of Java's part.
 # The exit code when the servers run, but a client or its skills are not set up. scripts/first_run.py reads it.
 CLIENTS_FAILED = 3
-
-
-class Failure(Exception):
-    """A message for the person who runs the setup."""
 
 
 def write(path, text, mode=0o600):
@@ -126,14 +125,27 @@ def old_login(home, folder=None, checked=False):
 
 def own_folder(value, name):
     """The folder for exports or documents. The default one is made when it is missing, a mistyped one is not."""
-    folder = Path(value or Path.home() / f"spt-{name}").expanduser().resolve()
+    folder = Path(value or spt_folder.part(spt_folder.current(), name)).expanduser().resolve()
     if value is None:
+        folder.parent.mkdir(parents=True, exist_ok=True)
         folder.mkdir(mode=0o700, exist_ok=True)
     if not folder.is_dir():
         raise Failure(f"There is no folder {folder}.")
     if any(character in str(folder) for character in "\n\r'"):
         raise Failure(f"The path of the {name} folder cannot contain a quote or a line break.")
     return folder
+
+
+def lead_there(args):
+    """Let SPT's folder lead to the exports and documents that the servers read, so that a new export lands there."""
+    folder = spt_folder.current()
+    folder.mkdir(parents=True, exist_ok=True)
+    spt_folder.adopt(folder)
+    for name in ("exports", "documents"):
+        read = own_folder(getattr(args, name), name)
+        if not spt_folder.point(folder, name, read):
+            say(f"The servers read {read}, but {folder / name} has files too. Move them there, so that agents can search them.", "warn")
+    spt_folder.record(folder)
 
 
 def target(folder):
@@ -230,8 +242,25 @@ def configure(home, args):
         "SPT_GHIDRA_IMAGE": args.ghidra_image or "none", "SPT_GHIDRA_PORT": args.ghidra_port,
         "SPT_GHIDRA_LOGIN": ghidra or "none", "COMPOSE_PROFILES": "ghidra" if ghidra else "", **remembered}
     # Single quotes: Compose takes the value as it is, without looking for variables.
-    write(home / ".env", "".join(f"{name}='{value}'\n" for name, value in settings.items()))
-    write(home / "compose.yml", compose)
+    for name, text in ((".env", "".join(f"{name}='{value}'\n" for name, value in settings.items())), ("compose.yml", compose)):
+        before = (home / name).read_text(encoding="utf-8") if (home / name).exists() else text
+        if before != text:
+            write(home / f"{name}.before", before)
+        write(home / name, text)
+
+
+def closed_to_docker(home, image):
+    """The first folder of the servers that Docker itself cannot open, or None."""
+    text = (home / ".env").read_text(encoding="utf-8")
+    for folder in (*re.findall(r"^SPT_(?:PROJECTS|EXPORTS|DOCUMENTS)='(.*)'$", text, re.MULTILINE), str(home / "index")):
+        # The engine reads this as CSV, and a path can have a comma.
+        mount = '"' + f"source={folder}".replace('"', '""') + '",type=bind,target=/check,readonly'
+        done = subprocess.run(["docker", "run", "--rm", "--pull=never", "--network=none", "--entrypoint", "true", "--mount", mount,
+                               image],
+                              capture_output=True, text=True)
+        if done.returncode and folder in done.stderr:
+            return folder
+    return None
 
 
 def start(home, images, ghidra=False):
@@ -251,6 +280,10 @@ def start(home, images, ghidra=False):
             if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
                 raise Failure(f"There is no image {image} on this machine. Build it, load it from a bundle, or name the one that "
                               f"you have with {option}.")
+        if closed := "--image" in images and closed_to_docker(home, images["--image"]):
+            raise Failure(f"Docker cannot open {closed}, so the servers did not start. Docker opens folders as root, and a network drive "
+                          "often gives root no access. Use a folder on a disk of this machine: --projects, --exports and --documents "
+                          f"name yours, and --home the one with the settings, which is {home} now.")
         raise Failure("The servers did not start. Docker's message is above. If a port is in use, for example by "
                       "another person's servers, choose others: python3.12 mcp-servers/setup.py --projects FOLDER with "
                       "--source-port, --search-port or --ghidra-port. The guided setup keeps them after that. If "
@@ -262,12 +295,8 @@ def helper(home):
     return f'type "{path}"' if os.name == "nt" else "cat " + "'" + path.replace("'", "'\\''") + "'"
 
 
-def claude_entries():
+def claude_entries(path):
     """The servers that Claude Code has for this user, or none when it has no settings yet."""
-    chosen = os.environ.get("CLAUDE_CONFIG_DIR")
-    # Claude Code still prefers the file of its older versions where there is one.
-    older = Path(chosen or Path.home() / ".claude") / ".config.json"
-    path = older if older.exists() else Path(chosen or Path.home()) / ".claude.json"
     try:
         entries = json.loads(path.read_text(encoding="utf-8-sig") or "{}").get("mcpServers", {})
     except FileNotFoundError:
@@ -283,22 +312,23 @@ def ours(entry):
             and re.fullmatch(r"""(cat '|type ").*headers\.json['"]""", str(entry.get("headersHelper"))) is not None)
 
 
-def claude(home, urls):
+def claude(home, urls, place=None):
     """Register the servers for this user. The token stays in its file, which Claude Code reads when it connects."""
-    program = shutil.which("claude")
+    place = place or clients.find("claude")
+    clients.look(place)
     try:
-        entries = claude_entries()
+        entries = claude_entries(place.file)
     except (Failure, OSError):
         # Settings that nothing uses here are no reason to fail.
-        if program:
+        if place.program:
             raise
         entries = {}
-    if not program:
+    if not place.program:
         if any(ours(entries.get(name)) for name in urls):
             raise Failure("the claude command is not on your PATH, so the entry from an earlier setup was not updated. "
                           "Run this again from a shell that finds claude.")
         return False
-    return each(urls, lambda name, url: claude_entry(program, home, entries, name, url))
+    return each(urls, lambda name, url: claude_entry(place, home, entries, name, url))
 
 
 def each(urls, register):
@@ -315,7 +345,7 @@ def each(urls, register):
     return True
 
 
-def claude_entry(program, home, entries, name, url):
+def claude_entry(place, home, entries, name, url):
     """Add or update one server in Claude Code."""
     old = entries.get(name)
     if name in entries and not ours(old):
@@ -330,7 +360,7 @@ def claude_entry(program, home, entries, name, url):
     if old == config:
         return
     if old:
-        done = subprocess.run([program, "mcp", "remove", "--scope", "user", name], capture_output=True, text=True)
+        done = clients.ask(place.program, "mcp", "remove", "--scope", "user", name, env=place.env)
         if done.returncode:
             raise Failure(f"its entry for {name} could not be replaced and is still the old one: "
                           f"{done.stderr.strip() or done.stdout.strip()}")
@@ -338,8 +368,7 @@ def claude_entry(program, home, entries, name, url):
     # Name what is gone, but not its value, which can be a secret.
     added = ", ".join(key for key in config if key not in plain)
     for attempt in (config, plain) if config != plain else (plain,):
-        done = subprocess.run([program, "mcp", "add-json", "--scope", "user", name, json.dumps(attempt)],
-                              capture_output=True, text=True)
+        done = clients.ask(place.program, "mcp", "add-json", "--scope", "user", name, json.dumps(attempt), env=place.env)
         if done.returncode == 0:
             break
         problem = problem or done.stderr.strip() or done.stdout.strip()
@@ -389,10 +418,12 @@ def codex_text(text, name, url, header):
     return text
 
 
-def codex(home, urls):
+def codex(home, urls, place=None):
     """Add or update the servers in Codex's settings."""
-    folder = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    if not folder.is_dir() and not shutil.which("codex"):
+    place = place or clients.find("codex")
+    clients.look(place)
+    folder = place.folder
+    if not folder.is_dir() and not place.program:
         return False
     path = folder / "config.toml"
     header = json.loads((home / "headers.json").read_text(encoding="utf-8"))["Authorization"]
@@ -411,7 +442,12 @@ def codex(home, urls):
             windows = b"\r\n" in data and data.count(b"\r\n") == data.count(b"\n")
             write(path.resolve(), text.replace("\n", "\r\n") if windows else text)
 
-    return each(urls, register)
+    each(urls, register)
+    # Without its program, the folder is all there is to know.
+    if not place.sure:
+        place.sure = not place.program or all(url in clients.ask(place.program, "mcp", "list", "--json", env=place.env).stdout
+                                              for url in urls.values())
+    return True
 
 
 def windows_steps(home, urls):
@@ -438,6 +474,25 @@ def windows_steps(home, urls):
         'For Codex on Windows, and to keep WSL running, read "Clients on Windows" in docs/tasks/mcp-servers.md.'])
 
 
+def report(place, chosen):
+    """Say which program and folder were set up, and warn when the person may start another one."""
+    title, option = clients.TITLES[place.client], f"--{place.client}"
+    say(f"{title}: set up. Start a new session to use the servers.\n"
+        f"    {f'Command {place.program}, settings' if place.program else 'Settings'} in {place.folder}", "good")
+    if not place.sure:
+        say(f"{title}: {place.program} did not say where it keeps its settings. If a new session does not have the servers, run "
+            f"this again and name its folder: {option} FOLDER", "warn")
+    look_alikes(place, chosen)
+
+
+def look_alikes(place, chosen):
+    """Name what else looks like this client. It is a warning until the person has chosen."""
+    if found := clients.others(place.client, place.program):
+        say(f"{clients.TITLES[place.client]}: also here, and not set up: {', '.join(found)}."
+            + ("" if chosen else f" If you start one of these, run this again with --{place.client} {found[0]}"),
+            "dim" if chosen else "warn")
+
+
 def show(urls, status):
     """Say which servers run, and where."""
     if person.drawn():
@@ -456,9 +511,9 @@ def main(argv=None):
     parser.add_argument("--projects", required=True, help="folder that contains your Git checkouts; agents can read "
                         "every committed file in all of them, including old commits")
     parser.add_argument("--exports", help="folder for finished Ghidra exports, which spt-search indexes by itself; "
-                        "default: ~/spt-exports, which is made if needed")
+                        "default: exports in SPT's folder, which is made if needed")
     parser.add_argument("--documents", help="folder with text documents, which spt-search indexes by itself; "
-                        "default: ~/spt-documents, which is made if needed")
+                        "default: documents in SPT's folder, which is made if needed")
     parser.add_argument("--image", default=IMAGE, help="default: %(default)s")
     parser.add_argument("--source-port", type=int, default=SERVERS["spt-source"][1], help="default: %(default)s")
     parser.add_argument("--search-port", type=int, default=SERVERS["spt-search"][1], help="default: %(default)s")
@@ -486,6 +541,9 @@ def main(argv=None):
                         "logs. Default: the value of the last setup, at first text")
     parser.add_argument("--new-token", action="store_true", help="replace the token")
     parser.add_argument("--no-clients", action="store_true", help="do not change the Codex and Claude Code settings")
+    for name, title in clients.TITLES.items():
+        parser.add_argument(f"--{name}", metavar="COMMAND|FOLDER", help=f"the command that starts your {title}, such as a wrapper, or "
+                            f"the folder with its settings. Default: the one of the last setup, at first {name}")
     args = parser.parse_args(argv)
     urls = {"spt-source": f"http://127.0.0.1:{args.source_port}/mcp",
             "spt-search": f"http://127.0.0.1:{args.search_port}/mcp"}
@@ -493,8 +551,11 @@ def main(argv=None):
     try:
         if not shutil.which("docker"):
             raise Failure("Docker is not installed, or not on your PATH.")
+        if why := spt_folder.newer(spt_folder.current()):
+            raise Failure(why)
         projects_folder(args.projects)
         kept(home, args)   # A wrong value is refused before anyone types a password.
+        given = {name: clients.checked(name, getattr(args, name)) for name in clients.TITLES if getattr(args, name) is not None}
         folder, args.checked = args.ghidra, None
         args.ghidra = ghidra_storage(args) if args.ghidra else None
         if args.ghidra and args.checked is not None:
@@ -506,6 +567,11 @@ def main(argv=None):
         if args.ghidra:
             urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
         configure(home, args)
+        if home == parser.get_default("home").resolve():
+            lead_there(args)
+        chosen = clients.kept(home) | given
+        if given:
+            write(home / clients.KEPT, json.dumps(chosen) + "\n")
         start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra))
         show(urls, f"python3.12 {HERE / 'status.py'}" + ("" if args.home == parser.get_default("home") else f" --home {home}"))
         if plain:
@@ -526,23 +592,26 @@ def main(argv=None):
         return 1
     failed = missing = False
     # A problem with one client must not leave the other one with an old token or port.
-    for title, register in (("Claude Code", claude), ("Codex", codex)):
-        found = True
+    for name, register in (("claude", claude), ("codex", codex)):
+        title, place, choice, found = clients.TITLES[name], None, chosen.get(name), True
         try:
-            found = register(home, urls)
+            place = clients.find(name, choice)
+            found = register(home, urls, place)
             if found:
-                say(f"{title}: set up. Start a new session to use the servers.", "good")
+                report(place, choice)
             else:
-                missing = missing or title == "Claude Code"
+                missing = missing or name == "claude"
                 say(f"{title}: not found here, so not set up. If you install it here later, run this again.")
+                look_alikes(place, choice)
         except (Failure, OSError) as exc:
             failed = True
             say(f"{title}: NOT set up: {exc}", "bad", sys.stderr)
-        if not found:
+        # Without the right folder, the skills would go to a client that is not in use.
+        if not found or not place or place.wrong:
             continue
         # Also after a problem with a server: the skills do not depend on it.
         try:
-            notes, errors = skills.install("codex" if title == "Codex" else "claude")
+            notes, errors = skills.install(name, place.folder)
         except Exception as exc:  # whatever it is, the other client still gets its turn
             notes, errors = [], [f"not installed: {exc}"]
         for note in notes:

@@ -41,7 +41,7 @@ This makes an image with one small script, and runs it. It works without
 internet.
 
 ```bash
-try=~/spt-try/tools-base
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/tools-base
 mkdir -p $try
 cat > $try/hello.sh <<'END'
 #!/bin/bash

@@ -22,14 +22,13 @@ start when a Ghidra Server variable is set in its environment.
 
 Use the image and launch flags from the [reader guide](ghidra-reader.md).
 Mount the binary read-only and give the export a writable directory. Take the one that the
-[search server](program-search.md#add-a-program) reads: `~/spt-exports`, or the folder that you gave its setup with
-`--exports`. Then agents can search the program as soon as the export is complete, and you copy nothing. An export can
+[search server](program-search.md#add-a-program) reads: `exports` in [SPT's folder](../images/README.md#where-your-files-go). Then agents can search the program as soon as the export is complete, and you copy nothing. An export can
 grow to many times the size of the program, so don't put it in `/tmp`. The small `z` lets other containers read the folder
 on a machine with SELinux.
 
 ```bash
 set -euo pipefail
-exports=~/spt-exports
+exports=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/exports
 mkdir -p "$exports" sample
 cp temperature sample/temperature
 "${local_run[@]}" -t -v "$PWD/sample:/sample:ro,Z" -v "$exports:/artifacts:rw,z" \
@@ -94,10 +93,11 @@ itself. When the disk becomes full later, the export stops and says so. Make
 room, then rerun with `--resume`. The analysis is kept.
 
 Ghidra also writes temporary files, which can take gigabytes for a large
-program. They go to `/tmp`. If less than 32 times the size of the program is
-free there, and the disk of `--output` has more room, they go to a folder
-`spt-scratch-…` beside `--output` instead. It is deleted at the end, or by the next
-run of the same export after a kill. `--scratch-dir` names another folder.
+program. If you gave the container a `/tmp`, with `--tmpfs` or `-v`, they go there. Without one, `/tmp` is in
+Docker's own storage, so they go beside `--output`, unless that is on a network drive or has too little room and less than Docker. If less than 32 times the size of the program is
+free in `/tmp`, and the disk of `--output` has more room, they go beside `--output` too. The folder there
+is `spt-scratch-…`. It is deleted at the end, or after a kill by the next
+export to the same place. On a network drive only the next run of the same export deletes it. `--scratch-dir` names another folder.
 Several exports can share that one, so after a kill, delete the `spt-verbose-…` folder in it yourself.
 
 | Option | Default | Meaning |
@@ -133,7 +133,7 @@ Names, types and comments that were set in Ghidra are in the project, not in
 the binary. Save the program, close the project, and name its folder in place of the file:
 
 ```bash
-exports=~/spt-exports
+exports=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/exports
 mkdir -p "$exports"
 "${local_run[@]}" -t -v "$PWD/project:/project:ro,Z" -v "$exports:/artifacts:rw,z" \
   "$image" export-verbose --local-project /project --path /temperature --output /artifacts/temperature-marked
@@ -160,6 +160,18 @@ The folder must hold one project: the file `NAME.gpr` and the folder `NAME.rep`.
 - A project that is connected to a Ghidra Server is refused, also with changes
   that are not checked in yet. Check them in, and export that revision.
 
+**A `.gzf` file** is one saved program that Ghidra packed, for example with
+*File > Export Program > Ghidra Zip File*. Name it like a binary, and the export takes the program as it was
+saved, without a new analysis:
+
+```bash
+"${local_run[@]}" -t -v "$PWD/sample:/sample:ro,Z" -v "$exports:/artifacts:rw,z" \
+  "$image" export-verbose /sample/temperature.gzf --output /artifacts/temperature-packed
+```
+
+`project` in the manifest then has the name of the file and its `sha256`, and
+`program.sha256` is the digest of the binary that Ghidra noted at its import, or null.
+
 To see what a later export changes, and who had set the old values, keep the exports in
 [one SQLite file](ghidra-sqlite.md#see-what-changed).
 
@@ -170,7 +182,7 @@ To see what a later export changes, and who had set the old values, keep the exp
 revision. Then name them in place of the file:
 
 ```bash
-exports=~/spt-exports
+exports=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/exports
 mkdir -p "$exports"
 "${reader[@]}" -t -v "$exports:/artifacts:rw,z" "$image" export-verbose \
   --repository Weather --path /products/v1/temperature --revision 4 \

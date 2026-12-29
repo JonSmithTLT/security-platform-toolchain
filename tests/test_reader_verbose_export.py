@@ -178,6 +178,7 @@ class FakeScript:
         self.analyses = 0
         self.copy_outcome = "copied"
         self.copies = []
+        self.noted = hashlib.sha256(DATA).hexdigest()
         # The programs of the local project, in the order of their paths.
         self.programs = ["/firmware/sample"]
         self.repair_log = b"INFO  REPORT: Save succeeded for processed file: /sample (HeadlessAnalyzer)\n"
@@ -196,6 +197,8 @@ class FakeScript:
             assert not {"-import", "-process", "-postScript"} & set(command) and not any(project.iterdir())
             self.copies.append(cfg)
             outcome = self.copy_outcome
+            if "packed" in cfg:
+                assert Path(cfg["packed"]).read_bytes() == DATA and "SPT_COPY_USER" not in os.environ
             if "project" in cfg:
                 # Only the reader's own copy, whose owner is the reader, reaches Ghidra.
                 taken = Path(cfg["folder"]) / f"{cfg['project']}.rep"
@@ -206,7 +209,7 @@ class FakeScript:
             (project / (ve.PROJECT_NAME + ".gpr")).write_bytes(b"")
             (project / (ve.PROJECT_NAME + ".rep")).mkdir()
             (project / (ve.PROJECT_NAME + ".rep") / "project.prp").write_text(
-                f'OWNER VALUE="{"reader" if "project" in cfg else "viewer"}"')
+                f'OWNER VALUE="{"viewer" if "host" in cfg else "reader"}"')
             status.write_text(outcome + "\n")
             return 0
         if cfg["mode"] == "analysis":
@@ -290,7 +293,7 @@ class FakeScript:
                 "totals": totals, "done": dict(done), "next": {"kind": next_kind, "index": next_index},
                 "parts": listed, "state": state, "stop_reason": "total_limit" if state == "stopped" else None,
                 "sequence": sequence, "runs": runs, "analysis": json.loads(cfg["analysis"]),
-                "program": {"name": "sample", "sha256": hashlib.sha256(DATA).hexdigest(), "format": "ELF",
+                "program": {"name": "sample", "sha256": self.noted, "format": "ELF",
                             "language": "x86:LE:64:default", "compiler": "gcc", "processor": "x86",
                             "image_base": "00400000", "function_count": totals.get("function", 0),
                             "analysis_timed_out": cfg["analysis_timed_out"] == "true",
@@ -1414,6 +1417,63 @@ def test_a_program_of_a_local_project_is_exported_as_it_was_saved(local, capfd):
     assert export[export.index("-process") + 1] == "-noanalysis" and "-readOnly" in export
     beats = [json.loads(line) for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
     assert beats[0]["data"]["phase"] == "copy" and beats[0]["data"]["progress"]["text"] == "reading the project"
+
+
+@pytest.fixture
+def packed(env):
+    env.packed = env.tmp / "Sample 2.GZF"
+    env.packed.write_bytes(DATA)
+    return env
+
+
+def test_a_program_that_ghidra_packed_is_exported_as_it_was_saved(packed, capfd):
+    assert ve.run(args(packed, file=packed.packed))["state"] == "complete"
+    assert packed.script.analyses == 0 and not packed.script.repairs and packed.packed.read_bytes() == DATA
+    (config,) = packed.script.copies
+    assert config["name"] == "Sample 2" and not {"host", "project"} & set(config)
+    manifest, _ = records(packed.tmp / "export")
+    project = {"name": "Sample 2.GZF", "program_path": "/Sample 2", "sha256": hashlib.sha256(DATA).hexdigest()}
+    assert manifest["project"] == project and manifest["identity"]["program"] == {"project": project} and manifest["source"] is None
+    assert manifest["identity"]["analysis"] == manifest["options"]["analysis"] == "saved"
+    # The digest of the packed file is not the one of the binary, so it does not stand there.
+    assert manifest["program"]["file_name"] == "Sample 2" and manifest["program"]["size"] is None
+    beats = [json.loads(line) for line in capfd.readouterr().err.splitlines() if line.startswith("{")]
+    assert beats[0]["data"]["phase"] == "copy" and "unpacks" in beats[0]["data"]["progress"]["text"]
+
+
+def test_a_program_without_a_noted_digest_is_exported_too(packed, local):
+    """Ghidra then says "unknown"."""
+    packed.script.noted = "unknown"
+    assert ve.run(args(packed, file=packed.packed))["state"] == "complete"
+    assert ve.run(marked(local, "project"))["state"] == "complete"
+    for name in ("export", "project"):
+        manifest, _ = records(packed.tmp / name)
+        assert manifest["program"]["sha256"] is None
+
+
+def test_a_packed_file_without_a_program_leaves_nothing(packed):
+    packed.script.copy_outcome = "refused NOT_A_PROGRAM"
+    with pytest.raises(ve.ExportError, match="did not pack a program") as exc:
+        ve.run(args(packed, file=packed.packed))
+    assert exc.value.code == "NOT_A_PROGRAM" and not (packed.tmp / "export").exists()
+    with pytest.raises(ve.ExportError, match="leave out --no-analysis"):
+        ve.run(args(packed, file=packed.packed, no_analysis=True))
+
+
+def test_an_export_of_a_packed_program_goes_on_only_with_the_same_file(packed):
+    packed.script.copy_outcome = "failed java.io.IOException"
+    with pytest.raises(ve.ExportError, match="did not unpack"):
+        ve.run(args(packed, file=packed.packed))
+    packed.script.copy_outcome = "copied"
+    packed.script.program_missing = True
+    with pytest.raises(ve.ExportError):
+        ve.run(args(packed, file=packed.packed, resume=True))
+    packed.script.program_missing = False
+    packed.packed.write_bytes(DATA + b"x")
+    with pytest.raises(ve.ExportError, match="another program"):
+        ve.run(args(packed, file=packed.packed, resume=True))
+    packed.packed.write_bytes(DATA)
+    assert ve.run(args(packed, file=packed.packed, resume=True))["state"] == "complete" and len(packed.script.copies) == 2
 
 
 def local_project_digest(folder):
@@ -3656,6 +3716,53 @@ def test_temporary_files_go_where_there_is_room(env, monkeypatch, tmp_free, size
         assert root.parent == (env.tmp if beside else env.tmp / "scratch") and root.stat().st_mode & 0o777 == 0o700
         assert given.scratch_dir == root.parent
     assert not root.exists()
+
+
+@pytest.mark.parametrize("docker, share, free, beside", [
+    (True, False, 1 << 35, True), (False, False, 1 << 35, False), (True, True, 1 << 35, False), (True, False, 1 << 20, False)])
+def test_temporary_files_stay_out_of_dockers_storage(env, monkeypatch, docker, share, free, beside):
+    """A killed container leaves them there, where nobody finds them. A /tmp that somebody mounted is used."""
+    monkeypatch.setattr(ve, "TEMPORARY", env.tmp / "scratch")
+    monkeypatch.setattr(ve, "in_docker_storage", lambda folder: docker)
+    monkeypatch.setattr(ve, "on_share", lambda folder: share)
+    monkeypatch.setattr(ve, "free_space", lambda folder: 1 << 35 if folder == env.tmp / "scratch" else free)
+    given = args(env, scratch_dir=None)
+    with ve.scratch_folder(given, given.output, 10 << 20) as root:
+        assert root.parent == (env.tmp if beside else env.tmp / "scratch")
+
+
+@pytest.mark.parametrize("beside", [True, False])
+def test_a_program_that_is_too_large_for_both_disks_gets_the_one_with_more_room(env, monkeypatch, beside):
+    monkeypatch.setattr(ve, "TEMPORARY", env.tmp / "scratch")
+    monkeypatch.setattr(ve, "in_docker_storage", lambda folder: True)
+    monkeypatch.setattr(ve, "free_space", lambda folder: (50 << 30) if (folder == env.tmp / "scratch") == beside else 90 << 30)
+    given = args(env, scratch_dir=None)
+    with ve.scratch_folder(given, given.output, 4 << 30) as root:
+        assert root.parent == (env.tmp if beside else env.tmp / "scratch")
+
+
+def test_the_folder_of_a_share_is_known_by_its_nearest_mount(monkeypatch):
+    mounts = "/dev/sda / xfs rw 0 0\nserver:/home /home nfs4 rw 0 0\n/dev/sdb /home/me/local ext4 rw 0 0\n"
+    monkeypatch.setattr(ve.Path, "read_text", lambda path, **_: mounts)
+    assert [ve.on_share(Path(name)) for name in ("/home/me", "/home/me/local/x", "/homes", "/")] == [True, False, False, False]
+
+
+@pytest.mark.parametrize("disk, stays", [("xfs", False), ("nfs4", True), ("something-new", True)])
+def test_a_run_deletes_what_killed_runs_of_other_exports_left(env, monkeypatch, disk, stays):
+    monkeypatch.setattr(ve, "disk_kind", lambda folder: disk)
+    killed, working, older = (env.tmp / f"{ve._beside(Path(name))}abcdefgh" for name in ("killed", "working", "older"))
+    for folder in (killed, working, older):
+        folder.mkdir()
+    # A reader before 2.0 can still be at work in the third. It holds nothing.
+    for folder in (killed, working):
+        (folder / ve.HELD).touch()
+    fd = os.open(working, os.O_RDONLY)
+    ve.fcntl.flock(fd, ve.fcntl.LOCK_EX)
+    try:
+        assert ve.run(args(env, scratch_dir=None))["state"] == "complete"
+    finally:
+        os.close(fd)
+    assert (killed.exists(), working.exists(), older.exists()) == (stays, True, True)
 
 
 def test_a_scratch_folder_that_was_given_is_used(env, monkeypatch):

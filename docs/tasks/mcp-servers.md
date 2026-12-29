@@ -30,9 +30,9 @@ They also read files that you have not committed yet, except those that `.gitign
 hold a password or a key, such as `.env`, `id_rsa` or `secrets.json`. That is a guess by the name, so put such files into `.gitignore`. [Search a branch or your edits](#search-a-branch-or-your-edits) says more.
 Only a trace also uses a `compile_commands.json` that it finds in the checkout.
 
-The setup also makes `~/spt-exports`. Full Ghidra exports that you put there
+The setup also makes `exports` in [SPT's folder](../images/README.md#where-your-files-go). Full Ghidra exports that you put there
 become searchable by themselves. `--exports` names another folder. In the same
-way it makes `~/spt-documents` for text documents, and `--documents` names another.
+way it makes `documents` there for text documents, and `--documents` names another.
 
 The setup:
 
@@ -43,6 +43,10 @@ The setup:
    Code reads the token from its file. Codex keeps a copy in
    `~/.codex/config.toml`, which becomes readable by you alone. If you keep
    that file in a repository, such as your dotfiles, do not commit the token.
+
+The setup says which Claude Code and Codex it set up, and in which settings
+folder. [Several of them, or a wrapper](#several-claude-codes-or-codexes-or-a-wrapper)
+says how to choose others.
 
 Start a new Codex or Claude Code session and ask it to list the repositories and the Ghidra programs.
 With `--no-clients` the setup leaves both clients alone. If a client already
@@ -66,10 +70,46 @@ Docker can print `Your kernel does not support swap limit capabilities` while
 it starts the servers. This is harmless: the memory limit of the servers then
 does not count swap.
 
+## Several Claude Codes or Codexes, or a wrapper
+
+The setup takes the `claude` and `codex` that your shell finds first. You may
+start others, such as a second install, or a wrapper: a program that starts the
+real one with settings of its own. The setup names the commands that it did not
+use and whose name contains `claude` or `codex` as a word, such as `team-claude`.
+It cannot know a wrapper with any other name.
+
+Choose with `--claude` and `--codex`. Each takes the command that you type, a
+program with its path, or the settings folder. An alias or a function of your
+shell does not work: give the program that it starts. This example uses the
+folders that both clients have by default:
+
+```bash
+python3.12 mcp-servers/setup.py --projects ~/code --claude ~/.claude --codex ~/.codex
+```
+
+Later setups keep the choice, in `~/.config/spt-mcp/clients.json`. `--claude claude`
+goes back to the first one on your `PATH`. `spt init` asks, and takes the same options.
+
+To find the settings folder, the setup asks the command itself. Claude Code has
+no question for that, so the setup adds an entry `spt-setup-check` and removes it
+at once. Codex says it in `codex doctor`. If a command does not say it, name the
+folder. A command that you chose is not set up without it, and the setup warns
+about any other.
+
+A client that an earlier setup set up keeps its entries, and later setups do not
+update them. To remove them, run `claude mcp remove --scope user spt-source` with
+that client, and the same for `spt-search` and `spt-ghidra`. For Codex the command is
+`codex mcp remove spt-source`.
+
+Codex reads skills from `.agents/skills` in the home folder, with every settings
+folder. If a wrapper gives Codex another home folder, copy the folders of
+`~/.agents/skills` to it yourself.
+
 ## Skills and agents that come with it
 
 The setup also installs SPT's skills and agents for you, in each client that it
-sets up. They work in all your repositories.
+sets up. They work in all your repositories. With another settings folder, that
+folder takes the place of `~/.claude` or `~/.codex`.
 
 | | Claude Code | Codex |
 |---|---|---|

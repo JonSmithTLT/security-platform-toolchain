@@ -27,7 +27,11 @@
           "type": "string"
         },
         "sha256": {
-          "type": "string",
+          "description": "The digest of the binary. Null for a packed program if Ghidra noted none at its import",
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^[0-9a-f]{64}$"
         },
         "processor": {
@@ -50,6 +54,23 @@
             "memory",
             null
           ]
+        },
+        "packed": {
+          "description": "The .gzf file that was given, if it was one",
+          "type": "object",
+          "required": [
+            "name",
+            "sha256"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
         }
       }
     },

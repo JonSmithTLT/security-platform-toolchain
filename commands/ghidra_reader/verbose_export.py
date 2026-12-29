@@ -44,7 +44,7 @@ from jsonschema.exceptions import best_match
 from commands import spt_settings
 
 from . import config as server_config
-from . import cores, earlier, export_source, global_access, job_answers, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, trust
+from . import batch, cores, earlier, export_source, global_access, job_answers, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, trust
 from .research import escape
 
 
@@ -95,7 +95,8 @@ MIN_HEAP_MB, MAX_HEAP_MB = local_batch.MIN_HEAP_MB, local_batch.MAX_HEAP_MB
 # What SptCopyProgram.java can refuse, and what to tell the caller.
 REFUSED = {
     "CERTIFICATE_NOT_TRUSTED": "the server's certificate is not trusted, or it is not for this host name; "
-                               "check ca.crt and the host in server.json",
+                               "check ca.crt and the host in server.json; a server before 12.0.3 that made its own certificate "
+                               "names no host in it",
     "CONNECTION_FAILED": "no connection to the Ghidra Server; check its host, its ports, the network and "
                          "ca.crt; to see Ghidra's own message, use --resume with --backend-log",
     "LOGIN_REFUSED": "the Ghidra Server refused the username or password, or the password has expired",
@@ -103,8 +104,9 @@ REFUSED = {
     "PATH_NOT_FOUND": "the repository has no file at --path",
     "REPOSITORY_NOT_FOUND": "the server has no such repository, or this account may not read it",
     "REVISION_NOT_FOUND": "the program has no such saved revision",
-    "SERVER_NOT_FOUND": "the host name of the Ghidra Server cannot be resolved",
-    "SERVER_VERSION_UNSUPPORTED": "the Ghidra Server has a version that the Ghidra in this image cannot connect to; Ghidra 12.2 needs a server of 12.1 or newer",
+    "SERVER_NOT_FOUND": "the host name of the Ghidra Server cannot be resolved inside the container; run ghidra_login.py again",
+    "SERVER_VERSION_UNSUPPORTED": "the Ghidra Server has a version that the Ghidra in this image cannot connect to; Ghidra 12.2 needs "
+                                  "a server of 12.1 or newer; for an older one, put Ghidra 12.0.4 into the image with spt replace-ghidra",
 }
 LOG_EXISTS = "--backend-log already exists; use a new name"
 LOG_UNWRITABLE = "--backend-log cannot be created"
@@ -252,6 +254,8 @@ def server_selection(args) -> dict | None:
         require(args.file is not None, "INVALID_ARGUMENTS",
                 "give a file, or --local-project, or --repository, --path and --revision")
         require(args.backend_log is None, "INVALID_ARGUMENTS", "--backend-log needs --repository")
+        require(not (batch.is_packed(args.file) and args.no_analysis), "INVALID_ARGUMENTS",
+                "a saved program is never analyzed; leave out --no-analysis")
         return None
     require(args.file is None and None not in chosen.values(), "INVALID_ARGUMENTS",
             "give either a file, or --repository, --path and --revision together")
@@ -629,6 +633,7 @@ class Screen:
         what = shown(args.path or (args.file.name if args.file else "the program"))
         self.starts = {
             "copy": f"Copying {what} out of the project, which stays as it is." if args.local_project else
+                    f"Unpacking {what}. It is exported as it was saved." if args.file else
                     f"Copying revision {args.revision} of {what} from the Ghidra Server.",
             "analysis": f"Ghidra reads {what}." if args.no_analysis else
                         f"Ghidra analyzes {what} with up to {args.heap_mb or local_batch.default_heap_mb()} MiB of "
@@ -699,7 +704,7 @@ PARTS = {"copy": 1, "analysis": 1, "export": 2, "checking": 3}
 STEPS = {
     "import": "Ghidra starts and reads the file", "analyze": "Ghidra analyzes the program", "save": "Ghidra saves the program",
     "room": "waiting for room on the disk", "script": "Ghidra runs the scripts", "connect": "Ghidra starts and connects to the server", "copy": "copying the program",
-    "take": "reading the project",
+    "take": "reading the project", "unpack": "Ghidra starts and unpacks the program",
     "open": "Ghidra opens the saved program and looks for functions that its analysis left out",
     "again": "copying the stopped analysis, so that nothing can damage it",
     "duplicate": "copying the saved program, so that nothing that is added to it can damage it",
@@ -1385,7 +1390,7 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "created": now_text(),
         "program": {**data["program"], "file_name": program["name"], "size": program["size"],
                     # Of a server program, only what Ghidra noted about its binary when it was imported.
-                    "sha256": program["sha256"] or data["program"]["sha256"]},
+                    "sha256": program["sha256"] or batch.noted(data["program"]["sha256"])},
         "source": program.get("source"),
         "project": program.get("project"),
         "tools": {
@@ -1581,6 +1586,8 @@ def run(args) -> dict:
     if SCREEN is not None:
         SCREEN.add(args.plan.says())
     selection, local = server_selection(args), args.local_project
+    # A program that Ghidra packed into one file. Like one of a project, it is exported as it was saved.
+    packed = args.file is not None and batch.is_packed(args.file)
     settings = server_settings() if selection else None
     output = args.output
     _check_output(output, args.resume)
@@ -1597,8 +1604,8 @@ def run(args) -> dict:
         "checkpoint_every": args.checkpoint_every,
         "heartbeat_seconds": args.heartbeat_seconds,
         "part_mib": args.part_mib,
-        "analysis": "saved" if selection or local else "disabled" if args.no_analysis else "enabled",
-        "analysis_seconds": None if selection or local else args.analysis_seconds,
+        "analysis": "saved" if selection or local or packed else "disabled" if args.no_analysis else "enabled",
+        "analysis_seconds": None if selection or local or packed else args.analysis_seconds,
         "heap_mb": args.heap_mb,
         "cores": args.plan.cores,
         "stall_function": args.stall_function,
@@ -1627,6 +1634,10 @@ def run(args) -> dict:
             # Stage and hash the binary before the export directory exists, so a bad input leaves nothing.
             sha256 = local_batch._stage_binary(args.file, target, args.max_file_mib)
             program = {"name": args.file.name, "sha256": sha256, "size": target.stat().st_size}
+            if packed:
+                name = args.file.stem
+                program = {"name": name, "sha256": None, "size": None,
+                           "project": {"name": args.file.name, "program_path": f"/{name}", "sha256": sha256}}
         expected = identity(program=program, kinds=kinds, function_seconds=args.function_seconds,
                             analysis=not args.no_analysis, analysis_seconds=args.analysis_seconds,
                             build_sha256=runtime.build_id(), ghidra=_ghidra_version(),
@@ -1664,8 +1675,9 @@ def run(args) -> dict:
                     whole = (output / "manifest.json").exists()
                     known = ExportError("STOPPED", f"{gaps.WHOLE_EXPORT}a signal stopped the run before its check; check-export says what is in it" if whole else
                                         "stopped by a signal; rerun with --resume to continue")
-                if taken and not args.resume and isinstance(exc, ExportError) and exc.code in ("INVALID_ARGUMENTS", "PATH_NOT_FOUND"):
-                    # The project was the first to know that --path is wrong. As with other bad input, nothing stays.
+                if (taken or packed) and not args.resume and isinstance(exc, ExportError) and exc.code in (
+                        "INVALID_ARGUMENTS", "PATH_NOT_FOUND", "NOT_A_PROGRAM"):
+                    # Only Ghidra knew that --path is wrong, or that a packed file has no program. As with other bad input, nothing stays.
                     shutil.rmtree(output, ignore_errors=True)
                 elif context["started"] and not watch.finished:
                     with suppress(OSError):
@@ -1682,6 +1694,7 @@ def run(args) -> dict:
 
 TEMPORARY = Path("/tmp")
 SCRATCH = "spt-verbose-"
+HELD = ".held"
 # Ghidra's temporary files took 8 times the program before its analysis had ended (node, 125 MB).
 TEMPORARY_TIMES, TEMPORARY_LEAST = 32, 256 << 20
 
@@ -1696,14 +1709,17 @@ def scratch_folder(args, output: Path, size: int | None):
     if base is None:
         base, beside = TEMPORARY, output.parent.resolve()
         here, there = free_space(base), free_space(beside)
+        fits = os.access(beside, os.W_OK | os.X_OK) and re.fullmatch(r"[\w./+@%,=-]+", str(beside)) and "/." not in str(beside)
         # The size of a server's program is not known yet.
         needed = max(TEMPORARY_LEAST, TEMPORARY_TIMES * size) if size else 2 << 30
         # The disk of --output gets the analysis too, so it must have clearly more. Ghidra takes no folder with odd characters,
         # and for a copy from a server none in a folder whose name starts with a dot.
-        if (here is not None and here < needed and (there is None or there > 2 * here)
-                and os.access(beside, os.W_OK | os.X_OK) and re.fullmatch(r"[\w./+@%,=-]+", str(beside)) and "/." not in str(beside)):
+        small = here is not None and here < needed and (there is None or there > 2 * here)
+        # Nobody gave this container a /tmp. Its files would fill Docker's storage, and a killed container leaves them there.
+        docker = in_docker_storage(base) and not on_share(beside) and (there is None or there >= min(needed, here or 0))
+        if fits and (small or docker):
             base, prefix = beside, _beside(output)
-            if SCREEN is not None:
+            if small and SCREEN is not None:
                 say(f"Ghidra's temporary files go to {escape(str(beside))}, because /tmp has only {here >> 20:,} MiB free. They are "
                     "deleted at the end.")
     args.scratch_dir = local_batch._require_dir(base, "scratch directory")
@@ -1720,11 +1736,39 @@ def scratch_folder(args, output: Path, size: int | None):
             except OSError:
                 taken = False       # This disk has no locks, so nobody deletes the folder either.
             require(not taken, "EXPORT_BUSY", "another run of this export started at the same time")
+            (Path(scratch) / HELD).touch()
             yield Path(scratch)
         finally:
             with suppress(OSError):
                 fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
+
+
+def in_docker_storage(folder: Path) -> bool:
+    """Whether the folder is in the container's own layer, and nothing is mounted there."""
+    return Path("/.dockerenv").exists() and folder.stat().st_dev == Path("/").stat().st_dev
+
+
+def disk_kind(folder: Path) -> str:
+    """The kind of file system that a folder is on, such as xfs or nfs4."""
+    best, kind = Path(), ""
+    with suppress(OSError, ValueError):
+        for line in Path("/proc/self/mounts").read_text(encoding="utf-8", errors="replace").splitlines():
+            _, place, name, *_ = line.split(" ")
+            if folder.is_relative_to(place) and len(Path(place).parts) >= len(best.parts):
+                best, kind = Path(place), name
+    return kind
+
+
+def on_share(folder: Path) -> bool:
+    """Whether the folder is on another machine, where Ghidra's many small writes are slow."""
+    return disk_kind(folder).startswith((
+        "nfs", "cifs", "smb", "afs", "lustre", "gpfs", "ceph", "beegfs", "9p", "fuse.sshfs", "fuse.glusterfs"))
+
+
+def on_own_disk(folder: Path) -> bool:
+    """Whether no other machine can have a run there, whose hold this one might not see."""
+    return disk_kind(folder) in ("ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "bcachefs", "overlay", "tmpfs")
 
 
 def _beside(output: Path) -> str:
@@ -1734,11 +1778,17 @@ def _beside(output: Path) -> str:
 
 
 def remove_old_scratch(output: Path) -> None:
-    """Delete what a killed run of this export left beside it. A run that is still there holds its folder.
+    """Delete what killed runs left beside this export. A run that is still there holds its folder.
+
+    Of other exports only folders with a mark. A run writes it when it holds its folder. Readers before 2.0 do not hold theirs.
+    And only on a disk of this machine, because the hold of another one may not be seen.
 
     Not in --scratch-dir: other exports can use that too, even from another machine, where a lock may not be seen."""
-    for path in output.parent.resolve().glob(f"{_beside(output)}*"):
-        if not re.fullmatch(r"[a-z0-9_]{8}", path.name[-8:]):
+    beside = output.parent.resolve()
+    for path in beside.glob("spt-scratch-*" if on_own_disk(beside) else f"{_beside(output)}*"):
+        if not re.fullmatch(r"spt-scratch-[0-9a-f]{16}-[a-z0-9_]{8}", path.name):
+            continue
+        if not path.name.startswith(_beside(output)) and not (path / HELD).is_file():
             continue
         with suppress(OSError):
             fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -2125,6 +2175,26 @@ def _copy_from_project(args, taken: local_project.Project, *, env: dict, root: P
     return programs["path"]
 
 
+def _unpack(args, target: Path, name: str, *, env: dict, root: Path, project: Path, output: Path, log: Path, watch: Watch) -> None:
+    """Put the program of a packed file into the project of this export."""
+    status, properties, step = (root / file for file in ("copy-status.txt", "copy.properties", "copy-step.json"))
+    properties.write_bytes(_properties({
+        "status": str(status), "step": str(step), "heartbeat_ms": beat_seconds(args) * 1000, "packed": str(target), "name": name}))
+    command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-scriptPath", str(root / "scripts"),
+               "-preScript", COPY_SCRIPT.name, str(properties)]
+    step.write_text('{"step":"unpack"}\n')
+    watch.launch(step)
+    watch.beat("copy")
+    offset = _size(log)
+    code = _run_ghidra(command, env, root, log, watch=watch, phase="copy", heartbeat_seconds=beat_seconds(args))
+    outcome = _outcome(status)
+    require(outcome != ["refused", "NOT_A_PROGRAM"], "NOT_A_PROGRAM",
+            "the file ends in .gzf, but Ghidra did not pack a program into it")
+    if not (code == 0 and outcome == ["copied"] and _project_saved(output)) or save_failed(log, offset):
+        raise _failed("Ghidra did not unpack the program; see logs/analyzeHeadless.log, then resume", code, log, offset,
+                      args.heap_mb, (output, root))
+
+
 def prepare_launch(args, root: Path, *more: Path) -> dict:
     """Put the scripts into the scratch folder, and return the environment of Ghidra."""
     scripts = root / "scripts"
@@ -2238,6 +2308,9 @@ def _run_locked(args, *, root: Path, target: Path | None, taken, settings, outpu
                 found = {**expected["program"]["project"], "program_path": path}
                 expected = {**expected, "program": {"project": found}}
                 program = {**program, "name": path.rsplit("/", 1)[1], "project": found}
+                cut = None
+            elif saved:
+                _unpack(args, target, program["name"], env=env, root=root, project=project, output=output, log=log, watch=watch)
                 cut = None
             else:
                 cut = _import_and_analyze(args, target, env=env, root=root, project=project, output=output,
@@ -2599,4 +2672,8 @@ def execute(args) -> dict:
         if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
             raise ExportError("EXPORT_FAILED", f"the disk is full, at {escape(str(args.output))} or at the scratch directory "
                                                f"{escape(str(args.scratch_dir))}; make room, then rerun with --resume") from None
+        if isinstance(exc, PermissionError):
+            raise ExportError("EXPORT_FAILED", f"user {os.getuid()} may not write to or read {escape(str(exc.filename or args.output))}. Run the "
+                                               "container as the owner of that folder, with --user. If you may use it through a group, "
+                                               "add --group-add with the number of the group") from None
         raise ExportError("EXPORT_FAILED", FAILED) from None

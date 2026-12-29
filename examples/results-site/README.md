@@ -13,7 +13,7 @@ and six images: `native-rocky8`, `qa-native`, `ghidra-reader`, `search`, `fronte
 
 ```bash
 spt=registry.internal/security-platform/spt
-python3.12 -B tests/containers/qualify_results_site.py --keep --pictures ~/spt-try/results-site \
+python3.12 -B tests/containers/qualify_results_site.py --keep --pictures ~/spt-data/examples/results-site \
   --native-image "$spt-native-rocky8:latest" --qa-image "$spt-qa-native:latest" \
   --reader-image "$spt-ghidra-reader:latest" --search-image "$spt-search:latest" \
   --node-image "$spt-frontend-node-toolchain:latest" --browser-image "$spt-frontend-browser:latest"
@@ -27,7 +27,7 @@ ALL SITE CHECKS PASSED
 ```
 
 Open that address. The lines after it end the site and its servers and remove their folder. The pictures of the page
-stay in `~/spt-try/results-site`.
+stay in `~/spt-data/examples/results-site`.
 
 ## Where each part comes from
 

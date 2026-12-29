@@ -57,6 +57,11 @@ docker run --rm --pull=never --network=none --read-only \
   "$image" analyze /sample/program --output /artifacts
 ```
 
+The program can also be a `.gzf` file, a saved program that Ghidra packed. `analyze` and `run-script`
+analyze it again on top of its names, types and comments, so give `--no-analysis` if it has
+its analysis already. `sha256` in the result is then the one of the binary that Ghidra noted at its import, or null, and
+`packed` has the name and the `sha256` of the `.gzf`.
+
 Options: `--max-file-mib` (default `0`, no limit), `--timeout`
 (up to `14d`, default `0`: no limit), `--heap-mb`,
 [`--cores`](ghidra-verbose-export.md#cpu-cores) (default `half`),

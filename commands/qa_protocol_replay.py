@@ -1147,6 +1147,7 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
     artifacts = args.artifacts_dir.resolve()
     if not artifacts.is_dir() or any(artifacts.iterdir()):
         raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
+    qa_tools.need_writable(artifacts)
     base = artifacts / "results/protocol-fuzzing"
     raw, normalized = base / "raw", base / "normalized"
     args.began = True
