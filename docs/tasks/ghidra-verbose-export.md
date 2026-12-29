@@ -21,14 +21,17 @@ start when a Ghidra Server variable is set in its environment.
 ## Export a local binary
 
 Use the image and launch flags from the [reader guide](ghidra-reader.md).
-Mount the binary read-only and give the export a writable directory.
+Mount the binary read-only and give the export a writable directory. Take the one that the
+[search server](program-search.md#add-a-program) reads: `exports` in [SPT's folder](../images/README.md#where-your-files-go). Then agents can search the program as soon as the export is complete, and you copy nothing. An export can
+grow to many times the size of the program, so don't put it in `/tmp`. The small `z` lets other containers read the folder
+on a machine with SELinux.
 
 ```bash
 set -euo pipefail
-work=$(mktemp -d)
-mkdir "$work/sample" "$work/out"
-cp temperature "$work/sample/temperature"
-"${local_run[@]}" -t -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
+exports=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/exports
+mkdir -p "$exports" sample
+cp temperature sample/temperature
+"${local_run[@]}" -t -v "$PWD/sample:/sample:ro,Z" -v "$exports:/artifacts:rw,z" \
   "$image" export-verbose /sample/temperature --output /artifacts/temperature
 ```
 
@@ -40,8 +43,12 @@ would do now. During the analysis:
   temperature  ·  up to 8,043 MiB of memory
   ✓ Read the file                                                          12 s
   ⠹ Analyze the program      12,345 functions                              1:06
-    Decompiler Switch Analysis, 62 % of this part
-    No time limit. Ctrl+C loses this work
+    ├─ Decompiler Switch Analysis, 62 % of this part
+    ├─ 10 steps done, 20 to go. Ghidra can still add some
+    ├─ Slowest so far: Non-Returning Functions - Discovered 9 s, Disassemble 7 s
+    ├─ An earlier export of this name took 2:31 for this step. By that, about 1 minute left
+    ├─ No time limit
+    └─ Ctrl+C saves what is done, and --resume goes on with it
   · Save the analysis
   · Look for missed functions
   · Write the records
@@ -51,8 +58,17 @@ At the end you see how many records of each kind the export has, and what is
 missing. A terminal without control codes (`TERM=dumb`) gets plain lines and a table.
 
 The percentage of an analysis step is Ghidra's own. Ghidra decides on the
-way which steps follow, so nobody can say how far the whole analysis is. A
+way which steps follow, so there is no percentage of the whole analysis. A
 step can also run more than once, and not every step has a percentage.
+
+**The time left** comes from an earlier export in the same folder as this one:
+of a program with the same name, or else of about the same size. It compares step
+by step, so a slower machine counts too. Without such an export there is no estimate, because it
+would be a guess. An export made before 2.0 only has the time of the whole analysis.
+
+**Ctrl+C is safe in every part.** During the analysis Ghidra saves what it has, which takes from a
+second to minutes, and then the run ends. On a full disk it waits until you make room. A second
+Ctrl+C ends it at once and loses what is not saved. [What a resume does then](#stop-an-analysis-and-go-on).
 
 **A program, such as a dashboard, starts it without `-t`.** Then stdout has
 one line of JSON in [the form of all answers](answers.md) and nothing else, and stderr has the
@@ -99,8 +115,10 @@ Several exports can share that one, so after a kill, delete the `spt-verbose-…
 | `--no-analysis` | off | Export without auto-analysis. |
 | `--heap-mb` | half of the memory that the container can use, 2048 to 31744 | [Java memory](#memory) in MiB, 512 to 131072. |
 | `--cores` | `half` | [CPU cores](#cpu-cores) to use: a number, `half` or `all`. |
+| `--max-file-mib` | 0 | Refuse a larger program. 0 means no limit. |
 | `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. A resume that needs no copy makes no file. |
 | `--resume` | off | Continue the export in `--output`. |
+| `--export-now` | off | With `--resume`: [export a stopped analysis as it is](#stop-an-analysis-and-go-on). |
 | `--fill-gaps` | off | [Export only the missing items](#fill-the-gaps-of-an-export) of a finished export again. |
 | `--retry-slow` | off | At the end, [try the items that ran out of time once more](#try-slow-functions-again-by-itself), with five times the limit. |
 | `--no-sqlite` | off | Leave out [the SQLite file](#the-sqlite-file) at the end. |
@@ -115,9 +133,10 @@ Names, types and comments that were set in Ghidra are in the project, not in
 the binary. Save the program, close the project, and name its folder in place of the file:
 
 ```bash
-out=$(mktemp -d)
-"${local_run[@]}" -t -v "$PWD/project:/project:ro,Z" -v "$out:/artifacts:rw,Z" \
-  "$image" export-verbose --local-project /project --path /temperature --output /artifacts/temperature
+exports=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/exports
+mkdir -p "$exports"
+"${local_run[@]}" -t -v "$PWD/project:/project:ro,Z" -v "$exports:/artifacts:rw,z" \
+  "$image" export-verbose --local-project /project --path /temperature --output /artifacts/temperature-marked
 ```
 
 The folder must hold one project: the file `NAME.gpr` and the folder `NAME.rep`.
@@ -151,10 +170,11 @@ To see what a later export changes, and who had set the old values, keep the exp
 revision. Then name them in place of the file:
 
 ```bash
-out=$(mktemp -d)
-"${reader[@]}" -t -v "$out:/artifacts:rw,Z" "$image" export-verbose \
+exports=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/exports
+mkdir -p "$exports"
+"${reader[@]}" -t -v "$exports:/artifacts:rw,z" "$image" export-verbose \
   --repository Weather --path /products/v1/temperature --revision 4 \
-  --output /artifacts/temperature
+  --output /artifacts/temperature-r4
 ```
 
 The reader copies that one saved revision into `project/` in the export
@@ -414,7 +434,7 @@ lists every field.
 
 ```bash
 jq -c 'select(.path == "net.backup.port") | [.function_name, .access_kind, .method, .possible]' \
-  "$work/out/temperature/derived/global_access-00001.jsonl"
+  "$exports/temperature/derived/global_access-00001.jsonl"
 ```
 
 | `method` | How the function reaches the field |
@@ -450,7 +470,7 @@ Some rows have no `path`. To find every use of a field, take these too:
 ```bash
 # Every use of the bytes at offset 104, with or without a name
 jq -c 'select(.global_name == "config" and .offset <= 104 and .offset + .width > 104)' \
-  "$work/out/temperature/derived/global_access-00001.jsonl"
+  "$exports/temperature/derived/global_access-00001.jsonl"
 ```
 
 A loop that copies or clears a struct in steps of one word has a row for
@@ -512,11 +532,11 @@ export. `derived/pointer_access-00001.jsonl` names it by the pointer:
 ```bash
 # Who writes station->port, with types
 jq -c 'select(.name == "station->port" and (.access_kind == "write" or .access_kind == "rmw")) | .function_name' \
-  "$work/out/temperature/derived/pointer_access-00001.jsonl"
+  "$exports/temperature/derived/pointer_access-00001.jsonl"
 
 # The same without types: the bytes at offset 4 behind the pointer at 00104128
 jq -c 'select(.pointer.address == "00104128" and .way == [] and .offset <= 4 and .offset + .width > 4)' \
-  "$work/out/temperature/derived/pointer_access-00001.jsonl"
+  "$exports/temperature/derived/pointer_access-00001.jsonl"
 ```
 
 - `pointer` is the global that holds the pointer, or the field in it.
@@ -575,8 +595,7 @@ set the first three of these:
 | Copy from a server that sends nothing | 1 hour, fixed | Nothing. `--resume` copies again. |
 
 Write a time as `90m`, `12h`, `3d` or `1d12h`, or as a number of seconds.
-`0` means no limit. The analysis is the one part that cannot be continued:
-if you stop the reader during it, a resume analyzes again from the start.
+`0` means no limit.
 
 Each item has its own time limit. When it passes, the reader stops that
 item, writes a record with `status` set to `timed_out`, the `stage` it
@@ -663,6 +682,21 @@ depends on the part:
 If several exports run at once, each takes up to half of the memory. Then
 set `--heap-mb` for each.
 
+## Stop an analysis and go on
+
+Press Ctrl+C once, or use `docker stop -t 600`, since saving a large program can take longer than Docker's
+10 seconds. Then run the same command again with one of these:
+
+- **`--resume`** goes on with the analysis. Ghidra looks at the whole program once more, but
+  what it has found stays, so only the step that you stopped loses time. It works in a copy, so the stopped
+  analysis is still there if this run fails.
+- **`--resume --export-now`** exports what there is. Many functions, types and strings can be missing, and
+  the summary and `analysis.cut_by` with the value `stop` say so. After that, this export can't go on with its analysis.
+
+An analysis that was stopped and went on is almost the same as one without a stop, but not to the last
+function: in a test with `bash`, 6 to 8 of 3,018 functions differed. Two runs without a stop had no difference. For
+two exports that you want to compare, let the analysis run through.
+
 ## Heartbeat
 
 Every `--heartbeat-interval` the reader rewrites `heartbeat.json` and
@@ -695,7 +729,7 @@ to show what happens. This is `data`:
 - `text` says it in a line for a person. It can hold names
   from the program, with control characters escaped. A web page must still
   escape it.
-- `name` is `import`, `analyze`, `room`, `open`, `switches` or `save` in `analysis`; `connect`, `copy`
+- `name` is `import`, `again`, `analyze`, `room`, `open`, `switches` or `save` in `analysis`; `connect`, `copy`
   or `save` in `copy`; `open`, `list`, `records` or `close` in `export`; and
   `check`, `global_access`, `pointer_access`, `verdict` or `sqlite` in `checking`. New ones can
   come.
@@ -708,6 +742,12 @@ to show what happens. This is `data`:
   Ghidra counts something else in each step, such as functions or bytes, so
   show only `percent`. It is null too when the count has not moved for 30
   seconds, because some steps go on after their count has ended.
+- `analysis` is there during `analyze`. `steps_ran` and `steps_waiting` count Ghidra's steps by name, and Ghidra
+  can add more, so don't make a percentage of them. `slowest` names up to three with their `seconds`. `estimate` is
+  null without an earlier export to compare with. Otherwise it names that `export` and its `program`, whether that has
+  the `same_name`, the `seconds` that its analysis took, and `seconds_left`, which is null when this one takes longer.
+- `stopping` is true after a first Ctrl+C in the analysis, while Ghidra saves what it has. With the `name` `room`
+  too, the disk is full, and it waits until you make room.
 - `part_seconds` and `part_limit_seconds` say about how much is left
   before a time limit. The limit is null where there is none.
 - `part` and `parts` count the parts of the run. With `--retry-slow`, `parts` grows by two when the other
@@ -727,7 +767,7 @@ with `--resume`. If the directory is still empty, `--resume` starts the
 export from the beginning.
 
 ```bash
-"${local_run[@]}" -t -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
+"${local_run[@]}" -t -v "$PWD/sample:/sample:ro,Z" -v "$exports:/artifacts:rw,z" \
   "$image" export-verbose /sample/temperature --output /artifacts/temperature --resume
 ```
 
@@ -740,7 +780,7 @@ the later run.
 Before it changes anything, the reader checks that the checkpoint has
 the same format version, program SHA-256 and size, kinds, analysis mode and
 Ghidra version. For a server program it checks the source instead of the
-SHA-256 and size. If the analysis was cut, its time limit must be the same too.
+SHA-256 and size. If the analysis was cut at a limit, its time limit must be the same too.
 Any difference gives `CHECKPOINT_MISMATCH`, so a resume
 never mixes two programs or two format versions. Only a run that ended before the
 analysis was saved is less strict: the program must be the same, and nothing else is kept.
@@ -756,9 +796,9 @@ records as an uninterrupted run.
 The first run imports and analyzes the binary and saves the result in
 `project/`. Every later run opens that saved program read-only and does
 not analyze again, so all records of one export come from one analysis,
-even a cut one. A stop during import and analysis leaves no records;
-the resume deletes the partial project and analyzes again. Once the analysis is
-saved, no resume repeats it. If Ghidra can never open it, start a new export.
+even a cut one. After a kill, a crash or a second Ctrl+C during import and analysis, nothing is saved:
+the resume deletes the partial project and analyzes again. Once the analysis has ended and is
+saved, no resume repeats it. [One that you stopped goes on](#stop-an-analysis-and-go-on). If Ghidra can never open it, start a new export.
 Once records exist, a resume without the saved project gives
 `INVALID_CHECKPOINT`.
 As a further check, the script compares the list of items, with each
@@ -774,7 +814,7 @@ lines have the command that exports only the missing items again and puts them
 into the export. It needs neither the program nor the server:
 
 ```bash
-"${local_run[@]}" -t -v "$work/out:/artifacts:rw,Z" \
+"${local_run[@]}" -t -v "$exports:/artifacts:rw,z" \
   "$image" export-verbose --output /artifacts/temperature --fill-gaps --function-timeout 10m
 ```
 
@@ -821,7 +861,7 @@ With `--retry-slow` an export does this for its slow items in the same run,
 so that nobody has to come back for them:
 
 ```bash
-"${local_run[@]}" -t -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
+"${local_run[@]}" -t -v "$PWD/sample:/sample:ro,Z" -v "$exports:/artifacts:rw,z" \
   "$image" export-verbose /sample/temperature --output /artifacts/slow --retry-slow
 ```
 
@@ -853,7 +893,7 @@ code that is, and which C can't be trusted. It takes a few seconds, changes
 nothing, and works on old and unfinished exports too:
 
 ```bash
-"${local_run[@]}" -t -v "$work/out:/artifacts:ro,Z" \
+"${local_run[@]}" -t -v "$exports:/artifacts:ro,z" \
   "$image" check-export /artifacts/temperature
 ```
 
@@ -982,7 +1022,7 @@ schema is replaced by an error with the stage `check` and the type `InvalidRecor
 is still complete, and `derived_errors` says so. The following checks the parts again offline.
 
 ```bash
-python3.12 - "$work/out/temperature" <<'PY'
+python3.12 - "$exports/temperature" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 

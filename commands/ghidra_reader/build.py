@@ -40,6 +40,7 @@ SOURCES = (
     "commands/ghidra_reader/export_check.py",
     "commands/ghidra_reader/export_source.py",
     "commands/ghidra_reader/check_page.py",
+    "commands/ghidra_reader/earlier.py",
     "commands/ghidra_reader/eh_frame.py",
     "commands/ghidra_reader/elf_symbols.py",
     "commands/ghidra_reader/verbose_export.py",

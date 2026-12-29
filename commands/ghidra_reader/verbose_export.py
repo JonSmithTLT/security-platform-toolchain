@@ -44,7 +44,7 @@ from jsonschema.exceptions import best_match
 from commands import spt_settings
 
 from . import config as server_config
-from . import cores, export_source, global_access, job_answers, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, trust
+from . import cores, earlier, export_source, global_access, job_answers, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, trust
 from .research import escape
 
 
@@ -152,6 +152,8 @@ def arguments(commands) -> spt_settings.Section:
                         help="new export directory, or an existing one with --resume")
     export.add_argument("--resume", action="store_true",
                         help="continue an interrupted export in --output from its last checkpoint")
+    export.add_argument("--export-now", action="store_true",
+                        help="with --resume, after Ctrl+C in the analysis: export what Ghidra had found by then, and do not go on with it")
     export.add_argument("--fill-gaps", action="store_true",
                         help="export only the items that a finished export in --output lists as failed or timed out, from its "
                              "saved analysis, and put them in; give more --function-timeout or --heap-mb, and no file")
@@ -178,7 +180,7 @@ def arguments(commands) -> spt_settings.Section:
                         type=spt_settings.seconds, default=DEFAULT_ANALYSIS_SECONDS,
                         help="time limit for Ghidra's analysis, such as 12h or 30d, 10s to 365d, or 0 for no "
                              "limit (default 0); at the limit the export goes on with what Ghidra has found")
-    export.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024, default 128)")
+    export.add_argument("--max-file-mib", type=int, default=0, help="maximum binary size in MiB, or 0 for no limit (default 0)")
     cores.add_option(export)
     export.add_argument("--heap-mb", type=int,
                         help=f"JVM max heap in MiB, {MIN_HEAP_MB}-{MAX_HEAP_MB} "
@@ -219,7 +221,7 @@ def check_options(args) -> tuple[str, ...]:
         ("--checkpoint-every", args.checkpoint_every, 1, 1_000_000),
         ("--heartbeat-interval", args.heartbeat_seconds, 1, 3600),
         ("--part-mib", args.part_mib, 1, 4096),
-        ("--max-file-mib", args.max_file_mib, 1, 1024),
+        ("--max-file-mib", args.max_file_mib, 0, local_batch.MAX_FILE_MIB),
     ]
     for name, value, low, high in (("--timeout", args.total_seconds, 60, MAX_TOTAL_SECONDS),
                                    ("--analysis-timeout", args.analysis_seconds, 10, MAX_ANALYSIS_SECONDS)):
@@ -229,6 +231,7 @@ def check_options(args) -> tuple[str, ...]:
         ranges.append(("--heap-mb", args.heap_mb, MIN_HEAP_MB, MAX_HEAP_MB))
     for name, value, low, high in ranges:
         require(low <= value <= high, "INVALID_ARGUMENTS", f"{name} must be between {low} and {high}")
+    require(args.resume or not args.export_now, "INVALID_ARGUMENTS", "--export-now needs --resume, after a stop in the analysis")
     stall = args.stall_function
     require(stall is None or (stall.strip() == stall and 0 < len(stall) <= 200 and stall.isprintable()),
             "INVALID_ARGUMENTS", "--stall-function must be a printable function name")
@@ -418,6 +421,10 @@ def prepare_resume(output: Path, expected: dict) -> dict:
         data = {**data, "identity": expected}
     else:
         cut = data["analysis"] is not None and data["analysis"]["timed_out"]
+        if cut and data["analysis"].get("cut_by") == "stop" and data["state"] == "analyzed":
+            # This run goes on with the analysis, so it can have another limit.
+            kept = {**kept, "analysis_seconds": expected["analysis_seconds"]}
+            data = {**data, "identity": kept}
         others = [text for key, text in (("program", "program"), ("ghidra", "Ghidra version"), ("kinds", "--kinds"),
                                          ("analysis", "--no-analysis"), ("analysis_seconds", "--analysis-timeout"))
                   if kept[key] != expected[key] and (key != "analysis_seconds" or cut)]
@@ -625,8 +632,8 @@ class Screen:
                     f"Copying revision {args.revision} of {what} from the Ghidra Server.",
             "analysis": f"Ghidra reads {what}." if args.no_analysis else
                         f"Ghidra analyzes {what} with up to {args.heap_mb or local_batch.default_heap_mb()} MiB of "
-                        "memory (--heap-mb). A large program can take hours or days, and a stop "
-                        "in this part loses its work. " + (
+                        "memory (--heap-mb). A large program can take hours or days. Ctrl+C saves what "
+                        "is done, and the same command with --resume goes on with it. " + (
                             f"After {span(args.analysis_seconds)} (--analysis-timeout) the export goes on with "
                             "what Ghidra has found by then." if args.analysis_seconds else NO_LIMIT),
             "export": "Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "
@@ -694,6 +701,7 @@ STEPS = {
     "room": "waiting for room on the disk", "script": "Ghidra runs the scripts", "connect": "Ghidra starts and connects to the server", "copy": "copying the program",
     "take": "reading the project",
     "open": "Ghidra opens the saved program and looks for functions that its analysis left out",
+    "again": "copying the stopped analysis, so that nothing can damage it",
     "duplicate": "copying the saved program, so that nothing that is added to it can damage it",
     "added": "Ghidra opens the copy and looks for functions that its analysis left out",
     "switches": "looking for the cases of switches that the analysis did not follow",
@@ -708,6 +716,8 @@ FIRST = {"copy": "connect", "analysis": "import", "export": "open", "checking": 
 UNITS = {"take": "MiB", "copy": "blocks", "sqlite": "records"}
 # How long a count of Ghidra's analysis can stand still before it is left out.
 COUNT_SECONDS = 30
+# A second signal this soon after the first one is taken for the same.
+SECOND_STOP_SECONDS = 2
 
 
 def _count(value) -> int | None:
@@ -731,6 +741,10 @@ class Watch:
         self.held, self.stopped = None, False
         # Whether the export is complete and --retry-slow has something to try after that.
         self.pending = False
+        # An earlier analysis to compare with, from earlier.find().
+        self.before = None
+        # Whether a person has stopped the analysis, which then saves what it has.
+        self.stopping, self.stopped_at = False, 0.0
         # Whether this is that other try.
         self.again = False
         # The time limit of each phase that has one.
@@ -768,6 +782,12 @@ class Watch:
             signal.signal(signal.SIGTERM, self.held[0])
             signal.signal(signal.SIGINT, self.held[1])
             self.held = None
+
+    def take_noted_stop(self) -> None:
+        """Release, and make a stop that was only noted one of the analysis, which ends the run at the next good place."""
+        self.release()
+        if self.stopped:
+            self.stopping, self.stopped = True, False
 
     def launch(self, live: Path) -> None:
         self.live = live
@@ -857,8 +877,29 @@ class Watch:
             "done": done, "total": total, "percent": percent, "functions_found": functions,
             "step_seconds": seconds, "part_seconds": int(now - self.phase_began),
             "part_limit_seconds": self.limits.get(phase),
-            "text": self._text(name, detail, done, total, percent, functions, seconds, progress),
+            "text": self._text(name, detail, done, total, percent, functions, seconds, progress), "stopping": self.stopping,
+            **({"analysis": whole} if (whole := self._whole(name, detail, seen, now)) else {}),
         }
+
+    def _whole(self, name: str, active, seen: dict, now: float) -> dict | None:
+        """What is known of the whole analysis. Ghidra adds steps on the way, so there is no share of the whole."""
+        if name != "analyze":
+            return None
+        ran, waits = earlier.steps(seen.get("ran_ms")), seen.get("waiting")
+        waits = sorted({text for text in waits if isinstance(text, str)}) if isinstance(waits, list) else []
+        if not ran and not waits:
+            return None
+        elapsed = now - self.phase_began
+        busy = {key: value for key, value in ran.items() if value >= 1000}
+        if active and (at := int((now - self.step_began) * 1000)) > busy.get(active, 0):
+            busy[active] = at       # Ghidra counts a step only when it has ended.
+        slowest = sorted(busy.items(), key=lambda item: -item[1])[:3]
+        estimate = None
+        if self.before:
+            rest = earlier.left(self.before, elapsed, ran, waits, active)
+            estimate = {"seconds_left": rest, **{key: self.before[key] for key in ("export", "program", "same_name", "seconds")}}
+        return {"steps_ran": len([key for key in ran if key not in waits and key != active]), "steps_waiting": len(waits),
+                "slowest": [{"name": key, "seconds": value // 1000} for key, value in slowest], "estimate": estimate}
 
     def _read(self, phase: str, progress) -> dict:
         if phase == "export" and isinstance(progress, dict):
@@ -1034,6 +1075,9 @@ def summary(result: dict) -> str:
         if manifest["analysis"].get("cut_by") == "memory":
             lines.append("Ghidra's analysis was cut because Java had almost no memory left, so functions and types can be "
                          "missing. For all of it, start a new export with a higher --heap-mb, on a machine that has it.")
+        elif manifest["analysis"].get("cut_by") == "stop":
+            lines.append("Ghidra's analysis was stopped before its end, and exported as it was (--export-now), so functions and types "
+                         "can be missing. For all of it, start a new export.")
         else:
             limit = manifest["identity"]["analysis_seconds"]
             lines.append(f"Ghidra's analysis was cut after {span(limit)}, so functions and types can be missing. "
@@ -1454,12 +1498,28 @@ def _clear_project_locks(project: Path) -> None:
 
 
 def _run_ghidra(command, env, cwd, log_path: Path, *, watch: Watch, phase: str, heartbeat_seconds: int,
-                late: ExportError | None = None, hard_deadline: float | None = None, stall_seconds: int | None = None) -> int:
-    """Run one launch of Ghidra. It ends with `late` at the deadline, or when its count stands still for `stall_seconds`, if given."""
+                late: ExportError | None = None, hard_deadline: float | None = None, stall_seconds: int | None = None,
+                going: Path | None = None) -> int:
+    """Run one launch of Ghidra. It ends with `late` at the deadline, or when its count stands still for `stall_seconds`, if given.
+
+    With `going`, the first signal only deletes that file: the script sees it, and Ghidra saves what it has. The second one ends it.
+    Then a signal after the end of this launch is only noted, until the caller has written down what is saved and calls watch.release()."""
+    if going is not None:
+        going.touch()
     with log_path.open("ab") as log:
         with subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True,
                               stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT) as child:
             def stop(signum, _frame):
+                if going is not None and watch.stopping and time.monotonic() - watch.stopped_at < SECOND_STOP_SECONDS:
+                    return      # One press can arrive twice, and a second one ends hours of work.
+                if going is not None and not watch.stopping:
+                    watch.stopping, watch.stopped_at = True, time.monotonic()
+                    with suppress(OSError):
+                        going.unlink()
+                        if isinstance(SCREEN, Screen):
+                            say("Stopping: Ghidra saves what it has, as soon as the disk has room for it. Ctrl+C again ends it at "
+                                "once, and loses what is not saved.")
+                        return
                 with suppress(ProcessLookupError):
                     os.killpg(child.pid, signal.SIGKILL)
                 raise ExportError("STOPPED", "stopped by a signal; rerun with --resume to continue")
@@ -1488,8 +1548,11 @@ def _run_ghidra(command, env, cwd, log_path: Path, *, watch: Watch, phase: str, 
                         os.killpg(child.pid, signal.SIGKILL)
                 raise
             finally:
-                signal.signal(signal.SIGTERM, previous[0])
-                signal.signal(signal.SIGINT, previous[1])
+                if going is not None:
+                    watch.hold(previous)
+                else:
+                    signal.signal(signal.SIGTERM, previous[0])
+                    signal.signal(signal.SIGINT, previous[1])
 
 
 def ignore_stops() -> None:
@@ -1820,37 +1883,77 @@ def analysis_cut(root: Path) -> str | None:
     outcome = _outcome(root / ANALYSIS_STATUS)
     if len(outcome) != 2 or outcome[0] != "analyzed":
         return None
-    return {"false": "no", "true": "time", "memory": "memory"}.get(outcome[1])
+    return {"false": "no", "true": "time", "memory": "memory", "stop": "stop"}.get(outcome[1])
+
+
+def analysis_steps(root: Path) -> dict[str, int]:
+    """How long each step of the analysis took, as the script says at its end."""
+    said = _read_json(root / ANALYSIS_STEP)
+    return earlier.steps(said.get("ran_ms")) if isinstance(said, dict) else {}
 
 
 def _import_and_analyze(args, target: Path, *, env: dict, root: Path, project: Path, output: Path, log: Path,
-                        watch: Watch) -> str | None:
-    """Import the local binary into the project of this export. Return what cut its analysis short: time, memory or None."""
+                        watch: Watch, again: str | None = None) -> str | None:
+    """Import the local binary into the project of this export. Return what cut its analysis short: time, memory, stop or None.
+
+    With `again`, the name of the program, go on with an analysis that a person stopped. Ghidra looks at the whole program
+    once more, and what it has found already makes that shorter."""
+    going = root / "analysis-goes-on"
     config = analysis_config(root, mode="analysis", heartbeat_ms=beat_seconds(args) * 1000,
                              analyze="false" if args.no_analysis else "true", limit_ms=args.analysis_seconds * 1000,
-                             project=project)
-    command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-import", str(target), "-noanalysis",
+                             project=project, going=going)
+    command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, *(("-process", again) if again else ("-import", str(target))), "-noanalysis",
                "-max-cpu", str(args.plan.analysis), "-scriptPath", str(root / "scripts"),
                "-postScript", SCRIPT.name, str(config)]
     watch.launch(root / ANALYSIS_STEP)
     watch.beat("analysis")
     offset = _size(log)
     code = _run_ghidra(command, env, root, log, watch=watch, phase="analysis", heartbeat_seconds=beat_seconds(args),
+                       going=None if args.no_analysis else going,
                        hard_deadline=(time.monotonic() + args.analysis_seconds + ANALYSIS_GRACE_SECONDS
                                       if args.analysis_seconds else None),
                        late=ExportError("TIME_LIMIT", "Ghidra did not end its analysis within an hour after "
-                                                      f"--analysis-timeout ({span(args.analysis_seconds)}), and nothing of "
-                                                      "it is saved; start a new export with a higher limit"))
+                                                      f"--analysis-timeout ({span(args.analysis_seconds)}), and "
+                                                      + ("only what it had found before is saved; rerun with --resume and a higher limit"
+                                                         if again else "nothing of it is saved; start a new export with a higher limit")))
     cut = analysis_cut(root)
     # Ghidra saves the program after the script writes its status, so also require a clean exit.
     if code == 0 and save_failed(log, offset):
         raise _failed("Ghidra could not save its analysis, most often because the disk is too full: "
                       f"{free_room(output)}. Make room, then resume to analyze again",
                       code, log, offset, args.heap_mb, (output, root))
-    if not (code == 0 and cut and _project_saved(output)):
+    # A copy has a program already, the stopped one. So only Ghidra's own words show that the new one is saved.
+    saved = _logged(log, offset, b"REPORT: Save succeeded for processed file: ") if again else _project_saved(output)
+    if not (code == 0 and cut and saved):
         raise _failed("Ghidra did not finish import and analysis; see logs/analyzeHeadless.log, then resume",
                       code, log, offset, args.heap_mb, (output, root))
     return None if cut == "no" else cut
+
+
+def _go_on(args, *, env: dict, root: Path, output: Path, program: str, log: Path, watch: Watch) -> str | None:
+    """Go on with an analysis that a person stopped, in a copy. Until that is saved, the stopped one stays as it was."""
+    project, copy = output / PROJECT, output / PROJECT_COPY
+    step = root / ANALYSIS_STEP
+    step.write_text('{"step":"again"}\n', encoding="ascii")
+    watch.launch(step)
+    watch.beat("analysis")
+    run = partial(_run_ghidra, env=env, cwd=root, log_path=log, watch=watch, phase="analysis", heartbeat_seconds=beat_seconds(args))
+    try:
+        shutil.rmtree(copy, ignore_errors=True)
+        require(run(["cp", "-R", "-P", "--preserve=mode,timestamps", "--", str(project), str(copy)]) == 0, "OUTPUT_UNWRITABLE",
+                f"the stopped analysis could not be copied, which must work before Ghidra goes on with it: {free_room(output)}. "
+                "Make room, then rerun with --resume, or export what is there with --resume --export-now")
+        _clear_project_locks(copy)
+        step.unlink()
+        cut = _import_and_analyze(args, None, env=env, root=root, project=copy, output=output, log=log, watch=watch, again=program)
+        _clear_project_locks(copy)
+        # A stop only waits here, or it would lose what is done. A signal of the terminal must not reach sync either.
+        require(subprocess.run(["sync", "-f", str(copy)], start_new_session=True, check=False).returncode == 0,
+                "OUTPUT_UNWRITABLE", "the analysis could not be written to the disk of --output")
+        _swap_project(output)
+        return cut
+    finally:
+        _recover_project(output)
 
 
 def _repair(args, *, env: dict, root: Path, output: Path, program: str, cut: str | None, log: Path, watch: Watch) -> dict:
@@ -2119,6 +2222,8 @@ def launch_export(args, *, root: Path, env: dict, output: Path, watch: Watch, pr
 def _run_locked(args, *, root: Path, target: Path | None, taken, settings, output: Path, kinds, expected: dict,
                 options: dict, program: dict, watch: Watch, fresh: bool, context: dict) -> dict:
     data = load_checkpoint(output) if fresh else prepare_resume(output, expected)
+    require(not args.export_now or (data["analysis"] or {}).get("cut_by") == "stop", "INVALID_ARGUMENTS",
+            "--export-now is for an analysis that a person stopped, and this export has none; leave it out")
     context["started"] = True
     made, expected = expected["reader"], data["identity"]
     saved = expected["analysis"] == "saved"
@@ -2141,6 +2246,9 @@ def _run_locked(args, *, root: Path, target: Path | None, taken, settings, outpu
     env = prepare_launch(args, root, *((COPY_SCRIPT,) if saved else ()))
     project = output / PROJECT
 
+    if not saved and not args.no_analysis:
+        watch.before = earlier.find(output, program["name"], program["size"])
+
     if data["state"] == "analysis":
         if not fresh:
             sequence += 1
@@ -2152,34 +2260,62 @@ def _run_locked(args, *, root: Path, target: Path | None, taken, settings, outpu
         elif project.exists():
             shutil.rmtree(project)
         project.mkdir(mode=0o700)
-        step = time.monotonic()
-        if settings:
-            try:
-                _copy_from_server(args, settings, env=env, root=root, project=project, output=output, watch=watch)
-            except BaseException:
-                # Half a copy is of no use, and its project names the account.
-                shutil.rmtree(project, ignore_errors=True)
-                raise
-            cut = None
-        elif taken:
-            path = _copy_from_project(args, taken, env=env, root=root, project=project, output=output, log=log, watch=watch)
-            found = {**expected["program"]["project"], "program_path": path}
-            expected = {**expected, "program": {"project": found}}
-            program = {**program, "name": path.rsplit("/", 1)[1], "project": found}
-            cut = None
-        else:
-            cut = _import_and_analyze(args, target, env=env, root=root, project=project, output=output,
-                                            log=log, watch=watch)
-        seconds = int(time.monotonic() - step)
-        # `timed_out` means cut short, for whatever reason: that is what older readers of the manifest look at.
-        ended = {"timed_out": cut is not None, "cut_by": cut, "seconds": seconds}
-        analysis = {**ended, "finished": now_text()}
-        runs[-1] = {**runs[-1], "analysis": ended}
-        sequence += 1
-        write_early_checkpoint(output, expected=expected, kinds=kinds, state="analyzed", sequence=sequence,
-                               runs=runs, analysis=analysis)
+        # The analysis can have taken days, so a stop waits until the checkpoint says that it is saved.
+        try:
+            step = time.monotonic()
+            if settings:
+                try:
+                    _copy_from_server(args, settings, env=env, root=root, project=project, output=output, watch=watch)
+                except BaseException:
+                    # Half a copy is of no use, and its project names the account.
+                    shutil.rmtree(project, ignore_errors=True)
+                    raise
+                cut = None
+            elif taken:
+                path = _copy_from_project(args, taken, env=env, root=root, project=project, output=output, log=log, watch=watch)
+                found = {**expected["program"]["project"], "program_path": path}
+                expected = {**expected, "program": {"project": found}}
+                program = {**program, "name": path.rsplit("/", 1)[1], "project": found}
+                cut = None
+            else:
+                cut = _import_and_analyze(args, target, env=env, root=root, project=project, output=output,
+                                                log=log, watch=watch)
+            seconds = int(time.monotonic() - step)
+            # `timed_out` means cut short, for whatever reason: that is what older readers of the manifest look at.
+            ended = {"timed_out": cut is not None, "cut_by": cut, "seconds": seconds}
+            ran = {} if saved else analysis_steps(root)
+            analysis = {**ended, "finished": now_text(), **({"steps_ms": ran} if ran else {})}
+            runs[-1] = {**runs[-1], "analysis": ended}
+            sequence += 1
+            write_early_checkpoint(output, expected=expected, kinds=kinds, state="analyzed", sequence=sequence,
+                                   runs=runs, analysis=analysis)
+        finally:
+            watch.take_noted_stop()
         data = {**data, "state": "analyzed"}
 
+    if data["state"] == "analyzed" and (analysis or {}).get("cut_by") == "stop" and not args.export_now and not watch.stopping:
+        # What an earlier run took from its start says nothing about the rest of this one.
+        watch.before = None
+        try:
+            step = time.monotonic()
+            cut = _go_on(args, env=env, root=root, output=output, program=program["name"], log=log, watch=watch)
+            ended = {"timed_out": cut is not None, "cut_by": cut, "seconds": analysis["seconds"] + int(time.monotonic() - step)}
+            ran = analysis_steps(root)
+            first = analysis.get("steps_ms", {})
+            ran = {name: ran.get(name, 0) + first.get(name, 0) for name in {*ran, *first}}
+            analysis = {**ended, "finished": now_text(), **({"steps_ms": ran} if ran else {})}
+            runs[-1] = {**runs[-1], "analysis": ended}
+            sequence += 1
+            write_early_checkpoint(output, expected=expected, kinds=kinds, state="analyzed", sequence=sequence, runs=runs,
+                                   analysis=analysis)
+        finally:
+            watch.take_noted_stop()
+    if watch.stopping:
+        raise ExportError("STOPPED", "stopped by a signal. Ghidra's analysis up to here is saved: --resume goes on with it, and "
+                                     "--resume --export-now exports only what it has found" if analysis["cut_by"] == "stop" else
+                                     "stopped by a signal. Ghidra's analysis has ended and is saved; rerun with --resume to export it")
+
+    watch.before = None
     # One that failed gets another try as long as there is no record: the disk may have room now.
     last = (analysis or {}).get("repair") or {"state": "failed"}
     if (data["state"] == "analyzed" and not saved and not args.no_analysis

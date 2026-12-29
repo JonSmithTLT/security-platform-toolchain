@@ -164,7 +164,7 @@
     "record_schema": {"const": "schemas/ghidra-verbose-record.schema.json"}
   },
   "definitions": {
-    "cut_by": {"description": "What cut the analysis short, or null if nothing did.", "enum": ["time", "memory", null]},
+    "cut_by": {"description": "What cut the analysis short, or null if nothing did.", "enum": ["time", "memory", "stop", null]},
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "kind": {"enum": ["memory", "data_type", "string", "global", "global_fields", "function"]},
     "kinds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/definitions/kind"}},
@@ -296,10 +296,11 @@
       "type": "object",
       "required": ["timed_out", "seconds", "finished"],
       "properties": {
-        "timed_out": {"description": "The analysis was cut short, by its time limit or for lack of memory.", "type": "boolean"},
+        "timed_out": {"description": "The analysis was cut short, by its time limit, for lack of memory or by a person.", "type": "boolean"},
         "cut_by": {"$ref": "#/definitions/cut_by"},
         "seconds": {"type": "integer", "minimum": 0},
         "finished": {"type": "string"},
+        "steps_ms": {"description": "How long each step of Ghidra's analysis took, by its name, in milliseconds. Absent if Ghidra did not say, and in older exports.", "type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
         "repair": {
           "description": "The one time that the export added to the saved program what the analysis had left out. If it did not end, the export has the program without it. Absent for a program of a server, without analysis, and in older exports.",
           "type": "object",
