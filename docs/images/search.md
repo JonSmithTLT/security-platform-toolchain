@@ -119,13 +119,14 @@ and the reason.
 | You see | Why | Do this |
 |---|---|---|
 | `There is no image` | The image isn't loaded, or has another tag | Load it, or give its name with `--image` |
-| `port is already allocated` | Another program, or another person's setup, has the port | Choose others with `--source-port` and `--search-port` |
+| `port is already allocated` | Something else has it | Choose others with `--source-port` and `--search-port` |
 | `There is no folder`, or `No folder directly in` | `--projects` is wrong, or has no Git checkout in it | Clone your project into it first |
 | `Claude Code: not found here` | It isn't on this machine, or runs on Windows | Follow what the setup prints below it |
 | `401`, or the client can't connect | The client has an old token | Run the setup again, and start a new session |
-| A repository, document or program is missing | It isn't committed, isn't finished or can't be read | Ask the agent for `collection_status`. It gives the reason |
+| A repository, document or program is missing | It isn't committed, isn't finished or can't be read | Ask the agent for `collection_status` |
 | `The index is missing, damaged` | For example, a disk error | [Make it again](../tasks/program-search.md#use-it-without-a-server) |
-| The servers are gone after you closed WSL | Windows stopped WSL | [Keep WSL running](../tasks/mcp-servers.md#clients-on-windows) |
+| The servers stop with WSL | Windows stopped WSL | [Keep WSL running](../tasks/mcp-servers.md#clients-on-windows) |
+| `Docker cannot open` | It is often on a network drive | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 

@@ -339,10 +339,32 @@ def test_variables_of_the_shell_do_not_change_the_servers(home, monkeypatch):
 
 @pytest.mark.parametrize("there, hint", [(1, "There is no image own:1"), (0, "If a port is in use")])
 def test_a_missing_image_is_named(home, monkeypatch, there, hint):
+    setup.configure(home, options(home))
     monkeypatch.setattr(setup.subprocess, "run", lambda command, **options: subprocess.CompletedProcess(
-        command, there if command[1] == "image" else 1))
+        command, {"image": there, "run": 0}.get(command[1], 1)))
     with pytest.raises(setup.Failure, match=hint):
         setup.start(home, {"--image": "own:1"})
+
+
+@pytest.mark.parametrize("closed", ["documents", "index", None])
+def test_a_folder_that_docker_cannot_open_is_named(home, monkeypatch, closed):
+    (home.parent / "documents, old").mkdir()
+    setup.configure(home, options(home, documents=str(home.parent / "documents, old")))
+    asked = []
+
+    def run(command, **_):
+        if command[1] == "run":
+            asked.append(command[command.index("--mount") + 1])
+            return subprocess.CompletedProcess(command, 126, "", f"stat {command[command.index('--mount') + 1]}: denied"
+                                               if closed and closed in asked[-1] else "no such command: true")
+        return subprocess.CompletedProcess(command, int(command[1] == "compose"), "")
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    with pytest.raises(setup.Failure) as said:
+        setup.start(home, {"--image": "own:1"})
+    names = {"documents": home.parent / "documents, old", "index": home / "index"}
+    assert (f"Docker cannot open {names[closed]}," if closed else "If a port is in use") in str(said.value)
+    assert f'"source={home.parent}/documents, old",type=bind,target=/check,readonly' in asked
 
 
 def skills_setup(home, monkeypatch, claude=True):

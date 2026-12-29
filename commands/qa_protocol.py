@@ -1724,6 +1724,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
     if not artifacts_dir.is_dir() or any(artifacts_dir.iterdir()):
         raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
 
+    qa_tools.need_writable(artifacts_dir, args.state_dir)
     logs_dir = artifacts_dir / "logs"
     logs_dir.mkdir(parents=True)
     hb.writer.latest = artifacts_dir / qa_tools.HEARTBEAT_NAME

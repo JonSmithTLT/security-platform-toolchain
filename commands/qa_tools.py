@@ -499,6 +499,14 @@ def write_json(path: Path, data: Any, *, exclusive: bool = True) -> None:
         fh.write("\n")
 
 
+def need_writable(*folders: Path | None) -> None:
+    """Refuse a job before it starts when its user cannot write where the results go."""
+    for folder in folders:
+        if folder is not None and folder.is_dir() and not os.access(folder, os.W_OK | os.X_OK):
+            raise ValueError(f"user {os.getuid()} cannot write to {folder}. Run the container as the owner of that folder, with --user. "
+                             "If you may write there through a group, add --group-add with the number of the group")
+
+
 def write_json_atomic(path: Path, data: Any) -> None:
     """Atomically replace a JSON state file using a sibling temp file."""
     if path.is_symlink():

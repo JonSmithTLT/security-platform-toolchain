@@ -420,14 +420,14 @@ def container(image, mount, command):
     return f"Docker said: {reason}"
 
 
-def refused(folder, image):
+def refused(folder, image, private=False):
     """Try what every example does: a container of yours reads and writes a file there. Return what went wrong, or None."""
     try:
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".spt-check-", dir=folder) as place:
-            # One level down: the servers keep files in a folder that only you may enter, and so is this one.
-            inside = Path(place) / "inside"
-            inside.mkdir()
+            # The servers keep files in a folder that only you may enter. This one is too, so they need a look inside it.
+            inside = Path(place) / "inside" if private else Path(place)
+            inside.mkdir(exist_ok=True)
             (inside / "in").write_text("in", encoding="utf-8")
             problem = container(image, f"{inside}:/check", "cat /check/in && echo out > /check/out")
             if not problem and not (inside / "out").is_file():
@@ -451,11 +451,11 @@ def why_refused(folder):
     return "Docker needs to get into the folder, and your user needs to write there."
 
 
-def find_work(image, ask_for_one):
+def find_work(image, ask_for_one, servers=False):
     """Make sure that containers can use the work folder, or ask for another one. Return the problem that is left, or None."""
-    while problem := refused(WORK / "spt-try", image):
+    while problem := refused(WORK / "spt-try", image, servers):
         where = WORK / "spt-try"
-        status("PROBLEM", f"Docker cannot use {where}, so no example can work there.\n{problem}\n{why_refused(where)}")
+        status("PROBLEM", f"Docker cannot use {where}, so {'the servers cannot' if servers else 'no example can'} work there.\n{problem}\n{why_refused(where)}")
         if not ask_for_one:
             return (f"No example was tried, because Docker cannot use {where}. The reason is above. Fix it there, or run this again with "
                     "--work and a folder that Docker can use, on a disk of this machine.")
@@ -933,7 +933,7 @@ def set_up(chosen, pack, packed, lost, load, build, data, servers, ask_for_work)
         """With the first image that is here, so that a question comes early and not after all of them."""
         here = None if tried else next((tag(name) for name in images if image_id(tag(name))), None)
         if here:
-            tried.append(find_work(here, ask_for_work))
+            tried.append(find_work(here, ask_for_work, "search" in chosen))
             if not tried[0]:
                 remember(pack, work=True)
 

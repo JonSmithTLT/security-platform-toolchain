@@ -138,21 +138,21 @@ These are below
 | You see | Why | Do this |
 |---|---|---|
 | `mount a fresh empty output directory` | The output folder has an older job | Use a new folder |
-| `Permission denied: '/artifacts/logs'` | Docker made the output folder, as root | Make it yourself first, with `mkdir -p` |
+| `cannot write to` a folder | It is root's, or isn't yours | Make it first, with `mkdir -p` |
 | `set JOB_ID` | The job has no name | Add `-e JOB_ID=NAME` |
-| `EMPTY_CORPUS` | There are no example inputs | Add `--corpus seeds`, or `--allow-default-seed` for a poor start |
+| `EMPTY_CORPUS` | There are no example inputs | Add `--corpus seeds` |
 | `PACKAGE_NOT_INSTRUMENTED` | A normal compiler built the program | Compile with `afl-gcc-fast` or `afl-g++-fast` |
-| `fuzz-package exists` | An older package is there | Give `--output` a new name |
+| `fuzz-package exists` | It is an older one | Give `--output` a new name |
 | `STATE_EXISTS` | `fuzz/state` has a campaign | Add `--resume`, or use a new folder |
 | `RESUME_MISMATCH` | You compiled the program again | Use a new state folder. [`--from-campaign`](../tasks/qa-rocky8.md#engines-and-expansion) brings the old inputs along |
+| `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 
 - The program must end by itself after each input.
 - Without `-fsanitize=address`, many memory errors go unnoticed.
-- No crash doesn't mean no bug. Look at the number of executions, and give it
-  more time and better examples.
-- Tried with one small C++ program, not with a large C++ project. Not tried for campaigns of many hours.
+- No crash doesn't mean no bug. Give it more time and better examples.
+- Tried with one small C++ program, not with a large one, nor for many hours.
 
 ## More
 

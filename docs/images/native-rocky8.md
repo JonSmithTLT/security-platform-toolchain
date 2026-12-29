@@ -125,6 +125,7 @@ first run with `failing` in place of `debug`. It ends with:
 | `No such file or directory` for a header such as `openssl/ssl.h` | The library isn't in the image | [Make a project image](../tasks/native-build.md#make-a-project-image) |
 | `git: command not found`, or another tool | The image has no `git`, `perl`, `patch` or `unzip` | The same: add it to a project image |
 | `permission denied` for `docker.sock` | Your user may not use Docker | Ask for the `docker` group, then sign in again |
+| `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 

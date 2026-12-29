@@ -122,8 +122,9 @@ Before you rely on it, run `check-export /artifacts/MY_PROGRAM`: it says which f
 | `expected a readable regular file` | The program isn't in the mounted folder, or you may not read it | Check the first `-v` and the name after `/sample/` |
 | `--output already exists` | There is an export with this name | Use a new name. If that export stopped early, add `--resume` to go on with it |
 | `SERVER_WRITE_FORBIDDEN` | A `GHIDRA_SERVER_` setting is passed to a command for local programs | Leave it out |
-| `the export failed` | Often, it can't write to the result folder | Make the folder yourself, and add `--user "$(id -u):$(id -g)"` |
+| `may not write to or read` | Docker made the result folder, or it isn't yours | Make the folder yourself, and add `--user "$(id -u):$(id -g)"` |
 | `LOGIN_REFUSED` | The Ghidra Server doesn't accept the account | Run `python3.12 mcp-servers/ghidra_login.py` again. [More reasons](../tasks/ghidra-server.md#interpret-failures-and-coverage) |
+| `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 

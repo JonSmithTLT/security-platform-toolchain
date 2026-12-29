@@ -231,6 +231,20 @@ def configure(home, args):
     write(home / "compose.yml", compose)
 
 
+def closed_to_docker(home, image):
+    """The first folder of the servers that Docker itself cannot open, or None."""
+    text = (home / ".env").read_text(encoding="utf-8")
+    for folder in (*re.findall(r"^SPT_(?:PROJECTS|EXPORTS|DOCUMENTS)='(.*)'$", text, re.MULTILINE), str(home / "index")):
+        # The engine reads this as CSV, and a path can have a comma.
+        mount = '"' + f"source={folder}".replace('"', '""') + '",type=bind,target=/check,readonly'
+        done = subprocess.run(["docker", "run", "--rm", "--pull=never", "--network=none", "--entrypoint", "true", "--mount", mount,
+                               image],
+                              capture_output=True, text=True)
+        if done.returncode and folder in done.stderr:
+            return folder
+    return None
+
+
 def start(home, images, ghidra=False):
     compose = ["docker", "compose", "--project-directory", str(home), "-f", str(home / "compose.yml")]
     command = [*compose, "up", "--detach", "--wait", "--remove-orphans"]
@@ -248,6 +262,10 @@ def start(home, images, ghidra=False):
             if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
                 raise Failure(f"There is no image {image} on this machine. Build it, load it from a bundle, or name the one that "
                               f"you have with {option}.")
+        if closed := "--image" in images and closed_to_docker(home, images["--image"]):
+            raise Failure(f"Docker cannot open {closed}, so the servers did not start. Docker opens folders as root, and a network drive "
+                          "often gives root no access. Use a folder on a disk of this machine: --projects, --exports and --documents "
+                          f"name yours, and --home the one with the settings, which is {home} now.")
         raise Failure("The servers did not start. Docker's message is above. If a port is in use, for example by "
                       "another person's servers, choose others: python3.12 mcp-servers/setup.py --projects FOLDER with "
                       "--source-port, --search-port or --ghidra-port. The guided setup keeps them after that. If "

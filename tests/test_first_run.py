@@ -824,3 +824,19 @@ def test_every_file_that_the_workspace_names_is_there():
             assert "](" not in text, name
             for path in first_run.re.findall(rf"\(({first_run.re.escape(str(ROOT))}[^,)]+)", text):
                 assert Path(path).is_file(), path
+
+
+def test_a_folder_is_tried_one_level_down_as_the_servers_use_theirs(machine, monkeypatch, tmp_path):
+    """A network drive can let Docker into your folder, and not into one in it that only you may enter."""
+    seen = []
+
+    def container(image, mount, command):
+        inside = Path(mount.removesuffix(":/check"))
+        seen.append((inside.parent.stat().st_mode & 0o777, (inside / "in").read_text()))
+        (inside / "out").touch()
+
+    monkeypatch.setattr(first_run, "container", container)
+    assert first_run.refused(tmp_path / "work", "an:image", private=True) is None and seen == [(0o700, "in")]
+    # The examples use folders that others may enter, so without the servers it is no reason to refuse one.
+    assert first_run.refused(tmp_path / "work", "an:image") is None and seen[1][0] == (tmp_path / "work").stat().st_mode & 0o777
+    assert not list((tmp_path / "work").iterdir())

@@ -263,6 +263,7 @@ def output_end(container: str, path: Path, *, errors: bool = True) -> str:
     if proc.returncode and not kept:
         return "the engine cannot read this output"
     try:
+        path.touch(mode=0o600)
         path.write_bytes(kept)
     except OSError as exc:
         return f"not kept ({exc.strerror})"
@@ -436,7 +437,7 @@ class Runner:
             qa_protocol._validate_run_args(self.fuzzer)
         self.line = target_line.read(line_words, docker)
         for name in (handshake.RUNNER_DIR, handshake.FUZZER_DIR):
-            (self.private / name).mkdir()
+            (self.private / name).mkdir(mode=0o700)  # also where the folder above gives new files other rights
         if self.args.target_memory_mb:
             (self.dir / handshake.MEMORY_NAME).touch()
         try:

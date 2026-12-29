@@ -2079,4 +2079,8 @@ def execute(args) -> dict:
         if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
             raise ExportError("EXPORT_FAILED", f"the disk is full, at {escape(str(args.output))} or at the scratch directory "
                                                f"{escape(str(args.scratch_dir))}; make room, then rerun with --resume") from None
+        if isinstance(exc, PermissionError):
+            raise ExportError("EXPORT_FAILED", f"user {os.getuid()} may not write to or read {escape(str(exc.filename or args.output))}. Run the "
+                                               "container as the owner of that folder, with --user. If you may use it through a group, "
+                                               "add --group-add with the number of the group") from None
         raise ExportError("EXPORT_FAILED", "the export failed; check the output directory and scratch space") from None

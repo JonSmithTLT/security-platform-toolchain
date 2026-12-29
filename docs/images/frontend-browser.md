@@ -126,6 +126,7 @@ report shows the trace too: the page before and after every step.
 | `No tests found` | It is another folder, or the file's name doesn't end with `.browser.cjs` | Go to the project's folder, or rename the file |
 | `ENOTFOUND` for `registry.npmjs.org/playwright`, after a minute | The packages aren't installed | Run the first `docker run` of the first run |
 | The page stays empty | The test opens an address that needs the internet, or no server is running | Add `webServer`, as above |
+| `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 
