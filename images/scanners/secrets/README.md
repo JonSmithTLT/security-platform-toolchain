@@ -27,7 +27,7 @@ Create the artifacts folder first, so that it belongs to you and not to root.
 | `TARGET_REPO` | `/workspace` | Folder to scan |
 | `SECRETS_TOOLS` | `gitleaks` | Comma-separated list of tools. `gitleaks` is the only one. |
 | `SECRETS_CONFIG` | `/usr/local/share/spt/secrets/gitleaks.toml` | Gitleaks policy. The image's file uses the built-in rules and their built-in exclusions, plus one narrow exception. See [Policy](#policy). |
-| `SECRETS_MAX_ARCHIVE_DEPTH` | `4` | How deep gitleaks reads into nested archives (0 to 99). 0 reads no archives, and the result names them |
+| `SECRETS_MAX_ARCHIVE_DEPTH` | `4` | How deep gitleaks reads into nested archives (0 to 99). 0 reads no archives, and the result says so |
 | `ARTIFACTS_DIR` | `/artifacts` | Output directory |
 
 ## Exit codes

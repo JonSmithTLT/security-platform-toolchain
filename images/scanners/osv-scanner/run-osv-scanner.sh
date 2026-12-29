@@ -383,6 +383,7 @@ if (( ${#REASONS[@]} == 0 )); then
     set -e
 
     if (( OSV_RC == OSV_NO_SOURCES )); then
+        unread osv "${WORK}/osv.log" "${TARGET}" "${NOT_SCANNED_ROWS}" || true  # They can be why.
         not_scanned "osv-scanner found no package sources in ${TARGET_REPO} (it reads lockfiles and some manifests; for C/C++ only conan.lock)"
     else
         # Also a lockfile that it can't read, if it finds nothing in the others. That is a gap, see below.

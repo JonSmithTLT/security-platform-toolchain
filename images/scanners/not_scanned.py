@@ -175,9 +175,10 @@ def lockfiles(target, report, log):
 
 
 def compared(target, report):
-    """How many packages the database was asked about, from a report with all packages. The others have no version or no known kind."""
+    """How many packages the database was asked about, from a report with all packages. The others have no version or no known kind,
+    or are local Go modules."""
     with open(report, encoding="utf-8") as file:
-        return sum(bool(package["package"].get("version") and package["package"].get("ecosystem")) for item in json.load(file)["results"]
+        return sum(bool(package["package"].get("version") and package["package"].get("ecosystem")) and "replace_path=" not in package["package"].get("purl", "") for item in json.load(file)["results"]
                    if not left_out(os.path.relpath((item.get("source") or {}).get("path") or target, target)) for package in item.get("packages") or [])
 
 

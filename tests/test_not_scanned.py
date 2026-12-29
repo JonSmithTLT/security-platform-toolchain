@@ -133,3 +133,22 @@ def test_a_lockfile_that_is_left_out_goes_out_of_the_result(listed, tmp_path, ca
     not_scanned.lockfiles("/w", report, log)
     assert json.loads(report.read_text())["results"] == [kept] and capsys.readouterr().out == "1 2\n"
     assert log.read_text() == "Scanned /w/yarn.lock file and found 5 packages\nother\n"
+
+
+def test_only_packages_with_a_version_and_a_known_kind_were_compared(listed, tmp_path):
+    listed("old/yarn.lock")
+    good = {"name": "a", "version": "1", "ecosystem": "npm", "purl": "pkg:npm/a@1"}
+    local = {"name": "b", "version": "0.0.0", "ecosystem": "Go", "purl": "pkg:golang/b@0.0.0?replace_path=.%2Fb"}
+    packages = [{"package": package} for package in (good, {**good, "version": ""}, {**good, "ecosystem": ""}, local)]
+    (tmp_path / "report").write_text(json.dumps({"results": [{"source": {"path": f"/w/{name}"}, "packages": packages} for name in ("yarn.lock", "old/yarn.lock")]}))
+    assert not_scanned.compared("/w", tmp_path / "report") == 1
+
+
+def test_only_the_secret_scan_can_go_on_with_nothing_but_the_history(listed, monkeypatch, tmp_path):
+    (tmp_path / "w/.git").mkdir(parents=True)
+    (tmp_path / "w/.git/HEAD").write_text("x")
+    (tmp_path / "w/a").write_text("x")
+    listed("a")
+    for scanner, goes_on in (("gitleaks", True), ("syft", False), ("osv", False)):
+        monkeypatch.setenv("SPT_EXCLUDES_FOR", scanner)
+        assert not_scanned.excluded(str(tmp_path / "w"), tmp_path / "rows") is goes_on
