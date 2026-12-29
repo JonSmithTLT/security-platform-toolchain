@@ -395,7 +395,7 @@ def stop_analysis(machine):
     export(machine, "second", f"[ $(cat {WORK}/export/tided/records/function-*.jsonl 2> /dev/null | wc -l) -ge 100 ]", "--resume")
     went = steps(machine, "second")
     # A run that goes on begins with a copy of what was saved. Later it names "import" too, while Ghidra starts.
-    if "again" not in went:
+    if went and "again" not in went:
         raise Failed("--resume begins the analysis again from nothing")
     if not went or "records" not in machine.root(f"ls {WORK}/export/tided")[1]:
         raise Failed(f"--resume does not go on: {machine.root(f'tail -n 2 {WORK}/second.err')[1][-400:]}")
@@ -419,7 +419,7 @@ def time_left(machine):
     beats = heartbeats(machine, "first")
     if not beats:
         raise RuntimeError("There are no heartbeats. This check needs stop-analysis")
-    if any(re.search(r"steps_waiting|seconds_left|overall", json.dumps(beat)) for beat in beats):
+    if any(re.search(r'"(steps_waiting|seconds_left)": *[1-9]', json.dumps(beat)) for beat in beats):
         return "The heartbeat has it"
     raise Failed("Only the step it is at, and a percentage that starts again with each step")
 
