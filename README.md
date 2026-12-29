@@ -21,11 +21,10 @@ has one command that you can paste and the output that you should see.
 
 ## Get it
 
-Version 1.0 starts with the release candidate
-[v1.0.0-rc.1](docs/releases/v1.0.0-rc.1.md). When it is out, its files are on the
-[releases page](https://github.com/JonSmithTLT/security-platform-toolchain/releases).
-If you see only 0.1 versions there, it is not out yet: do not take one of those, which hold
-[other, older images](MIGRATING-1.0.md). Set SPT up from this repository instead, as below.
+The newest version is [v1.0.0](docs/releases/v1.0.0.md). Its page has the
+[known issues](docs/releases/v1.0.0.md#known-issues) and ways around them. Its files are on the
+[releases page](https://github.com/JonSmithTLT/security-platform-toolchain/releases). If it is not there yet, take
+v1.0.0-rc.1. Do not take a 0.1 version: those hold [other, older images](MIGRATING-1.0.md).
 
 You need Docker on Linux x86-64, or in WSL on Windows
 ([what was tested](docs/images/README.md)).

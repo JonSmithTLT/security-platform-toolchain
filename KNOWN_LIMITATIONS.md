@@ -1,7 +1,8 @@
 # Known Limitations
 
 What SPT on `main` can't do, or does differently than you may expect. What isn't
-built yet is in [Future Work](FUTURE_WORK.md).
+built yet is in [Future Work](FUTURE_WORK.md). The known faults of 1.0, and ways around
+them, are in its [known issues](docs/releases/v1.0.0.md#known-issues).
 
 ## Version Pinning
 
