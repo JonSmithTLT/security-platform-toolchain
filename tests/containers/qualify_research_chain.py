@@ -91,7 +91,7 @@ def build(image, project):
     """The project's own make, in the project's folder. Return the commit of the source that was built."""
     shutil.copytree(FIXTURE, project)
     (project / ".gitignore").write_text("build/\n", encoding="utf-8")
-    git(project, "init", "-q")
+    git(project, "init", "-q", "-b", "main")
     git(project, "add", "--all")
     git(project, "commit", "-qm", "badge")
     run("docker", "run", *LIMITS, "-v", f"{project}:{project}", "-w", project, image, "build", "--", "make")
@@ -321,11 +321,12 @@ async def check_source(url, token, commit):
         async def ask(tool, **arguments):
             reply = (await client.call_tool(tool, dict(arguments, repository="badge"))).structuredContent
             require(reply["status"] == "ok", f"{tool} {arguments}: {json.dumps(reply)[:800]}")
-            same(f"the source of {tool}", reply["data"]["source"], {"repository": "badge", "commit": commit})
+            same(f"the source of {tool}", reply["data"]["source"],
+                 {"repository": "badge", "commit": commit, "ref": "refs/heads/main", "uncommitted": 0, "on": commit})
             return reply["data"]
 
         found, note = every_tool.lines(await client.call_tool("search_source", {"repository": "badge", "query": "copy_owner("}))
-        same("the source of search_source", note, f"badge at {commit}. 2 lines.")
+        same("the source of search_source", note, f"badge at {commit} (main, nothing uncommitted). 2 lines.")
         same("the source of the crashed function", [row[:2] for row in found],
              [("src/badge.c", line_of("badge.c", "static void copy_owner(")),
               ("src/badge.c", line_of("badge.c", "    copy_owner(badge->owner"))])
