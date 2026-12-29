@@ -42,7 +42,7 @@ builds it, all without a network. It takes about 20 seconds. Paste it in the rep
 `~/spt` if you used the [SPT pack](../tasks/testing-pack.md#load-it).
 
 ```bash
-try=~/spt-try/frontend-node-toolchain
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/frontend-node-toolchain
 mkdir -p $try
 cp -Ru --backup=numbered examples/frontend-build/. requirements/frontend/package.json \
     requirements/frontend/package-lock.json $try
@@ -66,7 +66,7 @@ The built app is in `dist/`. To see it, start a small server and open
 http://127.0.0.1:4173 in your browser. Ctrl-C stops it.
 
 ```bash
-try=~/spt-try/frontend-node-toolchain
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/frontend-node-toolchain
 docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$try:$try" -w "$try" -p 127.0.0.1:4173:4173 \
     registry.internal/security-platform/spt-frontend-node-toolchain:latest \
@@ -119,6 +119,7 @@ before. Your files, `node_modules` included, belong to you.
 | `can only install with an existing package-lock.json` | The same, with `npm ci` | The same |
 | `Log files were not written` | npm wants to write its log into the image | Nothing. The real error is above it |
 | `EACCES` or `permission denied` in your folder | It belongs to root after an older run | Remove `node_modules` as root once, and keep `--user` |
+| `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 

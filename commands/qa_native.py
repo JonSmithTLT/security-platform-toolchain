@@ -337,6 +337,7 @@ def _run_job(args: argparse.Namespace) -> int:
     if not artifacts_dir.is_dir() or any(artifacts_dir.iterdir()):
         raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
 
+    qa_tools.need_writable(artifacts_dir, getattr(args, "state_dir", None))
     logs_dir = artifacts_dir / "logs"
     logs_dir.mkdir(parents=True)
     tool_name = {
