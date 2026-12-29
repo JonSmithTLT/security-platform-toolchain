@@ -54,6 +54,7 @@ the top-level `examples/` only), `g:` globs (`g:**/fixtures` skips every
 |------|---------------------|---------|
 | `0` | `ok` or `partial` | Scanned; no known vulnerabilities |
 | `10` | `ok` or `partial` | Scanned; vulnerabilities found |
+| `30` | `partial` | Scanned; nothing found, but [not everything could be scanned](../README.md#what-a-scan-could-not-read). `gaps` says what. |
 | `20` | `error` | Did not scan, or the scan is incomplete. `error.message` says why. |
 
 `partial` means that some packages or folders were not checked, and `gaps` names them.
@@ -66,8 +67,6 @@ image and checks these codes on each relevant pull request and every night.
 The image gives 20 when:
 
 - the folder is missing, empty, not readable, or nothing is mounted;
-- a folder inside the target cannot be listed, even one that `OSV_EXCLUDE`
-  skips. OSV Scanner would skip it without an error;
 - no database is mounted, or it has no `<ecosystem>/all.zip` in either layout;
 - the database has no usable data for an ecosystem that the folder uses, for
   example an npm lockfile with a PyPI-only database. The other ecosystems are
@@ -78,14 +77,17 @@ The image gives 20 when:
   one is a `pkg:generic` entry of an SBOM, or the Go version in a `go.mod`;
 - an `OSV_LOCKFILES` entry is missing, unreadable, not a file or outside the
   folder;
-- OSV Scanner skips a folder that it cannot open, such as one whose name is not
-  valid UTF-8. Rename the folder, or skip the folder that holds it with
-  `OSV_EXCLUDE`;
-- OSV Scanner cannot read a file, fails, or writes no readable report;
+- OSV Scanner fails, or writes no readable report;
 - OSV Scanner's exit code disagrees with its report;
 - `OSV_OFFLINE` asks for online mode;
 - the job report cannot be written, or `/tmp` is not writable (with
   `--read-only`, mount a tmpfs at `/tmp`).
+
+It names these and scans the rest. It then gives 10 with findings and 30 without:
+
+- a folder that cannot be listed, even one that `OSV_EXCLUDE` skips;
+- a folder whose name is not valid UTF-8. Rename it;
+- a lockfile that cannot be read or understood.
 
 ## Database
 
@@ -121,12 +123,14 @@ $ARTIFACTS_DIR/
         └── osv-scanner.json   # OSV Scanner JSON report
 ```
 
-`tool-result.json` is written only when the scan completed (0 or 10). On 20,
+`not-scanned.jsonl` is there when something could not be scanned.
+`tool-result.json` is written only when the scan completed (0, 10 or 30). On 20,
 `raw/osv-scanner.json` may hold a partial report. Do not read it as a result.
 
 The `data` of the job report records:
 
 - `job.exit_code`;
+- `not_scanned_count`, when something [was not scanned](../README.md#what-a-scan-could-not-read). `gaps` of the answer says what;
 - `osv_scanner_exit_code` and `osv_scanner_version`;
 - `package_count`: packages compared with the database;
 - `not_compared_count`: packages found but not compared, also the gap `PACKAGES_NOT_COMPARED`. They have no version or
@@ -136,7 +140,9 @@ The `data` of the job report records:
   Scanner doesn't say so: it counts in `package_count`, unless nothing else was
   compared. On 20, both counts can be wrong;
 - `extra_lockfile_count` and `excluded`, when `OSV_LOCKFILES` or `OSV_EXCLUDE`
-  is set. What `OSV_EXCLUDE` leaves out is also the gap `FOLDERS_LEFT_OUT`;
+  is set. What `OSV_EXCLUDE` leaves out is also the gap `FOLDERS_LEFT_OUT`.
+  OSV Scanner still reads a single lockfile that [your list](../README.md#leave-files-out-on-purpose)
+  names, so the database must have its kind. If it doesn't, name the folder;
 - `affected_package_count` and `vulnerability_count`. A vulnerability and its
   aliases count once per package;
 - `offline_db_cache`, `db_layout`, `db_ecosystem_count`, `db_ecosystems` and

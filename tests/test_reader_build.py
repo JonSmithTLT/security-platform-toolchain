@@ -133,11 +133,20 @@ def test_ghidra_finds_the_search_of_the_reader_before_its_own(tmp_path, monkeypa
         runtime.classpath()
     calls = []
 
-    def javac(command, check):
+    def run(command, check):
+        assert check
         calls.append(command)
-        (classes / "SptDataTypeReferenceFinder.class").touch()
+        if len(calls) == 1:
+            (classes / "SptDataTypeReferenceFinder.class").touch()
 
-    monkeypatch.setattr(runtime.subprocess, "run", javac)
-    runtime.compile_finder()
+    monkeypatch.setattr(runtime.subprocess, "run", run)
+    runtime.make_classes()
     assert calls[0][-1].endswith("commands/ghidra_reader/SptDataTypeReferenceFinder.java")
+    # The class that signs in to a server without setting the password there. Without it, no reader starts.
+    assert calls[1][1].endswith("commands/ghidra_reader/SptKeepLogin.java")
+    assert calls[1][2:] == [str(runtime.EXTENSION), str(classes)]
+    with pytest.raises(profile.Incompatible, match="missing reader classes"):
+        runtime.classpath()
+    (classes / runtime.SERVER_CLASS).parent.mkdir(parents=True)
+    (classes / runtime.SERVER_CLASS).touch()
     assert runtime.classpath() == f"{classes}:{calls[0][calls[0].index('-cp') + 1]}"

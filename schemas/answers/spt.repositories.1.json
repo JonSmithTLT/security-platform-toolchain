@@ -29,6 +29,33 @@
               "null"
             ],
             "description": "Null without a branch"
+          },
+          "branches": {
+            "type": "array",
+            "description": "The newest branches, those of remotes too",
+            "items": {
+              "type": "object",
+              "required": [
+                "branch",
+                "commit",
+                "date"
+              ],
+              "properties": {
+                "branch": {
+                  "type": "string"
+                },
+                "commit": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "branches_total": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }

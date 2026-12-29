@@ -103,8 +103,13 @@ def test_evidence_is_the_whole_record_with_its_source(index):
     reply = search_index.evidence(index, hit["evidence"])
     assert reply["source"]["sha256"] == "a" * 64 and reply["omitted"] == {}
     assert reply["record"]["strings"] == STATION[1]["strings"] and "  int v = readSensorValue(3);" in reply["record"]["decompiled.c"]
-    with pytest.raises(search_index.Problem, match="FIELD_UNKNOWN"):
+    with pytest.raises(search_index.Problem, match="FIELD_UNKNOWN") as wrong:
         search_index.evidence(index, hit["evidence"], field="nothing")
+    # Each name that the error gives can be read, and none that the whole record has is missing.
+    choices = wrong.value.details["choices"]
+    for field in choices:
+        assert search_index.evidence(index, hit["evidence"], field=field)["record"][field], field
+    assert {key for key, value in reply["record"].items() if value} <= set(choices) and "code" not in choices
     with pytest.raises(search_index.Problem, match="EVIDENCE_UNKNOWN"):
         search_index.evidence(index, hit["evidence"][:-16] + "0" * 16)
 

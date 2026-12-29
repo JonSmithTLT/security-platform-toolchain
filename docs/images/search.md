@@ -17,8 +17,7 @@ it up once, and Docker keeps it running.
 - Finding the source of a function in a program without symbols, and the documents that name it
 - Tracing which code changes a field of a C struct, and under which conditions
 
-To export a program first, or to let agents read your Ghidra Server, add
-[ghidra-reader](ghidra-reader.md).
+To export a program, or read your Ghidra Server, add [ghidra-reader](ghidra-reader.md).
 
 ## Get it
 
@@ -28,7 +27,7 @@ From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load search
 ```
 
-Or build it, which takes a few minutes and needs internet:
+Or build it, in minutes, with internet:
 
 ```bash
 make search
@@ -44,7 +43,7 @@ you already have alone. Paste it in the repository folder, which is
 `~/spt` if you used the [SPT pack](../tasks/testing-pack.md#load-it).
 
 ```bash
-try=~/spt-try/search
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/search
 mkdir -p $try/projects/sample $try/documents $try/exports
 cp -Ru --backup=numbered examples/native-ci/. $try/projects/sample
 git -C $try/projects/sample init -q
@@ -91,9 +90,9 @@ a text to paste into the app, unless WSL has a `claude` command too.
 
 | To search | Do this |
 |---|---|
-| A Git repository | Clone it into `~/code`. Only what you committed is searched |
-| Documents | Put them in `~/spt-documents`, as Markdown, HTML or text |
-| A program | [Export it from Ghidra](ghidra-reader.md#use-it-on-your-own-work). The command there puts it in `~/spt-exports` |
+| A Git repository | Clone it into `~/code`. Only commits are searched |
+| Documents | Put them in `documents` of [SPT's folder](README.md#where-your-files-go), as Markdown, HTML or text |
+| A program | [Export it from Ghidra](ghidra-reader.md#use-it-on-your-own-work). It lands in the right folder |
 
 The server finds them by itself, small ones within about 15 seconds.
 
@@ -119,13 +118,14 @@ and the reason.
 | You see | Why | Do this |
 |---|---|---|
 | `There is no image` | The image isn't loaded, or has another tag | Load it, or give its name with `--image` |
-| `port is already allocated` | Another program, or another person's setup, has the port | Choose others with `--source-port` and `--search-port` |
+| `port is already allocated` | Something else has it | Choose others with `--source-port` and `--search-port` |
 | `There is no folder`, or `No folder directly in` | `--projects` is wrong, or has no Git checkout in it | Clone your project into it first |
 | `Claude Code: not found here` | It isn't on this machine, or runs on Windows | Follow what the setup prints below it |
 | `401`, or the client can't connect | The client has an old token | Run the setup again, and start a new session |
-| A repository, document or program is missing | It isn't committed, isn't finished or can't be read | Ask the agent for `collection_status`. It gives the reason |
+| A repository, document or program is missing | It isn't committed, isn't finished or can't be read | Ask the agent for `collection_status` |
 | `The index is missing, damaged` | For example, a disk error | [Make it again](../tasks/program-search.md#use-it-without-a-server) |
-| The servers are gone after you closed WSL | Windows stopped WSL | [Keep WSL running](../tasks/mcp-servers.md#clients-on-windows) |
+| The servers stop with WSL | Windows stopped WSL | [Keep WSL running](../tasks/mcp-servers.md#clients-on-windows) |
+| `Docker cannot open` | It is often on a network drive | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 

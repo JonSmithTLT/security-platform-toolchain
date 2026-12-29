@@ -95,10 +95,11 @@ printf '%s' "$initial" > "$work/settings/password"
 cp "$work/state/ca.crt" "$work/settings/ca.crt"
 reader=(docker run --rm -i "${limits[@]}" -v "$work/settings:/run/spt:ro,z" -v "$work/out:/out:rw,z" "$image")
 
-# What the server holds must be the same before and after all reads. Its log and its accounts are not part of it.
+# What the server holds must be the same before and after all reads, its accounts and their passwords too. Its log is not
+# part of it. The first password of an account ends after a day, and a reader that set it again would write it here.
 stored() (
     cd "$work/state/repositories"
-    find . -type f ! -name '*.log' ! -path './users' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+    find . -type f ! -name '*.log' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
 )
 stored > "$work/before"
 

@@ -57,7 +57,9 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `job-report.json` of the scans, the file jobs, the reader's `analyze`, and your own image that calls `emit-job-report` | The facts at the top, `status` `success`, `failure` or `error` | The seven keys, with the facts in `data` as above. A scan with findings has `error` null and exit code 10 |
 | `reason` in the report of a scan | Why it did not scan | `error.message`, with the code `NOT_SCANNED` or `STOPPED` |
 | `warning` in the report of `run-image-scanner` | An old database | The gap `DATA_OLD` |
-| Archives not checked, findings ignored, packages not compared and folders left out by a scan | Only counts or a log line | Also in `gaps` |
+| Findings ignored, packages not compared and folders left out by a scan | Only counts or a log line | Also in `gaps` |
+| `gaps` and `reason` in the report of a scan with exit code 30 | `gaps` at the top, and `reason` | `gaps`, where also `at` names the first places, and `status` `partial`. `error` is null |
+| A file `.spt-scan-exclude` in the scanned folder | Not read | The [list of what to leave out](images/scanners/README.md#leave-files-out-on-purpose), for all four scans. The gap `LEFT_OUT` names it |
 | Warnings of Grype and Syft, settings that they find in the target, and archives that nobody opened | Only in the log | In `gaps`: `TOOL_WARNED`, `SETTINGS_IN_TARGET` and `ARCHIVES_NOT_OPENED` |
 | Standard output of a scan, if it is no terminal | The table of Grype or Syft | The same answer as one line. The table is on standard error and in the log |
 | Standard output of `file_jobs.py` | `status`, `result`, `error` | The seven keys. The paths in `result` or `error` are in `data.files`, and those of `list` and `check` in `data` |
@@ -66,9 +68,18 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `run-secrets`, `run-sbom`, `run-osv-scanner` and `run-image-scanner` with a word after them, such as a mistyped option | It was ignored | Exit code 20 with `INVALID_ARGUMENTS`, and nothing is scanned |
 | The next page of `program_search search` and `evidence` | The question as a word | The question as a word, or as `--query` or `--evidence`, so that `next` can be sent as options |
 | `check_runtime_mounts.py`, `qualify_frontend.py`, `examples/frontend-browser-smoke/run.cjs` and `common/spt_export.py` | `status`, `result`, `error` | The seven keys, and codes in capitals, such as `MISSING_BROWSER` |
-| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 19, `job-output` 9 and `reporting` 6 |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 12, `report-directory` 19, `reporting` 6, and the others 9. `spt update` offers them |
+| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 22, `job-output` 10 and `reporting` 7 |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 13, `report-directory` 22, `reporting` 7, and the others 10. `spt update` offers them |
 | What a target prints for one input of a `qa-native replay` | Kept whole | The start and the end, up to 20 MB of each output. The gap `OUTPUT_SHORTENED` says so. `--max-output-mb 0` keeps everything |
+| What `spt-source` and `search` read without `commit` | The commit that is checked out | The files as they are now, with uncommitted edits. Give `HEAD` for the commit |
+| `commit` of `search_source`, `trace_source` and `source_history` | A full commit ID | Also a branch, a tag or a short ID. `search` has it too |
+| `data.source` of an answer about a branch or uncommitted work | | Also `ref`, `uncommitted` and `on`. `commit` is then a frozen copy of the files, and no commit of your project |
+| Checkouts that the servers find | Only those directly in the projects folder | Also up to three folders deeper, such as `PROJECT/BRANCH/CHECKOUT`. That path is then the name of the repository |
+| The same text in several checkouts, in `search` | A hit for each | One hit. `also_in` names the other checkouts |
+| Tools of `spt-source` | | Also `list_changes` |
+| Format of the index of `spt-search` | 2 | 3. The server brings the old one up to date when it starts, and `spt-version` keeps a copy for the way back |
+| Where SPT keeps your files | `~/spt-exports`, `~/spt-documents`, `~/spt-try`, `~/grype-db`, `~/spt-pack/vulnerability-data` and `~/.config/spt-mcp` | One folder, `spt-data`, in the place that you name. Folders that you have stay where they are. It gets links to those in the same place, and to the exports and documents that the servers read. [What is in it](docs/images/README.md#where-your-files-go) |
+| Temporary files of a Ghidra export in a container without a `/tmp` of its own | In Docker's storage | Beside `--output` if there is room, and deleted at the end |
 | Files of an export | JSON | The same, and also `export.sqlite` with its checksum. `--no-sqlite` leaves them out |
 
 HTTP status codes and the other exit codes are as before.
@@ -170,6 +181,19 @@ helper into `helper.columns([...])`. It is meant for the time of the move, and i
 
 The packages bring the full guide along: the checklist in `node_modules/@tanstack/table-core/skills/migrate-v8-to-v9/`,
 and the React part in the same folder of `@tanstack/react-table`.
+
+## Ghidra Server accounts
+
+In 1.0, `mcp`, `serve`, `repositories`, `browse`, `read` and `export` set the password of the account again on the Ghidra
+Server each time they signed in, to the same password. The programs on the server did not change. 2.0 never does this.
+
+- **The first password of a new account, or one that an administrator reset, now ends after a day,** as Ghidra Server
+  wants it. In 1.0, the first sign-in of the reader ended that limit without a word. Change such a password in the Ghidra
+  desktop application first, then run `python3.12 mcp-servers/ghidra_login.py` again.
+- An account that 1.0 already used keeps its password, and that has no end any more. If you want another one, change it.
+
+A login of 2.0 can have the server's [address](docs/tasks/ghidra-server.md#a-name-that-only-your-machine-knows), which 1.0 does
+not know. If 1.0 then says `CONFIG_INVALID`, run its `ghidra_login.py` once.
 
 ## Building images
 

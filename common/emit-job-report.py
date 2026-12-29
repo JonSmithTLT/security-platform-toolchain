@@ -21,6 +21,7 @@ Options:
     --extra-string KEY=VALUE  Preserve label text including leading zeros
     --error CODE MESSAGE  Why the job failed. With --status error only
     --gap CODE MESSAGE COUNT  What the job could not do (may be repeated). COUNT can be empty
+    --gaps JSON           The same as a list of objects with code, message, count and at
     --only-print          Print it as one line, and write no file: for a job that can't write
 
 Environment variables (all overridable by CLI flags):
@@ -222,6 +223,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--error", nargs=2, metavar=("CODE", "MESSAGE"), default=None, help="Why the job failed")
     parser.add_argument("--gap", nargs=3, action="append", metavar=("CODE", "MESSAGE", "COUNT"), default=[],
                         help="What the job could not do (repeatable). COUNT can be empty")
+    parser.add_argument("--gaps", type=json.loads, default=[], metavar="JSON", help="The same, as a list of objects")
     parser.add_argument("--only-print", action="store_true", help="Print the answer for a program, and write no file")
     args = parser.parse_args(argv)
     # A file name or a cut text need not be UTF-8, but an answer is.
@@ -256,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest=manifest,
         extra=extra,
     )
-    gaps = [job_answers.gap(code, message, count=int(count) if count else None) for code, message, count in args.gap]
+    gaps = args.gaps + [job_answers.gap(code, message, count=int(count) if count else None) for code, message, count in args.gap]
 
     # ── Validate against schema ────────────────────────────────────────────
     schema_path = Path(args.schema)

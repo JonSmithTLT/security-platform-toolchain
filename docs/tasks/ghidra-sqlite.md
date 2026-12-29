@@ -17,7 +17,8 @@ For an older export, or to keep one file for [all exports of a program](#see-wha
 Run this in a checkout, with Python 3.11 or later and a finished export:
 
 ```bash
-python3.12 -m commands.ghidra_sqlite save ~/spt-exports/temperature ~/temperature.sqlite
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+python3.12 -m commands.ghidra_sqlite save $spt/exports/temperature ~/temperature.sqlite
 ```
 
 ```text
@@ -101,7 +102,8 @@ Each export has a file of its own. To see what changes from one to the next, kee
 what was done in Ghidra in between:
 
 ```bash
-python3.12 -m commands.ghidra_sqlite save ~/spt-exports/newer ~/temperature.sqlite --label "agent pass 1"
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+python3.12 -m commands.ghidra_sqlite save $spt/exports/newer ~/temperature.sqlite --label "agent pass 1"
 python3.12 -m commands.ghidra_sqlite changes ~/temperature.sqlite
 python3.12 -m commands.ghidra_sqlite changes ~/temperature.sqlite sensor_read
 ```

@@ -132,6 +132,18 @@ def test_the_band_says_what_matters_most(clock):
     assert band(board({**never, "elapsed_seconds": 500.0})) == ("good", "RUNNING")
 
 
+def test_a_campaign_that_gets_nowhere_says_what_to_try(clock):
+    few = {**AFL, "edges_found": 8, "edges_total": 1514, "few_edges": True}
+    made = board(AFL, few, few)
+    assert made.status()[:2] == ("warn", "STUCK EARLY") and "8 of about 1,514 edges" in text(made) and "Better seeds can help" in text(made, 100, 24)
+    assert [event[2] for event in made.events if "Few edges" in event[2]] == [made.events[-1][2]]
+    assert board({**few, "elapsed_seconds": 7200.0, "seconds_since_new_input": 7000}).status()[:2] == ("warn", "STUCK EARLY")  # more than a plateau
+    assert board({**few, "few_edges": False}).status()[:2] == ("good", "RUNNING")
+    further = {**few, "few_edges": False, "edges_found": 728}
+    assert [event[2] for event in board(few, further, few, further).events if "edges" in event[2]] == [
+        "Few edges reached. Try valid inputs as seeds, or a build without its checksum", "The fuzzer got further: 728 edges"]
+
+
 def test_a_plateau_is_no_warning_but_a_speed_of_almost_nothing_is(clock):
     late, runs = {**AFL, "elapsed_seconds": 7200.0, "seconds_since_new_input": 3700}, iter(range(2_000_000, 9_000_000, 10))
     made = board({**late, "execs_per_second": 500_000.0})  # a first reading like this counts for nothing

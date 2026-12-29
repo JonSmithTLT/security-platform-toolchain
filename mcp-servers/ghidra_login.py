@@ -32,10 +32,11 @@ LIMITS = ["--rm", "--interactive", "--pull=never", "--log-driver=none", "--read-
 SECONDS = 180
 REASONS = {
     "LOGIN_REFUSED": "The server refused the username or the password.",
-    "CERTIFICATE_NOT_TRUSTED": "The certificate of the server does not match. It must also be for the name that you gave.",
-    "SERVER_NOT_FOUND": "The container cannot find a server with that name.",
+    "CERTIFICATE_NOT_TRUSTED": "The certificate of the server does not match. It must also be for the name that you gave. A server "
+                               "before 12.0.3 that made its own certificate names no host in it: docs/tasks/ghidra-server.md says what to do.",
+    "SERVER_NOT_FOUND": "The container cannot find a server with that name, or the name that the server sends its clients on to.",
     "SERVER_VERSION_UNSUPPORTED": "The Ghidra in the image cannot connect to a server of this version. Ghidra 12.2 needs "
-                                  "12.1 or newer. docs/tasks/ghidra-replace.md says how to put your Ghidra into the image.",
+                                  "12.1 or newer. For an older server, put Ghidra 12.0.4 into the image, as docs/tasks/ghidra-replace.md says.",
     "CONNECTION_FAILED": "The container cannot connect to the server. Check the name, the port and the network.",
     "TIMEOUT": "The server did not answer in time.",
 }
@@ -164,8 +165,8 @@ def keep(image, volume, login, owner=None):
         if "store-login" in done.stderr:
             raise Failure(f"The image {image} is older than this checkout. Build it or load it again.")
         if '"CONFIG_INVALID"' in done.stdout:
-            raise Failure("The login is not valid. The name of the server must be a DNS name or an IPv4 address, "
-                          "and the username and the password must each be one line of text.")
+            raise Failure("The login is not valid. The name of the server must be a DNS name without an underscore or an IPv4 "
+                          "address, and the username and the password must each be one line of text.")
         raise Failure(f"The login could not be stored: {done.stderr.strip()[-400:]}")
 
 
@@ -203,7 +204,17 @@ def _check_and_keep(image, volume, login, user, network, unchecked):
     try:
         keep(image, trial, login, volume)
         print("Signing in to the Ghidra Server. This starts Ghidra and can take half a minute ...", flush=True)
-        found = sign_in(image, trial, user, network)
+        try:
+            found = sign_in(image, trial, user, network)
+        except Refused as exc:
+            known = with_address(login) if exc.code == "SERVER_NOT_FOUND" else None
+            if known is None:
+                raise
+            login = known
+            say("The container could not find the server. This machine knows its address, so SPT tries again with that.")
+            keep(image, trial, login, volume)
+            found = sign_in(image, trial, user, network)
+            say("That worked. SPT keeps the address with the login. If the server moves, run this again.", "good")
     except Refused as exc:
         if exc.code not in UNREACHABLE:
             raise
@@ -215,6 +226,20 @@ def _check_and_keep(image, volume, login, user, network, unchecked):
         clean(volume)
     keep(image, volume, login)
     return found
+
+
+def with_address(login):
+    """The login with the address of its server, if this machine knows that. Docker passes on DNS, but not /etc/hosts."""
+    settings = json.loads(login["server.json"])
+    try:
+        found = {entry[4][0] for entry in socket.getaddrinfo(settings["host"], None, socket.AF_INET)}
+    except (OSError, UnicodeError):
+        return None
+    # An address such as 127.0.1.1 is this machine itself, and inside a container the container.
+    found = sorted(address for address in found if not address.startswith("127."))
+    if not found or settings.get("address") == found[0]:
+        return None
+    return login | {"server.json": json.dumps(settings | {"address": found[0]})}
 
 
 def certificate(host, port):
@@ -244,6 +269,9 @@ def ask(before=None):
         return None
     if host.lower() == "localhost" or host.startswith("127."):
         raise Failure("Inside a container, that name is the container itself. Give the name that other machines use.")
+    if "_" in host:
+        raise Failure("Java accepts no certificate for a name with an underscore. Give another name of the server, or its IPv4 "
+                      "address, that is in its certificate.")
     port = question("Port", old.get("port", 13100))
     if not port.isdecimal() or not 1 <= int(port) <= 65533:
         raise Failure("The port is a number from 1 to 65533.")

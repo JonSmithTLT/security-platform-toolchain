@@ -526,6 +526,14 @@ def write_json(path: Path, data: Any, *, exclusive: bool = True) -> None:
         fh.write("\n")
 
 
+def need_writable(*folders: Path | None) -> None:
+    """Refuse a job before it starts when its user cannot write where the results go."""
+    for folder in folders:
+        if folder is not None and folder.is_dir() and not os.access(folder, os.W_OK | os.X_OK):
+            raise ValueError(f"user {os.getuid()} cannot write to {folder}. Run the container as the owner of that folder, with --user. "
+                             "If you may write there through a group, add --group-add with the number of the group")
+
+
 def write_json_atomic(path: Path, data: Any) -> None:
     """Atomically replace a JSON state file using a sibling temp file."""
     if path.is_symlink():
@@ -749,6 +757,7 @@ class Progress:
         self.last = 0.0
         self.rows = 0
         self.huge: set[str] = set()  # the huge memory requests that it told
+        self.told_few: bool | None = False  # whether it said that the campaign gets nowhere. None if it got further then
 
     def about(self, title: str, engine: str, *, protocol: bool = False) -> None:
         """What is fuzzed, and with what. The table does not say it again."""
@@ -813,6 +822,12 @@ class Progress:
             if (text := huge_request_text(asked)) not in self.huge:
                 self.huge.add(text)
                 say(f"  {self._time(elapsed)}  {text}")
+        if fields.get("few_edges") and self.told_few is False and fields.get("state") == "running":
+            self.told_few = True
+            say(f"  {self._time(elapsed)}  {few_edges_text(fields, fields['exec_count'])}. {FEW_EDGES_ADVICE}.")
+        elif self.told_few and fields.get("edges_found", 0) > FEW_EDGES:
+            self.told_few = None
+            say(f"  {self._time(elapsed)}  The fuzzer got further: it has reached {fields['edges_found']:,} edges now.")
         if fields.get("state") == "checking_seeds":
             self.line(elapsed, "checking the inputs of the earlier campaign")
         elif fields.get("state") != "running" or not elapsed or fields.get("saving"):
@@ -1284,6 +1299,8 @@ def _afl_details(stats_path: Path) -> dict[str, int | float]:
                       ("rounds_done", "cycles_done"), ("timeout_count", "total_tmout")):
         if key in said:
             details[name] = int(said[key])
+    if said.get("total_edges", AFL_ANY_PROGRAM) != AFL_ANY_PROGRAM:
+        details["edges_total"] = int(said["total_edges"])
     if "stability" in said:
         details["stability_percent"] = said["stability"]
     # Both are times of AFL++'s clock. Before the first find, last_find is the start.
@@ -1295,6 +1312,7 @@ def _afl_details(stats_path: Path) -> dict[str, int | float]:
 # "#1024	NEW    cov: 12 ft: 13 corp: 5/10b lim: 4 exec/s: 512 rss: 30Mb". libFuzzer leaves out what it has not got yet.
 LIBFUZZER_LINE_RE = re.compile(
     r"^#[0-9]+\t[A-Za-z]+ +cov: ([0-9]{1,15}) ft: [0-9]+ corp: ([0-9]{1,15})/.*? exec/s: ([0-9]{1,15}) ", re.MULTILINE)
+LIBFUZZER_EDGES_RE = re.compile(r"^INFO: Loaded [0-9]+ modules? +\(([0-9]{1,12}) (?:inline 8-bit counters|guards)\)", re.MULTILINE)
 LIBFUZZER_SPEED_RE = re.compile(r"^stat::average_exec_per_sec: +([0-9]{1,15})$", re.MULTILINE)
 
 
@@ -1304,17 +1322,64 @@ def _libfuzzer_details(log_text: str) -> dict[str, int | float]:
     lines = LIBFUZZER_LINE_RE.findall(log_text)
     if lines:
         details.update(edges_found=int(lines[-1][0]), corpus_count=int(lines[-1][1]))
+    if loaded := LIBFUZZER_EDGES_RE.findall(log_text):
+        details["edges_total"] = int(loaded[-1])
     speeds = [int(found) for found in LIBFUZZER_SPEED_RE.findall(log_text)] or [int(line[2]) for line in lines[-1:]]
     if speeds and speeds[-1]:
         details["execs_per_second"] = speeds[-1]
     return details
 
 
+AFL_ANY_PROGRAM = 65536  # what AFL++ says of every program from GCC, whatever its size
+# GCC's plugin ends each block that it changes with a store to a variable of the thread, mostly of a constant.
+AFL_GCC_BLOCK_RE = re.compile(rb"\x64\x41?(?:\xc7|\x89[\x00-\x03\x06-\x0b\x0e-\x13\x16-\x1b\x1e-\x23\x26-\x2b\x2e-\x33\x36-\x3b\x3e\x3f])")
+
+
+def gcc_block_count(files: Iterable[Path]) -> int:
+    """About how many blocks of code in these files the fuzzer can see, if afl-gcc-fast built them. 0 if it can't be told."""
+    count = 0
+    for path in files:
+        with contextlib.suppress(OSError, ValueError), path.open("rb") as stream, \
+                mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            if data[:4] == b"\x7fELF" and data.find(b"__afl_area_ptr") >= 0:
+                count += sum(1 for _ in AFL_GCC_BLOCK_RE.finditer(data))
+    return count
+
+
+FEW_EDGES, FEW_SHARE = 50, 0.05  # of a program that rejects every input, a fuzzer reaches no more. Both must hold
+FEW_RUNS, FEW_SECONDS = 10_000, 10  # before that, it can still be on its way
+SLOW_RUNS, SLOW_SECONDS = 1_000, 300  # the same for a slow program
+
+
+def with_few_edges(details: dict[str, Any], runs: int, seconds: float, *, last: bool = False,
+                   crashed: bool = False) -> dict[str, Any]:
+    """These numbers, and whether the campaign got nearly nowhere. That is not said of a program whose size is not known.
+
+    A crash at the first checks is another reason to get no further, and the result has it anyway."""
+    found, total = details.get("edges_found"), details.get("edges_total")
+    if not found or not total:
+        return details
+    enough = runs >= FEW_RUNS and (last or seconds >= FEW_SECONDS) or runs >= SLOW_RUNS and seconds >= SLOW_SECONDS
+    return {**details, "few_edges": enough and not crashed and found <= FEW_EDGES and found < total * FEW_SHARE}
+
+
+def few_edges_text(details: dict[str, Any], runs: int) -> str:
+    return (f"The fuzzer gets almost nowhere: {runs:,} runs reached {details['edges_found']:,} edges, and the program has about "
+            f"{details['edges_total']:,}. Most often it rejects every input at its first checks")
+
+
+FEW_EDGES_ADVICE = (
+    "Give it valid inputs with --corpus, such as recorded messages or those of your tests. Leave out a checksum or signature "
+    "in the build that you fuzz, because changed inputs never have the right one. If both are fine, look whether the harness "
+    "passes the input to the code that you mean")
+
+
 def _engine_lines(details: dict[str, int | float], corpus_count: int) -> list[str]:
     """What these say in a summary: how well the campaign covered the target, and whether more time is worth it."""
     lines = []
     if "edges_found" in details:
-        lines.append(f"- Edges reached (branches of the program's code): {details['edges_found']:,}")
+        lines.append(f"- Edges reached (branches of the program's code): {details['edges_found']:,}"
+                     + (f" of about {details['edges_total']:,}" if "edges_total" in details else ""))
     if "seconds_since_new_input" in details:
         lines.append(f"- Last new input: {clock_text(details['seconds_since_new_input'])} before the end")
     if "rounds_done" in details:
@@ -1705,6 +1770,19 @@ def shared_libraries(binary: Path, work_dir: Path, env: dict[str, str]) -> dict[
 def package_libraries(library_dir: Path) -> dict[str, str]:
     """The SHA-256 of each library in a package, with those that the program opens later with dlopen."""
     return {item.name: hash_regular_file(item) for item in sorted(library_dir.iterdir())}
+
+
+def _program_files(binary: Path, library_dir: Path | None) -> list[Path]:
+    """The program and the shared libraries that it loads, with every one of a package."""
+    import fuzz_package  # the qa-protocol image does not have this file
+
+    files = {Path(os.path.realpath(binary)): None}
+    with contextlib.suppress(OSError, subprocess.SubprocessError, fuzz_package.PackageError):
+        loaded = fuzz_package.loaded_libraries(binary, None if library_dir is None else str(library_dir))
+        files.update((Path(os.path.realpath(path)), None) for path in loaded.values() if path)
+    if library_dir is not None:
+        files.update((Path(os.path.realpath(item)), None) for item in library_dir.iterdir())
+    return list(files)
 
 
 def _package_target_libraries(binary: Path, library_dir: Path) -> dict[str, str]:
@@ -2609,6 +2687,8 @@ def run_fuzz_native(
                     tail = read_tail_text(worker.log, max_bytes=max_bytes).rpartition(fuzz_cores.AGAIN)[2]
                     matches = LIBFUZZER_EXECS_RE.findall(tail) or LIBFUZZER_PROGRESS_RE.findall(tail)
                     said = _libfuzzer_details(tail)
+                    if "edges_total" not in worker.facts:  # it says that only at the start
+                        said = {**_libfuzzer_details(read_bounded_text(worker.log, 1 << 16)), **said}
                     if inputs_shared.part(worker):  # a round with a few inputs says nothing about all of them
                         said = {key: value for key, value in said.items() if key == "execs_per_second" or value > worker.facts.get(key, 0)}
                     worker.facts = {**worker.facts, **({"exec_count": worker.earlier_runs + int(matches[-1])} if matches else {}),
@@ -2616,7 +2696,7 @@ def run_fuzz_native(
                 known = [worker.facts for worker in workers]
                 found: dict[str, int | float] = {}
                 # Each process soon knows the inputs of all, so the one that knows most speaks for the campaign.
-                for key in ("edges_found", "corpus_count"):
+                for key in ("edges_found", "edges_total", "corpus_count"):
                     if values := [facts[key] for facts in known if key in facts]:
                         found[key] = max(values)
                 active = workers if last else [worker for worker in workers if worker.exit_code is None]
@@ -2705,6 +2785,7 @@ def run_fuzz_native(
 
             def _lf_hb(elapsed: float) -> None:
                 cur_execs, found = _lf_numbers()
+                found = with_few_edges(found, cur_execs, elapsed, crashed=crashes_found.count("crash") > 0)
                 emit_hb("running", elapsed, execs=cur_execs, crashes=crashes_found.count("crash"), hangs=crashes_found.count("hang"), **found, **huge_known(), **core_fields())
 
             print(f"--- run libFuzzer ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
@@ -2957,8 +3038,17 @@ def run_fuzz_native(
                 afl_run_out, workers, distinct.counts if distinct is not None else lambda: fuzz_cores.count_kinds(_new_findings()))
             emit_hb("running", 0.0, **core_fields())
 
+            def _afl_size(found: dict[str, Any]) -> dict[str, Any]:
+                """With the size of a program from GCC, which AFL++ does not know. A tiny one can have more edges than blocks."""
+                if blocks and "edges_total" not in found:
+                    return {**found, "edges_total": max(blocks, found.get("edges_found", 0))}
+                return found
+
+            blocks = gcc_block_count(_program_files(binary, library_dir))
+
             def _afl_hb(elapsed: float) -> None:
                 counts, found = numbers.read()
+                found = with_few_edges(_afl_size(found), counts["exec_count"], elapsed, crashed=counts["crash_count"] > 0)
                 emit_hb("running", elapsed, execs=counts["exec_count"], crashes=counts["crash_count"],
                         hangs=counts["hang_count"], job_exec_count=numbers.job_runs(), **found, **huge_known(), **core_fields())
 
@@ -3039,6 +3129,7 @@ def run_fuzz_native(
                         dst_folder.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(numbers.stats_file(src_folder.name), dst_folder / "fuzzer_stats")
             counts, details = numbers.read(last=True)
+            details = _afl_size(details)
             exec_count = counts["exec_count"]
             saved = [
                 (item, kind) for folder in fuzz_cores.folders(afl_out) for kind, sub in (("crash", "crashes"), ("hang", "hangs"))
@@ -3154,6 +3245,9 @@ def run_fuzz_native(
         worker.by_itself and (worker.exit_code != 0 or max_runs is None)
         and worker not in crash_ends))]
     core_limits = [cores_plan.short] if cores_plan.short else []
+    details = with_few_edges(details, exec_count, engine_seconds, last=True, crashed=crash_count > 0)
+    if details.get("few_edges"):
+        core_limits.append(f"{few_edges_text(details, exec_count)}. {FEW_EDGES_ADVICE}.")
     core_limits += [
         f"The process {worker.name} " + ("did not end when it was asked to, and was killed" if worker.killed else
         f"could not start ({worker.failure})" if worker.failure else
@@ -3264,7 +3358,7 @@ def run_fuzz_native(
         **build_facts,
         "duration_seconds": duration,
         "exec_count": exec_count,
-        "engine_details": details,
+        "engine_details": {name: value for name, value in details.items() if name != "few_edges"},  # numbers only
         "engine_options": options.record(),
         "stop_at_crash": stop_at_crash,
         "cores": cores_plan.cores,

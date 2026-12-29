@@ -95,7 +95,7 @@ def checked(fields: dict[str, Any]) -> dict[str, Any]:
     """A heartbeat without what is not of the right type. With a target in a container, it comes from a file."""
     kept: dict[str, Any] = {}
     for name, value in list(fields.items())[:MAX_FIELDS]:
-        if (name in ("state", "target_state") and isinstance(value, str)) or (name in ("resumed", "saving") and isinstance(value, bool)):
+        if (name in ("state", "target_state") and isinstance(value, str)) or (name in ("resumed", "saving", "few_edges") and isinstance(value, bool)):
             kept[name] = value
         elif name == "changing" and isinstance(value, list):
             kept[name] = [plain(field) for field in value[:MAX_FIELDS]]
@@ -258,6 +258,7 @@ class Dashboard:
         self.seen: dict[str, float] = {}
         self.problems: set[tuple[str, ...]] = set()  # the different ones of a protocol, by their places
         self.huge: set[str] = set()  # the huge memory requests that it told
+        self.told_few: bool | None = False  # whether it said that the campaign gets nowhere. None if it got further then
         self.found_at: float | None = None  # when the last find came
         self.new_at: float | None = None  # when the last one came that is not known to be an old problem
         self.worked_at = self.at  # when the last run or test case came
@@ -291,6 +292,12 @@ class Dashboard:
                     self.tell(f"{new:,} new {one if new == 1 else many}" + (f" ({count:,} in total)" if count > new else ""), role)
                     if name == self.find:
                         self.found_at = self.new_at = now
+            if fields.get("few_edges") and self.told_few is False:
+                self.told_few = True
+                self.tell("Few edges reached. Try valid inputs as seeds, or a build without its checksum", "warn")
+            elif self.told_few and fields.get("edges_found", 0) > qa_tools.FEW_EDGES:
+                self.told_few = None
+                self.tell(f"The fuzzer got further: {fields['edges_found']:,} edges", "good")
             for asked in fields.get("huge_requests", ()):
                 if (text := qa_tools.huge_request_text(asked)) not in self.huge:
                     self.huge.add(text)
@@ -413,6 +420,9 @@ class Dashboard:
             return "warn", "STUCK", f"No new {'test case' if self.protocol else 'run'} for {clock(now - self.worked_at)}"
         if self.slow_at is not None and now - self.slow_at > max(SLOW_SECONDS, self.slack):
             return "warn", "VERY SLOW", f"{self.speed()} runs per second, less than {SLOW_SHARE:.0%} of the {qa_tools.rate_text(self.held)} that it held earlier"
+        if self.fields.get("few_edges"):
+            return "warn", "STUCK EARLY", (f"{self.count('edges_found')} of about {self.count('edges_total')} edges. "
+                                           "The program may reject every input. Better seeds can help")
         quiet = self.quiet()
         if quiet is None and self.engine == "AFL++":  # it found none in this job, or only at once
             quiet = self.elapsed()

@@ -1,10 +1,12 @@
 """File-backed server settings. Only the backend gets the remote credential."""
 
+import contextlib
 import ipaddress
 import json
 import os
 import re
 import resource
+import socket
 import stat
 import tempfile
 from dataclasses import dataclass, field
@@ -39,6 +41,9 @@ class Settings:
     # None: the certificate of the server must come from an authority that the image already trusts.
     # Ghidra checks that from 12.2 on. An older one, put in by commands/ghidra_reader/replace.py, then checks nothing.
     ca: Path | None = field(repr=False)
+    # Where the host is, for a name that only the machine around the container knows, such as from its /etc/hosts.
+    # mcp-servers/ghidra_login.py finds it out. The certificate is still checked for the name.
+    address: str | None = field(default=None, repr=False)
 
     def java(self):
         """Return the Java options of every launch that logs in.
@@ -46,7 +51,22 @@ class Settings:
         A Ghidra Server that was not started with -u, which is its default, never asks for a user name.
         The client then logs in with the name of its operating system user, so Java gets the account's.
         """
-        return [f"-Duser.name={self.username}", *self.trust()]
+        return [f"-Duser.name={self.username}", *self.names(), *self.trust()]
+
+    def names(self):
+        """Return the Java option that tells where the host is, if only the settings know that.
+
+        Java then reads this file in place of asking the network, so a name that the container finds by itself goes first."""
+        if self.address is None:
+            return []
+        with contextlib.suppress(OSError):
+            socket.getaddrinfo(self.host, None, socket.AF_INET)
+            return []
+        file = Path(tempfile.gettempdir()) / "spt-server-hosts"
+        new = file.with_name(f"{file.name}-{os.getpid()}")
+        new.write_text(f"127.0.0.1 localhost {socket.gethostname()}\n{self.address} {self.host}\n", encoding="ascii")
+        os.replace(new, file)
+        return [f"-Djdk.net.hosts.file={file}"]
 
     def trust(self):
         """Return the Java option that names the only certificates to trust, if the settings have any."""
@@ -130,19 +150,25 @@ def _host(name):
     if not isinstance(name, str) or not 1 <= len(name) <= 253:
         return False
     if re.fullmatch(r"[0-9.]+", name):
-        return str(ipaddress.IPv4Address(name)) == name
+        return _ipv4(name)
+    # No underscore: Java accepts no certificate for a name with one, whatever the certificate says.
     label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
-    return all(re.fullmatch(label, part) for part in name.split("."))
+    return all(re.fullmatch(label, part) for part in name.removesuffix(".").split("."))
+
+
+def _ipv4(text):
+    return str(ipaddress.IPv4Address(text)) == text
 
 
 def load(directory=Path("/run/spt")):
     try:
         _private(directory)
         data = json.loads(_text(directory / "server.json"), object_pairs_hook=unique)
-        require(type(data) is dict and set(data) == {"id", "host", "port", "username"}, "CONFIG_INVALID")
+        require(type(data) is dict and set(data) - {"address"} == {"id", "host", "port", "username"}, "CONFIG_INVALID")
         require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", data["id"]), "CONFIG_INVALID")
         require(_host(data["host"]) and type(data["port"]) is int and 1 <= data["port"] <= 65533,
                 "CONFIG_INVALID")
+        require("address" not in data or _ipv4(data["address"]), "CONFIG_INVALID")
         user = data["username"]
         require(isinstance(user, str) and user and user.isprintable() and user == user.strip(),
                 "CONFIG_INVALID")

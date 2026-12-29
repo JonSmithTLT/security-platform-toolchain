@@ -166,6 +166,7 @@ The colored band at the top says how the campaign is:
 | Red, `TARGET DOWN` | The server accepts no connection, or its container has not run for more than 10 seconds since its last start |
 | Blue-green, `PLATEAU` | AFL++ found no new input for more than half of the run, once the run is over 10 minutes. It goes on as before. That is normal: a campaign often finds nothing for hours and then gets further |
 | Yellow, `NOTHING NEW` | For more than 10 minutes, almost since the start, AFL++ has found no new input. The target may not read its input, or it is so small that all was found at once. A job that goes on with `--resume` shows `PLATEAU` instead |
+| Yellow, `STUCK EARLY` | The fuzzer has reached 50 edges or fewer after 10,000 runs, or after 1,000 runs and 5 minutes of a slow program, and that is less than 5% of all. [Most often the program rejects every input](#a-campaign-that-gets-almost-nowhere) |
 | Yellow, `VERY SLOW` | For a minute, AFL++ has had less than 5% of a speed that it held before. With a long `--heartbeat-interval`, for three intervals |
 | Yellow, `STUCK` or `NO NEWS` | No new run or test case for 30 seconds, or no word from the fuzzer for a minute. With a long `--heartbeat-interval`, three intervals. libFuzzer has no `STUCK`: an input that takes longer than `--input-timeout`, or 20 minutes without it, is a hang, and the process starts again |
 | Yellow, `PROCESS ENDED` | One of several fuzzing processes ended, and the others go on. [It can be started again](#several-cpu-cores) |
@@ -256,6 +257,7 @@ While the job runs, `status` is `running`. After that it is `ok`, or `error` wit
 | `exec_count`, `crash_count`, `hang_count` | The counts of `fuzz`. In a resumed AFL++ job, `exec_count` goes on from the earlier jobs |
 | `execs_per_second`, `edges_found`, `corpus_count`, `seconds_since_new_input` | The other columns of its table |
 | `huge_request_count`, `huge_request_max_bytes`, `huge_requests` | The number of different [huge memory requests](#huge-memory-requests) so far, the largest one, and the last 10 of them: `requested_bytes`, `place` (file and line), `functions`, and `saved_as`. That is `hang` if the engine took the input for a slow one. They are there with libFuzzer, and with AFL++ on several cores. There, SPT runs each saved input once more to find out |
+| `edges_total`, `few_edges` | About how many edges the program has, and whether the campaign [gets almost nowhere](#a-campaign-that-gets-almost-nowhere). For `afl-gcc-fast`, SPT counts the blocks of code in the program. Both are missing if the size is not known |
 | `corpus_waiting`, `rounds_done`, `timeout_count`, `stability_percent` | More from AFL++: the inputs that wait for their first turn, the full rounds, the runs that took too long, and the stability |
 | `test_case_count`, `failure_count`, `cases_per_second`, `changing`, `target_deaths` | The columns of a protocol campaign. `changing` is a list |
 | `problem_count`, `problems` | The different problems of a protocol campaign so far, and the last 10 of them: the `check` that failed, the `message` and the `field` that was changed, how many `times`, and whether it is `known` from an earlier job of the campaign. The last heartbeat has only the count |
@@ -268,6 +270,18 @@ While the job runs, `status` is `running`. After that it is `ok`, or `error` wit
 | `inputs_done`, `inputs_total`, `reproduced_count` | How far a `replay` of `qa-native` is |
 
 A field that is not known yet is missing. If the file cannot be written, for example because the disk is full, the next heartbeat tries again. A `--heartbeat-file` with this same path gets its lines, as before, and there is no such object then. If there is no file, the job stopped before it could use the output folder, and its last lines say why. To keep every heartbeat and not only the last, add `--heartbeat-file`: see [the lifecycle](#campaign-lifecycle-orchestrator--site-supervision).
+
+### A campaign that gets almost nowhere
+
+Many programs check an input first, and drop it if anything is wrong. A fuzzer can then make a million runs and test only these checks. SPT says so, in the dashboard, in the lines and in the summary: `The fuzzer gets almost nowhere: 1,000,000 runs reached 8 edges, and the program has about 1,514.` For a program, it is a gap of the answer, `few_edges` in the heartbeat, and a text in `limitations` of `fuzz-campaign.json`.
+
+It says so after 10 seconds and 10,000 runs, or for a slow program after 5 minutes and 1,000 runs, if the campaign has reached 50 edges or fewer and less than 5% of all. So a small program gets no warning. A job that found a crash gets none either, because the crash can be what stops it. If the fuzzer gets past 50 edges later, the lines and the dashboard say that too. What helps:
+
+1. Give it valid inputs with `--corpus`, such as recorded messages or the inputs of your tests.
+2. Leave out a checksum or signature in the build that you fuzz. Changed inputs never have the right one.
+3. If both are fine, look whether the harness passes the input to the code that you mean. A harness for a small part of a large library can also reach few edges, and then nothing is wrong.
+
+Without the warning, the campaign can still miss much: compare the edges with the size in the summary. Code that no fuzzer's compiler built, such as a ready-made library, is not in these numbers.
 
 ### Huge memory requests
 

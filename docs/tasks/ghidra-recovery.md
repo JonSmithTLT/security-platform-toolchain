@@ -57,7 +57,9 @@ the attempt, see [the optional flags](#diagnose-one-attempt) **before**
 running the capture.
 
 ```bash
-job=$(mktemp -d "$HOME/spt-capture.XXXXXXXX")
+results=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/results
+mkdir -p "$results"
+job=$(mktemp -d "$results/capture.XXXXXXXX")
 echo "$job"
 mkdir -m 700 "$job/files"
 selection=(--repository Weather --path /products/v1/temperature --revision 4)

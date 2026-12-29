@@ -11,12 +11,14 @@ import pytest
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux" or not shutil.which("jq"), reason="runs the wrapper with Linux bash and jq")
 
-# syft TARGET --output FORMAT=FILE
+# syft TARGET --output FORMAT=FILE [--output syft-json=FILE]
 FAKE_SYFT = r"""#!/bin/sh
 echo "[0000]  INFO fake syft: $*"
 [ -z "${FAKE_SAID:-}" ] || echo "$FAKE_SAID"
 [ -z "${FAKE_STOP:-}" ] || kill -TERM "$PPID"
 [ "$FAKE_LIST" = none ] || printf '%s' "$FAKE_LIST" > "${3#*=}"
+[ "$4" != --output ] || printf '%s' "${FAKE_DETAILS:-{\}}" > "${5#*=}"
+[ -z "${FAKE_LOG:-}" ] || echo "$FAKE_LOG"
 exit "${FAKE_RC:-0}"
 """
 LIST = json.dumps({"bomFormat": "CycloneDX", "components": [{"name": "zlib"}, {"name": "xz"}]})
@@ -121,19 +123,47 @@ def test_an_empty_folder_is_an_error(sbom, tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs paths the test user cannot read")
-@pytest.mark.parametrize("kind", ["file", "folder", "target"])
+@pytest.mark.parametrize("kind", ["file", "folder", "target", "everything"])
 def test_an_unreadable_path_is_an_error(sbom, tmp_path, kind):
     target = tmp_path / "private"
     (target / "sub").mkdir(parents=True)
     (target / "sub/package.json").write_text("{}", encoding="utf-8")
-    path = {"file": target / "sub/package.json", "folder": target / "sub", "target": target}[kind]
+    path = {"file": target / "sub/package.json", "folder": target / "sub", "target": target}.get(kind, target / "sub")
+    if kind != "everything":
+        (target / "readable.txt").write_text("x", encoding="utf-8")
     path.chmod(0)
     try:
         proc, job, _ = sbom(TARGET_REPO=f"dir:{target}")
     finally:
         path.chmod(0o700)
-    assert proc.returncode == 20 and "not readable" in job["reason"]
-    assert not list(sbom.out.glob("sbom/*"))
+    if kind == "target":
+        assert proc.returncode == 20 and "not readable" in job["reason"]
+        assert not list(sbom.out.glob("sbom/*"))
+    elif kind == "everything":
+        assert proc.returncode == 20 and "can be read" in job["reason"]
+    else:
+        assert proc.returncode == 30 and job["component_count"] == 2
+        assert [(gap["code"], gap["at"]) for gap in job["gaps"]] == [("NOT_READABLE", [str(path.relative_to(target))])]
+        assert list(sbom.out.glob("sbom/*"))
+
+
+def test_what_syft_did_not_understand_is_named(sbom, tmp_path):
+    details = {"files": [
+        {"location": {"path": "/app/bad.jar"}, "unknowns": ["java-archive-cataloger: unable to read files from java archive: zip: not a valid zip file"]},
+        # Syft notes these for files that are no package.
+        {"location": {"path": "/prog"}, "unknowns": ["file-executable-cataloger: unable to determine executable kind", "no package identified in executable file"]},
+        {"location": {"path": "/big.zip"}, "unknowns": ["archive not cataloged"]},
+        {"location": {"path": "/fine"}}]}
+    log = f'[0000]  WARN unable to access path="{tmp_path}/target/private": open {tmp_path}/target/private: permission denied'
+    proc, job, _ = sbom(FAKE_DETAILS=json.dumps(details), FAKE_LOG=log)
+    assert proc.returncode == 30, proc.stderr
+    assert [(gap["code"], gap["count"], gap["at"]) for gap in job["gaps"]] == [
+        ("NOT_READABLE", 1, ["private"]), ("PACKAGES_NOT_READ", 1, ["app/bad.jar"])]
+    assert "reason" not in job
+    assert sorted(path.name for path in (sbom.out / "results/sbom").iterdir()) == ["not-scanned.jsonl", "raw", "tool-result.json"]
+    # A list for which that is not known is not a whole one.
+    proc, job, _ = sbom(FAKE_DETAILS="cut")
+    assert proc.returncode == 20 and "cannot tell what syft did not read" in job["reason"]
 
 
 def test_a_report_that_cannot_be_written_is_told_to_the_program(sbom, tmp_path):

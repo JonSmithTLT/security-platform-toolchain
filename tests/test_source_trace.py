@@ -643,6 +643,63 @@ def test_the_next_page_stays_in_the_program(tmp_path):
     assert trace(where, name="clients", kinds="all", limit=1, cursor=cursor)["error"]["code"] == "INVALID_CURSOR"
 
 
+def begins(where, name):
+    path, = result(where, function=name)["paths"]
+    return sorted({chain[0]["file"] for chain in path["chains"]}), path
+
+
+def test_a_static_function_of_another_file_is_never_the_one_that_is_called(tmp_path):
+    # fence() that the board calls is in assembly. The only one in C belongs to one file of the tool.
+    files = {
+        "io.h": "void put(void);\nvoid work(void);\nvoid fence(void);\nstatic inline void sync(void) { fence(); }\n",
+        "board/start.S": "fence:\n  ret\n", "board/main.c": "#include \"../io.h\"\nint main(void) { sync(); return 0; }\n",
+        "tool/tool.c": "void work(void);\nint main(void) { work(); return 0; }\n",
+        "tool/put.c": "int written;\nvoid put(void) { written++; }\n"}
+    fence = "static void fence(void) { put(); }\nvoid work(void) { fence(); }\n"
+    where = project(tmp_path / "app", {**files, "tool/work.c": "void put(void);\n" + fence})
+    for name in ("put", "fence"):
+        found, path = begins(where, name)
+        assert found == path["programs"] == ["tool/tool.c"]
+    # A header can call what the file that includes it brings along.
+    where = project(tmp_path / "two", {"io.h": files["io.h"], "tool/tool.c": files["tool/tool.c"], "tool/work.c": (
+        "#include \"../io.h\"\nstatic void fence(void) { }\nvoid work(void) { sync(); }\n")})
+    path, = result(where, function="fence")["paths"]
+    assert [hop["function"] for hop in path["chains"][0]] == ["main", "work", "sync", "fence"]
+
+
+def test_a_product_is_not_linked_with_the_stand_in_of_a_test(tmp_path):
+    # The product gets note() from a library outside this repository.
+    where = project(tmp_path / "app", {
+        "src/main.c": "#include <note.h>\nint main(void) { note(1); return 0; }\n",
+        "tests/note.c": "void deep(void);\nvoid note(int x) { deep(); }\n", "lib/deep.c": "int g;\nvoid deep(void) { g++; }\n",
+        "tests/t.c": "void note(int);\nint main(void) { note(2); return 0; }\n"})
+    found, path = begins(where, "deep")
+    assert found == ["tests/t.c"] and path["only_from_tests"] and "programs" not in path
+    # A folder with such a name can also have the program's own code. Then the program declares what it uses.
+    where = project(tmp_path / "two", {
+        "src/main.c": "void run(void);\nint main(void) { run(); return 0; }\n", "src/test/run.c": "void deep(void);\nvoid run(void) { deep(); }\n",
+        "src/deep.c": "int g;\nvoid deep(void) { g++; }\n"})
+    assert begins(where, "deep")[1]["programs"] == ["src/main.c"]
+
+
+@pytest.mark.parametrize("before, word", [
+    ("#ifdef ONE_FILE\n#define API static\n#else\n#define API\n#endif\n", "API "), ("", "#ifdef ONE_FILE\nstatic\n#endif\n"),
+    ("#define API static\n", "API ")])
+def test_a_function_that_is_static_in_some_builds_keeps_its_callers(tmp_path, before, word):
+    where = project(tmp_path / "app", {"src/main.c": "int low(int);\nint main(void) { return low(3); }\n",
+                                       "lib/u.c": f"{before}{word}int low(int x) {{ return x; }}\n"})
+    found, path = begins(where, "low")
+    assert found == path["programs"] == ["src/main.c"]
+
+
+@pytest.mark.parametrize("include", ["#define IMPL \"../core/impl.c\"\n#include IMPL\n", "#define IMPL <core/impl.c>\n#include IMPL\n",
+                                     "#include \"made/impl.c\"\n", "#include <made/impl.c>\n"])
+def test_a_file_included_in_a_way_that_is_not_followed_shares_its_static_functions(tmp_path, include):
+    where = project(tmp_path / "app", {"src/main.c": f"{include}int main(void) {{ return low(3); }}\n",
+                                       "core/impl.c": "static int low(int x) { return x; }\n"})
+    assert begins(where, "low")[0] == ["src/main.c"]
+
+
 def test_a_path_starts_at_main_and_not_at_what_calls_it(tmp_path):
     where = project(tmp_path / "app", {"app.c": (
         "static int run(void) { return 1; }\nint main(void) { return run(); }\n"

@@ -21,15 +21,18 @@ make search
 python3.12 mcp-servers/setup.py --projects ~/code
 ```
 
-`--projects` is the folder that **contains** your checkouts. A new checkout in
-it shows up by itself. Agents can read every committed file in all of them,
-old commits included, so choose a folder that holds only what they may see.
-A search reads commits. It never reads changes that you have not committed.
+`--projects` is the folder that **contains** your checkouts, in it or up to three
+folders deeper, such as `PROJECT/CHECKOUT` or `PROJECT/BRANCH/CHECKOUT`. That path is
+the name of the checkout for the tools, and its last part is enough if no other checkout has it. A new checkout
+shows up by itself. Agents can read every committed file in all of them,
+old commits and all branches included, so choose a folder that holds only what they may see.
+They also read files that you have not committed yet, except those that `.gitignore` names, and those that look as if they
+hold a password or a key, such as `.env`, `id_rsa` or `secrets.json`. That is a guess by the name, so put such files into `.gitignore`. [Search a branch or your edits](#search-a-branch-or-your-edits) says more.
 Only a trace also uses a `compile_commands.json` that it finds in the checkout.
 
-The setup also makes `~/spt-exports`. Full Ghidra exports that you put there
+The setup also makes `exports` in [SPT's folder](../images/README.md#where-your-files-go). Full Ghidra exports that you put there
 become searchable by themselves. `--exports` names another folder. In the same
-way it makes `~/spt-documents` for text documents, and `--documents` names another.
+way it makes `documents` there for text documents, and `--documents` names another.
 
 The setup:
 
@@ -40,6 +43,10 @@ The setup:
    Code reads the token from its file. Codex keeps a copy in
    `~/.codex/config.toml`, which becomes readable by you alone. If you keep
    that file in a repository, such as your dotfiles, do not commit the token.
+
+The setup says which Claude Code and Codex it set up, and in which settings
+folder. [Several of them, or a wrapper](#several-claude-codes-or-codexes-or-a-wrapper)
+says how to choose others.
 
 Start a new Codex or Claude Code session and ask it to list the repositories and the Ghidra programs.
 With `--no-clients` the setup leaves both clients alone. If a client already
@@ -63,10 +70,46 @@ Docker can print `Your kernel does not support swap limit capabilities` while
 it starts the servers. This is harmless: the memory limit of the servers then
 does not count swap.
 
+## Several Claude Codes or Codexes, or a wrapper
+
+The setup takes the `claude` and `codex` that your shell finds first. You may
+start others, such as a second install, or a wrapper: a program that starts the
+real one with settings of its own. The setup names the commands that it did not
+use and whose name contains `claude` or `codex` as a word, such as `team-claude`.
+It cannot know a wrapper with any other name.
+
+Choose with `--claude` and `--codex`. Each takes the command that you type, a
+program with its path, or the settings folder. An alias or a function of your
+shell does not work: give the program that it starts. This example uses the
+folders that both clients have by default:
+
+```bash
+python3.12 mcp-servers/setup.py --projects ~/code --claude ~/.claude --codex ~/.codex
+```
+
+Later setups keep the choice, in `~/.config/spt-mcp/clients.json`. `--claude claude`
+goes back to the first one on your `PATH`. `spt init` asks, and takes the same options.
+
+To find the settings folder, the setup asks the command itself. Claude Code has
+no question for that, so the setup adds an entry `spt-setup-check` and removes it
+at once. Codex says it in `codex doctor`. If a command does not say it, name the
+folder. A command that you chose is not set up without it, and the setup warns
+about any other.
+
+A client that an earlier setup set up keeps its entries, and later setups do not
+update them. To remove them, run `claude mcp remove --scope user spt-source` with
+that client, and the same for `spt-search` and `spt-ghidra`. For Codex the command is
+`codex mcp remove spt-source`.
+
+Codex reads skills from `.agents/skills` in the home folder, with every settings
+folder. If a wrapper gives Codex another home folder, copy the folders of
+`~/.agents/skills` to it yourself.
+
 ## Skills and agents that come with it
 
 The setup also installs SPT's skills and agents for you, in each client that it
-sets up. They work in all your repositories.
+sets up. They work in all your repositories. With another settings folder, that
+folder takes the place of `~/.claude` or `~/.codex`.
 
 | | Claude Code | Codex |
 |---|---|---|
@@ -234,8 +277,7 @@ In `spt-source`:
   names the folders that it cannot search, with the reason.
 - `search_source` finds text in one repository, like `rg`. It prints
   `path:line:text`, and at the end how many lines match. Agents should use it
-  first for any name or text. Without `commit` it reads the commit that is
-  checked out at that moment. The [rules for agents](source-agent.md#give-the-agent-these-rules)
+  first for any name or text. It reads the files as they are at that moment, with your edits. The [rules for agents](source-agent.md#give-the-agent-these-rules)
   explain the options.
 - `trace_source` answers which code changes a C field, under which conditions,
   and which calls lead there. It needs no build. The first question about a
@@ -243,11 +285,42 @@ In `spt-source`:
   The [tracing guide](source-trace.md) explains the answers.
 - `source_history` answers [which commit changed a line](source-history.md), what
   was there before, and which tags have the change.
+- `list_changes` says what a branch or your uncommitted work changed: the files, and in
+  C and C++ each function, type and macro, with the functions that call it.
 
 A site or a script can [ask the same without MCP](source-agent.md#ask-from-a-program).
 
 The three tools of `spt-search` have [their own guide](program-search.md). Every
 server also has `server_status`, which says [what it does now](server-status.md).
+
+### Search a branch or your edits
+
+An agent needs no instruction for this. Each tool reads the files as they are now, on the branch that is checked out, with your
+uncommitted edits. For anything else, `search_source`, `trace_source`, `source_history`, `list_changes` and `search` take `commit`:
+
+| `commit` | What is read |
+|---|---|
+| Left out | The files as they are now: edits, new files and deleted ones, but not what `.gitignore` names |
+| `HEAD` | The last commit of the branch that is checked out, without edits |
+| `feature/x` | That branch. If it is checked out, also in a `git worktree` in the projects folder, with the edits there. If the checkout has no such branch, the one of a remote, and then a tag |
+| `origin/x` | The branch as the last `git fetch` got it |
+| `1a2b3c4` | That commit |
+
+Every answer has the full ID of the commit that it read, and the name of the branch or the number of uncommitted
+files. The next page of a source tool stays on the same commit, also if somebody edits a file meanwhile. `search` then asks to begin again.
+
+For uncommitted work, the server makes a commit of its own from the files at one moment. It puts it into its own
+folder and changes nothing in your checkout. If the edits cannot be read, such as while a build changes files all the time, the
+answer is about the last commit, says so, and has the gap `EDITS_NOT_READ`.
+Files over 32 MiB, and those after the first 20,000 files or 128 MiB, are left out, and the gap `FILES_LEFT_OUT` names them.
+So are edits of a file that Git changes with a filter, such as `git-lfs` or `git-crypt`.
+A new file that may hold a password or a key is left out too, with the gap `SECRETS_LEFT_OUT`.
+Edits inside a submodule are not read.
+The look for edits may take 8 seconds. On a network drive it needs about as long as `git status` there; if that takes longer, answers are about the last commit and have `EDITS_NOT_READ`.
+Several checkouts of one project, such as one for each branch, are searched together. Text that is the same in the same place is one hit of `search`, and its `also_in` names the other checkouts.
+
+A trace reads the whole project again after an edit of a C file. That takes minutes for a very large one. Until then the answer is
+from the last version that was read, and the gap `EDITS_NOT_READ` names the files that changed since. Give `path` to read only one directory.
 
 Several agents can search at once. Two source searches, one trace and four
 program searches run together, and the others wait their turn. A call that waits
@@ -288,7 +361,7 @@ mistake.
 | You see | Do this |
 |---|---|
 | `401` or a failed connection in the client | Run `setup.py` again. It writes the current token into both clients. |
-| A repository is missing | Ask the agent for `list_repositories` and read `skipped`. Only folders directly in the projects folder count. |
+| A repository is missing | Ask the agent for `list_repositories` and read `skipped`. A checkout counts if it lies in the projects folder or up to three folders deeper, such as `PROJECT/BRANCH/CHECKOUT`. |
 | A linked worktree is skipped | Its main checkout must be in the projects folder too. A projects folder under `/tmp`, `/opt` or `/var`, or on Windows, cannot serve linked worktrees. |
 | A Ghidra program is missing | Ask the agent for `collection_status`. It names exports that are unfinished, unreadable or failed. |
 | The server does not come back after a reboot | The folders for projects, exports and documents must be there when Docker starts. A network drive that is mounted later is not. Run `docker compose up -d`. |

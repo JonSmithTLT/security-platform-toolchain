@@ -71,12 +71,18 @@ On a larger test, 12.0 and 12.1.4 found the same 7,078 struct fields and 50 uses
 bytes. 12.1.4 was also tested against a Ghidra Server of its own version: all 21 tools
 for agents gave the right answers. 12.0.4 was tested against a 12.0.4 server in the same
 way: it connects, exports and recovers from crashes, and only the `field_accesses`
-question above stayed `unknown`.
+question above stayed `unknown`. It also read and exported programs of servers of version 10 and 11.
 
 ## Before you use it with a Ghidra Server
 
-The try-out does not touch your server. Take the Ghidra version that the server
-has, and check the new image with a read that changes nothing. With the
+The try-out does not touch your server. Take a Ghidra that can connect to it:
+
+| Your server | Ghidra for the image |
+|---|---|
+| 12.1 or newer | None. The 12.2 that the image has connects to it |
+| 9.0 to 12.0.4 | 12.0.4, not the older version of the server. SPT needs 12.0 or newer for exports |
+
+Then check the new image with a read that changes nothing. With the
 [login that SPT keeps](ghidra-server.md#where-the-login-is-kept):
 
 ```bash
@@ -84,10 +90,9 @@ docker run --rm --user "$(id -u):60999" -v "spt-ghidra-$(id -u):/run/spt:ro" \
     registry.internal/security-platform/spt-ghidra-reader:ghidra-VERSION repositories
 ```
 
-A Ghidra before 12.2 does not check who the server is unless you give SPT the
-server's certificate, `ca.crt`. With 12.2 that check is always on. If the certificate
-is for another host name, an older Ghidra says `CONNECTION_FAILED` and not
-`CERTIFICATE_NOT_TRUSTED`.
+A Ghidra before 12.2 does not check who issued the server's certificate unless you give SPT
+that certificate, `ca.crt`. With 12.2 that check is always on. A server from before 12.0.3 also needs
+[a certificate that names its host](ghidra-server.md#an-older-server).
 
 After you switched, run the `mcp-servers/setup.py` command that you used before
 once more. The always-running server then starts with the new image. An export

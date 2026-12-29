@@ -19,11 +19,11 @@ for folder in ("common", "commands"):
 import terminal_ui as ui  # noqa: E402
 from result_screen import SCREEN, Live, band, cut, fact, held, host_path, many, note, out, paint, sign, title, took, width  # noqa: E402
 
-from . import gaps, local_batch, trust, verbose_export  # noqa: E402
+from . import batch, earlier, gaps, local_batch, trust, verbose_export  # noqa: E402
 
 NAMES = {"analyze": "Ghidra Analysis", "run-script": "Ghidra Script", "export-verbose": "Ghidra Export"}
 # The lines of a person for the steps of a heartbeat. "close" and "room" belong to the step before them.
-STEPS = {"connect": "Connect to the server", "take": "Read the project", "copy": "Copy the program", "import": "Read the file", "analyze": "Analyze the program",
+STEPS = {"connect": "Connect to the server", "take": "Read the project", "unpack": "Unpack the program", "copy": "Copy the program", "import": "Read the file", "again": "Take up the stopped analysis", "analyze": "Analyze the program",
          "save": "Save the analysis", "script": "Look for missed functions", "open": "Look for missed functions",
          "duplicate": "Repair unfinished functions", "added": "Repair unfinished functions", "switches": "Repair unfinished functions",
          "list": "List what it has", "records": "Write the records", "check": "Check the records",
@@ -42,6 +42,9 @@ FAILED = {"analyze": "ANALYSIS FAILED", "run-script": "SCRIPT FAILED", "export-v
 def wanted() -> bool:
     """Whether a person looks at this command in a terminal that can draw it."""
     return sys.stdout.isatty() and ui.styled(sys.stderr)
+
+
+NO_WHOLE = {"steps_ran": 0, "steps_waiting": 0, "slowest": [], "estimate": None}
 
 
 class GhidraScreen(Live):
@@ -66,7 +69,8 @@ class GhidraScreen(Live):
         if self.fills:
             about = f"{self.what}, only what is missing"
         super().__init__(NAMES[self.task], f"{about}  {sign('dot')}  up to {args.heap_mb or local_batch.default_heap_mb():,} MiB of memory")
-        steps = ["connect", "copy"] if server else ["take", "copy"] if project else ["import", *(() if args.no_analysis else ("analyze", "script", "save"))]
+        packed = self.task == "export-verbose" and args.file and batch.is_packed(args.file)
+        steps = ["connect", "copy"] if server else ["take", "copy"] if project else ["unpack"] if packed else ["import", *(() if args.no_analysis else ("analyze", "script", "save"))]
         if self.fills:
             steps = []
         if self.task == "export-verbose":
@@ -148,7 +152,9 @@ class GhidraScreen(Live):
             elif step["total"] and name in ("take", "copy", "check"):
                 self.whole = f"{step['total']:,} {verbose_export.UNITS.get(name, 'records')}"
             # Not a list comprehension with an `if`: in Python 3.13 a stop inside of one would leave the lock taken.
-            self.progress.below = list(filter(None, (self._detail(step, beat["progress"]), *self._stop(phase, name))))
+            whole = step.get("analysis") if not self.adds else None
+            self.progress.below = list(filter(None, (self._detail(step, beat["progress"]), *self._whole(whole or NO_WHOLE),
+                                                    *self._stop(phase, name, bool(step.get("stopping"))))))
 
     def _begin(self, name: str) -> None:
         plan = self.progress.plan
@@ -191,7 +197,21 @@ class GhidraScreen(Live):
             return text[:1].upper() + text[1:] if name == "room" else text.partition(", ")[2] if isinstance(progress, dict) else ""
         return ""
 
-    def _stop(self, phase: str, step: str) -> list[str]:
+    def _whole(self, whole: dict) -> list[str]:
+        """What is known of the whole analysis, and of the time that it can still take."""
+        lines, before = [], whole["estimate"]
+        if whole["steps_waiting"]:
+            lines.append(f"{many(whole['steps_ran'], 'step')} done, {whole['steps_waiting']} to go. Ghidra can still add some")
+        if slowest := [f"{verbose_export.shown(item['name'])} {took(item['seconds'])}" for item in whole["slowest"][:2] if item["seconds"] >= 5]:
+            lines.append("Slowest so far: " + ", ".join(slowest))
+        if before:
+            which = "An earlier export of this name" if before["same_name"] else f"An export of {verbose_export.shown(before['program'])}, of about the same size,"
+            rest = before["seconds_left"]
+            lines.append(f"{which} took {took(before['seconds'])} for this step. "
+                         + ("This one takes longer, so nobody knows how long" if rest is None else f"By that, {earlier.about(rest)} left"))
+        return lines
+
+    def _stop(self, phase: str, step: str, stopping: bool = False) -> list[str]:
         """What Ctrl+C does now, and when the run ends by itself."""
         args, export = self.args, self.task == "export-verbose"
         if step in ("verdict", "sqlite"):
@@ -215,10 +235,20 @@ class GhidraScreen(Live):
             return ["Ctrl+C stops the copy. The project stays as it is"]
         if phase == "copy":
             return ["Ctrl+C stops the copy. With --resume it starts again"]
+        if stopping:
+            return ["Stopping: Ghidra waits for room on the disk, and then saves what it has" if step == "room" else
+                    "Stopping: Ghidra ends its step and saves what it has",
+                    "Ctrl+C again ends it at once, and loses what is not saved"]
+        if step == "again":
+            return ["Ctrl+C is safe now: the stopped analysis stays as it is, and --resume starts this copy again"]
+        if export and not args.no_analysis and step in ("save", "room"):
+            return ["Ctrl+C is safe now: Ghidra saves this first, and --resume goes on from here"]
         if args.no_analysis or step not in ("import", "analyze"):
             return ["Ctrl+C loses this work"]
         end = f"After {verbose_export.span(limit)} ({'--analysis-timeout' if export else '--timeout'}) it goes on with what it has" if limit else "No time limit"
-        return [end, "Ctrl+C loses this work"]
+        if not export:
+            return [end, "Ctrl+C loses this work"]
+        return [end, "Ctrl+C saves what is done, and --resume goes on with it"]
 
     def missed(self, step: str) -> None:
         """This step failed, and the run goes on without what it makes."""
@@ -464,9 +494,10 @@ class GhidraScreen(Live):
             fact("List", "untrusted_c in manifest.json names all of these functions, with the reasons.")
         if result["analysis_timed_out"]:
             memory = manifest["analysis"].get("cut_by") == "memory"
-            why = "because Java had almost no memory left" if memory else f"after {verbose_export.span(manifest['identity']['analysis_seconds'])}"
+            stopped = manifest["analysis"].get("cut_by") == "stop"
+            why = "because Java had almost no memory left" if memory else "because you stopped it, and exported as it was" if stopped else f"after {verbose_export.span(manifest['identity']['analysis_seconds'])}"
             fact("Note", f"Ghidra's analysis was cut {why}, so functions and types can be missing. "
-                         f"For all of it, start a new export with a higher {'--heap-mb' if memory else '--analysis-timeout'}.")
+                         f"For all of it, start a new export{'' if stopped else ' with a higher ' + ('--heap-mb' if memory else '--analysis-timeout')}.")
         for text in notes:
             fact("Note", text)
         if why := verbose_export.why_kept(result):
@@ -478,7 +509,8 @@ class GhidraScreen(Live):
             fact("More", f"{check['report']} has the whole answer of the check, and check-export shows it function by function.")
         if text := verbose_export.sqlite_note(result):
             fact("SQLite" if result["sqlite"]["state"] == "done" else "Note", text)
-        fact("Next", "Agents can ask about it through the search server, which reads ~/spt-exports.")
+        # The container knows neither whether there is a search server nor which folder it reads.
+        fact("Next", "Agents can ask about it if the folder below is inside the exports folder of your SPT search server.")
 
 
 def _manifest(output: Path) -> dict:

@@ -22,7 +22,9 @@ private, single-writer staging area outside the server settings directory.
 
 ```bash
 set -euo pipefail
-jobs=$(mktemp -d)
+results=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/results
+mkdir -p "$results"
+jobs=$(mktemp -d "$results/ghidra.XXXXXX")
 "${reader[@]}" -v "$jobs:/artifacts:rw,Z" "$image" export \
   --repository Weather --path /products/v1/temperature --revision 4 \
   --output /artifacts/reading-001 > "$jobs/result.json"

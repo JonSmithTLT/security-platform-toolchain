@@ -48,6 +48,7 @@ Offline it exits 20.
 | Code | `status` in the job report | Meaning |
 |------|---------------------|---------|
 | `0` | `ok` or `partial` | Syft wrote the list. |
+| `30` | `partial` | Syft wrote the list, but [not everything could be read](../README.md#what-a-scan-could-not-read). `results/sbom/not-scanned.jsonl` names what is missing. |
 | `20` | `error` | No list. `error.message` says why, and the full output is in `logs/sbom.log`. |
 
 `partial` means that something may be missing, and `gaps` names it: a warning of Syft itself (`TOOL_WARNED`), or
@@ -55,9 +56,12 @@ a `.syft.yaml` in the folder that Syft runs in, normally the target (`SETTINGS_I
 file, and it can leave packages out. The job report has the same code in `data.job.exit_code`. In v0.1.2 the command exited 0
 also when Syft failed.
 
-It also exits 20 when the target folder is empty, as when nothing is mounted, or
-holds a file or folder that the user cannot read, because the list would be
-incomplete. Run it with `--user` as the owner of the files.
+It also exits 20 when the target folder is empty, as when nothing is mounted.
+
+It exits 30 when the folder holds a file or folder that the user cannot read, or
+a package file, such as a `.jar` or a lockfile, that Syft does not understand. The
+list has everything else. Syft does not say when a `.jar` inside another `.jar` is
+damaged, or when a `.jar` has no name and version in it.
 
 - `data.component_count` is in the job report only for `cyclonedx-json`. It counts what is in the list: the packages,
   and also each lock file that Syft read them from.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check the scanners image's run-sbom and its exit codes offline: 0 wrote the
-# package list, 20 did not. Run by .github/ci/qualify-scanners.sh from the
+# package list, 30 wrote it without what it could not read, 20 did not. Run by .github/ci/qualify-scanners.sh from the
 # repository root as a non-root user on a disposable Linux x86-64 Docker host
 # with jq.
 set -euo pipefail
@@ -12,7 +12,7 @@ done
 
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-sbom.XXXXXXXX")
 image=${SCANNERS_IMAGE:?Run .github/ci/qualify-scanners.sh, which builds the image and sets this.}
-trap 'rm -rf -- "$work"' EXIT
+trap 'chmod -R u+rwX -- "$work" 2> /dev/null || true; rm -rf -- "$work"' EXIT
 fail() {
     echo "FAIL: $*" >&2
     exit 1
@@ -61,6 +61,23 @@ grep -qE '^requests +2\.31\.0 +python' "$work/out/syft-table/sbom/sbom.syft-tabl
 printf 'exclude: ["**/requirements.txt"]\n' > "$work/target/.syft.yaml"
 run left-out 0 '.component_count == 0 and [.gaps[].code] == ["SETTINGS_IN_TARGET"]'
 rm "$work/target/.syft.yaml"
+# A folder that nobody can open and a damaged package do not stop the list.
+unreadable="$work/unreadable"
+mkdir -p "$unreadable/locked"
+cp "$work/target/requirements.txt" "$unreadable/"
+printf 'not a package' > "$unreadable/broken.jar"
+chmod 000 "$unreadable/locked"
+run unreadable 30 '.component_count >= 1 and .not_scanned_count == 2' -v "$unreadable:/mnt:ro" -e TARGET_REPO=/mnt
+diff <(printf '%s\n' 'NOT_READABLE locked' 'PACKAGES_NOT_READ broken.jar') \
+    <(jq -r '"\(.code) \(.path)"' "$work/out/unreadable/results/sbom/not-scanned.jsonl") \
+    || fail "unreadable: the list of what was not read is wrong"
+jq -e 'any(.components[]; .name == "requests" and .version == "2.31.0")' \
+    "$work/out/unreadable/sbom/sbom.cyclonedx.json" > /dev/null || fail "unreadable: requests 2.31.0 is not in the list"
+printf 'locked/\n*.jar\n' > "$unreadable/.spt-scan-exclude"
+run left-out-by-list 0 '.component_count >= 1 and .not_scanned_count == 2 and [.gaps[].code] == ["LEFT_OUT"]' \
+    -v "$unreadable:/mnt:ro" -e TARGET_REPO=/mnt
+printf 'requirements.txt\nlocked\nbroken.jar\n' > "$unreadable/.spt-scan-exclude"
+run nothing-left 20 '.reason | test("leaves out everything")' -v "$unreadable:/mnt:ro" -e TARGET_REPO=/mnt
 run empty 20 '.reason | test("target folder is empty")' -e TARGET_REPO=/mnt
 # Offline, an image name cannot be read. The job must say so and leave no list.
 run no-such-target 20 '.reason | test("^syft failed")' -e TARGET_REPO=registry.invalid/none:1

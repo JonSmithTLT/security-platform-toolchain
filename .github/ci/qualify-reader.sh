@@ -439,8 +439,9 @@ if ! "${verbose_run[@]}" "$image" export-verbose /sample/read_twice --output /ar
 fi
 python3.12 "$root/tests/containers/check_read_twice.py" "$work/read_twice.nm" "$work/verbose/read_twice/records/function-00001.jsonl"
 
-# Stop once during analysis, then kill while main is held after some checkpointed records. The
-# last resume must give the same records as the clean export and must not analyze again.
+# Kill once during the analysis, which keeps nothing. Then stop there, which keeps what Ghidra has. The next run goes on with it,
+# and is killed while main is held after some checkpointed records. The last one must give the same records as the clean export
+# and must not analyze again.
 verbose_kill() {
     docker kill "$killed" > /dev/null
     docker wait "$killed" > /dev/null 2>&1 || true
@@ -458,10 +459,16 @@ verbose_wait() {
 killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed)
 # Ghidra creates the project as it starts and saves the program only after analysis.
 verbose_wait test -f "$work/verbose/killed/project/spt-verbose.gpr"
-docker stop "$killed" > /dev/null
+verbose_kill
+jq -e '.state == "analysis" and .parts == [] and .analysis == null' "$work/verbose/killed/checkpoint.json"
+touch "$work/killed-once"
+killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed --resume)
+# The project of the killed run goes away first.
+verbose_wait test "$work/verbose/killed/project/spt-verbose.gpr" -nt "$work/killed-once"
+docker stop -t 120 "$killed" > /dev/null
 docker wait "$killed" > /dev/null 2>&1 || true
 jq -e '.data.phase == "stopped" and .status == "error" and .error.code == "STOPPED"' "$work/verbose/killed/heartbeat.json"
-jq -e '.state == "analysis" and .parts == [] and .analysis == null' "$work/verbose/killed/checkpoint.json"
+jq -e '.state == "analyzed" and .parts == [] and .analysis.cut_by == "stop"' "$work/verbose/killed/checkpoint.json"
 killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed --resume \
     --checkpoint-every 1 --stall-function main)
 verbose_wait jq -e '.current.name == "main"' "$work/verbose/killed/.progress.json"
@@ -473,8 +480,8 @@ if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/killed --resume \
     > "$work/verbose-resumed.json" 2> /dev/null; then
     verbose_failed verbose-resumed killed
 fi
-jq -e '.error == null and .data.runs == 3 and .data.timeouts == 0' "$work/verbose-resumed.json"
-jq -e '[.runs[].analysis != null] == [false, true, false]' "$work/verbose/killed/manifest.json"
+jq -e '.error == null and .data.runs == 4 and .data.timeouts == 0' "$work/verbose-resumed.json"
+jq -e '[.runs[].analysis | if . then .cut_by else "none" end] == ["none", "stop", null, "none"]' "$work/verbose/killed/manifest.json"
 cmp <(cat "$work"/verbose/functions/records/function-*.jsonl) <(cat "$work"/verbose/killed/records/function-*.jsonl)
 
 echo "Checking the research tools on a local project against nm, objdump and the verbose export"
@@ -624,6 +631,46 @@ marks=$({ diff <(names functions) <(names marked) || true; } | sed -n 's/^\([<>]
 <main|IMPORTED|
 >named_by_a_person|USER_DEFINED|The conversion is checked here.
 >named_by_an_agent|AI|" ]] || { echo "Other names or sources than those that were set: $marks" >&2; exit 1; }
+
+echo "Exporting and analyzing the same program from a packed file"
+cat > "$work/scripts/Pack.java" <<'JAVA'
+import ghidra.app.script.GhidraScript;
+import java.io.File;
+public class Pack extends GhidraScript {
+    @Override
+    protected void run() throws Exception {
+        currentProgram.getDomainFile().packFile(new File("/packed/Temperature 1.gzf"), monitor);
+        // As a program that was not imported from a file. The name of this file has a character that Ghidra's names can't have.
+        currentProgram.setExecutableSHA256("unknown");
+        end(true);
+        currentProgram.getDomainFile().save(monitor);
+        currentProgram.getDomainFile().packFile(new File("/packed/no:digest.gzf"), monitor);
+    }
+}
+JAVA
+mkdir -m 700 "$work/packed"
+"${runner[@]}" --user "$operator" -e HOME=/tmp -e JAVA_TOOL_OPTIONS=-Duser.home=/tmp -v "$work/scripts:/scripts:ro,Z" \
+    -v "$work/marked:/project:rw,Z" -v "$work/packed:/packed:rw,Z" --entrypoint /opt/ghidra/support/analyzeHeadless "$image" \
+    /project sample -process temperature -noanalysis -scriptPath /scripts -postScript Pack.java > "$work/packed.log" 2>&1
+[[ -s "$work/packed/no:digest.gzf" ]] || { tail -n 40 "$work/packed.log" >&2; exit 1; }
+if ! "${verbose_run[@]}" -v "$work/packed:/packed:ro,Z" "$image" export-verbose "/packed/Temperature 1.gzf" \
+    --output /artifacts/packed > "$work/verbose-packed.json" 2> /dev/null; then
+    verbose_failed verbose-packed packed
+fi
+jq -e --arg sha "$(sha256sum "$work/input/temperature" | cut -d " " -f 1)" \
+    --arg file "$(sha256sum "$work/packed/Temperature 1.gzf" | cut -d " " -f 1)" '.program.sha256 == $sha
+    and .project == {name: "Temperature 1.gzf", program_path: "/Temperature 1", sha256: $file}' "$work/verbose/packed/manifest.json"
+diff <(cat "$work/verbose/marked/records"/*.jsonl) <(cat "$work/verbose/packed/records"/*.jsonl)
+"${verbose_run[@]}" -v "$work/packed:/packed:ro,Z" "$image" describe "/packed/Temperature 1.gzf" > "$work/described-packed.json"
+jq -e --arg sha "$(sha256sum "$work/input/temperature" | cut -d " " -f 1)" '.data | .name == "temperature" and .sha256 == $sha
+    and .packed.name == "Temperature 1.gzf"' "$work/described-packed.json"
+"${verbose_run[@]}" -v "$work/packed:/packed:ro,Z" "$image" describe "/packed/no:digest.gzf" > "$work/described-packed.json"
+jq -e '.data | .name == "temperature" and .sha256 == null and .packed.name == "no:digest.gzf"' "$work/described-packed.json"
+if ! "${verbose_run[@]}" -v "$work/packed:/packed:ro,Z" "$image" export-verbose "/packed/no:digest.gzf" \
+    --output /artifacts/no-digest > "$work/verbose-no-digest.json" 2> /dev/null; then
+    verbose_failed verbose-no-digest no-digest
+fi
+jq -e '.program.sha256 == null and .project.name == "no:digest.gzf"' "$work/verbose/no-digest/manifest.json"
 
 echo "Checking the tools that trace functions, data and fields against the source of a second program"
 mkdir "$work/settings"

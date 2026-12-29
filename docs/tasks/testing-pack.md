@@ -12,8 +12,9 @@ in `~/spt/docs/tasks/testing-pack.md`.
 
 ## Start here
 
-If you have files of a release page, check and unpack them as that page says, and go on
-with `init` below. Work in the pack's folder. In WSL, copy it to your Linux home folder first,
+If you have the files of a release page, `scripts/spt init` in the source of SPT next to them does all
+of this section. It finds the files, says if part of one is missing, checks and unpacks them, and starts the setup. You can also check
+and unpack them as that page says, and go on with `init` below. Work in the pack's folder. In WSL, copy it to your Linux home folder first,
 because files under `/mnt/c` are slow. First compare what this prints with the
 SHA-256 that you got separately from the pack. If it differs, run nothing from the pack:
 
@@ -52,6 +53,27 @@ colors off, and output to a file is plain text. Without questions, name the jobs
 `ghidra`, `search`, `scan`, `web` or `all`. For `search`, add `--projects` with the
 folder that contains your Git checkouts.
 
+## If your home folder is on a network drive
+
+Docker opens folders as root, and an NFS server usually gives root no access. Then no container can use
+your home folder, although you can. The setup tries this before its examples. If it does not work, it
+says so and asks for another place. Give one on a disk of the machine, or name it at the start:
+
+```bash
+bash spt-pack.sh init --work /scratch/$USER
+```
+
+[SPT's folder](../images/README.md#where-your-files-go) is then there, with the examples, results and exports and the
+servers' settings, and later visits and the commands of the guides use it. The guides and the login of your programs stay in your home
+folder. So do not change `HOME` instead: Claude Code and Codex read their settings from it, and one
+that you start the usual way would not see SPT's servers.
+
+If you did change `HOME` for 1.0, go back to your usual one, and [move to the new pack](#move-to-a-newer-pack) from
+there. It finds the old setup by its servers, which must run.
+
+This does not move your own code. A container cannot use a project in such a home folder
+either, so keep the folder for `--projects` on a disk of the machine too.
+
 ## Move to a newer pack
 
 Run this in the folder of the new pack:
@@ -78,6 +100,11 @@ documents that agents search, the vulnerability data, and the servers' token, po
 Claude Code and Codex. Your own changes to files in `~/spt` stay with the old version. Read what changed for scripts and
 sites of your own in [the guide for moving to 2.0](../../MIGRATING-2.0.md).
 
+**If you set up 1.0 with another `HOME`**, run `upgrade` with your usual one. It says which folder it found. The servers
+go on with their token, ports, index and exports, and the `claude` and `codex` that your shell finds get them. If there are others, it
+names the command for them. Keep the other folder: the servers' settings, the index and your exports stay in it, and
+`spt-version back` needs its `spt` and `spt-pack`.
+
 **Before:** let running jobs end, or stop fuzzing with Ctrl+C. The command does not start while one of SPT's images
 runs a job. A campaign with a `--state-dir` goes on later with `--resume`. AFL++ and libFuzzer do that only while the
 program and the system libraries that it loads are the same. If the new image has newer ones, `--resume` says so, and
@@ -91,7 +118,7 @@ because the old version has to answer the same questions first. If they do not, 
 - If you put [your own Ghidra](ghidra-replace.md) into the image, do that again. The old image stays, with a name
   that begins with `own-` if it had no other one.
 - For clients on Windows, copy the [skills and agents](mcp-servers.md#skills-and-agents-that-come-with-it) again.
-- To scan with the vulnerability data of a newer pack, move `~/grype-db` and `~/spt-pack/vulnerability-data` away and
+- To scan with the vulnerability data of a newer pack, move `grype-db` and `vulnerability-data` in [SPT's folder](../images/README.md#where-your-files-go) away and
   [add the data](#add-the-data-later) again.
 
 If the new pack was made on the same day and from the same commit as the old
@@ -243,7 +270,8 @@ pack later. Then run `check` and `unpack ~/spt-pack` again. Without it:
   needs `osv`.
 - Everything else works, secret scanning and package lists included.
 
-After `unpack`, the data is in `~/spt-pack/vulnerability-data`. Import `grype-db`
+After `unpack`, the data is in `~/spt-pack/vulnerability-data`. The guides look for it as `vulnerability-data` in
+[SPT's folder](../images/README.md#where-your-files-go), so move or link it there. Import `grype-db`
 once, as `docs/tasks/vulnerability-check.md` shows, and mount `osv` at `/osv-db`.
 
 ### Add the data later
@@ -261,7 +289,7 @@ the data of the last good run, so go on only when both end without an error. `fe
 `metadata.json` of each folder says when the data was fetched.
 
 Carry `data-bundles/sources/grype-db` and `data-bundles/sources/osv` to the offline machine, and put
-both in the folder `~/spt-pack/vulnerability-data`. Not in the pack itself: `check`
+both in the folder `vulnerability-data` in [SPT's folder](../images/README.md#where-your-files-go). Not in the pack itself: `check`
 accepts only the files that it was made with. Then this imports the
 Grype database and tries a scan:
 
@@ -269,7 +297,7 @@ Grype database and tries a scan:
 ~/spt/scripts/spt init --for scan
 ```
 
-It keeps a database that is already in `~/grype-db`, so move an old one away first.
+It keeps a database that is already in `grype-db` there, so move an old one away first.
 
 ## What is in the images
 

@@ -419,12 +419,14 @@ def look(index, projects=None, documents=None):
     if documents is not None and (not Path(documents).is_dir() or not known["documents"] and any(
             row["type"] == "documents" for row in collections)):
         lost.append("documents")
+    # What lies in a folder that nobody can look into now is not gone.
+    closed = tuple(f"{row['folder']}/" for row in skipped or ())
     for row in collections:
-        if known.get(row["type"]) and row["collection"] not in kept[row["type"]]:
+        if known.get(row["type"]) and row["collection"] not in kept[row["type"]] and not (row["type"] == "repository" and row["collection"].startswith(closed)):
             search_index.remove(index, row["collection"])
     with _opened(index) as db:
         for number, type_, name in db.execute("SELECT id, type, source FROM job WHERE type != 'program'").fetchall():
-            if known[type_] and name not in kept[type_]:
+            if known[type_] and name not in kept[type_] and not (type_ == "repository" and name.startswith(closed)):
                 db.execute("DELETE FROM job WHERE id = ?", (number,))
     return lost
 

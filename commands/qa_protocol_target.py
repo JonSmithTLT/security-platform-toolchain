@@ -264,6 +264,7 @@ def output_end(container: str, path: Path, *, errors: bool = True) -> str:
     if proc.returncode and not kept:
         return "the engine cannot read this output"
     try:
+        path.touch(mode=0o600)
         path.write_bytes(kept)
     except OSError as exc:
         return f"not kept ({exc.strerror})"
@@ -371,6 +372,7 @@ class Runner:
         self.private = self.artifacts.with_name(self.artifacts.name + ".target")
         self.dir = self.private / handshake.RUNNER_DIR
         self.token = secrets.token_hex(4)
+        self.lock: int | None = None
         self.ids: dict[str, str] = {}
         self.waits: dict[str, subprocess.Popen[bytes]] = {}
         self.volumes: list[str] = []
@@ -409,7 +411,9 @@ class Runner:
         if not self.artifacts.parent.is_dir():
             raise qa_tools.QAToolError("ARTIFACTS_PARENT_MISSING", f"The directory that holds --artifacts-dir does not exist: {given}")
         try:
+            # The engine must get through to the folders in it, also as a user without rights on a network drive.
             self.private.mkdir(mode=0o700)
+            self.private.chmod(0o711)  # mkdir() would take the umask off
         except FileExistsError:
             raise qa_tools.QAToolError("PRIVATE_DIR_EXISTS", f"{self.private} is there already: another command uses it, or one "
                                        "was killed and left what it knew of its target there. Look at it, then delete it") from None
@@ -435,7 +439,7 @@ class Runner:
             qa_protocol._validate_run_args(self.fuzzer)
         self.line = target_line.read(line_words, docker)
         for name in (handshake.RUNNER_DIR, handshake.FUZZER_DIR):
-            (self.private / name).mkdir()
+            (self.private / name).mkdir(mode=0o700)  # also where the folder above gives new files other rights
         if self.args.target_memory_mb:
             (self.dir / handshake.MEMORY_NAME).touch()
         try:
@@ -916,6 +920,9 @@ class Runner:
             said = None
         text = said.read_text(encoding="utf-8", errors="replace") if said is not None and said.is_file() else ""
         if not keep:
+            # A network drive keeps the name of a deleted file that is still open, so its folder would not be empty.
+            if self.lock is not None:
+                os.close(self.lock)
             shutil.rmtree(self.private)
         qa_tools.give_screen()
         if told is not None:

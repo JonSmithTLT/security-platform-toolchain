@@ -72,8 +72,16 @@ STATES = ("<html><body>\n<h1>States</h1>\n<table>\n<tr><th>Code</th><th>State</t
           "</table>\n</body></html>\n")
 
 
+# What the branch topic/louder made of the end of gauge.c, and what nobody committed.
+LOUDER = GAUGE.replace("channel * SENSOR_SCALE", "channel * SENSOR_SCALE + 1") + "\nint louder_report(void)\n{\n    return readSensorValue(4);\n}\n"
+# A project with a folder for each branch. In one of them lies a file with a password that nobody committed.
+VALVE, YARD, PASSWORD = "int valve_open(void)\n{\n    return 1;\n}\n", ["yard/main/valve", "yard/side/valve"], "correct-horse-battery"
+DRAFT = "int readSensorValue(int channel);\nint draft_report(void)\n{\n    return readSensorValue(5);\n}\n"
+
+
 def samples(projects, exports, documents):
-    """Write two repositories, a document and an export that belong together.
+    """Write two repositories, a document and an export that belong together. The repository gauge has a branch, and a file that nobody committed.
+    Two more are checkouts of one project, in a folder for each branch.
 
     Return the commits of the repository meter: the two of its history, and a very large one that is not checked out.
     """
@@ -92,6 +100,19 @@ def samples(projects, exports, documents):
     source_sample.git(gauge, "init", "-q")
     source_sample.git(gauge, "add", "--all")
     source_sample.git(gauge, "commit", "-qm", "gauge")
+    source_sample.git(gauge, "branch", "-M", "main")
+    source_sample.git(gauge, "switch", "-qc", "topic/louder")
+    (gauge / "src/gauge.c").write_text(LOUDER)
+    source_sample.git(gauge, "commit", "-qam", "louder")
+    source_sample.git(gauge, "switch", "-q", "main")
+    (gauge / "src/draft.c").write_text(DRAFT)
+    for name in YARD:
+        (projects / name).mkdir(parents=True)
+        (projects / name / "valve.c").write_text(VALVE)
+        source_sample.git(projects / name, "init", "-q")
+        source_sample.git(projects / name, "add", "--all")
+        source_sample.git(projects / name, "commit", "-qm", "valve")
+    (projects / YARD[1] / ".env").write_text(f"KEY={PASSWORD}\n")
     (documents / "notes.md").write_text(NOTES, encoding="utf-8")
     (documents / "states.html").write_text(STATES, encoding="utf-8")
     return [*commits, source_sample.large(projects / "meter")]
@@ -146,7 +167,9 @@ class Asked:
         known = {"COLLECTION_NOT_WHOLE", "COLLECTION_IN_DOUBT"} | ({"NOT_FOLLOWED", "PATHS_NOT_COMPLETE"} if tool == "trace_source" and "path" in arguments else set())
         if arguments.get("query") == "gitnexus":   # Only a file that is not read has this word.
             known.add("FILES_NOT_READ")
-        assert missing <= known, (tool, arguments, body)
+        if YARD[1] in arguments.values() or tool == "search" and "collection" not in arguments:
+            known.add("SECRETS_LEFT_OUT")
+        assert missing <= known and PASSWORD not in str(body), (tool, arguments, body)
         self.count += 1
         self.used.setdefault(tool, set()).update(_used(arguments))
         return self.answer["data"] if self.answer else body["result"]
@@ -159,6 +182,7 @@ class Asked:
         assert reply.isError and body["status"] == "error" and body["error"]["code"] == code, (tool, arguments, body)
         assert len(body["error"]["message"]) > 20, body
         self.refused.add(tool)
+        return body["error"]
 
     async def complete(self):
         """Fail for anything that the server offers and that was not asked."""
@@ -231,9 +255,9 @@ async def large(find, commit):
 async def source(client, http, commits, url, token):
     """`http` sends a JSON body to a path of the server and returns the answer."""
     ask = Asked(client)
-    await check_health(ask, "spt-source", url, token, {"repositories": 2})
+    await check_health(ask, "spt-source", url, token, {"repositories": 4})
     listed = await ask("list_repositories")
-    assert [row["repository"] for row in listed["repositories"]] == ["gauge", "meter"], listed
+    assert [row["repository"] for row in listed["repositories"]] == ["gauge", "meter", *YARD], listed
     assert listed["repositories"][1]["commit"] == commits[1], listed
 
     async def find(**arguments):
@@ -267,7 +291,8 @@ async def source(client, http, commits, url, token):
     await large_trace(ask, commits[2])
 
     async def trace(**arguments):
-        return await ask("trace_source", **gauge, **arguments)
+        # What is committed, without the draft that calls one of these functions too.
+        return await ask("trace_source", **gauge, **{"commit": "HEAD", **arguments})
 
     def told(site):
         return site["at"], site["function"], site["kind"], site["code"], [(row["text"], row["line"]) for row in site.get("when", ())]
@@ -319,6 +344,39 @@ async def source(client, http, commits, url, token):
     first = await ask("source_history", **following)
     assert [change["commit"] for change in history["changes"] + first["changes"]] == [commits[1], commits[0]], (history, first)
     past = following
+    # A branch by its name, and the files as they are now. Each answer says which one it read, and no other one shows in it.
+    assert {row["branch"] for row in listed["repositories"][0]["branches"]} == {"main", "topic/louder"}, listed
+    main = listed["repositories"][0]["commit"]
+    for commit, name, place, text in (("topic/louder", "louder_report", ("src/gauge.c", 26), "(topic/louder)"),
+                                      ("uncommitted", "draft_report", ("src/draft.c", 2), f"main, with 1 uncommitted file on {main[:12]}")):
+        found, note = await find(**gauge, query="[a-z]+_report\\(void", mode="regex", commit=commit)
+        assert [row[:2] for row in found] == sorted([place, ("src/gauge.c", 19)]) and text in note, (found, note)
+        found = await trace(function="readSensorValue@src/gauge.c", commit=commit)
+        assert sorted(row["function"] for row in found["callers"]) == sorted([name, "station_report"]), found
+    # An agent that was told nothing gets the files in front of it.
+    found, note = await find(**gauge, query="draft_report")
+    assert [row[:2] for row in found] == [("src/draft.c", 2)] and "main, with 1 uncommitted file" in note, note
+    found = await ask("trace_source", **gauge, function="readSensorValue@src/gauge.c")
+    assert (sorted(row["function"] for row in found["callers"]), found["source"]["uncommitted"]) == (["draft_report", "station_report"], 1), found
+    found = await ask("source_history", **gauge, at="src/gauge.c:28", commit="topic/louder")
+    assert [change["title"] for change in found["changes"]] == ["louder"] and found["source"]["ref"] == "refs/heads/topic/louder", found
+    told_ = lambda part: (part["change"], part["name"], part["at"], [caller["function"] for caller in part["callers"]])  # noqa: E731
+    changed, added = ("changed", "readSensorValue", "src/gauge.c:11", ["louder_report", "station_report"]), ("added", "louder_report", "src/gauge.c:26", [])
+    for options in ({"commit": "topic/louder"}, {"commit": "topic/louder", "base": "main", "path": "src/gauge.c", "limit": 1}):
+        found = await ask("list_changes", **gauge, **options)
+        assert found["base"]["commit"] == main and [row["path"] for row in found["files"]] == ["src/gauge.c"], found
+        assert sorted((*told_(part)[:3], sorted(told_(part)[3])) for part in found["parts"]) == [added, changed], found
+        assert ("+    return channel * SENSOR_SCALE + 1;" in found.get("diff", "")) == ("path" in options), found
+    found = await ask("list_changes", **gauge)
+    assert (found["source"]["uncommitted"], found["source"]["on"], [told_(part) for part in found["parts"]]) == (
+        1, main, [("added", "draft_report", "src/draft.c:2", [])]), found
+    found = await ask("list_changes", **gauge, commit="uncommitted", base="topic/louder", limit=1, skip=1)
+    assert found["files"] == [] and found["files_total"] == 1, found
+    # A checkout in folders of its project has their names in its own. What looks like a password stays where it is, and the answer says so.
+    found, note = await find(repository=YARD[1], query="valve_open|KEY", mode="regex")
+    assert [row[:2] for row in found] == [("valve.c", 1)] and note.startswith(YARD[1]) and "1 left out that may hold a password or key" in note, note
+    found = await ask("list_changes", repository=YARD[1])
+    assert found["files"] == [] and [(gap["code"], gap["at"]) for gap in ask.answer["gaps"]] == [("SECRETS_LEFT_OUT", [".env"])], ask.answer
     page = await trace(name="g_stats.lost", limit=1)
     following = ask.answer["next"]
     assert following["commit"] == page["source"]["commit"], following
@@ -333,6 +391,7 @@ async def source(client, http, commits, url, token):
     await ask.refuses("trace_source", "INVALID_ARGUMENTS", **gauge, name="g_stats.lost", at="src/gauge.c:14")
     await ask.refuses("trace_source", "PROGRAM_NOT_FOUND", **gauge, function="send_level", program="programs/run.c")
     await ask.refuses("source_history", "LINE_NOT_FOUND", **gauge, at="src/gauge.c:9000")
+    await ask.refuses("list_changes", "COMMIT_UNAVAILABLE", **gauge, base="topic/quieter")
     await ask.refuses("source_history", "CHANGE_NOT_FOUND", **gauge, change="0" * 40)
     done = await ask.complete()
 
@@ -340,7 +399,7 @@ async def source(client, http, commits, url, token):
     assert await http("/v1/list_repositories", {}) == listed
     assert await http("/v1/trace_source", following) == after
     assert await http("/v1/source_history", past) == first
-    rows, where = [], {**gauge, "query": "lost", "limit": 4}
+    rows, where = [], {**gauge, "query": "lost", "limit": 4, "commit": after["source"]["commit"]}
     for offset in (0, 4):
         page = await http("/v1/search_source", {**where, "offset": offset})
         assert page["total"] == 6 and page["source"] == after["source"] and page["coverage"]["skipped"]["binary"] == 1, page
@@ -352,10 +411,10 @@ async def source(client, http, commits, url, token):
 async def search(client, http, url, token):
     """`http` sends a JSON body to a path of the server and returns the answer."""
     ask = Asked(client)
-    await check_health(ask, "spt-search", url, token, {"collections": 4, "failed": 0, "queued": 0, "indexing": None})
+    await check_health(ask, "spt-search", url, token, {"collections": 6, "failed": 0, "queued": 0, "indexing": None})
     status = await ask("collection_status")
-    names = {row["type"]: row["collection"] for row in status["collections"]}
-    assert len(status["collections"]) == 4 and not status["jobs"], status
+    names = {row["type"]: row["collection"] for row in status["collections"] if row["collection"] not in YARD}
+    assert len(status["collections"]) == 6 and not status["jobs"], status
     lacks = {gap["code"]: set(gap["at"]) for gap in ask.answer["gaps"]}
     assert lacks == {"COLLECTION_NOT_WHOLE": {names["program"]}, "COLLECTION_IN_DOUBT": {"gauge", "meter"}}, ask.answer
 
@@ -367,6 +426,11 @@ async def search(client, http, url, token):
         assert found, (query, arguments)
         return found[0]["kind"], found[0]["name"]
 
+    # What several checkouts of one project have in the same place is one hit.
+    found, gaps = await hits("valve_open"), ask.answer["gaps"]
+    assert [sorted((hit["collection"], *hit["also_in"])) for hit in found] == [YARD], found
+    assert [f"{YARD[1]}/.env"] in [gap["at"] for gap in gaps if gap["code"] == "SECRETS_LEFT_OUT"], gaps
+    assert [hit["collection"] for hit in await hits("valve_open", collection=YARD[1])] == YARD[1:]
     function, report = ("function", "readSensorValue"), ("function", "station_report")
     # Every way to name a function: its name, words of it, the start of it, its address in both spellings, an address inside.
     for query in ("readSensorValue", "sensor value", "readSens*", "0x00101000", "0x101000", "00101000", "0x101010"):
@@ -413,6 +477,20 @@ async def search(client, http, url, token):
     assert not page["hits"] and page["files_not_read"]["files"] == ["meter/.gitignore"], page
     assert [gap["code"] for gap in ask.answer["gaps"]] == ["FILES_NOT_READ"] and ask.answer["status"] == "unknown", ask.answer
 
+    # A branch and the files as they are now, without the other ones. A reference to a record keeps its version.
+    for commit, name, place in (("topic/louder", "louder_report", ("src/gauge.c", 26)), ("uncommitted", "draft_report", ("src/draft.c", 2))):
+        # Without commit it is the files as they are now, whether somebody knows about that or not.
+        assert bool(await hits(name, kind="source_function")) == (commit == "uncommitted"), name
+        found = await ask("search", query="report", kind="source_function", collection="gauge", commit=commit, limit=50)
+        assert {(hit["name"], hit["path"], hit["line"]) for hit in found["hits"]} == {(name, *place), ("station_report", "src/gauge.c", 19)}, found
+        version, = {hit["commit"] for hit in found["hits"]}
+        told, = found["versions"]
+        assert told["commit"] == version and (told["ref"], told.get("uncommitted")) == (
+            ("refs/heads/topic/louder", None) if commit != "uncommitted" else ("refs/heads/main", 1)), found
+        reference, = [hit["evidence"] for hit in found["hits"] if hit["name"] == name]
+        opened = await ask("get_evidence", evidence=reference)
+        assert f"@{version}#" in reference and opened["record"]["text"][0] == f"int {name}(void)", opened
+
     async def links(query, kind):
         """The links of a record, first as search shows them and then in full."""
         hit, = [hit for hit in await hits(query, kind=kind) if hit["name"] == query or kind == "document"][:1]
@@ -458,8 +536,10 @@ async def search(client, http, url, token):
     await ask.refuses("collection_status", "INVALID_ARGUMENTS", collection="gauge")
     await ask.refuses("search", "COLLECTION_UNKNOWN", query="sensor", collection="other")
     await ask.refuses("search", "INVALID_ARGUMENTS", query="sensor", kind="functions")
+    await ask.refuses("search", "VERSION_UNKNOWN", query="sensor", collection="gauge", commit="topic/quieter")
     await ask.refuses("get_evidence", "EVIDENCE_UNKNOWN", evidence=evidence[:-16] + "0" * 16)
-    await ask.refuses("get_evidence", "FIELD_UNKNOWN", evidence=evidence, field="code")
+    wrong = await ask.refuses("get_evidence", "FIELD_UNKNOWN", evidence=evidence, field="code")
+    assert "decompiled.c" in wrong["choices"], wrong
     done = await ask.complete()
 
     # The same questions without MCP, as a dashboard sends them.

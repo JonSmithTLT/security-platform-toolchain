@@ -17,7 +17,7 @@ trace() {
 trace --name g_stats.tcp.drop
 ```
 
-Uncommitted edits are not read. For a submodule, first run
+The always-running server also reads [uncommitted edits](mcp-servers.md#search-a-branch-or-your-edits). The command line reads one commit. For a submodule, first run
 `git submodule update --init --recursive`. It is read at the commit that the
 project pins.
 
@@ -62,7 +62,9 @@ belong to another type with the same field name.
 fit, `complete` is `false`, and those from `main` come first, by different callers. A call with
 `if` is only in builds with that `#if` line, such as one from an optional web interface. If the repository
 has several programs, a path starts in one that the function is linked into. There is no build to ask, so this
-comes from which file defines what the others use, and it can be wrong. A path that would need a file of
+comes from which file defines what the others use, and it can be wrong. A call to a function that is only in assembly
+ends there, also if another file has a `static` C function of that name. A call to a function of the C library does not go to
+the one that a test defines. A path that would need a file of
 another program is left out, and then `complete` is `false`. One through files that no program is known to have,
 such as a plugin, comes last.
 
