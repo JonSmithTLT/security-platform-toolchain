@@ -9,9 +9,12 @@ on:
     paths:
       - .github/workflows/lived-in.yml
       - docs/releases/**
-      - mcp-servers/setup.py
+      - mcp-servers/**
       - scripts/first_run.py
+      - scripts/project_image.py
       - scripts/release_files.py
+      - scripts/spt
+      - scripts/spt-init.sh
       - scripts/testing-pack-receive.sh
       - tests/lived-in/**
 

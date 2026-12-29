@@ -193,7 +193,7 @@ def both_find(machine, name, place, **version):
 def right_place(machine):
     indexed(machine)
     late = [server for server, call in (("spt-source", source("rejected_frames")), ("spt-search", search("rejected_frames")))
-            if "src/ingest/frame" not in machine.ask("claude", [call])[1][0]]
+            if "src/ingest/frame.c" not in machine.ask("claude", [call])[1][0]]
     if late:
         raise Failed(f"{' and '.join(late)}: src/ingest/frame.c is not in the first answer")
     return "src/ingest/frame.c is in the first answer"

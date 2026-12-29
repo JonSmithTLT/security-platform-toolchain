@@ -26,10 +26,12 @@ python3.12 tests/lived-in/visit.py --release RELEASE_FILES --source UNPACKED_SOU
 ```
 
 - `RELEASE_FILES` is a folder with every file of the release page, and `UNPACKED_SOURCE` the unpacked source of the same version.
-- `--keep` leaves the machine running. `--only secrets packages` then repeats only these checks in it, and
+- `--keep` leaves the machine running. The same command with `--only secrets packages` then repeats only these checks in it, and
   `docker exec -it -u mira -e HOME=/home/mira spt-lived-in bash -l` lets you look around.
 - `--vm` makes the machine a virtual one with its own kernel: the home folder is on NFS, SELinux enforces its rules, and systemd
-  starts Docker. It needs `/dev/kvm`, about 60 GB, and 10 minutes more.
+  starts Docker. It needs `/dev/kvm`, about 60 GB, and 10 minutes more. Give it with `--only` too.
+  To look around there, use `docker exec -it spt-lived-in ssh -i /system/boot/key -o StrictHostKeyChecking=no mira@127.0.0.1`.
+- `--show` prints the end of what SPT said after each check that fails.
 - `--home disk` gives an ordinary home folder. `--small` makes a small project, to try the test itself.
 - Behind a proxy that changes certificates, `LIVED_IN_BUILD` takes more options for `docker build`.
 
@@ -38,7 +40,7 @@ The visit goes on after a check that fails: it takes the way around that a perso
 | It says | It means |
 |---|---|
 | `passed` | It works, or SPT said what to do and that helped |
-| `FAILED` | A fault. The exit code is then 1 |
+| `FAILED` | A fault. The exit code is then 1, as when the way around a fault doesn't work |
 | `open` | It fails too, but only a later version promises it |
 | `BROKEN` | The test itself stopped, so nobody knows. The exit code is 1 |
 
