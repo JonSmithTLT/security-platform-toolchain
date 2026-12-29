@@ -63,6 +63,7 @@ MADE_UP = re.compile(r"(?:FUN|SUB|LAB|DAT|thunk_FUN|caseD)_[0-9a-fA-F]+")
 
 EMPTY, FILLED, NOT_APPLICABLE, NOT_KNOWN, FAILED_FIELD, NOT_EXPORTED = STATES = (
     "empty", "filled", "does_not_apply", "null_without_reason", "failed", "not_exported")
+CUT_BY = {"time": "time", "memory": "memory", "stop": "a person who stopped it"}
 SPLIT = {"function": ("decompiled", "comments", "memory"), "global": ("comments",), "string": ("comments",)}
 # Fields that only some records of a kind have, and which.
 _COMPOSITE = ("structure", "union")
@@ -1336,7 +1337,7 @@ def findings(report: dict, absent: int) -> list[dict]:
         add("doubts", name, item["count"], f"{many(item['count'], *BROKEN[name])}.")
     analysis = report["analysis"]
     if analysis["cut_by"]:
-        add("gaps", "analysis_cut", 1, f"Ghidra's analysis was cut short by {analysis['cut_by']}, so anything can be missing.")
+        add("gaps", "analysis_cut", 1, f"Ghidra's analysis was cut short by {CUT_BY[analysis['cut_by']]}, so anything can be missing.")
     if analysis["mode"] == "disabled" or analysis["analyzed"] is False:
         add("gaps", "not_analyzed", 1, "Ghidra did not analyze this program, so most of it is missing.")
     repair = analysis["repair"]

@@ -40,6 +40,7 @@ ANALYZE_HEADLESS = "/opt/ghidra/support/analyzeHeadless"
 CHUNK_SIZE = 1024 * 1024
 # 14 days. Ghidra counts in milliseconds and cannot count further than 24 days.
 MAX_SECONDS = 14 * 24 * 3600
+MAX_FILE_MIB = 1 << 20
 MIN_HEAP_MB, MAX_HEAP_MB = 512, 131072
 # Java memory: half of what this container can use, because a large program needs far more than Ghidra's own 2 GiB.
 # The decompiler runs outside Java and needs some of the rest. Past 31 GiB Java's pointers double in size.
@@ -53,7 +54,7 @@ GRACE_SECONDS = 3600
 def _add_common_args(parser) -> None:
     parser.add_argument("file", type=Path, help="local binary file to analyze")
     parser.add_argument("--output", type=Path, required=True, help="output directory for reports and logs")
-    parser.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024)")
+    parser.add_argument("--max-file-mib", type=int, default=0, help="maximum binary size in MiB, or 0 for no limit (default 0)")
     parser.add_argument("--timeout", "--timeout-seconds", dest="timeout_seconds", metavar="TIME",
                         type=spt_settings.seconds, default=0,
                         help="time limit for the analysis, such as 90m or 12h, 10s to 14d, or 0 for no limit (default 0)")
@@ -93,7 +94,7 @@ def _stage_binary(source_path: Path, target_path: Path, max_file_mib: int) -> st
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > limit:
+                if limit and total > limit:
                     raise batch.BatchError(f"expected a nonempty program of at most {max_file_mib} MiB (--max-file-mib)")
                 digest.update(chunk)
                 target.write(chunk)
@@ -108,7 +109,7 @@ def _stage_binary(source_path: Path, target_path: Path, max_file_mib: int) -> st
     if total == 0:
         with suppress(OSError):
             target_path.unlink(missing_ok=True)
-        raise batch.BatchError(f"expected a nonempty program of at most {max_file_mib} MiB (--max-file-mib)")
+        raise batch.BatchError("expected a nonempty program")
     return digest.hexdigest()
 
 
@@ -405,8 +406,8 @@ def _run_headless(
     from . import verbose_export
 
     local_mcp.ensure_no_server_env()
-    if not (1 <= max_file_mib <= 1024):
-        raise batch.BatchError("--max-file-mib must be between 1 and 1024")
+    if not (0 <= max_file_mib <= MAX_FILE_MIB):
+        raise batch.BatchError(f"--max-file-mib must be between 1 and {MAX_FILE_MIB}, or 0 for no limit")
     if timeout_seconds != 0 and not (10 <= timeout_seconds <= MAX_SECONDS):
         raise batch.BatchError("--timeout must be 0 for no limit, or between 10s and 14d")
     if heap_mb is not None and not (MIN_HEAP_MB <= heap_mb <= MAX_HEAP_MB):

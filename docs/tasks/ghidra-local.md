@@ -62,7 +62,7 @@ analyze it again on top of its names, types and comments, so give `--no-analysis
 its analysis already. `sha256` in the result is then the one of the binary that Ghidra noted at its import, or null, and
 `packed` has the name and the `sha256` of the `.gzf`.
 
-Options: `--max-file-mib` (default `128`, max `1024`), `--timeout`
+Options: `--max-file-mib` (default `0`, no limit), `--timeout`
 (up to `14d`, default `0`: no limit), `--heap-mb`,
 [`--cores`](ghidra-verbose-export.md#cpu-cores) (default `half`),
 `--no-analysis`, `--project-dir` (without it, the project is deleted at the end),

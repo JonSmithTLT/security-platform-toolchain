@@ -351,7 +351,7 @@ def test_analyze_rejects_bad_metadata_and_limits(tmp_path, fake_headless):
     with pytest.raises(batch.BatchError):
         local_batch.execute(_make_args(tmp_path))
     with pytest.raises(batch.BatchError, match="max-file-mib"):
-        local_batch.execute(_make_args(tmp_path, max_file_mib=0))
+        local_batch.execute(_make_args(tmp_path, max_file_mib=-1))
     with pytest.raises(batch.BatchError, match="--timeout"):
         local_batch.execute(_make_args(tmp_path, timeout_seconds=5))
 
