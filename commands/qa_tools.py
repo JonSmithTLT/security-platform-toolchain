@@ -3347,7 +3347,7 @@ def run_fuzz_native(
         **build_facts,
         "duration_seconds": duration,
         "exec_count": exec_count,
-        "engine_details": details,
+        "engine_details": {name: value for name, value in details.items() if name != "few_edges"},  # numbers only
         "engine_options": options.record(),
         "stop_at_crash": stop_at_crash,
         "cores": cores_plan.cores,

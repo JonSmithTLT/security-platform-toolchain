@@ -20,7 +20,7 @@ if str(ROOT / "commands") not in sys.path:
 
 import crash_report  # noqa: E402
 import qa_tools  # noqa: E402
-from test_crash_findings import _cases, _fuzzer, _normalized, job  # noqa: E402, F401 - a fixture
+from test_crash_findings import _cases, _check, _fuzzer, _normalized, job  # noqa: E402, F401 - a fixture
 from test_crash_report import LOGS  # noqa: E402
 from test_qa_tools import _exe  # noqa: E402
 
@@ -412,6 +412,9 @@ def test_a_job_that_gets_nowhere_says_so_in_every_result(tmp_path, job):  # noqa
     assert jobs.beat(out / "heartbeat.json")["few_edges"] is True
     summary = (out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
     assert "almost nowhere" in summary and "9 of about 1,666" in summary
+    campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
+    assert (campaign["engine_details"]["edges_found"], campaign["engine_details"]["edges_total"]) == (9, 1666)
+    assert any("almost nowhere" in text for text in campaign["limitations"])
 
 
 def test_the_table_shows_what_the_engine_knows(capsys):

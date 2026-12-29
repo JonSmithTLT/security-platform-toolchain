@@ -1326,7 +1326,7 @@ def qualify_few_edges(engine: str, image: str, ws: Path, bin_dir: Path, out_root
         text = (out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
         said, beat, large = record["engine_details"], _last_heartbeat(out), size == "large"
         about = f"{name}: {record['exec_count']} runs, {said}"
-        require(said["few_edges"] is large and beat["few_edges"] is large, about)
+        require(beat["few_edges"] is large, about)
         require(1 <= said["edges_found"] < 50 and (said["edges_total"] > 400 if large else said["edges_total"] < 50), about)
         require(("almost nowhere" in text) is large and any("almost nowhere" in item for item in record["limitations"]) is large, about)
         return {"runs": record["exec_count"], "edges": [said["edges_found"], said["edges_total"]]}
