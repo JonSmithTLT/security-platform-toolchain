@@ -246,6 +246,8 @@ public class SptVerboseExport extends HeadlessScript {
     volatile long runWritten;
     // Ghidra 12.2 has this option, and 12.0 does not.
     static final Method MAX_BAD_DATA = maxBadData();
+    // How long each step of the analysis took.
+    Object ranMs;
     // A second copy of the program, in which types can go away. Nobody saves it.
     Program copy;
     final ReentrantLock copyLock = new ReentrantLock();
@@ -295,7 +297,11 @@ public class SptVerboseExport extends HeadlessScript {
             if (next.equals("save")) {
                 waitForRoom();
             }
-            step(next, new TreeMap<>());
+            Map<String, Object> last = new TreeMap<>();
+            if (ranMs != null) {
+                last.put("ran_ms", ranMs);
+            }
+            step(next, last);
             Files.writeString(status, "analyzed " + cut + "\n", StandardCharsets.UTF_8);
             return;
         }
@@ -313,7 +319,7 @@ public class SptVerboseExport extends HeadlessScript {
     /**
      * What Ghidra's own launcher does without -noanalysis, but with a monitor that can say how far it is, and with a
      * time limit that can be longer than 24 days. Returns "true" if the analysis was cut at that limit, "memory" if it was
-     * cut because Java had almost no memory left, and otherwise "false".
+     * cut because Java had almost no memory left, "stop" if a person stopped it, and otherwise "false".
      */
     String analyzeProgram(Consumer<AutoAnalysisManager> start) throws Exception {
         AutoAnalysisManager manager = AutoAnalysisManager.getAnalysisManager(currentProgram);
@@ -335,6 +341,17 @@ public class SptVerboseExport extends HeadlessScript {
             }, limit, TimeUnit.MILLISECONDS);
         }
         clock.scheduleAtFixedRate(() -> step("analyze", watched.look(functions.get())), 0, every, TimeUnit.MILLISECONDS);
+        // A person who stops the run. A signal would end Java at once, and with it hours of work. So the reader deletes this file,
+        // which works on a full disk too.
+        String going = config.getProperty("going", "");
+        if (!going.isEmpty()) {
+            memory.scheduleWithFixedDelay(() -> {
+                if (!watched.isCancelled() && Files.notExists(Path.of(going))) {
+                    cut.compareAndSet("false", "stop");
+                    watched.cancel();
+                }
+            }, 200, 200, TimeUnit.MILLISECONDS);
+        }
         counter.scheduleWithFixedDelay(() -> functions.set(currentProgram.getFunctionManager().getFunctionCount()),
                 every, every, TimeUnit.MILLISECONDS);
         memory.scheduleWithFixedDelay(() -> {
@@ -355,12 +372,14 @@ public class SptVerboseExport extends HeadlessScript {
             clock.awaitTermination(30, TimeUnit.SECONDS);
             counter.awaitTermination(30, TimeUnit.SECONDS);
         }
+        ranMs = watched.look(0).get("ran_ms");
         // In this order, since a cut is noted before it cancels. One can still arrive now.
         boolean cancelled = watched.isCancelled();
         String why = cut.get();
         switch (why) {
             case "memory" -> println("Analysis cut because Java had almost no memory left");
             case "true" -> println("Analysis cut at its time limit");
+            case "stop" -> println("Analysis cut because the run was stopped");
             default -> {
                 if (cancelled) {
                     throw new IllegalStateException("Ghidra ended its analysis early");
@@ -488,8 +507,40 @@ public class SptVerboseExport extends HeadlessScript {
             seen.put("done", known ? done : null);
             seen.put("total", known ? total : null);
             seen.put("functions", functions > 0 ? functions : null);
+            overall(seen, name);
             return seen;
         }
+
+        /** What Ghidra knows of the whole analysis: the steps that have run, with their time, and the ones that wait. More can
+         * still be added, so this is no share of the whole. Another thread works on both lists, so a look can fail. */
+        void overall(Map<String, Object> seen, String name) {
+            try {
+                Map<String, Object> ran = new TreeMap<>();
+                for (Map.Entry<?, ?> entry : new ArrayList<>(((Map<?, ?>) TIMES.get(manager)).entrySet())) {
+                    ran.put((String) entry.getKey(), entry.getValue());
+                }
+                Set<String> waits = new java.util.TreeSet<>();
+                Object queue = QUEUE.get(manager);
+                synchronized (queue) {
+                    for (Object list : ((Map<?, ?>) TREE.get(queue)).values()) {
+                        for (Object item : (Iterable<?>) list) {
+                            waits.add(((Command<?>) item).getName());
+                        }
+                    }
+                }
+                if (name != null) {
+                    waits.remove(name);
+                }
+                seen.put("ran_ms", ran);
+                seen.put("waiting", new ArrayList<>(waits));
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                // Only for people. The analysis goes on without it.
+            }
+        }
+
+        static final Field TIMES = field(AutoAnalysisManager.class, "cumulativeTasks");
+        static final Field QUEUE = field(AutoAnalysisManager.class, "queue");
+        static final Field TREE = QUEUE == null ? null : field(QUEUE.getType(), "tree");
 
         static final Field ACTIVE = field(AutoAnalysisManager.class, "activeTask");
         static final Field TASK = ACTIVE == null ? null : field(ACTIVE.getType(), "task");

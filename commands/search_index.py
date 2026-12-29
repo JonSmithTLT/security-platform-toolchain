@@ -88,7 +88,7 @@ MESSAGES = {
     "VERSION_UNKNOWN": "This checkout has no such branch, tag or commit. list_repositories of spt-source names the newest branches.",
     "VERSION_NOT_INDEXED": "This version is not in the index any more. Search again with commit.",
     "EVIDENCE_UNKNOWN": "The index does not hold this record any more. Search again.",
-    "FIELD_UNKNOWN": "This record has no such field. fields and omitted name the ones it has.",
+    "FIELD_UNKNOWN": "This record has no such field. Give one of the names in choices.",
     "SEARCH_TIMEOUT": "The search took too long. Name a collection, a kind or a field, or use rarer words.",
     "INDEX_UNAVAILABLE": "The index is missing, damaged or cannot be read. If it is damaged, delete its files index.sqlite* and import again. The "
                          "always-running server imports again by itself; its index is in ~/.config/spt-mcp/index unless the setup got another "
@@ -1408,7 +1408,7 @@ def evidence(path, reference, *, field=None, offset=0, brief=False, versions=())
         if isinstance(value, dict) and len(json.dumps(value)) > PAGE_CHARS:
             parts |= {f"{key}.{name}": item for name, item in parts.pop(key).items()}
     if field is not None:
-        require(field in parts, "FIELD_UNKNOWN")
+        require(field in parts, "FIELD_UNKNOWN", choices=[key for key, value in parts.items() if not _blank(value)])
         return {"source": source, **doubt, "record": {field: (page := _page(parts[field], offset))[0]}, "omitted": {},
                 "offset": offset, "next_offset": page[1]}
     require(offset == 0, "INVALID_ARGUMENTS")
