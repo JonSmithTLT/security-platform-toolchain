@@ -62,6 +62,11 @@
       "minimum": 0,
       "description": "How many the list has. Only for cyclonedx-json"
     },
+    "not_scanned_count": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "How many files and folders were not scanned, also those that the project's list leaves out. Each is in not-scanned.jsonl"
+    },
     "sbom_format": {
       "type": "string",
       "description": "The format of the list, from SBOM_FORMAT"

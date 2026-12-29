@@ -510,8 +510,11 @@ def test_an_unreadable_folder_is_not_a_clean_scan(scan, prefix):
     private.mkdir(mode=0)
     proc, job, _, calls = scan(IMAGE_SCAN_TARGET=f"{prefix}{scan.target}")
     private.chmod(0o700)
-    assert proc.returncode == 20 and "1 files or folders" in job["reason"] and "not readable" in job["reason"]
-    assert calls == []
+    assert proc.returncode == 30 and "reason" not in job and calls
+    assert (job["status"], job["finding_count"]) == ("failure", 0)
+    assert [(gap["code"], gap["count"], gap["at"]) for gap in job["gaps"]] == [("NOT_READABLE", 1, ["private"])]
+    assert (scan.out / "results/image-scanner/not-scanned.jsonl").is_file()
+    assert not list((scan.out / "results/image-scanner").glob(".*"))
 
 
 def test_an_unexpected_stop_is_did_not_scan(scan, installed, tmp_path):

@@ -1,6 +1,8 @@
 """Run the secrets wrapper with a stand-in scanner, without a container daemon."""
 
+import gzip
 import io
+import json
 import os
 import re
 import shutil
@@ -31,7 +33,13 @@ for arg in "$@"; do [ "$prev" = --report-path ] && out=$arg; prev=$arg; done
 report=$FAKE_REPORT
 if [ "$1" = git ] && [ -n "${FAKE_REPORT_GIT:-}" ]; then report=$FAKE_REPORT_GIT; fi
 case "$(pwd)" in
-    */probe)
+    */probe/*)
+        for what in "$@"; do :; done
+        case "$what" in
+            .) ;;
+            *node_modules/*) echo "9:00PM DBG skipping file: global allowlist path=$what" >&2; exit 0 ;;
+            *) exit 0 ;;
+        esac
         find * -type d -name node_modules | sed 's/.*/9:00PM DBG skipping directory: global allowlist path=&/' >&2
         find * -type f -name '*.png' | sed 's/.*/9:00PM DBG skipping file: global allowlist path=&/' >&2
         exit "${FAKE_PROBE_RC:-0}"
@@ -40,12 +48,14 @@ case "$(pwd)" in
 esac
 [ "$report" = none ] || printf '%s' "$report" > "$out"
 [ -z "${FAKE_NULS:-}" ] || printf '\000\000' >> "$out"
+if [ "$1" = git ] && [ -n "${FAKE_STDERR_GIT:-}" ]; then FAKE_STDERR=$FAKE_STDERR_GIT; fi
 [ -z "${FAKE_STDERR:-}" ] || echo "$FAKE_STDERR" >&2
 bytes=${FAKE_BYTES:-100}
 if [ "$1" = git ] && [ -n "${FAKE_BYTES_GIT:-}" ]; then bytes=$FAKE_BYTES_GIT; fi
 [ "$bytes" = none ] || echo "9:00PM INF scanned ~$bytes bytes ($bytes) in 1ms" >&2
 exit "${FAKE_RC:-0}"
 """
+EMPTY_ZIP = b"PK\5\6" + b"\0" * 18
 GZIP = b"\x1f\x8b\x08\0"
 HIT = '[{"File":"app.cfg","StartLine":3,"RuleID":"generic-api-key","Secret":"REDACTED","Commit":""}]'
 
@@ -124,14 +134,58 @@ def test_findings_exit_10_and_keep_the_redacted_report(scan):
     ({"SECRETS_MAX_ARCHIVE_DEPTH": "deep"}, "SECRETS_MAX_ARCHIVE_DEPTH"),
     ({"FAKE_BYTES": "none"}, "did not report how much it scanned"),
     ({"FAKE_BYTES": "0"}, "nothing to scan"),
-    ({"FAKE_STDERR": "9:23PM WRN skipping file: permission denied path=private.txt"}, "could not read 1 files"),
-    ({"FAKE_STDERR": '9:34PM WRN skipping directory error="permission denied" path=private'}, "could not read 1 files"),
+    # An error that names no file is not about one file.
+    ({"FAKE_STDERR": "9:05PM ERR could not start"}, "reported an error"),
 ])
 def test_scanner_problems_are_not_a_clean_result(scan, env, reason):
     proc, job, _ = scan(**env)
     assert proc.returncode == 20
     smoke.expect(job, status="error", gitleaks_state="error")
     assert reason in job["reason"]
+
+
+def missing(scan):
+    """What the last scan did not look at, as (code, path, commit)."""
+    lines = (scan.out / "results/secrets/not-scanned.jsonl").read_text(encoding="utf-8").splitlines()
+    return [(row["code"], row["path"], row.get("commit", "")) for row in map(json.loads, lines)]
+
+
+def incomplete(scan, **env):
+    """A scan that finds nothing, but could not look at everything. Return what is missing."""
+    proc, job, _ = scan(**env)
+    assert proc.returncode == 30, proc.stderr
+    smoke.expect(job, status="failure", exit_code=30, finding_count=0, gitleaks_state="ran")
+    assert "reason" not in job
+    rows = missing(scan)
+    assert job["not_scanned_count"] == len(rows) == sum(gap["count"] for gap in job["gaps"])
+    assert {gap["code"] for gap in job["gaps"]} == {code for code, _, _ in rows}
+    assert all(place in proc.stderr for _, place, _ in rows)
+    return rows
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("WRN skipping file: permission denied path=private.txt", ("NOT_READABLE", "private.txt", "")),
+    ('WRN skipping directory error="permission denied" path=private', ("NOT_READABLE", "private", "")),
+    ('WRN skipping error="input/output error" path=bad', ("FILE_NOT_READ", "bad", "")),
+    ("WRN skipping archive: exceeds max archive depth max_archive_depth=4 path=a.zip!b.zip", ("ARCHIVE_TOO_DEEP", "a.zip!b.zip", "")),
+    ('ERR error="could not read file: zip: not a valid zip file" path="big one.zip!a b.txt"', ("ARCHIVE_NOT_READ", "big one.zip!a b.txt", "")),
+    ('ERR could not open archive inner file error="zip: unsupported" path=big.zip', ("ARCHIVE_NOT_READ", "big.zip", "")),
+    ("ERR could not copy archive file path=big.zip", ("ARCHIVE_NOT_READ", "big.zip", "")),
+    ('ERR error="could not read file: flate: corrupt" commit=0123abc path=big.zip!a', ("ARCHIVE_NOT_READ", "big.zip!a", "0123abc")),
+    ('WRN issue reading file error="input/output error"', ("FILE_NOT_READ", "", "")),
+])
+def test_what_gitleaks_skips_is_named_and_does_not_stop_the_scan(scan, line, expected):
+    assert incomplete(scan, FAKE_STDERR="9:23PM " + line) == [expected]
+
+
+def test_a_secret_is_a_finding_also_when_something_was_not_read(scan):
+    proc, job, _ = scan(FAKE_RC="42", FAKE_REPORT=HIT, FAKE_STDERR="9:23PM WRN skipping file: permission denied path=private.txt")
+    assert proc.returncode == 10 and "reason" not in job
+    assert [(gap["code"], gap["count"], gap["at"]) for gap in job["gaps"]] == [("NOT_READABLE", 1, ["private.txt"])]
+    # The next scan does not keep the list.
+    proc, job, _ = scan()
+    assert proc.returncode == 0 and job["gaps"] == []
+    assert not (scan.out / "results/secrets/not-scanned.jsonl").exists()
 
 
 @pytest.mark.parametrize("change,reason", [
@@ -178,7 +232,7 @@ def test_text_files_named_like_archives_are_scanned(scan):
     folder = scan.target / "my app"
     folder.mkdir()
     (folder / "main.browser.ts").write_text("token\n", encoding="utf-8")
-    (scan.target / "real.zip.old").write_bytes(b"PK\3\4\0\0")
+    write_zip(scan.target / "real.zip.old", **{"a.txt": b"x"})
     found = HIT.replace("app.cfg", "0/my app/main-browser.ts")
     proc, job, calls = scan(FAKE_STDERR=BROTLI + '"my app/main.browser.ts"', FAKE_REPORT_PLAIN=found)
     assert proc.returncode == 10, proc.stderr
@@ -196,8 +250,7 @@ def test_text_files_named_like_archives_are_scanned(scan):
 def test_an_archive_that_cannot_be_read_is_not_a_clean_result(scan, path):
     (scan.target / "main.browser.ts").write_text("x\n", encoding="utf-8")
     (scan.target / "real.br").write_bytes(b"\0\1\2")
-    proc, job, _ = scan(FAKE_STDERR=BROTLI + path)
-    assert proc.returncode == 20 and "reported an error" in job["reason"]
+    assert incomplete(scan, FAKE_STDERR=BROTLI + path) == [("ARCHIVE_NOT_READ", path, "")]
 
 
 def test_a_finding_in_a_copy_does_not_replace_others(scan):
@@ -238,7 +291,7 @@ def write_zip(path, **members):
 def test_an_archive_that_gitleaks_does_not_read_to_the_end_is_not_a_clean_result(scan, archive, name, data):
     def write(path):
         if archive.endswith("zip"):
-            write_zip(path, **{"inner.zip": b"PK\3\4\0\0", "log.gz": GZIP, name: data})
+            write_zip(path, **{"inner.zip": EMPTY_ZIP, "log.gz": GZIP, name: data})
         else:
             with tarfile.open(path, "w:gz") as tar:
                 for member, content in (("log.gz", GZIP), (name, data)):
@@ -247,8 +300,7 @@ def test_an_archive_that_gitleaks_does_not_read_to_the_end_is_not_a_clean_result
                     tar.addfile(info, io.BytesIO(content))
 
     write(scan.target / archive)
-    proc, job, _ = scan()
-    assert proc.returncode == 20 and f"{archive}!{name}" in job["reason"]
+    assert incomplete(scan) == [("ARCHIVE_NOT_READ", f"{archive}!{name}", "")]
     proc, _, _ = scan(SECRETS_MAX_ARCHIVE_DEPTH="0")
     assert proc.returncode == 0
     # The policy skips this folder, and gitleaks does not open files with these names.
@@ -270,10 +322,290 @@ def test_members_that_the_policy_skips_do_not_count(scan):
 def test_archives_that_cannot_be_checked_are_named(scan):
     (scan.target / "a.tar.zst").write_bytes(b"\x28\xb5\x2f\xfd\0")
     (scan.target / "damaged.zip").write_bytes(b"PK\3\4\0\0")
-    proc, job, _ = scan()
-    assert proc.returncode == 0 and job["unchecked_archives"] == 2 and jobs.lacks(job) == [("ARCHIVES_NOT_CHECKED", 2)]
-    log = (scan.out / "logs/secrets.log").read_text(encoding="utf-8")
-    assert "a.tar.zst" in log and "damaged.zip" in log
+    assert incomplete(scan) == [("ARCHIVE_NOT_READ", "damaged.zip", ""), ("ARCHIVE_NOT_CHECKED", "a.tar.zst", "")]
+
+
+def packed(name, data):
+    """An archive with one file, by the ending of its name."""
+    place = io.BytesIO()
+    if name.endswith("zip"):
+        write_zip(place, **{"a.txt": data, "inner.zip": data} if data[:2] == b"PK" else {"a.txt": data})
+    else:
+        with tarfile.open(fileobj=place, mode="w:gz" if name.endswith("gz") else "w") as tar:
+            for member in ("a.txt", "b.txt"):
+                info = tarfile.TarInfo(member)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+    return place.getvalue()
+
+
+@pytest.mark.parametrize("name", ["app.zip", "app.tar", "app.tar.gz"])
+def test_an_archive_that_is_cut_off_is_named(scan, name):
+    whole = packed(name, bytes(range(256)) * 20)
+    (scan.target / name).write_bytes(whole)
+    assert scan()[0].returncode == 0
+    (scan.target / name).write_bytes(whole[:len(whole) // 3])
+    assert incomplete(scan) == [("ARCHIVE_NOT_READ", name, "")]
+
+
+@pytest.mark.parametrize("place, value", [(20, 5), (10, 9)], ids=["comment", "count"])
+def test_a_zip_with_a_wrong_end_is_named(scan, place, value):
+    """Python opens these, and gitleaks reads nothing in them without a word."""
+    data = bytearray(packed("a.zip", b"text"))
+    data[data.rindex(b"PK\5\6") + place] = value
+    (scan.target / "a.zip").write_bytes(data)
+    assert incomplete(scan) == [("ARCHIVE_NOT_READ", "a.zip", "")]
+
+
+def tar_header(place=0, value=b""):
+    info = tarfile.TarInfo("a.txt")
+    info.size = 5
+    header = bytearray(info.tobuf(tarfile.GNU_FORMAT))
+    header[place:place + len(value)] = value
+    header[148:156] = b"%06o\0 " % tarfile.calc_chksums(header)[0]
+    return bytes(header)
+
+
+def test_old_and_empty_tar_files_are_no_gap(scan):
+    old = bytearray(tar_header(257, bytes(8)))
+    (scan.target / "old.tar").write_bytes(bytes(old) + b"token".ljust(512, b"\0") + bytes(1024))
+    (scan.target / "empty.tar").write_bytes(bytes(10240))
+    assert scan()[0].returncode == 0
+
+
+def odd_archives():
+    """Python reads all of these without a word. gitleaks does not, or not to the end."""
+    body, end = b"token".ljust(512, b"\0"), bytes(1024)
+    plain = packed("a.zip", b"text")
+    folder, name = bytearray(plain), bytearray(plain)
+    listed = plain.rindex(b"PK\1\2")
+    folder[listed + 38:listed + 42] = (0o040755 << 16).to_bytes(4, "little")
+    folder[listed + 5] = 3
+    name[listed + 47] = 0
+    longer = bytearray(plain)
+    longer[listed + 28] = 200
+    return {
+        "number.tar": tar_header(341, b"\xff") + body + end,
+        "no-end.tar": tar_header() + body,
+        "two.tar": (tar_header() + body + end) * 2,
+        "folder.tar": tar_header(100, b"0040644") + body + end,
+        "two.zip": plain * 2,
+        "folder.zip": bytes(folder),
+        "name.zip": bytes(name),
+        "list.zip": bytes(longer),
+        "none.zip": b"\0\1\2\3" * 50,
+    }
+
+
+@pytest.mark.parametrize("name", odd_archives())
+def test_an_archive_that_python_reads_but_gitleaks_does_not_is_named(scan, name):
+    (scan.target / name).write_bytes(odd_archives()[name])
+    ((code, path, _),) = incomplete(scan)
+    assert (code, path.split("!")[0]) == ("ARCHIVE_NOT_READ", name)
+
+
+def test_a_tar_file_with_a_damaged_header_is_named(scan):
+    whole = bytearray(packed("app.tar", b"x\n"))
+    whole[1024:1100] = b"\7" * 76  # the header of its second file
+    (scan.target / "app.tar").write_bytes(whole)
+    assert incomplete(scan) == [("ARCHIVE_NOT_READ", "app.tar", "")]
+
+
+def test_a_damaged_archive_in_an_archive_is_named_with_the_one_around_it(scan):
+    write_zip(scan.target / "out.zip", **{"in/inner.zip": EMPTY_ZIP})
+    assert scan()[0].returncode == 0
+    write_zip(scan.target / "out.zip", **{"in/inner.zip": b"PK\3\4\0\0"})
+    assert incomplete(scan) == [("ARCHIVE_NOT_READ", "out.zip", ""), ("ARCHIVE_NOT_READ", "out.zip!in/inner.zip", "")]
+    # Deeper than gitleaks goes, it says so itself.
+    assert scan(SECRETS_MAX_ARCHIVE_DEPTH="1")[0].returncode == 0
+
+
+def test_files_with_a_password_are_counted_for_their_archive(scan):
+    path = scan.target / "locked.zip"
+    write_zip(path, **{"a.txt": b"x", "b.txt": b"y", "c.txt": b"z"})
+    data = bytearray(path.read_bytes())
+    for start in [found.start() for found in re.finditer(re.escape(b"PK\1\2"), data)][:2]:
+        data[start + 8] |= 1  # the mark for a password
+    path.write_bytes(data)
+    error = '9:00PM ERR error="could not read file: zip: not a valid zip file" path=locked.zip!a.txt'
+    assert incomplete(scan, FAKE_STDERR=error) == [("ARCHIVE_NOT_READ", "locked.zip", "")]
+    assert "files in it with a password: 2" in (scan.out / "results/secrets/not-scanned.jsonl").read_text(encoding="utf-8")
+
+
+def commit_all(scan, *more):
+    git = ["git", "-C", str(scan.target), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    for step in (["add", "-A"], ["commit", "-qm", "one"], *more):
+        subprocess.run([*git, *step], check=True)
+    return subprocess.run([*git, "rev-list", "--reverse", "--all"], check=True, capture_output=True, text=True).stdout.split()
+
+
+def test_archives_that_only_the_history_has_are_checked(scan):
+    (scan.target / "lib").mkdir()
+    (scan.target / "lib/cut one.zip").write_bytes(b"PK\3\4\0\0")
+    (scan.target / "app.tar.gz.sig").write_bytes(b"\x89\0\1")  # no archive, and gitleaks reads no such file here either
+    (scan.target / "notes.zip.txt").write_text("x\n", encoding="utf-8")
+    (scan.target / "link.zip").symlink_to("lib/cut one.zip")
+    first, _ = commit_all(scan, ["rm", "-q", "-r", "lib", "app.tar.gz.sig", "notes.zip.txt", "link.zip"], ["commit", "-qm", "two"])
+    assert incomplete(scan, FAKE_REPORT_GIT="[]") == [("ARCHIVE_NOT_READ", "lib/cut one.zip", first[:7])]
+
+
+def test_what_the_policy_skips_is_no_gap_in_the_history_either(scan):
+    # The policy of the fake skips images and node_modules.
+    for folder in ("node_modules", "libs"):
+        (scan.target / folder).mkdir()
+        write_zip(scan.target / folder / "lib.zip", a=b"x")
+    commit_all(scan)
+    said = '9:00PM ERR could not open archive inner file error="zip: unsupported compression algorithm" commit=1234567 path='
+    assert scan(FAKE_STDERR=f"{said}node_modules/lib.zip")[0].returncode == 30  # said for the folder
+    line = f"{said}node_modules/lib.zip"
+    assert scan(FAKE_STDERR_GIT=line)[0].returncode == 0
+    assert incomplete(scan, FAKE_STDERR_GIT=line.replace("node_modules", "libs")) == [("ARCHIVE_NOT_READ", "libs/lib.zip", "1234567")]
+
+
+def left_out(scan, *lines, **env):
+    (scan.target / ".spt-scan-exclude").write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    proc, job, _ = scan(**env)
+    return proc.returncode, job, missing(scan) if (scan.out / "results/secrets/not-scanned.jsonl").exists() else []
+
+
+def test_what_the_list_leaves_out_does_not_count_but_is_named(scan):
+    (scan.target / "lib").mkdir()
+    for name in ("lib/cut.zip", "old.zip"):
+        (scan.target / name).write_bytes(b"PK\3\4\0\0")
+    first, _ = commit_all(scan, ["rm", "-q", "old.zip"], ["commit", "-qm", "two"])
+    code, job, rows = left_out(scan, "# Ours", "lib/*.zip", "old.zip")
+    assert code == 0 and jobs.lacks(job) == [("LEFT_OUT", 2)] and [row[:2] for row in rows] == [("LEFT_OUT", "lib/cut.zip"), ("LEFT_OUT", "old.zip")]
+    assert rows[1][2] == first[:7]
+    # The list has the path of an archive that gitleaks opens in the history all the same.
+    said = '9:00PM ERR could not open archive inner file error="zip: unsupported compression algorithm" path='
+    assert left_out(scan, "lib", "old.zip", FAKE_STDERR_GIT=f"{said}old.zip!a.zip")[0] == 0
+    # Something new counts again, and so does everything without the list.
+    assert left_out(scan, "lib", "old.zip", FAKE_STDERR_GIT=f"{said}new.zip")[0] == 30
+    assert left_out(scan, "lib")[0] == 30
+    code, job, _ = left_out(scan, "lib", "old.zip", SCAN_EXCLUDE_FILE="none")
+    assert code == 30 and jobs.lacks(job) == [("ARCHIVE_NOT_READ", 3)]  # one of them also in the history
+
+
+def test_the_list_can_leave_out_the_history(scan):
+    commit_all(scan)
+    code, job, rows = left_out(scan, ".git")
+    assert code == 0 and job["gitleaks_git_state"] == "skipped" and rows == [("LEFT_OUT", ".git", "")]
+
+
+@pytest.mark.parametrize("line, reason", [("a/../b", "Line 1 of .* is 'a/../b'"), ("**", "leaves out everything")])
+def test_a_list_that_cannot_be_used_is_no_clean_result(scan, line, reason):
+    commit_all(scan)
+    code, job, _ = left_out(scan, line)
+    assert code == 20 and re.search(reason, job["reason"]) and ";" not in job["reason"]
+
+
+def test_the_list_is_a_file_that_can_be_read(scan, tmp_path):
+    (scan.target / ".spt-scan-exclude").symlink_to("main.c")
+    assert "is a link" in scan()[1]["reason"]
+    (scan.target / ".spt-scan-exclude").unlink()
+    assert "not a file that can be read" in scan(SCAN_EXCLUDE_FILE=str(tmp_path / "none"))[1]["reason"]
+    (tmp_path / "list").write_text("main.c\n", encoding="utf-8")
+    (scan.target / "b.c").write_text("x\n", encoding="utf-8")
+    assert jobs.lacks(scan(SCAN_EXCLUDE_FILE=str(tmp_path / "list"))[1]) == [("LEFT_OUT", 1)]
+
+
+def test_a_path_can_be_a_file_and_a_folder_in_two_commits(tmp_path):
+    report = archive_names.Report(tmp_path, tmp_path / "work", 4)
+    for path in ("lib.zip", "lib.zip/a.zip", "docs/b.zip", ""):
+        report.missing("ARCHIVE_NOT_READ", [path], "it is damaged")
+    for handle in report.files.values():
+        handle.close()
+    assert kept(tmp_path) == ["lib.zip", "docs/b.zip", ""]
+
+
+def kept(tmp_path):
+    """The rows that stay, for a policy that skips node_modules, s.bin and lib.zip/a.zip. A folder rule names no file in it."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/gitleaks").write_text("""#!/bin/sh
+for what in "$@"; do :; done
+say() { echo "9:00PM DBG skipping $1: global allowlist path=$2" >&2; }
+[ "$what" != . ] || find * -type d -name node_modules -prune -o -type d -name s.bin -prune | while read -r path; do say directory "$path"; done
+[ "$what" != . ] || for path in lib.zip/a.zip; do [ ! -f "$path" ] || say file "$path"; done
+case "$what" in *node_modules/*) say file "$what" ;; esac
+""", encoding="utf-8")
+    (tmp_path / "bin/gitleaks").chmod(0o700)
+    done = subprocess.run([sys.executable, "-I", archive_names.__file__, "kept", tmp_path / "work", "policy"], check=True,
+                          capture_output=True, text=True, env={**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+    return [json.loads(line)["path"] for line in done.stdout.splitlines()]
+
+
+def test_the_policy_counts_only_where_gitleaks_uses_it(tmp_path):
+    report = archive_names.Report(tmp_path, tmp_path / "work", 4)
+    skipped = (["s.bin/a.zip"], ["node_modules/a.zip", "b.zip"], ["a.zip", "node_modules/b.zip"])
+    for parts in (*skipped, ["a.zip", "s.bin/b.zip"], ["a.zip", "in.zip", "node_modules/c.zip"]):
+        report.missing("ARCHIVE_NOT_READ", parts, "it is damaged")
+    for name in ("s.bin/a.zip", "node_modules/a.zip"):
+        report.missing("ARCHIVE_NOT_READ", [name], "it is damaged", commit="1234567")
+    for handle in report.files.values():
+        handle.close()
+    assert kept(tmp_path) == ["a.zip!s.bin/b.zip", "a.zip!in.zip!node_modules/c.zip", "s.bin/a.zip"]
+
+
+def test_a_mark_in_the_name_of_a_folder_does_not_make_it_a_file_that_the_policy_skips(tmp_path):
+    (tmp_path / "history").mkdir()
+    names = ["s.bin/x.zip", "a!node_modules/x.zip", "node_modules/y.zip", "b", "b!node_modules/z.zip"]
+    (tmp_path / "history/outer.txt").write_text("".join(f"{name}\0" for name in names), encoding="utf-8")
+    (tmp_path / "rows").write_text("".join(json.dumps({"code": "ARCHIVE_NOT_READ", "path": path, "why": "x"}) + "\n"
+                                           for path in (names[0], names[1], names[2], f"{names[2]}!in.zip", names[4])), encoding="utf-8")
+    report = archive_names.Report(tmp_path / "rows", tmp_path / "work", 0)
+    archive_names.rows(report)
+    for handle in report.files.values():
+        handle.close()
+    assert kept(tmp_path) == [names[0], names[1], names[4]]
+
+
+def test_a_disk_image_that_starts_with_zeros_is_no_tar_file():
+    data = gzip.compress(bytes(4096) + b"x" * 512)
+    assert not archive_names.holds_tar(data, io.BytesIO(data))
+
+
+@pytest.mark.parametrize("name", ["backup.zip", "backup.gz"])
+def test_a_compressed_tar_file_is_scanned_whatever_its_name(tmp_path, name):
+    target, work = tmp_path / "target", tmp_path / "work"
+    target.mkdir()
+    with tarfile.open(target / name, "w:gz") as archive:
+        archive.add(__file__, "inside.py")
+    report = archive_names.Report(target, work, 4)
+    archive_names.files(report)
+    assert [path.name for path in (work / "plain").rglob("*") if path.is_file()] == [name.replace(".", "-") + ".tar.gz"]
+
+
+def test_attributes_of_the_target_do_not_hide_its_history(scan, tmp_path):
+    (scan.target / ".gitattributes").write_text("* -diff\n", encoding="utf-8")
+    commit_all(scan)
+    (tmp_path / "fake-bin/git").write_text(f"""#!/bin/sh
+echo "${{GIT_ATTR_SOURCE:-none}}" >> {tmp_path}/attributes
+exec {shutil.which("git")} "$@"
+""", encoding="utf-8")
+    (tmp_path / "fake-bin/git").chmod(0o700)
+    assert scan()[0].returncode == 0
+    # The empty tree has no .gitattributes.
+    assert "4b825dc642cb6eb9a060e54bf8d69288fbee4904" in (tmp_path / "attributes").read_text(encoding="utf-8").splitlines()
+
+
+def test_a_file_that_cannot_be_copied_is_named(tmp_path, monkeypatch):
+    target, work = tmp_path / "target", tmp_path / "work"
+    target.mkdir()
+    (target / "main.browser.ts").write_text("x\n", encoding="utf-8")
+
+    def full(_from, to):
+        Path(to).write_bytes(b"x")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(archive_names.shutil, "copyfile", full)
+    report = archive_names.Report(target, work, 4)
+    archive_names.files(report)
+    for handle in report.files.values():
+        handle.close()
+    (row,) = map(json.loads, (work / "archives.jsonl").read_text(encoding="utf-8").splitlines())
+    assert row["path"] == "main.browser.ts" and "No space left on device" in row["why"]
+    assert not list((work / "plain").rglob("*.ts")) and not (work / "copied.txt").read_text(encoding="utf-8")
 
 
 def test_a_link_stops_gitleaks_in_a_tar_file(scan):
@@ -287,16 +619,14 @@ def test_a_link_stops_gitleaks_in_a_tar_file(scan):
     write("latest.zst", "latest.tar", "latest")
     assert scan()[0].returncode == 0
     write("latest", "dist/latest.tar.gz")
-    proc, job, _ = scan()
-    assert proc.returncode == 20 and "app.tar.gz!dist/latest.tar.gz" in job["reason"]
+    assert incomplete(scan) == [("ARCHIVE_NOT_READ", "app.tar.gz!dist/latest.tar.gz", "")]
 
 
 def test_a_zip_file_with_a_program_in_front_is_checked(scan):
     path = scan.target / "setup.zip"
     write_zip(path, **{"notes.zip.txt": b"x\n"})
     path.write_bytes(b"#!/bin/sh\n" + path.read_bytes())
-    proc, job, _ = scan()
-    assert proc.returncode == 20 and "setup.zip!notes.zip.txt" in job["reason"]
+    assert incomplete(scan) == [("ARCHIVE_NOT_READ", "setup.zip!notes.zip.txt", "")]
 
 
 @pytest.mark.parametrize("name,start,expected", [
@@ -405,12 +735,11 @@ def test_unreadable_paths_are_not_a_clean_result(scan, kind):
     locked = private if kind == "folder" else private / "keys.cfg"
     locked.chmod(0)
     try:
-        proc, job, _ = scan()
+        # gitleaks says it too, and it counts once.
+        assert incomplete(scan, FAKE_STDERR="9:23PM WRN skipping: permission denied path=" + str(locked.relative_to(scan.target))) == [
+            ("NOT_READABLE", str(locked.relative_to(scan.target)), "")]
     finally:
         locked.chmod(0o700)
-    assert proc.returncode == 20
-    smoke.expect(job, status="error", gitleaks_state="error", unreadable_paths=1)
-    assert "could not read 1 files or folders" in job["reason"]
 
 
 def test_history_alone_is_enough_to_scan(scan):
@@ -424,14 +753,11 @@ def test_history_alone_is_enough_to_scan(scan):
 
 
 def test_an_error_about_a_misnamed_file_in_history_is_not_a_clean_result(scan):
-    git = ["git", "-C", str(scan.target), "-c", "user.name=t", "-c", "user.email=t@t"]
     (scan.target / "main.browser.ts").write_text("x\n", encoding="utf-8")
-    subprocess.run([*git, "init", "-q"], check=True)
-    subprocess.run([*git, "add", "-A"], check=True)
-    subprocess.run([*git, "commit", "-qm", "one"], check=True)
-    proc, job, _ = scan(FAKE_STDERR=BROTLI + "main.browser.ts")
-    assert proc.returncode == 20 and "gitleaks git reported an error" in job["reason"]
-    assert "gitleaks dir" not in job["reason"]
+    commit_all(scan)
+    # The copy of the file in the folder was scanned, that in the history was not.
+    error = BROTLI.replace("path=", "commit=0123abc path=")
+    assert incomplete(scan, FAKE_STDERR=error + "main.browser.ts") == [("ARCHIVE_NOT_READ", "main.browser.ts", "0123abc")]
 
 
 def test_commit_message_author_and_email_are_blanked(scan):

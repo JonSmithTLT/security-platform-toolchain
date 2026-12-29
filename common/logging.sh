@@ -151,8 +151,8 @@ log_tool_said() {
 # it takes from the folder that it runs in, which is the target in this image. gaps_of NAME LOG
 gaps_of() {
     local name="$1" said count settings
-    # Nothing is missing without a cache folder, as with --read-only, or if GRYPE_FAIL_ON_SEVERITY is reached.
-    said=$(_tool_said "$2" | sed '/WARN unable to get filesystem cache /d; /ERROR discovered vulnerabilities at or above the severity threshold/d' | tr -d '\000-\010\013-\037') || true
+    # What it could not read is in not-scanned.jsonl. Nothing is missing without a cache folder, as with --read-only, or if GRYPE_FAIL_ON_SEVERITY is reached.
+    said=$(_tool_said "$2" | sed '/WARN unable to access path=/d; /WARN unable to get filesystem cache /d; /ERROR discovered vulnerabilities at or above the severity threshold/d' | tr -d '\000-\010\013-\037') || true
     if [[ -n "${said}" ]]; then
         count=$(wc -l <<< "${said}")
         said=$(head -n 3 <<< "${said}" | cut -c 1-300 | paste -sd ';' | sed 's/;/; /g')

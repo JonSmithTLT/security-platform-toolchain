@@ -57,7 +57,9 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `job-report.json` of the scans, the file jobs, the reader's `analyze`, and your own image that calls `emit-job-report` | The facts at the top, `status` `success`, `failure` or `error` | The seven keys, with the facts in `data` as above. A scan with findings has `error` null and exit code 10 |
 | `reason` in the report of a scan | Why it did not scan | `error.message`, with the code `NOT_SCANNED` or `STOPPED` |
 | `warning` in the report of `run-image-scanner` | An old database | The gap `DATA_OLD` |
-| Archives not checked, findings ignored, packages not compared and folders left out by a scan | Only counts or a log line | Also in `gaps` |
+| Findings ignored, packages not compared and folders left out by a scan | Only counts or a log line | Also in `gaps` |
+| `gaps` and `reason` in the report of a scan with exit code 30 | `gaps` at the top, and `reason` | `gaps`, where also `at` names the first places, and `status` `partial`. `error` is null |
+| A file `.spt-scan-exclude` in the scanned folder | Not read | The [list of what to leave out](images/scanners/README.md#leave-files-out-on-purpose), for all four scans. The gap `LEFT_OUT` names it |
 | Warnings of Grype and Syft, settings that they find in the target, and archives that nobody opened | Only in the log | In `gaps`: `TOOL_WARNED`, `SETTINGS_IN_TARGET` and `ARCHIVES_NOT_OPENED` |
 | Standard output of a scan, if it is no terminal | The table of Grype or Syft | The same answer as one line. The table is on standard error and in the log |
 | Standard output of `file_jobs.py` | `status`, `result`, `error` | The seven keys. The paths in `result` or `error` are in `data.files`, and those of `list` and `check` in `data` |
@@ -66,8 +68,8 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `run-secrets`, `run-sbom`, `run-osv-scanner` and `run-image-scanner` with a word after them, such as a mistyped option | It was ignored | Exit code 20 with `INVALID_ARGUMENTS`, and nothing is scanned |
 | The next page of `program_search search` and `evidence` | The question as a word | The question as a word, or as `--query` or `--evidence`, so that `next` can be sent as options |
 | `check_runtime_mounts.py`, `qualify_frontend.py`, `examples/frontend-browser-smoke/run.cjs` and `common/spt_export.py` | `status`, `result`, `error` | The seven keys, and codes in capitals, such as `MISSING_BROWSER` |
-| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 19, `job-output` 9 and `reporting` 6 |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 12, `report-directory` 19, `reporting` 6, and the others 9. `spt update` offers them |
+| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 20, `job-output` 10 and `reporting` 7 |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 12, `report-directory` 20, `job-output` 10, `reporting` 7, and the others 9. `spt update` offers them |
 | What a target prints for one input of a `qa-native replay` | Kept whole | The start and the end, up to 20 MB of each output. The gap `OUTPUT_SHORTENED` says so. `--max-output-mb 0` keeps everything |
 | Files of an export | JSON | The same, and also `export.sqlite` with its checksum. `--no-sqlite` leaves them out |
 

@@ -2,7 +2,7 @@
   "format": "spt.file-jobs/1",
   "roles": {
     "reporting": {
-      "version": 6,
+      "version": 7,
       "title": "Validate a job report with six pinned wheels",
       "requires": {},
       "guide": "docs/tasks/reporting-component.md",
@@ -18,7 +18,7 @@
       ]
     },
     "job-output": {
-      "version": 9,
+      "version": 10,
       "title": "Shared file job support only (select a task to run)",
       "requires": {
         "reporting": 6
@@ -64,7 +64,7 @@
       ]
     },
     "report-directory": {
-      "version": 19,
+      "version": 20,
       "title": "Check a report, a complete job or a smoke fixture",
       "requires": {
         "job-output": 9

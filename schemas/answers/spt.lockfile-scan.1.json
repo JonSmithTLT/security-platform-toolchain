@@ -117,6 +117,11 @@
       "type": "string",
       "description": "The folders of OSV_EXCLUDE, also a gap"
     },
+    "not_scanned_count": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "How many files and folders were not scanned, also those that the project's list leaves out. Each is in not-scanned.jsonl"
+    },
     "results": {
       "type": "object",
       "description": "The same as tool-result.json. Its form is in schemas/tool-result.schema.json"
