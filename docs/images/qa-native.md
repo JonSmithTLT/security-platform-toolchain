@@ -84,11 +84,11 @@ Bugs take hours or days: `--timeout 3d` sets an end, `--cores all` uses all core
 are much faster. [A settings file](../tasks/settings.md) keeps such choices.
 
 ```bash
-spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
-mkdir -p $spt/results/job-1 $spt/results/state
+results=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/results/$(basename "$PWD")
+mkdir -p "$results/job-1" "$results/state"
 docker run --rm -it --network none --user "$(id -u):$(id -g)" -e JOB_ID=job-1 \
-    -v "$PWD:/workspace:ro" -v $spt/results/job-1:/artifacts \
-    -v $spt/results/state:/state \
+    -v "$PWD:/workspace:ro" -v "$results/job-1:/artifacts" \
+    -v "$results/state:/state" \
     registry.internal/security-platform/spt-qa-native:latest \
     fuzz --engine afl --package fuzz-package --corpus seeds \
     --state-dir /state
@@ -103,11 +103,11 @@ add `--resume`. If your program takes options, see
 many different bugs there are, and where. After a fix, pack the new build and replay them:
 
 ```bash
-spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
-mkdir -p $spt/results/replay-1
+results=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/results/$(basename "$PWD")
+mkdir -p "$results/replay-1"
 docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=replay-1 \
-    -v "$PWD:/workspace:ro" -v $spt/results/replay-1:/artifacts \
-    -v $spt/results/job-1:/job:ro \
+    -v "$PWD:/workspace:ro" -v "$results/replay-1:/artifacts" \
+    -v "$results/job-1:/job:ro" \
     registry.internal/security-platform/spt-qa-native:latest \
     replay --package fuzz-package \
     --cases /job/results/fuzzing/evidence/crashes

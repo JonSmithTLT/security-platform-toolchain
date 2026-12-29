@@ -330,6 +330,9 @@ def known_to_a_client():
         with contextlib.suppress(OSError):
             if "spt-source" in path.read_text(encoding="utf-8", errors="replace"):
                 return True
+    # The setup was told of a wrapper, which has a folder of its own.
+    with contextlib.suppress(OSError, ValueError):
+        return bool(json.loads((SERVERS / "clients.json").read_text(encoding="utf-8")))
     return False
 
 

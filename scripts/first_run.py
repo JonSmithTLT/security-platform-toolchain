@@ -461,7 +461,9 @@ def container(image, mount, command):
 
 def refused(folder, image, private=False):
     """Try what every example does: a container of yours reads and writes a file there. Return what went wrong, or None."""
-    if private and not server_settings() and filesystem(existing(folder)).startswith(SHARES):
+    former = servers_home().resolve()
+    here = (former / ".env").is_file() and (stay(former) or former == folder / "servers")
+    if private and not here and filesystem(existing(folder)).startswith(SHARES):
         # SQLite's WAL mode, which lets agents search while the index grows, does not work on one.
         return "The search index does not work on a network drive."
     try:
@@ -890,8 +892,8 @@ def add_data(pack):
 
 def stay(settings):
     """Whether the settings of an earlier setup are where SPT's folder is too, so that they can stay."""
-    usual = [SERVERS.parent] if FOLDER.parent == Path.home() else [FOLDER.parent, FOLDER.parent / ".config"]
-    return (settings / ".env").is_file() and settings.parent in usual
+    usual = [SERVERS.parent] if FOLDER.parent == Path.home().resolve() else [FOLDER.parent, FOLDER.parent / ".config"]
+    return (settings / ".env").is_file() and settings.parent in [place.resolve() for place in usual]
 
 
 def link_servers(settings):
@@ -906,12 +908,16 @@ def link_servers(settings):
 def move_servers():
     """Bring the settings of the servers to SPT's folder, and leave a link for `spt servers` and the next setup."""
     own, former = FOLDER / "servers", servers_home().resolve()
+    if former != SERVERS.resolve():
+        # Before they stop, because a visit that is cut off in between finds them only by this link.
+        link_servers(former)
     if stay(former):
-        if former != SERVERS.resolve():
-            link_servers(former)
         return former
     if former != own:
         if (former / ".env").is_file():
+            size, free = sum(path.stat().st_size for path in former.rglob("*") if path.is_file()), shutil.disk_usage(FOLDER).free
+            if size >= free:
+                raise Problem(f"The servers' settings and index in {former} take {size / 1e9:.1f} GB, and {FOLDER} has only {free / 1e9:.1f} GB free.")
             # Docker names them after their folder, so the old ones would stay and hold the ports.
             # Compose prefers these variables, and could then stop another project.
             run("docker", "compose", "--project-directory", former, "-f", former / "compose.yml", "down",
@@ -927,6 +933,13 @@ def move_servers():
     return own
 
 
+def filled(folder):
+    try:
+        return any(folder.iterdir())
+    except OSError:
+        return False
+
+
 def start_servers(servers):
     """Run the setup of the servers, with what an earlier one was told."""
     old = server_settings()
@@ -934,9 +947,10 @@ def start_servers(servers):
     former = servers_home().resolve()
     for name, part in (("SPT_EXPORTS", "exports"), ("SPT_DOCUMENTS", "documents")):
         folder, before = spt_folder.part(FOLDER, part).resolve(), old.get(name)
-        # A folder that a person chose stays. One that an earlier setup made stays only next to SPT's folder.
+        # A folder that a person chose stays. One that an earlier setup made stays too, if it has files that a container can read.
         made = [place / kind for place in (Path.home(), former.parent) for kind in (spt_folder.EARLIER[part], part)]
-        if not before or Path(before) in made and Path(before) != folder:
+        if not before or Path(before) in made and Path(before) != folder and not (
+                filled(Path(before)) and not container(tag("search"), f"{before}:/check:ro", "ls /check")):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             if before:
                 status("note", f"The servers now read {folder}. Copy what you need there from {before}")
@@ -1064,6 +1078,7 @@ def set_up(chosen, pack, packed, lost, load, build, data, servers, ask_for_work)
                 problems[-1] += f" The image is older than its files in this repository. {renewal([name], pack, packed, lost)}"
     if "search" in chosen and servers["projects"] and image_id(tag("search")):
         heading("STARTING the servers for agents", 4)
+        problem = None
         try:
             if problem := container(tag("search"), f"{servers['projects']}:/check:ro", "ls /check"):
                 raise Problem(problem)

@@ -883,14 +883,20 @@ def test_no_new_index_goes_to_a_network_drive_and_an_old_setup_stays(machine, tm
     """SQLite's WAL mode, which the search servers use, does not work on one."""
     monkeypatch.setattr(first_run, "container", lambda *_: (tmp_path / "ran").touch())
     monkeypatch.setattr(first_run, "filesystem", lambda folder: "nfs4")
-    monkeypatch.setattr(first_run, "server_settings", lambda: {})
     folder = tmp_path / "share/spt-data"
+    monkeypatch.setattr(first_run, "FOLDER", folder)
     assert "network drive" in first_run.refused(folder, "an:image", private=True)
     assert not folder.exists() and not (tmp_path / "ran").exists()
     # The other jobs can use one, and so can a setup that runs there already.
     first_run.refused(folder, "an:image")
     assert (tmp_path / "ran").exists()
-    monkeypatch.setattr(first_run, "server_settings", lambda: {"SPT_EXPORTS": "x"})
+    # Settings that are elsewhere would be moved there.
+    first_run.SERVERS.mkdir(parents=True)
+    (first_run.SERVERS / ".env").touch()
+    assert "network drive" in first_run.refused(folder, "an:image", private=True)
+    (folder / "servers").mkdir()
+    (folder / "servers/.env").touch()
+    monkeypatch.setattr(first_run, "SERVERS", folder / "servers")
     assert "network drive" not in (first_run.refused(folder, "an:image", private=True) or "")
 
 
@@ -916,3 +922,41 @@ def test_servers_that_were_set_up_with_another_home_go_on(machine, tmp_path, mon
     assert len(stopped) == (0 if stays else 1) and all(str(theirs) in command for command in stopped)
     assert commands[-1][commands[-1].index("--home") + 1] == str(home)
     assert commands[-1][commands[-1].index("--exports") + 1] == f"{tmp_path}/disk/new/spt-exports"
+
+
+def test_a_takeover_that_was_cut_off_goes_on_the_next_time(machine, tmp_path, monkeypatch):
+    """The servers are found while they run. After they were stopped, only the link tells where they were."""
+    theirs, listed = tmp_path / "disk/new/.config/spt-mcp", first_run.output
+    theirs.mkdir(parents=True)
+    (tmp_path / "other").mkdir()
+    (theirs / ".env").write_text("SPT_SOURCE_PORT='8901'\n")
+    monkeypatch.setattr(first_run, "output", lambda *command: str(theirs) if command[:2] == ("docker", "ps") else listed(*command))
+    monkeypatch.setattr(first_run, "FOLDER", tmp_path / "other/spt-data")
+    first_run.FOLDER.mkdir()
+    monkeypatch.setattr(first_run, "run", lambda *_, **__: None)
+    with monkeypatch.context() as cut:
+        cut.setattr(first_run.shutil, "copytree", lambda *_, **__: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+        with pytest.raises(OSError):
+            first_run.move_servers()
+        cut.setattr(first_run.shutil, "disk_usage", lambda folder: type("Usage", (), {"free": 5}))
+        with pytest.raises(first_run.Problem, match="free"):
+            first_run.move_servers()
+    monkeypatch.setattr(first_run, "output", lambda *command: "" if command[:2] == ("docker", "ps") else listed(*command))
+    assert first_run.server_settings()["SPT_SOURCE_PORT"] == "8901"
+    assert first_run.move_servers() == first_run.FOLDER / "servers" and first_run.server_settings()["SPT_SOURCE_PORT"] == "8901"
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_exports_of_an_earlier_setup_stay_searchable_from_another_place(machine, tmp_path, monkeypatch, readable):
+    exports = tmp_path / "home/spt-exports"
+    (exports / "program").mkdir(parents=True)
+    first_run.SERVERS.mkdir(parents=True)
+    (first_run.SERVERS / ".env").write_text(f"SPT_EXPORTS='{exports}'\n")
+    commands = []
+    monkeypatch.setattr(first_run, "run", lambda *command, **_: commands.append([str(part) for part in command]))
+    monkeypatch.setattr(first_run, "container", lambda *_: None if readable else "Docker said: permission denied")
+    monkeypatch.setattr(first_run, "FOLDER", tmp_path / "disk/spt-data")
+    first_run.FOLDER.mkdir(parents=True)
+    first_run.start_servers({"projects": "/code", "ghidra": None})
+    given = commands[-1][commands[-1].index("--exports") + 1]
+    assert given == str(exports if readable else first_run.FOLDER / "exports")

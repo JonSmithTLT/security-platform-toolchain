@@ -242,7 +242,8 @@ The command and the module need only Python 3.12 with SQLite, from a checkout.
 They keep an index of their own in `~/.local/share/spt-search`.
 
 ```bash
-python3.12 -m commands.program_search import ~/spt-data/exports/temperature
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+python3.12 -m commands.program_search import $spt/exports/temperature
 python3.12 -m commands.program_search import-files --projects ~/code --documents ~/notes
 python3.12 -m commands.program_search search 'sensor value' --limit 5
 python3.12 -m commands.program_search evidence 'temperature@0123456789ab#0123456789abcdef'

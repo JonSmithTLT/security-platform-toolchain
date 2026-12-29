@@ -81,32 +81,34 @@ folder. After `--` comes the `docker run` line that starts your program:
 
 ```bash
 spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
-mkdir -p $spt/results
+results=$spt/results/$(basename "$PWD")-protocol
+mkdir -p "$results"
 JOB_ID=my-first-job python3.12 commands/qa_protocol_target.py run \
     --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
-    --artifacts-dir $spt/results/job-1 --state-dir $spt/results/state \
+    --artifacts-dir "$results/job-1" --state-dir "$results/state" \
     --workspace $spt/scripts --campaign MY_CAMPAIGN.py \
     --port 9000 \
     -- docker run MY_IMAGE
 ```
 
-Put your script in `$spt/scripts` first. `--port` is where
-your program listens. The job runs until you press Ctrl+C or no case is
+First put your script in `$spt/scripts`. `--port` is where
+your program listens. It runs until you press Ctrl+C or no case is
 left. `--timeout 12h` sets an end, also in
 [a settings file](../tasks/settings.md). For UDP or TLS, add
 `--transport udp` or `--transport tls`. After a crash, your program gets
-a new container. To continue later, use a new `JOB_ID` and
-`--artifacts-dir`, the same `--state-dir`, and `--resume`.
+a new container. To go on, use a new `JOB_ID` and
+`--artifacts-dir`, the same `--state-dir` and `--resume`.
 
 **3. Send the findings again.** This says which are `reproduced`. A job with
 findings ends with this command, filled in:
 
 ```bash
 spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+results=$spt/results/$(basename "$PWD")-protocol
 JOB_ID=my-replay python3.12 commands/qa_protocol_target.py replay \
     --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
-    --from-job $spt/results/job-1 --from-state-dir $spt/results/state \
-    --artifacts-dir $spt/results/replay-1 -- docker run MY_IMAGE
+    --from-job "$results/job-1" --from-state-dir "$results/state" \
+    --artifacts-dir "$results/replay-1" -- docker run MY_IMAGE
 ```
 
 ## Read the result

@@ -66,7 +66,7 @@ A good run ends like this:
 100% tests passed, 0 tests failed out of 2
 ```
 
-The program is in `~/spt-data/examples/native-rocky8/build/debug/example`, and it belongs
+The program is in [SPT's folder](README.md#where-your-files-go), in `examples/native-rocky8/build/debug/example`, and it belongs
 to you.
 
 ## Use it on your own work

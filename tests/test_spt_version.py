@@ -944,3 +944,15 @@ def test_an_index_moves_to_another_disk_whole(tmp_path, monkeypatch, left):
     spt_version.move_index(source, target)
     assert [str(path.relative_to(tmp_path)) for path in sorted(tmp_path.rglob("*"))] == ["a", "b", "b/index", "b/index/sub", "b/index/sub/part"]
     assert (target / "sub/part").read_text() == "new"
+
+
+def test_a_client_behind_a_wrapper_is_updated_too(tmp_path, monkeypatch):
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(spt_version, "HOME", tmp_path)
+    monkeypatch.setattr(spt_version, "SERVERS", tmp_path)
+    assert not spt_version.known_to_a_client()
+    (tmp_path / "clients.json").write_text('{"claude": "/tools/wrapper"}')
+    assert spt_version.known_to_a_client()
+    (tmp_path / "clients.json").write_text("{}")
+    assert not spt_version.known_to_a_client()

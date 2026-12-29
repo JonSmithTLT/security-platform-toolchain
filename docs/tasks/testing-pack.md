@@ -266,7 +266,8 @@ pack later. Then run `check` and `unpack ~/spt-pack` again. Without it:
   needs `osv`.
 - Everything else works, secret scanning and package lists included.
 
-After `unpack`, the data is in `~/spt-pack/vulnerability-data`. Import `grype-db`
+After `unpack`, the data is in `~/spt-pack/vulnerability-data`. After `init`, it is also `vulnerability-data` in
+[SPT's folder](../images/README.md#where-your-files-go), where the guides look for it. Import `grype-db`
 once, as `docs/tasks/vulnerability-check.md` shows, and mount `osv` at `/osv-db`.
 
 ### Add the data later

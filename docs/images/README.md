@@ -36,8 +36,8 @@ that is your home folder. The commands on these pages find it by themselves, bec
 | `examples` | The first run of each page |
 
 To take another place, run `spt init --work PLACE`. An output folder in a command of your own can still be
-any folder. **From an earlier version**, your folders stay where they are, and `spt-data`
-gets links to them. Outside stay the images, which Docker keeps, the login
+any folder. **From an earlier version**, your folders stay where they are. `spt-data` gets links to those in
+the same place, and to the exports and documents that the servers read. Outside stay the images, which Docker keeps, the login
 of your Ghidra Server, and the settings of Claude Code and Codex.
 
 ## When a container can't use your folder
