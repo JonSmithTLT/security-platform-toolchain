@@ -585,7 +585,7 @@ def servers_home():
         found = {Path(line) for line in running.splitlines()
                  if Path(line).name in (SERVERS.name, "servers") and os.access(Path(line) / ".env", os.W_OK)}
         # With a HOME for a trial, the servers of the real one are not to be touched.
-        found -= {account_home() / ".config" / SERVERS.name}
+        found -= {place for place in found if place.resolve() == (account_home() / ".config" / SERVERS.name).resolve()}
         if len(found) == 1:
             return found.pop()
     return SERVERS

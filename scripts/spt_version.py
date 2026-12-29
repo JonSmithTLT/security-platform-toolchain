@@ -348,7 +348,7 @@ def other_home():
     if not homes:
         return None
     account = account_home()
-    if account in homes and not (HOME.exists() and account.samefile(HOME)):
+    if account and account.resolve() in {home.resolve() for home in homes} and not (HOME.exists() and account.samefile(HOME)):
         raise Problem(f"The SPT in use is the one of your home folder {account}, but HOME is {HOME} now. Nothing was changed. To move it, run this "
                       f"with HOME={account}.")
     if len(homes) > 1 or ITEMS["spt"].exists() or not (max(homes) / "spt/mcp-servers/setup.py").is_file():
@@ -448,9 +448,9 @@ def start_servers():
         raise Problem("The servers did not start:\n" + "\n".join(lines[-15:]))
     for line in lines if os.environ.get("WSL_DISTRO_NAME") else [line for line in lines if "NOT set up" in line or "skills and agents" in line]:
         say(f"  {line}")
-    if found := re.search(r"also here, and not set up.*(--(?:claude|codex) \S+)", done.stdout):
+    if found := re.findall(r"also here, and not set up.*(--(?:claude|codex) \S+)", done.stdout):
         say(f"  LOOK AT THIS: there is another Claude Code or Codex. If you start that one, set it up too:\n"
-            f"    {ITEMS['spt']}/scripts/spt init --for search {found[1]}", "33")
+            f"    {ITEMS['spt']}/scripts/spt init --for search {' '.join(found)}", "33")
 
 
 def ask_server(port, tool, arguments):
@@ -574,14 +574,16 @@ def check(version, latest, asked, strict):
 def can_start(version, folder):
     """What the setup of a version needs to start the servers. Without it, nothing may stop."""
     for item, live in ITEMS.items():
-        for path in (DATA / version / item, live):
-            if path.is_symlink() and not path.exists():
-                raise Problem(f"{version} is not whole any more: {path} leads to {os.readlink(path)}, which is gone. Nothing was changed.")
+        path = DATA / version / item if os.path.lexists(DATA / version / item) else live
+        if path.is_symlink() and not path.exists():
+            raise Problem(f"{version} is not whole any more: {path} leads to {os.readlink(path)}, which is gone. Nothing was changed.")
     now = settings()
     if not now:
         return
     known = attempt("grep", "-ohE", "^LAYOUT = [0-9]+", folder / "mcp-servers/spt_folder.py")
-    layout = load_json(own_folder() / ".spt-folder.json", {}).get("layout", 0) if own_folder() else 0
+    layout = 0
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):  # As in mcp-servers/spt_folder.py.
+        layout = int(json.loads((own_folder() / ".spt-folder.json").read_text(encoding="utf-8"))["layout"])
     if known and layout > int(known.split()[-1]):
         raise Problem(f"A newer SPT changed {own_folder()}, and {version} could damage it. Nothing was changed.")
     if not (folder / "mcp-servers/setup.py").is_file():
@@ -1110,6 +1112,10 @@ def upgrade_here(pack, yes, home, taken):
         except Problem as exc:
             raise Problem(f"The servers of {active} do not work now: {exc} Repair or start them first:\n"
                           f"    {shlex.join(setup_command(settings()))}\n{active} is still in use.") from None
+    if home and not FOLDER.exists():
+        # The new exports and results go where Docker can use the disk.
+        write(FOLDER, f"{home / 'spt-data'}\n")
+        taken.append(FOLDER)
     found = images()
     keep_own(active, found)
     now["versions"][active] = as_it_is(active, found, now)
@@ -1119,9 +1125,6 @@ def upgrade_here(pack, yes, home, taken):
     now["active"] = active
     save(now)
     no_jobs(found)
-    if home and not FOLDER.exists():
-        # The new exports and results go where Docker can use the disk.
-        write(FOLDER, f"{home / 'spt-data'}\n")
     # From here on `back` and `finish` need the links.
     taken.clear()
     say(f"\nSWITCHING TO {target}", "1")

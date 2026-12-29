@@ -277,7 +277,7 @@ init() {
             --format '{{.Label "com.docker.compose.project.working_dir"}}' 2> /dev/null | sed -n '/\/\.config\/spt-mcp$/p' || true)
         place=${place%%$'\n'*}
         # With a HOME for a trial, the SPT of the real one is not to be touched.
-        [[ $place != "$(getent passwd "$(id -un)" | cut -d: -f6)/.config/spt-mcp" ]] || place=
+        [[ $place != "$(realpath -m "$(getent passwd "$(id -un)" | cut -d: -f6)/.config/spt-mcp")" ]] || place=
         # Set up with another HOME. Only upgrade keeps a way back to it.
         if [[ $place && -w $place/.env && ! -e $HOME/.config/spt-mcp && ! -e $repository && " $* " != *" --work"* &&
             -f ${place%/.config/spt-mcp}/spt/mcp-servers/setup.py ]]; then

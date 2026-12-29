@@ -1066,8 +1066,9 @@ def test_back_is_refused_when_the_other_folder_is_gone(world, moved):
 
 
 def test_a_home_for_a_trial_does_not_take_the_real_spt(world, moved):
-    done = world.upgrade(HOME=str(moved), ACCOUNT=str(world.home))
-    assert done.returncode == 1 and f"run this with HOME={world.home}" in done.stderr
+    (moved.parent / "link").symlink_to(world.home)
+    done = world.upgrade(HOME=str(moved), ACCOUNT=str(moved.parent / "link"))
+    assert done.returncode == 1 and f"run this with HOME={moved.parent}/link" in done.stderr
     assert not (moved / "spt").exists()
 
 
@@ -1081,3 +1082,7 @@ def test_a_folder_that_a_newer_version_changed_stops_the_way_back_first(world, t
     done = world.run("back")
     assert done.returncode == 1 and "A newer SPT changed" in done.stderr
     assert all(box["running"] for box in world.state()["containers"].values())
+    # A damaged file says nothing.
+    for text in ("{", "[]", '{"layout": null}'):
+        (tmp_path / "spt-data/.spt-folder.json").write_text(text)
+        assert world.run("back").returncode == 0 and world.upgrade().returncode == 0, text

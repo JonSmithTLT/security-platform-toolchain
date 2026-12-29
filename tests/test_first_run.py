@@ -983,5 +983,13 @@ def test_a_home_for_a_trial_does_not_take_the_servers_of_the_real_one(machine, t
     (real / ".env").touch()
     monkeypatch.setattr(first_run, "output", lambda *command: str(real))
     assert first_run.servers_home() == real
-    monkeypatch.setattr(first_run, "account_home", lambda: tmp_path / "real")
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    monkeypatch.setattr(first_run, "account_home", lambda: tmp_path / "link")
+    assert first_run.servers_home() == first_run.SERVERS
+    # A setup of 2.0, whose settings are in SPT's folder.
+    moved = tmp_path / "disk/spt-data/servers"
+    moved.parent.mkdir(parents=True)
+    real.rename(moved)
+    real.symlink_to(moved)
+    monkeypatch.setattr(first_run, "output", lambda *command: str(moved))
     assert first_run.servers_home() == first_run.SERVERS
