@@ -538,8 +538,39 @@ def choose_folder(question, default, check):
             say(f"  {exc}")
 
 
+def choose_clients(setup, args, unattended):
+    """Which Claude Code and Codex get the servers, as far as the person says it. They can have several, or a wrapper."""
+    clients = setup.clients
+    given = {name: clients.checked(name, getattr(args, name)) for name in clients.TITLES if getattr(args, name, None) is not None}
+    if unattended:
+        return given
+    known = clients.kept(SERVERS) | given
+    say("  The Claude Code and Codex that you start get the servers, skills and agents of SPT. It would use these:")
+    for name, title in clients.TITLES.items():
+        program = None
+        try:
+            place = clients.find(name, known.get(name))
+            program = place.program
+            used = f"settings in {place.folder}" if known.get(name) == str(place.folder) else program or "not found"
+        except setup.Failure as exc:
+            used = str(exc)
+        say(f"    {title:<12} {used}")
+        for other in clients.others(name, program):
+            say(f"    {'':<12} also here: {other}")
+    if ask("Do you start one of them with another command, such as a wrapper? [y/N]: ").lower() not in ("y", "yes"):
+        return given
+    for name, title in clients.TITLES.items():
+        while answer := ask(f"Which command starts {title}? Its settings folder works too.\n  [Enter for the one above]: "):
+            try:
+                given[name] = clients.checked(name, answer)
+                break
+            except (OSError, RuntimeError, setup.Failure) as exc:
+                say(f"  {exc}")
+    return given
+
+
 def choose_servers(args, chosen):
-    """What the servers need: the folder with your projects and perhaps your Ghidra Server."""
+    """What the servers need: the folder with your projects, your clients and perhaps your Ghidra Server."""
     setup, old = server_setup(), server_settings()
 
     def given(value, check):
@@ -548,7 +579,7 @@ def choose_servers(args, chosen):
         except (OSError, setup.Failure) as exc:
             raise Problem(str(exc)) from None
 
-    result = {"projects": None, "ghidra": None, "windows": False}
+    result = {"projects": None, "ghidra": None, "windows": False, "clients": {}}
     if args.jobs:
         value = args.projects or old.get("SPT_PROJECTS")
         result["projects"] = given(value, setup.projects_folder) if value else None
@@ -566,6 +597,8 @@ def choose_servers(args, chosen):
         say("  With a login, agents can also read the programs on your Ghidra Server. SPT asks for it when the images are "
             "ready,\n  hides the password while you type, and keeps it out of your files.")
         result["ghidra"] = ask("Do you have a Ghidra Server? [y/N]: ").lower() in ("y", "yes")
+    if result["projects"]:
+        result["clients"] = given(None, lambda _: choose_clients(setup, args, bool(args.jobs)))
     if wsl() and result["projects"]:
         result["windows"] = bool(args.jobs) or ask("Do you use Claude Code or Codex on Windows? [Y/n]: ").lower() != "n"
     return result
@@ -629,6 +662,7 @@ def review(chosen, missing, pack, packed, servers, lost, unattended):
             rows.append(("Agents", f"may read {servers['projects']}"))
             rows.append(("Clients", "Claude Code and Codex get the servers, skills and agents of SPT, where they are "
                          "installed here"))
+            rows += [("", f"{name}: {choice}") for name, choice in servers.get("clients", {}).items()]
             if servers["windows"]:
                 rows.append(("Windows", "the steps for Claude Code and Codex there are shown at the end"))
         else:
@@ -823,6 +857,8 @@ def start_servers(servers):
             command += [option, old[name]]
     if servers["ghidra"]:
         command += ["--ghidra", *([] if servers["ghidra"] is True else [servers["ghidra"]]), "--ghidra-image", ghidra_image()]
+    for name, choice in servers.get("clients", {}).items():
+        command += [f"--{name}", choice]
     # It prints its steps for Windows only in WSL. Here they come at the end, where they are not scrolled away.
     run(*command, env={name: value for name, value in os.environ.items() if name != "WSL_DISTRO_NAME"})
 
@@ -1061,6 +1097,9 @@ def main(argv=None):
     parser.add_argument("--for", dest="jobs", nargs="+", choices=[*JOBS, "all"], metavar="JOB",
                         help=f"set up these jobs without a question: {', '.join(JOBS)} or all")
     parser.add_argument("--projects", metavar="FOLDER", help="for search: the folder that contains your Git checkouts")
+    for name, title in (("claude", "Claude Code"), ("codex", "Codex")):
+        parser.add_argument(f"--{name}", metavar="COMMAND|FOLDER", help=f"for search: the command that starts your {title}, such "
+                            "as a wrapper, or the folder with its settings")
     parser.add_argument("--pack", type=Path, metavar="FOLDER", help="SPT pack to load the images from; without one "
                         "they are built, which needs internet")
     parser.add_argument("--work", metavar="FOLDER", help="where the examples, results and servers keep their files, for a "

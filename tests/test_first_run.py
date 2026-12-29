@@ -295,11 +295,36 @@ def test_every_example_can_run_in_another_folder():
 
 def test_a_mistyped_folder_is_asked_for_again(machine, answers, tmp_path, capfd):
     (tmp_path / "home/code/app/.git").mkdir(parents=True)
-    answers += [str(tmp_path / "gone"), str(tmp_path / "home/code/app"), ""]
+    answers += [str(tmp_path / "gone"), str(tmp_path / "home/code/app"), "", ""]
     servers = first_run.choose_servers(first_run.argparse.Namespace(jobs=None, projects=None), ["search"])
     assert servers["projects"] == tmp_path / "home/code"
     shown = capfd.readouterr().out
     assert "There is no folder" in shown and "is a checkout" in shown
+
+
+def test_the_setup_asks_for_the_command_of_a_wrapper_and_passes_it_on(machine, answers, tmp_path, monkeypatch, capfd):
+    (tmp_path / "home/code/app/.git").mkdir(parents=True)
+    for name in ("claude", "team-claude"):
+        (tmp_path / "tools").mkdir(exist_ok=True)
+        (tmp_path / "tools" / name).write_text("#!/bin/sh\n")
+        (tmp_path / "tools" / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'tools'}:/usr/bin:/bin")
+    options = first_run.argparse.Namespace(jobs=None, projects=None, claude=None, codex=None)
+    answers += ["", "y", "team-cloud", "team-claude", ""]
+    servers = first_run.choose_servers(options, ["search"])
+    shown = capfd.readouterr().out
+    assert f"Claude Code  {tmp_path}/tools/claude\n" in shown and f"also here: {tmp_path}/tools/team-claude\n" in shown
+    assert "There is no command team-cloud" in shown and servers["clients"] == {"claude": "team-claude"} and not answers
+    commands = []
+    monkeypatch.setattr(first_run, "run", lambda *command, **_: commands.append(command))
+    first_run.start_servers(servers)
+    assert commands[0][-2:] == ("--claude", "team-claude")
+    # Without questions, only the options count, and a wrong one is said before the review.
+    options = first_run.argparse.Namespace(jobs=["search"], projects=str(tmp_path / "home/code"), claude=None, codex=None)
+    assert first_run.choose_servers(options, ["search"])["clients"] == {}
+    options.codex = "gone"
+    with pytest.raises(first_run.Problem, match="no command gone"):
+        first_run.choose_servers(options, ["search"])
 
 
 def test_the_vulnerability_data_is_added_only_when_the_pack_has_the_database(machine, pack):
