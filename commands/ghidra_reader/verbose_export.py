@@ -1704,7 +1704,7 @@ def scratch_folder(args, output: Path, size: int | None):
         # and for a copy from a server none in a folder whose name starts with a dot.
         small = here is not None and here < needed and (there is None or there > 2 * here)
         # Nobody gave this container a /tmp. Its files would fill Docker's storage, and a killed container leaves them there.
-        docker = in_docker_storage(base) and not on_share(beside) and (there is None or there >= needed)
+        docker = in_docker_storage(base) and not on_share(beside) and (there is None or there >= min(needed, here or 0))
         if fits and (small or docker):
             base, prefix = beside, _beside(output)
             if small and SCREEN is not None:

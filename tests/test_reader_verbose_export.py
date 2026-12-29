@@ -3671,6 +3671,16 @@ def test_temporary_files_stay_out_of_dockers_storage(env, monkeypatch, docker, s
         assert root.parent == (env.tmp if beside else env.tmp / "scratch")
 
 
+@pytest.mark.parametrize("beside", [True, False])
+def test_a_program_that_is_too_large_for_both_disks_gets_the_one_with_more_room(env, monkeypatch, beside):
+    monkeypatch.setattr(ve, "TEMPORARY", env.tmp / "scratch")
+    monkeypatch.setattr(ve, "in_docker_storage", lambda folder: True)
+    monkeypatch.setattr(ve, "free_space", lambda folder: (50 << 30) if (folder == env.tmp / "scratch") == beside else 90 << 30)
+    given = args(env, scratch_dir=None)
+    with ve.scratch_folder(given, given.output, 4 << 30) as root:
+        assert root.parent == (env.tmp if beside else env.tmp / "scratch")
+
+
 def test_the_folder_of_a_share_is_known_by_its_nearest_mount(monkeypatch):
     mounts = "/dev/sda / xfs rw 0 0\nserver:/home /home nfs4 rw 0 0\n/dev/sdb /home/me/local ext4 rw 0 0\n"
     monkeypatch.setattr(ve.Path, "read_text", lambda path, **_: mounts)
