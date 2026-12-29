@@ -757,7 +757,7 @@ class Progress:
         self.last = 0.0
         self.rows = 0
         self.huge: set[str] = set()  # the huge memory requests that it told
-        self.told_few = False  # whether it said that the campaign gets nowhere
+        self.told_few: bool | None = False  # whether it said that the campaign gets nowhere. None if it got further then
 
     def about(self, title: str, engine: str, *, protocol: bool = False) -> None:
         """What is fuzzed, and with what. The table does not say it again."""
@@ -822,9 +822,12 @@ class Progress:
             if (text := huge_request_text(asked)) not in self.huge:
                 self.huge.add(text)
                 say(f"  {self._time(elapsed)}  {text}")
-        if fields.get("few_edges") and not self.told_few and fields.get("state") == "running":
+        if fields.get("few_edges") and self.told_few is False and fields.get("state") == "running":
             self.told_few = True
             say(f"  {self._time(elapsed)}  {few_edges_text(fields, fields['exec_count'])}. {FEW_EDGES_ADVICE}.")
+        elif self.told_few and fields.get("edges_found", 0) > FEW_EDGES:
+            self.told_few = None
+            say(f"  {self._time(elapsed)}  The fuzzer got further: it has reached {fields['edges_found']:,} edges now.")
         if fields.get("state") == "checking_seeds":
             self.line(elapsed, "checking the inputs of the earlier campaign")
         elif fields.get("state") != "running" or not elapsed or fields.get("saving"):

@@ -175,7 +175,7 @@ def test_bad_requests_never_launch_git(monkeypatch):
     monkeypatch.setattr(source_git, "grep", lambda *args, **kw: pytest.fail("should reject before reading"))
     for key, values in {
         "commit": ("HEAD", "a" * 7, "A" * 40, "--help", None),
-        "repository": ("", "a/b", "x" * 65),
+        "repository": ("", "a//b", "a/../b", "/a", "a/", "a/.b", "a/b/c/d/e", "x" * 65, "a/" + "x" * 65),
         "limit": (0, 21, True, 1.0, "2"),
         "path": ("", "../src", "a/./b", "a//b", "/src", "src/", "a\0", "a" * 1025),
         "query": ("", "a\nb", "a\rb", "x\0", "β" * 129, "\udcff", [], ("a",), ["a", "a"], ["a", ""],

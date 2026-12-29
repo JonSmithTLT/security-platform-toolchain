@@ -24,6 +24,39 @@
         },
         "commit": {
           "type": "string"
+        },
+        "ref": {
+          "type": "string",
+          "description": "The branch or tag that was read"
+        },
+        "uncommitted": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many files differ from the commit that is checked out. commit is then a frozen copy of the files, and no commit of the project"
+        },
+        "on": {
+          "type": "string",
+          "description": "The commit that is checked out, for uncommitted files"
+        },
+        "left_out": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Files that are not in the frozen copy"
+        },
+        "left_out_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edits_not_read": {
+          "type": "string",
+          "description": "Why uncommitted edits are not in the answer"
+        },
+        "secrets_left_out": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "New files that may hold a password or a key"
         }
       }
     },

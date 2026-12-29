@@ -25,6 +25,10 @@ built yet is in [Future Work](FUTURE_WORK.md).
   FFmpeg and PostgreSQL need 13 GB together. With the usual 8 GB they take turns of about 10 minutes, and each is
   read again for its turn:
   [how large a project can be](docs/tasks/source-trace.md#how-large-a-project-can-be).
+- `list_changes` finds the callers of a changed function by its name. Calls through a pointer are missing, and a function
+  with the same name elsewhere counts too. A trace of a branch or of uncommitted work reads the whole project again.
+- Each checkout of a project takes the full space in the search index, also if another one has the same files. That is
+  so for each `git worktree` in the projects folder too. Branches that you only name with `commit` share the files.
 - There is no tracing for other languages, C++ included. Search names with the `search_source` agent tool, follow a
   function with `git log -L`, and compare two commits with the `diff` command
   of the [`source-diff`](docs/tasks/file-diff.md) file job.
@@ -86,7 +90,8 @@ built yet is in [Future Work](FUTURE_WORK.md).
 ## OSV Offline Matching
 
 - `run-osv-scanner` scans offline only, against the OSV database mounted
-  at `/osv-db`. It exits 0 clean, 10 with findings and 20 when it did not scan.
+  at `/osv-db`. It exits 0 clean, 10 with findings, 30 when it could not
+  read everything and 20 when it did not scan.
   See its [README](images/scanners/osv-scanner/README.md).
 - An ecosystem missing from the database gives 20, even when the other
   ecosystems were checked.
@@ -136,6 +141,10 @@ built yet is in [Future Work](FUTURE_WORK.md).
   [Check a build image for fixes offline](docs/tasks/vulnerability-check.md).
 - `run-image-scanner` exits 0 when Grype finds no packages, for example
   in a folder with only source files. It cannot tell that from a clean scan.
+- `run-image-scanner` does not say when Grype cannot understand a package
+  file, such as a damaged `.jar`. `run-sbom` names those, except in other archives.
+- Grype and Syft read a `.grype.yaml` or `.syft.yaml` in the folder that you
+  scan, and it can leave things out. The result then has the gap `SETTINGS_IN_TARGET`.
 - The Grype database must come across once a month. `run-image-scanner`
   warns when it is over 35 days old and does not scan (exit 20) when it is over
   90 days old. The scanners image has no database of its own. The warning is the

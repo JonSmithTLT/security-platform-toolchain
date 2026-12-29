@@ -1321,7 +1321,8 @@ def qualify_few_edges(engine: str, image: str, ws: Path, bin_dir: Path, out_root
         name = f"few-edges-{build}-{size}"
         _compile_in_image(engine, image, ws, bin_dir, compiler, [*options, *(["-DLARGE"] if size == "large" else []), "/workspace/guarded.c"], name)
         out, _, _ = _run_case(name, engine, image, out_root, mounts,
-                              ["fuzz", "--engine", fuzzer, "--target", f"bin/{name}", "--corpus", "seeds", "--cores", "1", "--timeout", "16"], expect_exit=0)
+                              ["fuzz", "--engine", fuzzer, "--target", f"bin/{name}", "--corpus", "seeds", "--cores", "1",
+                               "--max-runs", "12000", "--timeout", "300"], expect_exit=0, timeout=330)  # by runs, because a slow machine needs longer for them
         record = json.loads((out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
         text = (out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
         said, beat, large = record["engine_details"], _last_heartbeat(out), size == "large"
@@ -1335,7 +1336,7 @@ def qualify_few_edges(engine: str, image: str, ws: Path, bin_dir: Path, out_root
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         summary["few_edges"] = {"-".join(case): result for case, result in zip(asked, pool.map(lambda case: campaign(*case), asked))}
     *_, after, _beat = _dashboard("few-edges-dashboard", engine, image, out_root, [
-        "fuzz", "--engine", "afl", "--target", "bin/few-edges-clang-large", "--corpus", "seeds"], stop_after=15, mounts=mounts)
+        "fuzz", "--engine", "afl", "--target", "bin/few-edges-clang-large", "--corpus", "seeds", "--max-runs", "12000"], stop_after=60, mounts=mounts)
     require("almost nowhere" in after, f"few edges: {after[-1500:]}")
 
 

@@ -38,7 +38,64 @@ Without a command the image lists its commands and exits 20.
 |---|---|
 | 0 | Scanned, and nothing found. For `run-sbom`: the list was written. |
 | 10 | Scanned, with findings. `run-sbom` never gives 10. |
+| 30 | Finished, and nothing found, but [not everything could be scanned](#what-a-scan-could-not-read). |
 | 20 | Did not scan. `error.message` in the job report says why. So does a scan that gets an option: it takes settings only, with `-e NAME=value`. |
+
+## What a scan could not read
+
+A file or folder that a check can't read does not stop it. It scans the rest and
+names what is missing: a zip with a password, a damaged archive, a folder of
+another user, a package file that it doesn't understand. There is nothing to
+switch on.
+
+- The last lines name the first 20. `not-scanned.jsonl` names all of them, one
+  per line, with `path`, `why` and `code`, and with `commit` for a file in the git
+  history.
+- `gaps` in `job-report.json` has the same in short: each `code` with its count and first places.
+- With findings the exit code is still 10. So look at `gaps` there too.
+- Exit code 30 means that nothing was found in what was scanned.
+
+To see the list of a secret scan:
+
+```bash
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+jq -r '"\(.path): \(.why)"' $spt/results/secrets/results/secrets/not-scanned.jsonl
+```
+
+| `code` | What it is | What helps |
+|---|---|---|
+| `NOT_READABLE` | A file or folder that your user can't open | Run `sudo chown` on it, or remove it if it is left over |
+| `ARCHIVE_NOT_READ` | A damaged archive, or one with a password | Unpack it and scan the folder |
+| `ARCHIVE_NOT_CHECKED` | A kind of archive that the check can't verify, such as `.7z` | The same |
+| `ARCHIVE_TOO_DEEP` | An archive in an archive, deeper than the limit | Raise `SECRETS_MAX_ARCHIVE_DEPTH` |
+| `FILE_NOT_READ` | A file that the tool gave up on | Look at `why` |
+| `PACKAGES_NOT_READ` | A lockfile, `.jar` or other package file that isn't understood | Repair it, or list its packages by hand |
+| `LEFT_OUT` | What your own list leaves out | See below |
+
+A check that could read nothing at all exits 20.
+
+### Leave files out on purpose
+
+Write a file `.spt-scan-exclude` at the top of the folder that you scan, for example
+to pass with a zip that can't be read:
+
+```text
+# Built by the vendor. We checked it by hand
+lib/vendor/tools.zip
+third_party/
+**/*.pdb
+```
+
+- Each line is a path from the top of the folder. `*` and `?` stand for characters in a
+  name, `**/` for any folders. A folder is left out with all that is in it.
+- All four checks use the list, and so does the scan of the git history.
+- The result still names what was left out, and by which line, as `LEFT_OUT`. If nothing
+  else is missing and nothing is found, the exit code is 0. A new file that can't be read
+  gives 30 again.
+- To use a list from another place, mount it and set `-e SCAN_EXCLUDE_FILE=/list`. For
+  code that you don't trust, set `SCAN_EXCLUDE_FILE=none`: then its own list is not used.
+- A line can't have `!` or `\`. For the secret scan, a name ends at a `!`: `conf` also
+  leaves out `conf!old`, and says so.
 
 ## Vulnerability data
 

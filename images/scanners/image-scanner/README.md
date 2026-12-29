@@ -51,6 +51,7 @@ gives the commands.
 |------|---------------------|---------|
 | `0` | `ok` or `partial` | Scanned; no matches |
 | `10` | `ok` or `partial` | Scanned; at least one match. `finding_count` says how many. |
+| `30` | `partial` | Scanned; nothing found, but [not everything could be scanned](../README.md#what-a-scan-could-not-read). `gaps` says what. |
 | `20` | `error` | Did not scan. `error.message` says why. |
 
 `partial` means that something may be missing, and `gaps` names it: a database over the warning limit
@@ -66,9 +67,15 @@ read `data.results.summary` and `data.results.fixable`, or run Grype directly wi
 [guide](../../../docs/tasks/vulnerability-check.md#run-the-check) does.
 `GRYPE_FAIL_ON_SEVERITY` does not change the exit code or the status.
 
-An empty target folder, as when nothing is mounted, gives 20. So does a folder
-that holds a file or folder the user cannot read: run with `--user` as the owner
-of the files.
+An empty target folder, as when nothing is mounted, gives 20.
+
+A file or folder that the user cannot read does not stop the scan. The result
+names it, and the exit code is 10 with findings and 30 without. Grype does not
+say when it cannot understand a package file, such as a damaged `.jar`. `run-sbom`
+names those, except in other archives.
+
+Grype reads a `.grype.yaml` in the folder that you scan, and it can leave out matches.
+Review it before you accept a clean result.
 
 A target in which Grype finds no packages gives 0, for example files with static
 libraries only. Grype reports no matches, and the wrapper
@@ -100,7 +107,8 @@ The `data` of every job report names the database, once its date could be read, 
 | `grype_db_schema` | `v6.1.11` | The database schema |
 | `grype_db_checksum` | `xxh64:31d98b27c9394067` | The checksum Grype recorded when it imported the database. The wrapper does not check it again. |
 | `grype_db_archive_sha256` | `62f8dd...` | The sha256 of the archive it came from, when it was imported with `import-grype-db` |
-| `job.exit_code` | `10` | The wrapper's exit code: 0, 10 or 20 |
+| `job.exit_code` | `10` | The wrapper's exit code: 0, 10, 20 or 30 |
+| `not_scanned_count` | | Only when something [was not scanned](../README.md#what-a-scan-could-not-read). `gaps` of the answer says what |
 | `finding_count`, `fixable_count` | `976`, `0` | All matches, and those with a fix. Only when Grype scanned. |
 
 `results` (also in `results/image-scanner/tool-result.json`) holds the same

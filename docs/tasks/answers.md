@@ -124,6 +124,7 @@ the seven keys. The tests check the real answers against them.
 | `spt.source-search/1` | `/v1/search_source`, `source_search` |
 | `spt.source-trace/1` | `trace_source`, `/v1/trace_source`, `source_trace` |
 | `spt.source-history/1` | `source_history`, `/v1/source_history` and the command of that name |
+| `spt.source-changes/1` | `list_changes`, `/v1/list_changes` |
 | `spt.repositories/1` | `list_repositories`, `/v1/list_repositories` |
 | `spt.ghidra-TOOL/1`, such as `spt.ghidra-find-function/1` | Each tool of `spt-ghidra` and `/v1/TOOL` |
 | `spt.program-export/1`, `spt.export-check/1` | `export-verbose`, `check-export` |

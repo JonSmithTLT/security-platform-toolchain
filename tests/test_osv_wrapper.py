@@ -237,8 +237,7 @@ NPM_MISSING = ("could not load db for npm ecosystem: unable to fetch OSV databas
     ({"FAKE_RC": "127"}, "failed with exit code 127"),
     ({"FAKE_RC": "1", "FAKE_REPORT": VULN, "FAKE_STDERR": NPM_MISSING}, "no usable data for: npm"),
     ({"FAKE_RC": "127", "FAKE_STDERR": NPM_MISSING}, "no usable data for: npm"),
-    ({"FAKE_STDERR": "Error running python/requirements extractor: a/requirements.txt: permission denied"},
-     "reported an error: Error running python/requirements extractor"),
+    ({"FAKE_STDERR": "Error running some/other enricher: bad"}, "reported an error: Error running some/other enricher"),
     ({"FAKE_REPORT": "none"}, "wrote no report"),
     ({"FAKE_REPORT": "{}"}, "unreadable report"),
     ({"FAKE_REPORT": "not json"}, "unreadable report"),
@@ -247,9 +246,6 @@ NPM_MISSING = ("could not load db for npm ecosystem: unable to fetch OSV databas
     ({"FAKE_PACKAGES": "none"}, "did not report how many packages"),
     ({"FAKE_PACKAGES": "0"}, "no packages to check"),
     ({"FAKE_FILTERED": "1", "FAKE_NOT_LOADED": "1"}, "can be compared with the database (1 found)"),
-    ({"FAKE_STDERR": "fserr (non-permission error): open target/x: invalid argument"}, "skipped a folder that it could not open"),
-    ({"FAKE_STDERR": "Error running javascript/packagelockjson extractor: could not load db for/package-lock.json: bad"},
-     "osv-scanner reported an error: Error running javascript"),
     ({"FAKE_FILTERED": "3"}, "can be compared with the database (1 found)"),
     ({"FAKE_FILTERED": "1"}, "can be compared with the database (1 found)"),
     ({"FAKE_PACKAGES": "3", "FAKE_NOT_LOADED": "1"}, "can be compared with the database (3 found)"),
@@ -260,6 +256,34 @@ def test_scanner_problems_are_not_a_clean_result(scan, env, reason):
     smoke.expect(job, status="error")
     assert reason in job["reason"]
     assert "results" not in job and not (scan.out / "results/osv-scanner/tool-result.json").exists()
+
+
+def missing(scan):
+    lines = (scan.out / "results/osv-scanner/not-scanned.jsonl").read_text(encoding="utf-8").splitlines()
+    return [(row["code"], row["path"], row["why"]) for row in map(json.loads, lines)]
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("Error running python/requirements extractor: {}/a/requirements.txt: Open({}/a/requirements.txt): open {}/a/requirements.txt: permission denied",
+     ("NOT_READABLE", "a/requirements.txt", "this user cannot read")),
+    ("Error running go/gomod extractor: {}/go.mod: could not extract: {}/go.mod:1: unknown directive: mod",
+     ("PACKAGES_NOT_READ", "go.mod", "could not read or understand it")),
+    # A name can look like another message.
+    ("Error running javascript/packagelockjson extractor: {}/could not load db for/package-lock.json: bad",
+     ("PACKAGES_NOT_READ", "could not load db for/package-lock.json", "could not read or understand it")),
+    ("fserr (non-permission error): open {}/x\ufffd: invalid argument", ("FILE_NOT_READ", "x\ufffd", "invalid argument")),
+])
+def test_a_file_that_cannot_be_read_is_named_and_does_not_stop_the_scan(scan, line, expected):
+    line = line.replace("{}", str(scan.target).lstrip("/"))
+    proc, job, _ = scan(FAKE_STDERR=line)
+    assert proc.returncode == 30, proc.stderr
+    smoke.expect(job, status="failure", exit_code=30, vulnerability_count=0)
+    ((code, path, why),) = missing(scan)
+    assert (code, path) == expected[:2] and why.endswith(expected[2])
+    assert [(gap["code"], gap["count"], gap["at"]) for gap in job["gaps"]] == [(code, 1, [path])]
+    # With a vulnerability in the rest, that is what the exit code says.
+    proc, job, _ = scan(FAKE_STDERR=line, FAKE_RC="1", FAKE_REPORT=VULN)
+    assert proc.returncode == 10 and len(job["gaps"]) == 1 and "reason" not in job
 
 
 @pytest.mark.parametrize("change,reason", [
@@ -378,8 +402,8 @@ def test_a_folder_that_cannot_be_listed_is_not_a_clean_result(scan, mode):
         proc, job, calls = scan(OSV_EXCLUDE="examples")
     finally:
         sub.chmod(0o700)
-    assert proc.returncode == 20 and calls == []
-    assert "a folder in the target cannot be listed: examples/sub" in job["reason"]
+    assert proc.returncode == 30 and len(calls) == 1
+    assert [(gap["code"], gap.get("at")) for gap in job["gaps"]] == [("NOT_READABLE", ["examples/sub"]), ("FOLDERS_LEFT_OUT", None)]
 
 
 def test_image_pins_a_checked_release():

@@ -1,0 +1,255 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of what a version changed",
+  "type": "object",
+  "required": [
+    "source",
+    "base",
+    "since",
+    "commits",
+    "behind",
+    "files",
+    "files_total",
+    "parts",
+    "parts_total"
+  ],
+  "properties": {
+    "source": {
+      "type": "object",
+      "required": [
+        "repository",
+        "commit"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string",
+          "description": "The branch or tag that was read"
+        },
+        "uncommitted": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many files differ from the commit that is checked out. commit is then a frozen copy of the files, and no commit of the project"
+        },
+        "on": {
+          "type": "string",
+          "description": "The commit that is checked out, for uncommitted files"
+        },
+        "left_out": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Files that are not in the frozen copy"
+        },
+        "left_out_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edits_not_read": {
+          "type": "string",
+          "description": "Why uncommitted edits are not in the answer"
+        },
+        "secrets_left_out": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "New files that may hold a password or a key"
+        }
+      }
+    },
+    "base": {
+      "type": "object",
+      "required": [
+        "commit"
+      ],
+      "properties": {
+        "commit": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string",
+          "description": "The branch or tag that was read"
+        },
+        "uncommitted": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many files differ from the commit that is checked out. commit is then a frozen copy of the files, and no commit of the project"
+        },
+        "on": {
+          "type": "string",
+          "description": "The commit that is checked out, for uncommitted files"
+        },
+        "left_out": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Files that are not in the frozen copy"
+        },
+        "left_out_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edits_not_read": {
+          "type": "string",
+          "description": "Why uncommitted edits are not in the answer"
+        },
+        "secrets_left_out": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "New files that may hold a password or a key"
+        }
+      }
+    },
+    "since": {
+      "type": "string",
+      "description": "The last commit that both have in common. The changes are counted from here"
+    },
+    "commits": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Commits of this version since then"
+    },
+    "behind": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Commits of base since then"
+    },
+    "path": {
+      "type": "string"
+    },
+    "files_total": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "status",
+          "path"
+        ],
+        "properties": {
+          "status": {
+            "enum": [
+              "added",
+              "removed",
+              "changed",
+              "moved",
+              "copied"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "old_path": {
+            "type": "string"
+          },
+          "added": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Left out for a binary file"
+          },
+          "removed": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "parts_total": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "parts": {
+      "type": "array",
+      "description": "Functions, macros, types and variables of C and C++ files",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "change",
+          "at"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "function",
+              "macro",
+              "type",
+              "variable"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "change": {
+            "enum": [
+              "added",
+              "removed",
+              "changed",
+              "moved"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "description": "path:line, of the old version for what was removed"
+          },
+          "old_signature": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signature": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "callers": {
+            "type": "array",
+            "description": "Left out if nobody looked for them",
+            "items": {
+              "type": "object",
+              "required": [
+                "function",
+                "at"
+              ],
+              "properties": {
+                "function": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "callers_total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "diff": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Only for the path of one file"
+    },
+    "diff_total": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

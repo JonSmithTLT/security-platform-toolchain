@@ -82,7 +82,7 @@ limits for the analysis or for one function.
 
 - **What a job works on**: the program, the folders and the arguments. They are
   always on the command line.
-- **The scanners.** A project that is scanned could otherwise weaken its own scan.
+- **The scanners.** A project that is scanned could otherwise weaken its own scan without a word.
   They take these with `-e`:
 
   | Variable | Default | What it does |
@@ -91,6 +91,7 @@ limits for the analysis or for one function.
   | `IMAGE_SCAN_DB_MAX_AGE_DAYS` | 90 | Do not scan when it is older |
   | `SECRETS_MAX_ARCHIVE_DEPTH` | 4 | How many archives inside archives are opened |
   | `OSV_EXCLUDE` | none | Folders to skip, with commas between them |
+  | `SCAN_EXCLUDE_FILE` | `.spt-scan-exclude` | The [list of what to leave out](../../images/scanners/README.md#leave-files-out-on-purpose). `none`: use no list |
 
 - **The always-running servers.** They serve all projects. Their
   [memory and ports](mcp-servers.md#give-a-server-more-memory-or-cores) are options of their setup.

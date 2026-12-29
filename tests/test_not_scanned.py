@@ -1,0 +1,154 @@
+"""What the four scans say about things that they could not read."""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "images" / "scanners"))
+import not_scanned  # noqa: E402
+
+
+@pytest.mark.parametrize("written, name", [
+    ("plain.zip", "plain.zip"),
+    (r'"a\x7f.gz"', "a\x7f.gz"),
+    (r'"\u00e9 \"q\"\\\n\U0001f600"', 'é "q"\\\n😀'),
+    (r'"\xff.zip"', "�.zip"),
+])
+def test_names_in_the_log_of_gitleaks_are_read_as_go_writes_them(written, name):
+    assert not_scanned.quoted(written) == name
+
+
+def test_the_gaps_fit_a_command_line(tmp_path):
+    rows = tmp_path / "rows"
+    for code in not_scanned.MESSAGES:
+        not_scanned.add(rows, [not_scanned.row(code, f"{code}{number}" + "\N{GRINNING FACE}" * 400, "x") for number in range(30)])
+    gaps = not_scanned.report(rows, tmp_path / "list")
+    assert len(json.dumps(gaps)) < 100_000 and all(gap["count"] == 30 and gap["at"] for gap in gaps)
+    assert len((tmp_path / "list").read_text().splitlines()) == 30 * len(not_scanned.MESSAGES)
+
+
+def test_what_a_tool_quotes_from_a_file_is_not_repeated(tmp_path):
+    log, report = tmp_path / "log", tmp_path / "report"
+    log.write_text('Error running go/gomod extractor: workspace/go.mod: could not extract: unknown directive: planted-value\n')
+    (row,) = not_scanned.osv(log, "/workspace")
+    assert row["path"] == "go.mod" and "planted" not in json.dumps(row)
+    log.write_text("")
+    report.write_text(json.dumps({"files": [{"location": {"path": "/yarn.lock"}, "unknowns": ["yarn: bad line planted-value"]}]}))
+    (row,) = not_scanned.syft(log, report, "/workspace")
+    assert row["path"] == "yarn.lock" and "planted" not in json.dumps(row)
+
+
+def test_a_file_of_another_user_is_not_called_damaged(tmp_path):
+    (tmp_path / "log").write_text("Error running javascript/packagelockjson extractor: w/package-lock.json: Open(package-lock.json): open x: permission denied\n")
+    assert [row["code"] for row in not_scanned.osv(tmp_path / "log", "/w")] == ["NOT_READABLE"]
+
+
+@pytest.fixture
+def listed(tmp_path, monkeypatch):
+    """The user's list of what to leave out."""
+    def write(*lines):
+        (tmp_path / "list").write_text("\n".join(lines), encoding="utf-8")
+        monkeypatch.setenv("SPT_EXCLUDES", str(tmp_path / "list"))
+        not_scanned.excludes.cache_clear()
+    yield write
+    monkeypatch.undo()
+    not_scanned.excludes.cache_clear()
+
+
+@pytest.mark.parametrize("line, left_out, scanned", [
+    ("lib/a.zip", ["lib/a.zip"], ["lib/a.zipx", "x/lib/a.zip", "lib/aXzip", "lib"]),
+    ("./lib/", ["lib", "lib/x/y"], ["libs", "a/lib"]),
+    ("lib/**", ["lib", "lib/x"], ["libs"]),
+    ("*.pdb", ["a.pdb", "a.pdb/x"], ["x/a.pdb", ".pdbx"]),
+    ("**/*.pdb", ["a.pdb", "x/y/a.pdb"], ["a.pdb2"]),
+    ("a/**/b", ["a/b", "a/x/y/b", "a/b/c"], ["a/xb", "ab"]),
+    ("v?/[x]+(1).c", ["v1/[x]+(1).c"], ["v12/[x]+(1).c", "v1/x.c"]),
+    ("**", ["a", "a/b"], []),
+])
+def test_a_line_of_the_list_names_these_paths(listed, monkeypatch, line, left_out, scanned):
+    listed("# a comment", "", f"  {line}  ")
+    for scanner in ("gitleaks", "syft", "osv"):
+        monkeypatch.setenv("SPT_EXCLUDES_FOR", scanner)
+        form = re.compile(not_scanned.regex(not_scanned.excludes()[3]))
+        for skip in (not_scanned.left_out, form.match):
+            assert all(map(skip, left_out)) and not any(map(skip, scanned))
+    assert not_scanned.topmost(left_out[-1])[1] == 3
+
+
+def test_a_name_with_a_star_is_about_files_and_not_about_those_in_an_archive(listed, monkeypatch):
+    monkeypatch.setenv("SPT_EXCLUDES_FOR", "gitleaks")
+    listed("*.pem", "app.zip")
+    skip = not_scanned.left_out
+    assert not skip("other.zip!key.pem") and skip("app.zip!key.txt") and skip("a.pem")
+
+
+def test_the_other_scanners_know_no_files_in_archives(listed, monkeypatch):
+    monkeypatch.setenv("SPT_EXCLUDES_FOR", "syft")
+    listed("conf")
+    assert not_scanned.left_out("conf/a") and not not_scanned.left_out("conf!d/a")
+
+
+def test_a_list_with_many_stars_takes_no_time(listed):
+    listed("*a" * 40 + "b")
+    assert not not_scanned.left_out("a" * 200) and not_scanned.left_out("a" * 200 + "b")
+
+
+def test_a_list_that_is_not_utf_8_is_refused(listed, tmp_path):
+    listed()
+    (tmp_path / "list").write_bytes(b"d\xff\n")
+    not_scanned.excludes.cache_clear()
+    with pytest.raises(ValueError, match="is not a text in UTF-8"):
+        not_scanned.excludes()
+
+
+def test_only_what_is_named_as_left_out_takes_a_gap_away(listed, tmp_path):
+    listed("old")
+    rows = tmp_path / "rows"
+    not_scanned.add(rows, [not_scanned.row("LEFT_OUT", "old", "asked")] + [not_scanned.row("FILE_NOT_READ", path, "bad") for path in ("old/a", "older", "new/old")])
+    assert {item["code"]: item["at"] for item in not_scanned.report(rows, tmp_path / "file")} == {"LEFT_OUT": ["old"], "FILE_NOT_READ": ["new/old", "older"]}
+
+
+def test_osv_scanner_names_several_broken_files_of_one_kind_in_lines_of_their_own(tmp_path):
+    log = tmp_path / "log"
+    log.write_text("Error running a/b extractor: \n\tw/x/go.mod: could not extract: bad\n\tw/go.mod: could not extract: bad\nError running c/d extractor: w/y.lock: could not extract: bad\nend\n")
+    assert [(item["code"], item["path"]) for item in not_scanned.osv(log, "/w")] == [("PACKAGES_NOT_READ", path) for path in ("x/go.mod", "go.mod", "y.lock")]
+
+
+@pytest.mark.parametrize("line", ["/lib", "../lib", "lib/../x", "lib//x", ".", "!lib", "a\\b", "a**/b", "a\x07", "d\ufffd"])
+def test_a_line_that_is_no_path_is_refused(listed, line):
+    listed("fine", line)
+    with pytest.raises(ValueError, match="Line 2 of .*Write a path from the top"):
+        not_scanned.excludes()
+
+
+def test_a_lockfile_that_is_left_out_goes_out_of_the_result(listed, tmp_path, capsys):
+    listed("old/yarn.lock")
+    report, log = tmp_path / "report", tmp_path / "log"
+    kept = {"source": {"path": "/w/yarn.lock"}, "packages": [{"groups": [{}, {}]}, {}]}
+    report.write_text(json.dumps({"results": [kept, {"source": {"path": "/w/old/yarn.lock"}, "packages": [{"groups": [{}]}]}]}))
+    log.write_text("Scanned /w/yarn.lock file and found 5 packages\nScanned /w/old/yarn.lock file and found 7 packages\nother\n")
+    not_scanned.lockfiles("/w", report, log)
+    assert json.loads(report.read_text())["results"] == [kept] and capsys.readouterr().out == "1 2\n"
+    assert log.read_text() == "Scanned /w/yarn.lock file and found 5 packages\nother\n"
+
+
+def test_only_packages_with_a_version_and_a_known_kind_were_compared(listed, tmp_path):
+    listed("old/yarn.lock")
+    good = {"name": "a", "version": "1", "ecosystem": "npm", "purl": "pkg:npm/a@1"}
+    local = {"name": "b", "version": "0.0.0", "ecosystem": "Go", "purl": "pkg:golang/b@0.0.0?replace_path=.%2Fb"}
+    packages = [{"package": package} for package in (good, {**good, "version": ""}, {**good, "ecosystem": ""}, local)]
+    (tmp_path / "report").write_text(json.dumps({"results": [{"source": {"path": f"/w/{name}"}, "packages": packages} for name in ("yarn.lock", "old/yarn.lock")]}))
+    assert not_scanned.compared("/w", tmp_path / "report") == 1
+
+
+def test_only_the_secret_scan_can_go_on_with_nothing_but_the_history(listed, monkeypatch, tmp_path):
+    (tmp_path / "w/.git").mkdir(parents=True)
+    (tmp_path / "w/.git/HEAD").write_text("x")
+    (tmp_path / "w/a").write_text("x")
+    listed("a")
+    for scanner, goes_on in (("gitleaks", True), ("syft", False), ("osv", False)):
+        monkeypatch.setenv("SPT_EXCLUDES_FOR", scanner)
+        assert not_scanned.excluded(str(tmp_path / "w"), tmp_path / "rows") is goes_on

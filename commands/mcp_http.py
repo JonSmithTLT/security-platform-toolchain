@@ -37,6 +37,8 @@ MAX_BODY = 1 << 20
 
 # Set for each HTTP request: an event that says its client has disconnected.
 GONE = contextvars.ContextVar("GONE", default=None)
+# Seconds that this request may still wait for its turn, if it had to wait before.
+LEFT = contextvars.ContextVar("LEFT", default=None)
 # Whether the answer to this request is a stream, so that it can carry progress messages.
 STREAM = contextvars.ContextVar("STREAM", default=False)
 
@@ -67,7 +69,7 @@ class Queue:
                               f"{self._waiting} wait{'s' * (self._waiting == 1)} before it")
         self._waiting += 1
         try:
-            async with asyncio.timeout(self._wait):
+            async with asyncio.timeout(self._wait if LEFT.get() is None else min(self._wait, LEFT.get())):
                 await self._slots.acquire()
         except TimeoutError:
             raise Busy from None
