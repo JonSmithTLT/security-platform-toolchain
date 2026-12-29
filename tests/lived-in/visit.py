@@ -274,8 +274,8 @@ def weak_seeds(machine):
 def good_seeds(machine):
     folder, code, said = fuzz(machine, "good", "seeds/real", 60, "-DTIDEWATCH_ANY_CHECKSUM")
     place = f"frame.c:{machine.facts['crash']['line']}"
-    # The job prints the command that says where the bugs are.
-    replay = re.search(r"^mkdir -p FOLDER_AT_ARTIFACTS-replay\n.*?\n\n", said, re.M | re.S)
+    # The job prints the command that says where the bugs are, with the folders in it if it can see them.
+    replay = re.search(r"^mkdir -p \S+-replay\n(?:.*\\\n)*.*$", said, re.M)
     if not replay:
         raise Failed(f"No crash: {end(said)}")
     said = machine.person(replay[0].replace("run --rm -t ", "run --rm ").replace("FOLDER_AT_WORKSPACE", CODE).replace("FOLDER_AT_ARTIFACTS", folder))[1]
@@ -296,9 +296,19 @@ def protocol(machine):
     folder = f"{WORK}/protocol-{int(time.time())}"
     tree = machine.spt().removesuffix("/scripts/spt")
     machine.must(f"mkdir -p {folder}/scripts && cp /lived-in/campaign.py {folder}/scripts/")
-    code, said = machine.person(f"cd {tree} && JOB_ID=buoys python3.12 commands/qa_protocol_target.py run --fuzzer-image {REGISTRY}/spt-qa-protocol:latest "
-                                f"--artifacts-dir {folder}/job --state-dir {folder}/state --workspace {folder}/scripts --campaign campaign.py --port 7400 "
-                                f"--timeout 60 -- docker run -v {CODE}/build-ours:/tidewatch:ro harbour/build:7 /tidewatch/tidelink")
+
+    def person(command, name=""):
+        """If SPT refuses a machine with SELinux, take the option that it names, with new folders."""
+        code, said = machine.person(command)
+        option = "--allow-untested-engine"
+        if code and option in said and option not in command:
+            machine.must(f"rm -rf {name}")
+            code, said = machine.person(re.sub(r"qa_protocol_target\.py (run|replay)", rf"qa_protocol_target.py \1 {option}", command))
+        return code, said
+
+    code, said = person(f"cd {tree} && JOB_ID=buoys python3.12 commands/qa_protocol_target.py run --fuzzer-image {REGISTRY}/spt-qa-protocol:latest "
+                        f"--artifacts-dir {folder}/job --state-dir {folder}/state --workspace {folder}/scripts --campaign campaign.py --port 7400 "
+                        f"--timeout 60 -- docker run -v {CODE}/build-ours:/tidewatch:ro harbour/build:7 /tidewatch/tidelink", f"{folder}/job {folder}/state")
     if code:
         raise Failed(f"Exit code {code}: {end(said)}")
     if "target-died-sigsegv" not in machine.root(f"cat {folder}/job/results/protocol-fuzzing/tool-result.json")[1].lower():
@@ -306,7 +316,8 @@ def protocol(machine):
     replay = re.search(r"^.*qa_protocol_target\.py replay (?:.*\\\n)*.*$", said, re.M)
     if not replay:
         raise Failed(f"The job does not print how to send it again: {end(said)}")
-    code, said = machine.person(f"cd {tree} && {replay[0]}")
+    again = re.search(r"--artifacts-dir (\S+)", replay[0])
+    code, said = person(f"cd {tree} && {replay[0]}", again[1] if again else "")
     if code or not re.search(r'"reproduced": [1-9]', said):
         raise Failed(f"The printed replay command does not bring it back: {end(said)}")
     return "Found, and the printed replay command brings it back"
@@ -496,6 +507,7 @@ def main():
     parser.add_argument("--home", choices=("share", "nfs", "disk"), help="share, the default: a home folder that lets only its user in. nfs needs --vm")
     parser.add_argument("--small", action="store_true", help="a small repository, to try the test itself")
     parser.add_argument("--only", nargs="+", metavar="CHECK", choices=[name for name, *_ in CHECKS], help="in the machine of the last run, which --keep left")
+    parser.add_argument("--show", action="store_true", help="after a check that fails, print the end of what its last command said")
     parser.add_argument("--keep", action="store_true", help="leave the machine running")
     parser.add_argument("--name", default="spt-lived-in", help="the name of the machine")
     parser.add_argument("--result", type=Path, default=Path("lived-in.json"))
@@ -538,6 +550,9 @@ def main():
             seconds = round(time.monotonic() - begin)
             print(f"  {state} after {seconds} s. {text}", flush=True)
             rows.append({"check": name, "title": title, "since": since, "state": state, "text": text, "seconds": seconds, "commands": machine.log[first:]})
+            if args.show and state in ("FAILED", "BROKEN") and machine.log[first:]:
+                last = machine.log[-1]
+                print("  The last command said:\n" + "\n".join(f"    {line[:300]}" for line in last["said"].splitlines()[-25:]), flush=True)
             if state != "passed" and name in AROUND:
                 print("  Taking the way around", flush=True)
                 try:

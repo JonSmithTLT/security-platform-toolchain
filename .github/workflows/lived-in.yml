@@ -57,5 +57,5 @@ jobs:
       - name: Visit the workplace
         timeout-minutes: 60
         run: |
-          python3.12 -B tests/lived-in/visit.py --vm --release "$RUNNER_TEMP/release" --source "$RUNNER_TEMP/source" \
+          python3.12 -B tests/lived-in/visit.py --vm --show --release "$RUNNER_TEMP/release" --source "$RUNNER_TEMP/source" \
             --result "$RUNNER_TEMP/lived-in.json"
