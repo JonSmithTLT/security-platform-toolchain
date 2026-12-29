@@ -68,6 +68,14 @@ findings="$work/findings"
 mkdir "$findings"
 printf 'requests==2.31.0\n' > "$findings/requirements.txt"
 
+good_jar() {
+    python3 -I - "$1" << 'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as jar:
+    jar.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nImplementation-Title: sample-lib\nImplementation-Version: 1.0\n")
+PY
+}
+
 # ── Runs ───────────────────────────────────────────────────────────────────
 # run CASE EXPECTED_EXIT TARGET JQ_FILTER [ENV...]. The filter reads the facts of the answer.
 run() {
@@ -161,6 +169,21 @@ run saved-image 10 "$saved/target" "$database"' and .finding_count >= 1 and .fix
 jq -e '.source.type == "image" and all(.matches[]; .artifact.name == "requests" and .artifact.version == "2.31.0")' \
     "$work/out/saved-image/results/image-scanner/raw/grype.json" > /dev/null \
     || fail "saved-image: the matches are not those of requests 2.31.0 in the image"
+# The same, with a .jar in it that is cut off.
+printf 'PK\3\4 cut' > "$saved/context/usr/lib/cut.jar"
+docker build --quiet --tag "$saved_image" "$saved/context" > /dev/null
+docker save --output "$saved/target/image.tar" "$saved_image"
+run saved-image-cut-jar 10 "$saved/target" '.not_scanned_count == 1 and [.gaps[].code] == ["PACKAGES_NOT_READ"]' \
+    IMAGE_SCAN_TARGET=docker-archive:/workspace/image.tar
+# The next layer has a good one in its place. Only a scan of all layers sees the damaged one.
+printf 'FROM scratch\nCOPY usr /usr\nCOPY new /usr/lib\n' > "$saved/context/Dockerfile"
+mkdir "$saved/context/new"
+good_jar "$saved/context/new/cut.jar"
+docker build --quiet --tag "$saved_image" "$saved/context" > /dev/null
+docker save --output "$saved/target/image.tar" "$saved_image"
+run saved-image-good-jar 10 "$saved/target" '.gaps == []' IMAGE_SCAN_TARGET=docker-archive:/workspace/image.tar
+run saved-image-all-layers 10 "$saved/target" 'any(.gaps[]; .code == "PACKAGES_NOT_READ")' \
+    IMAGE_SCAN_TARGET=docker-archive:/workspace/image.tar GRYPE_SEARCH_SCOPE=all-layers
 head -c 2048 "$saved/target/image.tar" > "$saved/cut.tar"
 mv "$saved/cut.tar" "$saved/target/image.tar"
 run cut-image 20 "$saved/target" '(.reason | test("^grype failed")) and (has("finding_count") | not)' \
@@ -170,6 +193,16 @@ run cut-image 20 "$saved/target" '(.reason | test("^grype failed")) and (has("fi
 run warn 10 "$findings" '.grype_db_freshness == "warn" and .gaps[0].code == "DATA_OLD" and (.gaps[0].message | test("more than 0 days ago"))
     and .finding_count >= 1 and .results.database.warn_after_days == 0' \
     IMAGE_SCAN_DB_WARN_DAYS=0
+
+# A package file that is cut off is not clean, although Grype itself says nothing about it. A good one is.
+mkdir -p "$work/jars/lib"
+good_jar "$work/jars/lib/good.jar"
+run good-jar 0 "$work/jars" '.finding_count == 0 and .gaps == []'
+head -c 100 "$work/jars/lib/good.jar" > "$work/jars/lib/cut.jar"
+printf 'exclude: ["**/*.jar"]\n' > "$work/jars/.syft.yaml"
+run cut-jar 30 "$work/jars" '.finding_count == 0 and .not_scanned_count == 1 and any(.gaps[]; .code == "PACKAGES_NOT_READ")'
+jq -se 'map([.code, .path]) == [["PACKAGES_NOT_READ", "lib/cut.jar"]]' \
+    "$work/out/cut-jar/results/image-scanner/not-scanned.jsonl" > /dev/null || fail "cut-jar: the file is not named"
 
 # A folder that nobody can open does not stop the scan, and does not make it clean.
 for case in clean findings; do

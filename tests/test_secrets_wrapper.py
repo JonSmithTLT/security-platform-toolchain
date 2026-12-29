@@ -450,6 +450,18 @@ def test_archives_that_only_the_history_has_are_checked(scan):
     assert incomplete(scan, FAKE_REPORT_GIT="[]") == [("ARCHIVE_NOT_READ", "lib/cut one.zip", first[:7])]
 
 
+def test_an_archive_without_a_mark_is_named_too(scan):
+    # Brotli data has no mark. Neither this nor the zlib file has a zero byte, so git takes both for text.
+    write_zip(scan.target / "all.zip", **{"app.tar.br": b"\x8b\x01\x80\xc1"})
+    assert incomplete(scan) == [("ARCHIVE_NOT_CHECKED", "all.zip!app.tar.br", "")]
+    (scan.target / "all.zip").unlink()
+    (scan.target / "log.zz").write_bytes(b"\x78\x9c\x01\xc1")
+    (scan.target / "log.br").write_bytes(b"\x8b\x01\x80\xc1")
+    (scan.target / "text.zz").write_text("x = 1\n", encoding="utf-8")
+    first, _ = commit_all(scan, ["rm", "-q", "*.zz", "log.br"], ["commit", "-qm", "two", "--allow-empty"])
+    assert incomplete(scan, FAKE_REPORT_GIT="[]") == [("ARCHIVE_NOT_READ", "log.br", first[:7]), ("ARCHIVE_NOT_READ", "log.zz", first[:7])]
+
+
 def test_what_the_policy_skips_is_no_gap_in_the_history_either(scan):
     # The policy of the fake skips images and node_modules.
     for folder in ("node_modules", "libs"):

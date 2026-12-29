@@ -58,6 +58,14 @@ def report(count, severity="Low", fixed=False):
                 "artifact": {"name": "zlib", "version": "1.2.11"}} for n in range(count)]
     return json.dumps({"matches": matches, "source": {"type": "directory"}})
 
+# syft TARGET --config FILE --output syft-json=FILE [--exclude PATTERN]
+FAKE_SYFT = r"""#!/bin/sh
+printf 'syft|%s|%s|%s\n' "$(cat "$3")" "$(env | sed -n 's/^SYFT_//p' | grep -v '^WORK=' | sort | tr '\n' ' ')" "$*" >> "$FAKE_LOG"
+[ -z "${FAKE_SYFT_RC:-}" ] || echo "syft fell over"
+printf '%s' "${FAKE_FILES:-{\}}" > "${5#*=}"
+exit "${FAKE_SYFT_RC:-0}"
+"""
+
 
 @pytest.fixture
 def scan(tmp_path, installed):
@@ -65,6 +73,8 @@ def scan(tmp_path, installed):
     fake.mkdir()
     (fake / "grype").write_text(FAKE_GRYPE, encoding="utf-8")
     (fake / "grype").chmod(0o700)
+    (fake / "syft").write_text(FAKE_SYFT, encoding="utf-8")
+    (fake / "syft").chmod(0o700)
     target = tmp_path / "target"
     target.mkdir()
     (target / "requirements.txt").write_text("requests==2.31.0\n", encoding="utf-8")
@@ -99,6 +109,9 @@ def scan(tmp_path, installed):
         assert job["results"] == result
         lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
         calls.unlink(missing_ok=True)
+        run.syft = [line for line in lines if line.startswith("syft|")]
+        lines = [line for line in lines if line not in run.syft]
+        assert not (out / "results/image-scanner/.syft").exists()
         return proc, job, result, lines
 
     run.target, run.out, run.db, run.status, run.path = target, out, db, status, path
@@ -532,3 +545,31 @@ def test_an_unexpected_stop_is_did_not_scan(scan, installed, tmp_path):
 def test_a_report_that_cannot_be_written_is_told_to_the_program(scan, tmp_path):
     jobs.unwritable_report(tmp_path)
     jobs.not_written(scan(raw=True), scan.out, "image-scanner")
+
+
+def test_a_package_file_that_nobody_understood_is_not_clean(scan):
+    files = json.dumps({"files": [
+        {"location": {"path": "/lib/cut.jar"}, "unknowns": ["java-archive-cataloger: unable to read files from java archive: zip: not a valid zip file"]},
+        {"location": {"path": "/prog"}, "unknowns": ["unknowns-labeler: no package identified in executable file"]},
+        {"location": {"path": "/good.jar"}}]})
+    for count, code in ((0, 30), (1, 10)):
+        proc, job, _, _ = scan(FAKE_FILES=files, FAKE_REPORT=report(count), GRYPE_PLATFORM="linux/arm64", GRYPE_SEARCH_SCOPE="all-layers",
+                               GRYPE_FROM="docker", GRYPE_DEFAULT_IMAGE_PULL_SOURCE="podman", SYFT_EXCLUDE="**/*.jar")
+        assert proc.returncode == code and jobs.lacks(job) == [("PACKAGES_NOT_READ", 1)]
+        rows = (scan.out / "results/image-scanner/not-scanned.jsonl").read_text(encoding="utf-8").splitlines()
+        assert [json.loads(row)["path"] for row in rows] == ["lib/cut.jar"]
+        # What Grype reads, and no settings of the target or for Syft alone.
+        settings = "CHECK_FOR_APP_UPDATE=false FROM=docker PLATFORM=linux/arm64 SCOPE=all-layers SOURCE_IMAGE_DEFAULT_PULL_SOURCE=podman "
+        assert len(scan.syft) == 1 and scan.syft[0].startswith(f"syft|{{}}|{settings}|{scan.target} --config ")
+
+
+@pytest.mark.parametrize("env", [{"FAKE_SYFT_RC": "1"}, {"FAKE_FILES": "not JSON"}])
+def test_a_scan_that_cannot_tell_what_was_not_understood_is_not_clean(scan, env):
+    proc, job, _, _ = scan(**env)
+    assert proc.returncode == 30 and jobs.lacks(job) == [("FILE_NOT_READ", 1)]
+    assert ("syft fell over" in log(scan)) == ("FAKE_SYFT_RC" in env)
+
+
+def test_an_sbom_has_no_files_to_ask_about(scan):
+    proc, job, _, _ = scan(IMAGE_SCAN_TARGET="sbom:/some/sbom.json")
+    assert proc.returncode == 0 and jobs.lacks(job) == [] and scan.syft == []

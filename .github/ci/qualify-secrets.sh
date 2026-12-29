@@ -198,6 +198,25 @@ fixture_git "$history" add -A
 fixture_git "$history" commit -qm 'Add the archives'
 fixture_git "$history" rm -q '*.zip'
 fixture_git "$history" commit -qm 'Remove the archives'
+# A download that was cut off, with a good file: nothing else makes this result unclean.
+alone="$work/alone"
+mkdir "$alone"
+cp "$archives/cut.zip" "$clean/src/main.c" "$alone/"
+# Brotli has no mark, and git takes a zlib file without a zero byte for text. Both files are damaged.
+rare="$work/rare"
+mkdir "$rare"
+python3 -I - "$rare" << 'PY'
+import sys, zipfile
+with zipfile.ZipFile(f"{sys.argv[1]}/all.zip", "w") as archive:
+    archive.writestr("app.tar.br", b"\x8b\x01\x80\xc1")
+open(f"{sys.argv[1]}/log.zz", "wb").write(b"\x78\x9c\x01\xc1")
+PY
+cp "$clean/src/main.c" "$rare/"
+fixture_git "$rare" init -q
+fixture_git "$rare" add -A
+fixture_git "$rare" commit -qm 'Add the archives'
+fixture_git "$rare" rm -q all.zip log.zz
+fixture_git "$rare" commit -qm 'Remove the archives'
 # Policies that leave out some of them, and all.
 policy() {
     printf '[extend]\npath = "/usr/local/share/spt/secrets/gitleaks.toml"\n[[allowlists]]\npaths = ["^(%s)\\\\.zip"]\n' "$1"
@@ -290,6 +309,10 @@ run archives 10 "$archives" "$ran"' and .finding_count == 2 and .not_scanned_cou
 missing archives secrets 'ARCHIVE_NOT_READ number.tar' 'ARCHIVE_NOT_READ lzma.zip' 'ARCHIVE_NOT_READ password.zip' 'ARCHIVE_NOT_READ nested.zip' 'ARCHIVE_NOT_READ nested.zip!broken.zip' 'ARCHIVE_NOT_READ cut.zip'
 jq -e 'map(.File) | sort == ["good.zip!inside.txt", "tar-gz.zip!inside.txt"]' "$work/out/archives/results/secrets/raw/gitleaks.json" > /dev/null \
     || fail "archives: the tokens in the good archives are not found"
+run alone 30 "$alone" "$ran"' and .finding_count == 0 and .not_scanned_count == 1'
+missing alone secrets 'ARCHIVE_NOT_READ cut.zip'
+run rare 30 "$rare" "$ran"' and .finding_count == 0'
+missing rare secrets 'ARCHIVE_NOT_CHECKED all.zip!app.tar.br' 'ARCHIVE_NOT_READ log.zz'
 run history 30 "$history" "$ran"' and .finding_count == 0 and .not_scanned_count == 5'
 missing history secrets 'ARCHIVE_NOT_READ password.zip' 'ARCHIVE_NOT_READ nested.zip' 'ARCHIVE_NOT_READ nested.zip!broken.zip' 'ARCHIVE_NOT_READ cut.zip' 'ARCHIVE_NOT_READ lzma.zip'
 OPTIONS=(-v "$work/some.toml:/policy.toml:ro" -e SECRETS_CONFIG=/policy.toml)
