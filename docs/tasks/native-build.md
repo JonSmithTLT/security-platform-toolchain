@@ -131,7 +131,9 @@ succeeds and the file cannot be written is it 1.
 ## Make a project image
 
 A build that installs packages needs root, so install them once, in an image of
-your own. The [example](../../examples/native-project-image/Dockerfile) adds Rocky packages, a Python task runner
+your own. **[`spt project-image`](project-image.md) makes one** with your packages, repositories and prebuilt libraries.
+
+Write a Dockerfile of your own if you need more, such as libraries that the image build compiles or Python tools. The [example](../../examples/native-project-image/Dockerfile) adds Rocky packages, a Python task runner
 and static libraries, and ends with `USER 1001:1001`. It inherits build mode.
 The base image has no `git`, `patch`, `perl`, `unzip` or `ccache`, for example.
 

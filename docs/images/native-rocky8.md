@@ -89,7 +89,7 @@ another machine or an older image can mix old and new parts.
 |---|---|
 | Use GCC 16 | Set both compilers in your CMake preset, as in [Choose the compiler](../tasks/native-ci.md#choose-the-compiler) |
 | Find memory errors | Add `-fsanitize=address,undefined -g` to the compile and link flags. [All the checks](../tasks/native-ci.md#find-memory-and-threading-errors) |
-| Add a library, such as OpenSSL | [Make a project image](../tasks/native-build.md#make-a-project-image) once, then use its name in the command |
+| Add a library, such as OpenSSL | [Make an image of your own](../tasks/project-image.md) once with `spt project-image`, then use its name in the command |
 | Get reports for CI | [Run a CMake preset](../tasks/native-ci.md#run-one-job) instead. It builds a copy, and writes test, coverage and analysis reports. With `-t`, it shows you what failed and why |
 | Prepare a program for fuzzing | [Compile a fuzz build](../tasks/fuzz-build.md) |
 
@@ -121,8 +121,8 @@ first run with `failing` in place of `debug`. It ends with:
 | `running as root` | `--user` names root | The same |
 | `results would be lost` | Your project isn't mounted | Add `-v "$PWD:$PWD" -w "$PWD"` |
 | `Permission denied` in the build, or `cannot write to` with your own number | Files belong to root after an older build | [Take the folder over](../tasks/native-build.md#take-a-folder-over-from-root) once |
-| `No such file or directory` for a header such as `openssl/ssl.h` | The library isn't in the image | [Make a project image](../tasks/native-build.md#make-a-project-image) |
-| `git: command not found`, or another tool | The image has no `git`, `perl`, `patch` or `unzip` | The same: add it to a project image |
+| `No such file or directory` for a header such as `openssl/ssl.h` | The library isn't in the image | [Make an image of your own](../tasks/project-image.md) with it |
+| `git: command not found`, or another tool | The image has no `git`, `perl`, `patch` or `unzip` | The same |
 | `permission denied` for `docker.sock` | Your user may not use Docker | Ask for the `docker` group, then sign in again |
 
 ## Limits
