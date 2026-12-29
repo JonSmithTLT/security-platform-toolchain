@@ -57,7 +57,7 @@ docker run --rm --pull=never --network=none --read-only \
   "$image" analyze /sample/program --output /artifacts
 ```
 
-Options: `--max-file-mib` (default `128`, max `1024`), `--timeout`
+Options: `--max-file-mib` (default `0`, no limit), `--timeout`
 (up to `14d`, default `0`: no limit), `--heap-mb`,
 [`--cores`](ghidra-verbose-export.md#cpu-cores) (default `half`),
 `--no-analysis`, `--project-dir` (without it, the project is deleted at the end),

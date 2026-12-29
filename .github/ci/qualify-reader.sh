@@ -439,8 +439,9 @@ if ! "${verbose_run[@]}" "$image" export-verbose /sample/read_twice --output /ar
 fi
 python3.12 "$root/tests/containers/check_read_twice.py" "$work/read_twice.nm" "$work/verbose/read_twice/records/function-00001.jsonl"
 
-# Stop once during analysis, then kill while main is held after some checkpointed records. The
-# last resume must give the same records as the clean export and must not analyze again.
+# Kill once during the analysis, which keeps nothing. Then stop there, which keeps what Ghidra has. The next run goes on with it,
+# and is killed while main is held after some checkpointed records. The last one must give the same records as the clean export
+# and must not analyze again.
 verbose_kill() {
     docker kill "$killed" > /dev/null
     docker wait "$killed" > /dev/null 2>&1 || true
@@ -458,10 +459,16 @@ verbose_wait() {
 killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed)
 # Ghidra creates the project as it starts and saves the program only after analysis.
 verbose_wait test -f "$work/verbose/killed/project/spt-verbose.gpr"
-docker stop "$killed" > /dev/null
+verbose_kill
+jq -e '.state == "analysis" and .parts == [] and .analysis == null' "$work/verbose/killed/checkpoint.json"
+touch "$work/killed-once"
+killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed --resume)
+# The project of the killed run goes away first.
+verbose_wait test "$work/verbose/killed/project/spt-verbose.gpr" -nt "$work/killed-once"
+docker stop -t 120 "$killed" > /dev/null
 docker wait "$killed" > /dev/null 2>&1 || true
 jq -e '.data.phase == "stopped" and .status == "error" and .error.code == "STOPPED"' "$work/verbose/killed/heartbeat.json"
-jq -e '.state == "analysis" and .parts == [] and .analysis == null' "$work/verbose/killed/checkpoint.json"
+jq -e '.state == "analyzed" and .parts == [] and .analysis.cut_by == "stop"' "$work/verbose/killed/checkpoint.json"
 killed=$("${verbose_run[@]}" -d "${verbose[@]}" --output /artifacts/killed --resume \
     --checkpoint-every 1 --stall-function main)
 verbose_wait jq -e '.current.name == "main"' "$work/verbose/killed/.progress.json"
@@ -473,8 +480,8 @@ if ! "${verbose_run[@]}" "${verbose[@]}" --output /artifacts/killed --resume \
     > "$work/verbose-resumed.json" 2> /dev/null; then
     verbose_failed verbose-resumed killed
 fi
-jq -e '.error == null and .data.runs == 3 and .data.timeouts == 0' "$work/verbose-resumed.json"
-jq -e '[.runs[].analysis != null] == [false, true, false]' "$work/verbose/killed/manifest.json"
+jq -e '.error == null and .data.runs == 4 and .data.timeouts == 0' "$work/verbose-resumed.json"
+jq -e '[.runs[].analysis | if . then .cut_by else "none" end] == ["none", "stop", null, "none"]' "$work/verbose/killed/manifest.json"
 cmp <(cat "$work"/verbose/functions/records/function-*.jsonl) <(cat "$work"/verbose/killed/records/function-*.jsonl)
 
 echo "Checking the research tools on a local project against nm, objdump and the verbose export"
