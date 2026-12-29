@@ -44,6 +44,20 @@
       "type": "integer",
       "description": "Process exit code of the tool."
     },
+    "gaps": {
+      "type": "array",
+      "description": "What the job could not do, such as files that a scan could not read. Missing if there is nothing.",
+      "items": {
+        "type": "object",
+        "required": ["code", "message"],
+        "properties": {
+          "code": {"type": "string"},
+          "message": {"type": "string"},
+          "count": {"type": "integer", "minimum": 0},
+          "at": {"type": "array", "items": {"type": "string"}, "description": "The first 20 places."}
+        }
+      }
+    },
     "results": {
       "$ref": "tool-result.schema.json",
       "description": "Inline tool results (optional; may be in a separate file instead)."

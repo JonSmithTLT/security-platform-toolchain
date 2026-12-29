@@ -305,6 +305,10 @@ def scanners(work, images, pool):
             ("a clean folder", clean, 0, "ok", {"finding_count": 0}), ("a token", secret, 10, "ok", {"finding_count": 1}), ("an empty folder", empty, 20, "error", {})):
         pool.submit(job, work, f"secrets in {name}", image, "run-secrets", mounts=[f"{folder}:/workspace:ro"], code=code, status=status, holds="spt.secret-scan/1",
                     failed="NOT_SCANNED" if code == 20 else None, facts=facts)
+    for name, more, code, gap in (("a damaged zip", {}, 30, "ARCHIVE_NOT_READ"), ("a damaged zip on the list", {"_dot_spt-scan-exclude": "a.zip\n"}, 0, "LEFT_OUT")):
+        folder = work.files(name.replace(" ", "-"), main_dot_c="int main(void) { return 0; }\n", a_dot_zip=b"PK\3\4\0\0", **more)
+        pool.submit(job, work, f"secrets in {name}", image, "run-secrets", mounts=[f"{folder}:/workspace:ro"], code=code, status="partial",
+                    holds="spt.secret-scan/1", lacks=[gap], facts={"finding_count": 0, "not_scanned_count": 1})
     pool.submit(job, work, "package list", image, "run-sbom", mounts=[f"{lock}:/workspace:ro"], status="ok", holds="spt.package-list/1", facts={"component_count": 3})     # Two packages, and the lock file itself.
     pool.submit(job, work, "package list of nothing", image, "run-sbom", mounts=[f"{empty}:/workspace:ro"], code=20, status="error", holds="spt.package-list/1",
                 failed="NOT_SCANNED")

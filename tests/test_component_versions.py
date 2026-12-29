@@ -127,3 +127,10 @@ def test_a_commit_without_a_catalog_is_no_pass(repo):
     repo.git("rm", "-q", "catalog/file-jobs.json")
     repo.git("commit", "-q", "-m", "Remove")
     assert repo.check("main")[0] == 1
+
+
+def test_each_component_of_spt_needs_the_versions_that_are_there():
+    """`requires` names exact versions. A delivery with another number is refused, and the pack stops."""
+    roles = json.loads((CHECK.parents[2] / "catalog/file-jobs.json").read_text(encoding="utf-8"))["roles"]
+    needs = {(name, other): version for name, item in roles.items() for other, version in item["requires"].items()}
+    assert needs and needs == {(name, other): roles[other]["version"] for name, other in needs}

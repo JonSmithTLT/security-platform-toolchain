@@ -118,8 +118,11 @@ four ran on Ubuntu 24.04. Name the check after the image:
   `image-scanner` and `sbom` are gone. The file
   `docker-compose.yml` is gone: start the commands with `docker run`, as
   [the page](docs/images/scanners.md) shows.
-- `run-image-scanner` and `run-sbom` exit 20 when the target folder is empty or
-  not readable in full. Both reported success before.
+- `run-image-scanner` and `run-sbom` exit 20 when the target folder is empty.
+  Both reported success before.
+- A check that cannot read everything scans the rest, and names what is missing in
+  `gaps` and `not-scanned.jsonl`. If it finds nothing in the rest, it exits 30.
+  In 1.0.0-rc.1 it exited 20.
 
 The user (1001:1001), the names in the reports and the settings are the same,
 except that `GRYPE_DB_CACHE_DIR` is now `/grype-db`.

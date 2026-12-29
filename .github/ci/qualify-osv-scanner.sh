@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check the scanners image's run-osv-scanner and its exit codes offline:
-# 0 clean, 10 findings, 20 did not scan. The OSV data is a one-advisory fixture
+# 0 clean, 10 findings, 30 not everything scanned, 20 did not scan. The OSV data is a one-advisory fixture
 # made here, in the layout fetch-osv-db.sh writes. Run from the
 # repository root as a non-root user on a disposable Linux x86-64 Docker host
 # with jq.
@@ -14,6 +14,7 @@ done
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-osv-scanner.XXXXXXXX")
 image=${SCANNERS_IMAGE:?Run .github/ci/qualify-scanners.sh, which builds the image and sets this.}
 cleanup() {
+    chmod -R u+rwX -- "$work" 2> /dev/null || true
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -91,6 +92,12 @@ printf 'requests==2.31.0\n' > "$findings/requirements.txt"
 # OSV Scanner skips a folder whose name is not UTF-8, and exits 0.
 cp -- "$clean/requirements.txt" "$skipped/"
 cp -- "$findings/requirements.txt" "$skipped/"$'d\xff/'
+# A folder that nobody can open, and a lockfile that is none, beside a finding.
+unreadable="$work/unreadable"
+mkdir -p "$unreadable/locked" "$unreadable/broken"
+cp -- "$findings/requirements.txt" "$unreadable/"
+printf '{ not JSON' > "$unreadable/broken/package-lock.json"
+chmod 000 "$unreadable/locked"
 # An npm lockfile, which the PyPI-only data cannot check.
 cat > "$npm/package-lock.json" << 'JSON'
 {"name": "sample", "version": "1.0.0", "lockfileVersion": 3, "requires": true,
@@ -172,7 +179,37 @@ none='.osv_scanner_exit_code == 0 and .package_count == 0 and .not_compared_coun
     and (.reason | test("^none of the packages .* can be compared with the database \\(1 found\\)"))'
 run generic-not-compared 20 "$generic" "$db" "$none"
 run go-version-not-compared 20 "$go" "$db" "$none"
-run skipped-folder 20 "$skipped" "$db" '.osv_scanner_exit_code == 0 and (.reason | test("^osv-scanner skipped a folder"))'
+run skipped-folder 30 "$skipped" "$db" '.osv_scanner_exit_code == 0 and .vulnerability_count == 0 and .not_scanned_count == 1'
+# missing CASE TOOL LINE...: the list of what was not scanned has exactly these, as "code path".
+missing() {
+    local list="$work/out/$1/results/$2/not-scanned.jsonl" name=$1
+    shift 2
+    diff <(printf '%s\n' "$@" | sort) <(jq -r '"\(.code) \(.path)"' "$list" | sort) || fail "$name: the list of what was not scanned is wrong"
+    echo "PASS $name: names what it did not scan"
+}
+run unreadable 10 "$unreadable" "$db" '.vulnerability_count == 1 and .not_scanned_count == 2'
+missing unreadable osv-scanner 'NOT_READABLE locked' 'PACKAGES_NOT_READ broken/package-lock.json'
+# The list names a folder that nobody can open, a broken file and one with a vulnerability.
+mkdir "$unreadable/fine"
+cp "$clean/requirements.txt" "$unreadable/fine/"
+printf 'locked\n*/package-lock.json\nrequirements.txt\n' > "$unreadable/.spt-scan-exclude"
+run left-out 0 "$unreadable" "$db" '.vulnerability_count == 0 and .package_count == 1 and [.gaps[] | select(.code == "LEFT_OUT").at[]]
+    == ["broken/package-lock.json", "locked", "requirements.txt"]'
+# With no vulnerability at all, OSV Scanner calls a broken file an error of its own (127).
+quiet="$work/quiet"
+mkdir -p "$quiet/fine" "$quiet/old"
+cp "$clean/requirements.txt" "$quiet/fine/"
+cp "$unreadable/broken/package-lock.json" "$quiet/"
+cp "$unreadable/broken/package-lock.json" "$quiet/old/"
+run broken-only 30 "$quiet" "$db" '.osv_scanner_exit_code == 127 and .package_count == 1 and .not_scanned_count == 2'
+missing broken-only osv-scanner 'PACKAGES_NOT_READ package-lock.json' 'PACKAGES_NOT_READ old/package-lock.json'
+printf '**/package-lock.json\n' > "$quiet/.spt-scan-exclude"
+run broken-left-out 0 "$quiet" "$db" '.package_count == 1 and [.gaps[].code] == ["LEFT_OUT"] and .not_scanned_count == 2'
+# What is left can't be compared, although what was left out could.
+cp "$generic/"* "$quiet/fine/" && rm "$quiet/fine/requirements.txt"
+cp "$clean/requirements.txt" "$quiet/old/"
+printf '**/package-lock.json\nold/requirements.txt\n' > "$quiet/.spt-scan-exclude"
+run left-out-the-rest-not-compared 20 "$quiet" "$db" '.reason | test("^none of the packages .* can be compared")'
 mkdir "$work/out/screen-none"
 see screen-none 20 'DID NOT SCAN there is no result' 'can be compared with the database' -- \
     -v "$generic:/workspace:ro" -v "$db:/osv-db:ro" -v "$work/out/screen-none:/artifacts" "$image" run-osv-scanner
