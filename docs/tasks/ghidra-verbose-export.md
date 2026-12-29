@@ -21,14 +21,18 @@ start when a Ghidra Server variable is set in its environment.
 ## Export a local binary
 
 Use the image and launch flags from the [reader guide](ghidra-reader.md).
-Mount the binary read-only and give the export a writable directory.
+Mount the binary read-only and give the export a writable directory. Take the one that the
+[search server](program-search.md#add-a-program) reads: `~/spt-exports`, or the folder that you gave its setup with
+`--exports`. Then agents can search the program as soon as the export is complete, and you copy nothing. An export can
+grow to many times the size of the program, so don't put it in `/tmp`. The small `z` lets other containers read the folder
+on a machine with SELinux.
 
 ```bash
 set -euo pipefail
-work=$(mktemp -d)
-mkdir "$work/sample" "$work/out"
-cp temperature "$work/sample/temperature"
-"${local_run[@]}" -t -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
+exports=~/spt-exports
+mkdir -p "$exports" sample
+cp temperature sample/temperature
+"${local_run[@]}" -t -v "$PWD/sample:/sample:ro,Z" -v "$exports:/artifacts:rw,z" \
   "$image" export-verbose /sample/temperature --output /artifacts/temperature
 ```
 
@@ -129,9 +133,10 @@ Names, types and comments that were set in Ghidra are in the project, not in
 the binary. Save the program, close the project, and name its folder in place of the file:
 
 ```bash
-out=$(mktemp -d)
-"${local_run[@]}" -t -v "$PWD/project:/project:ro,Z" -v "$out:/artifacts:rw,Z" \
-  "$image" export-verbose --local-project /project --path /temperature --output /artifacts/temperature
+exports=~/spt-exports
+mkdir -p "$exports"
+"${local_run[@]}" -t -v "$PWD/project:/project:ro,Z" -v "$exports:/artifacts:rw,z" \
+  "$image" export-verbose --local-project /project --path /temperature --output /artifacts/temperature-marked
 ```
 
 The folder must hold one project: the file `NAME.gpr` and the folder `NAME.rep`.
@@ -165,10 +170,11 @@ To see what a later export changes, and who had set the old values, keep the exp
 revision. Then name them in place of the file:
 
 ```bash
-out=$(mktemp -d)
-"${reader[@]}" -t -v "$out:/artifacts:rw,Z" "$image" export-verbose \
+exports=~/spt-exports
+mkdir -p "$exports"
+"${reader[@]}" -t -v "$exports:/artifacts:rw,z" "$image" export-verbose \
   --repository Weather --path /products/v1/temperature --revision 4 \
-  --output /artifacts/temperature
+  --output /artifacts/temperature-r4
 ```
 
 The reader copies that one saved revision into `project/` in the export
@@ -428,7 +434,7 @@ lists every field.
 
 ```bash
 jq -c 'select(.path == "net.backup.port") | [.function_name, .access_kind, .method, .possible]' \
-  "$work/out/temperature/derived/global_access-00001.jsonl"
+  "$exports/temperature/derived/global_access-00001.jsonl"
 ```
 
 | `method` | How the function reaches the field |
@@ -464,7 +470,7 @@ Some rows have no `path`. To find every use of a field, take these too:
 ```bash
 # Every use of the bytes at offset 104, with or without a name
 jq -c 'select(.global_name == "config" and .offset <= 104 and .offset + .width > 104)' \
-  "$work/out/temperature/derived/global_access-00001.jsonl"
+  "$exports/temperature/derived/global_access-00001.jsonl"
 ```
 
 A loop that copies or clears a struct in steps of one word has a row for
@@ -526,11 +532,11 @@ export. `derived/pointer_access-00001.jsonl` names it by the pointer:
 ```bash
 # Who writes station->port, with types
 jq -c 'select(.name == "station->port" and (.access_kind == "write" or .access_kind == "rmw")) | .function_name' \
-  "$work/out/temperature/derived/pointer_access-00001.jsonl"
+  "$exports/temperature/derived/pointer_access-00001.jsonl"
 
 # The same without types: the bytes at offset 4 behind the pointer at 00104128
 jq -c 'select(.pointer.address == "00104128" and .way == [] and .offset <= 4 and .offset + .width > 4)' \
-  "$work/out/temperature/derived/pointer_access-00001.jsonl"
+  "$exports/temperature/derived/pointer_access-00001.jsonl"
 ```
 
 - `pointer` is the global that holds the pointer, or the field in it.
@@ -761,7 +767,7 @@ with `--resume`. If the directory is still empty, `--resume` starts the
 export from the beginning.
 
 ```bash
-"${local_run[@]}" -t -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
+"${local_run[@]}" -t -v "$PWD/sample:/sample:ro,Z" -v "$exports:/artifacts:rw,z" \
   "$image" export-verbose /sample/temperature --output /artifacts/temperature --resume
 ```
 
@@ -808,7 +814,7 @@ lines have the command that exports only the missing items again and puts them
 into the export. It needs neither the program nor the server:
 
 ```bash
-"${local_run[@]}" -t -v "$work/out:/artifacts:rw,Z" \
+"${local_run[@]}" -t -v "$exports:/artifacts:rw,z" \
   "$image" export-verbose --output /artifacts/temperature --fill-gaps --function-timeout 10m
 ```
 
@@ -855,7 +861,7 @@ With `--retry-slow` an export does this for its slow items in the same run,
 so that nobody has to come back for them:
 
 ```bash
-"${local_run[@]}" -t -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
+"${local_run[@]}" -t -v "$PWD/sample:/sample:ro,Z" -v "$exports:/artifacts:rw,z" \
   "$image" export-verbose /sample/temperature --output /artifacts/slow --retry-slow
 ```
 
@@ -887,7 +893,7 @@ code that is, and which C can't be trusted. It takes a few seconds, changes
 nothing, and works on old and unfinished exports too:
 
 ```bash
-"${local_run[@]}" -t -v "$work/out:/artifacts:ro,Z" \
+"${local_run[@]}" -t -v "$exports:/artifacts:ro,z" \
   "$image" check-export /artifacts/temperature
 ```
 
@@ -1016,7 +1022,7 @@ schema is replaced by an error with the stage `check` and the type `InvalidRecor
 is still complete, and `derived_errors` says so. The following checks the parts again offline.
 
 ```bash
-python3.12 - "$work/out/temperature" <<'PY'
+python3.12 - "$exports/temperature" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 
