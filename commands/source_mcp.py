@@ -24,7 +24,7 @@ TRACE_DESCRIPTION = (
     "have to hold there; one with `if` is only in builds with those #if lines, and so is a call in paths. "
     "may_exit lists earlier code that can leave from inside a statement, so that the place is not always reached. "
     "at (path:line): every condition around one line, and where the values in each condition come from. "
-    "function: its callers, calls, returns and field uses. "
+    "function: its callers, calls, returns and field uses, and in paths up to three ways from an entry point to it. "
     "A path starts in one of several programs, the largest first; paths.programs lists those that have the function. "
     "If you ask about one program, give program, or a path can go through another one. "
     "NAME_AMBIGUOUS needs another name from data.candidates. `empty` means that everything was read and no use was "
