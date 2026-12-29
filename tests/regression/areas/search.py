@@ -5,6 +5,7 @@ import time
 
 import job
 from areas.ghidra import ROOM, short
+from areas.source import small_projects
 
 IMAGE = "search"
 
@@ -29,18 +30,19 @@ def pause(server, wanted):
         time.sleep(0.5)
 
 
-def questions_of(kit, exports, wanted, prefix):
-    rows = kit.questions("search", prefix)
-    index = kit.work / "index"
+def questions_of(kit, exports, wanted, prefix, small=None):
+    """Ask the questions about the large projects, or those about the small ones if their folder is given."""
+    rows = [row for row in kit.questions("search", prefix) if row.get("small", False) == bool(small)]
+    index = kit.work / ("index-small" if small else "index")
     index.mkdir()
     server = job.Server(kit.image(IMAGE), kit.work, "commands.search_http", "--projects", "/projects", "--documents", "/documents", memory="3g", mounts=[
-        (kit.input("projects"), "/projects:ro"), (exports, "/exports:ro"), (kit.input("documents"), "/documents:ro"), (index, "/index")])
+        (small or kit.input("projects"), "/projects:ro"), (exports, "/exports:ro"), (kit.input("documents"), "/documents:ro"), (index, "/index")])
     try:
         seconds, data = pause(server, wanted)
-        for row in data["collections"]:
+        for row in data["collections"] if not small else ():
             kit.fact(f"{prefix}collection/{row['collection']}", {key: row.get(key) for key in ("type", "records", "missing", "analyzed")} |
                      {"verdict": row["check"]["verdict"]})
-        kit.measure(f"{prefix}index all", {"seconds": seconds, "peak_mb": round((server.memory.peak or 0) / 2**20)}, size=job.size_of(index))
+        kit.measure(f"{prefix}index {'small projects' if small else 'all'}", {"seconds": seconds, "peak_mb": round((server.memory.peak or 0) / 2**20)}, size=job.size_of(index))
         for row in rows:
             start = kit.clock()
             reply = job.answer(server.ask("search", limit=row.get("limit", 10), **row["arguments"]))
@@ -60,6 +62,10 @@ def questions_of(kit, exports, wanted, prefix):
                 # The right record must be the first, or among the first few if the question says so.
                 top = "\n".join(best[:row.get("among", 1)])
                 kit.score(f"{prefix}{row['id']}", [sum(part in top for part in row["right"]), len(row["right"])])
+            if "wrong" in row:
+                kit.score(f"{prefix}{row['id']}, wrong ones", sum(part in "\n".join(best) for part in row["wrong"]))
+            if "gaps" in row:
+                kit.score(f"{prefix}{row['id']}, says what is missing", [len(set(reply["gaps"]) & set(row["gaps"])), len(row["gaps"])])
             if "links" in row:
                 kit.score(f"{prefix}{row['id']}, links", [sum(any(part in line for line in lines if "=>" in line) for part in row["links"]), len(row["links"])])
             if "beside" in row:
@@ -80,7 +86,7 @@ def questions_of(kit, exports, wanted, prefix):
                 kit.fact(f"{prefix}{row['id']}, wrong field", {"error": error.get("code"), "choices": sorted(choices)}, revision=row.get("revision", 1))
                 kit.score(f"{prefix}{row['id']}, wrong field", [sum(name in choices for name in row["fields"]), len(row["fields"])])
                 kit.score(f"{prefix}{row['id']}, wrong field, names of other records", sum(name in choices for name in row["fields_of_others"]))
-        kit.measure(f"{prefix}server", {"peak_mb": round((server.memory.peak or 0) / 2**20)})
+        kit.measure(f"{prefix}server{', small projects' if small else ''}", {"peak_mb": round((server.memory.peak or 0) / 2**20)})
     finally:
         server.close()
 
@@ -88,6 +94,9 @@ def questions_of(kit, exports, wanted, prefix):
 def fixed(kit):
     """Exports made once, by version 1.0.0-rc.1. So only the search differs. It also shows that old exports still work."""
     questions_of(kit, kit.input("exports"), ["mosquitto@", "mosquitto-stripped@", "mosquitto", "redis", "documents/"], "")
+    exports = kit.work / "no-exports"
+    exports.mkdir()
+    questions_of(kit, exports, ["branch-and-edits"], "", small_projects(kit))
 
 
 def own(kit):
