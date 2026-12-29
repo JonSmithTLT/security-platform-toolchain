@@ -49,6 +49,25 @@ colors off, and output to a file is plain text. Without questions, name the jobs
 `ghidra`, `search`, `scan`, `web` or `all`. For `search`, add `--projects` with the
 folder that contains your Git checkouts.
 
+## If your home folder is on a network drive
+
+Docker opens folders as root, and an NFS server usually gives root no access. Then no container can use
+your home folder, although you can. The setup tries this before its examples. If it does not work, it
+says so and asks for another folder. Give one on a disk of the machine, or name it at the start:
+
+```bash
+bash spt-pack.sh init --work /scratch/$USER/spt
+```
+
+The examples, the vulnerability data, and the settings, exports and documents of the servers then go
+there, and later visits remember it. Where a guide names `~/spt-try`, `~/grype-db`, `~/spt-exports` or
+`~/spt-pack/vulnerability-data`, use the same name in that folder. The guides and the login of your programs stay in your home
+folder. So do not change `HOME` instead: Claude Code and Codex read their settings from it, and one
+that you start the usual way would not see SPT's servers.
+
+This does not move your own code. A container cannot use a project in such a home folder
+either, so keep the folder for `--projects` on a disk of the machine too.
+
 ## Move to a newer pack
 
 The setup does not upgrade in place. Move the old copies away first, with your
