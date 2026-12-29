@@ -1,0 +1,5 @@
+[harbour]
+name=Packages of the invented company
+baseurl=https://packages.harbour.example/rocky8
+enabled=1
+gpgcheck=0

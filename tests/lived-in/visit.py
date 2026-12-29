@@ -231,7 +231,7 @@ def switch(machine):
 @check("build", "The project builds with its own libraries, and a package from the company's server", "2.0")
 def build(machine):
     make = f"cd {CODE} && docker run --rm --network none --user $(id -u):$(id -g) -v $PWD:$PWD -w $PWD"
-    image = (f"{machine.spt()} project-image --repo https://packages.harbour.example/rocky8 --ca /etc/pki/ca-trust/source/anchors/harbour.crt "
+    image = (f"cd {CODE} && {machine.spt()} project-image --repo /opt/harbour/harbour.repo --ca /etc/pki/ca-trust/source/anchors/harbour.crt "
              "--dnf harbour-ledger-devel --copy harbour/build:7:/opt/harbour --tag tidewatch-build:1")
     code, said = machine.person(image)
     if code and "--allow-unsigned" in said:
