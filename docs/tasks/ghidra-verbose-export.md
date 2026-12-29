@@ -140,6 +140,18 @@ The folder must hold one project: the file `NAME.gpr` and the folder `NAME.rep`.
 - A project that is connected to a Ghidra Server is refused, also with changes
   that are not checked in yet. Check them in, and export that revision.
 
+**A `.gzf` file** is one saved program that Ghidra packed, for example with
+*File > Export Program > Ghidra Zip File*. Name it like a binary, and the export takes the program as it was
+saved, without a new analysis:
+
+```bash
+"${local_run[@]}" -t -v "$PWD/sample:/sample:ro,Z" -v "$out:/artifacts:rw,Z" \
+  "$image" export-verbose /sample/temperature.gzf --output /artifacts/temperature-packed
+```
+
+`project` in the manifest then has the name of the file and its `sha256`, and
+`program.sha256` is the digest of the binary that Ghidra noted at its import, or null.
+
 To see what a later export changes, and who had set the old values, keep the exports in
 [one SQLite file](ghidra-sqlite.md#see-what-changed).
 

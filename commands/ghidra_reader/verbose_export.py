@@ -44,7 +44,7 @@ from jsonschema.exceptions import best_match
 from commands import spt_settings
 
 from . import config as server_config
-from . import cores, export_source, global_access, job_answers, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, trust
+from . import batch, cores, export_source, global_access, job_answers, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, trust
 from .research import escape
 
 
@@ -251,6 +251,8 @@ def server_selection(args) -> dict | None:
         require(args.file is not None, "INVALID_ARGUMENTS",
                 "give a file, or --local-project, or --repository, --path and --revision")
         require(args.backend_log is None, "INVALID_ARGUMENTS", "--backend-log needs --repository")
+        require(not (batch.is_packed(args.file) and args.no_analysis), "INVALID_ARGUMENTS",
+                "a saved program is never analyzed; leave out --no-analysis")
         return None
     require(args.file is None and None not in chosen.values(), "INVALID_ARGUMENTS",
             "give either a file, or --repository, --path and --revision together")
@@ -624,6 +626,7 @@ class Screen:
         what = shown(args.path or (args.file.name if args.file else "the program"))
         self.starts = {
             "copy": f"Copying {what} out of the project, which stays as it is." if args.local_project else
+                    f"Unpacking {what}. It is exported as it was saved." if args.file else
                     f"Copying revision {args.revision} of {what} from the Ghidra Server.",
             "analysis": f"Ghidra reads {what}." if args.no_analysis else
                         f"Ghidra analyzes {what} with up to {args.heap_mb or local_batch.default_heap_mb()} MiB of "
@@ -694,7 +697,7 @@ PARTS = {"copy": 1, "analysis": 1, "export": 2, "checking": 3}
 STEPS = {
     "import": "Ghidra starts and reads the file", "analyze": "Ghidra analyzes the program", "save": "Ghidra saves the program",
     "room": "waiting for room on the disk", "script": "Ghidra runs the scripts", "connect": "Ghidra starts and connects to the server", "copy": "copying the program",
-    "take": "reading the project",
+    "take": "reading the project", "unpack": "Ghidra starts and unpacks the program",
     "open": "Ghidra opens the saved program and looks for functions that its analysis left out",
     "duplicate": "copying the saved program, so that nothing that is added to it can damage it",
     "added": "Ghidra opens the copy and looks for functions that its analysis left out",
@@ -1520,6 +1523,8 @@ def run(args) -> dict:
     if SCREEN is not None:
         SCREEN.add(args.plan.says())
     selection, local = server_selection(args), args.local_project
+    # A program that Ghidra packed into one file. Like one of a project, it is exported as it was saved.
+    packed = args.file is not None and batch.is_packed(args.file)
     settings = server_settings() if selection else None
     output = args.output
     _check_output(output, args.resume)
@@ -1536,8 +1541,8 @@ def run(args) -> dict:
         "checkpoint_every": args.checkpoint_every,
         "heartbeat_seconds": args.heartbeat_seconds,
         "part_mib": args.part_mib,
-        "analysis": "saved" if selection or local else "disabled" if args.no_analysis else "enabled",
-        "analysis_seconds": None if selection or local else args.analysis_seconds,
+        "analysis": "saved" if selection or local or packed else "disabled" if args.no_analysis else "enabled",
+        "analysis_seconds": None if selection or local or packed else args.analysis_seconds,
         "heap_mb": args.heap_mb,
         "cores": args.plan.cores,
         "stall_function": args.stall_function,
@@ -1566,6 +1571,10 @@ def run(args) -> dict:
             # Stage and hash the binary before the export directory exists, so a bad input leaves nothing.
             sha256 = local_batch._stage_binary(args.file, target, args.max_file_mib)
             program = {"name": args.file.name, "sha256": sha256, "size": target.stat().st_size}
+            if packed:
+                name = batch.program_name(args.file.name)
+                program = {"name": name, "sha256": None, "size": None,
+                           "project": {"name": args.file.name, "program_path": f"/{name}", "sha256": sha256}}
         expected = identity(program=program, kinds=kinds, function_seconds=args.function_seconds,
                             analysis=not args.no_analysis, analysis_seconds=args.analysis_seconds,
                             build_sha256=runtime.build_id(), ghidra=_ghidra_version(),
@@ -1603,8 +1612,9 @@ def run(args) -> dict:
                     whole = (output / "manifest.json").exists()
                     known = ExportError("STOPPED", f"{gaps.WHOLE_EXPORT}a signal stopped the run before its check; check-export says what is in it" if whole else
                                         "stopped by a signal; rerun with --resume to continue")
-                if taken and not args.resume and isinstance(exc, ExportError) and exc.code in ("INVALID_ARGUMENTS", "PATH_NOT_FOUND"):
-                    # The project was the first to know that --path is wrong. As with other bad input, nothing stays.
+                if (taken or packed) and not args.resume and isinstance(exc, ExportError) and exc.code in (
+                        "INVALID_ARGUMENTS", "PATH_NOT_FOUND", "NOT_A_PROGRAM"):
+                    # Only Ghidra knew that --path is wrong, or that a packed file has no program. As with other bad input, nothing stays.
                     shutil.rmtree(output, ignore_errors=True)
                 elif context["started"] and not watch.finished:
                     with suppress(OSError):
@@ -2024,6 +2034,26 @@ def _copy_from_project(args, taken: local_project.Project, *, env: dict, root: P
     return programs["path"]
 
 
+def _unpack(args, target: Path, name: str, *, env: dict, root: Path, project: Path, output: Path, log: Path, watch: Watch) -> None:
+    """Put the program of a packed file into the project of this export."""
+    status, properties, step = (root / file for file in ("copy-status.txt", "copy.properties", "copy-step.json"))
+    properties.write_bytes(_properties({
+        "status": str(status), "step": str(step), "heartbeat_ms": beat_seconds(args) * 1000, "packed": str(target), "name": name}))
+    command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-scriptPath", str(root / "scripts"),
+               "-preScript", COPY_SCRIPT.name, str(properties)]
+    step.write_text('{"step":"unpack"}\n')
+    watch.launch(step)
+    watch.beat("copy")
+    offset = _size(log)
+    code = _run_ghidra(command, env, root, log, watch=watch, phase="copy", heartbeat_seconds=beat_seconds(args))
+    outcome = _outcome(status)
+    require(outcome != ["refused", "NOT_A_PROGRAM"], "NOT_A_PROGRAM",
+            "the file ends in .gzf, but Ghidra did not pack a program into it")
+    if not (code == 0 and outcome == ["copied"] and _project_saved(output)) or save_failed(log, offset):
+        raise _failed("Ghidra did not unpack the program; see logs/analyzeHeadless.log, then resume", code, log, offset,
+                      args.heap_mb, (output, root))
+
+
 def prepare_launch(args, root: Path, *more: Path) -> dict:
     """Put the scripts into the scratch folder, and return the environment of Ghidra."""
     scripts = root / "scripts"
@@ -2130,6 +2160,9 @@ def _run_locked(args, *, root: Path, target: Path | None, taken, settings, outpu
             found = {**expected["program"]["project"], "program_path": path}
             expected = {**expected, "program": {"project": found}}
             program = {**program, "name": path.rsplit("/", 1)[1], "project": found}
+            cut = None
+        elif saved:
+            _unpack(args, target, program["name"], env=env, root=root, project=project, output=output, log=log, watch=watch)
             cut = None
         else:
             cut = _import_and_analyze(args, target, env=env, root=root, project=project, output=output,

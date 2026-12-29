@@ -574,7 +574,7 @@ def _run_headless(
                 raise batch.BatchError(message)
         if persistent_project and verbose_export._logged(log_path, 0, CONFLICT):
             raise batch.BatchError(
-                f"the project {project_name} in --project-dir already has a program {file.name}, and Ghidra did not touch it; "
+                f"the project {project_name} in --project-dir already has a program {batch.program_name(file.name)}, and Ghidra did not touch it; "
                 "use another --project-name, or run a script on the saved program as the guide says")
 
         program, timed_out = batch._metadata(report_file, file.name, expected_sha256)

@@ -38,7 +38,7 @@
       "anyOf": [{"$ref": "#/definitions/source"}, {"type": "null"}]
     },
     "project": {
-      "description": "The local Ghidra project whose program was exported as it was saved, or null.",
+      "description": "The local Ghidra project, or the .gzf file, whose program was exported as it was saved, or null.",
       "anyOf": [{"allOf": [{"$ref": "#/definitions/project"}, {"properties": {"program_path": {"type": "string"}}}]}, {"type": "null"}]
     },
     "tools": {
@@ -189,10 +189,10 @@
       "additionalProperties": false,
       "required": ["name", "program_path", "sha256"],
       "properties": {
-        "name": {"type": "string", "minLength": 1},
+        "name": {"description": "The name of the project, or of the .gzf file with its ending.", "type": "string", "minLength": 1},
         "program_path": {"description": "Null only in a checkpoint from before the copy, if nobody named the program.",
                          "type": ["string", "null"], "pattern": "^/"},
-        "sha256": {"description": "The digest of the project's files when they were copied.", "$ref": "#/definitions/sha256"}
+        "sha256": {"description": "The digest of the project's files when they were copied, or of the .gzf file.", "$ref": "#/definitions/sha256"}
       }
     },
     "identity": {
@@ -202,7 +202,7 @@
       "properties": {
         "format": {"const": "spt.ghidra-verbose/1-draft"},
         "program": {
-          "description": "A local binary by its digest and size, a server program by its source, or a program of a local project by that.",
+          "description": "A local binary by its digest and size, a server program by its source, or a program of a local project or .gzf file by that.",
           "type": "object",
           "oneOf": [{"required": ["sha256", "size"]}, {"required": ["source"]}, {"required": ["project"]}],
           "properties": {"sha256": {"$ref": "#/definitions/sha256"}, "size": {"type": "integer", "minimum": 1},
@@ -210,7 +210,7 @@
         },
         "kinds": {"$ref": "#/definitions/kinds"},
         "function_seconds": {"type": "number"},
-        "analysis": {"description": "saved: a program of a server or a local project, exported as it was saved.",
+        "analysis": {"description": "saved: a program of a server, a local project or a .gzf file, exported as it was saved.",
                      "enum": ["enabled", "disabled", "saved"]},
         "analysis_seconds": {"description": "0: no limit.", "type": ["integer", "null"], "minimum": 0},
         "reader": {"$ref": "#/definitions/reader"},

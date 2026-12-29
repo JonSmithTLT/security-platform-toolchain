@@ -19,11 +19,11 @@ for folder in ("common", "commands"):
 import terminal_ui as ui  # noqa: E402
 from result_screen import SCREEN, Live, band, cut, fact, held, host_path, many, note, out, paint, sign, title, took, width  # noqa: E402
 
-from . import gaps, local_batch, trust, verbose_export  # noqa: E402
+from . import batch, gaps, local_batch, trust, verbose_export  # noqa: E402
 
 NAMES = {"analyze": "Ghidra Analysis", "run-script": "Ghidra Script", "export-verbose": "Ghidra Export"}
 # The lines of a person for the steps of a heartbeat. "close" and "room" belong to the step before them.
-STEPS = {"connect": "Connect to the server", "take": "Read the project", "copy": "Copy the program", "import": "Read the file", "analyze": "Analyze the program",
+STEPS = {"connect": "Connect to the server", "take": "Read the project", "unpack": "Unpack the program", "copy": "Copy the program", "import": "Read the file", "analyze": "Analyze the program",
          "save": "Save the analysis", "script": "Look for missed functions", "open": "Look for missed functions",
          "duplicate": "Repair unfinished functions", "added": "Repair unfinished functions", "switches": "Repair unfinished functions",
          "list": "List what it has", "records": "Write the records", "check": "Check the records",
@@ -66,7 +66,8 @@ class GhidraScreen(Live):
         if self.fills:
             about = f"{self.what}, only what is missing"
         super().__init__(NAMES[self.task], f"{about}  {sign('dot')}  up to {args.heap_mb or local_batch.default_heap_mb():,} MiB of memory")
-        steps = ["connect", "copy"] if server else ["take", "copy"] if project else ["import", *(() if args.no_analysis else ("analyze", "script", "save"))]
+        packed = self.task == "export-verbose" and args.file and batch.is_packed(args.file)
+        steps = ["connect", "copy"] if server else ["take", "copy"] if project else ["unpack"] if packed else ["import", *(() if args.no_analysis else ("analyze", "script", "save"))]
         if self.fills:
             steps = []
         if self.task == "export-verbose":

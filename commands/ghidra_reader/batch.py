@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import signal
 import stat
 import subprocess
@@ -64,6 +65,16 @@ def _import(root, target, report):
         raise BatchError("Ghidra import failed")
 
 
+def is_packed(file):
+    """Whether this is a program that Ghidra packed into one file. Ghidra too looks at the ending first."""
+    return Path(file).suffix.lower() == ".gzf"
+
+
+def program_name(name):
+    """The name that Ghidra gives to the program of this file. It leaves out the ending of a packed one."""
+    return Path(name).stem if is_packed(name) else name
+
+
 def _metadata(report, name, expected_sha256):
     if not report.is_file():
         raise BatchError("Ghidra did not report an imported program")
@@ -73,14 +84,20 @@ def _metadata(report, name, expected_sha256):
     if len(raw) > 1024 or not raw.endswith(b"\n") or len(fields) != 5:
         raise BatchError("expected exactly one complete import record")
     imported, digest, processor, count, timed_out = fields
-    if imported != name or digest.lower() != expected_sha256:
+    packed = {}
+    if is_packed(name):
+        # The digest is the one of the binary that the program was made from, if Ghidra has it. So keep the one of the file too.
+        if not imported.strip() or not re.fullmatch("[0-9a-f]{64}|null", digest.lower()):
+            raise BatchError("invalid Ghidra import metadata")
+        packed = {"packed": {"name": name, "sha256": expected_sha256}}
+    elif imported != name or digest.lower() != expected_sha256:
         raise BatchError("imported program identity mismatch")
     if (not processor.strip() or not processor.isprintable() or not count.isascii() or not count.isdigit()
             or timed_out not in ("true", "false")):
         raise BatchError("invalid Ghidra import metadata")
     return {
-        "name": imported, "sha256": digest.lower(), "processor": processor,
-        "function_count": int(count), "analysis": "disabled",
+        "name": imported, "sha256": None if digest == "null" else digest.lower(), "processor": processor,
+        "function_count": int(count), "analysis": "disabled", **packed,
     }, timed_out == "true"
 
 

@@ -355,6 +355,21 @@ def test_analyze_rejects_bad_metadata_and_limits(tmp_path, fake_headless):
         local_batch.execute(_make_args(tmp_path, timeout_seconds=5))
 
 
+@pytest.mark.parametrize("digest,known", [("ab" * 32, "ab" * 32), ("null", None)])
+def test_a_program_that_ghidra_packed_keeps_the_digest_of_its_binary(tmp_path, fake_headless, digest, known):
+    file = tmp_path / "other.name.gzf"
+    file.write_bytes(DATA)
+    fake_headless.record = f"sample\n{digest}\nx86\n3\nfalse\n".encode()
+    args = _make_args(tmp_path, file=file)
+    program = local_batch.execute(args)["program"]
+    assert program["name"] == "sample" and program["sha256"] == known
+    assert program["packed"] == {"name": "other.name.gzf", "sha256": SHA}
+    assert json.loads((args.output / "normalized/ghidra-export.json").read_text(encoding="utf-8"))["program"] == program
+    fake_headless.record = b"sample\nwrong\nx86\n3\nfalse\n"
+    with pytest.raises(batch.BatchError, match="metadata"):
+        local_batch.execute(args)
+
+
 def test_an_analysis_cut_for_lack_of_memory_is_kept_and_told(tmp_path, fake_headless):
     fake_headless.analysis = "analyzed memory\n"
     args = _make_args(tmp_path, heap_mb=3000)
