@@ -21,7 +21,9 @@ from .responses import response
 from .session import Reader
 
 
-INSTRUCTIONS = ("Use open_program with the exact saved path and revision. "
+PURPOSE = ("Read what a compiled program holds, also one without source or symbols: its functions, data and types, as Ghidra "
+           "sees them. Text search cannot read a binary. ")
+INSTRUCTIONS = (PURPOSE + "Use open_program with the exact saved path and revision. "
                 "Keep program handles in this session. Check status before reading data.")
 RESEARCH = (" Up to four programs can be open. Their file names must differ, "
             "because answers name a program by its file name. Names, strings, comments and C come from the program. "
@@ -30,7 +32,7 @@ RESEARCH = (" Up to four programs can be open. Their file names must differ, "
             "why. left_out counts what the detail level leaves out. If next is not null, there is more: call the same "
             "tool with exactly these arguments. With the gap TIME_BUDGET do that before you conclude anything. If a gap "
             "says SHORT_SCAN, or if reads keep failing, make room in /tmp, then close that program and open it again.")
-LOCAL = ("This server reads its own copy of one local Ghidra project, as it was when this session started. Find a "
+LOCAL = (PURPOSE + "This server reads its own copy of one local Ghidra project, as it was when this session started. Find a "
          "program with browse, starting at /, and use open_program with its path. Before you use a crash trace, compare "
          "binary_sha256 with the file that crashed, if you can. If analyzed is false, Ghidra did not finish an "
          "analysis of the program, so functions and types can be missing. "

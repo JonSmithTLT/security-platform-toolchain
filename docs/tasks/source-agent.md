@@ -147,9 +147,10 @@ claiming that the test passed.
 
 ## Give the agent these rules
 
-1. Search with `search_source` first for any name, string or other text. It
-   works like `rg`: `{"query":"meter_report"}` prints `path:line:text` for each
-   matching line. `path` selects a file or directory such as `src`.
+1. In C, ask `trace_source` who calls a function, or what changes a field and
+   when. For a name, a string or other text use `search_source`:
+   `{"query":"meter_report"}` prints `path:line:text` for each matching line. If
+   the files on disk are the version that you ask about, `rg` is as good. `path` selects a file or directory such as `src`.
    - The query is plain text and case-sensitive. `"ignore_case":true` and
      `"word":true` do what `rg -i` and `rg -w` do.
    - When unsure of a spelling, guess several in one call:

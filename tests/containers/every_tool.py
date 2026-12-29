@@ -186,7 +186,9 @@ class Asked:
 
     async def complete(self):
         """Fail for anything that the server offers and that was not asked."""
-        offered = {tool.name: set(_choices(tool.inputSchema)) for tool in (await self.client.list_tools()).tools}
+        tools = (await self.client.list_tools()).tools
+        answers.check_forms(tools)
+        offered = {tool.name: set(_choices(tool.inputSchema)) for tool in tools}
         missing = [name for name in offered if name not in self.used]
         missing += [(name, *choice) for name in self.used for choice in sorted(offered[name] - self.used[name], key=str)]
         assert not missing, f"no question here uses {missing}"

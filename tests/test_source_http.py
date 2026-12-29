@@ -176,6 +176,13 @@ def test_bad_requests_get_a_stable_code(projects, arguments, code, tool):
     assert str(projects[0]) not in str(reply)
 
 
+@pytest.mark.parametrize("tool, two", [("trace_source", {"name": "x", "at": "src/meter.c:11"}), ("source_history", {"text": "x", "at": "src/meter.c:11"})])
+def test_a_question_has_exactly_one_of_three(projects, tool, two):
+    for arguments in ({}, two):
+        error = source_http.search(projects[0], {"repository": "meter", **arguments}, tool)["error"]
+        assert error["code"] == "INVALID_ARGUMENTS" and error["message"].startswith("Give exactly one of ")
+
+
 def test_a_trace_needs_a_repository(projects):
     for arguments in ({}, {"name": "x"}):
         assert source_http.search(projects[0], arguments, "trace_source")["error"]["code"] == "INVALID_ARGUMENTS"

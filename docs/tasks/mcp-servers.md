@@ -275,9 +275,9 @@ In `spt-source`:
 
 - `list_repositories` gives each repository with its branch and commit, and
   names the folders that it cannot search, with the reason.
-- `search_source` finds text in one repository, like `rg`. It prints
-  `path:line:text`, and at the end how many lines match. Agents should use it
-  first for any name or text. It reads the files as they are at that moment, with your edits. The [rules for agents](source-agent.md#give-the-agent-these-rules)
+- `search_source` finds text in one repository, also in a branch or commit that is
+  not checked out. It prints `path:line:text`, and at the end how many lines match.
+  For files that the agent has in front of it, `rg` is as good. It reads the files as they are at that moment, with your edits. The [rules for agents](source-agent.md#give-the-agent-these-rules)
   explain the options.
 - `trace_source` answers which code changes a C field, under which conditions,
   and which calls lead there. It needs no build. The first question about a
