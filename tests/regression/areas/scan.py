@@ -5,6 +5,7 @@ import os
 import random
 import string
 import subprocess
+import zipfile
 
 import job
 
@@ -48,6 +49,49 @@ def secrets(kit):
     kit.score("secrets", [sum(any(rule in line for line in found) for rule in ("private-key", "github-pat")), 2])
 
 
+def unreadable(kit):
+    """A token beside a zip with a password and a folder that nobody may open. A scan has to find the one and name the others."""
+    folder, choose = kit.work / "unreadable", random.Random(8)
+    closed = folder / "closed"
+    closed.mkdir(parents=True)
+    (closed / "notes.txt").write_text("nobody reads this\n")
+    (folder / "main.c").write_text("int main(void) { return 0; }\n")
+    (folder / "token.txt").write_text(f"token: ghp_{''.join(choose.choices(string.ascii_letters + string.digits, k=36))}\n")
+    with zipfile.ZipFile(folder / "locked.zip", "w") as archive:
+        archive.writestr(zipfile.ZipInfo("inside.txt"), "x" * 100)
+    # Python can't write a password. The mark for one in both headers of the file is enough, because then nobody can read it.
+    data = bytearray((folder / "locked.zip").read_bytes())
+    for name, flags in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        data[data.index(name) + flags] |= 1
+    (folder / "locked.zip").write_bytes(data)
+    closed.chmod(0)
+
+    def ask(name, tool, right, wanted):
+        """The files that the scan names have to be exactly these, with this exit code."""
+        code, reply, out = scan(kit, f"{name}-{tool}", f"run-{tool}", folder)
+        path = out / tool / "not-scanned.jsonl"
+        left = {(row["path"].rstrip("/"), row["code"]) for row in map(json.loads, path.read_text().splitlines())} if path.exists() else set()
+        kit.lines(f"{name}/{tool}", {f"{file} {why}" for file, why in left}, extra={"exit_code": code, "error": reply["error"], "gaps": reply["gaps"]})
+        checks = [{file for file, _ in left} == right, code == wanted]
+        raw = out / "secrets/raw/gitleaks.json"
+        if wanted == 10:
+            checks.append(raw.exists() and any(row["RuleID"].startswith("github-pat") and row["File"].endswith("token.txt") for row in json.loads(raw.read_text())))
+        if name == "left-out":
+            checks.append(bool(left) and all(why == "LEFT_OUT" for _, why in left))
+        kit.score(f"{name}/{tool}", [sum(checks), len(checks)])
+
+    try:
+        ask("unreadable", "secrets", {"closed", "locked.zip"}, 10)
+        ask("unreadable", "sbom", {"closed"}, 30)
+        # The same without the token, and with a list of what to leave out. Then nothing is wrong, and the result still says what is missing.
+        (folder / "token.txt").unlink()
+        (folder / ".spt-scan-exclude").write_text("# known\nclosed/\nlocked.zip\n")
+        for tool in ("secrets", "sbom"):
+            ask("left-out", tool, {"closed", "locked.zip"}, 0)
+    finally:
+        closed.chmod(0o755)
+
+
 def packages(kit):
     for target in ("lockfiles", "system"):
         code, reply, out = scan(kit, f"sbom-{target}", "run-sbom", kit.input(f"scan/{target}"))
@@ -74,7 +118,7 @@ def vulnerabilities(kit):
 
 
 def everything(kit):
-    for part in (secrets, packages, vulnerabilities):
+    for part in (secrets, unreadable, packages, vulnerabilities):
         part(kit)
 
 

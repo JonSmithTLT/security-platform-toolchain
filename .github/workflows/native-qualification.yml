@@ -37,10 +37,14 @@ on:
       - common/emit-job-report.py
       - schemas/**
       - scripts/check_docs.py
+      - scripts/project_image.py
+      - scripts/spt
+      - scripts/spt_version.py
       - tests/answers.py
       - tests/one_reader.py
       - tests/containers/qualify_native.py
       - tests/containers/qualify_native_build.py
+      - tests/containers/qualify_project_image.py
       - tests/jobs.py
       - scripts/check_runtime_mounts.py
       - tests/test_native_ci.py
@@ -108,6 +112,8 @@ jobs:
       - name: Run a project's own build as other users, and build the example project image
         run: |
           "$RUNNER_TEMP/ci/bin/python" tests/containers/qualify_native_build.py --engine docker "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+      - name: Add a changed library and packages to the image with spt project-image
+        run: python3.12 tests/containers/qualify_project_image.py "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Rebuild the image and the example project image from a local repository without network access
         run: |
           "$RUNNER_TEMP/ci/bin/python" tests/containers/qualify_native_build.py --engine docker --offline-rebuild "spt-native-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"

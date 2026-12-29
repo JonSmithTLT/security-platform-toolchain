@@ -11,6 +11,7 @@ files with the right arguments. The checks of `scanners`, and most of those of
 |---|---|
 | `qualify_answers.py` | [One reader](../one_reader.py) reads good, partial, empty, unknown, running and failed answers of every image that it is given, and each is compared with what is really so. Also the exit codes that the guides give |
 | `qualify_native.py`, `qualify_native_build.py` | `native-rocky8`: presets, reports, a project's own build, a rebuild without a network |
+| `qualify_project_image.py` | [`spt project-image`](../../docs/tasks/project-image.md) takes changed libraries out of another image, and a program built with it uses exactly those. Wrong input is named |
 | `qualify_qa.py` | `qa-native` and `qa-protocol`: every planted bug is found, sorted and replayed |
 | `qualify_chain.py` | A build goes through `native-rocky8`, `qa-native` and the file jobs, and so does a job of `qa-protocol` |
 | `qualify_find_fix.py` | [`spt find-fix`](../../docs/tasks/find-fix.md) names the right commit, line and releases in a small project, which it builds at each version |

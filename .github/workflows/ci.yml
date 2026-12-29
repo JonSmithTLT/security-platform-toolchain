@@ -130,8 +130,16 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: |
-          # All test files in turn, so that each part gets about a third of them.
-          mapfile -t files < <(find .github/ci tests -name 'test_*.py' | LC_ALL=C sort | awk -v part="$PART" 'NR % 3 == part % 3')
+          # The slowest files have a fixed part, or a new file could move them all into one and past the time limit.
+          # All others go to the parts in turn.
+          mapfile -t files < <(find .github/ci tests -name 'test_*.py' | LC_ALL=C sort | awk -v part="$PART" '
+            BEGIN {
+              split("qa_protocol_target_runner qa_tools", one); for (i in one) slow["tests/test_" one[i] ".py"] = 1
+              split("fuzz_cores qa_protocol_transport", two); for (i in two) slow["tests/test_" two[i] ".py"] = 2
+              split("qa_protocol_replay qa_protocol_state reader_verbose_export secrets_wrapper", three)
+              for (i in three) slow["tests/test_" three[i] ".py"] = 3
+            }
+            ($0 in slow ? slow[$0] : ++others % 3 + 1) == part')
           echo "${#files[@]} test files"
           [[ ${#files[@]} -gt 0 ]]
           "$RUNNER_TEMP/ci/bin/python" -m pytest -q "${files[@]}"

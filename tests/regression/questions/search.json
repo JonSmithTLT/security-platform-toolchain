@@ -29,6 +29,8 @@
  },
  {
   "id": "function-name-in-program",
+  "fields": ["decompiled.c", "callers", "disassembly"],
+  "fields_of_others": ["members"],
   "arguments": {
    "query": "db__message_insert",
    "collection": "mosquitto@379f749c5380"
@@ -131,6 +133,8 @@
  },
  {
   "id": "struct-in-program",
+  "fields": ["members", "size"],
+  "fields_of_others": ["callers"],
   "arguments": {
    "query": "mosquitto_msg_store",
    "kind": "data_type",
@@ -227,6 +231,84 @@
   ],
   "beside": [
    "\"word\":\"refused\""
+  ]
+ },
+ {
+  "id": "edits-are-found",
+  "since": "2.0",
+  "small": true,
+  "arguments": {
+   "query": "report",
+   "collection": "branch-and-edits",
+   "kind": "source_function"
+  },
+  "among": 10,
+  "right": [
+   "draft_report - draft.c:2",
+   "part_report - part.c:2",
+   " report - app.c:2"
+  ],
+  "wrong": [
+   "louder_report"
+  ]
+ },
+ {
+  "id": "branch-is-found",
+  "since": "2.0",
+  "small": true,
+  "arguments": {
+   "query": "report",
+   "collection": "branch-and-edits",
+   "kind": "source_function",
+   "commit": "topic/louder"
+  },
+  "among": 10,
+  "right": [
+   "louder_report - app.c:4",
+   " report - app.c:2"
+  ],
+  "wrong": [
+   "draft_report",
+   "part_report"
+  ]
+ },
+ {
+  "id": "head-without-edits",
+  "since": "2.0",
+  "small": true,
+  "arguments": {
+   "query": "report",
+   "collection": "branch-and-edits",
+   "kind": "source_function",
+   "commit": "HEAD"
+  },
+  "among": 10,
+  "right": [
+   " report - app.c:2"
+  ],
+  "wrong": [
+   "draft_report",
+   "louder_report",
+   "part_report"
+  ]
+ },
+ {
+  "id": "secrets-are-not-found",
+  "since": "2.0",
+  "small": true,
+  "arguments": {
+   "query": "open_word",
+   "collection": "branch-and-edits"
+  },
+  "among": 10,
+  "wrong": [
+   ".env"
+  ],
+  "right": [
+   "draft.c:2"
+  ],
+  "gaps": [
+   "SECRETS_LEFT_OUT"
   ]
  }
 ]

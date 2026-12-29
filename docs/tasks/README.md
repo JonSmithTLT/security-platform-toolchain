@@ -8,6 +8,7 @@ guide. To run one of the images, start with
 |---|---|---|
 | An SPT pack with `spt-pack.sh` | [Run `bash spt-pack.sh init`](testing-pack.md#start-here) in its folder | Try a small job in every image without a network. |
 | C or C++ code to build and test | [Run the native checks](native-ci.md) or [build your own project](native-build.md) | Get test results, warnings and package lists. [Fuzz it](qa-rocky8.md) after that. |
+| An image that your project builds in today, or libraries and packages that the build needs | [Add them to an SPT image](project-image.md) | Build, test and fuzz with them, and make the image again from one file. |
 | A crash from a fuzzing run | [Compare two crashes](crash-key.md) or [ask whether your program has the same one](reachability.md) | Decide whether two crashes are the same bug, and whether a stranger's input can reach it through your real program. |
 | A crash of an older version of your program | [Find what fixed it](find-fix.md) | See which releases have the crash, and the commit and line that fixed it. |
 | A [build image](native-ci.md), loaded or saved as `native.tar` | [List its packages](package-list.md) and keep a list of the static libraries you link | [Check it for fixes offline](vulnerability-check.md) every month, with the Grype database carried as a separate file. [Rebuild it from a local mirror](offline-image-maintenance.md). |

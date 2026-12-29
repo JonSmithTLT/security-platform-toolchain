@@ -28,6 +28,8 @@ The last line that `docker push` prints has the digest. To build the image yours
 
 ## 2. Use it in your product's Dockerfile
 
+[`spt project-image`](project-image.md) makes the same without a Dockerfile.
+
 Change the `FROM` line and keep the lines that add your libraries:
 
 ```dockerfile

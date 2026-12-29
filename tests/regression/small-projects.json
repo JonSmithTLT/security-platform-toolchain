@@ -1,0 +1,32 @@
+{
+  "board-and-tool": {
+    "io.h": "void put(void);\nvoid work(void);\nvoid fence(void);\nstatic inline void sync(void) { fence(); }\n",
+    "board/start.S": "fence:\n  ret\n",
+    "board/main.c": "#include \"../io.h\"\nint main(void) { sync(); return 0; }\n",
+    "tool/tool.c": "void work(void);\nint main(void) { work(); return 0; }\n",
+    "tool/work.c": "void put(void);\nstatic void fence(void) { put(); }\nvoid work(void) { fence(); }\n",
+    "tool/put.c": "int written;\nvoid put(void) { written++; }\n"
+  },
+  "test-stand-in": {
+    "src/main.c": "#include <note.h>\nint main(void) { note(1); return 0; }\n",
+    "tests/note.c": "void deep(void);\nvoid note(int x) { deep(); }\n",
+    "lib/deep.c": "int g;\nvoid deep(void) { g++; }\n",
+    "tests/t.c": "void note(int);\nint main(void) { note(2); return 0; }\n"
+  },
+  "static-in-some-builds": {
+    "src/main.c": "int low(int);\nint main(void) { return low(3); }\n",
+    "lib/u.c": "#ifdef ONE_FILE\n#define API static\n#else\n#define API\n#endif\nAPI int low(int x) { return x; }\n"
+  },
+  "branch-and-edits": {
+    "app.c": "int scale(int value) { return value * 2; }\nint report(void) { return scale(3); }\nint main(void) { return report(); }\n",
+    "part.c": "int part_size(void) { return 10; }\n",
+    "branch topic/louder": {
+      "app.c": "int scale(int value) { return value * 3; }\nint report(void) { return scale(3); }\nint main(void) { return report(); }\nint louder_report(void) { return scale(4); }\n"
+    },
+    "uncommitted": {
+      "draft.c": "int scale(int value);\nint draft_report(void) { return scale(5); } /* open_word */\n",
+      "part.c": "int part_size(void) { return 11; }\nint part_report(void) { return part_size(); }\n",
+      ".env": "open_word=never_show_this\n"
+    }
+  }
+}
