@@ -408,16 +408,23 @@ def questions(folder=SERVERS / "index"):
         # A checkout can lie up to three folders deeper, such as in PROJECT/BRANCH.
         projects = Path(now["SPT_PROJECTS"])
         for checkout in (git.parent for depth in range(4) for git in sorted(projects.glob("*/" * depth + "*/.git"))):
+            name = str(checkout.relative_to(projects))
+            # The servers look into no hidden folder and no checkout, and take no other names.
+            if not re.fullmatch(r"[A-Za-z0-9][\w.-]{0,63}(/[A-Za-z0-9][\w.-]{0,63})*", name, re.ASCII) or any(
+                    os.path.lexists(projects / place / ".git") for place in Path(name).parents):
+                continue
             if known := in_one_file(checkout):
                 word, path = known
                 found.append({"port": now["SPT_SOURCE_PORT"], "tool": "search_source",
-                              "arguments": {"repository": str(checkout.relative_to(projects)), "query": word}, "answer": [path]})
+                              "arguments": {"repository": name, "query": word}, "answer": [path]})
                 break
     index = folder / "index.sqlite"
     if index.is_file():
         with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(f"{index.as_uri()}?mode=ro", uri=True)) as db:
+            # Not a record that is only in another version of a repository, which a plain question does not find.
             for name, collection in db.execute("SELECT record.name, program.name FROM record JOIN program ON program.id = "
-                                               "record.program WHERE length(record.name) BETWEEN 6 AND 60 LIMIT 2000"):
+                                               "record.program LEFT JOIN file ON file.id = record.file WHERE (file.id IS NULL OR file.program = "
+                                               "record.program) AND length(record.name) BETWEEN 6 AND 60 LIMIT 2000"):
                 if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]+", name) and re.fullmatch(r"[\w@./ -]+", collection, re.ASCII):
                     found.append({"port": now["SPT_SEARCH_PORT"], "tool": "search",
                                   "arguments": {"query": name, "collection": collection}, "answer": [name, collection]})

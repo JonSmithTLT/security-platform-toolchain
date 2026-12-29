@@ -78,6 +78,8 @@ class Version(NamedTuple):
 
 
 _STORES = threading.RLock()
+_SIZES = {}             # what each store takes, until something is written into it
+IN_USE = 90             # seconds in which a question can still need the files that were frozen for it
 
 
 def prepare():
@@ -100,17 +102,23 @@ def _used(folder):
 
 
 def _clear(objects, most):
-    """Remove the files of the repositories that nobody asked about for longest, until the store takes no more than `most`."""
+    """Remove the files of the repositories that nobody asked about for longest, until the store takes no more than `most`.
+
+    With 0, also those that a question may need just now."""
     mine = source_git.frozen_at(objects)
     with contextlib.suppress(OSError):
         stores = sorted((store.stat().st_mtime, store) for store in mine.parent.iterdir())
-        used = {store: _used(store) for _, store in stores}
         for _, store in stores:
-            if sum(used.values()) <= most:
+            if store not in _SIZES:
+                _SIZES[store] = _used(store)
+        for gone in _SIZES.keys() - {store for _, store in stores}:
+            del _SIZES[gone]
+        for used, store in stores:
+            if sum(_SIZES.values()) <= most:
                 break
-            if store != mine:
+            if store != mine and (not most or time.time() - used > IN_USE):
                 shutil.rmtree(store, True)
-                used[store] = 0
+                _SIZES.pop(store, None)
 
 
 def _room(objects):
@@ -125,6 +133,7 @@ def _room(objects):
             return known[0]
         for old in known[1:]:
             shutil.rmtree(old, True)
+        _SIZES.pop(source_git.frozen_at(objects), None)
         place = source_git.frozen_at(objects) / str(int(known[0].name) + 1 if known else 0)
         place.mkdir(parents=True, mode=0o700, exist_ok=True)
         return place
@@ -136,6 +145,9 @@ def _room(objects):
 def _asks(checkout, deadline):
     """Ask Git about the names in a checkout, without its settings for other programs."""
     from commands import source_http     # It uses this module.
+    # A linked folder of branches could show the names of another repository.
+    for place, folders, _ in os.walk(source_git.open_store(checkout, deadline).git / "refs"):
+        check(not any(os.path.islink(os.path.join(place, name)) for name in folders), "REPOSITORY_UNAVAILABLE")
     return lambda *args: source_http._git(checkout, deadline, *args)
 
 
@@ -401,24 +413,40 @@ def freeze(checkout, deadline):
                 requests.seek(0)
                 return run(*command, requests=requests)
 
-        def fitting(paths):
+        def fitting(paths, status):
             """Those of the files that can be read, and the others."""
+            rows = status.split(b"\0")
             # What Git keeps of a file with a filter differs from the file, such as encrypted text. Only the filter could tell what it would be.
             answer = tell(("check-attr", "-z", "--stdin", "filter"), paths).split(b"\0")
             filtered = {path for path, value in zip(answer[::3], answer[2::3]) if value not in (b"unspecified", b"unset")}
             fine, others = _fitting(store.root, [path for path in paths if path not in filtered])
-            return fine, others + sorted(filtered)
+            if filtered:
+                # Such a file always differs in content, so only its size and time tell whether somebody changed it.
+                index = directory / "index"
+                before = os.stat(index).st_mtime
+                os.utime(index, (before + 3600, before + 3600))
+                changed = {*run("diff-files", "-z", "--name-only").split(b"\0"), *(row[2:] for row in rows if row[:2] == b"? ")}
+                os.utime(index, (before, before))
+                settled.update(filtered - changed)
+                others += sorted(filtered & changed)
+            # Git makes no version of files with a conflict. Those that are left out count as they were committed.
+            torn = {row.split(b" ", 10)[10] for row in rows if row[:2] == b"u "}.intersection(others)
+            tell(("update-index", "--force-remove", "-z", "--stdin"), sorted(torn))
+            for path in sorted(torn):
+                tell(("update-index", "-z", "--index-info"), run("ls-tree", "-z", head, "--", os.fsdecode(path)).split(b"\0")[:-1])
+            return fine, others
 
         if not _copy(git / "index", directory / "index", MAX_INDEX):
             run("read-tree", head)
         else:
             shutil.copystat(git / "index", directory / "index")
-        paths, gone, inner, secrets = _changed(status(), store.root)
+        settled = set()         # files with a filter that nobody changed
+        paths, gone, inner, secrets = _changed(first := status(), store.root)
         # The other worktrees of this project have branches of their own, and count as nothing here.
         known = {str(folder.relative_to(store.root)) for folder in worktrees(checkout, deadline) if folder != store.root and folder.is_relative_to(store.root)}
         inner = [path for path in inner if os.fsdecode(path).rstrip("/") not in known]
         branch = _branch(git)
-        fine, others = fitting(paths)
+        fine, others = fitting(paths, first)
         end = min(deadline, time.monotonic() + SETTLE)
         new = secrets
         while True:
@@ -426,18 +454,20 @@ def freeze(checkout, deadline):
             tell(("update-index", "--force-remove", "-z", "--stdin"), gone + new)
             tell(("update-index", "--add", "--remove", "-z", "--stdin"), fine)
             # Somebody can save another file meanwhile. Then the files that were read belong to no single moment.
-            paths, gone, _, new = _changed(status(), store.root, read=True)
-            done = {*others, *secrets}
+            paths, gone, _, new = _changed(now := status(), store.root, read=True)
+            done = {*others, *secrets, *settled}
             paths, gone, new = ([path for path in rows if path not in done] for rows in (paths, gone, new))
             secrets += new
             if not paths and not gone and not new:
                 break
             if time.monotonic() > end:
                 raise Changing
-            fine, more = fitting(paths)
+            fine, more = fitting(paths, now)
             others += more
         left_out = tuple(path.decode("utf-8", "replace") for path in (*others, *inner))
         secrets = tuple(path.decode("utf-8", "replace") for path in secrets)
+        with _STORES:
+            _SIZES.pop(source_git.frozen_at(store.objects), None)
         tree = run("write-tree").decode().strip()
         if tree == run("rev-parse", f"{head}^{{tree}}").decode().strip():
             return Version(head, branch, on=head, left_out=left_out, secrets=secrets)

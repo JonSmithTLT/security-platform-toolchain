@@ -829,12 +829,15 @@ class Service:
                 return older, done, differs
         return reply, target, None
 
-    async def text(self, arguments):
+    async def text(self, arguments, again=True):
         """The answer to a search as an agent gets it: whether it is one, and its text."""
+        given = arguments
         arguments, version, problem = await self._pin(source_mcp.TOOL, arguments)
         if problem:
             return source_mcp.failed(problem[0], problem[1] or SEARCH_MESSAGES.get(problem[0]) or SEARCH_MESSAGES["SOURCE_READ_FAILED"])
         fine, text = await self._found(arguments)
+        if not fine and again and text.startswith("COMMIT_UNAVAILABLE") and version is not None and version.on:
+            return await self.text(given, again=False)
         if fine and version is not None and version.text():
             before, at, after = text.rpartition(f" at {version.commit}.")
             text = f"{before} at {version.commit} ({source_search._visible(version.text())}).{after}" if at else text
@@ -846,12 +849,20 @@ class Service:
 
     async def call(self, name, arguments):
         """The answer to any question, with every field."""
+        reply, pinned_ = await self._call(name, arguments)
+        # The files that were frozen for this question can have made room for those of others before it had its turn.
+        if (reply["error"] or {}).get("code") == "COMMIT_UNAVAILABLE" and pinned_ is not None and pinned_.on:
+            reply, _ = await self._call(name, arguments)
+        return reply
+
+    async def _call(self, name, arguments):
+        """The answer, and the version that was chosen for it."""
         asked = arguments if type(arguments) is dict else {}
         mcp_http.LEFT.set(None)
         if name == LIST:
             if arguments != {}:
-                return source_answer.failed(source_answer.REPOSITORIES, "INVALID_ARGUMENTS", "This tool takes no arguments.")
-            return source_answer.listed(await self._run(name, lambda _: list_repositories(self._root, branches=True), None, _error))
+                return source_answer.failed(source_answer.REPOSITORIES, "INVALID_ARGUMENTS", "This tool takes no arguments."), None
+            return source_answer.listed(await self._run(name, lambda _: list_repositories(self._root, branches=True), None, _error)), None
         arguments, version, problem = await self._pin(name, arguments)
         if problem:
             reader = {source_mcp.TRACE: source_trace, source_mcp.HISTORY: source_history, CHANGES: source_changes}.get(name, source_search)
@@ -859,7 +870,7 @@ class Service:
             if problem[1]:
                 reply["error"]["message"] = problem[1]
             return {source_mcp.TRACE: source_answer.traced, source_mcp.HISTORY: source_answer.history,
-                    CHANGES: source_answer.changed}.get(name, source_answer.searched)(reply, asked)
+                    CHANGES: source_answer.changed}.get(name, source_answer.searched)(reply, asked), None
         if name == source_mcp.TRACE:
             older = None
             if type(arguments) is not dict:
@@ -872,7 +883,7 @@ class Service:
         elif name == CHANGES:
             known = CHANGES_INPUT["properties"].keys()
             if type(arguments) is not dict or arguments.keys() - known or None in arguments.values():
-                return source_answer.changed(_error("INVALID_ARGUMENTS", source_changes), {})
+                return source_answer.changed(_error("INVALID_ARGUMENTS", source_changes), {}), None
             reply = await self._run(name, lambda given: compare(self._root, given, version), arguments, lambda code: _error(code, source_changes))
             if reply["status"] != "error":
                 # The next page compares the same two commits.
@@ -899,7 +910,7 @@ class Service:
             _lacks(found, *source_answer.NOT_COMPARED["secrets"], version.secrets)
         if version is not None and version.left_out and name != CHANGES and found["status"] != "error":
             _lacks(found, *source_answer.NOT_COMPARED["left_out"], version.left_out)
-        return found
+        return found, version
 
     def routes(self):
         """The same calls for programs that do not speak MCP. A search has every field there."""

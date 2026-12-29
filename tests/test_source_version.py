@@ -613,11 +613,53 @@ def test_a_folder_that_became_a_link_and_a_file_with_a_filter(projects):
 def test_the_store_has_one_limit_for_all_repositories(projects, monkeypatch):
     monkeypatch.setattr(source_version, "MAX_STORES", 200_000)
     shutil.copytree(projects / "demo", projects / "other")
+    root = Path(os.environ[source_git.FROZEN])
     for name in ("demo", "other", "demo"):
         (projects / name / "large.bin").write_bytes(os.urandom(150_000))
         assert source_version.current(projects / name).missed is None
-    root = Path(os.environ[source_git.FROZEN])
+    # A question can still need the files of the last minute.
+    assert len(list(root.iterdir())) == 2
+    os.utime(source_git.frozen_at(projects / "other/.git/objects"), (0, 0))
+    assert source_version.current(projects / "demo").missed is None
     assert [path.name for path in root.iterdir()] == [source_git.frozen_at(projects / "demo/.git/objects").name]
+
+
+def test_files_that_made_room_for_others_are_frozen_again(projects, monkeypatch):
+    (projects / "demo/new.c").write_text("int back_again;\n")
+    service, real, lost = source_http.Service(projects, mcp_http.Queue(2, 30, 60), None, None), source_http.pinned, []
+
+    def pinned(*args):
+        done = real(*args)
+        if len(lost) % 2 == 0:
+            shutil.rmtree(source_git.frozen_at(projects / "demo/.git/objects"))
+        lost.append(1)
+        return done
+    monkeypatch.setattr(source_http, "pinned", pinned)
+    assert found(asyncio.run(service.call("search_source", {"query": "back_again"}))) == [("new.c", 1)]
+    fine, words = asyncio.run(service.text({"query": "back_again"}))
+    assert fine and words.startswith("new.c:1:") and len(lost) == 4
+
+
+def test_a_file_with_a_filter_counts_only_if_somebody_changed_it(projects):
+    repo = projects / "demo"
+    git(repo, "config", "filter.crypt.clean", "tr a-z n-za-m")
+    (repo / ".gitattributes").write_text("*.bin filter=crypt\n")
+    (repo / "p.bin").write_text("plain\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "more")
+    assert ask(projects, "search_source", query="helper")["status"] == answer.OK
+    # A conflict in it, and an edit somewhere else.
+    git(repo, "switch", "-qc", "one")
+    (repo / "p.bin").write_text("one here\n")
+    git(repo, "commit", "-qam", "one")
+    git(repo, "switch", "-q", "main")
+    (repo / "p.bin").write_text("two two\n")
+    git(repo, "commit", "-qam", "two")
+    subprocess.run(["git", "-C", str(repo), "merge", "-q", "one"], capture_output=True)
+    (repo / "new.c").write_text("int beside;\n")
+    reply = ask(projects, "search_source", query="beside")
+    assert found(reply) == [("new.c", 1)] and [gap["at"] for gap in reply["gaps"] if gap["code"] == "FILES_LEFT_OUT"] == [["p.bin"]]
+    assert b"p.bin" in frozen_text(repo, source_version.current(repo))
 
 
 def test_many_first_questions_at_once_all_have_the_edits(projects):
@@ -658,8 +700,11 @@ def test_no_name_of_a_branch_comes_from_outside(projects, tmp_path):
     shutil.copytree(outside, projects / "linked")
     shutil.rmtree(projects / "linked/.git/refs")
     (projects / "linked/.git/refs").symlink_to(outside / ".git/refs")
+    shutil.copytree(outside, projects / "deeper")
+    (projects / "deeper/.git/refs/heads/x").symlink_to(outside / ".git/refs/heads")
     reply = source_http.list_repositories(projects, branches=True)
-    assert not reply["repositories"] and {row["folder"] for row in reply["skipped"]} == {"demo", "linked"}
+    assert not reply["repositories"] and {row["folder"] for row in reply["skipped"]} == {"demo", "linked", "deeper"}
+    assert "not-for-you" not in str(ask(projects, "search_source", repository="deeper", query="x", commit="not-for"))
 
 
 def test_the_full_name_of_a_branch_has_its_edits_too(projects):
@@ -701,6 +746,14 @@ def test_a_search_of_a_version_says_what_is_wrong_or_missing(projects, tmp_path,
     assert look(query="second_form")["data"]["hits"]
     assert "first_form" in str(look("get_evidence", evidence=first["data"]["hits"][0]["evidence"])["data"])
     assert look(**page["next"])["error"]["code"] == "INDEX_CHANGED"
+    # While an import holds the index, nobody waits for a minute.
+    monkeypatch.setattr(search_http, "PATIENCE", 0.1)
+    (repo / "new.c").write_text("int third_form(void) { return 1; }\n")
+    third = look(query="third_form")["data"]["hits"][0]["evidence"]
+    (repo / "new.c").write_text("int second_form(void) { return 1; }\n")
+    assert look(query="second_form")["data"]["hits"]
+    with search_index.opened(index, write=True) as db, search_index.transaction(db):
+        assert look("get_evidence", evidence=third)["error"]["code"] == "INDEX_BUSY"
     real = search_index.search
 
     def overtaken(*args, **options):

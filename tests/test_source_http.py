@@ -430,7 +430,7 @@ def test_a_link_that_cannot_be_read_costs_a_gap_and_not_the_search(tmp_path):
     # The size is right and the text is not.
     stored.write_bytes(zlib.compress(b"blob 3\0b.c"))
     for _ in range(2):
-        _, reply = ask(tmp_path, "search_source", {"query": "hit"})
+        _, reply = ask(tmp_path, "search_source", {"query": "hit", "commit": "HEAD"})
         assert (reply["data"]["total"], codes(reply)) == (1, ["LINKS_NOT_FOLLOWED"])
         assert reply["gaps"][0]["count"] == 1
         stored.unlink(missing_ok=True)

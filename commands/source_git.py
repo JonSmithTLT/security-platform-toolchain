@@ -13,7 +13,7 @@ import tempfile
 import time
 from array import array
 from bisect import bisect_left
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from itertools import groupby
 from pathlib import Path
 from typing import NamedTuple
@@ -479,6 +479,8 @@ def _view(repo, commit, deadline):
                    GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0",
                    GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
         if places := frozen(objects):
+            with suppress(OSError):
+                os.utime(places[0].parent)      # So nobody takes it for one that is not needed any more.
             env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = os.pathsep.join(map(str, places))
         kind = _git(directory, env, ["cat-file", "-t", commit], 128, deadline, failure="COMMIT_UNAVAILABLE")
         check(kind.read() == b"commit\n", "COMMIT_UNAVAILABLE")

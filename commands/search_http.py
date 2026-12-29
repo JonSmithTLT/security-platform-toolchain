@@ -34,6 +34,7 @@ FROZEN_SECONDS, LOOK_SECONDS = 120, 10
 # A search without commit is about the files as they are now. It looks for edits this long, in so many repositories at once, and reads up to
 # so many files for them. A branch switch can change more: then the process that fills the index does it.
 NOW_SECONDS, NOW_WORKERS, NOW_FILES = 5, 4, 200
+PATIENCE = 5        # seconds that a version which was asked for waits while an import writes to the index
 # A folder that does not answer for this long is a problem of its own.
 SILENT_SECONDS = 30
 # How long a search waits for a look at what cannot be indexed, and how long it uses that look again.
@@ -154,7 +155,7 @@ class Service:
                 raise Problem("SEARCH_BUSY", text=exc.detail) from None
             raise Problem("VERSION_UNKNOWN", **({"text": exc.detail} if getattr(exc, "detail", None) else {})) from None
         try:
-            self._bring(name, version)
+            self._bring(name, version, patience=PATIENCE)
         except Problem as exc:
             if exc.code != "SOURCE_UNREADABLE" or commit != version.commit:
                 raise
@@ -212,8 +213,10 @@ class Service:
                 if exc.code != "VERSION_NOT_INDEXED" or self._projects is None or source_http.place(self._projects, match[1]) is None:
                     raise
                 try:
-                    self._bring(match[1], source_version.Version(match[2]))
-                except (Problem, source_git.SourceError, subprocess.TimeoutExpired, OSError):
+                    self._bring(match[1], source_version.Version(match[2]), patience=PATIENCE)
+                except Problem as why:
+                    raise (why if why.code == "INDEX_BUSY" else exc) from None
+                except (source_git.SourceError, subprocess.TimeoutExpired, OSError):
                     raise exc from None
                 found = ask()
             return program_search.opened(_marked(found, match[1], match[2]), {"evidence": evidence, **options})
