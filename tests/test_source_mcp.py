@@ -150,7 +150,8 @@ def test_trace_through_the_handler(session):
     for bad in ({}, None, [], dict(name="a", at="b.c:1"), dict(name="a", kinds="none"), dict(name="a", limit=21),
                 dict(name="a", cursor=None), dict(name="a", commit=second), dict(name="a", repo="/tmp"),
                 dict(name="a", compile_commands="/etc/passwd"), dict(at="a.c"), dict(name="a", path="../b")):
-        assert not inputs.is_valid(bad)
+        # Whether it is exactly one of three, only the server checks.
+        assert inputs.is_valid(bad) is (bad in ({}, dict(name="a", at="b.c:1")))
         assert call(server, bad, "trace_source") == source_answer.traced(source_trace._error("INVALID_ARGUMENTS"), {})
     assert not output.is_valid(dict(reply, status="ambiguous"))
 
@@ -165,7 +166,7 @@ def test_history_through_the_handler(session):
         assert [change["commit"] for change in reply["data"]["changes"]] == [target.commit], reply
     for bad in ({}, None, [], dict(at="a.c:1", text="x"), dict(at="a.c"), dict(change="HEAD"), dict(text="x", limit=21), dict(text="x", path=None),
                 dict(text="x", commit=second), dict(text="x", repo="/tmp")):
-        assert not inputs.is_valid(bad)
+        assert inputs.is_valid(bad) is (bad in ({}, dict(at="a.c:1", text="x")))
         assert call(server, bad, "source_history") == source_answer.history(source_history._error("INVALID_ARGUMENTS"), {})
 
 

@@ -145,9 +145,10 @@ def _trace_output():
 NAME = {"type": "string", "minLength": 1, "maxLength": source_trace.MAX_NAME, "pattern": r"\S"}
 TRACE_CURSOR = {"type": "string", "pattern": r"^[1-9][0-9]{0,6}\.[0-9a-f]{64}(?![\s\S])",
                 "description": CURSOR["description"]}
+# Exactly one of name, function and at. A form can't say that, because Claude's API refuses a choice (oneOf) at its top, and
+# Claude Code then leaves the tool out. The descriptions say it, and source_trace refuses anything else.
 TRACE_INPUT = {
     "type": "object", "additionalProperties": False,
-    "oneOf": [{"required": ["name"]}, {"required": ["function"]}, {"required": ["at"]}],
     "properties": {
         "name": dict(NAME, description="Such as g_stats.tcp.drop, tcp.drop, struct pcb.state or a printed key."),
         "function": dict(NAME, description="A function name, or name@path when several files have one."),
@@ -163,7 +164,6 @@ TRACE_INPUT = {
 TRACE_OUTPUT = _trace_output()
 HISTORY_INPUT = {
     "type": "object", "additionalProperties": False,
-    "oneOf": [{"required": ["at"]}, {"required": ["change"]}, {"required": ["text"]}],
     "properties": {
         "at": TRACE_INPUT["properties"]["at"],
         "change": {"type": "string", "pattern": f"^{source_history.CHANGE}(?![\\s\\S])", "description": "A commit ID, 7 digits or more."},
