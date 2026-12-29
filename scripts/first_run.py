@@ -424,6 +424,8 @@ def work_folder(value):
     folder = spt_folder.inside(Path(value).expanduser().absolute())
     if not re.fullmatch(r"[\w./+@-]+", str(folder)):
         raise Problem(f"SPT cannot use {folder}, because its commands need a path without spaces and special characters.")
+    if why := spt_folder.newer(folder):
+        raise Problem(why)
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -1253,6 +1255,8 @@ def main(argv=None):
             pack, args.build = None, True
         if args.work:
             use_folder(args.work)
+        elif why := spt_folder.newer(FOLDER):
+            raise Problem(why)
         missing = check_machine(pack)
         packed = pack_images(pack)
         states = {job: all(ready(name, packed) for name in images) for job, (_, images, _) in JOBS.items()}

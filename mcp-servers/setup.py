@@ -138,6 +138,7 @@ def own_folder(value, name):
 def lead_there(args):
     """Let SPT's folder lead to the exports and documents that the servers read, so that a new export lands there."""
     folder = spt_folder.current()
+    folder.mkdir(parents=True, exist_ok=True)
     spt_folder.adopt(folder)
     for name in ("exports", "documents"):
         read = own_folder(getattr(args, name), name)
@@ -240,8 +241,11 @@ def configure(home, args):
         "SPT_GHIDRA_IMAGE": args.ghidra_image or "none", "SPT_GHIDRA_PORT": args.ghidra_port,
         "SPT_GHIDRA_LOGIN": ghidra or "none", "COMPOSE_PROFILES": "ghidra" if ghidra else "", **remembered}
     # Single quotes: Compose takes the value as it is, without looking for variables.
-    write(home / ".env", "".join(f"{name}='{value}'\n" for name, value in settings.items()))
-    write(home / "compose.yml", compose)
+    for name, text in ((".env", "".join(f"{name}='{value}'\n" for name, value in settings.items())), ("compose.yml", compose)):
+        before = (home / name).read_text(encoding="utf-8") if (home / name).exists() else text
+        if before != text:
+            write(home / f"{name}.before", before)
+        write(home / name, text)
 
 
 def closed_to_docker(home, image):
@@ -546,6 +550,8 @@ def main(argv=None):
     try:
         if not shutil.which("docker"):
             raise Failure("Docker is not installed, or not on your PATH.")
+        if why := spt_folder.newer(spt_folder.current()):
+            raise Failure(why)
         projects_folder(args.projects)
         kept(home, args)   # A wrong value is refused before anyone types a password.
         given = {name: clients.checked(name, getattr(args, name)) for name in clients.TITLES if getattr(args, name) is not None}

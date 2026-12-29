@@ -98,3 +98,16 @@ def test_exports_in_two_places_are_named_and_not_hidden(home, tmp_path, capsys):
     servers(home, exports=str(chosen))
     assert (home / "spt-data/exports/mine").is_dir()
     assert f"The servers read {chosen}, but {home}/spt-data/exports has files too" in capsys.readouterr().out
+
+
+def test_a_folder_that_a_newer_version_changed_is_left_alone(home, tmp_path, capsys):
+    folder = spt_folder.current()
+    folder.mkdir()
+    assert spt_folder.newer(folder) is None  # of 1.0, or empty
+    spt_folder.record(folder)
+    assert spt_folder.newer(folder) is None
+    (folder / spt_folder.MARK).write_text('{"layout": 2}')
+    spt_folder.record(folder)
+    assert "newer SPT" in spt_folder.newer(folder)
+    assert setup.main(["--projects", str(tmp_path), "--home", str(tmp_path / "servers")]) == 1
+    assert "newer SPT" in "".join(capsys.readouterr()) and not (tmp_path / "servers").exists()

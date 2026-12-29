@@ -733,3 +733,13 @@ def test_the_claude_helper_prints_the_header(home):
     (folder / "headers.json").write_text('{"Authorization": "x"}')
     done = subprocess.run(setup.helper(folder), shell=True, capture_output=True, text=True, check=True)
     assert json.loads(done.stdout) == {"Authorization": "x"}
+
+
+def test_the_settings_before_a_change_stay_as_a_copy(home):
+    setup.configure(home, options(home))
+    first = (home / ".env").read_text()
+    setup.configure(home, options(home))
+    assert not (home / ".env.before").exists()
+    setup.configure(home, options(home, search_port=9803))
+    assert (home / ".env.before").read_text() == first != (home / ".env").read_text()
+    assert (home / ".env.before").stat().st_mode & 0o777 == 0o600

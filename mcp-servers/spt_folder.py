@@ -16,6 +16,22 @@ EARLIER = {"exports": "spt-exports", "documents": "spt-documents", "grype-db": "
            "vulnerability-data": "spt-pack/vulnerability-data"}
 
 
+# The layout of the folder. A version that changes it so that an older SPT would do harm raises the number.
+LAYOUT, MARK = 1, ".spt-folder.json"
+
+
+def newer(folder):
+    """Why this SPT must not use the folder, or None. A later version can have changed what is where."""
+    try:
+        layout = json.loads((folder / MARK).read_text(encoding="utf-8"))["layout"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None         # SPT 1.0 knows no such file.
+    if isinstance(layout, int) and layout > LAYOUT:
+        return (f"{folder} was changed by a newer SPT, and this one could damage it. Use the newer SPT, or name another place with "
+                "--work.")
+    return None
+
+
 def inside(place):
     """The folder in a place that a person named. It can be the folder itself."""
     return place if place.name == NAME else place / NAME
@@ -42,6 +58,8 @@ def current():
 
 
 def record(folder):
+    if folder.is_dir() and not (folder / MARK).exists():
+        (folder / MARK).write_text(json.dumps({"layout": LAYOUT}) + "\n", encoding="utf-8")
     if recorded() != folder:
         NOTE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         NOTE.write_text(f"{folder}\n", encoding="utf-8")

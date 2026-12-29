@@ -268,7 +268,8 @@ program that failed a moment ago is still tried again. If `remove` answers
 To make the index again, delete the files `index.sqlite*` in
 `~/.config/spt-mcp/index`. The server notices when it has finished the imports
 that already wait. Only programs whose export is still in the exports folder
-come back, also those that you took out with `remove`. To put back a copy of the
+come back, also those that you took out with `remove`. So copy the index first if you
+deleted exports. To put back a copy of the
 index, stop the server, replace the files and start the server again before you
 change the index with the command.
 
