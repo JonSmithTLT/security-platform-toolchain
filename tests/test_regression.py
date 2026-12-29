@@ -4,6 +4,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -15,7 +16,7 @@ sys.path.insert(0, str(KIT))
 
 import job  # noqa: E402
 import regress  # noqa: E402
-from areas import ghidra, source  # noqa: E402
+from areas import bugs, ghidra, source  # noqa: E402
 
 MACHINE = {"cpu": "one", "cores": 4}
 
@@ -264,6 +265,30 @@ def test_two_functions_of_one_name_make_no_wrong_write():
     assert score["wrong writes called certain"] == 0
     assert score["writes to globals found"] == [1, 1]
     assert ghidra.export_score(facts, code, {"4096": [], "8192": []})["wrong writes called certain"] == 1
+
+
+@pytest.mark.parametrize(("code", "site", "same", "right", "wanted"), [
+    ("int f();", "00000010", 2, 1, 1), ("int g();", "00000010", 1, 1, 1), ("int f();", "00000011", 2, 0, 2), ("int f();", "00000010'), ('f', '00000012", 2, 1, 2)])
+def test_the_sqlite_file_of_an_export_is_checked(tmp_path, monkeypatch, code, site, same, right, wanted):
+    with sqlite3.connect(tmp_path / "export.sqlite") as file:
+        file.executescript(f"CREATE TABLE function (name, c); INSERT INTO function VALUES ('f', '{code}'), ('no_c', NULL);"
+                           f"CREATE TABLE calls (caller, site); INSERT INTO calls VALUES ('f', '{site}');")
+    (tmp_path / "questions").mkdir()
+    (tmp_path / "questions/sqlite.json").write_text(json.dumps([{"id": "who", "since": "2.0", "program": "one", "sql": "SELECT * FROM calls", "right": ["f 00000010"]}]))
+    found = {"c-code": {f"00000001 f {job.digest('int f();')}", f"00000002 no_c {job.digest('')}"}}
+    kit = regress.Kit(argparse.Namespace(version="2.0", tag="2.0", keep=None), tmp_path, tmp_path, None)
+    kit.here = tmp_path
+    ghidra.ask_sqlite(kit, "another", tmp_path, found)
+    assert not kit.scores
+    ghidra.ask_sqlite(kit, "one", tmp_path, found)
+    assert kit.scores == {"one/SQLite who": [right, wanted], "one/SQLite, functions with the C of the records": [same, 2]}
+
+
+def test_an_old_version_without_the_bug_commands_is_not_asked(tmp_path):
+    kit = regress.Kit(argparse.Namespace(version="1.0.0-rc.1", tag="1.0.0-rc.1", keep=None), tmp_path, tmp_path, None)
+    bugs.bugs(kit)
+    assert not kit.facts and not kit.scores
+    assert set(kit.about) == {"find-fix", "how-bad", "store"}
 
 
 def test_a_large_project_is_asked_again_until_it_is_read(monkeypatch):

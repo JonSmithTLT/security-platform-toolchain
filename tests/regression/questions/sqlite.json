@@ -1,0 +1,6 @@
+[
+ {"id": "who-calls", "since": "2.0", "program": "mosquitto", "sql": "SELECT caller, site FROM calls WHERE callee = 'db__message_store'", "right": ["db__messages_easy_queue 0040dd03", "handle__publish 00411850", "mosquitto_main_loop 00413dc8", "persist__msg_store_chunk_restore 00418d88"]},
+ {"id": "who-writes-a-field", "since": "2.0", "program": "mosquitto", "sql": "SELECT DISTINCT function, sure FROM member_answers WHERE struct = 'mosquitto' AND member = 'last_mid' AND writes", "right": ["connect__on_authorised typed", "context__init typed", "mosquitto__mid_generate typed", "persist__find_or_add_context typed"]},
+ {"id": "where-is-a-message", "since": "2.0", "program": "mosquitto", "sql": "SELECT function, handed_to, message FROM messages WHERE message LIKE '%with dangerous client id%'", "right": ["mosquitto_acl_check log__printf ACL denying access to client with dangerous client id \"%s\"", "mosquitto_acl_check_default log__printf ACL denying access to client with dangerous client id \"%s\""]},
+ {"id": "who-hands-out-a-function", "since": "2.0", "program": "mosquitto", "sql": "SELECT DISTINCT held_by FROM held_functions WHERE function = 'mosquitto_acl_check_default'", "right": ["mosquitto_security_cleanup_default", "mosquitto_security_init_default"]}
+]

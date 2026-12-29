@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import sqlite3
 import struct
 import tempfile
 from collections import defaultdict
@@ -127,6 +128,26 @@ def export_score(facts, code, stores):
     return score
 
 
+def ask_sqlite(kit, program, folder, found):
+    """The SQLite file of an export: it has to hold the same C as the records, and to answer questions in SQL."""
+    rows = [row for row in kit.questions("sqlite", f"{program}/SQLite ") if row["program"] == program]
+    if not rows:
+        return
+    file = sqlite3.connect(f"file:{folder / 'export.sqlite'}?mode=ro", uri=True)
+    try:
+        for row in rows:
+            lines = {" ".join(map(str, line)) for line in file.execute(row["sql"])}
+            name = f"{program}/SQLite {row['id']}"
+            kit.lines(name, lines, revision=row.get("revision", 1))
+            # `right` is the whole answer, so a row too many counts as wrong too.
+            kit.score(name, [len(lines & set(row["right"])), len(lines | set(row["right"]))])
+        inside = {f"{name} {job.digest(code or '')}" for name, code in file.execute("SELECT name, c FROM function")}
+        wanted = {line.split(" ", 1)[1] for line in found["c-code"]}
+        kit.score(f"{program}/SQLite, functions with the C of the records", [len(inside & wanted), len(wanted)])
+    finally:
+        file.close()
+
+
 def export(kit, program, code=None, stores=None):
     with tempfile.TemporaryDirectory(dir=kit.work) as out:
         done = job.run(kit.image(IMAGE), "export-verbose", f"/in/{program}", "--output", f"/out/{program}", codes=(0, 1),
@@ -150,6 +171,7 @@ def export(kit, program, code=None, stores=None):
         if code:
             for name, value in export_score(found, code, stores).items():
                 kit.score(f"{program}/{name}", value)
+        ask_sqlite(kit, program, folder, found)
         kit.score(f"{program}/writes to memory that can't be written", impossible_writes(found, writable(kit.input(f"programs/{program}"))))
         if kit.keep:
             kit.keep_folder(f"export-{program}", folder)

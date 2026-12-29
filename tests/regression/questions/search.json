@@ -204,5 +204,29 @@
    "query": "retain gibberishword"
   },
   "limit": 10
+ },
+ {
+  "id": "word-in-files-that-are-not-read",
+  "since": "2.0",
+  "arguments": {
+   "query": "QuietUninstallString"
+  },
+  "beside": [
+   "mosquitto/installer/mosquitto.nsi",
+   "mosquitto/installer/mosquitto64.nsi"
+  ]
+ },
+ {
+  "id": "records-that-lack-one-word",
+  "since": "2.0",
+  "arguments": {
+   "query": "refused denied max_connections"
+  },
+  "right": [
+   "broker-notes.md:12"
+  ],
+  "beside": [
+   "\"word\":\"refused\""
+  ]
  }
 ]

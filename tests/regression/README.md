@@ -16,7 +16,7 @@ python3.12 tests/regression/regress.py --results RESULTS run 2.0.0-rc.1 \
 ```
 
 - `2.0.0-rc.1` after `run` is the name of the result, and `--tag` the tag of the images. All nine must be loaded.
-- `CHECKOUT` is a checkout of that version, because protocol fuzzing starts from a program outside the images.
+- `CHECKOUT` is a checkout of that version, because `spt find-fix`, the bug reports and protocol fuzzing are programs outside the images.
 - `--private FOLDER` adds inputs that must not be published. Without it, `fuzz-private` is left out. Then compare
   only with results that were made without it too.
 - `--version 2.0.0` is needed if the tag is no version, such as `trial-3`. The entries of `explained.json` go by it.
@@ -88,7 +88,7 @@ such lines. An entry with `varies`, a regular expression, then leaves them out f
 | `source` | Text search, and traces in Mosquitto and Redis | the source |
 | `search`, `search-own-export` | An index over programs, source and documents: once with exports that 1.0 made, once with the version's own | the source |
 | `web` | A React app is built without a network and opened in both browsers | its own tests |
-| `ghidra-export`, `ghidra-export-large` | Exports of Mosquitto, with and without names, and of Redis | the program's symbols, debug data and instructions |
+| `ghidra-export`, `ghidra-export-large` | Exports of Mosquitto, with and without names, and of Redis, and questions in SQL to the file of an export | the program's symbols, debug data and instructions |
 | `ghidra-live` | The tools of the Ghidra server | the source and the symbols |
 
 Fuzzing finds things by luck, so what a campaign finds is not compared. Its crashes are a fixed set. The two short
@@ -112,7 +112,7 @@ The command finds the inputs at `/in` and can write to `/out`. The answer is its
 - `since` is the first version with the feature. An older one is not asked, and the comparison says that it did not have the feature yet.
 - `requirement` is optional: the number in the plan of the release, for what the question proves. The comparison names it beside a difference.
 
-The rows for `ghidra`, `search` and `source` take both keys too, and store the whole answer. So:
+The rows for `ghidra`, `search`, `source` and `sqlite` take both keys too, and store the whole answer. So:
 
 1. Add a row to a file in [`questions/`](questions/), or work to a part in [`areas/`](areas/). Give it a name of its own.
 2. Add what is right. It must come from somewhere other than SPT: the source, `nm`, `objdump`, a planted bug.

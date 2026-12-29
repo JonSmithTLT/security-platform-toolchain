@@ -67,7 +67,7 @@ def source(kit):
                 whole = "\n".join(lines)
             else:
                 lines, error, gaps = ask_trace(server, ask)
-                extra, whole = {"error": error}, "\n".join(lines)
+                extra, whole = {"error": error}, "\n".join([*lines, error or ""])
             kit.lines(row["id"], set(lines), extra=extra, revision=row.get("revision", 1))
             if gaps is not None:
                 kit.gaps(row["id"], gaps, revision=row.get("revision", 1))
