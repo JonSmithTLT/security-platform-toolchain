@@ -131,8 +131,8 @@ def told(machine, client):
     if missing and client.startswith(WRAPPERS):
         # The setup may name an option for this. Then a person takes it.
         option, setup = f"--{client.rpartition('-')[2]}", f"{machine.spt()} init --for search --projects {WORK}/code"
-        if option not in machine.person(setup)[1]:
-            raise Failed(f"Its model is not told about {', '.join(missing)}, and the setup says nothing about it")
+        if not re.search(rf"{option} \S*{re.escape(client)}", machine.person(setup)[1]):
+            raise Failed(f"Its model is not told about {', '.join(missing)}, and the setup does not name {client} and {option}")
         machine.person(f"{setup} {option} {client}")
         missing = not_told(machine, client)
     if missing:
@@ -181,8 +181,8 @@ def indexed(machine):
     raise Failed("The repository is not in the index after 5 minutes")
 
 
-def both_find(machine, name, place):
-    silent = [server for server, call in (("spt-source", source(name)), ("spt-search", search(name)))
+def both_find(machine, name, place, **version):
+    silent = [server for server, call in (("spt-source", source(name, **version)), ("spt-search", search(name, collection="tidewatch", **version)))
               if place not in machine.ask("claude", [call])[1][0]]
     if silent:
         raise Failed(f"{' and '.join(silent)}: {place} is not in the answer")
@@ -201,7 +201,7 @@ def right_place(machine):
 
 @check("branch", "A function that is only on another branch is found", "2.0")
 def branch(machine):
-    return both_find(machine, "quiet_hours_suppress", machine.facts["on_a_branch"]["file"])
+    return both_find(machine, "quiet_hours_suppress", machine.facts["on_a_branch"]["file"], commit="feature/quiet-hours")
 
 
 @check("not-committed", "A function that is not committed yet is found", "2.0")

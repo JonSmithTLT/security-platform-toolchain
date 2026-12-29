@@ -71,6 +71,7 @@ Every fault that somebody reports becomes a check here, before it is repaired.
 - **A real network drive, SELinux and systemd**, without `--vm`. The home folder is then a FUSE mount, which keeps root out as
   NFS does with `root_squash`. With `--vm`, Docker runs as it does after an install, without SELinux labels on its containers.
 - **The frontend images** on a project of the company. Only their examples run here.
+- **A wrapper that the setup can't see**: one that is not on the `PATH`, an alias, or a name without `claude` or `codex`.
 - **Real company software**: its wrappers, proxy, package server and Ghidra Server are stand-ins, or missing. Programs that watch
   or block others are missing too.
 - **Time and size**: servers that run for weeks, Ghidra on 50,000 functions, a night of fuzzing. Other tests of a release do that.
