@@ -521,8 +521,8 @@ def there(copies):
 def findings(tag, base, copies):
     """What is wrong with the finished image, one line for each. A warning, because only the project knows what it uses."""
     problems, counts = [], (0, 0)
-    versions = [dict(line.rsplit("\t", 1) for line in inside(image, "rpm -qa --qf '%{NAME}\\t%{VERSION}-%{RELEASE}\\n'").splitlines())
-                for image in (base, tag)]
+    versions = [dict(line.rsplit("\t", 1) for line in inside(which, "rpm -qa --qf '%{NAME}\\t%{VERSION}-%{RELEASE}\\n'").splitlines())
+                for which in (base, tag)]
     for name in ("gcc", "gcc-toolset-16-gcc"):
         if versions[0].get(name) != versions[1].get(name):
             problems.append(f"Your packages replaced {name} {versions[0].get(name)} with {versions[1].get(name)}. Builds work, but AFL++'s compiler "
