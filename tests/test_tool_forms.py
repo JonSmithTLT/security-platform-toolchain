@@ -1,7 +1,6 @@
 """Whether agents can use the forms of the arguments that SPT's servers give for their tools."""
 
 import asyncio
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -21,16 +20,16 @@ def _pinned():
     return asyncio.run(listed[0]())
 
 
-def _tools(inputs):
-    return [types.Tool(name=name, inputSchema=form) for name, form in inputs.items()]
+def _tools(server):
+    return [types.Tool(name=name, description=server.DESCRIPTIONS[name], inputSchema=form) for name, form in server.INPUTS.items()]
 
 
 def _reader(**options):
-    return [types.Tool(name=tool["name"], inputSchema=tool["inputSchema"]) for tool in service.listing(Reader(None, "example", **options))]
+    return [types.Tool(name=tool["name"], description=tool["description"], inputSchema=tool["inputSchema"]) for tool in service.listing(Reader(None, "example", **options))]
 
 
-SERVERS = {"spt-source": lambda: _tools(source_http.INPUTS), "spt-source of one commit": _pinned,
-           "spt-search": lambda: _tools(search_http.INPUTS), "ghidra-reader": lambda: _reader(research=True),
+SERVERS = {"spt-source": lambda: _tools(source_http), "spt-source of one commit": _pinned,
+           "spt-search": lambda: _tools(search_http), "ghidra-reader": lambda: _reader(research=True),
            "ghidra-reader of a file": lambda: _reader(research=True, project=SimpleNamespace(local=True)),
            "every server": lambda: [server_state.tool(types)]}
 

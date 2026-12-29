@@ -41,9 +41,11 @@ def check(answer):
 
 
 def check_forms(tools):
-    """Fail if Claude's API refuses the form of a tool's arguments. Claude Code then leaves the tool out without telling anyone."""
+    """Fail if Claude's API refuses the form of a tool's arguments. Claude Code then leaves the tool out without telling anyone.
+    A program can also cut a long description, and an agent then doesn't see its end."""
     for tool in tools:
         form = tool.inputSchema
+        assert len(tool.description or "") <= 2048, tool.name
         Draft202012Validator.check_schema(form)
         assert form.get("type") == "object" and not form.keys() & {"oneOf", "anyOf", "allOf"}, f"{tool.name}: {sorted(form)}"
         assert all(re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", name) for name in form.get("properties", {})), tool.name
