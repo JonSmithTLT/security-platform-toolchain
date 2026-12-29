@@ -72,7 +72,7 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `commit` of `search_source`, `trace_source` and `source_history` | A full commit ID | Also a branch, a tag, a short ID, or `uncommitted` for the files as they are now. `search` has it too |
 | `data.source` of an answer about a branch or uncommitted work | | Also `ref`, or `uncommitted` and `on` |
 | Tools of `spt-source` | | Also `list_changes` |
-| Going back from the index of `spt-search` with a branch in it | | Delete `index.sqlite*` first, so that the older version reads everything again |
+| Format of the index of `spt-search` | 2 | 3. The server brings the old one up to date when it starts, and `spt-version` keeps a copy for the way back |
 | Files of an export | JSON | The same, and also `export.sqlite` with its checksum. `--no-sqlite` leaves them out |
 
 HTTP status codes and the other exit codes are as before.

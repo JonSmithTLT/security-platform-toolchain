@@ -42,7 +42,7 @@ IMPORTANCE = ("CASE r.kind WHEN 'function' THEN 1.0 WHEN 'global' THEN 0.6 WHEN 
 # A search shows results from each side in turn, because their scores cannot be compared.
 SIDE = "CASE WHEN r.kind = 'document' THEN 2 WHEN r.kind LIKE 'source_%' THEN 1 ELSE 0 END"
 SIDES = 3
-VERSION = 2
+VERSION = 3
 SEARCH_SECONDS = 15
 # Links are an addition. A search shows its hits without them rather than late.
 LINK_SECONDS = 4
@@ -309,6 +309,8 @@ def opened(path, *, write=False):
                 db.execute(UNREAD)
                 for statement in VERSION_TABLES:
                     db.execute(statement)
+                if _version(db) == 2:   # Only the tables above are new.
+                    db.execute(f"PRAGMA user_version = {VERSION}")
         else:
             db.execute("PRAGMA query_only = ON")
         require(_version(db) == VERSION, "INDEX_UPGRADING" if 0 < _version(db) < VERSION else "INDEX_UNAVAILABLE")
@@ -335,7 +337,7 @@ def _upgrade(db):
         db.execute("UPDATE program SET details = ? WHERE id = ?", (json.dumps(details), number))
     for number, body in db.execute("SELECT id, body FROM record"):
         db.executemany("INSERT INTO term VALUES (?, ?)", ((value, number) for value in search_links.terms(load(zlib.decompress(body)))))
-    db.execute(f"PRAGMA user_version = {VERSION}")
+    db.execute("PRAGMA user_version = 2")
 
 
 def _version(db):
