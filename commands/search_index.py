@@ -85,6 +85,8 @@ MESSAGES = {
     "INDEX_CHANGED": "A collection was added or updated since that page. Repeat the search without cursor.",
     "COLLECTION_UNKNOWN": "No indexed collection matches. See collection_status for the names.",
     "COLLECTION_AMBIGUOUS": "Several collections match. Give one of the names in choices.",
+    "VERSION_UNKNOWN": "This checkout has no such branch, tag or commit. list_repositories of spt-source names the newest branches.",
+    "VERSION_NOT_INDEXED": "This version is not in the index any more. Search again with commit.",
     "EVIDENCE_UNKNOWN": "The index does not hold this record any more. Search again.",
     "FIELD_UNKNOWN": "This record has no such field. fields and omitted name the ones it has.",
     "SEARCH_TIMEOUT": "The search took too long. Name a collection, a kind or a field, or use rarer words.",
@@ -145,6 +147,20 @@ CREATE VIRTUAL TABLE words USING fts5(name, signature, comment, string, number, 
 NAME_ONLY, CLOSED = "name only", "closed"
 UNREAD = ("CREATE VIRTUAL TABLE IF NOT EXISTS unread USING fts5(words, number, program UNINDEXED, path UNINDEXED, digest UNINDEXED, "
           "closed UNINDEXED, tokenize='unicode61')")
+
+
+# A version of a repository beside the one that is checked out, such as a branch. It is a row in program with this type. Only files that
+# differ from the repository are kept for it: `has` names them, and versions with the same file share it. `hides` has the files of the
+# repository that the version does not have, or has in another form, and `hides_unread` the same for the files that search does not read.
+# The records belong to the repository, so that everything that works on records finds them there. What a question must not see, seen()
+# takes out.
+VERSION_TYPE = "version"
+VERSION_TABLES = (
+    "CREATE TABLE IF NOT EXISTS has (file INTEGER NOT NULL, version INTEGER NOT NULL, PRIMARY KEY (file, version)) WITHOUT ROWID",
+    "CREATE INDEX IF NOT EXISTS has_version ON has (version, file)",
+    "CREATE TABLE IF NOT EXISTS hides (version INTEGER NOT NULL, file INTEGER NOT NULL, PRIMARY KEY (version, file)) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS hides_unread (version INTEGER NOT NULL, place INTEGER NOT NULL, PRIMARY KEY (version, place)) WITHOUT ROWID")
+MAX_VERSIONS = 20
 
 
 class Problem(Exception):
@@ -291,6 +307,8 @@ def opened(path, *, write=False):
                         db.execute(statement)
                     db.execute(f"PRAGMA user_version = {VERSION}")
                 db.execute(UNREAD)
+                for statement in VERSION_TABLES:
+                    db.execute(statement)
         else:
             db.execute("PRAGMA query_only = ON")
         require(_version(db) == VERSION, "INDEX_UPGRADING" if 0 < _version(db) < VERSION else "INDEX_UNAVAILABLE")
@@ -462,11 +480,11 @@ def _forget(db, rows):
         db.execute("DELETE FROM record WHERE id = ?", (number,))
 
 
-def _add(db, program, record, line, digest, file=None):
+def _add(db, program, record, line, digest, file=None, mark=""):
     where = record.get("address") or (record["id"] if record["kind"] not in ("data_type", *SOURCE, search_text.DOCUMENT) else None)
     number = db.execute(
         "INSERT INTO record (program, kind, key, name, folded, address, digest, body, file) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (program, record["kind"], record["id"], record["name"], record["name"].lower(), address(where) or where, digest,
+        (program, record["kind"], mark + record["id"], record["name"], record["name"].lower(), address(where) or where, digest,
          zlib.compress(line, 6), file)).lastrowid
     db.execute(f"INSERT INTO words (rowid, {', '.join(FIELDS)}) VALUES (?, ?, ?, ?, ?, ?, ?)", (number, *_row(record)))
     db.executemany("INSERT INTO term VALUES (?, ?)", ((value, number) for value in search_links.terms(record)))
@@ -709,16 +727,19 @@ def _limited(seconds):
         signal.signal(signal.SIGPROF, before)
 
 
-def _add_file(db, program, name, place, digest, raw, documents):
+def _add_file(db, program, name, place, digest, raw, documents, version=None):
     """Add the records of one file, or note why it has none. One odd file must not keep out the others."""
+    owner = program if version is None else version
     db.execute("SAVEPOINT file")
     try:
         with _limited(FILE_SECONDS):
-            file = db.execute("INSERT INTO file (program, path, digest) VALUES (?, ?, ?)", (program, place, digest)).lastrowid
+            file = db.execute("INSERT INTO file (program, path, digest) VALUES (?, ?, ?)", (owner, place, digest)).lastrowid
+            # The repository can have a record with the same key, from its own form of the file.
+            mark = "" if version is None else f"{file}:"
             added = 0
             for record in search_text.records(place, raw, documents=documents):
                 line = json.dumps(_clean(record), ensure_ascii=False, separators=(",", ":")).encode()
-                _add(db, program, load(line), line, hashlib.sha256(name.encode() + b"\0" + line).digest(), file)
+                _add(db, program, load(line), line, hashlib.sha256(name.encode() + b"\0" + line).digest(), file, mark)
                 added += 1
             if not added and b"\0" in raw:
                 raise ValueError
@@ -727,7 +748,7 @@ def _add_file(db, program, name, place, digest, raw, documents):
     except (_Late, _Blank, search_text.TooMuch, ValueError, RecursionError, AssertionError, sqlite3.IntegrityError) as exc:
         db.execute("ROLLBACK TO file")
         db.execute("INSERT INTO file (program, path, digest, problem) VALUES (?, ?, ?, ?)", (
-            program, place, digest, {_Late: "too slow to read", _Blank: "no text in it", search_text.TooMuch: "too many parts"}.get(type(exc), "not readable as text")))
+            owner, place, digest, {_Late: "too slow to read", _Blank: "no text in it", search_text.TooMuch: "too many parts"}.get(type(exc), "not readable as text")))
         added = 0
     db.execute("RELEASE file")
     return added
@@ -803,7 +824,7 @@ def add_files(path, details, digest, listed, read, progress=lambda done: None, o
         closed = _add_unread(db, number, others or {}, peek or read, progress)
         details["missing"] |= {"closed": closed[:20], "closed_count": len(closed)}
         details["check"] = files_check(len(listed), details["missing"])
-        counts = dict(db.execute("SELECT kind, count(*) FROM record WHERE program = ? GROUP BY kind", (number,)))
+        counts = dict(db.execute("SELECT kind, count(*) FROM record WHERE program = ? AND file IN (SELECT id FROM file WHERE program = ?) GROUP BY kind", (number, number)))
         db.execute("UPDATE program SET manifest = ?, details = ? WHERE id = ?",
                    (digest, json.dumps(dict(details, records=counts)), number))
         db.execute("UPDATE state SET generation = generation + 1")
@@ -811,10 +832,128 @@ def add_files(path, details, digest, listed, read, progress=lambda done: None, o
                 "added": added, "removed": removed, "kept": sum(counts.values()) - added}
 
 
+def _drop_files(db, version, files):
+    """Take files out of a version. One that another version has too stays, and then belongs to that one."""
+    for file in files:
+        db.execute("DELETE FROM has WHERE file = ? AND version = ?", (file, version))
+        if other := db.execute("SELECT version FROM has WHERE file = ? LIMIT 1", (file,)).fetchone():
+            db.execute("UPDATE file SET program = ? WHERE id = ? AND program = ?", (*other, file, version))
+            continue
+        _forget(db, db.execute("SELECT id, body FROM record WHERE file = ?", (file,)).fetchall())
+        db.execute("DELETE FROM file WHERE id = ?", (file,))
+
+
+def _drop_version(db, version):
+    """Take out what only this version has."""
+    _drop_files(db, version, [file for file, in db.execute("SELECT file FROM has WHERE version = ?", (version,)).fetchall()])
+    for table, column in (("file", "program"), ("unread", "program"), ("hides", "version"), ("hides_unread", "version"), ("program", "id")):
+        db.execute(f"DELETE FROM {table} WHERE {column} = ?", (version,))
+
+
+def version_name(name, label):
+    return f"{name}@{label}"      # No repository has this sign in its name.
+
+
+def add_version(path, name, label, details, listed, others, read, peek, progress=lambda done: None):
+    """Add or update one version of a repository that is in the index. Only the files that differ from it are read and kept.
+
+    `listed`, `others`, `read` and `peek` are those of add_files(). `label` is what the version is called: the next commit of the same
+    branch takes the place of this one."""
+    with opened(path, write=True) as db, transaction(db):
+        base = db.execute("SELECT id, manifest FROM program WHERE name = ? AND type = 'repository'", (name,)).fetchone()
+        require(base, "COLLECTION_UNKNOWN")
+        old = db.execute("SELECT id, details FROM program WHERE name = ?", (version_name(name, label),)).fetchone()
+        if old and json.loads(old[1] or "{}").get("state") == [details["commit"], base[1]]:
+            return {"read": 0, "kept": 0}
+        version = old[0] if old else db.execute("INSERT INTO program (name, type, created, manifest, details) VALUES (?, ?, '', '', '')",
+                                                (version_name(name, label), VERSION_TYPE)).lastrowid
+        for number, in db.execute("SELECT id FROM program WHERE type = ? AND substr(name, 1, ?) = ? AND id != ? ORDER BY created DESC LIMIT -1 OFFSET ?",
+                                  (VERSION_TYPE, len(name) + 1, f"{name}@", version, MAX_VERSIONS - 1)).fetchall():
+            _drop_version(db, number)
+        there = {row[1]: (row[0], row[2]) for row in db.execute("SELECT id, path, digest FROM file WHERE program = ?", base[:1])}
+        mine = {row[1]: (row[0], row[2]) for row in db.execute("SELECT f.id, f.path, f.digest FROM has h JOIN file f ON f.id = h.file WHERE h.version = ?", (version,))}
+        wanted = {place: digest for place, digest in listed.items() if there.get(place, (0, None))[1] != digest}
+        _drop_files(db, version, [file for place, (file, digest) in mine.items() if wanted.get(place) != digest])
+        new = [place for place, digest in wanted.items() if mine.get(place, (0, None))[1] != digest]
+        # Another version of this repository can have the same file.
+        known = {row[1:]: row[0] for row in db.execute(
+            "SELECT DISTINCT f.id, f.path, f.digest FROM has h JOIN file f ON f.id = h.file JOIN program p ON p.id = h.version WHERE substr(p.name, 1, ?) = ?",
+            (len(name) + 1, f"{name}@"))} if new else {}
+        shared = [known[place, wanted[place]] for place in new if (place, wanted[place]) in known]
+        new = [place for place in new if (place, wanted[place]) not in known]
+        for done, (place, raw) in enumerate(read(new)):
+            progress(done)
+            _add_file(db, base[0], name, place, wanted[place], raw, False, version)
+        db.executemany("INSERT INTO has VALUES (?, ?)", [(file, version) for file in shared])
+        db.execute("INSERT OR IGNORE INTO has SELECT id, program FROM file WHERE program = ?", (version,))
+        db.execute("DELETE FROM hides WHERE version = ?", (version,))
+        db.executemany("INSERT INTO hides VALUES (?, ?)", [(version, file) for place, (file, digest) in there.items() if listed.get(place) != digest])
+        unread = {row[1]: (row[0], row[2]) for row in db.execute("SELECT rowid, path, digest FROM unread WHERE program = ?", base[:1])}
+        _add_unread(db, version, {place: digest for place, digest in others.items() if unread.get(place, (0, None))[1] != digest}, peek, progress)
+        db.execute("DELETE FROM hides_unread WHERE version = ?", (version,))
+        db.executemany("INSERT INTO hides_unread VALUES (?, ?)", [(version, place) for name_, (place, digest) in unread.items() if others.get(name_) != digest])
+        db.execute("UPDATE program SET created = strftime('%Y-%m-%dT%H:%M:%f'), manifest = ?, details = ? WHERE id = ?",
+                   (details["commit"], json.dumps(dict(details, state=[details["commit"], base[1]])), version))
+        db.execute("UPDATE state SET generation = generation + 1")
+        return {"read": len(new), "shared": len(shared), "kept": len(wanted) - len(new) - len(shared)}
+
+
+def require_version(path, name, commit):
+    """Raise a problem unless the index has this version of the repository as it is now."""
+    with opened(path) as db:
+        db.execute("BEGIN")
+        base = db.execute("SELECT manifest FROM program WHERE name = ? AND type = 'repository'", (name,)).fetchone()
+        require(base, "COLLECTION_UNKNOWN")
+        rows = db.execute("SELECT details FROM program WHERE type = ? AND manifest = ?", (VERSION_TYPE, commit)).fetchall()
+        require(any((row := json.loads(text))["collection"] == name and row["state"] == [commit, base[0]] for text, in rows), "VERSION_NOT_INDEXED")
+
+
+def seen(db, version=None):
+    """Hide from this connection the records of all versions but one. `version` is (repository, commit), or None for what is checked out.
+
+    A name without a schema finds a temporary view first, so whatever asks for records from now on gets only those of one version."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'has'").fetchone() is None:
+        require(version is None, "VERSION_NOT_INDEXED")
+        return None
+    others = [number for number, in db.execute("SELECT id FROM program WHERE type = ?", (VERSION_TYPE,))]
+    require(others or version is None, "VERSION_NOT_INDEXED")
+    if not others:
+        return None
+    db.execute("PRAGMA query_only = OFF")      # For views that only this connection has.
+    mine, details = None, {}
+    if version is not None:
+        base = db.execute("SELECT id, manifest, details FROM program WHERE name = ? AND type = 'repository'", version[:1]).fetchone()
+        rows = db.execute("SELECT id, details FROM program WHERE type = ? AND manifest = ?", (VERSION_TYPE, version[1])).fetchall()
+        # What is checked out can have changed since. Then the two parts do not belong together.
+        rows = [(number, row) for number, text in rows if base and (row := json.loads(text))["state"] == [version[1], base[1]] and row["collection"] == version[0]]
+        require(rows, "VERSION_NOT_INDEXED")
+        mine, details = rows[0]
+        details = {**json.loads(base[2]), **{key: value for key, value in details.items() if key != "state"}}
+    this, place = (mine, base[0]) if mine is not None else (-1, -1)
+
+    def visible(file):
+        """Whether a file belongs to this version. One without an entry in `has` is of a repository as it is checked out."""
+        return (f"CASE WHEN EXISTS (SELECT 1 FROM main.has WHERE file = {file}) THEN EXISTS (SELECT 1 FROM main.has WHERE file = {file} AND version = {this}) "
+                f"ELSE NOT EXISTS (SELECT 1 FROM main.hides WHERE version = {this} AND file = {file}) END")
+
+    db.execute(f"CREATE TEMP VIEW record AS SELECT * FROM main.record r WHERE r.file IS NULL OR {visible('r.file')}")
+    shown = "'" + json.dumps(details).replace("'", "''") + "'" if mine is not None else "details"
+    db.execute("CREATE TEMP VIEW program AS SELECT id, name, type, revision, created, manifest, "
+               f"CASE id WHEN {place} THEN {shown} ELSE details END AS details FROM main.program WHERE type != '{VERSION_TYPE}'")
+    db.execute(f"CREATE TEMP VIEW file AS SELECT f.id AS id, CASE WHEN EXISTS (SELECT 1 FROM main.has WHERE file = f.id) THEN {place} ELSE f.program END AS program, "
+               f"f.path AS path, f.digest AS digest, f.problem AS problem FROM main.file f WHERE {visible('f.id')}")
+    db.execute(f"CREATE TEMP VIEW unseen AS SELECT place FROM main.hides_unread WHERE version = {this}")
+    db.execute(f"CREATE TEMP TABLE own AS SELECT {this} AS version, {place} AS program")
+    db.execute("PRAGMA query_only = ON")
+    return mine
+
+
 def remove(path, name):
     with opened(path, write=True) as db, transaction(db):
         row = db.execute("SELECT id FROM program WHERE name = ?", (name,)).fetchone()
         require(row, "COLLECTION_UNKNOWN")
+        for version, in db.execute("SELECT id FROM program WHERE type = ? AND substr(name, 1, ?) = ?", (VERSION_TYPE, len(name) + 1, f"{name}@")).fetchall():
+            _drop_version(db, version)
         numbers = [number for number, in db.execute("SELECT id FROM record WHERE program = ?", row)]
         for number in numbers:
             _forget(db, db.execute("SELECT id, body FROM record WHERE id = ?", (number,)).fetchall())
@@ -839,7 +978,7 @@ def bears(row, kind, more):
 def collections(path):
     """List what is indexed, from which revision or commit, and what each one is missing."""
     with opened(path) as db:
-        rows = [json.loads(row) for row, in db.execute("SELECT details FROM program ORDER BY type, name")]
+        rows = [json.loads(row) for row, in db.execute("SELECT details FROM program WHERE type != ? ORDER BY type, name", (VERSION_TYPE,))]
     # Whether the index has read the SQLite file is only for the index.
     return [{key: value for key, value in row.items() if key != "sqlite"} for row in rows]
 
@@ -962,7 +1101,11 @@ def _in_unread(db, terms, program, found, lost):
     them. If nothing was `found`, a single word counts also as a part of a longer one."""
     if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'unread'").fetchone() is None:
         return None
-    where, values = ("", ()) if program is None else (" AND unread.program = ?", (program,))
+    owner, hidden = "unread.program", ""
+    if db.execute("SELECT 1 FROM sqlite_temp_master WHERE name = 'own'").fetchone():
+        owner = "CASE unread.program WHEN (SELECT version FROM own) THEN (SELECT program FROM own) ELSE unread.program END"
+        hidden = " AND unread.rowid NOT IN (SELECT place FROM unseen)"
+    where, values = ("", ()) if program is None else (f" AND {owner} = ?", (program,))
     asked = [("unread MATCH ?", " AND ".join(expression for _, expression, _ in terms), "the words")]
     if lost and len(terms) > 1:
         words = ", ".join(text for text, *_ in lost)
@@ -970,7 +1113,7 @@ def _in_unread(db, terms, program, found, lost):
     if not found and len(terms) == 1 and len(terms[0][0]) >= 3:
         asked.append(("instr(lower(unread.words), ?)", terms[0][0].lower(), "the words"))
     for condition, value, some in asked:
-        rows = db.execute(f"SELECT p.name, unread.path FROM unread JOIN program p ON p.id = unread.program WHERE {condition}{where} ORDER BY p.name, unread.path",
+        rows = db.execute(f"SELECT p.name, unread.path FROM unread JOIN program p ON p.id = {owner} WHERE {condition}{where}{hidden} ORDER BY p.name, unread.path",
                           (value, *values)).fetchall()
         if rows:
             return {"text": f"Search does not read files of these kinds, but they have {some} in their name or text. Open them to see what they say.",
@@ -1004,7 +1147,7 @@ def _deadline(db, seconds):
     db.set_progress_handler(lambda: time.monotonic() > end, 20_000)
 
 
-def search(path, query, *, collection=None, kind=None, field=None, limit=10, cursor=None):
+def search(path, query, *, collection=None, kind=None, field=None, limit=10, cursor=None, version=None):
     """Find records, best first. Every word must match. If no record has them all, any word may match."""
     terms = _terms(query)
     require(kind in (None, *GROUPS) and field in (None, *FIELDS) and type(limit) is int and 1 <= limit <= MAX_LIMIT,
@@ -1012,9 +1155,10 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
     with opened(path) as db:
         _deadline(db, SEARCH_SECONDS)
         db.execute("BEGIN")   # One state for the whole search.
+        seen(db, version)
         generation, identity = db.execute("SELECT generation, identity FROM state").fetchone()
         # A cursor counts hits, so it means nothing for another question or another index.
-        question = hashlib.sha256(json.dumps([identity, query, collection, kind, field]).encode()).hexdigest()[:12]
+        question = hashlib.sha256(json.dumps([identity, query, collection, kind, field, *([version] if version else [])]).encode()).hexdigest()[:12]
         offset, ways = 0, [("all_words", " AND "), ("any_word", " OR ")]
         if cursor is not None:
             match = re.fullmatch(r"([0-9]{1,12})-(all|any)-([0-9]{1,5})-([0-9a-f]{12})", cursor) if isinstance(cursor, str) else None
@@ -1172,7 +1316,7 @@ def _brief(parts):
     return short
 
 
-def evidence(path, reference, *, field=None, offset=0, brief=False):
+def evidence(path, reference, *, field=None, offset=0, brief=False, version=None):
     """Open one record. Long fields are named in omitted, and can be read one at a time.
 
     brief keeps to the code, the names of what calls and is called, the strings and the links, and names the rest in omitted."""
@@ -1182,6 +1326,7 @@ def evidence(path, reference, *, field=None, offset=0, brief=False):
     first = bytes.fromhex(match[2])
     with opened(path) as db:
         db.execute("BEGIN")
+        seen(db, version)
         row = db.execute(
             "SELECT p.details, r.body, r.digest, r.id, p.id FROM record r JOIN program p ON p.id = r.program "
             "WHERE p.name = ? AND r.digest >= ? AND r.digest <= ?",

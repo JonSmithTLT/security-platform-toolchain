@@ -23,8 +23,9 @@ python3.12 mcp-servers/setup.py --projects ~/code
 
 `--projects` is the folder that **contains** your checkouts. A new checkout in
 it shows up by itself. Agents can read every committed file in all of them,
-old commits included, so choose a folder that holds only what they may see.
-A search reads commits. It never reads changes that you have not committed.
+old commits and all branches included, so choose a folder that holds only what they may see.
+With `commit` set to `uncommitted` they also read files that you have not committed yet, except those that
+`.gitignore` names. [Search a branch or your edits](#search-a-branch-or-your-edits) says how.
 Only a trace also uses a `compile_commands.json` that it finds in the checkout.
 
 The setup also makes `~/spt-exports`. Full Ghidra exports that you put there
@@ -243,11 +244,35 @@ In `spt-source`:
   The [tracing guide](source-trace.md) explains the answers.
 - `source_history` answers [which commit changed a line](source-history.md), what
   was there before, and which tags have the change.
+- `list_changes` says what a branch or your uncommitted work changed: the files, and in
+  C and C++ each function, type and macro, with the functions that call it.
 
 A site or a script can [ask the same without MCP](source-agent.md#ask-from-a-program).
 
 The three tools of `spt-search` have [their own guide](program-search.md). Every
 server also has `server_status`, which says [what it does now](server-status.md).
+
+### Search a branch or your edits
+
+`commit` is an argument of `search_source`, `trace_source`, `source_history`, `list_changes` and `search`:
+
+| `commit` | What is read |
+|---|---|
+| Left out | The commit that is checked out. For `list_changes`, your uncommitted work |
+| `uncommitted` | The files as they are now: edits, new files and deleted ones, but not what `.gitignore` names |
+| `feature/x` | That branch of the checkout. If there is none, the one of a remote, and then a tag |
+| `origin/x` | The branch as the last `git fetch` got it |
+| `1a2b3c4` | That commit |
+
+Every answer has the full ID of the commit that it read, and the name of the branch or the number of uncommitted
+files. The next page stays on the same commit, also if somebody edits a file meanwhile.
+
+For uncommitted work, the server makes a commit of its own from the files at one moment. It puts it into its own
+folder and changes nothing in your checkout. If files change all the time, such as during a build, the answer is `SEARCH_BUSY`.
+Files over 32 MiB, and those after the first 20,000 files or 256 MiB, are left out, and the gap `FILES_LEFT_OUT` names them.
+Edits inside a submodule are not read.
+
+A trace of a new version reads the whole project again. That takes minutes for a very large one. Give `path` to read only one directory.
 
 Several agents can search at once. Two source searches, one trace and four
 program searches run together, and the others wait their turn. A call that waits

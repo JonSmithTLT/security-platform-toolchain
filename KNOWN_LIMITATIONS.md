@@ -25,6 +25,8 @@ built yet is in [Future Work](FUTURE_WORK.md).
   FFmpeg and PostgreSQL need 13 GB together. With the usual 8 GB they take turns of about 10 minutes, and each is
   read again for its turn:
   [how large a project can be](docs/tasks/source-trace.md#how-large-a-project-can-be).
+- `list_changes` finds the callers of a changed function by its name. Calls through a pointer are missing, and a function
+  with the same name elsewhere counts too. A trace of a branch or of uncommitted work reads the whole project again.
 - There is no tracing for other languages, C++ included. Search names with the `search_source` agent tool, follow a
   function with `git log -L`, and compare two commits with the `diff` command
   of the [`source-diff`](docs/tasks/file-diff.md) file job.

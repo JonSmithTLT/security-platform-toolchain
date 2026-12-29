@@ -44,7 +44,7 @@ it, and only the export has the memory, the fields of the globals and the
 
 | You have | What to do | What the index holds |
 |---|---|---|
-| Git repositories | Nothing. The setup gave the server your projects folder. | The commit that is checked out, with submodules that are there. Uncommitted edits are not in it. C and C++ files are cut into functions, types, macros and variables. Other files are cut into pieces of up to 60 lines. |
+| Git repositories | Nothing. The setup gave the server your projects folder. | The commit that is checked out, with submodules that are there. With `commit`, `search` also reads [a branch or your edits](mcp-servers.md#search-a-branch-or-your-edits). C and C++ files are cut into functions, types, macros and variables. Other files are cut into pieces of up to 60 lines. |
 | Text documents | Put them in `~/spt-documents`, or give your folder to the setup with `--documents`. Folders in it are fine. | Markdown, RST, HTML, AsciiDoc and plain text, cut at their headings, and JSON, YAML, CSV, XML and other text. A row of an HTML table is one line, and a [merged cell](#tables-in-html) stands in each row and column that it covers. |
 
 The server looks every 15 seconds. After a new commit or an edited document it
@@ -295,8 +295,10 @@ docker compose exec search python3 -m commands.program_search \
 - A file over 4 MiB is left out and counted. A repository can have up to a million files.
   On 4 cores, all of PostgreSQL was indexed in 1 minute with an index of 0.1 GB, and the
   Linux kernel in 28 minutes with 4.8 GB. While it is indexed, it needs that space twice.
-- To search old commits, or with a regular expression, use
-  [source search](mcp-servers.md).
+- To search with a regular expression, use [source search](mcp-servers.md).
+- A branch, an old commit or uncommitted work is read when somebody asks for it. The index keeps only the files that differ from
+  the commit that is checked out, for the last 20 versions of each repository. A branch that differs in many hundred files takes
+  10 seconds or more the first time, and then as long as any search. After you check out something else, versions are read again.
 - A string, number or call that more than 30 records share gives no link.
 - Links take at most 4 seconds of a search. After that the answer has the gap `LINKS_LEFT_OUT`, and
   the evidence of a hit still has its links.

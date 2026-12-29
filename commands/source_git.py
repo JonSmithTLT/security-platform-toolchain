@@ -56,6 +56,10 @@ EXHAUSTED = (b": Memory exhausted", b": Regular expression too big", b": Cannot 
 TOKEN = re.compile(r"\\.|\[\^?\]?(?:\[([:.=]).*?\1\]|[^\]])*\]|.", re.DOTALL)
 
 
+# Names the folder with files that nobody committed, see source_version.
+FROZEN = "SPT_FROZEN"
+
+
 class SourceError(ValueError):
     """Only stable codes cross the search boundary."""
 
@@ -427,6 +431,21 @@ def _submodule(source, raw, oid, scope, asked, coverage, deadline, wanted, large
     return []
 
 
+def frozen_at(objects):
+    """The folder with the files of one repository that source_version froze. This process and those that it starts have the same one."""
+    return Path(os.environ[FROZEN]) / hashlib.sha256(os.fsencode(objects)).hexdigest()[:32]
+
+
+def frozen(objects):
+    """The places with such files, the newest first."""
+    if FROZEN not in os.environ:
+        return []
+    try:
+        return sorted(frozen_at(objects).iterdir(), key=lambda path: int(path.name), reverse=True)
+    except OSError:
+        return []
+
+
 def _batch(directory, env, files, deadline):
     # A file for the request side avoids blocking on two full pipes. The file
     # contains only object IDs, lives in private scratch and is never a result.
@@ -456,6 +475,8 @@ def _view(repo, commit, deadline):
         env = dict(PATH=os.defpath, HOME=scratch, GIT_DIR=scratch, GIT_OBJECT_DIRECTORY=str(objects),
                    GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0",
                    GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
+        if places := frozen(objects):
+            env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = os.pathsep.join(map(str, places))
         kind = _git(directory, env, ["cat-file", "-t", commit], 128, deadline, failure="COMMIT_UNAVAILABLE")
         check(kind.read() == b"commit\n", "COMMIT_UNAVAILABLE")
         yield directory, env

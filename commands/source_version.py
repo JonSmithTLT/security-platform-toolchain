@@ -1,0 +1,273 @@
+"""Find the version of a checkout that somebody means: a branch, a tag, a commit, or the files as they are now.
+
+Files with changes that nobody committed are frozen first: they become a commit in a store of this program, and the checkout
+stays as it is. So every answer is about one commit, whatever somebody edits meanwhile, and the same files give the same ID.
+"""
+
+import atexit
+import os
+import re
+import shutil
+import tempfile
+import time
+from pathlib import Path
+from typing import NamedTuple
+
+from commands import source_git
+from commands.source_git import SourceError, check
+
+
+UNCOMMITTED = "uncommitted"
+COMMIT = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
+# A name that Git can read. It never starts with a dash, and has nothing that searches the history or asks for a file.
+NAME = r"(?!-)(?!.*(?:\.\.|@\{))[^\s\x00-\x1f\x7f:?*\[\\{}]{1,250}"
+# A log that somebody forgot to ignore must not fill the memory. What is over these limits is named.
+MAX_FILE, MAX_FILES, MAX_TOTAL = 32 << 20, 20_000, 256 << 20
+MAX_STATUS, MAX_INDEX = 64 << 20, 512 << 20
+MAX_SHOWN = 20
+SETTLE = 3        # seconds to wait for a moment in which nobody changes a file
+MAX_STORE = 128 << 20
+MAX_BRANCHES = 20
+# How files of this checkout differ from those in Git without an edit. No other setting is taken over, because one can start a program.
+SETTINGS = {"core.filemode": r"true|false", "core.symlinks": r"true|false", "core.ignorecase": r"true|false",
+            "core.autocrlf": r"true|false|input", "core.eol": r"lf|crlf|native", "core.precomposeunicode": r"true|false"}
+
+
+class Version(NamedTuple):
+    """One commit, and what somebody called it."""
+
+    commit: str
+    ref: str | None = None          # such as refs/heads/main
+    on: str | None = None           # for files that are not committed: the commit that is checked out
+    files: int = 0                  # how many files differ from it
+    left_out: tuple = ()            # files that are too large or too many
+
+    def told(self):
+        """What an answer says besides the commit."""
+        if self.on is not None:
+            return {"uncommitted": self.files, "on": self.on, **({"left_out": list(self.left_out[:MAX_SHOWN]), "left_out_total": len(self.left_out)} if self.left_out else {})}
+        return {"ref": self.ref} if self.ref else {}
+
+    def text(self):
+        """The same for an agent, in a few words."""
+        if self.on is not None:
+            left = f", {len(self.left_out)} left out because of their size or number" if self.left_out else ""
+            return f"{self.files:,} uncommitted file{'s' * (self.files != 1)} on {self.on[:12]}{left}" if self.files or left else "nothing uncommitted"
+        return self.ref or ""
+
+
+# ---------------------------------------------------------------- the store of frozen files
+
+
+def prepare():
+    """Choose the folder for frozen files. A process that is started before this does not find them."""
+    if source_git.FROZEN not in os.environ:
+        folder = tempfile.mkdtemp(prefix="spt-frozen-")
+        os.environ[source_git.FROZEN] = folder
+        atexit.register(shutil.rmtree, folder, True)
+
+
+def _room(objects):
+    """The place for the next files. When it is full, a new one begins, and the one before the last goes."""
+    known = source_git.frozen(objects)
+    if known and sum(path.stat().st_size for path in known[0].rglob("*") if path.is_file()) < MAX_STORE:
+        return known[0]
+    for old in known[1:]:
+        shutil.rmtree(old, True)
+    prepare()
+    place = source_git.frozen_at(objects) / str(int(known[0].name) + 1 if known else 0)
+    place.mkdir(parents=True, mode=0o700)
+    return place
+
+
+# ---------------------------------------------------------------- names
+
+
+def _asks(checkout, deadline):
+    """Ask Git about the names in a checkout, without its settings for other programs."""
+    from commands import source_http     # It uses this module.
+    return lambda *args: source_http._git(checkout, deadline, *args)
+
+
+def branches(checkout, deadline, count=MAX_BRANCHES):
+    """The newest branches as {name, commit, date}, and how many there are."""
+    ask = _asks(checkout, deadline)
+    names = (ask("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes") or "").splitlines()
+    rows = (ask("for-each-ref", "--sort=-committerdate", f"--count={count + 5}", "--format=%(refname) %(objectname) %(committerdate:short)",
+                "refs/heads", "refs/remotes") or "").splitlines()
+    rows = [row.split(" ") for row in rows if "/HEAD " not in row]
+    return ([{"branch": name.removeprefix("refs/heads/").removeprefix("refs/remotes/"), "commit": commit, "date": date}
+             for name, commit, date in rows][:count], sum(not name.endswith("/HEAD") for name in names))
+
+
+def _like(checkout, text, deadline):
+    names = (_asks(checkout, deadline)("for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads", "refs/remotes") or "").splitlines()
+    last = text.rpartition("/")[2].lower()
+    return [name for name in names if last and last in name.lower()][:5]
+
+
+class Unknown(SourceError):
+    """There is no such version. `like` has names that are close."""
+
+    def __init__(self, text, like):
+        super().__init__("COMMIT_UNAVAILABLE")
+        self.detail = (f"This checkout has no branch, tag or commit {text!r}." + (f" Similar: {', '.join(like)}." if like else "")
+                       + " A branch that is only on the server needs a git fetch in the checkout first.")
+
+
+class Changing(SourceError):
+    """Files change so often that no moment could be frozen."""
+
+    def __init__(self):
+        super().__init__("SEARCH_BUSY")
+        self.detail = "Files of this checkout are being changed right now, such as by a build or a branch switch. Send the same call again when that has ended."
+
+
+def resolve(checkout, text, deadline=None):
+    """The version that `text` names. A branch of this checkout comes before one of a remote, and both before a tag."""
+    from commands import source_http
+    deadline = time.monotonic() + source_http.HEAD_SECONDS if deadline is None else deadline
+    check(type(text) is str, "INVALID_ARGUMENTS")
+    if text == UNCOMMITTED:
+        return freeze(checkout, deadline)
+    if re.fullmatch(COMMIT, text):
+        return Version(text)
+    check(re.fullmatch(NAME, text), "INVALID_ARGUMENTS")
+    source_git.open_store(checkout, deadline)
+    ask = _asks(checkout, deadline)
+
+    def commit(name):
+        found = ask("rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}")
+        return found if found and re.fullmatch(COMMIT, found) else None
+
+    remotes = [name for name in (ask("for-each-ref", "--format=%(refname)", f"refs/remotes/*/{text}") or "").splitlines()] \
+        if not re.search(r"[~^@]", text) else []
+    remotes.sort(key=lambda name: not name.startswith("refs/remotes/origin/"))
+    for name in (f"refs/heads/{text}", f"refs/remotes/{text}", *remotes, f"refs/tags/{text}"):
+        if found := commit(name):
+            return Version(found, name)
+    if found := commit(text):
+        return Version(found, None if found.startswith(text) else text)
+    raise Unknown(text, _like(checkout, text, deadline))
+
+
+# ---------------------------------------------------------------- files that nobody committed
+
+
+def _copy(path, target, most):
+    """Copy a small file of the Git directory, never through a link."""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            check(os.fstat(stream.fileno()).st_size <= most, "SEARCH_LIMIT")
+            target.write_bytes(stream.read(most))
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _own(root):
+    """The Git directory of this checkout itself. A linked worktree has one below that of its main checkout."""
+    link = root / ".git"
+    if link.is_dir():
+        return link
+    return (root / source_git._line(link).partition(": ")[2]).resolve(strict=True)
+
+
+def _changed(status):
+    """The paths in the output of git status, and folders that are repositories of their own."""
+    paths, inner = [], []
+    for row in status.split(b"\0"):
+        if row[:2] == b"1 ":
+            paths.append(row.split(b" ", 8)[8])
+        elif row[:2] == b"u ":
+            paths.append(row.split(b" ", 10)[10])
+        elif row[:2] == b"? ":
+            (inner if row.endswith(b"/") else paths).append(row[2:])
+    return paths, inner
+
+
+def _fitting(root, paths):
+    """Those of the files that are within the limits, and the others."""
+    fine, others, total = [], [], 0
+    for path in paths:
+        try:
+            size = os.lstat(os.path.join(os.fsencode(root), path)).st_size
+        except OSError:
+            size = 0        # It is gone, and that is the change.
+        if size > MAX_FILE or total + size > MAX_TOTAL or len(fine) >= MAX_FILES:
+            others.append(path.decode("utf-8", "replace"))
+            continue
+        total += size
+        fine.append(path)
+    return fine, others
+
+
+def freeze(checkout, deadline):
+    """Make a commit of the files as they are now, with new files that Git does not ignore. Nothing in the checkout changes."""
+    from commands import source_http
+    head = source_http.head(checkout, deadline)
+    store = source_git.open_store(checkout, deadline)
+    git = _own(store.root)
+    with source_git._view(store, head, deadline) as (directory, env):
+        (directory / "HEAD").write_text(head + "\n")
+        kept = source_git._config(directory, ["--file", str(store.git / "config"), "--list"], deadline)
+        kept = dict(row.split("\n", 1) for row in (os.fsdecode(raw) for raw in kept) if "\n" in row)
+        # The times that a container or a network drive shows for a file can differ from those that Git noted.
+        settings = {"core.checkstat": "minimal", "core.trustctime": "false", **{key: kept[key] for key, form in SETTINGS.items() if re.fullmatch(form, kept.get(key, ""))}}
+        with (directory / "config").open("a") as config:
+            config.write("[core]\n" + "".join(f"\t{key.removeprefix('core.')} = {value}\n" for key, value in settings.items()))
+        (directory / "info").mkdir(exist_ok=True)
+        _copy(store.git / "info" / "exclude", directory / "info" / "exclude", 1 << 20)
+        for shared in git.glob("sharedindex.*"):
+            _copy(shared, directory / shared.name, MAX_INDEX)
+        objects = _room(store.objects)
+        env = {**env, "GIT_WORK_TREE": str(store.root), "GIT_INDEX_FILE": str(directory / "index"), "GIT_OBJECT_DIRECTORY": str(objects),
+               "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.pathsep.join(map(str, [store.objects, *(place for place in source_git.frozen(store.objects) if place != objects)]))}
+
+        def run(*args, requests=None):
+            return source_git._git(directory, env, args, MAX_STATUS, deadline, requests=requests).getvalue()
+
+        def status():
+            # A submodule counts with the commit that is checked out in it. Git starts no other process for that.
+            return run("status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty")
+
+        if not _copy(git / "index", directory / "index", MAX_INDEX):
+            run("read-tree", head)
+        paths, inner = _changed(status())
+        fine, others = _fitting(store.root, paths)
+        end = min(deadline, time.monotonic() + SETTLE)
+        while True:
+            with tempfile.TemporaryFile(dir=directory) as requests:
+                requests.write(b"".join(path + b"\0" for path in fine))
+                requests.seek(0)
+                run("update-index", "--add", "--remove", "-z", "--stdin", requests=requests)
+            # Somebody can save another file meanwhile. Then the files that were read belong to no single moment.
+            known = set(others)
+            now = [path for path in _still(status()) if path.decode("utf-8", "replace") not in known]
+            if not now:
+                break
+            if time.monotonic() > end:
+                raise Changing
+            fine, more = _fitting(store.root, now)
+            others += more
+        tree = run("write-tree").decode().strip()
+        if tree == run("rev-parse", f"{head}^{{tree}}").decode().strip():
+            return Version(head, on=head, left_out=(*others, *(path.decode("utf-8", "replace") for path in inner)))
+        # The same files on the same commit always give the same ID, so what was read of them is of use again.
+        who = {f"GIT_{role}_{what}": value for role in ("AUTHOR", "COMMITTER") for what, value in
+               (("NAME", "Uncommitted work"), ("EMAIL", "uncommitted@localhost"), ("DATE", run("log", "-1", "--format=%cI", head).decode().strip()))}
+        commit = source_git._git(directory, {**env, **who}, ["commit-tree", "-p", head, "-m", "Files that are not committed", tree], 128, deadline).getvalue().decode().strip()
+        check(re.fullmatch(COMMIT, commit))
+        count = run("diff-tree", "-r", "-z", "--name-only", head, commit).count(b"\0")
+        return Version(commit, on=head, files=count, left_out=(*others, *(path.decode("utf-8", "replace") for path in inner)))
+
+
+def _still(status):
+    """What differs between the files and what was read of them, by the second letter of each row."""
+    found = []
+    for row in status.split(b"\0"):
+        if row[:2] == b"1 " and row[3:4] != b".":
+            found.append(row.split(b" ", 8)[8])
+        elif row[:2] == b"? " and not row.endswith(b"/"):
+            found.append(row[2:])
+    return found

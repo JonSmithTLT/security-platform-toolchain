@@ -159,7 +159,7 @@ def _asked_for(index, collection, kind):
     return rows, {row["type"] for row in rows} if exact and rows else types, exact
 
 
-def search(index, asked, *, brief=False, folders=None, **more):
+def search(index, asked, *, brief=False, folders=None, version=None, **more):
     """The answer to a search. `asked` has its arguments, `folders` what in_folders() found, and `more` what else is known."""
     collection = asked.get("collection")
     # Before the search: what is imported while it runs can be missing from it.
@@ -171,7 +171,7 @@ def search(index, asked, *, brief=False, folders=None, **more):
         known["folders_unknown"] = True
     known = _about(known | more, types, collection, exact)
     try:
-        result = search_index.search(index, **asked)
+        result = search_index.search(index, **asked, **({"version": version} if version else {}))
     except search_index.Problem as exc:
         waits = known.get("waiting") or known.get("looked") is False
         if exc.code == "COLLECTION_UNKNOWN" and (gaps := lacks(known, ())):
