@@ -75,8 +75,14 @@ question above stayed `unknown`.
 
 ## Before you use it with a Ghidra Server
 
-The try-out does not touch your server. Take the Ghidra version that the server
-has, and check the new image with a read that changes nothing. With the
+The try-out does not touch your server. Take a Ghidra that can connect to it:
+
+| Your server | Ghidra for the image |
+|---|---|
+| 12.1 or newer | None. The 12.2 that the image has connects to it |
+| 9.0 to 12.0.4 | 12.0.4, not the older version of the server. SPT needs 12.0 or newer for exports |
+
+Then check the new image with a read. With the
 [login that SPT keeps](ghidra-server.md#where-the-login-is-kept):
 
 ```bash
