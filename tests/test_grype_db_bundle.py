@@ -269,6 +269,9 @@ def offline(tmp_path, installed):
     fake.mkdir()
     (fake / "grype").write_text(FAKE_GRYPE, encoding="utf-8")
     (fake / "grype").chmod(0o700)
+    # run-image-scanner asks Syft which files nobody understood: none.
+    (fake / "syft").write_text('#!/bin/sh\nprintf "{}" > "${5#*=}"\n', encoding="utf-8")
+    (fake / "syft").chmod(0o700)
     db = tmp_path / "db"
     db.mkdir()
     calls = tmp_path / "grype-calls.log"
