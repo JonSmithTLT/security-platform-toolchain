@@ -2,13 +2,14 @@
 """Turn an SPT pack into the files of a release page on GitHub: python3.12 scripts/release_files.py PACK OUTPUT
 
 A page has no folders and takes no file of 2 GiB. So the pack becomes one tar in parts, next to a list of their
-checksums. RELEASE-NOTES.md is the text of the page: docs/releases/VERSION.md, which ends with
+checksums and spt-init.sh, which finds, checks and unpacks them and starts the setup. RELEASE-NOTES.md is the text of the page: docs/releases/VERSION.md, which ends with
 its part about the files, and then the list of them and the contents of the pack. This publishes nothing.
 """
 
 import argparse
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -54,6 +55,7 @@ def release_files(pack, output, split):
         source.stdout.close()
     if source.returncode:
         raise testing_pack.Problem(f"tar could not read all of {pack}.")
+    shutil.copyfile(ROOT / "scripts/spt-init.sh", output / "spt-init.sh")
     parts = sorted(output.iterdir())
     sums = output / f"{pack.name}.sha256"
     sums.write_text("".join(f"{testing_pack.digest(part)}  {part.name}\n" for part in parts), encoding="utf-8")

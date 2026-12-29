@@ -9,8 +9,9 @@ pack as free space, and access to Docker for your own user.
 
 ## Start here
 
-If you have the files of a release page, check and unpack them as that page says, and go on
-with `init` below. Work in the pack's folder. In WSL, copy it to your Linux home folder first,
+If you have the files of a release page, `scripts/spt init` in the source of SPT next to them does all
+of this section. It finds the files, says if one is missing, checks and unpacks them, and starts the setup. You can also check
+and unpack them as that page says, and go on with `init` below. Work in the pack's folder. In WSL, copy it to your Linux home folder first,
 because files under `/mnt/c` are slow. First compare what this prints with the
 SHA-256 that you got separately from the pack. If it differs, run nothing from the pack:
 

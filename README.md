@@ -30,6 +30,10 @@ If you see only 0.1 versions there, it is not out yet: do not take one of those,
 You need Docker on Linux x86-64, or in WSL on Windows
 ([what was tested](docs/images/README.md)).
 
+**You downloaded a release.** Put all its files next to the unpacked source, and run
+`scripts/spt init` in the source. It checks and unpacks them, then starts the setup, without internet.
+No Python 3.12? Run `bash scripts/spt-init.sh`.
+
 **You got an SPT pack.** Run `bash spt-pack.sh init` in its folder. It asks what
 you want to do, sets up only that and shows you how to start, all without
 internet. [Its guide](docs/tasks/testing-pack.md#start-here) has the details.

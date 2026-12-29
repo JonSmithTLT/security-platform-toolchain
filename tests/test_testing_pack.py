@@ -514,7 +514,8 @@ def test_the_files_of_a_release_unpack_with_the_commands_of_its_notes(release, t
     assert made.returncode == 0, made.stderr
     output = tmp_path / "out"
     names = sorted(path.name for path in output.iterdir())
-    assert names[0] == "RELEASE-NOTES.md" and names[1] == "spt-1.0.0-rc.1.sha256" and len(names) >= 4
+    assert names[0] == "RELEASE-NOTES.md" and names[1] == "spt-1.0.0-rc.1.sha256" and len(names) >= 5
+    assert names[-1] == "spt-init.sh"
     assert all((output / name).stat().st_size <= 20000 for name in names[1:])
     notes = (output / "RELEASE-NOTES.md").read_text()
     for name in names[1:]:

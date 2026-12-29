@@ -285,6 +285,47 @@ def find_pack(given, saved):
     return None
 
 
+def pack_nearby():
+    """What spt-init.sh finds near this folder: unpacked packs, and the downloaded files of a release."""
+    # Not with output(), because the folder that you are in counts.
+    found = subprocess.run(["bash", ROOT / "scripts/spt-init.sh", "--find"], stdout=subprocess.PIPE, text=True)
+    return [line.partition(" ")[2] for line in found.stdout.splitlines()]
+
+
+def hand_over(pack, options):
+    """Let a pack set up its own version of SPT, with its own copy of the repository. This does not return."""
+    command = ["bash", str(pack / "spt-pack.sh"), "init"] if pack else ["bash", str(ROOT / "scripts/spt-init.sh")]
+    sys.stdout.flush()
+    os.execvp(command[0], [*command, *options])
+
+
+def without_pack(options):
+    """The options without --pack, which spt-pack.sh adds itself."""
+    kept = []
+    for option in options:
+        if kept and kept[-1] == "--pack":
+            kept.pop()
+        elif not option.startswith("--pack="):
+            kept.append(option)
+    return kept
+
+
+def use_nearby(args, options):
+    """Offer the pack, or its downloaded files, that is near this folder. Without one, say what building needs."""
+    found = pack_nearby()
+    if found:
+        say("\nFound here, so nothing needs to be built:")
+        for path in found:
+            say(f"  {path}")
+        if args.jobs or not ask("Press Enter to set up SPT from it, b to build the images from this folder instead, "
+                                "or q to stop: "):
+            hand_over(None, options)
+    elif not any(image_id(tag(name)) for name in testing_pack.IMAGES):
+        say("\nThere is no SPT pack, and no downloaded file of one, in this folder or next to it. So the images are built, "
+            "which needs internet.\nTo set up without internet, put all files of the release page next to "
+            f"{ROOT}, and run this again.")
+
+
 def page(name):
     return (ROOT / check_docs.PAGES / f"{name}.md").read_text(encoding="utf-8")
 
@@ -708,6 +749,9 @@ def set_up(chosen, pack, packed, lost, load, build, data, servers):
         except (Problem, testing_pack.Problem) as exc:
             lines = "".join(f"\n  {line}" for line in cause(kept))
             problems.append(f"{name} was not built. {exc}{f'{chr(10)}Its last messages:{lines}' if lines else ''}")
+    if problems and not pack:
+        problems.append("Building needs internet. To set up without it, put all files of SPT's release page next to "
+                        f"{ROOT}, and run this again.")
     if data:
         heading("ADDING the vulnerability data, a few minutes", 4)
         try:
@@ -839,7 +883,11 @@ def main(argv=None):
     parser.add_argument("--projects", metavar="FOLDER", help="for search: the folder that contains your Git checkouts")
     parser.add_argument("--pack", type=Path, metavar="FOLDER", help="SPT pack to load the images from; without one "
                         "they are built, which needs internet")
-    args = parser.parse_args(argv)
+    parser.add_argument("--build", action="store_true", help="build the images from this folder, also when a pack is near")
+    options = sys.argv[1:] if argv is None else argv
+    args = parser.parse_args(options)
+    if args.build and args.pack:
+        parser.error("--build and --pack exclude each other")
     if not args.jobs and not terminal():
         parser.error("there is no terminal to ask in, so name the jobs with --for")
     try:
@@ -848,7 +896,12 @@ def main(argv=None):
             terminal_ui.banner("SPT", "Security Platform Toolchain", about)
         else:
             say(f"WELCOME TO SPT\n{about}")
-        pack = find_pack(args.pack, recall())
+        pack = None if args.build else find_pack(args.pack, recall())
+        if pack and not (ROOT / ".git").exists():
+            # The source of a release page has no history. The pack brings a repository of the same version as its images.
+            hand_over(pack, without_pack(options))
+        if not pack and not args.build:
+            use_nearby(args, options)
         missing = check_machine(pack)
         packed = pack_images(pack)
         states = {job: all(ready(name, packed) for name in images) for job, (_, images, _) in JOBS.items()}
@@ -860,7 +913,7 @@ def main(argv=None):
                 servers = choose_servers(args, chosen)
             # Also when the review stops it: the next visit must not build what this pack can have by then.
             remember(pack)
-            lost = None if pack else recall().get("pack")
+            lost = None if pack or args.build else recall().get("pack")
             load, build, data = review(chosen, missing, pack, packed, servers, lost, bool(args.jobs))
             if not args.jobs:
                 terminal_ui.forget_typed()

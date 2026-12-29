@@ -270,7 +270,8 @@ A pack without the vulnerability data also needs the folder with the fetched dat
 2. Run all [qualification workflows](#nightly-qualification) on `main`. They must be green.
 3. Run the Testing pack workflow on `main` with `version`, such as `1.0.0-rc.1`. It
    packs without the vulnerability data and splits the pack into files below
-   GitHub's limit of 2 GiB, with `scripts/release_files.py`. Then it unpacks and installs those files, as
+   GitHub's limit of 2 GiB, with `scripts/release_files.py`, and adds `spt-init.sh`, which people can
+   run next to the files in place of the commands of the notes. Then it unpacks and installs those files, as
    the notes say. Last, it makes a draft of the release with the notes, the checksums and
    the contents of the pack.
 4. Read the draft on the releases page. Only people who can write to the repository see it.

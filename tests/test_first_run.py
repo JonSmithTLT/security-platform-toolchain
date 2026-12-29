@@ -65,6 +65,7 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(first_run, "SERVERS", home / ".config/spt-mcp")
     monkeypatch.setattr(first_run, "UNPACKED", home / "spt-pack")
     monkeypatch.setattr(first_run, "GRYPE", home / "grype-db")
+    monkeypatch.setattr(first_run, "pack_nearby", lambda: [])
     return state
 
 
@@ -131,6 +132,51 @@ def test_a_saved_pack_that_is_away_for_one_visit_is_not_forgotten(machine, pack,
     pack.with_name("away").rename(pack)
     first_run.main(["--for", "fuzz"])
     assert "pack load qa-native" in calls(machine)
+
+
+@pytest.fixture
+def handed(monkeypatch):
+    """The commands that the setup gives its place to, which ends it."""
+    commands = []
+
+    def replace(_, command):
+        commands.append(command)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(first_run.os, "execvp", replace)
+    return commands
+
+
+def test_a_pack_near_the_source_is_used_and_not_built_over(machine, handed, answers, monkeypatch, capfd):
+    monkeypatch.setattr(first_run, "pack_nearby", lambda: ["/downloads/spt-1.sha256"])
+    with pytest.raises(SystemExit):
+        first_run.main(["--for", "build"])
+    answers += [""]
+    with pytest.raises(SystemExit):
+        first_run.main([])
+    script = str(ROOT / "scripts/spt-init.sh")
+    assert handed == [["bash", script, "--for", "build"], ["bash", script]]
+    assert "/downloads/spt-1.sha256" in capfd.readouterr().out
+    # Building stays possible, with a question and without.
+    answers += ["b", "1", "q"]
+    assert first_run.main([]) == 130
+    assert first_run.main(["--build", "--for", "build"]) == 0
+    assert len(handed) == 2 and [call for call in calls(machine) if call.startswith("build ")]
+
+
+def test_the_source_of_a_release_page_uses_the_repository_of_the_pack(machine, pack, handed, monkeypatch, tmp_path):
+    monkeypatch.setattr(first_run, "ROOT", tmp_path / "source")
+    for options in (["--pack", str(pack), "--for", "build"], ["--for", "build", f"--pack={pack}"]):
+        with pytest.raises(SystemExit):
+            first_run.main(options)
+    assert handed == [["bash", str(pack / "spt-pack.sh"), "init", "--for", "build"]] * 2
+
+
+def test_without_a_pack_it_says_that_building_needs_internet_and_what_to_do(machine, monkeypatch, capfd):
+    (machine / "registry.internal").touch()   # The pretended build cannot write its image, so it fails.
+    first_run.main(["--for", "build"])
+    shown = capfd.readouterr().out
+    assert "no downloaded file of one" in shown and shown.count(f"next to {ROOT}") == 2
 
 
 def test_a_mistyped_folder_is_asked_for_again(machine, answers, tmp_path, capfd):
