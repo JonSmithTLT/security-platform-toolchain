@@ -114,8 +114,8 @@ def nowhere(kit):
         out.mkdir()
         job.run(kit.image(IMAGE), "fuzz", "--engine", "afl", "--target", f"/workspace/behind-{behind}", "--corpus", "seeds", "--timeout", "15", "--cores", "1",
                 mounts=[(folder, "/workspace:ro"), (out, "/artifacts")], options=ROOM)
-        told = json.loads((out / "results/fuzzing/normalized/fuzz-campaign.json").read_text())
-        said = (told.get("engine_details") or {}).get("few_edges")
+        # Where a site reads how a job is doing. The last state stays when the job has ended.
+        said = job.answer((out / "heartbeat.json").read_text())["data"].get("few_edges")
         kit.fact(f"gets nowhere/{name}", {"few_edges": said})
         kit.score(f"gets nowhere/{name}", [int(said is bool(behind)), 1])
 
