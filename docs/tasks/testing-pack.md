@@ -9,8 +9,9 @@ pack as free space, and access to Docker for your own user.
 
 ## Start here
 
-If you have the files of a release page, check and unpack them as that page says, and go on
-with `init` below. Work in the pack's folder. In WSL, copy it to your Linux home folder first,
+If you have the files of a release page, `scripts/spt init` in the source of SPT next to them does all
+of this section. It finds the files, says if one is missing, checks and unpacks them, and starts the setup. You can also check
+and unpack them as that page says, and go on with `init` below. Work in the pack's folder. In WSL, copy it to your Linux home folder first,
 because files under `/mnt/c` are slow. First compare what this prints with the
 SHA-256 that you got separately from the pack. If it differs, run nothing from the pack:
 
@@ -47,6 +48,25 @@ colors off, and output to a file is plain text. Without questions, name the jobs
 `bash spt-pack.sh init --for build fuzz`. They are `build`, `fuzz`, `protocol`,
 `ghidra`, `search`, `scan`, `web` or `all`. For `search`, add `--projects` with the
 folder that contains your Git checkouts.
+
+## If your home folder is on a network drive
+
+Docker opens folders as root, and an NFS server usually gives root no access. Then no container can use
+your home folder, although you can. The setup tries this before its examples. If it does not work, it
+says so and asks for another folder. Give one on a disk of the machine, or name it at the start:
+
+```bash
+bash spt-pack.sh init --work /scratch/$USER/spt
+```
+
+The examples, the vulnerability data, and the settings, exports and documents of the servers then go
+there, and later visits remember it. Where a guide names `~/spt-try`, `~/grype-db`, `~/spt-exports` or
+`~/spt-pack/vulnerability-data`, use the same name in that folder. The guides and the login of your programs stay in your home
+folder. So do not change `HOME` instead: Claude Code and Codex read their settings from it, and one
+that you start the usual way would not see SPT's servers.
+
+This does not move your own code. A container cannot use a project in such a home folder
+either, so keep the folder for `--projects` on a disk of the machine too.
 
 ## Move to a newer pack
 

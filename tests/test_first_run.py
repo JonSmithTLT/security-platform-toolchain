@@ -27,7 +27,16 @@ case "$1 $2" in
     "buildx version") [[ ! -e $STATE/no-buildx ]] || exit 1; echo v0.30 ;;
     "image inspect") file="$STATE/${@: -1}"; [[ -e $file ]] && cat "$file" ;;
     "build -f") while [[ $1 != -t ]]; do shift; done; mkdir -p "$STATE/${2%/*}"; echo built > "$STATE/$2" ;;
-    "run "*) [[ ! -e $STATE/broken ]] || exit 1
+    "run "*) for word in "$@"; do if [[ $word == *:/check || $word == *:/check:ro ]]; then
+            place=${word%%:/check*}
+            if [[ -e $STATE/closed && $place == "$(cat "$STATE/closed")"/* ]]; then
+                printf "docker: Error response from daemon: stat $place: permission denied\\n\\nRun 'docker run --help' for more\\n" >&2
+                exit 126
+            fi
+            [[ $word != *:ro && $* == *check/out* ]] && echo out > "$place/out"
+            exit 0
+        fi; done
+        [[ ! -e $STATE/broken ]] || exit 1
         printf '[3/3] Linking CXX executable example\\n1/2 Test #1: arithmetic\\n2/2 Test #2: instrumentation\\n100%% tests passed, 0 tests failed out of 2\\n' ;;
 esac
 """
@@ -63,8 +72,10 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(first_run.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(first_run, "SAVED", home / ".config/spt/setup.json")
     monkeypatch.setattr(first_run, "SERVERS", home / ".config/spt-mcp")
+    monkeypatch.setattr(first_run, "WORK", home)
     monkeypatch.setattr(first_run, "UNPACKED", home / "spt-pack")
     monkeypatch.setattr(first_run, "GRYPE", home / "grype-db")
+    monkeypatch.setattr(first_run, "pack_nearby", lambda: [])
     return state
 
 
@@ -131,6 +142,155 @@ def test_a_saved_pack_that_is_away_for_one_visit_is_not_forgotten(machine, pack,
     pack.with_name("away").rename(pack)
     first_run.main(["--for", "fuzz"])
     assert "pack load qa-native" in calls(machine)
+
+
+@pytest.fixture
+def handed(monkeypatch):
+    """The commands that the setup gives its place to, which ends it."""
+    commands = []
+
+    def replace(_, command):
+        commands.append(command)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(first_run.os, "execvp", replace)
+    return commands
+
+
+def test_a_pack_near_the_source_is_used_and_not_built_over(machine, pack, handed, answers, monkeypatch, tmp_path, capfd):
+    monkeypatch.setattr(first_run, "is_clone", lambda: False)
+    monkeypatch.setattr(first_run, "pack_nearby", lambda: ["/downloads/spt-1.sha256"])
+    with pytest.raises(SystemExit):
+        first_run.main(["--for", "build"])
+    answers += [""]
+    with pytest.raises(SystemExit):
+        first_run.main([])
+    # Newer files count more than the pack of an earlier visit.
+    first_run.remember(pack)
+    with pytest.raises(SystemExit):
+        first_run.main(["--for", "build"])
+    first_run.SAVED.unlink()
+    script = str(ROOT / "scripts/spt-init.sh")
+    assert handed == [["bash", script, "--for", "build"], ["bash", script], ["bash", script, "--for", "build"]]
+    assert "/downloads/spt-1.sha256" in capfd.readouterr().out
+    # Building stays possible, with a question and without.
+    first_run.remember(pack)
+    answers += ["b", "1", "q"]
+    assert first_run.main([]) == 130
+    shown = capfd.readouterr().out
+    assert "Build     native-rocky8" in shown and "Load " not in shown
+    first_run.SAVED.unlink()
+    assert first_run.main(["--build", "--for", "build"]) == 0
+    assert len(handed) == 3 and [call for call in calls(machine) if call.startswith("build ")]
+    # A clone with images of its own, or without a person, goes on with them and only names the pack.
+    monkeypatch.setattr(first_run, "is_clone", lambda: True)
+    assert first_run.main(["--for", "build"]) == 0
+    assert len(handed) == 3 and "Not used: /downloads/spt-1.sha256" in capfd.readouterr().out
+    # When its own pack moved away, it does not build over that without a person, and offers what is near to one.
+    (machine / first_run.tag("native-rocky8")).unlink()
+    first_run.remember(tmp_path / "moved")
+    assert first_run.main(["--for", "build"]) == 1
+    assert "would be built from the internet" in capfd.readouterr().out
+    answers += [""]
+    with pytest.raises(SystemExit):
+        first_run.main([])
+    assert len(handed) == 4
+
+
+def test_the_source_of_a_release_page_uses_the_repository_of_the_pack(machine, pack, handed, monkeypatch, tmp_path):
+    monkeypatch.setattr(first_run, "is_clone", lambda: False)
+    for options in (["--pack", str(pack), "--for", "build"], ["--for", "build", f"--pack={pack}"]):
+        with pytest.raises(SystemExit):
+            first_run.main(options)
+    assert handed == [["bash", str(pack / "spt-pack.sh"), "init", "--for", "build"]] * 2
+
+
+def test_without_a_pack_it_says_that_building_needs_internet_and_what_to_do(machine, monkeypatch, capfd):
+    (machine / "registry.internal").touch()   # The pretended build cannot write its image, so it fails.
+    first_run.main(["--for", "build"])
+    shown = capfd.readouterr().out
+    assert "no downloaded file of one" in shown and shown.count(f"next to {ROOT}") == 2
+
+
+def test_a_home_folder_that_docker_cannot_use_is_found_before_the_examples(machine, pack, answers, tmp_path, monkeypatch, capfd):
+    monkeypatch.setattr(first_run, "filesystem", lambda folder: "nfs4")
+    home, disk = tmp_path / "home", tmp_path / "disk"
+    (machine / "closed").write_text(str(home))
+    # Without a question: say why, keep the image, try no example.
+    assert first_run.main(["--for", "build", "--pack", str(pack)]) == 1
+    shown = capfd.readouterr().out
+    assert f"stat {home}/spt-try" in shown and "network drive (nfs4)" in shown and "with --work" in shown
+    assert not (home / "spt-try/native-rocky8.log").exists()
+    # A folder that did not work is not remembered.
+    assert first_run.main(["--for", "build", "--work", str(home / "bad")]) == 1
+    assert json.loads(first_run.SAVED.read_text()) == {"pack": str(pack)}
+    monkeypatch.setattr(first_run, "WORK", home)
+    # With a question, asked until the folder is right. The next visit remembers it.
+    answers += ["1", "", str(tmp_path / "a b"), str(home / "other"), str(disk), ""]
+    assert first_run.main([]) == 0
+    assert answers == [] and (disk / "spt-try/native-rocky8.log").is_file()
+    assert "without spaces" in capfd.readouterr().out
+    monkeypatch.setattr(first_run, "WORK", home)
+    assert first_run.main(["--for", "build"]) == 0
+    assert json.loads(first_run.SAVED.read_text()) == {"pack": str(pack), "work": str(disk)}
+    assert not list(disk.glob("spt-try/.spt-check-*"))
+
+
+def test_the_servers_follow_to_the_other_folder(machine, tmp_path, monkeypatch):
+    home, disk = tmp_path / "home", tmp_path / "disk"
+    disk.mkdir()
+    first_run.SERVERS.mkdir(parents=True)
+    (first_run.SERVERS / ".env").write_text(f"SPT_EXPORTS='{home}/spt-exports'\nSPT_DOCUMENTS='/given'\n")
+    commands = []
+    monkeypatch.setattr(first_run, "run", lambda *command, **_: commands.append([str(part) for part in command]))
+    monkeypatch.setattr(first_run, "WORK", disk)
+    for _ in range(2):
+        first_run.start_servers({"projects": "/code", "ghidra": None})
+    assert commands.pop(0) == ["docker", "compose", "--project-directory", str(home / ".config/spt-mcp"), "-f",
+                               str(home / ".config/spt-mcp/compose.yml"), "down"]
+    assert commands[0] == commands[1]
+    assert commands[0][3:] == ["--projects", "/code", "--home", str(disk / "spt-mcp"), "--exports", str(disk / "spt-exports"),
+                               "--documents", "/given"]
+    assert first_run.SERVERS.resolve() == disk / "spt-mcp" and (disk / "spt-mcp/.env").is_file()
+    # A second move takes the settings along too, and the link follows.
+    (disk / "spt-mcp/.env").write_text(f"SPT_EXPORTS='{disk}/spt-exports'\n")
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setattr(first_run, "WORK", other)
+    first_run.start_servers({"projects": "/code", "ghidra": None})
+    assert commands[-2][-2:] == [str(disk / "spt-mcp/compose.yml"), "down"] and str(other / "spt-exports") in commands[-1]
+    assert first_run.SERVERS.resolve() == other / "spt-mcp" and (other / "spt-mcp/.env").is_file()
+
+
+def test_the_servers_are_not_started_when_docker_cannot_use_the_projects(machine, tmp_path, monkeypatch, capfd):
+    image = machine / first_run.tag("search")
+    image.parent.mkdir(parents=True)
+    image.write_text("search")
+    code = tmp_path / "far/code"
+    (code / "app/.git").mkdir(parents=True)
+    (machine / "closed").write_text(str(tmp_path / "far"))
+    monkeypatch.setattr(first_run, "example", lambda name, show=False: True)
+    monkeypatch.setattr(first_run, "start_servers", lambda servers: pytest.fail("started"))
+    assert first_run.main(["--for", "search", "--projects", str(code)]) == 1
+    assert f"Docker cannot use {code}. Docker said: stat {code}: permission denied" in capfd.readouterr().out
+
+
+def test_a_changed_home_is_named_because_clients_read_it(machine, tmp_path, monkeypatch, capfd):
+    account = tmp_path / "account"
+    account.mkdir()
+    monkeypatch.setattr(first_run.pwd, "getpwuid", lambda _: type("Row", (), {"pw_dir": str(account)}))
+    first_run.check_machine(None)
+    assert f"home folder of your account is {account}" in capfd.readouterr().out
+    monkeypatch.setenv("HOME", str(account))
+    first_run.check_machine(None)
+    assert "home folder of your account" not in capfd.readouterr().out
+
+
+def test_every_example_can_run_in_another_folder():
+    for _, images, _ in first_run.JOBS.values():
+        for name in images:
+            command, _ = first_run.check_docs.first_run(first_run.page(name))
+            assert command.count("~") == command.count("try=~/spt-try/") == 1, name
 
 
 def test_a_mistyped_folder_is_asked_for_again(machine, answers, tmp_path, capfd):

@@ -17,8 +17,13 @@ if [[ ${1:-} != inside ]]; then
     rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' "$here/../../images/native-rocky8/Dockerfile")
     store=$(docker volume create)
     home=$(docker volume create)
-    trap 'docker volume rm "$store" "$home" > /dev/null' EXIT
+    source=$(mktemp)
+    trap 'docker volume rm "$store" "$home" > /dev/null; rm -f "$source"' EXIT
+    # What the release page offers as the source: the files of this commit, without their history.
+    git -C "$here/../.." archive --prefix=source/ HEAD > "$source"
+    chmod 644 "$source"
     docker run --rm --privileged --network=none --ulimit core=-1 -v "$pack:/media/whole:ro" -v "$here:/ci:ro" "${data[@]}" \
+        -v "$source:/media/source.tar:ro" \
         -v "$store:/var/lib/docker" -v "$home:/home" "$rocky" bash /ci/qualify-testing-pack.sh inside
     exit
 fi
@@ -94,6 +99,31 @@ docker info --format 'Docker {{.ServerVersion}}, {{.Driver}}, {{.OperatingSystem
 step "The guided setup loads only what one job needs, and tries it"
 as_newcomer "bash $pack/spt-pack.sh init --for build"
 [[ $(docker image ls --format '{{.Repository}}' | sort -u) == */spt-native-rocky8 ]]
+
+step "With only the downloaded files next to the source, spt init finds, checks and unpacks them"
+useradd --create-home --uid 1236 visitor
+usermod -aG docker visitor
+as_visitor() { runuser -u visitor -- env -C /home/visitor HOME=/home/visitor bash -euo pipefail -c "$1"; }
+# A small release: the pack with one image. Its other archives stayed behind.
+version=$(basename "$(readlink -f "$pack")")
+[[ $version == spt-* ]] || version=spt-small
+as_visitor "mkdir -p downloads small/$version/images small/$version/other
+    cd small/$version
+    for item in $pack/*; do [[ \$item == */images || \$item == */other || \$item == */data ]] || ln -s \$item .; done
+    ln -s $pack/images/native-rocky8.tar.gz* images/
+    ln -s $pack/other/tools.tar.gz* other/
+    cd ~/downloads
+    tar -c -h -C ~/small $version | split -b 300M -d -a 3 - $version.tar.part-
+    sha256sum $version.tar.part-* > $version.sha256
+    tar -xf /media/source.tar
+    mv $version.tar.part-001 ~/late"
+if said=$(as_visitor 'cd ~/downloads/source && scripts/spt init --for build' 2>&1); then exit 1; fi
+grep -F "MISSING  $version.tar.part-001" <<< "$said"
+as_visitor "mv ~/late ~/downloads/$version.tar.part-001
+    cd ~/downloads/source && scripts/spt init --for build
+    grep -F '\"pack\": \"/home/visitor/downloads/$version\"' ~/.config/spt/setup.json
+    ~/spt/scripts/spt init --for build
+    rm -rf ~/small ~/downloads ~/spt ~/spt-pack ~/spt-try"
 
 step "Load"
 as_user "bash $pack/spt-pack.sh load"
