@@ -381,7 +381,7 @@ def taken_over(home):
     finally:
         for path in made:
             path.unlink(missing_ok=True)
-        if made and "home" not in before:
+        if made:
             save(before)
 
 
