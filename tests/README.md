@@ -10,6 +10,7 @@ shows. It takes several minutes. One file runs alone with
 | `test_*.py`, `test_*.cjs` | The tests, one file for each program or rule |
 | `containers/` | [Checks that run in the real images](containers/README.md) |
 | `regression/` | [Gives each version of SPT the same questions](regression/README.md) and compares the stored answers |
+| `lived-in/` | [Takes a release through an invented, messy workplace](lived-in/README.md), as a new user would |
 | `fixtures/` | Inputs and recorded answers with a known right result. Most folders say in their `README.md` how the answers were made |
 | `normalizer_fixtures.py` | Compares converted scanner reports with saved ones: `make test-normalizers` |
 | `conftest.py` | What several tests share |

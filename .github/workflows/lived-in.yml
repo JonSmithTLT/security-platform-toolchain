@@ -1,0 +1,64 @@
+name: Lived-in workplace
+
+# Pack this commit as a release, and take its files through an invented, messy workplace as a new user would.
+on:
+  schedule:
+    - cron: '36 4 * * *' # 04:36
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/lived-in.yml
+      - docs/releases/**
+      - mcp-servers/**
+      - scripts/first_run.py
+      - scripts/project_image.py
+      - scripts/release_files.py
+      - scripts/spt
+      - scripts/spt-init.sh
+      - scripts/testing-pack-receive.sh
+      - tests/lived-in/**
+
+permissions: {}
+
+concurrency:
+  group: lived-in-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  visit:
+    name: Take the release through a workplace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The pack carries the history.
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/share/swift
+          df -h /
+      - name: Make the files of a release
+        run: |
+          # The version of the newest notes, because the files of a release need notes. A release is newer than its candidates.
+          version=$(find docs/releases -name 'v*.md' | sed 's|.*/||; s/\.md$//; s/-rc/~rc/' | sort -V | tail -1 | sed 's/~rc/-rc/')
+          make testing-pack PACK_ARGS="--output $RUNNER_TEMP/pack --version ${version#v} --data"
+          python3.12 -I scripts/release_files.py "$RUNNER_TEMP/pack/spt-${version#v}" "$RUNNER_TEMP/release" > /dev/null
+          rm -r "$RUNNER_TEMP/pack"
+          docker system prune --all --force > /dev/null
+      - name: Unpack the source as a user does
+        run: |
+          mkdir "$RUNNER_TEMP/source"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/source"
+          df -h /
+      - name: Visit the workplace
+        timeout-minutes: 60
+        run: |
+          python3.12 -B tests/lived-in/visit.py --vm --show --release "$RUNNER_TEMP/release" --source "$RUNNER_TEMP/source" \
+            --result "$RUNNER_TEMP/lived-in.json"
