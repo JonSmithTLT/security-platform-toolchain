@@ -71,6 +71,13 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 22, `job-output` 10 and `reporting` 7 |
 | File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 13, `report-directory` 22, `reporting` 7, and the others 10. `spt update` offers them |
 | What a target prints for one input of a `qa-native replay` | Kept whole | The start and the end, up to 20 MB of each output. The gap `OUTPUT_SHORTENED` says so. `--max-output-mb 0` keeps everything |
+| What `spt-source` and `search` read without `commit` | The commit that is checked out | The files as they are now, with uncommitted edits. Give `HEAD` for the commit |
+| `commit` of `search_source`, `trace_source` and `source_history` | A full commit ID | Also a branch, a tag or a short ID. `search` has it too |
+| `data.source` of an answer about a branch or uncommitted work | | Also `ref`, `uncommitted` and `on`. `commit` is then a frozen copy of the files, and no commit of your project |
+| Checkouts that the servers find | Only those directly in the projects folder | Also up to three folders deeper, such as `PROJECT/BRANCH/CHECKOUT`. That path is then the name of the repository |
+| The same text in several checkouts, in `search` | A hit for each | One hit. `also_in` names the other checkouts |
+| Tools of `spt-source` | | Also `list_changes` |
+| Format of the index of `spt-search` | 2 | 3. The server brings the old one up to date when it starts, and `spt-version` keeps a copy for the way back |
 | Where SPT keeps your files | `~/spt-exports`, `~/spt-documents`, `~/spt-try`, `~/grype-db`, `~/spt-pack/vulnerability-data` and `~/.config/spt-mcp` | One folder, `spt-data`, in the place that you name. Folders that you have stay where they are. It gets links to those in the same place, and to the exports and documents that the servers read. [What is in it](docs/images/README.md#where-your-files-go) |
 | Temporary files of a Ghidra export in a container without a `/tmp` of its own | In Docker's storage | Beside `--output` if there is room, and deleted at the end |
 | Files of an export | JSON | The same, and also `export.sqlite` with its checksum. `--no-sqlite` leaves them out |

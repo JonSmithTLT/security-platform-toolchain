@@ -29,6 +29,7 @@ import threading
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "common"), str(ROOT / "mcp-servers")]
 import check_docs  # noqa: E402
+import git_checkouts  # noqa: E402
 import spt_folder  # noqa: E402
 import terminal_ui  # noqa: E402
 import spt_version  # noqa: E402
@@ -605,7 +606,7 @@ def checkouts():
     for name in ("code", "projects", "src", "repos", "git", "work", "dev"):
         folder = Path.home() / name
         try:
-            if not (folder / ".git").exists() and any((child / ".git").exists() for child in folder.iterdir()):
+            if not (folder / ".git").exists() and next(git_checkouts.find(folder), None):
                 return folder
         except OSError:
             continue

@@ -28,7 +28,9 @@ on:
       - commands/source_answer.py
       - commands/source_c.py
       - commands/source_git.py
+      - commands/source_changes.py
       - commands/source_history.py
+      - commands/source_version.py
       - commands/source_http.py
       - commands/source_index.py
       - commands/source_mcp.py

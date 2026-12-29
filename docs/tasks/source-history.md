@@ -23,8 +23,9 @@ It reads the checkout and changes nothing in it. No setting of the repository ca
 | What did this commit change? | `change`, 7 digits of its ID or more. `path` for one file of it | The commit |
 | When did this text come or go? | `text`, and `path` so that it is quick | The commits that added or removed it, the newest first. `limit` at a time (default 5), and `next` for more |
 
-The history is read back from the commit that is checked out, or from `commit` on the always-running server. Edits that are
-not committed are not read, so a line can have another number in your editor. A submodule has a history of its own: ask in
+The history is read back from the commit that is checked out. The always-running server reads it back from the files as they are
+now, so a line has the number that it has in your editor, or from `commit`. On the command line, edits that are
+not committed are not read. A submodule has a history of its own: ask in
 its repository.
 
 ## Read the answer

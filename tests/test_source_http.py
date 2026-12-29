@@ -126,9 +126,9 @@ def test_search_uses_the_commit_checked_out_now(projects, tmp_path):
         True, f"src/meter.c:11:    return scale_reading(x);\n[meter at {first}. 1 line.]")
     assert source_http.search(tmp_path, dict(query, commit=second)) == nothing
     failed, text = source_http.search(tmp_path, dict(query, commit=second[:12]))
-    assert not failed and text.startswith("INVALID_ARGUMENTS: ") and "commit is a full lowercase commit ID" in text
+    assert not failed and text.startswith("INVALID_ARGUMENTS: ") and "commit is a branch, a tag, a commit ID or uncommitted" in text
     # The commit of the last line keeps the next page on the same code.
-    assert "give the commit from the last line" in source_http.SEARCH_DESCRIPTION
+    assert "give the commit ID from there" in source_http.SEARCH_DESCRIPTION
     failed, text = source_http.search(tmp_path, dict(query, commit="0" * 40))
     assert not failed and text.startswith("COMMIT_UNAVAILABLE: The checkout has no such commit. Omit commit")
 
@@ -195,7 +195,7 @@ def test_trace_uses_the_commit_checked_out_now(projects, tmp_path):
     # Only the person who runs the server may name a compile database.
     reply = source_http.search(tmp_path, dict(query, compile_commands="/etc/passwd"), "trace_source")
     assert reply["error"]["code"] == "INVALID_ARGUMENTS"
-    assert "commit checked out now" in source_http.TRACE_DESCRIPTION
+    assert "files as they are now" in source_http.TRACE_DESCRIPTION
 
 
 def test_the_schema_accepts_any_repository_and_commit():
@@ -268,7 +268,7 @@ def test_several_clients_over_http(projects, tmp_path):
                 "Authorization": f"Bearer {'t' * 43}"}) as (rx, tx, _), ClientSession(rx, tx) as session:
             await session.initialize()
             tools = [tool.name for tool in (await session.list_tools()).tools]
-            assert tools == ["list_repositories", "search_source", "trace_source", "source_history", "server_status"]
+            assert tools == ["list_repositories", "search_source", "trace_source", "source_history", "list_changes", "server_status"]
             listed = await session.call_tool("list_repositories", {})
             assert [row["repository"] for row in listed.structuredContent["data"]["repositories"]] == ["meter", "old"]
             traced = await session.call_tool("trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
@@ -295,7 +295,7 @@ def test_several_clients_over_http(projects, tmp_path):
         for replies in asyncio.run(main()):
             for reply in replies:
                 found, note = lines(reply)
-                assert len(found) == 2 and note == f"meter at {commit}. 2 lines."
+                assert len(found) == 2 and note == f"meter at {commit} (main, nothing uncommitted). 2 lines."
     finally:
         process.terminate()
         _, errors = process.communicate(timeout=20)
@@ -430,7 +430,7 @@ def test_a_link_that_cannot_be_read_costs_a_gap_and_not_the_search(tmp_path):
     # The size is right and the text is not.
     stored.write_bytes(zlib.compress(b"blob 3\0b.c"))
     for _ in range(2):
-        _, reply = ask(tmp_path, "search_source", {"query": "hit"})
+        _, reply = ask(tmp_path, "search_source", {"query": "hit", "commit": "HEAD"})
         assert (reply["data"]["total"], codes(reply)) == (1, ["LINKS_NOT_FOLLOWED"])
         assert reply["gaps"][0]["count"] == 1
         stored.unlink(missing_ok=True)
@@ -554,7 +554,7 @@ def test_a_program_gets_a_list_and_a_trace(projects, tmp_path):
     # Two files have it. That is an answer with choices, and no failure of the server.
     assert (status, reply["error"]["code"], len(reply["data"]["candidates"])) == (200, "NAME_AMBIGUOUS", 2)
     _, reply = ask(root, "trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
-    assert reply["data"]["source"] == {"repository": "meter", "commit": second} and reply["data"]["calls"]
+    assert reply["data"]["source"] == {"repository": "meter", "commit": second, "ref": "refs/heads/main", "uncommitted": 0, "on": second} and reply["data"]["calls"]
     _, reply = ask(root, "trace_source", {"repository": "meter", "name": "nothing_here"})
     assert reply["status"] == "unknown" and reply["gaps"]
     status, reply = ask(root, "trace_source", {"repository": "meter", "name": "x"}, lambda _: {"status": "ok", "result": str(root), "error": None})

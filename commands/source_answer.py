@@ -4,6 +4,7 @@ from commands import answer, source_search
 
 
 SEARCH, TRACE, HISTORY, REPOSITORIES = "spt.source-search/1", "spt.source-trace/1", "spt.source-history/1", "spt.repositories/1"
+CHANGES = "spt.source-changes/1"
 # What helps after an error. Everything else needs another question or a person.
 SAME = {"SEARCH_BUSY", "TRACE_NOT_READY", "TRACE_STOPPED"}
 RESTART = {"INVALID_CURSOR", "BUILD_CHANGED"}
@@ -134,6 +135,28 @@ def history(reply, asked):
     if short := sorted(set(_cut(data["changes"]))):
         gaps.append(answer.gap("LISTS_CUT", "These lists end early. The key with _total beside each has its full size.", at=short))
     return answer.found(HISTORY, data, gaps=gaps, following=following, anything=bool(data["changes"]))
+
+
+NOT_COMPARED = {
+    "unread": ("FILES_NOT_COMPARED", "The functions of these files were not compared, because there are too many or they are too large. Give path."),
+    "callers": ("CALLERS_NOT_COMPLETE", "There was not enough time or room to find all callers. Give path, or ask trace_source with function."),
+    "names": ("CALLERS_NOT_LOOKED_FOR", "So many functions changed that nobody looked for the callers of these. Give path."),
+    "secrets": ("SECRETS_LEFT_OUT", "These files are not committed and may hold a password or a key, so they are not read. To have one read, commit it, or open it yourself. "
+                "To hide this, name it in .gitignore."),
+    "left_out": ("FILES_LEFT_OUT", "Edits of these files are not in this version: they are too large or too many, in repositories of their own, or Git changes them with a filter such as git-lfs or git-crypt. What is committed of them is."),
+}
+
+
+def changed(reply, asked):
+    """The answer to what a version changed, from source_changes."""
+    if reply["status"] == "error":
+        return failed(CHANGES, **reply["error"])
+    data = dict(reply["result"])
+    gaps = [answer.gap(*NOT_COMPARED[row["why"]], count=len(row["at"]) if "at" in row else None, at=row.get("at")) for row in data.pop("gaps")]
+    following = {**asked, "skip": data.pop("skip")} if "skip" in data else None
+    if data["parts_total"] > len(data["parts"]):
+        gaps.append(answer.gap("LISTS_CUT", "This list ends early. Give path to see the rest.", at=["parts"]))
+    return answer.found(CHANGES, data, gaps=gaps, following=following, anything=bool(data["files_total"]))
 
 
 def listed(reply):

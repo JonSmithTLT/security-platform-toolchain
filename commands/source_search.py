@@ -71,7 +71,7 @@ def _path(path):
 
 def _request(repo, repository, commit, query, path, limit, mode="literal", ignore_case=False, word=False, most=20, start=None):
     check(isinstance(repo, (str, Path)) and bool(repo)
-          and type(repository) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", repository)
+          and type(repository) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,3}", repository)
           and type(commit) is str and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit)
           and type(limit) is int and 1 <= limit <= most
           and type(mode) is str and mode in MODES and type(ignore_case) is bool and type(word) is bool
