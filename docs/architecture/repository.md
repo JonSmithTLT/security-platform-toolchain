@@ -19,7 +19,7 @@ its longer guides are in `docs/tasks/`.
 | [`catalog/`](../../catalog/) | The file jobs with their versions, and the versions in the Ghidra reader |
 | [`scripts/`](../../scripts/README.md) | Tools that people start: make an SPT pack, install file jobs, pin packages, check the documentation |
 | [`examples/`](../../examples/README.md) | Small samples that the guides use, to try or to copy |
-| [`tests/`](../../tests/README.md) | Tests that need no image, their inputs in `fixtures/`, and the checks in the real images in `containers/` |
+| [`tests/`](../../tests/README.md) | Tests that need no image, their inputs in `fixtures/`, the checks in the real images in `containers/`, and an invented workplace that a release has to get through in `lived-in/` |
 | [`docs/`](../) | A page for each image in `images/`, guides in `tasks/`, rules for contributors in `contributing/` |
 | [`.github/`](../../.github/) | What [CI checks](../ci.md) |
 

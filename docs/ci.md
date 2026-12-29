@@ -279,6 +279,14 @@ steps and a fresh `spt-frontend-receiver` Docker context. For your own
 Linux Docker or rootless Podman host, follow the [frontend guide](tasks/frontend-build.md).
 Check the actual application and target user separately.
 
+## Lived-in workplace
+
+The [lived-in workplace workflow](../.github/workflows/lived-in.yml) packs the commit as a release and takes its files through
+an invented workplace: a virtual machine with its home folder on NFS and SELinux, wrappers around Claude Code and Codex, no internet, and a large,
+untidy repository. It types what a new user types, for every image. A step passes if it works, or if SPT says what is wrong
+and its advice helps. [Its guide](../tests/lived-in/README.md) says what is there, how to run it and what it can't show.
+Everything in the workplace is invented.
+
 ## Testing pack
 
 The [Testing pack workflow](../.github/workflows/testing-pack.yml) runs by
@@ -343,7 +351,9 @@ Write a short plan before the work starts. A release with only fixes needs no pl
 - One reader understands the answers of every server and job, as [the one form](tasks/answers.md) promises.
 - [The regression test](../tests/regression/README.md) ran on the frozen commit and was compared with every stored version, not only the last.
   Each difference is a fault to repair, or meant, with the reason or the requirement of the plan behind it. No score got worse.
-- Each new requirement has its question in that test. What the test calls right changes only with proof that it was wrong.
+- [The lived-in workplace](#lived-in-workplace) passes with the files of this commit, without `FAILED` or `BROKEN`. Every
+  fault of this kind that somebody reports becomes a check there.
+- Each new requirement has its question in the regression test. What the test calls right changes only with proof that it was wrong.
 - What the merged pull requests call "not tested" is tested now, or stands in the [known limitations](../KNOWN_LIMITATIONS.md).
 
 **Build, try and publish**
@@ -351,6 +361,7 @@ Write a short plan before the work starts. A release with only fixes needs no pl
 - [Make the release](#make-a-release). If a merge into `main` made a new commit, run the workflows again on that one first. The commit is the same in the workflow runs, in the contents of the pack and in the draft.
 - The draft is the newest one and no rehearsal. Its title, files, checksums and limitations match the pack.
 - Run [the regression test](../tests/regression/README.md) once more on the images of the draft, and store the result. The next versions are compared with it.
+- [Visit the lived-in workplace](../tests/lived-in/README.md) once more, with the files of the draft.
 - Keep `file-jobs-receipt.json` of the pack, to compare the versions of the file jobs with the next release.
 - Before a person gets a test to do by hand, someone else follows its steps in order on an empty machine.
 - Install the draft and pass that test before you publish it.
@@ -387,7 +398,7 @@ On another branch the draft is called a rehearsal. Delete it when you are done. 
 
 ## Nightly qualification
 
-The ten qualification workflows also run every night on `main`. This catches
+The ten qualification workflows and the lived-in workplace also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
 times are UTC and spread out, so only one or two jobs normally run at once:
@@ -404,6 +415,7 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Research chain qualification](../.github/workflows/research-chain-qualification.yml) | 03:54 |
 | [Results site qualification](../.github/workflows/results-site-qualification.yml) | 04:08 |
 | [MCP server qualification](../.github/workflows/mcp-server-qualification.yml) | 04:21 |
+| [Lived-in workplace](../.github/workflows/lived-in.yml) | 04:36 |
 
 The nightly image run covers **Offline parents and file jobs**. A failed QA or chain run keeps its evidence
 as on pull requests.

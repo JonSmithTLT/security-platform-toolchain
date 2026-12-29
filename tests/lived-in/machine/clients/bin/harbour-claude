@@ -1,0 +1,4 @@
+#!/bin/sh
+# What people at the invented company start instead of claude. It keeps the settings in a folder of its own.
+export CLAUDE_CONFIG_DIR="$HOME/.harbour/claude"
+exec /opt/harbour/node_modules/.bin/claude "$@"
