@@ -82,7 +82,7 @@ MESSAGES = {
     "INVALID_QUERY": "Give up to 16 words, numbers or \"quoted phrases\", at least one with a letter or digit.",
     "INVALID_ARGUMENTS": "Check the arguments against the tool's schema.",
     "INVALID_CURSOR": "The cursor is not from this search. Repeat the search without cursor, or with the same arguments as the page before.",
-    "INDEX_CHANGED": "A collection was added or updated since that page. Repeat the search without cursor.",
+    "INDEX_CHANGED": "A collection was added or updated since that page, or somebody edited a file. Repeat the search without cursor.",
     "COLLECTION_UNKNOWN": "No indexed collection matches. See collection_status for the names.",
     "COLLECTION_AMBIGUOUS": "Several collections match. Give one of the names in choices.",
     "VERSION_UNKNOWN": "This checkout has no such branch, tag or commit. list_repositories of spt-source names the newest branches.",
@@ -1163,13 +1163,14 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         seen(db, versions)
         generation, identity = db.execute("SELECT generation, identity FROM state").fetchone()
         # A cursor counts hits, so it means nothing for another question or another index.
-        question = hashlib.sha256(json.dumps([identity, query, collection, kind, field, *([versions] if versions else [])]).encode()).hexdigest()[:12]
+        question = hashlib.sha256(json.dumps([identity, query, collection, kind, field]).encode()).hexdigest()[:12]
+        state = hashlib.sha256(json.dumps(sorted(versions)).encode()).hexdigest()[:4]
         offset, ways = 0, [("all_words", " AND "), ("any_word", " OR ")]
         if cursor is not None:
-            match = re.fullmatch(r"([0-9]{1,12})-(all|any)-([0-9]{1,5})-([0-9a-f]{12})", cursor) if isinstance(cursor, str) else None
+            match = re.fullmatch(r"([0-9]{1,12})-(all|any)-([0-9]{1,5})-([0-9a-f]{12})-([0-9a-f]{4})", cursor) if isinstance(cursor, str) else None
             require(match and int(match[3]) <= MAX_OFFSET, "INVALID_CURSOR")
             require(match[4] == question, "INVALID_CURSOR")
-            require(int(match[1]) == generation, "INDEX_CHANGED")
+            require(int(match[1]) == generation and match[5] == state, "INDEX_CHANGED")
             # The next page goes on in the way that the first one was found.
             offset, ways = int(match[3]), [way for way in ways if way[0].startswith(match[2])]
         where, values = "", []
@@ -1272,7 +1273,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         return {"matched": matched, "hits": hits, "links_incomplete": late, **({"not_found_by_ghidra": absent} if absent else {}),
                 **({"files_not_read": unread} if unread else {}), **({"nearly": nearly} if nearly else {}),
                 **({"not_checked": {"collections": alone, "text": NOT_CHECKED["headline"]}} if alone else {}),
-                "next_cursor": f"{generation}-{matched[:3]}-{following}-{question}" if more and following <= MAX_OFFSET else None,
+                "next_cursor": f"{generation}-{matched[:3]}-{following}-{question}-{state}" if more and following <= MAX_OFFSET else None,
                 "incomplete": cut or more and following > MAX_OFFSET}
 
 

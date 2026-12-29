@@ -231,6 +231,9 @@ def _git_directory(root, deadline):
 def _store(root, git):
     """Accept only a Git directory that holds its own objects. Never borrow those of another repository."""
     objects = git / "objects"
+    # The same goes for the names of branches. Such links and this file would have Git read them in another repository.
+    check(not os.path.lexists(git / "commondir") and not any((git / name).is_symlink() for name in (
+        "HEAD", "packed-refs", "refs", "refs/heads", "refs/remotes", "refs/tags")), "REPOSITORY_UNAVAILABLE")
     check(objects.is_dir() and objects.resolve(strict=True) == objects
           and not (objects / "info").is_symlink()
           and not os.path.lexists(objects / "info" / "alternates"), "REPOSITORY_UNAVAILABLE")

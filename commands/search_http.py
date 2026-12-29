@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import concurrent.futures
 import contextlib
+import functools
 import json
 import os
 import re
@@ -146,12 +147,19 @@ class Service:
         name, checkout = found[0], Path(self._projects) / found[0]
         try:
             version = source_version.resolve(checkout, commit, projects=self._projects)
-            require(not version.missed, "SEARCH_BUSY")
-        except source_git.SourceError as exc:
+        except (source_git.SourceError, subprocess.TimeoutExpired) as exc:
+            if isinstance(exc, subprocess.TimeoutExpired) or str(exc) == "SEARCH_TIMEOUT":
+                raise Problem("SEARCH_BUSY", text="It took too long to find this version. Send the same call again.") from None
             if isinstance(exc, source_version.Changing):
                 raise Problem("SEARCH_BUSY", text=exc.detail) from None
             raise Problem("VERSION_UNKNOWN", **({"text": exc.detail} if getattr(exc, "detail", None) else {})) from None
-        self._bring(name, version)
+        try:
+            self._bring(name, version)
+        except Problem as exc:
+            if exc.code != "SOURCE_UNREADABLE" or commit != version.commit:
+                raise
+            raise Problem("VERSION_UNKNOWN", text="This checkout has no such commit. The ID of uncommitted work is known only to the server that "
+                                                  "gave it, and not for ever. Leave commit out for the files as they are now.") from None
         return name, version
 
     def _bring(self, name, version, **limits):
@@ -196,21 +204,45 @@ class Service:
     def _evidence(self, evidence, brief=False, **options):
         # An evidence of another version has its commit after the name.
         if match := re.fullmatch(rf"(.+)@({source_version.COMMIT})(#[0-9a-f]{{16}})", evidence):
-            found = search_index.evidence(self._index, match[1] + match[3], brief=brief, versions=[(match[1], match[2])], **options)
+            ask = functools.partial(search_index.evidence, self._index, match[1] + match[3], brief=brief, versions=[(match[1], match[2])], **options)
+            try:
+                found = ask()
+            except Problem as exc:
+                # A later edit took its place in the index, and the files are most often still there.
+                if exc.code != "VERSION_NOT_INDEXED" or self._projects is None or source_http.place(self._projects, match[1]) is None:
+                    raise
+                try:
+                    self._bring(match[1], source_version.Version(match[2]))
+                except (Problem, source_git.SourceError, subprocess.TimeoutExpired, OSError):
+                    raise exc from None
+                found = ask()
             return program_search.opened(_marked(found, match[1], match[2]), {"evidence": evidence, **options})
         # Links lead to the source as it is now. A record of a repository itself stays the one that a search found.
-        now = {} if evidence.partition("#")[0] in source_http.names(self._projects or os.devnull) else self._now()[0]
+        now, late, _ = ({}, {}, {}) if evidence.partition("#")[0] in source_http.names(self._projects or os.devnull) else self._now()
         found = search_index.evidence(self._index, evidence, brief=brief, versions=[(name, version.commit) for name, version in now.items()], **options)
         for name, version in now.items():
             found = _marked(found, name, version.commit)
-        return program_search.opened(found, {"evidence": evidence, **options})
+        reply = program_search.opened(found, {"evidence": evidence, **options})
+        if late:
+            gap = program_search.not_newest(late)
+            source_http._lacks(reply, gap["code"], gap["message"], gap["at"])
+        return reply
 
-    def _search(self, brief=False, **asked):
+    def _search(self, **asked):
+        try:
+            return self._search_once(**asked)
+        except Problem as exc:
+            # Between the look at the files and the search, somebody else's search can bring a newer edit into the index.
+            if exc.code != "VERSION_NOT_INDEXED":
+                raise
+            return self._search_once(**asked)
+
+    def _search_once(self, brief=False, **asked):
         commit, late = asked.pop("commit", None), {}
         if commit:
             name, version = self._version(asked.get("collection"), commit)
             asked["collection"], versions = name, {name: version}
-            seen = versions
+            seen, late = versions, {name: version.missed} if version.missed else {}
         else:
             versions, late, seen = self._now(asked.get("collection"))
         found = self._folders.result

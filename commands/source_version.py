@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import NamedTuple
@@ -24,14 +25,15 @@ COMMIT = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
 # A name that Git can read. It never starts with a dash, and has nothing that searches the history or asks for a file.
 NAME = r"(?!-)(?!.*(?:\.\.|@\{))[^\s\x00-\x1f\x7f:?*\[\\{}]{1,250}"
 # A log that somebody forgot to ignore must not fill the memory. What is over these limits is named.
-MAX_FILE, MAX_FILES, MAX_TOTAL = 32 << 20, 20_000, 256 << 20
+MAX_FILE, MAX_FILES, MAX_TOTAL = 32 << 20, 20_000, 128 << 20
 # Files that often hold a password or a key. One that is committed is read like any other, because everybody has it already.
 SECRET = re.compile(r"\.env(\..+)?|.+\.env|.*\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk|ovpn)|id_(rsa|dsa|ecdsa|ed25519)(_.*)?|\.(netrc|pgpass|npmrc|pypirc|git-credentials|htpasswd|my\.cnf)"
                     r"|_netrc|credentials|(.*[._-])?(passwords?|passwd|secrets?|credentials?|tokens?|api[_-]?keys?)([._-].*)?(\.(txt|json|ya?ml|ini|cfg|conf|toml|properties|xml|csv))|passwords?|secrets?|token")
 MAX_STATUS, MAX_INDEX = 64 << 20, 512 << 20
 MAX_SHOWN = 20
 SETTLE = 3        # seconds to wait for a moment in which nobody changes a file
-MAX_STORE = 128 << 20
+# The store lies in /tmp, which has 512 MiB in the container. One place of a repository, and all places of all of them.
+MAX_STORE, MAX_STORES, MIN_FREE = 64 << 20, 192 << 20, 64 << 20
 MAX_BRANCHES, MAX_WORKTREES = 20, 100
 HEAD_LEFT = 5       # seconds that the way back to the commit has at least
 FREEZE_SECONDS = 8      # Then the answer is about the commit, and says so.
@@ -75,25 +77,57 @@ class Version(NamedTuple):
 # ---------------------------------------------------------------- the store of frozen files
 
 
+_STORES = threading.RLock()
+
+
 def prepare():
     """Choose the folder for frozen files. A process that is started before this does not find them."""
-    if source_git.FROZEN not in os.environ:
-        folder = tempfile.mkdtemp(prefix="spt-frozen-")
-        os.environ[source_git.FROZEN] = folder
-        atexit.register(shutil.rmtree, folder, True)
+    with _STORES:
+        if source_git.FROZEN not in os.environ:
+            folder = tempfile.mkdtemp(prefix="spt-frozen-")
+            os.environ[source_git.FROZEN] = folder
+            atexit.register(shutil.rmtree, folder, True)
+
+
+def _used(folder):
+    """How much of the disk a folder takes. Many small files take far more than their size."""
+    total = 0
+    for place, _, files in os.walk(folder):
+        for name in files:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(place, name)).st_blocks * 512
+    return total
+
+
+def _clear(objects, most):
+    """Remove the files of the repositories that nobody asked about for longest, until the store takes no more than `most`."""
+    mine = source_git.frozen_at(objects)
+    with contextlib.suppress(OSError):
+        stores = sorted((store.stat().st_mtime, store) for store in mine.parent.iterdir())
+        used = {store: _used(store) for _, store in stores}
+        for _, store in stores:
+            if sum(used.values()) <= most:
+                break
+            if store != mine:
+                shutil.rmtree(store, True)
+                used[store] = 0
 
 
 def _room(objects):
     """The place for the next files. When it is full, a new one begins, and the one before the last goes."""
-    known = source_git.frozen(objects)
-    if known and sum(path.stat().st_size for path in known[0].rglob("*") if path.is_file()) < MAX_STORE:
-        return known[0]
-    for old in known[1:]:
-        shutil.rmtree(old, True)
-    prepare()
-    place = source_git.frozen_at(objects) / str(int(known[0].name) + 1 if known else 0)
-    place.mkdir(parents=True, mode=0o700)
-    return place
+    with _STORES:
+        prepare()
+        known = source_git.frozen(objects)
+        if known:
+            os.utime(source_git.frozen_at(objects))
+        _clear(objects, MAX_STORES)
+        if known and _used(known[0]) < MAX_STORE:
+            return known[0]
+        for old in known[1:]:
+            shutil.rmtree(old, True)
+        place = source_git.frozen_at(objects) / str(int(known[0].name) + 1 if known else 0)
+        place.mkdir(parents=True, mode=0o700, exist_ok=True)
+        return place
 
 
 # ---------------------------------------------------------------- names
@@ -161,7 +195,17 @@ def current(checkout, deadline=None):
     from commands import source_http
     deadline = time.monotonic() + source_http.HEAD_SECONDS if deadline is None else deadline
     try:
-        return freeze(checkout, min(deadline, time.monotonic() + FREEZE_SECONDS))
+        end = min(deadline, time.monotonic() + FREEZE_SECONDS)
+        try:
+            return freeze(checkout, end)
+        except SourceError as exc:
+            # The disk can be full of what was kept for other repositories.
+            folder = os.environ.get(source_git.FROZEN)
+            if str(exc) != "SOURCE_READ_FAILED" or not folder or shutil.disk_usage(folder).free > MIN_FREE:
+                raise
+            with _STORES:
+                _clear(source_git.open_store(checkout, end).objects, 0)
+            return freeze(checkout, end)
     except Changing:
         why = "files are being changed right now"
     except subprocess.TimeoutExpired:
@@ -176,7 +220,7 @@ def current(checkout, deadline=None):
 
 def _worked_on(checkout, ref, commit, deadline, projects=None):
     """A branch with its edits, if it is checked out: somebody works on it there."""
-    here = checkout.resolve()
+    here, store = checkout.resolve(), source_git.open_store(checkout, deadline)
     for folder, branch in worktrees(checkout, deadline).items():
         if branch != ref:
             continue
@@ -185,6 +229,11 @@ def _worked_on(checkout, ref, commit, deadline, projects=None):
             return Version(commit, ref, missed="the branch is checked out in a folder that is not in the projects folder")
         if not os.path.lexists(folder / ".git"):
             continue        # git worktree prune would forget it.
+        try:
+            if source_git.open_store(folder, deadline).git != store.git:
+                continue    # Another repository lies there now.
+        except SourceError:
+            continue
         return current(folder, deadline)
     return Version(commit, ref)
 
@@ -216,6 +265,13 @@ def resolve(checkout, text, deadline=None, committed=False, projects=None):
         if found := commit(name):
             return Version(found, name) if committed or not name.startswith("refs/heads/") else _worked_on(checkout, name, found, deadline, projects)
     if found := commit(text):
+        # Any other way to write the name of a branch, such as refs/heads/main.
+        full = None if text in ("HEAD", "@") else ask("rev-parse", "--symbolic-full-name", "--end-of-options", text)
+        full = next((row for row in (full or "").splitlines() if row.startswith("refs/")), None)
+        if full and full.startswith("refs/heads/") and not committed:
+            return _worked_on(checkout, full, found, deadline, projects)
+        if full:
+            return Version(found, full)
         return Version(found, None if found.startswith(text) else text)
     raise Unknown(text, _like(checkout, text, deadline))
 
@@ -260,19 +316,33 @@ def _secret(root, path):
         return False
 
 
-def _changed(status, root, known=()):
-    """The paths in the output of git status, folders that are repositories of their own and not `known`, and new files that look secret."""
-    paths, inner, secrets = [], [], []
+def _changed(status, root, read=False):
+    """What git status names: files to read, files that are gone, folders that are repositories of their own, and new files that look
+    secret. If the changes were `read` once, only what differs from that counts."""
+    paths, gone, inner, secrets = [], [], [], []
     for row in status.split(b"\0"):
         if row[:2] == b"1 " and not _absent(row):
             path = row.split(b" ", 8)[8]
-            # One that was only staged is not committed either.
-            (secrets if row[2:3] == b"A" and _secret(root, path) else paths).append(path)
+            if read and row[3:4] == b".":
+                continue
+            # A file that is out of the index but still there has a row of its own as a new file, unless Git ignores it.
+            if b"D" in row[2:4]:
+                gone.append(path)
+            else:
+                # One that was only staged is not committed either.
+                (secrets if b"A" in row[2:4] and _secret(root, path) else paths).append(path)
         elif row[:2] == b"u ":
             paths.append(row.split(b" ", 10)[10])
         elif row[:2] == b"? ":
             (inner if row.endswith(b"/") else secrets if _secret(root, row[2:]) else paths).append(row[2:])
-    return paths, [path for path in inner if os.fsdecode(path).rstrip("/") not in known], secrets
+    return paths, gone, inner, secrets
+
+
+def _doubt(index):
+    """Have Git compare the content of each file that was written in the second of this index or later. It compares whole seconds here,
+    so an edit right after a commit that keeps the size would look like nothing."""
+    second = int(os.stat(index).st_mtime)
+    os.utime(index, (second, second))
 
 
 def _fitting(root, paths):
@@ -284,7 +354,7 @@ def _fitting(root, paths):
         except OSError:
             size = 0        # It is gone, and that is the change.
         if size > MAX_FILE or total + size > MAX_TOTAL or len(fine) >= MAX_FILES:
-            others.append(path.decode("utf-8", "replace"))
+            others.append(path)
             continue
         total += size
         fine.append(path)
@@ -306,7 +376,8 @@ def freeze(checkout, deadline):
         with (directory / "config").open("a") as config:
             config.write("[core]\n" + "".join(f"\t{key.removeprefix('core.')} = {value}\n" for key, value in settings.items()))
         (directory / "info").mkdir(exist_ok=True)
-        _copy(store.git / "info" / "exclude", directory / "info" / "exclude", 1 << 20)
+        for name in ("exclude", "attributes"):
+            _copy(store.git / "info" / name, directory / "info" / name, 1 << 20)
         for shared in git.glob("sharedindex.*"):
             _copy(shared, directory / shared.name, MAX_INDEX)
         objects = _room(store.objects)
@@ -317,46 +388,59 @@ def freeze(checkout, deadline):
             return source_git._git(directory, env, args, MAX_STATUS, deadline, requests=requests).getvalue()
 
         def status():
+            _doubt(directory / "index")
             # A submodule counts with the commit that is checked out in it. Git starts no other process for that.
             return run("status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty")
 
+        def tell(command, paths):
+            """Run a command with paths as its input."""
+            if not paths:
+                return b""
+            with tempfile.TemporaryFile(dir=directory) as requests:
+                requests.write(b"".join(path + b"\0" for path in paths))
+                requests.seek(0)
+                return run(*command, requests=requests)
+
+        def fitting(paths):
+            """Those of the files that can be read, and the others."""
+            # What Git keeps of a file with a filter differs from the file, such as encrypted text. Only the filter could tell what it would be.
+            answer = tell(("check-attr", "-z", "--stdin", "filter"), paths).split(b"\0")
+            filtered = {path for path, value in zip(answer[::3], answer[2::3]) if value not in (b"unspecified", b"unset")}
+            fine, others = _fitting(store.root, [path for path in paths if path not in filtered])
+            return fine, others + sorted(filtered)
+
         if not _copy(git / "index", directory / "index", MAX_INDEX):
             run("read-tree", head)
+        else:
+            shutil.copystat(git / "index", directory / "index")
+        paths, gone, inner, secrets = _changed(status(), store.root)
         # The other worktrees of this project have branches of their own, and count as nothing here.
-        paths, inner, secrets = _changed(status(), store.root, {str(folder.relative_to(store.root)) for folder in worktrees(checkout, deadline)
-                                           if folder != store.root and folder.is_relative_to(store.root)})
+        known = {str(folder.relative_to(store.root)) for folder in worktrees(checkout, deadline) if folder != store.root and folder.is_relative_to(store.root)}
+        inner = [path for path in inner if os.fsdecode(path).rstrip("/") not in known]
         branch = _branch(git)
-        fine, others = _fitting(store.root, paths)
-        secrets = [path.decode("utf-8", "replace") for path in secrets]
-        if secrets:
-            with tempfile.TemporaryFile(dir=directory) as requests:
-                requests.write(b"".join(os.fsencode(path) + b"\0" for path in secrets))
-                requests.seek(0)
-                run("update-index", "--force-remove", "-z", "--stdin", requests=requests)
+        fine, others = fitting(paths)
         end = min(deadline, time.monotonic() + SETTLE)
+        new = secrets
         while True:
-            with tempfile.TemporaryFile(dir=directory) as requests:
-                requests.write(b"".join(path + b"\0" for path in fine))
-                requests.seek(0)
-                run("update-index", "--add", "--remove", "-z", "--stdin", requests=requests)
+            # First what is gone: a folder can have become a file or a link.
+            tell(("update-index", "--force-remove", "-z", "--stdin"), gone + new)
+            tell(("update-index", "--add", "--remove", "-z", "--stdin"), fine)
             # Somebody can save another file meanwhile. Then the files that were read belong to no single moment.
-            known = {*others, *secrets}
-            now = []
-            for path in _still(status()):
-                if (shown := path.decode("utf-8", "replace")) not in known:
-                    if _secret(store.root, path) and _new(run, head, path):
-                        secrets.append(shown)
-                    else:
-                        now.append(path)
-            if not now:
+            paths, gone, _, new = _changed(status(), store.root, read=True)
+            done = {*others, *secrets}
+            paths, gone, new = ([path for path in rows if path not in done] for rows in (paths, gone, new))
+            secrets += new
+            if not paths and not gone and not new:
                 break
             if time.monotonic() > end:
                 raise Changing
-            fine, more = _fitting(store.root, now)
+            fine, more = fitting(paths)
             others += more
+        left_out = tuple(path.decode("utf-8", "replace") for path in (*others, *inner))
+        secrets = tuple(path.decode("utf-8", "replace") for path in secrets)
         tree = run("write-tree").decode().strip()
         if tree == run("rev-parse", f"{head}^{{tree}}").decode().strip():
-            return Version(head, branch, on=head, left_out=(*others, *(path.decode("utf-8", "replace") for path in inner)), secrets=tuple(secrets))
+            return Version(head, branch, on=head, left_out=left_out, secrets=secrets)
         # The same files on the same commit always give the same ID, so what was read of them is of use again.
         # git log would also look for the parents, which a shallow clone does not have.
         date = re.search(rb"^committer .*> ([0-9]+ [+-][0-9]{4})$", run("cat-file", "commit", head).partition(b"\n\n")[0], re.M)
@@ -365,30 +449,15 @@ def freeze(checkout, deadline):
         commit = source_git._git(directory, {**env, **who}, ["commit-tree", "-p", head, "-m", "Files that are not committed", tree], 128, deadline).getvalue().decode().strip()
         check(re.fullmatch(COMMIT, commit))
         count = run("diff-tree", "-r", "-z", "--name-only", head, commit).count(b"\0")
-        return Version(commit, branch, on=head, files=count, left_out=(*others, *(path.decode("utf-8", "replace") for path in inner)), secrets=tuple(secrets))
-
-
-def _new(run, head, path):
-    """Whether the commit that is checked out does not have this file."""
-    return not run("ls-tree", "-z", head, "--", os.fsdecode(path))
-
-
-def _still(status):
-    """What differs between the files and what was read of them, by the second letter of each row."""
-    found = []
-    for row in status.split(b"\0"):
-        if row[:2] == b"1 " and row[3:4] != b"." and not _absent(row):
-            found.append(row.split(b" ", 8)[8])
-        elif row[:2] == b"? " and not row.endswith(b"/"):
-            found.append(row[2:])
-    return found
+        return Version(commit, branch, on=head, files=count, left_out=left_out, secrets=secrets)
 
 
 def between(checkout, old, new, deadline):
-    """The paths that differ between two versions."""
+    """The paths that differ between two versions, as {path: whether it is a submodule or a link, which can stand for many files}."""
     if old == new:
-        return []
+        return {}
     store = source_git.open_store(checkout, deadline)
     with source_git._view(store, new, deadline) as (directory, env):
-        found = source_git._git(directory, env, ["diff-tree", "-r", "-z", "--name-only", old, new], MAX_STATUS, deadline).getvalue()
-    return [path.decode("utf-8", "replace") for path in found.split(b"\0") if path]
+        found = source_git._git(directory, env, ["diff-tree", "-r", "-z", "--raw", "--no-renames", old, new], MAX_STATUS, deadline).getvalue()
+    rows = found.split(b"\0")
+    return {path.decode("utf-8", "replace"): bool({b"160000", b"120000"} & {*row[1:].split(b" ")[:2]}) for row, path in zip(rows[::2], rows[1::2])}

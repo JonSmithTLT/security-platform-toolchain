@@ -159,6 +159,12 @@ def _asked_for(index, collection, kind):
     return rows, {row["type"] for row in rows} if exact and rows else types, exact
 
 
+def not_newest(late):
+    """What an answer lacks that could not have the edits of these repositories: {name: why}."""
+    return answer.gap("EDITS_NOT_READ", "The newest files of these repositories are not in this answer, because " + "; ".join(sorted(set(late.values())))
+                      + ". It has their last commit that was indexed. search_source reads the newest ones.", count=len(late), at=sorted(late))
+
+
 def search(index, asked, *, brief=False, folders=None, versions=(), late=None, **more):
     """The answer to a search. `asked` has its arguments, `folders` what in_folders() found, and `more` what else is known."""
     collection = asked.get("collection")
@@ -180,12 +186,7 @@ def search(index, asked, *, brief=False, folders=None, versions=(), late=None, *
                                  retry=answer.SAME if waits else answer.NO, gaps=gaps)
         raise
     cursor = result.pop("next_cursor")
-    if late:
-        unseen = [answer.gap("EDITS_NOT_READ", "The newest files of these repositories are not in this answer, because " + "; ".join(sorted(set(late.values())))
-                            + ". It has their last commit that was indexed. search_source reads the newest ones.", count=len(late), at=sorted(late))]
-    else:
-        unseen = []
-    gaps = lacks(known, [row for row in rows if search_index.bears(row, asked.get("kind"), bool(cursor))]) + unseen
+    gaps = lacks(known, [row for row in rows if search_index.bears(row, asked.get("kind"), bool(cursor))]) + ([not_newest(late)] if late else [])
     if brief:
         result = search_index.brief_hits(result)
     if result.pop("incomplete"):

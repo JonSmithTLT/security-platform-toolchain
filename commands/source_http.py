@@ -52,7 +52,7 @@ PART = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
 # A checkout can lie in the projects folder itself, or below folders such as PROJECT/BRANCH.
 DEPTH = 4
 NAME = rf"{PART}(?:/{PART}){{0,{DEPTH - 1}}}"
-# Folders to look through for checkouts, for each one in the projects folder, and how many of those deeper down that cannot be read are named.
+# Folders to look through for checkouts, for each one in the projects folder, and how many in one folder that cannot be read are named.
 MAX_LOOKED, MAX_CLOSED = 500, 20
 COMMIT = source_version.COMMIT
 END = r"(?![\s\S])"
@@ -156,8 +156,7 @@ def checkouts(root):
             except OSError:
                 if not depth:
                     raise
-                if len(closed) < MAX_CLOSED:
-                    closed[start.rstrip("/")] = "It cannot be read."
+                closed[start.rstrip("/")] = "It cannot be read."
                 continue
             for entry in entries:
                 name, path = start + entry.name, Path(entry.path)
@@ -165,12 +164,14 @@ def checkouts(root):
                     continue
                 if os.path.lexists(path / ".git"):
                     found[name] = path
-                elif entry.is_symlink():
-                    if not os.path.exists(path) and (not depth or len(closed) < MAX_CLOSED):
-                        closed[name] = "It is a link to a place that cannot be read here."
-                elif not os.access(path, os.X_OK):
-                    if not depth or len(closed) < MAX_CLOSED:
-                        closed[name] = "It cannot be read."
+                elif entry.is_symlink() and os.path.exists(path):
+                    continue
+                elif entry.is_symlink() or not os.access(path, os.X_OK):
+                    why = "It is a link to a place that cannot be read here." if entry.is_symlink() else "It cannot be read."
+                    if not depth or sum(one.startswith(start) for one in closed) < MAX_CLOSED:
+                        closed[name] = why
+                    else:       # The folder around them stands for the others.
+                        closed[start.rstrip("/")] = "Many folders in it cannot be read, or are links to places that cannot be read here."
                 elif not entry.name.startswith("."):
                     below.append((f"{name}/", path))
         level = below
@@ -758,8 +759,10 @@ class Service:
 
     async def _pin(self, name, arguments):
         """Find the version once, before the queue. Return the arguments with its ID, the version, and the error if there is none."""
+        mcp_http.LEFT.set(None)
         if type(arguments) is not dict:
             return arguments, None, None
+        began = time.monotonic()
         try:
             return *await self._queue.run(lambda given: pinned(self._root, given, name), arguments), None
         except mcp_http.Busy:
@@ -771,6 +774,9 @@ class Service:
         except Exception as exc:
             server_state.log("error", f"{name} failed: {server_state.failure(exc)}", "failure", tool=name)
             return arguments, None, ("SOURCE_READ_FAILED", None)
+        finally:
+            # The search waits in the queue again. Both together must leave time within the minute that a client waits.
+            mcp_http.LEFT.set(max(1, WAIT - (time.monotonic() - began)))
 
     async def _one_trace(self, arguments, **options):
         function = functools.partial(self._trace, **options) if options else self._trace
@@ -790,8 +796,8 @@ class Service:
         async def changed(old):
             """The files of C code that differ from this version. A trace reads no others."""
             try:
-                return await self._queue.run(lambda _: [path for path in source_version.between(checkout, old.commit, version.commit, time.monotonic() + HEAD_SECONDS)
-                                                        if path.encode().endswith(source_trace.SUFFIXES) or path == ".gitmodules"], None)
+                return await self._queue.run(lambda _: [path for path, many in source_version.between(checkout, old.commit, version.commit, time.monotonic() + HEAD_SECONDS).items()
+                                                        if many or path.encode().endswith(source_trace.SUFFIXES) or path == ".gitmodules"], None)
             except (mcp_http.Busy, source_git.SourceError, subprocess.TimeoutExpired, OSError):
                 return None     # Such as an old version whose files are gone.
 
@@ -841,6 +847,7 @@ class Service:
     async def call(self, name, arguments):
         """The answer to any question, with every field."""
         asked = arguments if type(arguments) is dict else {}
+        mcp_http.LEFT.set(None)
         if name == LIST:
             if arguments != {}:
                 return source_answer.failed(source_answer.REPOSITORIES, "INVALID_ARGUMENTS", "This tool takes no arguments.")

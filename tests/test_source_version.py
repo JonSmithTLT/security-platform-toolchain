@@ -1,6 +1,8 @@
 """Branches, and files that nobody committed, in the search of the source, the comparison and the combined index."""
 
 import asyncio
+import concurrent.futures
+import os
 import shutil
 import re
 import subprocess
@@ -181,8 +183,10 @@ def test_no_setting_of_the_project_starts_a_program(projects, tmp_path):
     git(repo, "config", "core.fsmonitor", f"touch {mark}")
     (repo / ".gitattributes").write_text("*.c filter=evil diff=evil\n")
     (repo / "a.c").write_text("int edited;\n")
-    assert found(ask(projects, "search_source", query="edited", commit="uncommitted")) == [("a.c", 1)]
-    assert ask(projects, "list_changes")["status"] == answer.OK
+    (repo / "b.c").write_text("int edited;\n")
+    # Without the filter nobody knows what Git would keep of these files, so their edits are left out by name.
+    for reply in (ask(projects, "search_source", query="edited", commit="uncommitted"), ask(projects, "list_changes")):
+        assert [gap["at"] for gap in reply["gaps"]] == [["a.c", "b.c"]]
     assert not mark.exists()
 
 
@@ -549,6 +553,177 @@ def test_the_combined_search_reads_the_edits_of_every_repository(projects, tmp_p
         reply = look(query="later")
     assert reply["status"] == answer.UNKNOWN and {tuple(gap["at"]) for gap in reply["gaps"] if gap["code"] == "EDITS_NOT_READ"} == {("demo",)}, reply
     assert where(look(query="later")) == [("demo", "later")]
+
+
+# ---------------------------------------------------------------- what a review found
+
+
+def test_an_edit_in_the_second_of_the_commit_is_seen(projects):
+    repo = projects / "demo"
+    for number in range(4):
+        (repo / "quick.c").write_text(f"int v = {number};\n")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "quick")
+        (repo / "quick.c").write_text(f"int w = {number};\n")
+        assert found(ask(projects, "search_source", query=f"int w = {number}")) == [("quick.c", 1)]
+
+
+def frozen_text(repo, version):
+    env = {**os.environ, "GIT_ALTERNATE_OBJECT_DIRECTORIES": ":".join(map(str, source_git.frozen(repo / ".git/objects")))}
+    return subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-z", "--name-only", version.commit], env=env, capture_output=True, check=True).stdout
+
+
+def test_a_secret_stays_out_however_git_knows_of_it(projects):
+    repo = projects / "demo"
+    (repo / ".env").write_text("old\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "oops")
+    git(repo, "rm", "-q", "--cached", ".env")
+    (repo / ".env").write_text("hunter2\n")
+    reply = ask(projects, "search_source", query="hunter2")
+    assert found(reply) == [] and [gap["at"] for gap in reply["gaps"] if gap["code"] == "SECRETS_LEFT_OUT"] == [[".env"]]
+    (repo / ".gitignore").write_text(".env\n")
+    assert ask(projects, "search_source", query="hunter2")["status"] == answer.EMPTY
+    (repo / "secrets.json").write_text("hunter2\n")
+    git(repo, "add", "-N", "secrets.json")
+    with open(os.fsencode(repo) + b"/k\xff.key", "w") as stream:
+        stream.write("hunter2\n")
+    subprocess.run([b"git", b"-C", os.fsencode(repo), b"add", b"k\xff.key"], check=True)
+    assert found(ask(projects, "search_source", query="hunter2")) == []
+    version = source_version.current(repo)
+    assert len(version.secrets) == 2 and not {b"secrets.json", b"k\xff.key", b".env"} & set(frozen_text(repo, version).split(b"\0"))
+
+
+def test_a_folder_that_became_a_link_and_a_file_with_a_filter(projects):
+    repo = projects / "demo"
+    (repo / "d").mkdir()
+    (repo / "d/x.c").write_text("int moved;\n")
+    (repo / ".gitattributes").write_text("*.bin filter=crypt\n")
+    (repo / "p.bin").write_text("sealed\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "more")
+    (repo / "d").rename(repo / "e")
+    (repo / "d").symlink_to("e")
+    (repo / "p.bin").write_text("plain\n")
+    reply = ask(projects, "search_source", query="moved")
+    assert found(reply) == [("e/x.c", 1)] and [gap["at"] for gap in reply["gaps"] if gap["code"] == "FILES_LEFT_OUT"] == [["p.bin"]]
+    assert found(ask(projects, "search_source", query="plain")) == [] and found(ask(projects, "search_source", query="sealed")) == [("p.bin", 1)]
+
+
+def test_the_store_has_one_limit_for_all_repositories(projects, monkeypatch):
+    monkeypatch.setattr(source_version, "MAX_STORES", 200_000)
+    shutil.copytree(projects / "demo", projects / "other")
+    for name in ("demo", "other", "demo"):
+        (projects / name / "large.bin").write_bytes(os.urandom(150_000))
+        assert source_version.current(projects / name).missed is None
+    root = Path(os.environ[source_git.FROZEN])
+    assert [path.name for path in root.iterdir()] == [source_git.frozen_at(projects / "demo/.git/objects").name]
+
+
+def test_many_first_questions_at_once_all_have_the_edits(projects):
+    (projects / "demo/new.c").write_text("int at_once;\n")
+    for number in range(8):
+        shutil.rmtree(os.environ[source_git.FROZEN], True)
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            assert {pool.submit(source_version.current, projects / "demo").result().missed for _ in range(4)} == {None}
+
+
+def test_a_trace_sees_a_commit_in_a_submodule(projects, tmp_path):
+    library = tmp_path / "library"
+    library.mkdir()
+    git(library, "init", "-q")
+    (library / "l.c").write_text("int helper(int);\nint older(void) { return helper(1); }\n")
+    git(library, "add", ".")
+    git(library, "commit", "-qm", "library")
+    repo = projects / "demo"
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "lib")
+    git(repo, "commit", "-qm", "library")
+    (repo / "notes.txt").write_text("uncommitted\n")
+    service = source_http.Service(projects, mcp_http.Queue(2, 30, 60), mcp_http.Queue(1, 30, 60), lambda given, **more: source_http.search(projects, given, "trace_source"))
+
+    def callers():
+        reply = asyncio.run(service.call("trace_source", {"repository": "demo", "function": "helper@a.c"}))
+        return {row["function"] for row in reply["data"]["callers"]}
+    assert "older" in callers()
+    (repo / "lib/l.c").write_text("int helper(int);\nint newer(void) { return helper(1); }\n")
+    git(repo / "lib", "commit", "-qam", "newer")
+    assert "newer" in callers() and "older" not in callers()
+
+
+def test_no_name_of_a_branch_comes_from_outside(projects, tmp_path):
+    outside = tmp_path / "outside"
+    shutil.copytree(projects / "demo", outside)
+    git(outside, "branch", "not-for-you")
+    (projects / "demo/.git/commondir").write_text(f"{outside}/.git\n")
+    shutil.copytree(outside, projects / "linked")
+    shutil.rmtree(projects / "linked/.git/refs")
+    (projects / "linked/.git/refs").symlink_to(outside / ".git/refs")
+    reply = source_http.list_repositories(projects, branches=True)
+    assert not reply["repositories"] and {row["folder"] for row in reply["skipped"]} == {"demo", "linked"}
+
+
+def test_the_full_name_of_a_branch_has_its_edits_too(projects):
+    (projects / "demo/new.c").write_text("int by_name;\n")
+    for name in ("main", "heads/main", "refs/heads/main"):
+        assert found(ask(projects, "search_source", query="by_name", commit=name)) == [("new.c", 1)], name
+    for name in ("HEAD", "@", "main~0"):
+        assert found(ask(projects, "search_source", query="by_name", commit=name)) == [], name
+
+
+def test_another_repository_in_the_place_of_a_worktree_is_not_read(projects):
+    repo = projects / "demo"
+    git(repo, "branch", "side")
+    git(repo, "worktree", "add", "-q", str(projects / "tree"), "side")
+    shutil.rmtree(projects / "tree")
+    shutil.copytree(repo, projects / "tree")
+    (projects / "tree/a.c").write_text("int foreign;\n")
+    reply = ask(projects, "search_source", query="helper", commit="side")
+    assert reply["status"] == answer.OK and reply["data"]["source"]["commit"] == out(repo, "rev-parse", "side")
+
+
+def test_a_search_of_a_version_says_what_is_wrong_or_missing(projects, tmp_path, monkeypatch):
+    repo = projects / "demo"
+    git(repo, "branch", "side")
+    git(repo, "worktree", "add", "-q", str(tmp_path / "elsewhere"), "side")
+    fill(index := tmp_path / "index.sqlite", projects)
+    service = search_http.Service(index, tmp_path, projects=projects)
+
+    def look(tool="search", **arguments):
+        return answers.check(asyncio.run(service.call(tool, arguments)))
+    reply = look(query="far", collection="demo", commit="side")
+    assert reply["data"]["hits"] and {"EDITS_NOT_READ"} <= {gap["code"] for gap in reply["gaps"]}
+    assert look(query="far", collection="demo", commit="1" * 40)["error"]["code"] == "VERSION_UNKNOWN"
+    # A hit can be opened after later edits, and the next page after one asks to begin again.
+    (repo / "new.c").write_text("int first_form(void) { return 1; }\n")
+    first = look(query="first_form")
+    page = look(query="int", limit=1)
+    (repo / "new.c").write_text("int second_form(void) { return 1; }\n")
+    assert look(query="second_form")["data"]["hits"]
+    assert "first_form" in str(look("get_evidence", evidence=first["data"]["hits"][0]["evidence"])["data"])
+    assert look(**page["next"])["error"]["code"] == "INDEX_CHANGED"
+    real = search_index.search
+
+    def overtaken(*args, **options):
+        monkeypatch.setattr(search_index, "search", real)
+        raise search_index.Problem("VERSION_NOT_INDEXED")
+    monkeypatch.setattr(search_index, "search", overtaken)
+    assert look(query="second_form")["data"]["hits"]
+    monkeypatch.setattr(source_version, "resolve", lambda *args, **options: source_git.check(False, "SEARCH_TIMEOUT"))
+    assert look(query="far", collection="demo", commit="side")["error"]["code"] == "SEARCH_BUSY"
+
+
+def test_a_drive_with_many_checkouts_that_is_away_removes_none(projects, tmp_path):
+    drive, team = tmp_path / "drive", projects / "team"
+    team.mkdir()
+    for number in range(source_http.MAX_CLOSED + 3):
+        shutil.copytree(projects / "demo", drive / f"c{number:02}")
+        (team / f"c{number:02}").symlink_to(drive / f"c{number:02}")
+    fill(index := tmp_path / "index.sqlite", projects)
+    before = len(search_index.collections(index))
+    drive.rename(tmp_path / "away")
+    search_jobs.look(index, projects)
+    assert len(search_index.collections(index)) == before == source_http.MAX_CLOSED + 4
+    assert len(source_http.list_repositories(projects)["skipped"]) == source_http.MAX_CLOSED + 1
 
 
 # ---------------------------------------------------------------- checkouts in folders of their own

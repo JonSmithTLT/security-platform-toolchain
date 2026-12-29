@@ -143,7 +143,7 @@ NOT_COMPARED = {
     "names": ("CALLERS_NOT_LOOKED_FOR", "So many functions changed that nobody looked for the callers of these. Give path."),
     "secrets": ("SECRETS_LEFT_OUT", "These files are not committed and may hold a password or a key, so they are not read. To have one read, commit it, or open it yourself. "
                 "To hide this, name it in .gitignore."),
-    "left_out": ("FILES_LEFT_OUT", "These files are not in Git and too large or too many, or they are in repositories of their own. They are not in this version."),
+    "left_out": ("FILES_LEFT_OUT", "Edits of these files are not in this version: they are too large or too many, in repositories of their own, or Git changes them with a filter such as git-lfs or git-crypt. What is committed of them is."),
 }
 
 

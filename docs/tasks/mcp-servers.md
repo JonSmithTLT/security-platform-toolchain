@@ -267,12 +267,13 @@ uncommitted edits. For anything else, `search_source`, `trace_source`, `source_h
 | `1a2b3c4` | That commit |
 
 Every answer has the full ID of the commit that it read, and the name of the branch or the number of uncommitted
-files. The next page stays on the same commit, also if somebody edits a file meanwhile.
+files. The next page of a source tool stays on the same commit, also if somebody edits a file meanwhile. `search` then asks to begin again.
 
 For uncommitted work, the server makes a commit of its own from the files at one moment. It puts it into its own
 folder and changes nothing in your checkout. If the edits cannot be read, such as while a build changes files all the time, the
 answer is about the last commit, says so, and has the gap `EDITS_NOT_READ`.
-Files over 32 MiB, and those after the first 20,000 files or 256 MiB, are left out, and the gap `FILES_LEFT_OUT` names them.
+Files over 32 MiB, and those after the first 20,000 files or 128 MiB, are left out, and the gap `FILES_LEFT_OUT` names them.
+So are edits of a file that Git changes with a filter, such as `git-lfs` or `git-crypt`.
 A new file that may hold a password or a key is left out too, with the gap `SECRETS_LEFT_OUT`.
 Edits inside a submodule are not read.
 The look for edits may take 8 seconds. On a network drive it needs about as long as `git status` there; if that takes longer, answers are about the last commit and have `EDITS_NOT_READ`.
