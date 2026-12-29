@@ -79,7 +79,7 @@ A table where two rows share the code `0x5a` is in the index like this:
 |---|---|
 | `collection_status` | The programs, repositories and documents with their revision, digest or commit, what is missing from each, and imports that run or failed. `check` says in one headline how much of each can be relied on |
 | `search` | The best records from each side in turn, with where they are, up to three lines that match, and up to three links |
-| `get_evidence` | One record: the decompiled C with its strings, the names of its callers and callees with how often they call and up to five links, or the lines of the file. `omitted` names every other field, such as constants, parameters and instructions, and `field` reads one of them, or every call site in `callers` |
+| `get_evidence` | One record: the decompiled C with its strings, the names of its callers and callees with how often they call and up to five links, or the lines of the file. `omitted` names every other field, such as constants, parameters and instructions, and `field` reads one of them, or every call site in `callers`. The error for a wrong `field` has the right names in `choices` |
 
 What a query finds:
 

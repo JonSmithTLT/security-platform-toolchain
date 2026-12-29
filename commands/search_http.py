@@ -74,7 +74,8 @@ INPUTS = {
         "query": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY, "description": "A final * matches any ending."},
         "collection": {"type": "string", "minLength": 1, "maxLength": 1000,
                        "description": "One from collection_status, or a part of its name that only one has. Omit for all."},
-        "kind": {"enum": list(GROUPS), "description": "program, source and document stand for everything from that side."},
+        "kind": {"enum": list(GROUPS), "description": "program, source and document stand for everything from that side. source leaves out documents, "
+                                                      "also the README and guides of a repository."},
         "field": {"enum": list(FIELDS), "description": "Look only here. string: used strings. number: constants. "
                                                        "code: decompiled C, source lines or the text of a document."},
         "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 10},
@@ -82,7 +83,7 @@ INPUTS = {
     }, ["query"]),
     EVIDENCE: _object({
         "evidence": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "The evidence value of a hit."},
-        "field": {"type": "string", "maxLength": 100, "description": "Read only this field, such as disassembly."},
+        "field": {"type": "string", "maxLength": 100, "description": "Read only this field, such as disassembly. The error for a wrong name has the right ones in choices."},
         "offset": {"type": "integer", "minimum": 0, "default": 0},
     }, ["evidence"]),
 }
