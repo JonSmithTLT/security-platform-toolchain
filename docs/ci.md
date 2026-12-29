@@ -398,7 +398,7 @@ On another branch the draft is called a rehearsal. Delete it when you are done. 
 
 ## Nightly qualification
 
-The ten qualification workflows and the lived-in workplace also run every night on `main`. This catches
+The ten qualification workflows also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
 times are UTC and spread out, so only one or two jobs normally run at once:
@@ -415,7 +415,8 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Research chain qualification](../.github/workflows/research-chain-qualification.yml) | 03:54 |
 | [Results site qualification](../.github/workflows/results-site-qualification.yml) | 04:08 |
 | [MCP server qualification](../.github/workflows/mcp-server-qualification.yml) | 04:21 |
-| [Lived-in workplace](../.github/workflows/lived-in.yml) | 04:36 |
+
+The [lived-in workplace](#lived-in-workplace) runs every night too, at 04:36.
 
 The nightly image run covers **Offline parents and file jobs**. A failed QA or chain run keeps its evidence
 as on pull requests.
