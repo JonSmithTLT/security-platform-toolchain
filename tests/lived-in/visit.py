@@ -429,7 +429,7 @@ def ghidra_guide(machine):
     tree = machine.spt().removesuffix("/scripts/spt")
 
     def first_block(page, title):
-        text = machine.root(f"cat {tree}/docs/tasks/{page}")[1].partition(f"\n## {title}\n")[2]
+        text = machine.must(f"cat {tree}/docs/tasks/{page}").partition(f"\n## {title}\n")[2]
         return re.search(r"^```bash\n(.*?)^```", text, re.M | re.S)[1]
 
     programs(machine)

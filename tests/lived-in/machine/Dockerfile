@@ -45,6 +45,7 @@ RUN update-ca-trust
 RUN npm install --silent --prefix /opt/harbour @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0 \
     && ln -s /opt/harbour/node_modules/.bin/claude /opt/harbour/node_modules/.bin/codex /usr/local/bin/
 COPY clients /opt/harbour
+RUN echo 'PATH=$PATH:/opt/harbour/bin' > /etc/profile.d/harbour.sh
 CMD ["bash", "/lived-in/machine/boot.sh"]
 
 # The same workplace as a whole system with its own kernel, for a virtual machine: with NFS, SELinux and systemd.
