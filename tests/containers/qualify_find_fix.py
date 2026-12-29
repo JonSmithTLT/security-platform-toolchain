@@ -74,6 +74,7 @@ afl=/opt/spt/afl/gcc16/bin
 make -C "$PWD" O="$SPT_BUILD" CC="$afl/afl-gcc-fast" CFLAGS="-g -O1 -fsanitize=address,fuzzer"
 spt-fuzz-package --target "$SPT_BUILD/parser" --output "$SPT_PACKAGE"
 """
+NOTES = "* The parser\n"
 MAKE = "$(O)/parser: parse.c fuzz.c\n\t$(CC) $(CFLAGS) -o $@ parse.c fuzz.c\n"
 
 
@@ -103,19 +104,20 @@ class Project:
 def make(folder):
     """The project, its crash inputs and the build script. Return the right answers."""
     project = Project(folder / "project")
-    project.commit("Add the parser", {"parse.c": PARSE, "fuzz.c": FUZZ, "Makefile": MAKE, "README": "1\n"}, "v1.0")
+    project.commit("Add the parser", {"parse.c": PARSE, "fuzz.c": FUZZ, "Makefile": MAKE, "README": "1\n", "ChangeLog": NOTES}, "v1.0")
     project.git("branch", "old")
-    project.commit("Write more about it", {"README": "2\n"})
+    # Every version adds to the list of changes, so the fix does not fit there on another one.
+    project.commit("Write more about it", {"README": "2\n", "ChangeLog": "* More about it\n" + NOTES})
     # A version that does not build lies between the crash and its fix.
     project.commit("Start to move the limits", {"parse.c": PARSE.replace("#include <string.h>\n", "#include <string.h>\n#include \"limits_of_parser.h\"\n")})
     project.commit("Leave the limits where they were", {"parse.c": PARSE})
     good = PARSE.replace("    int last = copy[length];", "    int last = length < size ? copy[length] : -1;")
-    fix = project.commit("Check the length of a name", {"parse.c": good})
+    fix = project.commit("Check the length of a name", {"parse.c": good, "ChangeLog": "* Length of a name\n* More about it\n" + NOTES})
     project.commit("Write about names", {"README": "3\n"}, "v1.1")
     project.commit("Release", {"README": "4\n"}, "v2.0")
     project.git("checkout", "-q", "old")
     project.commit("Write about the old line", {"README": "1.0.1\n"}, "v1.0.1")
-    project.git("cherry-pick", fix)
+    project.git("cherry-pick", "-X", "ours", fix)     # The list of changes stays as it is on this line.
     copy = project.git("rev-parse", "HEAD")
     project.commit("Release", {"README": "1.0.2\n"}, "v1.0.2")
     project.git("checkout", "-q", "main")
@@ -166,6 +168,7 @@ def main():
     same("the line of the fix", [(one["near"], one["before"]["path"], one["before"]["line"], one["before"]["text"]) for one in name["changes"]],
          [("line", "parse.c", 9, "int last = copy[length];")])
     same("the checks of the fix", {one["check"]: one["passed"] for one in name["checks"]}, {"switch": True, "added": True, "place": True})
+    same("what did not fit on the old version", {one["check"]: one["left_out"] for one in name["checks"]}, {"switch": [], "added": ["ChangeLog"], "place": []})
     same("the releases with the fix", {one["commit"]: (one["before"], one["first_release"], one["seen"]) for one in name["releases"]},
          {fix: (None, "v1.1", True), copy: ("v1.0.1", "v1.0.2", True)})
     same("the affected releases", [one["release"] for one in name["affected"]], ["v1.0.1"])

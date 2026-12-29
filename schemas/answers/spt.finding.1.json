@@ -138,9 +138,13 @@
         "releases": {"type": "array", "items": {
           "type": "object",
           "description": "Each copy of the fix: commit, first_release, before, seen (replay confirmed). This is the fixed-releases list, one per release line.",
-          "properties": {"commit": {"type": "string"}, "first_release": {"type": "string"}, "before": {"type": ["string", "null"]}, "seen": {"type": "boolean"}}
+          "properties": {"commit": {"type": "string"}, "first_release": {"type": ["string", "null"]}, "before": {"type": ["string", "null"]}, "seen": {"type": ["boolean", "null"]}}
         }},
-        "not_known": {"type": "array", "items": {"type": "object"}, "description": "Releases about which nothing is known; keep it so no missing release reads as not affected. with_fix = fix is in history but not run; other_crash = crashes another way."},
+        "matched_by": {"enum": ["crash_key", "call_stack", "input", "asked", "id"], "description": "How this bug of the find-fix run was found: asked = a person named it"},
+        "input_tried": {"type": "boolean", "description": "Whether find-fix is seen to have tried an input of this crash, by its name. false: it did not, or that is not known, so the versions can be those of another bug with the same crash key and do not lower the haste"},
+        "candidates": {"type": "array", "items": {"type": "object", "required": ["id", "functions", "verdict"]}, "description": "The bugs of the find-fix run that this can be, if that could not be decided. The verdict is `unknown` then"},
+        "checks": {"type": "array", "items": {"type": "object"}, "description": "What find-fix checked about the commit, and with which result"},
+        "not_known": {"type": "array", "items": {"type": ["string", "object"]}, "description": "Releases about which nothing is known; keep it so no missing release reads as not affected. with_fix = fix is in history but not run; other_crash = crashes another way."},
         "source": {"type": ["object", "null"], "description": "pointer to the find-fix run this was copied from (schema spt.find-fix/1)"}
       }
     },
@@ -167,7 +171,13 @@
           "type": "object",
           "properties": {"tool": {"type": "string"}, "file": {"type": "string"}}
         }},
-        "replay": {"type": ["object", "null"], "description": "{spt_command, bundle} - the command for someone who has SPT, and whom to ask otherwise"}
+        "replay": {"type": ["object", "null"],
+          "description": "How someone else sees the crash. An `ask` says whom to ask without SPT.",
+          "properties": {
+            "spt_command": {"type": ["string", "null"], "description": "the whole command, as a person gave it"},
+            "program": {"type": ["string", "null"], "description": "where to get the program of the command"},
+            "expect": {"type": ["string", "null"], "description": "what a right replay shows"}
+          }}
       }
     },
     "not_known": {
@@ -178,6 +188,27 @@
     "provenance": {
       "type": ["object", "null"],
       "description": "Who last changed the verdict and when. The store keeps old verdicts; this is the current head."
+    },
+    "own_fix": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Whether a change of your own stopped this bug, from `fix_check` of a replay with --baseline. Absent if no such replay was given. It never lowers the haste.",
+      "required": ["verdict", "why", "input_count", "no_longer_crash", "still_crash", "crash_elsewhere", "unclear", "not_run", "elsewhere", "changed_lines", "change", "control", "new_crash_count"],
+      "properties": {
+        "verdict": {"enum": ["stopped", "partly", "elsewhere", "still", "unclear", "not_run", "unknown"], "description": "unknown: the bug was not found in that replay, and `why` says why"},
+        "why": {"type": "string"},
+        "input_count": {"type": "integer"},
+        "no_longer_crash": {"type": "integer"},
+        "still_crash": {"type": "integer"},
+        "crash_elsewhere": {"type": "integer"},
+        "unclear": {"type": "integer"},
+        "not_run": {"type": "integer"},
+        "elsewhere": {"type": "array", "items": {"type": "object", "required": ["name", "input_count"]}},
+        "changed_lines": {"type": ["object", "null"], "description": "Whether the lines of the change ran: `answer` as in the replay, and `why`. null without --change"},
+        "change": {"type": ["object", "null"], "description": "The diff: its `file` and `sha256`"},
+        "control": {"type": ["string", "null"], "description": "The good file that ran beside the inputs"},
+        "new_crash_count": {"type": "integer", "description": "Inputs that crash now and did not in the baseline"}
+      }
     },
     "project": {
       "type": ["object", "null"],

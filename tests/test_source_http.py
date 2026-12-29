@@ -614,8 +614,8 @@ def test_a_trace_runs_in_its_own_process_that_can_end(tracer):
 
 def test_an_answer_that_is_cut_off_does_not_block_the_next_trace(tracer, monkeypatch):
     whole = tracer._command
-    tracer._command = ["/bin/sh", "-c", "read line; printf '{\"status\": \"ok'"]
-    assert tracer(TRACE)["error"]["code"] == "TRACE_LIMIT"
+    tracer._command = ["/bin/sh", "-c", "read line; printf '{\"status\": \"ok'; kill -9 $$"]
+    assert tracer(TRACE)["error"]["code"] == "TRACE_STOPPED"
     tracer._command = whole
     assert tracer(TRACE)["status"] == "ok"
 
@@ -961,8 +961,85 @@ def test_a_trace_that_fails_when_nobody_waits_is_not_started_again_without_a_wor
         time.sleep(4)
     if between == "after":
         assert slow.ask("small") == "ok"
-    assert slow.ask(name) == "TRACE_LIMIT"
+    assert slow.ask(name) == {"failed": "TRACE_LIMIT", "killed": "TRACE_STOPPED"}[name]
     assert slow.ask(name) == "TRACE_NOT_READY"      # told once, and then tried again
+
+
+def test_a_stopped_process_says_that_memory_ran_out_and_what_to_do_when_it_happens_again(slow, capsys):
+    def stopped():
+        assert slow({"repository": "killed"})["error"]["code"] == "TRACE_NOT_READY"
+        slow._child.wait(20)
+        error = slow({"repository": "killed"})["error"]
+        return error | source_answer.failed(source_answer.TRACE, **error)["error"]
+
+    first = stopped()
+    assert (first["code"], first["retry"]) == ("TRACE_STOPPED", "same")
+    assert "memory" in first["message"] and "send the same call again" in first["message"] and "path" not in first["message"]
+    assert [line for line in capsys.readouterr().err.splitlines() if "[ERROR]" in line and "memory" in line]
+    assert slow.ask("small") == "ok"                # another project changes nothing about this one
+    second = stopped()
+    assert (second["code"], second["retry"]) == ("TRACE_LIMIT", "no")
+    assert "stopped again" in second["message"] and "Set path" in second["message"] and "--source-memory-mb" in second["message"]
+
+
+@pytest.mark.parametrize("between, last", [(None, "TRACE_LIMIT"), ("PROGRAM_NOT_FOUND", "TRACE_STOPPED"), ("INVALID_ARGUMENTS", "TRACE_LIMIT")])
+def test_two_stops_count_together_only_if_the_project_was_not_read_between_them(tracer, between, last):
+    kill = ["/bin/sh", "-c", "read line; kill -9 $$"]
+    tracer._command = kill
+    assert tracer(TRACE)["error"]["code"] == "TRACE_STOPPED"
+    if between:
+        reply = json.dumps({"status": "error", "result": None, "error": {"code": between, "message": "x"}})
+        tracer._command = ["/bin/sh", "-c", f"read line; echo '{reply}'; read line; kill -9 $$"]
+        assert tracer(TRACE)["error"]["code"] == between
+    tracer._command = kill
+    assert tracer(TRACE)["error"]["code"] == last
+
+
+def test_two_stops_far_apart_do_not_count_together(tracer, monkeypatch):
+    monkeypatch.setattr(source_http, "AGAIN_SECONDS", 0)
+    tracer._command = ["/bin/sh", "-c", "read line; kill -9 $$"]
+    assert [tracer(TRACE)["error"]["code"] for _ in range(3)] == ["TRACE_STOPPED"] * 3
+
+
+def test_a_project_beside_another_one_does_not_get_the_blame(slow):
+    for _ in range(3):
+        assert slow.ask("large") == "TRACE_NOT_READY" and slow.ask("failed") == "TRACE_NOT_READY"
+        child = slow._child
+        child.kill()
+        child.wait()
+        assert slow.ask("large") == "TRACE_STOPPED" and slow.ask("failed") == "TRACE_STOPPED"
+
+
+def test_a_stop_is_told_although_nobody_fetched_the_answer_before_it(slow, monkeypatch, capsys):
+    codes = []
+    for _ in range(2):
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 0.3)
+        assert slow.ask("large") == "TRACE_NOT_READY"
+        with slow._changed:
+            assert slow._changed.wait_for(lambda: slow._reply, 20)
+        child = slow._child
+        child.kill()
+        child.wait()
+        monkeypatch.setattr(source_http, "TRACE_WAIT", 20)
+        codes.append(slow.ask("large"))
+    assert codes == ["TRACE_STOPPED", "TRACE_LIMIT"] and capsys.readouterr().err.count("[ERROR]") == 2
+
+
+@pytest.mark.parametrize("end, code", [("exit 1", "1"), ("kill -SEGV $$", "-11")])
+def test_a_process_that_ends_with_an_error_does_not_blame_the_memory(tracer, capsys, end, code):
+    tracer._command = ["/bin/sh", "-c", f"read line; {end}"]
+    for _ in range(3):
+        assert tracer(TRACE)["error"]["code"] == "SOURCE_READ_FAILED"
+    said = capsys.readouterr().err
+    assert f"ended with code {code}." in said and "memory" not in said
+
+
+def test_the_end_of_the_server_does_not_blame_the_memory(slow, capsys):
+    threading.Timer(1, slow.close).start()
+    reply = slow({"repository": "large"})
+    assert reply["error"]["code"] == "TRACE_STOPPED" and "memory" not in reply["error"]["message"]
+    time.sleep(1)
+    assert "[ERROR]" not in capsys.readouterr().err
 
 
 def test_a_wrong_question_before_the_end_of_the_process_hides_nothing(slow):
@@ -970,7 +1047,7 @@ def test_a_wrong_question_before_the_end_of_the_process_hides_nothing(slow):
     child = slow._child
     assert slow.ask("killed", name="wrong") == "INVALID_ARGUMENTS"
     child.wait(20)
-    assert slow.ask("killed") == "TRACE_LIMIT"
+    assert slow.ask("killed") == "TRACE_STOPPED"
 
 
 def test_a_step_that_never_ends_is_told_to_its_own_project(slow, monkeypatch):
@@ -1087,8 +1164,8 @@ time.sleep(60)
         tracer._command = whole
         tracer._child.kill()
         tracer._child.wait()
-        assert (tracer(dict(TRACE, repository="old"))["error"] or {}).get("code") != "TRACE_LIMIT"
-        assert tracer(TRACE)["error"]["code"] == "TRACE_LIMIT" and tracer(TRACE)["status"] == "ok"
+        assert (tracer(dict(TRACE, repository="old"))["error"] or {}).get("code") != "TRACE_STOPPED"
+        assert tracer(TRACE)["error"]["code"] == "TRACE_STOPPED" and tracer(TRACE)["status"] == "ok"
     finally:
         tracer.close()
 

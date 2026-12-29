@@ -6,7 +6,7 @@ from commands import answer, source_search
 SEARCH, TRACE, HISTORY, REPOSITORIES = "spt.source-search/1", "spt.source-trace/1", "spt.source-history/1", "spt.repositories/1"
 CHANGES = "spt.source-changes/1"
 # What helps after an error. Everything else needs another question or a person.
-SAME = {"SEARCH_BUSY", "TRACE_NOT_READY"}
+SAME = {"SEARCH_BUSY", "TRACE_NOT_READY", "TRACE_STOPPED"}
 RESTART = {"INVALID_CURSOR", "BUILD_CHANGED"}
 # Files whose text nobody read. Those that are too large have a gap of their own, which names them.
 UNREAD = ("binary", "non_utf8", "path_encoding")

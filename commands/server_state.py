@@ -519,6 +519,16 @@ def _reclaimable():
     return 0
 
 
+def _killed():
+    """How many programs of this container the kernel ended since its start, because the memory ran out. None if nobody counts."""
+    for path in ("/sys/fs/cgroup/memory.events", "/sys/fs/cgroup/memory/memory.oom_control"):
+        with contextlib.suppress(OSError, ValueError):
+            for line in Path(path).read_text().splitlines():
+                if line.split()[:1] == ["oom_kill"]:
+                    return int(line.split()[1])
+    return None
+
+
 def resources():
     """Memory of the whole container, and what this process holds open."""
     used = _number("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes")
@@ -526,5 +536,5 @@ def resources():
     files = None
     with contextlib.suppress(OSError):
         files = len(os.listdir("/proc/self/fd"))
-    return {"memory_bytes": None if used is None else max(0, used - _reclaimable()), "memory_limit_bytes": limit,
+    return {"memory_bytes": None if used is None else max(0, used - _reclaimable()), "memory_limit_bytes": limit, "killed_for_memory": _killed(),
             "open_files": files, "threads": threading.active_count()}
