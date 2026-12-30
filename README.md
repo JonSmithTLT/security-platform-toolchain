@@ -17,6 +17,7 @@ has one command that you can paste and the output that you should see.
 | Build and test a web app | [frontend-node-toolchain](docs/images/frontend-node-toolchain.md) |
 | Test a web page in Chromium and Firefox | [frontend-browser](docs/images/frontend-browser.md) |
 | Make a tool image of my own | [tools-base](docs/images/tools-base.md) |
+| Repair SPT, or see what I have | [The menu, `spt`](docs/tasks/menu.md) |
 | Check reports, compare folders or make a list of files, without an image | [File jobs](docs/tasks/file-jobs.md) |
 
 ## Get it
@@ -24,8 +25,8 @@ has one command that you can paste and the output that you should see.
 Version 1.0 starts with the release candidate
 [v1.0.0-rc.1](docs/releases/v1.0.0-rc.1.md). When it is out, its files are on the
 [releases page](https://github.com/JonSmithTLT/security-platform-toolchain/releases).
-If you see only 0.1 versions there, it is not out yet: do not take one of those, which hold
-[other, older images](MIGRATING-1.0.md). Set SPT up from this repository instead, as below.
+If you see only 0.1 versions there, it is not out yet: those hold
+[other, older images](MIGRATING-1.0.md). Set SPT up from this repository, as below.
 
 You need Docker on Linux x86-64, or in WSL on Windows
 ([what was tested](docs/images/README.md)).
@@ -37,8 +38,7 @@ You need Docker on Linux x86-64, or in WSL on Windows
 you want to do and sets up only that, all without internet. [Its guide](docs/tasks/testing-pack.md#start-here) has the details.
 
 **You have internet.** You also need Python 3.12. Clone this repository and run
-`scripts/spt init` in it. It asks the same and builds only the images that you need. Each page also has the
-command to build its image. `registry.internal` in the names is only a local
+`scripts/spt init` in it. It asks the same and builds only the images that you need. `registry.internal` in the names is only a local
 name: there is nothing to pull from. The images can have
 [the name of your own registry](docs/tasks/image-names.md) too.
 

@@ -24,6 +24,7 @@ from setup import SERVERS, ours  # noqa: E402
 WAIT = 10
 STARTING = "NO_ANSWER", "The server took no question. It can still be starting: ask again in some seconds."
 GOOD = ("ready", "starting")
+NO_ENTRY = "It has no entry for this server."
 HEALTH, SERVERS_TOLD = "spt.server-health/2", "spt.servers/1"
 REPAIR = f"python3.12 {HERE / 'setup.py'}"
 OLDER = "This server is of an older version, which this command cannot read. Run setup.py again with a new image."
@@ -111,8 +112,9 @@ def places(home):
     return sorted(found)
 
 
-def tried(entry, server, done={}):
-    """What is wrong with an entry that starts connect.py, or None. Several clients have the same one, which is tried once."""
+def tried(entry, server, done):
+    """What is wrong with an entry that starts connect.py, or None. Several clients have the same one, which is tried once:
+    `done` keeps what came out."""
     key = entry["command"], *entry["args"]
     if key not in done:
         try:
@@ -150,7 +152,7 @@ def strays(name, path, entries, ports):
     return found
 
 
-def client(home, name, path, ports, token):
+def client(home, name, path, ports, token, done):
     """What one settings file of a client has for these servers: a problem, or None for each."""
     try:
         entries = clients.servers_in(name, path)
@@ -160,11 +162,11 @@ def client(home, name, path, ports, token):
     for server, port in ports.items():
         entry, url = entries.get(server), f"http://127.0.0.1:{port}/mcp"
         if entry is None:
-            found[server] = "It has no entry for this server."
+            found[server] = NO_ENTRY
         elif not isinstance(entry, dict):
             found[server] = "Its entry cannot be read."
         elif isinstance(entry.get("command"), str) and isinstance(entry.get("args"), list) and ours(entry, server, url):
-            found[server] = tried(entry, server)
+            found[server] = tried(entry, server, done)
         elif entry.get("url") != url:
             found[server] = (f"Its entry leads to {clients.address(entry['url'])}, and the server is at {url}." if isinstance(entry.get("url"), str) else
                              f"Its entry is not one of SPT, and does not lead to {url}.")
@@ -182,8 +184,8 @@ def client(home, name, path, ports, token):
 
 
 def look_at_clients(home):
-    token, ports = settings(home)
-    return [{"client": name, "file": path, "servers": client(home, name, path, ports, token)} for name, path in places(home)]
+    (token, ports), done = settings(home), {}
+    return [{"client": name, "file": path, "servers": client(home, name, path, ports, token, done)} for name, path in places(home)]
 
 
 def files(connected):

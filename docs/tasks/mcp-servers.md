@@ -56,7 +56,7 @@ says how to choose others.
 Start a new Codex or Claude Code session and ask it to list the repositories and the Ghidra programs.
 With `--no-clients` the setup leaves both clients alone. If a client already
 has an entry of your own with the name of one of these servers that leads elsewhere, such as to an old port, the setup does not
-change it. It says where the entry leads and how to remove it. The servers and the other client are still set up, but the exit status
+change it. It says where the entry leads and how to remove it. With `--replace-entries` it replaces that one too. The servers and the other client are still set up, but the exit status
 is 3. It is also 3 when [some servers work and others do not](#one-server-does-not-start), and 1 when none is set up. What you add to the entries of the setup, such as a timeout, stays, unless
 Claude Code refuses it. Then the setup says so and writes the entry without
 your additions.
@@ -81,7 +81,8 @@ keeps running, and reads the token and the port from its folder for each one. So
 to, and of the ones that your shell finds. It also names entries that lead an agent
 to a wrong place, such as an old port, or an entry of one project that hides SPT's.
 
-To repair any of it, run the setup again without options. It keeps your settings and
+To repair any of it with one key, type `spt` and choose [`Is everything OK?`](menu.md#repair-spt).
+Or run the setup again without options. It keeps your settings and
 the token. If the servers run from a setup with another `HOME`, it uses that one, so
 that there is one token. To repair only the clients, without Docker and without a
 restart of the servers:
@@ -439,7 +440,7 @@ the token, for example after it was shared by mistake.
 
 | You see | Do this |
 |---|---|
-| A client has no SPT servers, or only `spt_connection_problem` | Run `python3.12 mcp-servers/status.py`. It names each client that is not connected, why, and the command that repairs it. |
+| A client has no SPT servers, or only `spt_connection_problem` | Run `python3.12 mcp-servers/status.py`. It names each client that is not connected, why, and the command that repairs it. [The menu](menu.md#repair-spt) repairs it with one key. |
 | The setup says that your servers run from another folder | An earlier setup ran with another `HOME`. The new one uses that folder and its token, and lets `~/.config/spt-mcp` lead there. Keep the folder. |
 | `401` in a program of your own | It sends no token or an old one. The right one is in `headers.json` of the settings folder. |
 | A repository is missing | Ask the agent for `list_repositories` and read `skipped`. A checkout counts if it lies in the projects folder or up to three folders deeper, such as `PROJECT/BRANCH/CHECKOUT`. |

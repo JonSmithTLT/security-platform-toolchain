@@ -39,7 +39,7 @@ async def capture(reader, selection, spool, *, on_page=None):
     opened = await reader.dispatch("open_program", selection)
     _expect(opened)
     source = opened["source"]
-    require(source == {"server": reader.server, **selection})
+    require(source == {"server": reader.server, "revision": source["revision"], **selection})
     program, = opened["records"]
     handle = program["program_id"]
     total = program["listed_function_count"]

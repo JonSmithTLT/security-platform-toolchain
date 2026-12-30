@@ -41,6 +41,7 @@ if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
 import job_answers  # noqa: E402
+import job_folder  # noqa: E402
 import qa_protocol  # noqa: E402
 import qa_protocol_findings  # noqa: E402
 import qa_protocol_handshake as handshake  # noqa: E402
@@ -403,13 +404,14 @@ class Runner:
     def take_directory(self) -> None:
         """Claim the job directory. Until this is done, nothing may be written there: it can belong to another job."""
         given = self.args.artifacts_dir
-        refused = qa_tools.QAToolError("ARTIFACTS_NOT_EMPTY", f"--artifacts-dir must be an empty directory, or not exist yet: {given}")
+        refused = qa_tools.QAToolError("ARTIFACTS_NOT_EMPTY", f"--artifacts-dir must be a directory, or not exist yet: {given}")
         missing = not self.artifacts.exists()
         # A symlink that leads nowhere is not a missing directory: SPT would make one wherever it points.
-        if given.is_symlink() if missing else not self.artifacts.is_dir() or any(self.artifacts.iterdir()):
+        if given.is_symlink() if missing else not self.artifacts.is_dir():
             raise refused
         if not self.artifacts.parent.is_dir():
             raise qa_tools.QAToolError("ARTIFACTS_PARENT_MISSING", f"The directory that holds --artifacts-dir does not exist: {given}")
+        self._put_dead_away()
         try:
             # The engine must get through to the folders in it, also as a user without rights on a network drive.
             self.private.mkdir(mode=0o700)
@@ -425,6 +427,29 @@ class Runner:
                 if isinstance(exc, FileExistsError):
                     raise refused from None
                 raise
+            return
+        try:
+            # The fuzzer keeps others out itself, so this lock ends here.
+            job_folder.take(self.artifacts, say, reads=self.sources.values(), hold=False)
+        except (ValueError, OSError) as exc:
+            self.private.rmdir()
+            raise qa_tools.QAToolError("ARTIFACTS_NOT_EMPTY", str(exc)) from None
+
+    def _put_dead_away(self) -> None:
+        """Give the private directory of a command that was killed another name. It can hold passwords of the target, so it
+        does not go to the results."""
+        try:
+            if handshake.lock_is_held(self.private / handshake.RUNNER_DIR / handshake.LOCK_NAME):
+                return
+        except (ValueError, OSError):
+            return  # Nobody knows, so making the directory fails and says so.
+        if left := [line for line in cleanup() if str(self.private) in line]:
+            raise qa_tools.QAToolError("PRIVATE_DIR_EXISTS", f"An earlier command was killed, and its containers cannot be removed: {'; '.join(left)}")
+        number = 1
+        while (place := self.private.with_name(f"{self.private.name}-{number}")).exists():
+            number += 1
+        self.private.rename(place)
+        say(f"qa-protocol: an earlier command was killed. What it knew of its target is in {place}. Delete it when you have looked at it.")
 
     def prepare(self, line_words: list[str]) -> None:
         """Everything that can be refused before the first container starts."""

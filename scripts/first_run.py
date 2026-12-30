@@ -170,7 +170,7 @@ def docker_problem():
     # The indented lines are to copy, so status() keeps them whole.
     if "permission denied" in done.stderr.lower():
         again = f"wsl.exe --terminate {wsl()} in PowerShell, and open it again" if wsl() else "sign out and in again"
-        return (f"Your user may not use Docker. To allow it:\n    {as_root(f'usermod -aG docker {getpass.getuser()}')}\n"
+        return (f"Your user may not use Docker. You or your administrator can allow it:\n    {as_root(f'usermod -aG docker {getpass.getuser()}')}\n"
                 f"Then {again}. This gives your user root rights on this machine.")
     if Path("/run/systemd/system").is_dir():
         return f"Docker is not running. Start it:\n    {as_root('systemctl enable --now docker')}"
@@ -1203,7 +1203,9 @@ def workspace(states, interactive):
         say(terminal_ui.paint(f"     Guide: {ROOT / check_docs.PAGES / JOBS[name][1][-1]}.md", "dim"))
     if server_settings():
         say(f"  Servers for agents: {SERVERS}   Guide: {ROOT}/docs/tasks/mcp-servers.md")
-    say(f"  Come back or add a job: {ROOT}/scripts/spt init")
+    if names:
+        say(f"  From now on, from any folder: {terminal_ui.paint(add_command(interactive), 'bold')}   It opens a menu with all of this, "
+            "and repairs SPT.")
     while interactive and names:
         answer = ask("\nEnter a number to see how to start, or Enter to finish: ")
         if not answer:
@@ -1221,6 +1223,42 @@ def remember(pack):
     if saved != before:
         SAVED.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         SAVED.write_text(json.dumps(saved) + "\n", encoding="utf-8")
+
+
+def add_command(interactive):
+    """Let `spt` work from any folder. Return what to type."""
+    place = str(ROOT / "scripts/spt")
+    try:
+        path = spt_version.launcher(ROOT)
+    except OSError as exc:
+        status("note", f"{exc.filename} could not be written: {exc.strerror}. To start SPT, use {place}")
+        return place
+    if not path:
+        status("note", f"{spt_version.COMMAND.with_name('spt')} is another program, so it stays. To start SPT, use {place}")
+        return place
+    if shutil.which("spt") == str(path):
+        return "spt"
+    if shutil.which("spt"):
+        status("note", f"Another program is called spt: {shutil.which('spt')}. To start this one, use {path}")
+        return str(path)
+    shell = Path(os.environ.get("SHELL", "")).name
+    settings = Path.home() / f".{shell}rc"
+    line = 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac'
+    if shell in ("bash", "zsh"):
+        with contextlib.suppress(OSError):
+            if line in settings.read_text(encoding="utf-8", errors="replace"):
+                return "spt"   # A shell that opens now has it.
+        if interactive and ask(f"\nYour shell does not look for programs in {path.parent}. Add that to {settings}, so that you can type "
+                               "spt? [Y/n]: ").lower() in ("", "y", "yes"):
+            try:
+                with settings.open("a", encoding="utf-8") as file:
+                    file.write(f"\n# For the spt command\n{line}\n")
+            except OSError as exc:
+                status("note", f"{settings} cannot be changed ({exc.strerror}). To start SPT, use {path}")
+                return str(path)
+            say("  Done. It works in each terminal that you open from now on.")
+            return "spt"
+    return str(path)
 
 
 def recall():

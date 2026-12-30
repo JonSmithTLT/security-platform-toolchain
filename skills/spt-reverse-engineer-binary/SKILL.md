@@ -12,7 +12,7 @@ Write the question as one sentence with a checkable answer: a function, an addre
 
 ## Which tool
 
-Open the program first with `open_program`. Open its libraries too, because `calls` goes through them.
+Open the program first with `open_program`. It takes the newest saved revision by itself. Open its libraries too, because `calls` goes through them.
 
 | Question | First | If that is not enough |
 |---|---|---|

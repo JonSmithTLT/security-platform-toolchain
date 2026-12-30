@@ -59,7 +59,7 @@ WHY = {
     "ambiguous_space": "The address is in more than one address space.",
     "library_not_open": "No open program defines it. Open its library too.",
     "external_library": "Its code is in another library.",
-    "newer_revision": "Somebody saved a newer revision or moved the program, so it was left out. Close it, and open what browse shows.",
+    "newer_revision": "Somebody saved a newer revision or moved the program, so it was left out. Close it, and open it again without a revision.",
 }
 # How to get the rest of a list that Call.first() made shorter, by what the list has.
 REST = {

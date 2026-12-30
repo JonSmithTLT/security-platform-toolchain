@@ -130,7 +130,9 @@ for revision in 1 2; do
     "${stored_reader[@]}" export-verbose "${saved[@]}" --revision "$revision" --output "/out/r$revision" \
         --heartbeat-seconds 1 > "$work/r$revision.json" 2> "$work/r$revision.err" &
 done
+"${stored_reader[@]}" export-verbose "${saved[@]}" --output /out/newest > "$work/newest.json" 2> /dev/null &
 wait
+check "$work/newest.json" '.error == null and .data.state == "complete"'
 for revision in 1 2; do
     check "$work/r$revision.json" '.error == null and .data.state == "complete" and .data.errors == 0'
     # The progress says that this is a copy, which has no time limit, and goes on through all three parts.
@@ -294,7 +296,8 @@ def load(name):
     return manifest, rows
 
 
-first, second, resumed = (load(name) for name in ("r1", "r2", "stopped"))
+first, second, resumed, newest = (load(name) for name in ("r1", "r2", "stopped", "newest"))
+require(newest[0]["source"] == second[0]["source"] and newest[1] == second[1], "an export without a revision, which takes the newest")
 require(second[0]["source"] == {"server": "weather-lab", "repository": "Weather", "revision": 2,
                                 "program_path": "/products/v1/station"}, "source")
 require(second[0]["program"]["analyzed"] is True and second[0]["options"]["analysis"] == "saved", "saved analysis")
@@ -318,3 +321,19 @@ for path in out.rglob("*"):
 print(f"Verified {len(second[1])} records of a saved program, two revisions, a resume and the reason of each refusal")
 PY
 echo "The server holds exactly what it held before the reads"
+
+echo "Opening the newest revision while somebody saves another one"
+cp "$fixture/SaveAgain.java" "$work/project/"
+"${compose[@]}" up --detach --wait ghidra > "$work/compose.log" 2>&1 || { cat "$work/compose.log" >&2; exit 1; }
+save() {
+    "${ghidra[@]}" -scriptPath /project -preScript SaveAgain.java "$server" Weather /products/v1/station poll_sensor > "$work/again.log" 2>&1
+    grep -q 'saved revision 3' "$work/again.log" || { tail -n 60 "$work/again.log" >&2; exit 1; }
+}
+python3 -I "$root/tests/containers/check_newest_revision.py" --url "http://127.0.0.1:$port/mcp" --token-file "$shared/token" \
+    --before "$work/opened" --saved "$work/saved" &
+checking=$!
+for _ in $(seq 1 120); do if [ -e "$work/opened" ]; then break; fi; sleep 0.5; done
+save
+touch "$work/saved"
+wait "$checking"
+"${compose[@]}" down > "$work/compose.log" 2>&1

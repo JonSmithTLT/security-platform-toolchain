@@ -451,13 +451,12 @@ def test_the_session_child_command_parses_back_to_the_same_values(tmp_path, monk
     assert parsed == values
 
 
-def test_session_child_needs_no_job_id(monkeypatch, tmp_path):
+def test_no_command_needs_a_job_id(monkeypatch, tmp_path):
     monkeypatch.delenv("JOB_ID", raising=False)
     args = qa_protocol._parse_args(["session-child", "--campaign", "c.py", "--host", "127.0.0.1", "--port", "1",
                                     "--out", str(tmp_path)])
     assert args.command == "session-child"
-    with pytest.raises(SystemExit):
-        qa_protocol._parse_args(["run", "--builtin-benign"])
+    assert qa_protocol._parse_args(["run", "--builtin-benign"]).job_id.startswith("job-")
 
 
 # --------------------------------------------------------------------------------------------------
@@ -977,7 +976,7 @@ def test_a_used_artifacts_dir_still_ends_with_an_error_heartbeat(tmp_path, monke
     rc = qa_protocol.main(["run", "--artifacts-dir", str(art), "--builtin-benign", "--heartbeat-file", str(hb)])
     beats = jobs.beats(hb)
     assert rc == 1 and len(beats) == 1
-    assert beats[0]["state"] == "error" and "ARTIFACTS_DIR" in beats[0]["message"]
+    assert beats[0]["state"] == "error" and "old.txt" in beats[0]["message"]
 
 
 def test_an_error_before_the_job_log_opens_is_the_one_that_is_shown(tmp_path, monkeypatch, fake_child, capsys):

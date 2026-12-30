@@ -12,7 +12,7 @@ In the repository folder:
 python3.12 mcp-servers/status.py
 ```
 
-`scripts/spt servers` is the same. The options go after either one.
+`spt servers` is the same in any folder. To have what is wrong repaired, choose `Is everything OK?` in [the menu](menu.md). The options go after either one.
 
 ```text
 ✓ spt-source  ready     up 4 min   1 running, 0 waiting   12 answered, 3 refused or failed   1.2 GB of 8.0 GB memory

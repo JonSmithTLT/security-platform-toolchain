@@ -68,7 +68,7 @@ Inspect the per-case evidence in `$work/checks`. See the
 
 In the same shell, stage a dedicated copy. The `:Z` flags can relabel their
 directories on SELinux systems. Never use them on a shared project tree.
-Set `JOB_ID` to a new non-sensitive identifier on every run.
+`JOB_ID` names the run in its report. Without it, SPT makes a name.
 
 ```bash
 cp -R examples/native-ci "$work/source"
@@ -268,10 +268,10 @@ that `address,undefined` can be combined. For Clang, set
   the rest. Start with `logs/native-ci.log`
   and `results/native-ci/raw/ctest.xml` when available. Check that the
   project registers tests for the requested configuration.
-- Invalid arguments or a missing job ID exit 2. A root launch, unreadable
-  mount or nonempty output directory requires correcting the launch.
+- Invalid arguments exit 2. A root launch, an unreadable mount, or an output
+  directory in use or with files of yours requires correcting the launch.
   Preflight and output errors can leave no complete report. Check
-  [Linux file access](linux-container-access.md) and try a fresh output
+  [Linux file access](linux-container-access.md) and try an empty output
   directory, mounted at `/artifacts` unless `ARTIFACTS_DIR` is set.
 - The example qualifies this image and fixture only. Check the target
   project's real presets, dependencies, filesystem and expected tests

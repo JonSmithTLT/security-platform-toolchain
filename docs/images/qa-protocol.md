@@ -83,9 +83,9 @@ folder. After `--` comes the `docker run` line that starts your program:
 spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
 results=$spt/results/MY_PROJECT
 mkdir -p "$results"
-JOB_ID=my-first-job python3.12 commands/qa_protocol_target.py run \
+python3.12 commands/qa_protocol_target.py run \
     --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
-    --artifacts-dir "$results/job-1" --state-dir "$results/state" \
+    --artifacts-dir "$results/fuzz" --state-dir "$results/state" \
     --workspace $spt/scripts --campaign MY_CAMPAIGN.py \
     --port 9000 \
     -- docker run MY_IMAGE
@@ -96,8 +96,8 @@ your program listens. It runs until you press Ctrl+C or no case is
 left. `--timeout 12h` sets an end, also in
 [a settings file](../tasks/settings.md). For UDP or TLS, add
 `--transport udp` or `--transport tls`. After a crash, your program gets
-a new container. To go on, use a new `JOB_ID` and
-`--artifacts-dir`, the same `--state-dir` and `--resume`.
+a new container. To go on, run it again with `--resume`. The older
+results [move to `earlier/1`](../tasks/qa-rocky8.md#run-a-job-again).
 
 **3. Send the findings again.** This says which are `reproduced`. A job with
 findings ends with this command, filled in:
@@ -105,10 +105,10 @@ findings ends with this command, filled in:
 ```bash
 spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
 results=$spt/results/MY_PROJECT
-JOB_ID=my-replay python3.12 commands/qa_protocol_target.py replay \
+python3.12 commands/qa_protocol_target.py replay \
     --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
-    --from-job "$results/job-1" --from-state-dir "$results/state" \
-    --artifacts-dir "$results/replay-1" -- docker run MY_IMAGE
+    --from-job "$results/fuzz" --from-state-dir "$results/state" \
+    --artifacts-dir "$results/replay" -- docker run MY_IMAGE
 ```
 
 ## Read the result
@@ -134,8 +134,7 @@ Each finding is a lead until a replay brings it back.
 
 | You see | Why | Do this |
 |---|---|---|
-| `mount a fresh empty output directory` or `ARTIFACTS_NOT_EMPTY` | The result folder has an older job | Use a new folder |
-| `set JOB_ID` | The job has no name | Add `-e JOB_ID=NAME`, or put `JOB_ID=NAME` in front |
+| `ARTIFACTS_NOT_EMPTY` | A job still writes to the result folder, or it has files of yours | The message says which. Wait, or use another folder |
 | `STATE_CHECK_UNUSABLE` | `STATE_CHECKS` still has the sample's questions | Set `STATE_CHECKS = []`, or [write your own](../tasks/qa-rocky8.md#state-checks) |
 | `TARGET_START_FAILED` | Your program listens on another port or starts slowly | Check `--port`, or raise `--target-ready-seconds`. Its output is in `raw/target/` |
 | `TARGET_HANDSHAKE_VERSION` | Repository and image have different versions | Build the image again |

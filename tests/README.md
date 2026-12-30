@@ -14,6 +14,7 @@ shows. It takes several minutes. One file runs alone with
 | `lived-in/` | [Takes a release through an invented, messy workplace](lived-in/README.md), as a new user would |
 | `fixtures/` | Inputs and recorded answers with a known right result. Most folders say in their `README.md` how the answers were made |
 | `normalizer_fixtures.py` | Compares converted scanner reports with saved ones: `make test-normalizers` |
+| `client_stand_ins.py` | Programs that act as Claude Code and Codex for a setup |
 | `conftest.py` | What several tests share |
 | `answers.py` | Compares an answer with [the form that it promises](../schemas/answers/) |
 | `one_reader.py` | Reads every answer of every product, and knows none of them. It was written from [the guide](../docs/tasks/answers.md) alone, and `answers.py` reads each answer with it too |

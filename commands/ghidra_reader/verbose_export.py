@@ -149,7 +149,7 @@ def arguments(commands) -> spt_settings.Section:
                         help="instead of a file: export a program of the Ghidra project in this folder as it was saved, with "
                              "its names, types and comments; the project is only read")
     export.add_argument("--path", help="the program's path in the repository, or in the local project if that has several")
-    export.add_argument("--revision", type=int, help="with --repository: the saved revision to export")
+    export.add_argument("--revision", type=int, help="with --repository: the saved revision to export (default: the newest, or with --resume the one that was begun)")
     export.add_argument("--output", type=Path, required=True,
                         help="new export directory, or an existing one with --resume")
     export.add_argument("--resume", action="store_true",
@@ -252,18 +252,44 @@ def server_selection(args) -> dict | None:
     chosen = {"repository": args.repository, "program_path": args.path, "revision": args.revision}
     if all(value is None for value in chosen.values()):
         require(args.file is not None, "INVALID_ARGUMENTS",
-                "give a file, or --local-project, or --repository, --path and --revision")
+                "give a file, or --local-project, or --repository and --path")
         require(args.backend_log is None, "INVALID_ARGUMENTS", "--backend-log needs --repository")
         require(not (batch.is_packed(args.file) and args.no_analysis), "INVALID_ARGUMENTS",
                 "a saved program is never analyzed; leave out --no-analysis")
         return None
-    require(args.file is None and None not in chosen.values(), "INVALID_ARGUMENTS",
-            "give either a file, or --repository, --path and --revision together")
+    require(args.file is None and args.repository is not None and args.path is not None, "INVALID_ARGUMENTS",
+            "give either a file, or --repository and --path together")
     require(not args.no_analysis, "INVALID_ARGUMENTS", "a saved program is never analyzed; leave out --no-analysis")
     require(routes.leaf(args.repository) and routes.file_path(args.path)
-            and 1 <= args.revision < 2 ** 31, "INVALID_ARGUMENTS",
+            and (args.revision is None or 1 <= args.revision < 2 ** 31), "INVALID_ARGUMENTS",
             "--repository, --path or --revision is not valid; browse shows the exact values")
     return chosen
+
+
+def begun_revision(args) -> int | None:
+    """The revision that a stopped export of a server program was started with."""
+    if not args.resume or not any(args.output.iterdir()):
+        return None
+    return (load_checkpoint(args.output)["identity"]["program"].get("source") or {}).get("revision")
+
+
+def newest_revision(args, settings, home: Path) -> int:
+    """Ask the Ghidra Server for the newest saved revision of the program."""
+    import asyncio
+
+    from . import saved, service, transport
+
+    async def ask() -> int:
+        async with transport.connected(settings, home) as client:
+            return await saved.Server(settings.id).find(client, {"repository": args.repository, "program_path": args.path})
+
+    home.mkdir(mode=0o700)
+    try:
+        return asyncio.run(ask())
+    except Exception as exc:
+        code = service.error_code(exc)
+        raise ExportError(code if code in REFUSED else "CONNECTION_FAILED", REFUSED.get(code, "the Ghidra Server did not say which revision "
+                          f"of the program is the newest ({code}); check it, or name one with --revision")) from None
 
 
 def server_settings() -> server_config.Settings:
@@ -634,7 +660,7 @@ class Screen:
         self.starts = {
             "copy": f"Copying {what} out of the project, which stays as it is." if args.local_project else
                     f"Unpacking {what}. It is exported as it was saved." if args.file else
-                    f"Copying revision {args.revision} of {what} from the Ghidra Server.",
+                    f"Copying {what} from the Ghidra Server.",
             "analysis": f"Ghidra reads {what}." if args.no_analysis else
                         f"Ghidra analyzes {what} with up to {args.heap_mb or local_batch.default_heap_mb()} MiB of "
                         "memory (--heap-mb). A large program can take hours or days. Ctrl+C saves what "
@@ -1626,6 +1652,14 @@ def run(args) -> dict:
             kept = kept or {"name": taken.project, "program_path": args.path, "sha256": taken.sha256}
             program = {"name": (kept["program_path"] or "/").rsplit("/", 1)[1], "sha256": None, "size": None, "project": kept}
         elif selection:
+            if args.revision is None:
+                args.revision = begun_revision(args)
+            if args.revision is None:
+                watch.tell("copy", {"step": "connect"})
+                args.revision = newest_revision(args, settings, root / "newest")
+                if SCREEN is not None:
+                    SCREEN.add(f"The newest saved revision is {args.revision}.")
+            selection["revision"] = args.revision
             program = {"name": args.path.rsplit("/", 1)[1], "sha256": None, "size": None,
                        "source": {"server": settings.id, **selection}}
         else:
@@ -2132,7 +2166,7 @@ def take_project(args, root: Path, watch: Watch) -> local_project.Project:
         phase, message = "failed", exc.message  # What is wrong with the project.
         if exc.code == "PROJECT_ON_SERVER":
             message = ("the project is connected to a Ghidra Server; export a saved revision from there with "
-                       "--repository, --path and --revision")
+                       "--repository and --path")
         elif exc.code in ("NO_ROOM_FOR_COPY", "COPY_FAILED"):
             message = (f"the project could not be copied to {escape(str(args.scratch_dir))}, which needs room for "
                        "twice the project; make room there, or name another folder with --scratch-dir")

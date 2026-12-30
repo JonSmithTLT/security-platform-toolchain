@@ -201,7 +201,7 @@ def test_a_person_gets_no_line_for_a_program(monkeypatch, capsys, name):
 
 
 @pytest.mark.parametrize("name", COMMANDS)
-def test_a_job_without_an_empty_output_folder_gives_an_answer(tmp_path, monkeypatch, capsys, name):
+def test_a_job_with_the_files_of_others_in_its_output_folder_gives_an_answer(tmp_path, monkeypatch, capsys, name):
     monkeypatch.setenv("JOB_ID", "job-1")
     (tmp_path / "old").touch()
     monkeypatch.setenv("ARTIFACTS_DIR", str(tmp_path))
@@ -210,8 +210,8 @@ def test_a_job_without_an_empty_output_folder_gives_an_answer(tmp_path, monkeypa
     assert main(words) == 1
     said = capsys.readouterr()
     told = jobs.told(said.out)
-    assert (told["error"]["code"], told["data_schema"]) == ("JOB_NOT_STARTED", None) and "fresh empty output directory" in told["error"]["message"]
-    assert "fresh empty output directory" in said.err and [path.name for path in tmp_path.iterdir()] == ["old"]
+    assert (told["error"]["code"], told["data_schema"]) == ("JOB_NOT_STARTED", None) and "no SPT job made: old" in told["error"]["message"]
+    assert "no SPT job made: old" in said.err and [path.name for path in tmp_path.iterdir()] == ["old"]
 
 
 def test_settings_that_are_not_right_give_an_answer(tmp_path, monkeypatch, capsys):

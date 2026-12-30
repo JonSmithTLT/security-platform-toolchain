@@ -8,7 +8,8 @@ what works.
 ## Do it
 
 You need Docker, Python 3.12, the loaded `ghidra-reader` image, and about 6 GB of
-free space. In the repository folder:
+free space. Type `spt`, choose [`Replace Ghidra`](menu.md#replace-ghidra) and
+pick your zip. Or give the path yourself, in the repository folder:
 
 ```bash
 python3.12 scripts/spt replace-ghidra PATH_TO_GHIDRA.zip
@@ -28,8 +29,12 @@ ends like this:
   ! The MCP extension 7.1.0 in this image was made for Ghidra 12.2, not 12.1.4.
 ```
 
-Nothing uses the new image yet. The end of the output has the two `docker tag`
-commands that switch to it, and the one that goes back. An image with a replaced
+Nothing uses the new image yet. In a terminal, SPT now asks whether it shall use it from now on. Yes gives the image
+the name that all commands of SPT use, starts `spt-ghidra` again with it, and asks that server a question. If it gave
+an answer before and gives none now, SPT goes back to the old image by itself.
+
+A script is not asked. `spt replace-ghidra --use IMAGE` does the same later, and `spt replace-ghidra --back` goes back to
+the Ghidra before the last change. SPT keeps that image under another name. An image with a replaced
 Ghidra takes about 1.5 GB more space, because the old Ghidra stays in a layer below.
 
 ## What you can give it
@@ -65,7 +70,7 @@ extension here, and the try-out shows whether the two fit.
 | 12.1.2, 12.1.3, 12.1.4, 12.2 | Everything in the try-out works |
 | 12.0, 12.0.4 | Everything in the try-out works. The agents' tool `field_accesses` does not find functions that reach a struct through a typed pointer, and then answers `unknown`. An export has those uses |
 | 12.1 | No C code. Its decompiler needs a newer Linux than Rocky 8. Take 12.1.2 or later |
-| 11.4.3 and older | Don't use it. The command says so and names 12.0.4 instead. With 11.4.3, agents still get answers from existing projects and servers. `analyze`, `describe`, `run-script` and `export-verbose` don't work, because it can't run scripts with Java 25 |
+| 11.4.3 and older | The command refuses it before it changes anything, and names 12.0.4 instead. With 11.4.3, agents still get answers from existing projects and servers. `analyze`, `describe`, `run-script` and `export-verbose` don't work, because it can't run scripts with Java 25 |
 | 12.0 with an image of SPT 1.0 | The try-out works, but agents and `repositories` cannot sign in to a Ghidra Server: `CONNECTION_FAILED`, and `NoClassDefFoundError: generic/hash/HashUtilities` in the log. Take 12.0.4 |
 | Newer than 12.2 | Not tested. If it needs a newer Java than the image has, the command stops and says so |
 
@@ -103,7 +108,7 @@ A Ghidra before 12.2 does not check who issued the server's certificate unless y
 that certificate, `ca.crt`. With 12.2 that check is always on. A server from before 12.0.3 also needs
 [a certificate that names its host](ghidra-server.md#an-older-server).
 
-After you switched, run `python3.12 mcp-servers/setup.py` once more. The always-running server then starts with the new image. An export
+An export
 that stopped halfway has to finish with the image that started it.
 
 ## Read the result
@@ -125,6 +130,7 @@ later which Ghidra an image has, under `replaced`, with the same warnings.
 
 | You see | Do this |
 |---|---|
+| `is too old for SPT` | Take the zip of Ghidra 12.0.4, or a newer one. Nothing was changed |
 | `there is no Ghidra in the package` | The package must have the folder `Ghidra` with `application.properties` in it. A source archive from GitHub does not work |
 | `not a whole zip or tar archive` | Copy the file again |
 | `is from before this command` | Load the `ghidra-reader` image that belongs to this SPT version |

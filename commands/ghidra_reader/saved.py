@@ -95,11 +95,14 @@ async def _exists(client, repository, path):
         folder = join(folder, name)
 
 
-async def revision(client, repository, path, expected):
+async def revision(client, repository, path, expected=None):
+    """The newest saved revision of a program, which must be the expected one if there is one."""
     row = await client.call("server_repository_file", repo=repository, path=path)
     require(remote_path(row) == path and row["name"] == basename(path) and row["type"] == "Program",
             "PROGRAM_MISMATCH")
-    require(count(row["version"], expected), "REVISION_MISMATCH")
+    require(type(row["version"]) is int and row["version"] > 0)
+    require(expected in (None, row["version"]), "REVISION_MISMATCH")
+    return row["version"]
 
 
 async def working_copy(client, repository, path, expected):
@@ -152,9 +155,10 @@ class Server:
         return await browse(client, **folder)
 
     async def find(self, client, selection):
+        """Check that the server has this program, and this revision of it if one was asked for. Return the revision."""
         await visible(client, selection["repository"])
         try:
-            await revision(client, selection["repository"], selection["program_path"], selection["revision"])
+            return await revision(client, selection["repository"], selection["program_path"], selection.get("revision"))
         except wire.ProtocolError as exc:
             # Upstream has the same error for a path that does not exist and for a failure.
             if str(exc) == "TOOL_ERROR":

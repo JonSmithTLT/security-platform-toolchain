@@ -55,9 +55,15 @@ on:
       - tests/containers/export_sample.py
       - common/host_pip.py
       - scripts/fetch_wheelhouse.py
+      - scripts/check_up.py
+      - scripts/first_run.py
+      - scripts/menu.py
       - scripts/spt
+      - scripts/spt_version.py
       - tests/containers/qualify_answers.py
+      - tests/client_stand_ins.py
       - tests/containers/qualify_mcp_servers.py
+      - tests/containers/qualify_menu.py
       - tests/containers/source_sample.py
 
 permissions: {}
@@ -70,7 +76,7 @@ jobs:
   servers:
     name: Always-running MCP servers
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -98,3 +104,7 @@ jobs:
         run: |
           docker tag spt-ci/spt-search:check registry.internal/security-platform/spt-search:latest
           python scripts/check_docs.py --run search
+      - name: Break the setup in every way that the menu repairs, and repair it with one key
+        run: |
+          mkdir "$RUNNER_TEMP/person"
+          HOME="$RUNNER_TEMP/person" python -B tests/containers/qualify_menu.py --set-up

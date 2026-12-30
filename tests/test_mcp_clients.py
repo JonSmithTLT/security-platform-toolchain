@@ -18,33 +18,13 @@ from pathlib import Path
 
 import pytest
 
+from tests.client_stand_ins import CLAUDE, CODEX
+
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("mcp_setup_clients", ROOT / "mcp-servers/setup.py")
 setup = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(setup)
 clients = setup.clients
-
-CLAUDE = f"""#!{sys.executable}
-import json, os, pathlib, sys
-folder = os.environ.get("CLAUDE_CONFIG_DIR")
-path = pathlib.Path(folder or os.environ["HOME"]) / ".claude.json"
-path.parent.mkdir(parents=True, exist_ok=True)
-data = json.loads(path.read_text()) if path.exists() else {{}}
-servers, action = data.setdefault("mcpServers", {{}}), sys.argv[2]
-name, value = (sys.argv[-1], None) if action == "remove" else sys.argv[-2:]
-if (name in servers) != (action == "remove"): sys.exit("There is one, or none: " + name)
-if action == "remove": del servers[name]
-else: servers[name] = json.loads(value) if action == "add-json" else {{"type": "http", "url": value}}
-path.write_text(json.dumps(data))
-print(f"Changed {{name}}")
-if action != "add-json": print(f"File modified: {{path}}")
-"""
-CODEX = f"""#!{sys.executable}
-import json, os, pathlib, sys, tomllib
-folder = pathlib.Path(os.environ.get("CODEX_HOME") or os.environ["HOME"] + "/.codex")
-if sys.argv[1] == "doctor": print(json.dumps({{"checks": {{"details": {{"CODEX_HOME": f"{{folder}} (dir)"}}}}}}, indent=2))
-else: print(json.dumps(tomllib.loads((folder / "config.toml").read_text())))
-"""
 
 
 def program(path, text):
@@ -209,7 +189,7 @@ def test_two_setups_are_shown_and_one_is_stopped_only_after_a_yes(home, two, mon
     said = capsys.readouterr().out
     assert "You have 2 setups of SPT's servers running" in said and "spt-search on 8803, spt-source on 8801" in said
     assert stopped == ([first] if stops else []) and len(asked) == (reply is not None)
-    assert ("run this again with --stop-others" in said) != stops
+    assert ("run this again with --stop-others" in " ".join(said.split())) != stops   # The lines break where the folder ends.
     # One with --no-clients is for a trial, and says nothing of the others.
     assert setup.main([*command, "--source-port", "8811", "--search-port", "8813", "--no-clients"]) == 0
     assert "2 setups" not in capsys.readouterr().out

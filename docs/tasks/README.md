@@ -7,6 +7,7 @@ guide. To run one of the images, start with
 | What you have | Where to start | What you can do then |
 |---|---|---|
 | An SPT pack with `spt-pack.sh` | [Run `bash spt-pack.sh init`](testing-pack.md#start-here) in its folder | Try a small job in every image without a network. |
+| SPT set up, and a wish or a problem | [Type `spt`](menu.md) | Open the guide of a job, have a broken setup repaired, or replace Ghidra, with one key each. |
 | C or C++ code to build and test | [Run the native checks](native-ci.md) or [build your own project](native-build.md) | Get test results, warnings and package lists. [Fuzz it](qa-rocky8.md) after that. |
 | An image that your project builds in today, or libraries and packages that the build needs | [Add them to an SPT image](project-image.md) | Build, test and fuzz with them, and make the image again from one file. |
 | A crash from a fuzzing run | [Compare two crashes](crash-key.md) or [ask whether your program has the same one](reachability.md) | Decide whether two crashes are the same bug, and whether a stranger's input can reach it through your real program. |

@@ -16,8 +16,9 @@ server certificate that is checked. The image has Ghidra 12.2, which
 connects only to a Ghidra Server of version 12.1 or newer. For an older one,
 see [an older server](#an-older-server). It was tested
 with a server of version 12.2. It reads
-the **current saved revision** of one exact path. If revision 4 has been
-replaced by revision 5, asking for 4 fails. A different product version
+the **current saved revision** of one exact path. You don't need to know its number: every
+answer names the one that it read. If you ask for revision 4 and it has been
+replaced by revision 5, that fails. A different product version
 stored under a different folder has its own path and Ghidra revision.
 The reader starts no automatic analysis and saves nothing. It also changes
 nothing about the account: the server's log shows the sign-in, and that is all.
@@ -224,7 +225,7 @@ are the one thing that an [export](ghidra-verbose-export.md) leaves out.
 
 ## Find and check the exact file
 
-Replace the example repository, folders and revision with the values
+Replace the example repository and folders with the values
 reported by your server. Quote paths that include spaces.
 
 ```bash
@@ -232,7 +233,7 @@ reported by your server. Quote paths that include spaces.
 "${reader[@]}" "$image" browse --repository Weather --path /products
 "${reader[@]}" "$image" browse --repository Weather --path /products/v1
 "${reader[@]}" "$image" read --repository Weather \
-  --path /products/v1/temperature --revision 4 --offset 0 --limit 10
+  --path /products/v1/temperature --offset 0 --limit 10
 ```
 
 Choose an entry with `kind` equal to `program` and use its `path`.
@@ -270,8 +271,8 @@ and that read [saved data and structure layouts](ghidra-data.md).
 | Tool | Example arguments | Result and next step |
 |---|---|---|
 | `repositories` | `{}` | Choose a visible repository by exact name. |
-| `browse` | `{"repository":"Weather","path":"/products/v1"}` | Folders, programs and other files. Start at `/`. Use the full path and revision from the program row. |
-| `open_program` | `{"repository":"Weather","program_path":"/products/v1/temperature","revision":4}` | Returns one opaque `program_id` after checking the working copy, read-only state, name, metadata and saved revision. |
+| `browse` | `{"repository":"Weather","path":"/products/v1"}` | Folders, programs and other files. Start at `/`. Use the full path from the program row. |
+| `open_program` | `{"repository":"Weather","program_path":"/products/v1/temperature"}` | Opens the newest saved revision, or the one in `revision`. Returns one opaque `program_id` after checking the working copy, read-only state, name, metadata and saved revision. |
 | `programs` | `{}` | Inspect open handles and counts. Keep a separate handle for each program. |
 | `functions` | `{"program_id":"HANDLE","offset":0,"limit":10}` | Substitute the returned handle. Use limits 1–20. Go on with `next` until it is null. |
 | `close_program` | `{"program_id":"HANDLE"}` | Discard without saving. A closed handle cannot be reused. |
@@ -448,9 +449,9 @@ short diagnostic on stderr and exits before exposing tools.
 | `SERVER_VERSION_UNSUPPORTED` | The Ghidra in the image cannot connect to a Ghidra Server of this version. Ghidra 12.2 needs a server of 12.1 or newer. For [an older server](#an-older-server), put Ghidra 12.0.4 into the image. Or copy the programs in Ghidra into a project that is not shared, and [read it as a local project](ghidra-local.md#read-a-local-project-with-an-agent). |
 | `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network, and that `ca.crt` holds a PEM certificate. `--backend-log` keeps Ghidra's own message. |
 | `INVALID_ARGUMENTS`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. A research tool names the wrong `argument`, or lists the `arguments` that it takes. With neither, two arguments do not go together, or the tool needs one of two. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
-| `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is four programs per reader. Open programs need different file names, because upstream names a program in its replies by the file name only. |
+| `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is four programs per reader. Open programs need different file names, because upstream names a program in its replies by the file name only. A newer revision of the same program takes the place of the older one by itself, if you open it without `revision`. |
 | `PATH_NOT_FOUND`, `NOT_A_PROGRAM` | The repository has no such program. Use a path from `browse`. If it worked before, somebody moved or deleted the program. |
-| `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | Recheck the saved revision and checkout state with the owner. Never silently substitute the latest revision. |
+| `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | `REVISION_MISMATCH` of a program that was open: somebody saved a newer one. Open it again without `revision`. If you gave a `revision`, the message names the newest. For the others, recheck the checkout state with the owner. |
 | `BUSY` | Only for research tools. Another call was still running after 5 seconds. Nothing was read. Ask again. |
 | `TIMEOUT` during a call | Ghidra, its decompiler and the network did nothing for 180 seconds, so the session has ended. Restart the client. As long as they work, a call has no time limit. |
 | `UNSUPPORTED_ADDRESS_SPACE` | The program uses more than one address space, which this reader does not read. The reader closed it without saving. Other handles stay open. |

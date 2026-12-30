@@ -262,13 +262,30 @@ def certificate(host, port):
     return text if input("Is it the right one? Type yes to trust it: ").strip().lower() == "yes" else None
 
 
-def ask(before=None):
-    """Ask for a login. Enter keeps the value of before. None when the person leaves it out."""
+def password_typed():
+    with warnings.catch_warnings():
+        # Where typing cannot be hidden, getpass only warns and shows it.
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            password = getpass.getpass("Password (it is not shown while you type): ")
+        except getpass.GetPassWarning:
+            raise Failure("This terminal cannot hide what you type, so the password was not asked.") from None
+    if not password:
+        raise Failure("The password is empty.")
+    return password
+
+
+def ask(before=None, same_server=False):
+    """Ask for a login. Enter keeps the value of before. None when the person leaves it out. With same_server, ask only who signs in."""
     old = json.loads(before["server.json"]) if before else {}
 
     def question(text, default=""):
         return input(f"{text}{f' [{default}]' if default else ''}: ").strip() or str(default)
 
+    if same_server and old and "ca.crt" in before:
+        print(f"Ghidra Server {old['host']}, port {old['port']}")
+        username = question("Username", old["username"])
+        return {"server.json": json.dumps(old | {"username": username}), "password": password_typed(), "ca.crt": before["ca.crt"]}
     host = question("Name or IPv4 address of your Ghidra Server" + ("" if old else ", or Enter to skip"), old.get("host", ""))
     if not host:
         return None
@@ -282,12 +299,15 @@ def ask(before=None):
         raise Failure("The port is a number from 1 to 65533.")
     same = bool(old) and (host, int(port)) == (old["host"], old["port"])
     # Results and exports name their server by this id, so a password change must not change it.
-    ident = question("Name for it in results", old["id"] if same else re.sub(r"[^A-Za-z0-9_.-]", "-", host)[:64])
+    ident = question("Name for it in results and exports", old["id"] if same else re.sub(r"[^A-Za-z0-9_.-]", "-", host)[:64])
     username = question("Username, best of an account that may only read", old.get("username", ""))
     # Before the password: whoever has the wrong certificate must not get it.
-    print("The certificate of the server: a file from your administrator, or 'server' to take it from the server and compare "
-          "it,\nor 'public' if a public authority issued it.")
+    print("The certificate shows that it is the right server. Give the path of the file that you got from your administrator.\n"
+          "Or type 'server' to take the one that the server sends, and compare it. Or 'public' if a public authority issued it.")
     choice = question("Certificate", "keep" if same and "ca.crt" in before else "server")
+    while choice not in ("keep", "public", "server") and not Path(choice).expanduser().is_file():
+        say(f"There is no file {choice}.", "bad")
+        choice = question("Certificate", "server")
     if choice == "keep" and same and "ca.crt" in before:
         ca = before["ca.crt"]
     elif choice == "public":
@@ -301,17 +321,8 @@ def ask(before=None):
             ca = Path(choice).expanduser().read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             raise Failure(f"There is no PEM certificate {choice}.") from None
-    with warnings.catch_warnings():
-        # Where typing cannot be hidden, getpass only warns and shows it.
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        try:
-            password = getpass.getpass("Password (it is not shown while you type): ")
-        except getpass.GetPassWarning:
-            raise Failure("This terminal cannot hide what you type, so the password was not asked.") from None
-    if not password:
-        raise Failure("The password is empty.")
     return {"server.json": json.dumps({"id": ident, "host": host, "port": int(port), "username": username}),
-            "password": password, "ca.crt": ca}
+            "password": password_typed(), "ca.crt": ca}
 
 
 def before(image, volume):
@@ -326,13 +337,13 @@ def before(image, volume):
     return result if result["server.json"] else None
 
 
-def ask_until_it_works(image, volume, user, network="bridge"):
+def ask_until_it_works(image, volume, user, network="bridge", same_server=False):
     """Ask, sign in and store. Return whether there is a login now."""
     old = before(image, volume)
     while True:
         answers = None
         try:
-            login = ask(old)
+            login = ask(old, same_server)
             if login is None:
                 return False
             # After a mistake, Enter keeps what was right. A certificate that failed is asked for again.
@@ -342,6 +353,8 @@ def ask_until_it_works(image, volume, user, network="bridge"):
         except Failure as exc:
             print()
             say(str(exc), "bad")
+            # Without an answer about the account, the server is not known to be the right one.
+            same_server = same_server and getattr(exc, "code", None) in (None, "LOGIN_REFUSED")
             if answers:
                 old = answers
                 if getattr(exc, "code", None) == "CERTIFICATE_NOT_TRUSTED":
@@ -447,6 +460,7 @@ def main(argv=None):
     parser.add_argument("--from", dest="folder", metavar="FOLDER", type=Path,
                         help="take server.json, password and ca.crt from this folder and do not ask")
     parser.add_argument("--network", default="bridge", help="Docker network to sign in from, default: %(default)s")
+    parser.add_argument("--same-server", action="store_true", help="ask only for the name and the password, and keep the server of the stored login")
     parser.add_argument("--remove", action="store_true", help="delete the stored login")
     args = parser.parse_args(argv)
     protect()
@@ -476,7 +490,7 @@ def main(argv=None):
             offer_to_delete(folder, checked)
         elif not sys.stdin.isatty():
             raise Failure("Run this in a terminal, because it asks for the password. Without one, use --from.")
-        elif not ask_until_it_works(args.image, args.name, owner(), args.network):
+        elif not ask_until_it_works(args.image, args.name, owner(), args.network, args.same_server):
             say("Nothing was changed.")
             return 1
     except (Failure, OSError) as exc:
