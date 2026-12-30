@@ -14,7 +14,8 @@ TOOLS = {
     "repositories": ("List repositories visible to this session.", {}),
     "browse": ("List one repository folder by canonical absolute path, starting at /.",
                {"repository": TEXT, "path": TEXT}),
-    "open_program": ("Open a saved program read-only if its latest Ghidra revision matches. "
+    "open_program": ("Open the newest saved revision of a program read-only. The answer says which one that is. "
+                     "With revision, open it only if that is still the newest. "
                      "Use the returned program_id in this session.",
                      {"repository": TEXT, "program_path": TEXT, "revision": {**COUNT, "minimum": 1}}),
     "programs": ("List the open programs and their session handles.", {}),
@@ -50,7 +51,7 @@ LOCAL_TOOLS = {
                      "Use the returned program_id in this session.", {"program_path": TEXT}),
 }
 # Omitting these keeps the original request and reply.
-OPTIONAL = {"cursor", "nested"}
+OPTIONAL = {"cursor", "nested", "revision"}
 
 
 def available(research=False, local=False):

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 import job_answers
+import job_folder
 import qa_protocol_findings as findings_of
 import qa_protocol_handshake as handshake
 import qa_protocol_memory as memory_of
@@ -1145,8 +1146,7 @@ def _markdown(result: dict[str, Any], findings: list[dict[str, Any]]) -> str:
 def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> int:
     """The replay subcommand: one job directory like that of a campaign, with a verdict on each finding."""
     artifacts = args.artifacts_dir.resolve()
-    if not artifacts.is_dir() or any(artifacts.iterdir()):
-        raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
+    job_folder.take(artifacts, qa_tools.say, own=(getattr(args, "heartbeat_file", None),), reads=job_folder.read_by(args))
     qa_tools.need_writable(artifacts)
     base = artifacts / "results/protocol-fuzzing"
     raw, normalized = base / "raw", base / "normalized"
@@ -1170,6 +1170,7 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
     transport = transport_of.Transport(args.transport, args.tls_server_name)
     client = watch.TargetClient(args.target_container, transport)
     deadline, next_beat = beats.started + qa_tools.seconds_allowed(args.timeout), 0.0
+    beats.writer.interval = args.heartbeat_interval  # so that a later job knows how long a silence is normal
     results: list[dict[str, Any]] = []
 
     def _counts() -> dict[str, int]:

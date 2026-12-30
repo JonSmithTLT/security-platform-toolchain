@@ -23,7 +23,7 @@ from .session import Reader
 
 PURPOSE = ("Read what a compiled program holds, also one without source or symbols: its functions, data and types, as Ghidra "
            "sees them. Text search cannot read a binary. ")
-INSTRUCTIONS = (PURPOSE + "Use open_program with the exact saved path and revision. "
+INSTRUCTIONS = (PURPOSE + "Use open_program with the exact saved path. "
                 "Keep program handles in this session. Check status before reading data.")
 RESEARCH = (" Up to four programs can be open. Their file names must differ, "
             "because answers name a program by its file name. Names, strings, comments and C come from the program. "
@@ -94,7 +94,7 @@ def arguments(commands):
 def selection(parser):
     parser.add_argument("--repository", required=True)
     parser.add_argument("--path", required=True)
-    parser.add_argument("--revision", type=int, required=True)
+    parser.add_argument("--revision", type=int, help="open the program only if this is its newest saved revision (default: open the newest)")
 
 
 def instructions(reader):
@@ -182,10 +182,13 @@ async def serve(reader):
         await tools.run(source, target, tools.create_initialization_options())
 
 
+def selected(args):
+    chosen = {"repository": args.repository, "program_path": args.path, "revision": args.revision}
+    return {key: value for key, value in chosen.items() if value is not None}
+
+
 async def read_page(reader, args):
-    result = await reader.dispatch("open_program", {
-        "repository": args.repository, "program_path": args.path, "revision": args.revision,
-    })
+    result = await reader.dispatch("open_program", selected(args))
     if result["status"] != "ok":
         failure = result["error"]
         return response("functions", error=failure["code"], reason=failure.get("reason"),
@@ -196,8 +199,7 @@ async def read_page(reader, args):
 
 async def run(home, args, spool=None, *, journal=None):
     if args.task in ("read", "export"):
-        selected = {"repository": args.repository, "program_path": args.path, "revision": args.revision}
-        routes.validate("open_program", selected)
+        routes.validate("open_program", selected(args))
     if args.task == "read":
         # Check the requested page before opening a potentially large program.
         routes.validate("functions", {"program_id": "pending", "offset": args.offset, "limit": args.limit})
@@ -233,8 +235,8 @@ async def run(home, args, spool=None, *, journal=None):
                     return await read_page(reader, args)
                 if args.task == "export":
                     if journal is not None:
-                        return await journal.capture(reader, selected, spool)
-                    return await snapshot.capture(reader, selected, spool)
+                        return await journal.capture(reader, selected(args), spool)
+                    return await snapshot.capture(reader, selected(args), spool)
                 if args.task == "browse":
                     return await reader.dispatch("browse", {"repository": args.repository, "path": args.path})
                 if args.task == "repositories":
@@ -321,4 +323,6 @@ def execute(home, args):
     if args.task == "mcp":
         return result
     asked = {key: getattr(args, key) for key in ("repository", "path", "revision", "offset", "limit") if hasattr(args, key)}
+    if asked.get("revision", 0) is None and result["source"]:
+        asked["revision"] = result["source"]["revision"]  # The next page has to be of the same one.
     return answers.told(result["tool"], asked, result)

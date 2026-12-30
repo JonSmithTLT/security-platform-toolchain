@@ -88,7 +88,7 @@ MESSAGES = {
     "REPOSITORY_NOT_FOUND": "The account sees no repository with this name. Call repositories for the names.",
     "PATH_NOT_FOUND": "There is no such folder or program. Take the path from browse. If it worked before, somebody moved or deleted it.",
     "NOT_A_PROGRAM": "This path is a folder, a link or another kind of file, not a program. Take a program from browse.",
-    "REVISION_MISMATCH": "This is not the latest saved revision. Call browse for the current one, and open that.",
+    "REVISION_MISMATCH": "This is not the latest saved revision. Open it without a revision to get the newest.",
     "REVISION_NOT_FOUND": "The program has no such revision. Call browse for the current one.",
     "PROGRAM_RENAMED": "The file has another name than the program in it. Somebody has to rename the file in Ghidra to the Program Name that About Program shows.",
     "PROGRAM_MISMATCH": "Ghidra showed another program or file than the one asked for. Call browse again and compare the path and revision.",

@@ -1735,7 +1735,7 @@ def test_a_resume_of_another_saved_program_is_refused(server, change):
 
 
 @pytest.mark.parametrize("change", [
-    {"path": None}, {"revision": None}, {"repository": None}, {"revision": 0}, {"path": "products"},
+    {"path": None}, {"repository": None}, {"revision": 0}, {"path": "products"},
     {"path": "/"}, {"path": "/a//b"}, {"path": "/a/../b"}, {"repository": "a/b"}, {"no_analysis": True},
     {"file": Path("sample")}, {"repository": None, "path": None, "revision": None},
 ])
@@ -1743,6 +1743,33 @@ def test_an_incomplete_or_mixed_selection_is_refused(server, change):
     with pytest.raises(ve.ExportError) as exc:
         ve.run(saved(server, **change))
     assert exc.value.code == "INVALID_ARGUMENTS" and not (server.tmp / "export").exists()
+
+
+def test_without_a_revision_the_newest_one_is_exported_to_its_end(server, monkeypatch):
+    newest = [3, 4]
+    monkeypatch.setattr(ve, "newest_revision", lambda *_: newest.pop(0))
+    server.script.crash_after = 5
+    with pytest.raises(ve.ExportError):
+        ve.run(saved(server, revision=None))
+    server.script.crash_after = None
+    # Revision 4 was saved meanwhile. The export that was begun stays one of revision 3.
+    assert ve.run(saved(server, resume=True, revision=None))["state"] == "complete"
+    assert records(server.tmp / "export")[0]["source"]["revision"] == 3 and newest == [4]
+    assert ve.run(saved(server, "other", revision=None))["state"] == "complete"
+    assert records(server.tmp / "other")[0]["source"]["revision"] == 4
+
+
+def test_a_server_that_does_not_say_the_newest_revision(server, monkeypatch, tmp_path):
+    from commands.ghidra_reader import transport
+
+    for said, code in (("PATH_NOT_FOUND", "PATH_NOT_FOUND"), ("BRIDGE_INCOMPATIBLE", "CONNECTION_FAILED")):
+        def refuse(*_, said=said):
+            raise server_config.ReaderError(said)
+
+        monkeypatch.setattr(transport, "connected", refuse)
+        with pytest.raises(ve.ExportError) as exc:
+            ve.run(saved(server, revision=None))
+        assert exc.value.code == code and not (server.tmp / "export").exists()
 
 
 def test_bad_server_settings_leave_no_output(env, monkeypatch):

@@ -19,7 +19,7 @@ FROM ${COMPILERS_IMAGE} AS app
 ARG COMPILERS_IMAGE
 USER root
 COPY common/emit-artifact-manifest.py common/result_screen.py common/terminal_ui.py /opt/spt/common/
-COPY commands/answer.py commands/compile_db.py commands/cores.py commands/fuzz_package.py commands/job_answers.py commands/native_ci.py commands/native_screen.py commands/native_tools.py commands/replay_command.py commands/spt_settings.py /opt/spt/commands/
+COPY commands/answer.py commands/compile_db.py commands/cores.py commands/fuzz_package.py commands/job_answers.py commands/job_folder.py commands/native_ci.py commands/native_screen.py commands/native_tools.py commands/replay_command.py commands/spt_settings.py /opt/spt/commands/
 COPY images/native-rocky8/templates/ /opt/spt/harness-templates/
 RUN chmod 0755 /opt/spt /opt/spt/common /opt/spt/commands /opt/spt/harness-templates \
     && chmod 0644 /opt/spt/common/*.py /opt/spt/commands/*.py \

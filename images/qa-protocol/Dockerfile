@@ -14,7 +14,7 @@ FROM scratch AS site-repos
 FROM ${BASE_IMAGE} AS app
 USER root
 COPY common/emit-artifact-manifest.py common/result_screen.py common/terminal_ui.py /opt/spt/common/
-COPY commands/answer.py commands/job_answers.py commands/live_screen.py commands/qa_protocol.py commands/qa_protocol_findings.py commands/qa_protocol_record.py commands/qa_result.py commands/qa_tools.py commands/replay_command.py commands/spt_settings.py /opt/spt/commands/
+COPY commands/answer.py commands/job_answers.py commands/job_folder.py commands/live_screen.py commands/qa_protocol.py commands/qa_protocol_findings.py commands/qa_protocol_record.py commands/qa_result.py commands/qa_tools.py commands/replay_command.py commands/spt_settings.py /opt/spt/commands/
 COPY commands/qa_protocol_handshake.py commands/qa_protocol_hangs.py commands/qa_protocol_memory.py commands/qa_protocol_replay.py commands/qa_protocol_state.py /opt/spt/commands/
 COPY commands/qa_protocol_transport.py commands/qa_protocol_watch.py /opt/spt/commands/
 COPY commands/qa_protocol_fields.py commands/qa_protocol_boundary.py /opt/spt/commands/

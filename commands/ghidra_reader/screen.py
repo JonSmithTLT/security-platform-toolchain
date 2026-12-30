@@ -65,7 +65,7 @@ class GhidraScreen(Live):
         server = self.task == "export-verbose" and args.path and not project
         self.what = verbose_export.shown(kept["program"]["file_name"] if kept else args.path or "the program" if server or project
                                          else args.file.name if args.file else "the program")
-        about = f"{self.what}, revision {args.revision}, from the Ghidra Server" if server else self.what
+        about = f"{self.what}{f', revision {args.revision}' if args.revision else ''}, from the Ghidra Server" if server else self.what
         if self.fills:
             about = f"{self.what}, only what is missing"
         super().__init__(NAMES[self.task], f"{about}  {sign('dot')}  up to {args.heap_mb or local_batch.default_heap_mb():,} MiB of memory")
