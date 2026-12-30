@@ -1,5 +1,8 @@
 """What .github/ci/before_push.py compares with, which tests it runs first, and that it says what it did not finish."""
 
+import os
+import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -35,7 +38,12 @@ def test_it_compares_with_the_branch_that_the_work_left(repo, left):
     repo("update-ref", "refs/remotes/origin/main", "HEAD")
     _commit(repo, "for the next version")
     repo("update-ref", "refs/remotes/origin/3.0", "HEAD")
-    repo("checkout", "-q", "--detach", f"origin/{left}")
+    # main goes on too, and further than the version that already has it.
+    repo("checkout", "-q", "--detach", "origin/main")
+    _commit(repo, "a fix")
+    _commit(repo, "another fix")
+    repo("update-ref", "refs/remotes/origin/main", "HEAD")
+    repo("checkout", "-q", "--detach", "origin/3.0" if left == "3.0" else "HEAD~2")
     _commit(repo, "work")
     # A branch of somebody is no place that work goes into, however close it is.
     repo("update-ref", "refs/remotes/origin/some-work", "HEAD")
@@ -73,6 +81,33 @@ def test_a_file_that_the_time_stops_has_no_result(tmp_path, monkeypatch):
     assert run_tests.run("test_slow.py", tmp_path / "scratch", begin + 3)[1] is None
     # It was asked to stop, so what the test started is ended too.
     assert ended.exists() and time.monotonic() - begin < 30
+
+
+def test_a_failure_before_the_time_was_up_is_told(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_tests, "ROOT", tmp_path)
+    (tmp_path / "test_both.py").write_text("import time\ndef test_wrong(): assert 1 == 2\ndef test_slow(): time.sleep(60)\n")
+    name, code, said, _ = run_tests.run("test_both.py", tmp_path / "scratch", time.monotonic() + 3)
+    assert code == 1 and "assert 1 == 2" in said
+
+
+def test_ctrl_c_starts_no_other_file(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / ".github/ci").mkdir(parents=True)
+    shutil.copy(run_tests.__file__, tmp_path / ".github/ci/run_tests.py")
+    for number in range(4):
+        (tmp_path / f"tests/test_{number}.py").write_text(
+            f"import pathlib, time\ndef test_it():\n    pathlib.Path({str(tmp_path)!r}, 'began-{number}').touch()\n    time.sleep(3)\n")
+    # A new session gets the signal as from a terminal: the whole group at once.
+    run = subprocess.Popen([sys.executable, tmp_path / ".github/ci/run_tests.py", "--at-once", "1"], start_new_session=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    deadline = time.monotonic() + 30
+    while not list(tmp_path.glob("began-*")):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    os.killpg(run.pid, signal.SIGINT)
+    _, said = run.communicate(timeout=30)
+    assert run.returncode == 130 and "Stopped." in said and "Traceback" not in said
+    assert len(list(tmp_path.glob("began-*"))) == 1
 
 
 @pytest.mark.parametrize("wrong", ["check", "test", None])

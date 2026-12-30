@@ -32,8 +32,8 @@ def goes_into():
     """The main or version branch that this work left last."""
     names = git("for-each-ref", "--format=%(refname:short)", "refs/remotes/origin").split()
     bases = [name for name in names if re.fullmatch(r"origin/(main|\d+\.\d+)", name)]
-    # Work that left main is in no other branch either. Then main is the one that has the least besides.
-    return min(bases, key=lambda name: [int(git("rev-list", "--count", way)) for way in (f"{name}..HEAD", f"HEAD..{name}")], default=None)
+    # Work that left main is just as far from a version branch that has all of main.
+    return min(bases, key=lambda name: (int(git("rev-list", "--count", f"{name}..HEAD")), name != "origin/main", name), default=None)
 
 
 NOBODY = 65534
@@ -48,6 +48,8 @@ def as_nobody(scratch):
     (home / ".gitconfig").write_text(f"[safe]\n\tdirectory = {ROOT}\n", encoding="utf-8")
     for folder in (Path(scratch), home):
         os.chown(folder, NOBODY, NOBODY)
+    if subprocess.run(["ls", ROOT], user=NOBODY, group=NOBODY, extra_groups=[], capture_output=True).returncode:
+        raise SystemExit(f"Root runs the tests as another user, and that one can't read {ROOT}. Use a clone outside root's own folder.")
     return {"user": NOBODY, "group": NOBODY, "extra_groups": [], "env": {"HOME": str(home), "PATH": "/usr/local/bin:/usr/bin:/bin"}}
 
 
@@ -107,7 +109,7 @@ def main():
     print(f"{len(near)} test files name something that changed. They come first.", flush=True)
     # Most tests wait more than they compute.
     with tempfile.TemporaryDirectory(prefix="spt-tests-") as scratch, ThreadPoolExecutor(len(checks)) as quick, \
-            ThreadPoolExecutor(2 * (os.cpu_count() or 1)) as pool:
+            ThreadPoolExecutor(2 * (os.cpu_count() or 1)) as pool, run_tests.ended_by_ctrl_c(quick, pool):
         options = as_nobody(scratch)
         runs = {quick.submit(subprocess.run, words, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True): name
                 for name, words in checks.items()}
@@ -125,6 +127,7 @@ def main():
     print(f"\n{len(near) + len(others) - len(late)} of {len(near) + len(others)} test files ran.")
     if late:
         print(f"Left to GitHub: {', '.join(sorted(late))}")
+    print("Always left to GitHub: the search for secrets, new dependencies, the text of the pull request, and everything in the images.")
     print(f"FAILED: {', '.join(failed)}" if failed else "Nothing failed here.")
     return 1 if failed else 0
 

@@ -453,7 +453,7 @@ Before each push, commit and run:
 make check
 ```
 
-It takes about two minutes and finds most of what would otherwise turn a check red after 5 to 20. It runs the quick checks of SPT CI and as many tests as fit, first those that name a file you changed. At the end it lists the test files that it left to GitHub, so a pass here is not a full pass. It needs Linux x86-64, CPython 3.12 with venv support and the tools named below. The first run also downloads the pinned packages into `~/.cache/spt-checks`. `python3.12 .github/ci/before_push.py --minutes 5` gives the tests more time.
+It takes about two minutes and finds most of what would otherwise turn a check red after 5 to 20. It runs the source analysis, the checks of the documentation, hidden text and file job versions, and as many tests as fit, first those that name a file you changed. At the end it lists the test files that it left to GitHub, and the checks that it never runs, so a pass here is not a full pass. It needs Linux x86-64, CPython 3.12 with venv support and the tools named below. The first run also downloads the pinned packages into `~/.cache/spt-checks`, or `/var/cache/spt-checks` for root. `python3.12 .github/ci/before_push.py --minutes 5` gives the tests more time.
 
 The rest of this section runs each check by itself.
 

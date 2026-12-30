@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -31,7 +32,7 @@ def share(files, part, parts):
 
 
 def run(name, scratch, end=None, python=sys.executable, **options):
-    """Run one file. After `end` it does not start, and what still runs then is stopped: its code is None."""
+    """Run one file. After `end` it does not start, and what still runs then is stopped: its code is None, or 1 if a test failed by then."""
     begin = time.monotonic()
     if end and begin >= end:
         return name, None, "", 0
@@ -44,12 +45,25 @@ def run(name, scratch, end=None, python=sys.executable, **options):
         # As Ctrl+C, so that the fixtures of the tests end what they started.
         child.send_signal(signal.SIGINT)
         try:
-            child.communicate(timeout=20)
+            said, _ = child.communicate(timeout=20)
         except subprocess.TimeoutExpired:
             child.kill()
-            child.communicate()
-        return name, None, "", time.monotonic() - begin
+            said, _ = child.communicate()
+        failed = re.search(r"^[1-9]\d* failed\b", said, re.MULTILINE)
+        return name, 1 if failed else None, said, time.monotonic() - begin
     return name, child.returncode, said, time.monotonic() - begin
+
+
+@contextmanager
+def ended_by_ctrl_c(*pools):
+    """Without this, a pool starts all files that still wait before it ends."""
+    try:
+        yield
+    except KeyboardInterrupt:
+        for pool in pools:
+            pool.shutdown(wait=False, cancel_futures=True)
+        print("\nStopped. What ran so far is no result.", file=sys.stderr, flush=True)
+        raise SystemExit(130) from None
 
 
 def part_of(value):
@@ -71,7 +85,8 @@ def main():
         return 1
     print(f"{len(files)} of {len(found)} test files, {args.at_once} at once", flush=True)
     failed, skipped, begin = [], [], time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="spt-tests-") as scratch, ThreadPoolExecutor(args.at_once) as pool:
+    with tempfile.TemporaryDirectory(prefix="spt-tests-") as scratch, ThreadPoolExecutor(args.at_once) as pool, \
+            ended_by_ctrl_c(pool):
         for number, waiting in enumerate(as_completed([pool.submit(run, name, scratch) for name in files]), 1):
             name, code, said, seconds = waiting.result()
             (failed if code not in (0, NOTHING_RAN) else skipped if code == NOTHING_RAN else []).append(name)
