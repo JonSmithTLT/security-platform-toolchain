@@ -195,12 +195,17 @@ def selection(argv):
     return args
 
 
-def dispatch(target, name, arguments, plain=True):
-    """Answer one call. An agent gets the text of a search `plain`, a program gets every field."""
+def fits(name, arguments):
+    """Whether a call has only arguments that this tool knows."""
     # Do not pass through arbitrary keywords. An explicit null cursor must never
     # silently restart a completed search at the first page.
     known = {TOOL: INPUT, TRACE: TRACE_INPUT, HISTORY: HISTORY_INPUT}.get(name, INPUT)["properties"].keys()
-    fine = type(arguments) is dict and not arguments.keys() - known and None not in arguments.values()
+    return type(arguments) is dict and not arguments.keys() - known and None not in arguments.values() and (name != TOOL or "query" in arguments)
+
+
+def dispatch(target, name, arguments, plain=True):
+    """Answer one call. An agent gets the text of a search `plain`, a program gets every field."""
+    fine = fits(name, arguments)
     if name == TRACE:
         if not fine:
             return source_trace._error("INVALID_ARGUMENTS")
@@ -209,7 +214,7 @@ def dispatch(target, name, arguments, plain=True):
         if not fine:
             return source_history._error("INVALID_ARGUMENTS")
         return source_history.source_history(target.repo, target.commit, repository=target.repository, **arguments)
-    if name != TOOL or not fine or "query" not in arguments:
+    if name != TOOL or not fine:
         return failed("INVALID_ARGUMENTS") if plain else {
             "status": "error", "result": None, "error": {"code": "INVALID_ARGUMENTS", "message": source_search.PLAIN_MESSAGES["INVALID_ARGUMENTS"]}}
     search = source_search.plain_search if plain else source_search.search_page

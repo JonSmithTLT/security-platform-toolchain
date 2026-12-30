@@ -300,8 +300,9 @@ def pinned(root, arguments, tool=None):
     if name is None and tool == source_mcp.TOOL and len(only := names(root)) == 1:
         name = only[0]
     checkout = place(root, name)
-    if checkout is None:
-        return arguments, None      # What is wrong with it, the search says.
+    rest = {key: value for key, value in arguments.items() if key not in ("repository", "commit")}
+    if checkout is None or tool in (source_mcp.TOOL, source_mcp.TRACE, source_mcp.HISTORY) and not source_mcp.fits(tool, rest):
+        return arguments, None      # What is wrong with it, the search says. That needs no look at every file.
     # Whoever names no version means the files in front of them, and need not know that there is a choice.
     version = source_version.current(checkout) if text in (None, "") else source_version.resolve(checkout, text, projects=root)
     return {**arguments, "repository": name, "commit": version.commit}, version
