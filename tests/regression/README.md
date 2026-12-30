@@ -144,6 +144,9 @@ counts, and does not measure time. A count does not depend on the speed of the m
 from the larger store. `most_looks` is how many times each file of the project may be looked at. Once is needed to see
 what nobody committed, and the folders come on top. A count above its limit changes the exit code, whatever the older version read.
 
+A search for one word also looks through all names for a part of a name, so what it reads grows with the store. The four questions of this kind
+have limits that allow it, about a third above what 2.0 reads. They fail when a search opens the records as well.
+
 `waits_for` says which repair a limit waits for. Until then the comparison lists the limit and the count, and passes. Take `waits_for` out in the
 pull request with the repair. Never raise a limit only because a version is above it.
 
