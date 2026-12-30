@@ -215,6 +215,40 @@ def test_what_health_knows_about_new_files_is_in_the_answers_too(service, tmp_pa
     assert codes(collection=PROGRAM) == {"FOLDER_SILENT"}
 
 
+def test_an_export_that_nobody_finishes_does_not_look_like_one_at_work(service, tmp_path):
+    folder = tmp_path / "exports/half"
+    (folder / "records").mkdir(parents=True)
+    (folder / "checkpoint.json").write_text("{}")
+    (tmp_path / "exports/going/records").mkdir(parents=True)
+    (tmp_path / "exports/going/checkpoint.json").write_text("{}")
+    os.utime(folder / "checkpoint.json", (1, 1))
+    for name, arguments in (("collection_status", {}), ("search", {"query": "nothing"})):
+        reply = call(service, name, arguments)
+        assert gaps(reply).items() >= {"EXPORT_UNFINISHED": (1, ["going"]), "EXPORT_STOPPED": (1, ["half"])}.items()
+        text, = (gap["message"] for gap in reply["gaps"] if gap["code"] == "EXPORT_STOPPED")
+        assert "--fill-gaps" in text and "--resume" in text and "waiting does not help" in text
+    assert call(service, "collection_status", {})["data"]["unfinished"] == ["going", "half"]
+    assert "EXPORT_STOPPED" not in gaps(call(service, "search", {"query": "nothing", "kind": "document"}))
+
+
+def test_an_import_that_stands_still_says_so(service, tmp_path):
+    export(tmp_path / "exports/late", name="other", sha="c" * 64)
+    search_jobs.scan(tmp_path / "index.sqlite", tmp_path / "exports")
+
+    def told(moved, state="running", **asked):
+        with search_jobs._opened(tmp_path / "index.sqlite") as db:
+            db.execute("UPDATE job SET state = ?, step = 'Reading the records', done = 3, updated = ? WHERE source = 'late'", (state, search_jobs._now(-moved)))
+        reply = call(service, "search", {"query": "nothing", **asked})
+        return " ".join([*(gap["message"] for gap in reply["gaps"] if gap["code"] == "NOT_INDEXED_YET"), (reply["error"] or {}).get("message", "")])
+
+    assert "late: Reading the records, 3 of 5. Ask again in a while." in told(5) and "not moved" not in told(5)
+    for asked in ({}, {"collection": "other"}):
+        text = told(200, **asked)
+        assert "late: Reading the records, 3 of 5. That has not moved for 3 min 2" in text and "spt servers" in text and "Ask again" not in text
+    # One that waits for its turn does not stand still.
+    assert "not moved" not in told(200, "queued")
+
+
 def test_a_gap_is_about_what_was_asked(service, tmp_path):
     index, exports = tmp_path / "index.sqlite", tmp_path / "exports"
     (exports / "half/records").mkdir(parents=True)
