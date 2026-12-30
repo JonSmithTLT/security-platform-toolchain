@@ -60,7 +60,7 @@ class Repair:
 
     def __init__(self, key, title, does, run, files=(), servers=False, images=(), undo=None):
         self.key, self.title, self.does, self.run, self.files, self.servers = key, title, does, run, files, servers
-        self.images, self.undo, self.stays = images, undo, ""
+        self.images, self.undo, self.stays, self.restarts = images, undo, "", False
 
 
 # What is here
@@ -250,8 +250,8 @@ def server_lines(home):
         asked = {name: pool.submit(question, home, name) for name in fine}
         for name, health in found.items():
             if name == "spt-search" and name in asked and name in running and sees_an_empty_folder(home, running[name]):
-                yield Line("bad", "spt-search runs, but sees an empty folder for exports, so new exports are not found. Their drive came after "
-                           "the server started. What was in the search before is still there", servers_again(home, restart=True), "FOLDER_NOT_SEEN")
+                yield Line("bad", "spt-search runs, but sees an empty folder for exports, so new exports are not found. This happens when "
+                           "their drive comes after the server started. What was in the search before is still there", servers_again(home, restart=True), "FOLDER_NOT_SEEN")
             elif name in asked:
                 yield from answered(home, name, health, asked[name].result(), running.get(name))
             else:
@@ -493,8 +493,10 @@ def restarted(home):
 
 
 def servers_again(home, restart=False):
-    return Repair("servers", "Start and repair the servers", "keeps your settings, takes up to half a minute",
-                  lambda: restarted(home) if restart else again(home), client_files(home), servers=True)
+    repair = Repair("servers", "Start and repair the servers", "keeps your settings, takes up to half a minute",
+                    lambda: restarted(home) if restart else again(home), client_files(home), servers=True)
+    repair.restarts = restart
+    return repair
 
 
 def settled(home, quiet=False):
@@ -805,6 +807,16 @@ class Kept:
 
 def repairs(line):
     return line.repair if isinstance(line.repair, list) else [line.repair] if line.repair else []
+
+
+def offers(lines):
+    """{key: repair} for all lines. Of two for the servers, the one that restarts them does what the other does too."""
+    found = {}
+    for line in lines:
+        for repair in repairs(line):
+            if repair.key not in found or not found[repair.key].restarts:
+                found[repair.key] = repair
+    return found
 
 
 RANK = {"bad": 2, "warn": 1}

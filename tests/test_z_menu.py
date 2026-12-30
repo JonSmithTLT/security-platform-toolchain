@@ -200,6 +200,12 @@ def test_an_exports_folder_that_the_server_does_not_see_is_no_success(servers, t
         assert restarted == [servers[0]] and asked == [("docker", "exec", "number", "ls", "-A", "/exports")]
 
 
+@pytest.mark.parametrize("order", [(True, False), (False, True)])
+def test_a_restart_is_not_lost_beside_a_server_that_does_not_run(servers, order):
+    lines = [check_up.Line("bad", "spt-x", check_up.servers_again(servers[0], restart=restart)) for restart in order]
+    assert check_up.offers(lines)["servers"].restarts
+
+
 def repair(*files, key="clients"):
     return check_up.Repair(key, "title", "does", lambda: None, files)
 
