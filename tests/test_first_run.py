@@ -79,6 +79,7 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(first_run.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(first_run, "SAVED", home / ".config/spt/setup.json")
     monkeypatch.setattr(first_run, "SERVERS", home / ".config/spt-mcp")
+    monkeypatch.setattr(first_run.spt_version, "COMMAND", home / ".local/bin/spt-version")
     monkeypatch.setattr(first_run.spt_folder, "NOTE", home / ".config/spt/folder")
     monkeypatch.setattr(first_run.spt_folder, "SAVED", home / ".config/spt/setup.json")
     monkeypatch.setattr(first_run, "FOLDER", home / "spt-data")

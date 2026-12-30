@@ -439,7 +439,7 @@ def ours(old, name, url):
             and re.fullmatch(r"""(cat '|type ").*headers\.json['"]""", str(old.get("headersHelper"))) is not None)
 
 
-def claude(home, urls, place=None):
+def claude(home, urls, place=None, replace=False):
     """Register the servers for this user."""
     place = place or clients.find("claude")
     clients.look(place)
@@ -455,7 +455,7 @@ def claude(home, urls, place=None):
             raise Failure("the claude command is not on your PATH, so the entry from an earlier setup was not updated. "
                           "Run this again from a shell that finds claude.")
         return False
-    return each(urls, lambda name, url: claude_entry(place, home, entries, name, url))
+    return each(urls, lambda name, url: claude_entry(place, home, entries, name, url, replace))
 
 
 def each(urls, register):
@@ -479,18 +479,19 @@ def yours(old, name, url, remove):
                    f"To use that, remove yours and run this again: {remove} {name}. With a wrapper, use its name in that command.")
 
 
-def claude_entry(place, home, entries, name, url):
+def claude_entry(place, home, entries, name, url, replace=False):
     """Add or update one server in Claude Code."""
     old = entries.get(name)
-    if name in entries and not ours(old, name, url):
+    own = name in entries and not ours(old, name, url)
+    if own and not replace:
         raise yours(old, name, url, "claude mcp remove --scope user")
     program, arguments = entry(home, name)
     plain = {"type": "stdio", "command": program, "args": arguments}
     # Keep what you added to the entry, such as a timeout.
-    config = {key: value for key, value in (old or {}).items() if key not in BY_ADDRESS} | plain
+    config = plain if own else {key: value for key, value in (old or {}).items() if key not in BY_ADDRESS} | plain
     if old == config:
         return
-    if old:
+    if name in entries:
         done = clients.ask(place.program, "mcp", "remove", "--scope", "user", name, env=place.env)
         if done.returncode:
             raise Failure(f"its entry for {name} could not be replaced and is still the old one: "
@@ -511,7 +512,7 @@ def claude_entry(place, home, entries, name, url):
             f"Its message: {problem or 'none'}", "warn")
 
 
-def codex_text(text, name, url, program, arguments):
+def codex_text(text, name, url, program, arguments, replace=False):
     """Return Codex's settings with one server added or updated, and every other line as it was.
 
     A comment on a line that is replaced is lost."""
@@ -530,7 +531,9 @@ def codex_text(text, name, url, program, arguments):
         # Headers can also have a table of their own.
         text = re.sub(rf"^\[mcp_servers\.{re.escape(name)}\.(?:env_)?http_headers\]\n(?:(?!\[).*\n?)*", "", text, flags=re.MULTILINE)
     elif name in before.get("mcp_servers", {}):
-        raise yours(old, name, url, "codex mcp remove")
+        if not replace:
+            raise yours(old, name, url, "codex mcp remove")
+        return codex_text(codex_without(text, name), name, url, program, arguments)
     else:
         lines = [f"[mcp_servers.{name}]", MARK, *lines]
         text = (text.rstrip("\n") + "\n\n").lstrip("\n") + "\n".join(lines) + "\n"
@@ -544,7 +547,17 @@ def codex_text(text, name, url, program, arguments):
     return text
 
 
-def codex(home, urls, place=None):
+def codex_without(text, name):
+    """Return Codex's settings without one server, and every other line as it was."""
+    before = tomllib.loads(text)
+    text = re.sub(rf"^\[mcp_servers\.(?:{re.escape(name)}|\"{re.escape(name)}\")(?:\.[^\]\n]*)?\]\n?(?:(?!\[).*\n?)*", "", text, flags=re.MULTILINE)
+    after, rest = tomllib.loads(text), {key: value for key, value in before.get("mcp_servers", {}).items() if key != name}
+    if after.get("mcp_servers", {}) != rest or after | {"mcp_servers": rest} != before | {"mcp_servers": rest}:
+        raise ValueError(f"The entry for {name} could not be taken out alone.")
+    return text
+
+
+def codex(home, urls, place=None, replace=False):
     """Add or update the servers in Codex's settings."""
     place = place or clients.find("codex")
     clients.look(place)
@@ -557,7 +570,7 @@ def codex(home, urls, place=None):
         try:
             data = path.read_bytes() if path.exists() else b""
             original = data.decode("utf-8").replace("\r\n", "\n")
-            text = codex_text(original, name, url, *entry(home, name))
+            text = codex_text(original, name, url, *entry(home, name), replace)
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             raise Failure(f"{path} was not changed for {name}, because this script cannot add it safely ({exc}). Add it "
                           f"yourself: command and args as in {json.dumps(entry(home, name))}.") from None
@@ -731,13 +744,15 @@ def main(argv=None):
     parser.add_argument("--stop-others", action="store_true", help="stop the servers of your other setups. Their settings stay")
     parser.add_argument("--clients-only", action="store_true", help="only repair the entries in Claude Code and Codex. Changes and "
                         "starts no server, and needs no Docker")
+    parser.add_argument("--replace-entries", action="store_true", help="also replace an entry of your own that has the name of an SPT "
+                        "server. Without this it stays, and the setup says where it leads")
     for name, title in clients.TITLES.items():
         parser.add_argument(f"--{name}", metavar="COMMAND|FOLDER", help=f"the command that starts your {title}, such as a wrapper, or "
                             f"the folder with its settings. Default: the one of the last setup, at first {name}")
     args = parser.parse_args(argv)
     if args.ghidra and args.no_ghidra:
         parser.error("--ghidra and --no-ghidra exclude each other")
-    others = [name for name, value in vars(args).items() if value != parser.get_default(name) and name not in ("home", "clients_only", *clients.TITLES)]
+    others = [name for name, value in vars(args).items() if value != parser.get_default(name) and name not in ("home", "clients_only", "replace_entries", *clients.TITLES)]
     if args.clients_only and others:
         parser.error(f"--clients-only changes no server, so it does not go with --{others[0].replace('_', '-')}")
     home, usual, other, plain = args.home.expanduser().resolve(), args.home == parser.get_default("home"), None, None
@@ -790,7 +805,7 @@ def main(argv=None):
         print("\nSetup stopped. Run it again to finish.", file=sys.stderr)
         return 1
     # Before the servers start: a client needs only the folder, and must not be left with old entries because Docker failed.
-    places, partly, missing = ({}, {}, False) if args.no_clients else set_up_clients(home, urls, chosen)
+    places, partly, missing = ({}, {}, False) if args.no_clients else set_up_clients(home, urls, chosen, args.replace_entries)
     try:
         if not args.clients_only:
             replace(in_the_way, home, lambda: start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra)))
@@ -827,7 +842,7 @@ def main(argv=None):
     return CLIENTS_FAILED if failed else 0
 
 
-def set_up_clients(home, urls, chosen):
+def set_up_clients(home, urls, chosen, replace=False):
     """Write the entries, skills and agents. Returns the clients that have the entries, those with which
     something failed, and whether Claude Code is missing."""
     missing = False
@@ -837,7 +852,7 @@ def set_up_clients(home, urls, chosen):
         title, place, choice, found = clients.TITLES[name], None, chosen.get(name), True
         try:
             place = clients.find(name, choice)
-            found = register(home, urls, place)
+            found = register(home, urls, place, replace)
             if found:
                 report(place, choice)
                 places[name] = place

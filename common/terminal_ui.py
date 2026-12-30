@@ -240,7 +240,8 @@ def key():
             pressed += os.read(source, 1)
             if len(pressed) > 2 and pressed[-1:].isalpha() or pressed.endswith(b"~"):
                 break
-    return {b"\x1b[A": "up", b"\x1bOA": "up", b"\x1b[B": "down", b"\x1bOB": "down", b"\r": "enter", b"\n": "enter",
+    return {b"\x1b[A": "up", b"\x1bOA": "up", b"\x1b[B": "down", b"\x1bOB": "down",
+            b"\x1b[C": "right", b"\x1bOC": "right", b"\x1b[D": "left", b"\x1bOD": "left", b"\r": "enter", b"\n": "enter",
             b"\x04": ""}.get(pressed, pressed.decode("latin-1").lower())
 
 
@@ -327,15 +328,7 @@ def pick(items, enter, above=lambda: None):
         page = Page()
         with contextlib.redirect_stdout(page):
             above()
-        over = page.getvalue().splitlines()
-        gone = 0
-        while over and len(over) + len(lines) > rows:
-            # A whole part goes, up to the next empty line, and not half of the banner.
-            over = over[next((number for number, line in enumerate(over) if number and not line), len(over)):]
-            gone += 1
-        if gone > 1 and len(lines) < rows:
-            # The banner says nothing that anyone misses. The rest can name what is missing on this machine.
-            over = [paint(cut("  There is more above. Make the window higher to see it.", room), "warn"), *over[1:]]
+        over = fitting(page.getvalue().splitlines(), lines, rows, room)
         print("\x1b[H" + "\n".join(f"{line}\x1b[K" for line in (over + lines)[-rows:]) + "\x1b[J", end="", flush=True)
 
     def pressed_key():
@@ -389,6 +382,91 @@ def pick(items, enter, above=lambda: None):
             return choose()
     finally:
         draw(last=True)
+
+
+def fitting(over, lines, rows, room):
+    """What is over a list, as far as there is room. A whole part goes, up to the next empty line, and not half of one."""
+    gone = 0
+    while over and len(over) + len(lines) > rows:
+        over = over[next((number for number, line in enumerate(over) if number and not line), len(over)):]
+        gone += 1
+    if gone > 1 and len(lines) < rows:
+        # The banner says nothing that anyone misses. The rest can name what is missing on this machine.
+        over = [paint(cut("  There is more above. Make the window higher to see it.", room), "warn"), *over[1:]]
+    return over
+
+
+def choose(items, above=lambda: None, foot="q back", news=None):
+    """Choose one of (key, title, note), and return its place, or None to go back. A text among the items is a heading.
+
+    `above` prints what is over the list. It is drawn again for each size of the window, and when `news` returns another
+    value. Where the keys or the list do not fit, this asks for the key and Enter."""
+    places = [number for number, item in enumerate(items) if not isinstance(item, str)]
+    by_key = {items[number][0].lower(): number for number in places}
+    if not (styled() and sys.stdin.isatty() and size().lines >= 8 and size().columns >= 40):
+        above()
+        print()
+        for item in items:
+            print(item if isinstance(item, str) else f"  {item[0]}  {item[1]}{f'   {item[2]}' if item[2] else ''}")
+        while True:
+            try:
+                typed = input("Your choice, or Enter to go back: ").strip().lower()
+            except EOFError:
+                return None
+            if typed in ("", "q"):
+                return None
+            if typed in by_key:
+                return by_key[typed]
+            print(f"  Choose one of {', '.join(item[0] for item in items if not isinstance(item, str))}")
+    here, drawn, told = places[0], None, None
+
+    def draw():
+        nonlocal drawn, told
+        drawn, told = size(), news and news()
+        room, rows, lines, at = width(), drawn.lines, [], 0
+        title_room = max(min(max(len(items[number][1]) for number in places),
+                             max(room - 10 - max(len(items[number][2]) for number in places), room // 2)), 1)
+        for number, item in enumerate(items):
+            if isinstance(item, str):
+                lines += [""] * bool(lines) + [paint(cut(f"  {item}", room), "dim")]
+                continue
+            mark = number == here
+            at = len(lines) if mark else at
+            start = f"  {paint(sign('point') if mark else ' ', 'accent', 'bold')} {paint(item[0], 'accent')} "
+            title = cut(item[1], room - 7) if not item[2] else f"{cut(item[1], title_room):<{title_room}}"
+            left = room - 7 - len(title) - 2
+            lines.append(start + paint(title, *(["bold"] if mark else []))
+                         + (f"  {paint(cut(item[2], left), 'dim')}" if item[2] and left > 8 else ""))
+        below = ["", paint(cut(f"  {sign('keys')} move {sign('dot')} Enter choose {sign('dot')} {foot}", room), "dim")]
+        if len(lines) + len(below) > rows:
+            # In a low window, the part of the list around the pointer.
+            shown = max(rows - 1, 1)
+            first = min(max(at - shown // 2, 0), max(len(lines) - shown, 0))
+            lines, below = lines[first:first + shown], below[1:]
+        page = Page()
+        with contextlib.redirect_stdout(page):
+            above()
+        lines = [*([""] if page.getvalue().strip() else []), *lines, *below]
+        lines = lines[-rows:]
+        print("\x1b[H" + "\n".join(f"{line}\x1b[K" for line in (fitting(page.getvalue().splitlines(), lines, rows, room) + lines)[-rows:])
+              + "\x1b[J", end="", flush=True)
+
+    with keys(), other_screen():
+        while True:
+            draw()
+            while not select.select([sys.stdin], [], [], 0.1)[0]:
+                if size() != drawn or news and news() != told:
+                    draw()
+            pressed = key()
+            if pressed in by_key:
+                return by_key[pressed]
+            if pressed in ("", "q", "\x1b", "left"):
+                return None
+            if pressed in ("enter", "right"):
+                return here
+            if pressed in ("up", "down", "k", "j"):
+                step = 1 if pressed in ("down", "j") else -1
+                here = places[(places.index(here) + step) % len(places)]
 
 
 class Progress:
