@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import tomllib
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(setup.spt_folder, "NOTE", home / ".config/spt/folder")
     monkeypatch.setattr(setup, "start", lambda *_: None)
     monkeypatch.setattr(setup.live, "folders", lambda: [])
+    monkeypatch.setattr(setup.live, "setups", lambda: [])
     monkeypatch.setattr(setup.live, "tools", lambda command, arguments, server=None: (["search"], ""))
     program(tmp_path / "raw/docker", "#!/bin/sh\n")
     for name, text in (("claude", CLAUDE), ("codex", CODEX)):
@@ -137,21 +139,64 @@ def test_a_client_that_says_yes_and_writes_nothing_is_no_success(home, capsys):
     assert "spt-source: " in errors and ".claude.json has no entry for it" in errors
 
 
-def test_the_servers_of_another_setup_stop_this_one_before_the_clients_move(home, monkeypatch, capsys):
+def running(folder, *ports, made="2026-01-02T03:04:05"):
+    return {"folder": folder, "project": f"spt-{folder.name}", "containers": ["c1"], "made": made,
+            "ports": dict(zip(("spt-source", "spt-search"), ports, strict=False))}
+
+
+@pytest.fixture
+def two(home, monkeypatch, capsys):
+    """A setup whose servers run and that the clients use, and the arguments of a second one. Yields what was stopped too."""
     assert run(home) == 0
-    before = [(home / name).read_text() for name in (".claude.json", ".codex/config.toml", ".config/spt-mcp/.env")]
-    running = home / ".config/spt-mcp"
-    monkeypatch.setattr(setup.live, "folders", lambda: [running])
+    first, stopped = home / ".config/spt-mcp", []
+    monkeypatch.setattr(setup.live, "setups", lambda: [running(first, 8801, 8803)] if first not in stopped else [])
+    monkeypatch.setattr(setup.live, "stop", lambda one: stopped.append(one["folder"]))
     capsys.readouterr()
+    return first, ["--projects", str(home / "code"), "--home", str(home / "second")], stopped
+
+
+def test_ports_that_spt_itself_has_are_no_reason_to_take_others(home, two, capsys):
+    first, command, stopped = two
+    files = [home / name for name in (".claude.json", ".codex/config.toml", ".config/spt-mcp/.env")]
+    before = [file.read_text() for file in files]
     (home / "second").mkdir()
     (home / "second/token").touch()
-    command = ["--projects", str(home / "code"), "--home", str(home / "second")]
     assert setup.main(command) == 1
     said = capsys.readouterr().err
-    assert f"run this again with --home {running}" in said and "--clients-only" not in said and not (home / "second/.env").exists()
+    assert "in use by SPT's own servers" in said and f"Used by Claude Code ({home}/.claude.json), Codex (" in said
+    assert f"add --home {first} ." in said and "add --stop-others ." in said and "-port" not in said and "--clients-only" not in said
+    assert not (home / "second/.env").exists() and not stopped and before == [file.read_text() for file in files]
     (home / "second/token").unlink()
-    assert before == [(home / name).read_text() for name in (".claude.json", ".codex/config.toml", ".config/spt-mcp/.env")]
+    assert setup.main([*command, "--stop-others"]) == 0
+    assert stopped == [first] and "second/connect.py" in files[1].read_text()
+
+
+@pytest.mark.parametrize("reply, stops", [("y", True), ("n", False), ("", False), (None, False)])
+def test_two_setups_are_shown_and_one_is_stopped_only_after_a_yes(home, two, monkeypatch, capsys, reply, stops):
+    first, command, stopped = two
+    asked = []
+    if reply is not None:
+        monkeypatch.setattr(setup.sys, "stdin", type("Terminal", (), {"isatty": lambda self: True})())
+        monkeypatch.setattr(setup.sys.stdout, "isatty", lambda: True, raising=False)
+        monkeypatch.setattr("builtins.input", lambda question: asked.append(question) or reply)
     assert setup.main([*command, "--source-port", "8811", "--search-port", "8813"]) == 0
+    said = capsys.readouterr().out
+    assert "You have 2 setups of SPT's servers running" in said and "spt-search on 8803, spt-source on 8801" in said
+    assert stopped == ([first] if stops else []) and len(asked) == (reply is not None)
+    assert ("run this again with --stop-others" in said) != stops
+    # One with --no-clients is for a trial, and says nothing of the others.
+    assert setup.main([*command, "--source-port", "8811", "--search-port", "8813", "--no-clients"]) == 0
+    assert "2 setups" not in capsys.readouterr().out
+
+
+def test_servers_that_an_example_left_behind_are_taken_away(home, monkeypatch, capsys):
+    folder, stopped = home / "spt-data/examples/search/settings", []
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    monkeypatch.setattr(setup.live, "stop", lambda one: stopped.append(one["folder"]))
+    for made, gone in (("2026-01-02T03:04:05", [folder]), (now, [])):
+        stopped.clear()
+        monkeypatch.setattr(setup.live, "setups", lambda made=made: [running(folder, 8821, 8823, made=made)])
+        assert run(home) == 0 and stopped == gone
 
 
 def test_codex_that_does_not_name_its_folder_is_believed_when_it_lists_the_entries(home, capsys):
@@ -538,6 +583,28 @@ def spec_live():
     return module
 
 
+def test_the_servers_of_each_setup_are_told_apart(tmp_path, monkeypatch):
+    live, me = spec_live(), str(setup.os.getuid())
+
+    def one(number, project, service, port, user, made):
+        return {"Id": number, "Created": made + ".123Z", "Config": {"User": f"{user}:5", "Labels": {
+            "com.docker.compose.project": project, "com.docker.compose.service": service, live.FOLDER: str(tmp_path / project)}},
+            "HostConfig": {"PortBindings": {"8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]}}}
+    told = [one("1", "old", "source", 8801, me, "2026-01-01T00:00:00"), one("2", "old", "search", 8803, me, "2026-01-01T00:00:01"),
+            one("3", "new", "source", 8811, me, "2026-01-02T00:00:00"), one("4", "theirs", "source", 8821, "77777", "2026-01-03T00:00:00")]
+    monkeypatch.setattr(live.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(
+        command, 0, json.dumps(told) if command[1] == "inspect" else "1\n2\n3\n4\n", ""))
+    new, old = live.setups()   # The folders are gone, and the servers go on.
+    assert (new["folder"], new["ports"], new["containers"]) == (tmp_path / "new", {"spt-source": 8811}, ["3"])
+    assert (old["ports"], old["containers"], old["made"]) == ({"spt-source": 8801, "spt-search": 8803}, ["1", "2"], "2026-01-01T00:00:01")
+    # Who uses which: by address, or by connect.py in its folder.
+    claude, codex = tmp_path / "claude.json", tmp_path / "config.toml"
+    claude.write_text(json.dumps({"mcpServers": {"spt-source": {"url": "http://127.0.0.1:8801/mcp"}, "mine": {"url": "http://127.0.0.1:8811/mcp"}}}))
+    codex.write_text(f'[mcp_servers.spt-search]\ncommand = "python3"\nargs = ["{tmp_path}/new/connect.py", "spt-search"]\n')
+    files = [("claude", str(claude)), ("codex", str(codex))]
+    assert (live.users(old, files), live.users(new, files)) == (files[:1], files[1:])
+
+
 def test_docker_says_whose_servers_run(tmp_path, monkeypatch):
     live = spec_live()
     one, second, example = (tmp_path / name for name in ("a/.config/spt-mcp", "b/servers", "c/settings"))
@@ -558,7 +625,9 @@ def test_docker_says_whose_servers_run(tmp_path, monkeypatch):
     says(one, example, tmp_path / "gone/spt-mcp")
     assert live.folders() == [one] and live.instead(usual) == one
     says(one, second)
-    assert live.instead(usual) is None   # Which one is a question for the person.
+    for newest in (one, second):
+        monkeypatch.setattr(live, "setups", lambda newest=newest: [{"folder": newest}])
+        assert live.instead(usual) == newest
     says(one, code=1)
     assert live.folders() == [] and live.instead(usual) is None
     # What others can write to is not taken: a client would start what is in it.

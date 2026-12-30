@@ -47,8 +47,7 @@ The setup:
    answered, and says what is wrong with the others.
 
 The clients come before the servers, so that they are right even if Docker cannot
-start a server. If another setup of yours runs on the same ports, the setup stops
-before it changes anything, and says how to use the one or the other.
+start a server.
 
 The setup says which Claude Code and Codex it set up, and in which settings
 folder. [Several of them, or a wrapper](#several-claude-codes-or-codexes-or-a-wrapper)
@@ -90,6 +89,20 @@ restart of the servers:
 ```bash
 python3.12 mcp-servers/setup.py --clients-only
 ```
+
+### Two setups on one machine
+
+A setup with another `HOME` or `--home` has a folder, a token and servers of its own. One is enough for you, and with two a client
+can end up with the wrong one. So the setup looks for others of yours:
+
+- **They have the ports.** It says that the ports are in use by SPT itself, which setup has them, and which client uses that one. It asks whether to
+  stop those servers. Without a terminal it stops before it changes anything, and names two ways on: `--home FOLDER` goes on
+  with the setup that runs, and `--stop-others` replaces it. Do not take other ports.
+- **They run on other ports.** At its end it shows them, with their ports and clients, and asks whether to stop each one.
+
+It never stops a setup without a yes or `--stop-others`. The folder of one that was stopped stays, with its settings and token, so
+`setup.py --home FOLDER` starts it again. Only the servers of the [search example](../images/search.md) that were left running are
+taken away without a question. `spt servers` shows other setups too.
 
 ### Ask from a shell
 
