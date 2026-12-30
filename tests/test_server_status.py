@@ -202,3 +202,19 @@ def test_a_connection_that_breaks_is_a_server_that_can_still_start(monkeypatch, 
         raise urllib.error.URLError(reason)
     monkeypatch.setattr(urllib.request.OpenerDirector, "open", broken)
     assert status.ask(1, TOKEN)["problem"]["code"] == code
+
+
+def test_a_server_that_did_not_start_has_the_reason(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "mcp-servers"))
+    import live
+    monkeypatch.setattr(live, "container", lambda folder, server: told)
+    (tmp_path / live.REASONS).write_text('{"spt-source": "There is no image a:1 on this machine."}')
+    for lines, told, reason in (
+            ([], None, "There is no image a:1 on this machine."), (None, None, "There is no image a:1 on this machine."),
+            ([], {"State": {"Status": "exited", "ExitCode": 128, "Error": "Bind for 127.0.0.1:8801 failed: port is already allocated"}}, live.OTHER_PROGRAM),
+            ([], {"State": {"Status": "exited", "ExitCode": 137, "OOMKilled": True}}, "It needed more memory than it may use.")):
+        monkeypatch.setattr(live, "containers", lambda *_, **__: lines)
+        assert live.reason(tmp_path, "spt-source") == reason
+    assert live.reasons(tmp_path / "none") == {} and "Docker does not answer you." not in reason
+    monkeypatch.setattr(live, "containers", lambda *_, **__: None)
+    assert live.reason(tmp_path, "spt-search").startswith("Docker does not answer you.")

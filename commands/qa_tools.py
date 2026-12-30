@@ -824,7 +824,7 @@ class Progress:
                 say(f"  {self._time(elapsed)}  {text}")
         if fields.get("few_edges") and self.told_few is False and fields.get("state") == "running":
             self.told_few = True
-            say(f"  {self._time(elapsed)}  {few_edges_text(fields, fields['exec_count'])}. {FEW_EDGES_ADVICE}.")
+            say(f"  {self._time(elapsed)}  {few_edges_text(fields, fields['exec_count'])}")
         elif self.told_few and fields.get("edges_found", 0) > FEW_EDGES:
             self.told_few = None
             say(f"  {self._time(elapsed)}  The fuzzer got further: it has reached {fields['edges_found']:,} edges now.")
@@ -1330,22 +1330,7 @@ def _libfuzzer_details(log_text: str) -> dict[str, int | float]:
     return details
 
 
-AFL_ANY_PROGRAM = 65536  # what AFL++ says of every program from GCC, whatever its size
-# GCC's plugin ends each block that it changes with a store to a variable of the thread, mostly of a constant.
-AFL_GCC_BLOCK_RE = re.compile(rb"\x64\x41?(?:\xc7|\x89[\x00-\x03\x06-\x0b\x0e-\x13\x16-\x1b\x1e-\x23\x26-\x2b\x2e-\x33\x36-\x3b\x3e\x3f])")
-
-
-def gcc_block_count(files: Iterable[Path]) -> int:
-    """About how many blocks of code in these files the fuzzer can see, if afl-gcc-fast built them. 0 if it can't be told."""
-    count = 0
-    for path in files:
-        with contextlib.suppress(OSError, ValueError), path.open("rb") as stream, \
-                mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            if data[:4] == b"\x7fELF" and data.find(b"__afl_area_ptr") >= 0:
-                count += sum(1 for _ in AFL_GCC_BLOCK_RE.finditer(data))
-    return count
-
-
+AFL_ANY_PROGRAM = 65536  # what AFL++ says of every program from GCC, whatever its size, and of one without code that it can see
 FEW_EDGES, FEW_SHARE = 50, 0.05  # of a program that rejects every input, a fuzzer reaches no more. Both must hold
 FEW_RUNS, FEW_SECONDS = 10_000, 10  # before that, it can still be on its way
 SLOW_RUNS, SLOW_SECONDS = 1_000, 300  # the same for a slow program
@@ -1355,23 +1340,33 @@ def with_few_edges(details: dict[str, Any], runs: int, seconds: float, *, last: 
                    crashed: bool = False) -> dict[str, Any]:
     """These numbers, and whether the campaign got nearly nowhere. That is not said of a program whose size is not known.
 
-    A crash at the first checks is another reason to get no further, and the result has it anyway."""
+    A crash at the first checks is another reason to get no further, and the result has it anyway. A total of 0 means that no
+    code that ran was compiled for the fuzzer. It then runs blind, crash or not."""
     found, total = details.get("edges_found"), details.get("edges_total")
-    if not found or not total:
+    if not found or total is None:
         return details
+    if not total:
+        return {**details, "few_edges": True}
     enough = runs >= FEW_RUNS and (last or seconds >= FEW_SECONDS) or runs >= SLOW_RUNS and seconds >= SLOW_SECONDS
     return {**details, "few_edges": enough and not crashed and found <= FEW_EDGES and found < total * FEW_SHARE}
 
 
 def few_edges_text(details: dict[str, Any], runs: int) -> str:
+    """Why a campaign gets nowhere, and what to do about it."""
+    if not details["edges_total"]:
+        return (f"The fuzzer runs blind: {runs:,} runs reached nothing that it can see, because the code that ran was not "
+                f"compiled for it, only linked. {BLIND_ADVICE}.")
     return (f"The fuzzer gets almost nowhere: {runs:,} runs reached {details['edges_found']:,} edges, and the program has about "
-            f"{details['edges_total']:,}. Most often it rejects every input at its first checks")
+            f"{details['edges_total']:,}. Most often it rejects every input at its first checks. {FEW_EDGES_ADVICE}.")
 
 
 FEW_EDGES_ADVICE = (
     "Give it valid inputs with --corpus, such as recorded messages or those of your tests. Leave out a checksum or signature "
     "in the build that you fuzz, because changed inputs never have the right one. If both are fine, look whether the harness "
     "passes the input to the code that you mean")
+BLIND_ADVICE = (
+    "Compile the program and your own libraries with afl-gcc-fast or afl-clang-fast, not only the harness. A build script that names gcc or "
+    "/usr/bin/gcc itself takes no notice of CC, so look at its compile lines, for example with make V=1 or ninja -v")
 
 
 def _engine_lines(details: dict[str, int | float], corpus_count: int) -> list[str]:
@@ -1379,7 +1374,7 @@ def _engine_lines(details: dict[str, int | float], corpus_count: int) -> list[st
     lines = []
     if "edges_found" in details:
         lines.append(f"- Edges reached (branches of the program's code): {details['edges_found']:,}"
-                     + (f" of about {details['edges_total']:,}" if "edges_total" in details else ""))
+                     + (f" of about {details['edges_total']:,}" if details.get("edges_total") else ""))
     if "seconds_since_new_input" in details:
         lines.append(f"- Last new input: {clock_text(details['seconds_since_new_input'])} before the end")
     if "rounds_done" in details:
@@ -2188,6 +2183,7 @@ def run_fuzz_native(
     import crash_report  # the qa-protocol image has this file but not these three
     import engine_options
     import fuzz_cores
+    import fuzz_package
 
     spec = get_engine_spec(engine)
     options = options or engine_options.EngineOptions()
@@ -3038,17 +3034,22 @@ def run_fuzz_native(
                 afl_run_out, workers, distinct.counts if distinct is not None else lambda: fuzz_cores.count_kinds(_new_findings()))
             emit_hb("running", 0.0, **core_fields())
 
-            def _afl_size(found: dict[str, Any]) -> dict[str, Any]:
+            def _afl_size(found: dict[str, Any], runs: int) -> dict[str, Any]:
                 """With the size of a program from GCC, which AFL++ does not know. A tiny one can have more edges than blocks."""
-                if blocks and "edges_total" not in found:
-                    return {**found, "edges_total": max(blocks, found.get("edges_found", 0))}
-                return found
+                if "edges_total" in found:
+                    return found
+                # AFL++'s driver itself counts as one edge, and a harness that was compiled for the fuzzer adds to that. Without
+                # the driver, the one edge can be the program's own.
+                if driver and blocks < 1 / FEW_SHARE and found.get("edges_found") == 1 and runs >= SLOW_RUNS:
+                    return {**found, "edges_total": 0}
+                return {**found, "edges_total": max(blocks, found.get("edges_found", 0))} if blocks else found
 
-            blocks = gcc_block_count(_program_files(binary, library_dir))
+            blocks = fuzz_package.gcc_block_count(_program_files(binary, library_dir))
+            driver = fuzz_package.has_afl_driver([binary])
 
             def _afl_hb(elapsed: float) -> None:
                 counts, found = numbers.read()
-                found = with_few_edges(_afl_size(found), counts["exec_count"], elapsed, crashed=counts["crash_count"] > 0)
+                found = with_few_edges(_afl_size(found, counts["exec_count"]), counts["exec_count"], elapsed, crashed=counts["crash_count"] > 0)
                 emit_hb("running", elapsed, execs=counts["exec_count"], crashes=counts["crash_count"],
                         hangs=counts["hang_count"], job_exec_count=numbers.job_runs(), **found, **huge_known(), **core_fields())
 
@@ -3129,7 +3130,7 @@ def run_fuzz_native(
                         dst_folder.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(numbers.stats_file(src_folder.name), dst_folder / "fuzzer_stats")
             counts, details = numbers.read(last=True)
-            details = _afl_size(details)
+            details = _afl_size(details, counts["exec_count"])
             exec_count = counts["exec_count"]
             saved = [
                 (item, kind) for folder in fuzz_cores.folders(afl_out) for kind, sub in (("crash", "crashes"), ("hang", "hangs"))
@@ -3247,7 +3248,7 @@ def run_fuzz_native(
     core_limits = [cores_plan.short] if cores_plan.short else []
     details = with_few_edges(details, exec_count, engine_seconds, last=True, crashed=crash_count > 0)
     if details.get("few_edges"):
-        core_limits.append(f"{few_edges_text(details, exec_count)}. {FEW_EDGES_ADVICE}.")
+        core_limits.append(few_edges_text(details, exec_count))
     core_limits += [
         f"The process {worker.name} " + ("did not end when it was asked to, and was killed" if worker.killed else
         f"could not start ({worker.failure})" if worker.failure else
@@ -4275,7 +4276,7 @@ def _past_first_error(results: list[dict[str, Any]]) -> dict[str, Any]:
     went_on = [item for item in crashed if any(report["after_another_error"] or report["also_writes"] for report in item["reports"])]
     # A build that can go on never ends right after a report about one access. Only a signal or the C library ends it.
     ended = [item for item in crashed if len(item["reports"]) == 1 and item["reports"][0]["occurrences"] == 1 and item["stderr"].rstrip().endswith("==ABORTING")
-             and item["reports"][0]["kind"] in ("out-of-bounds", "use-after-free")]
+             and item["reports"][0]["kind"] in ("out-of-bounds", "use-after-free", "use-after-poison")]
     if ended and not went_on:
         message = "This build ends at its first error, so nothing after it was seen. Build the program with -fsanitize-recover=address."
     else:

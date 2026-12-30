@@ -6,6 +6,7 @@ own, and then nothing of the second fits the servers of the first. Docker knows 
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
 from datetime import datetime, timedelta, timezone
@@ -18,6 +19,14 @@ SECONDS = 45
 FOLDER = "com.docker.compose.project.working_dir"
 # A question to each server that needs all behind it, such as the login of the Ghidra Server.
 QUESTIONS = {"spt-source": "list_repositories", "spt-search": "collection_status", "spt-ghidra": "repositories"}
+
+
+# What Docker says when it cannot give a server its port.
+PORT_TAKEN = re.compile(r"port is already allocated|address already in use|ports are not available", re.IGNORECASE)
+# The last setup keeps here why a server did not start: {server: reason}.
+REASONS = "not-started.json"
+OTHER_PROGRAM = "Another program has its port, so this server does not run. The setup gives it another one."
+CONNECTED = "The connection works, but the server cannot answer: "
 
 
 class Wrong(ValueError):
@@ -84,6 +93,90 @@ def setups():
     return sorted(found.values(), key=lambda setup: setup["made"], reverse=True)
 
 
+def container(folder, server):
+    """What Docker knows of one server of the setup in this folder, or None when it has no container."""
+    service = server.removeprefix("spt-")
+    numbers = containers("--all", "--quiet", "--no-trunc", "--filter", f"label={FOLDER}={folder.resolve()}",
+                         "--filter", f"label=com.docker.compose.service={service}", every=True)
+    if not numbers:
+        return None
+    try:
+        return json.loads(subprocess.run(["docker", "inspect", numbers[0]], capture_output=True, text=True, timeout=SECONDS).stdout)[0]
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+def healthy(told):
+    """True when a container can answer, None when that is not known yet, and False when it does not run or failed its check."""
+    if not told or told["State"]["Status"] not in ("running", "restarting"):
+        return False
+    state = told["State"]
+    if "Health" not in state:
+        return state["Status"] == "running"
+    return {"healthy": True, "unhealthy": False}.get(state["Health"]["Status"])
+
+
+def free(port):
+    """Whether no program of this machine listens on a port."""
+    with socket.socket() as trial:
+        if os.name == "posix":
+            trial.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # One that ended a moment ago does not count.
+        try:
+            trial.bind(("127.0.0.1", port))
+        except (OSError, OverflowError):
+            return False
+    return True
+
+
+def why(folder, server, said=""):
+    """Why a server does not run, from what Docker says about it, or "" when it says nothing."""
+    told = container(folder, server)
+    state = (told or {}).get("State", {})
+    error = said or state.get("Error") or ""
+    if PORT_TAKEN.search(error):
+        return OTHER_PROGRAM
+    if said:
+        return f"Docker says: {said.removeprefix('Error response from daemon: ')[-400:]}"
+    if not state or healthy(told) or healthy(told) is None and state["Status"] == "running" and not told["RestartCount"]:
+        return ""   # Nothing is wrong, or it is only starting.
+    if state.get("OOMKilled"):
+        return "It needed more memory than it may use."
+    if error:
+        return f"Docker says: {error[-400:]}"
+    if state["Status"] == "created":
+        return "Docker made it and never started it."
+    try:
+        log = subprocess.run(["docker", "logs", "--tail", "1", told["Id"]], capture_output=True, text=True, timeout=SECONDS)
+        last = "".join(letter for letter in (log.stdout.strip() or log.stderr.strip())[-300:] if letter.isprintable())
+    except (OSError, subprocess.SubprocessError):
+        last = ""
+    if healthy(told) is None and state["Status"] == "running":
+        what = "It ended before and starts again."
+    elif state["Status"] == "running":
+        what = "It hangs: Docker's check of it gets no answer."
+    else:
+        what = f"It ended with exit code {state['ExitCode']}."
+    return what + (f" Its last line is: “{last}”." if last else "")
+
+
+def reason(folder, server):
+    """Why nothing answers for a server: what Docker says now, or else what the last setup found, or "" when nobody knows."""
+    kept = reasons(folder).get(server, "")
+    if containers() is None:
+        return kept or "Docker does not answer you. If it does not run, start it, and the servers come back with it."
+    told = container(folder, server)
+    return kept if kept and (not told or told["State"]["Status"] == "created") else why(folder, server)
+
+
+def reasons(folder):
+    """What the last setup found wrong: {server: reason}."""
+    try:
+        found = json.loads((folder / REASONS).read_text(encoding="utf-8"))
+        return {str(name): str(reason) for name, reason in found.items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 def users(setup, files):
     """The settings files, of (client, file), with an entry that leads to this setup."""
     found, ports = [], set(setup["ports"].values())
@@ -125,11 +218,19 @@ def pause(setup, on=False):
         raise ValueError(done.stderr.strip())
 
 
-def stop_folder(folder):
-    """Stop what runs of the setup in this folder."""
-    for setup in setups():
-        if setup["folder"].resolve() == folder.resolve():
-            pause(setup)
+def ports_of(told):
+    """The ports of this machine that a running container has."""
+    if not told or told["State"]["Status"] not in ("running", "restarting"):
+        return set()
+    return {int(one[0]["HostPort"]) for one in (told["HostConfig"].get("PortBindings") or {}).values() if one}
+
+
+def stop_on(folder, ports):
+    """Stop the servers of the setup in this folder that have one of these ports. The others go on. Returns their names."""
+    found = {server: told for server in QUESTIONS if ports_of(told := container(folder, server)) & set(ports)}
+    for told in found.values():
+        pause({"containers": [told["Id"]]})
+    return list(found)
 
 
 def stop(setup):
@@ -211,7 +312,7 @@ def tools(command, arguments, server=None):
                                              "SERVER_RESTARTING", "INDEX_DAMAGED"):
                         note = "it is still starting or busy, so no question was answered yet"
                     elif reply.get("isError") or error:
-                        raise Wrong(f"The connection works, but the server cannot answer: {error.get('code', 'ERROR')}: {error.get('message', text[:300])}")
+                        raise Wrong(f"{CONNECTED}{error.get('code', 'ERROR')}: {error.get('message', text[:300])}")
             finally:
                 child.kill()
     except Wrong:

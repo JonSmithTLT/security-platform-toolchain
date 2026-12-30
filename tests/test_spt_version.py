@@ -126,6 +126,10 @@ if args.no_clients:
 print("skills and agents: up to date")
 if os.environ.get("WRAPPER"):
     print("Claude Code: also here, and not set up: /tools/wrapper. If you start one of these, run this again with --claude /tools/wrapper")
+for kind, reason in (("partly", "There is no image."), ("login", "It runs, but gives no right answer.")):
+    if f"{kind} {version}" in broken:
+        (folder / "not-started.json").write_text(json.dumps({"spt-search": reason}))
+        sys.exit(3)
 sys.exit(3 if f"client {version}" in broken else 0)
 """
 FIRST_RUN = """import os, pathlib
@@ -386,7 +390,8 @@ def test_a_stop_during_the_move_leads_back_by_itself(world, place, how):
     world.is_whole(OLD)
 
 
-@pytest.mark.parametrize("broken, reason", [(f"setup {NEW}", "the setup of this version is broken"), (f"health {NEW}", "is not healthy"),
+@pytest.mark.parametrize("broken, reason", [(f"setup {NEW}", "the setup of this version is broken"),
+                                            (f"partly {NEW}", "spt-search: There is no image."), (f"health {NEW}", "is not healthy"),
                                             (f"image {NEW}", "does not run the image of 2.0.0-rc.1"),
                                             (f"example {NEW} build", "An example failed")])
 def test_a_version_that_does_not_work_is_left_by_itself(world, broken, reason):
@@ -406,7 +411,14 @@ def test_a_server_that_answers_wrong_is_left_by_itself(world):
 
 
 def test_a_client_that_is_not_set_up_is_no_reason_to_go_back(world):
+    # What an earlier setup said about a server is not about this one.
+    (world.home / ".config/spt-mcp/not-started.json").write_text('{"spt-search": "There is no image."}')
     assert world.upgrade(BROKEN=f"client {NEW}").returncode == 0
+    world.is_whole(NEW)
+
+
+def test_a_ghidra_server_that_refuses_the_login_is_no_reason_to_go_back(world):
+    assert world.upgrade(BROKEN=f"login {NEW}").returncode == 0
     world.is_whole(NEW)
 
 

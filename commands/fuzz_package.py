@@ -8,8 +8,10 @@ imports it to check a package before it runs the target. Only the standard libra
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
+import mmap
 import os
 import platform
 import re
@@ -18,6 +20,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -47,6 +50,13 @@ PLUGIN = re.compile(r"-fplugin=/opt/spt/afl/(gcc\d+)/")
 VARIANTS = ("plain", "cmplog")
 FOLDERS = ("bin", "lib", *(f"{kind}-{name}" for name in VARIANTS for kind in ("bin", "lib")))
 CMPLOG_MARK = b"__cmplog_ins_hook"  # what AFL++ puts into a program or library whose comparisons it can watch
+# GCC's plugin ends each block that it changes with a store to a variable of the thread, mostly of a constant. It makes calls
+# instead with AFL_GCC_OUT_OF_LINE, which SPT never sets.
+AFL_GCC_BLOCK_RE = re.compile(rb"\x64\x41?(?:\xc7|\x89[\x00-\x03\x06-\x0b\x0e-\x13\x16-\x1b\x1e-\x23\x26-\x2b\x2e-\x33\x36-\x3b\x3e\x3f])")
+# In a large program, other code and numbers look like such a store now and then: about once in a megabyte of code. The plugin
+# leaves one in each few hundred bytes. So a file with fewer than one in this many bytes of code was not compiled for the fuzzer.
+AFL_GCC_BYTES_PER_BLOCK = 100_000
+AFL_DRIVER_MARK = b"AFL_FUZZER_LOOPCOUNT"  # in the help text of AFL++'s driver, which runs a harness without a main() of its own
 SANITIZERS = {b"__asan_init": "address", b"__ubsan_handle_": "undefined", b"__tsan_init": "thread",
               b"__lsan_init": "leak"}
 
@@ -130,6 +140,43 @@ def elf_sections(data: bytes, names: set[str]) -> dict[str, bytes]:
         if label in names and kind != 8:  # SHT_NOBITS has no bytes in the file.
             found[label] = data[start:start + length]
     return found
+
+
+def _code_ranges(data: bytes | mmap.mmap) -> list[tuple[int, int]]:
+    """Where the machine code of a program or library is. Debug information is larger, and any bytes can be in it."""
+    table, = struct.unpack_from("<Q", data, 40)
+    size, number = struct.unpack_from("<HH", data, 58)
+    ranges = []
+    for place in range(table, table + size * number, size or 1):
+        kind, flags, _address, start, length = struct.unpack_from("<IQQQQ", data, place + 4)
+        if kind == 1 and flags & 4:  # its own bytes, and they can run
+            ranges.append((start, start + length))
+    return ranges
+
+
+def gcc_block_count(files: Iterable[Path]) -> int:
+    """About how many blocks of code in these files the fuzzer can see, if afl-gcc-fast built them. 0 if it can't be told, or
+    if it is next to nothing of a file's code."""
+    total = 0
+    for path in files:
+        with contextlib.suppress(OSError, ValueError, struct.error), path.open("rb") as stream, \
+                mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            if data[:4] == b"\x7fELF" and (data.find(b"__afl_area_ptr") >= 0 or data.find(b"__AFL_SHM_ID") >= 0):
+                ranges = _code_ranges(data)
+                count = sum(1 for start, end in ranges for _ in AFL_GCC_BLOCK_RE.finditer(data, start, end))
+                if count * AFL_GCC_BYTES_PER_BLOCK >= sum(end - start for start, end in ranges):
+                    total += count
+    return total
+
+
+def has_afl_driver(files: Iterable[Path]) -> bool:
+    """Whether AFL++'s driver for harnesses is in one of these files."""
+    for path in files:
+        with contextlib.suppress(OSError, ValueError), path.open("rb") as stream, \
+                mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            if data.find(AFL_DRIVER_MARK) >= 0:
+                return True
+    return False
 
 
 def describe(program: Path) -> dict[str, Any]:
@@ -364,6 +411,16 @@ def main(argv: list[str] | None = None) -> int:
           f"sanitizers {', '.join(manifest['sanitizers']) or 'none'}")
     for name, program in manifest.get("variants", {}).items():
         print(f"  {program}: the {name} build, for campaigns on several cores")
+    for name, folder in {"the program": "", **{f"the {name} build": f"-{name}" for name in variants}}.items():
+        # Clang's code looks different, and qa-native learns its size from AFL++.
+        if manifest["instrumentation"] == "afl" and not any("clang" in text for text in manifest["compilers"]):
+            files = [args.output / entry["path"] for entry in manifest["files"] if entry["path"].startswith((f"bin{folder}/", f"lib{folder}/"))]
+            if blocks := gcc_block_count(files):
+                print(f"  the fuzzer can see about {blocks:,} blocks of code in {name}, with its libraries")
+            else:
+                print(f"spt-fuzz-package: WARNING: the fuzzer can see almost no code in {name}. It was linked with afl-gcc-fast, but its code was "
+                      "compiled with another compiler, so a campaign only guesses. A build script that names gcc or /usr/bin/gcc itself "
+                      "takes no notice of CC: look at its compile lines, for example with make V=1 or ninja -v", file=sys.stderr)
     for entry in manifest["files"]:
         if "covered" in entry:
             print(f"  {entry['path']}: {'with' if entry['covered'] else 'without'} AFL++ coverage")

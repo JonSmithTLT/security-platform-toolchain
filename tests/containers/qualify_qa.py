@@ -1329,6 +1329,7 @@ def qualify_few_edges(engine: str, image: str, ws: Path, bin_dir: Path, out_root
         about = f"{name}: {record['exec_count']} runs, {said}"
         require(beat["few_edges"] is large, about)
         require(1 <= said["edges_found"] < 50 and (said["edges_total"] > 400 if large else said["edges_total"] < 50), about)
+        require("runs blind" not in text, about)
         require(("almost nowhere" in text) is large and any("almost nowhere" in item for item in record["limitations"]) is large, about)
         return {"runs": record["exec_count"], "edges": [said["edges_found"], said["edges_total"]]}
 

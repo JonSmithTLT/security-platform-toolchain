@@ -88,7 +88,19 @@ def ask(port, token):
 
 def look(home):
     token, ports = settings(home)
-    return {name: ask(port, token) for name, port in ports.items()}
+    found = {name: ask(port, token) for name, port in ports.items()}
+    for name, health in found.items():
+        problem = health["problem"] or {}
+        if problem.get("code") == "NOT_RUNNING" and (why := live.reason(home, name)):
+            problem["message"] = why
+        elif problem.get("code") in (STARTING[0], "NOT_SPT", "OLDER_SERVER"):
+            # Something answers on the port, or Docker holds it for a server that ends again and again.
+            why = live.why(home, name)
+            if why == live.OTHER_PROGRAM:
+                problem |= {"code": "NOT_SPT", "message": why}
+            elif why:
+                problem["message"] += f" {why}"
+    return found
 
 
 def places(home):
@@ -314,7 +326,7 @@ def main(argv=None):
             else:
                 text = "\n".join([*lines(found), *client_lines(connected)])
                 if (any(any(one["servers"].values()) for one in connected)
-                        or any((health["problem"] or {}).get("code") in ("WRONG_TOKEN", "NOT_RUNNING") for health in found.values())):
+                        or any((health["problem"] or {}).get("code") in ("WRONG_TOKEN", "NOT_RUNNING", "NOT_SPT") for health in found.values())):
                     text += (f"\nTo repair the servers and SPT's own entries, run: {REPAIR}" + ("" if args.home == parser.get_default("home") else f" --home {home}")
                              + "\n    It keeps your settings and the token. --clients-only changes no server. For a client that you start with a wrapper, add --claude or --codex "
                              "and the command that you type."

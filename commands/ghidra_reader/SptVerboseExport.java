@@ -250,6 +250,9 @@ public class SptVerboseExport extends HeadlessScript {
     Object ranMs;
     // A second copy of the program, in which types can go away. Nobody saves it.
     Program copy;
+    // One more, in which unions have no bit fields. Nothing changes it after that, so all lanes read it at the same time.
+    Program wholeUnions;
+    boolean noWholeUnions;
     final ReentrantLock copyLock = new ReentrantLock();
     // The functions for which Ghidra's own size limits were too low in an earlier run.
     final Set<String> large = new HashSet<>();
@@ -757,6 +760,9 @@ public class SptVerboseExport extends HeadlessScript {
                 if (copy != null) {
                     copy.release(this);
                 }
+                if (wholeUnions != null) {
+                    wholeUnions.release(this);
+                }
                 copyLock.unlock();
             }
         }
@@ -875,10 +881,18 @@ public class SptVerboseExport extends HeadlessScript {
             return open;
         }
 
+        // For functions that use bit fields of unions. Starting one takes a quarter of a second, and a program can have thousands.
+        DecompInterface ofWholeUnions;
+
         /** The next item gets a new decompiler. The process of this one may hang or be gone. */
         void closeDecompiler() {
-            DecompInterface old = decompiler;
+            close(decompiler);
             decompiler = null;
+            close(ofWholeUnions);
+            ofWholeUnions = null;
+        }
+
+        static void close(DecompInterface old) {
             if (old != null) {
                 try {
                     old.dispose();
@@ -1431,13 +1445,17 @@ public class SptVerboseExport extends HeadlessScript {
                         () -> second("larger_limits", stage.lane.decompiler(true), f, stage, monitor));
                 keep(stage, r, best, tried, result.getErrorMessage(), LOST);
             }
+            if (best.c == null && result.getErrorMessage() != null && result.getErrorMessage().contains("may not be a bitfield")) {
+                best = better(best, "whole_union_fields", stage, monitor, tried, () -> withWholeUnionFields(f, stage, monitor));
+                keep(stage, r, best, tried, result.getErrorMessage(), LOST);
+            }
             if (best.c == null && best.high == null) {
                 // The syntax tree makes the reply larger. Without it, a very large function may still have its C.
                 best = better(best, null, stage, monitor, tried, () -> {
                     DecompInterface plain = stage.lane.decompiler(stage.lane.forLarge);
                     plain.toggleSyntaxTree(false);
                     try {
-                        return second(tried.isEmpty() ? null : "larger_limits", plain, f, stage, monitor);
+                        return second(tried.contains("larger_limits") ? "larger_limits" : null, plain, f, stage, monitor);
                     } finally {
                         plain.toggleSyntaxTree(true);
                     }
@@ -1753,7 +1771,7 @@ public class SptVerboseExport extends HeadlessScript {
                 stage.late = true;
                 return null;
             }
-            Function same = copy.getFunctionManager().getFunctionAt(inCopy(f.getEntryPoint()));
+            Function same = copy.getFunctionManager().getFunctionAt(in(copy, f.getEntryPoint()));
             if (same == null) {
                 return null;
             }
@@ -1782,8 +1800,105 @@ public class SptVerboseExport extends HeadlessScript {
         }
     }
 
-    Address inCopy(Address address) {
-        return copy.getAddressFactory().getAddress(address.toString(true));
+    /**
+     * Ghidra tells its decompiler that a bit field of a union is a type of its own, and then can't read a pointer to one. So
+     * no function that takes the address of such a field, or reads it by a pointer, gets a result. Whole numbers of the same
+     * size and sign give the same C, but it can name another field of the union that has the same place.
+     */
+    Second withWholeUnionFields(Function f, Stage stage, TaskMonitor monitor) throws Exception {
+        if (!copyLock.tryLock(secondsLeft(stage), TimeUnit.SECONDS)) {
+            stage.late = true;
+            return null;
+        }
+        try {
+            if (wholeUnions == null && !noWholeUnions) {
+                try {
+                    wholeUnions = openWholeUnions();
+                } catch (IllegalStateException fault) {
+                    // It would be the same for the next function. Too little memory for a moment would not.
+                    noWholeUnions = true;
+                    throw fault;
+                }
+            }
+        } finally {
+            copyLock.unlock();
+        }
+        if (wholeUnions == null) {
+            return null;
+        }
+        if (secondsLeft(stage) < 1) {
+            stage.late = true;
+            return null;
+        }
+        Function same = wholeUnions.getFunctionManager().getFunctionAt(in(wholeUnions, f.getEntryPoint()));
+        if (same == null) {
+            return null;
+        }
+        if (!stage.lane.forLarge && f.getBody().getNumAddresses() * Ahead.MB_PER_KIB / 1024 <= Ahead.KEPT_MB / 2) {
+            // What it keeps after a function of this size is little, so it can stay open beside the lane's own one.
+            if (stage.lane.ofWholeUnions == null) {
+                stage.lane.ofWholeUnions = openDecompiler(wholeUnions, false, false);
+            }
+            return second("whole_union_fields", stage.lane.ofWholeUnions, same, stage, monitor);
+        }
+        DecompInterface decompiler = another(stage, wholeUnions, false);
+        try {
+            return second("whole_union_fields", decompiler, same, stage, monitor);
+        } finally {
+            decompiler.dispose();
+        }
+    }
+
+    Program openWholeUnions() throws Exception {
+        // Not with the monitor of the item, as for the other copy.
+        Program opened = openCopy(TaskMonitor.DUMMY);
+        int change = opened.startTransaction("unions");
+        boolean done = false;
+        try {
+            List<Union> unions = new ArrayList<>();
+            for (Iterator<DataType> all = opened.getDataTypeManager().getAllDataTypes(); all.hasNext();) {
+                if (all.next() instanceof Union union && Arrays.stream(union.getDefinedComponents()).anyMatch(DataTypeComponent::isBitFieldComponent)) {
+                    unions.add(union);
+                }
+            }
+            unions.forEach(SptVerboseExport::wholeFields);
+            done = true;
+            return opened;
+        } finally {
+            opened.endTransaction(change, done);
+            if (!done) {
+                opened.release(this);
+            }
+        }
+    }
+
+    static void wholeFields(Union union) {
+        int size = union.getLength();
+        int alignment = union.getAlignment();
+        // A smaller union, or one with another alignment, would move the fields of the structs around it.
+        union.setExplicitMinimumAlignment(alignment);
+        for (DataTypeComponent c : union.getDefinedComponents()) {
+            if (c.isBitFieldComponent()) {
+                int at = c.getOrdinal();
+                DataType whole = c.getDataType() instanceof BitFieldDataType field
+                        && field.getPrimitiveBaseDataType() instanceof AbstractIntegerDataType number && number.isSigned()
+                        ? AbstractIntegerDataType.getSignedDataType(c.getLength(), union.getDataTypeManager())
+                        : AbstractIntegerDataType.getUnsignedDataType(c.getLength(), union.getDataTypeManager());
+                String name = c.getFieldName();
+                union.delete(at);
+                union.insert(at, whole, -1, name, null);
+            }
+        }
+        if (union.getLength() < size) {
+            union.add(Undefined.getUndefinedDataType(size));
+        }
+        if (union.getLength() != size || union.getAlignment() != alignment) {
+            throw new IllegalStateException("the union " + union.getPathName() + " would get another size");
+        }
+    }
+
+    static Address in(Program program, Address address) {
+        return program.getAddressFactory().getAddress(address.toString(true));
     }
 
     /** The saved program once more, with the functions that SptFindFunctions.java added to the first one. */
@@ -2909,6 +3024,10 @@ public class SptVerboseExport extends HeadlessScript {
 
     /** Return what a function does with memory. A fault in this part does not lose the rest of the record. */
     Map<String, Object> memory(HighFunction high, TaskMonitor monitor) throws CancelledException {
+        if (!high.getPcodeOps().hasNext()) {
+            // The try without the syntax tree still has an object for it, with nothing inside.
+            return Map.of("status", "no_syntax_tree", "accesses", List.of(), "addresses", List.of());
+        }
         try {
             return new Memory(high, monitor).record();
         } catch (RuntimeException fault) {

@@ -1025,7 +1025,7 @@ def start_servers(servers):
     for name, choice in servers.get("clients", {}).items():
         command += [f"--{name}", choice]
     # It prints its steps for Windows only in WSL. Here they come at the end, where they are not scrolled away.
-    run(*command, env={name: value for name, value in os.environ.items() if name != "WSL_DISTRO_NAME"})
+    run(*command, env={name: value for name, value in os.environ.items() if name != "WSL_DISTRO_NAME"} | {"SPT_SETTINGS_REPEATED": "1"})
 
 
 def windows_steps():
@@ -1151,10 +1151,10 @@ def set_up(chosen, pack, packed, lost, load, build, data, servers, ask_for_work)
                 problems.append(f"The servers for agents were not started, because Docker cannot use {servers['projects']}. "
                                 f"{problem}\n{why_refused(Path(servers['projects']))}")
                 return problems
-            # The servers can run although a client in this Linux is not set up. Windows can use them then.
-            servers["started"] = getattr(exc, "code", None) == server_setup().CLIENTS_FAILED
-            problems.append("The servers for agents run, but Claude Code or Codex is not completely set up here. The reason "
-                            "is above." if servers["started"] else "The servers for agents are not set up. The reason is above.")
+            # A server can run although another one, or a client in this Linux, does not work. Windows can use it then.
+            servers["started"] = getattr(exc, "code", None) == server_setup().PARTLY
+            problems.append("Not every server for agents works, or Claude Code or Codex is not completely set up here. The lines above say "
+                            "which and why." if servers["started"] else "The servers for agents are not set up. The reason is above.")
     return problems
 
 

@@ -56,7 +56,7 @@ arguments, umask and environment are its own, with these additions:
 - **`HOME`** is created if needed. The image sets `/tmp/spt`. A `HOME` that this user
   cannot write to, such as a host path passed with `-e`, is replaced by a new directory
   below `/tmp`, with a note on standard error. Mount a directory and set `HOME` to keep a cache.
-- **`USER` and `LOGNAME`** are set if missing: to the account name if the image has one, otherwise to `uid<number>`.
+- **`USER` and `LOGNAME`** are set if missing, to [the name of your user ID](#the-name-of-your-user).
 
 Before it starts the command, the entrypoint checks the launch. It stops with
 **exit code 78** and one line that names the fix when:
@@ -75,20 +75,20 @@ that belongs to somebody else is accepted.
 Exit code 127 means that the command, or the program in its
 `#!` line, was not found, and 126 that it cannot be executed. Any other code comes from the command or the engine.
 
-### Tools that need an account name
+### The name of your user
 
-An ID without an entry in `/etc/passwd` is enough for compilers, CMake, CTest, Make and `git` reading a repository.
-Measured with such an ID:
+You run the image with your own user ID, which it doesn't know. It gives that ID the name `uid<number>` and each of its
+groups `gid<number>`, such as `uid1000` and `gid1000`. So `whoami`, `id`, `ssh`, `ssh-keygen` and Python's
+`pwd.getpwuid()` work, without a setting and also in an image that you make from this one. The home directory of the
+name is `HOME`, and `ssh` looks for `.ssh` there.
 
-| Tool | Without an entry |
-|---|---|
-| Python `getpass.getuser()`, `os.path.expanduser("~")` | work, through `LOGNAME` and `HOME` |
-| `git status`, `git describe`, `git commit` with a name and email set | work |
-| `git commit`, `git tag -a` without a name and email | fail. Set `user.name` and `user.email`. An account entry does not help. |
-| `whoami`, Python `pwd.getpwuid()` and `Path.owner()` | fail |
-| `ssh`, `ssh-keygen` | fail with `No user exists for uid` |
+- The names are only for the IDs of the running process. A file of another unknown user still shows its number.
+- `git commit` and `git tag -a` need `user.name` and `user.email`, whatever the name of the user is.
+- A program that was linked statically doesn't see the names.
+- `tar` writes them into an archive, where these names were empty before.
 
-For the last two rows, mount a list of accounts read-only. Podman with `keep-id` adds the entry itself.
+If something needs your real name, mount a list of accounts read-only. An entry in it comes first. Podman with `keep-id`
+adds one itself.
 
 ```bash
 accounts=$(mktemp)
@@ -98,7 +98,7 @@ chmod 0644 "$accounts"
 # Add to the run: -v "$accounts:/etc/passwd:ro"
 ```
 
-`ssh` looks for `.ssh` in the directory of this entry, not in `HOME`. Never make `/etc/passwd` writable: `su` in
+`ssh` then looks for `.ssh` in the directory of this entry, not in `HOME`. Never make `/etc/passwd` writable: `su` in
 the image is setuid root and would accept a new root account.
 
 ## Record compile_commands.json
