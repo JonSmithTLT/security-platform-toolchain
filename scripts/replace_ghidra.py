@@ -398,10 +398,14 @@ def lead(image, server=USED):
     if not (home / ".env").is_file() or "ghidra" not in check_up.settings(home).get("COMPOSE_PROFILES", ""):
         return None
     try:
-        check_up.run_setup(home, "--no-clients", "--ghidra-image", server, name="Restart spt-ghidra")
+        said = check_up.run_setup(home, "--no-clients", "--ghidra-image", server, name="Restart spt-ghidra")
         check_up.settled(home)
     except check_up.Failed as exc:
         raise Problem(f"spt-ghidra did not start with it.\n{exc}") from None
+    # The setup leaves a container that it cannot replace, and that one would answer below.
+    runs = check_up.containers(home).get("spt-ghidra")
+    if runs and runs[1] != check_up.first_run.image_id(server):
+        raise Problem(f"spt-ghidra still runs with the image of before.\n{said or ''}".rstrip())
     with ui.Progress("Ask spt-ghidra") as work:
         problem = check_up.question(home, "spt-ghidra")
     work.result(not problem or problem[0] == "STARTING", problem[0] if problem else "")

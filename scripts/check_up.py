@@ -355,7 +355,8 @@ def quietly(name, *command, asks=False):
             except BaseException:
                 # It must not go on while things are put back. Docker finishes the one step that it is at.
                 # A second Ctrl+C must not end this wait, or it writes after that.
-                former = {number: signal.signal(number, signal.SIG_IGN) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+                former = {number: signal.signal(number, signal.SIG_IGN) for number in (signal.SIGINT, signal.SIGTERM)}
+                former[signal.SIGHUP] = signal.signal(signal.SIGHUP, ui.closed)
                 child.terminate()
                 try:
                     child.wait(30)
@@ -767,6 +768,10 @@ def better(before, after, repair):
     if any(now.get(name, 0) == 2 and was.get(name, 2) < 2 for name in SERVICES):
         return False
     wanted = {line.about for line in before if repair.key in [one.key for one in repairs(line)] and line.role in RANK}
+    if repair.key == "connect" and now.get("spt-ghidra") == 2:
+        return False
+    if repair.key == "stop" and any(now.get(name) == 2 for name in wanted):
+        return False   # The servers of the other setup worked, so half of these is less than before.
     return not wanted or any(now.get(name, 0) < was[name] for name in wanted)
 
 

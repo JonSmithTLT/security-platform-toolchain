@@ -289,6 +289,10 @@ def test_an_image_gets_its_name_back(servers, docker):
     ({"spt-source": "bad", "spt-search": "good"}, {"spt-source": "good", "spt-search": "bad"}, "servers", False),
     ({"images": "warn", "spt-search": "good"}, {"images": "good", "spt-search": "bad"}, "images", False),
     ({"images": "warn", "spt-search": "warn"}, {"images": "good", "spt-search": "bad"}, "images", False),
+    ({"spt-source": "good"}, {"spt-source": "good", "spt-ghidra": "bad"}, "connect", False),
+    ({"spt-source": "good"}, {"spt-source": "good", "spt-ghidra": "good", "Codex": "bad"}, "connect", True),
+    ({"spt-source": "bad", "spt-search": "bad"}, {"spt-source": "good", "spt-search": "bad"}, "stop", False),
+    ({"spt-source": "bad", "spt-search": "bad"}, {"spt-source": "good", "spt-search": "good"}, "stop", True),
     ({"spt-source": "bad"}, {"spt-source": "good", "Codex": "bad"}, "servers", True),   # Seen for the first time.
 ])
 def test_better_means_better(before, after, key, better):
@@ -367,6 +371,22 @@ else:
         pass
     (file.parent / "end").write_text(str(menu.leaving))
 """
+
+
+def test_a_server_that_kept_its_old_image_is_no_success(servers, docker, monkeypatch):
+    """The setup ends with 3 then, because the server of before goes on and answers."""
+    monkeypatch.setattr(replace_ghidra, "docker", lambda *_: subprocess.CompletedProcess([], 0, "", ""))
+    for name, value in {"run_setup": lambda *_, **__: "It still runs as an earlier setup started it.", "settled": lambda home: None,
+                        "question": lambda *_: None}.items():
+        monkeypatch.setattr(check_up, name, value)
+    monkeypatch.setattr(check_up.spt_version, "follow_quietly", lambda: None)
+    monkeypatch.setattr(check_up.first_run, "servers_home", lambda: servers[0])
+    monkeypatch.setattr(check_up.first_run, "image_id", lambda image: "new")
+    monkeypatch.setattr(check_up, "containers", lambda home: {"spt-ghidra": ("running", "new", "1")})
+    assert replace_ghidra.lead("one") is None
+    monkeypatch.setattr(check_up, "containers", lambda home: {"spt-ghidra": ("running", "old", "1")})
+    with pytest.raises(replace_ghidra.Problem, match="still runs with the image of before"):
+        replace_ghidra.lead("one")
 
 
 @pytest.mark.parametrize("number", [signal.SIGHUP, signal.SIGTERM])
