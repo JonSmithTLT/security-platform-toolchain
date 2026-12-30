@@ -85,7 +85,7 @@ def test_a_killed_import_of_a_program_goes_on_and_nobody_sees_half_of_it(tmp_pat
     other = tmp_path / "other/index.sqlite"
     other.parent.mkdir()
     search_index.add(other, folder)
-    assert state(index) == state(other) and search_index.whole(index)
+    assert state(index) == state(other) and search_index.fault(index) is None
 
 
 def test_an_export_that_changes_during_its_import_is_right_in_the_end(tmp_path, saves):
@@ -225,7 +225,7 @@ def test_a_doubt_about_a_good_index_changes_nothing(tmp_path):
 
 
 def test_opening_evidence_does_not_walk_all_records(tmp_path):
-    """On a slow drive that took over a minute and stopped the server for everybody."""
+    """It would take over a minute on a slow drive."""
     index = tmp_path / "index.sqlite"
     search_index.add(index, export(tmp_path / "station", [pump(number) for number in range(50)]))
     asked = []
@@ -479,3 +479,80 @@ sys.exit(search_http.main(["--serve", "--port", "0", "--exports", {str(tmp_path 
 """
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=40)
     assert done.returncode == 1 and "INDEX_FULL" in done.stderr
+
+
+def test_a_file_without_tables_is_filled_again(tmp_path):
+    """A power cut can leave one on a network drive."""
+    index = tmp_path / "index.sqlite"
+    export(tmp_path / "exports/station")
+    search_jobs.scan(index, tmp_path / "exports")
+    index.write_bytes(b"")
+    search_index.doubt(index, "stopped")
+    search_jobs.examine(index)
+    search_jobs.settle(index)
+    search_jobs.scan(index, tmp_path / "exports")
+    search_jobs.work(index, tmp_path / "exports")
+    assert search_index.doubted(index) is None and len(search_index.collections(index)) == 1
+
+
+def test_who_takes_out_half_a_program_ends_its_import(tmp_path, saves, monkeypatch):
+    index, folder = tmp_path / "index.sqlite", export(tmp_path / "one", [pump(number) for number in range(1000)])
+    real, dropped = search_index.time.sleep, []
+
+    def drop(seconds):
+        if not dropped:
+            dropped.append(True)
+            # It has begun to take the program out and lets others write in between.
+            with search_index.opened(index, write=True) as db, search_index.transaction(db):
+                search_index._own(db, db.execute("SELECT id FROM program").fetchone()[0])
+                db.execute("DELETE FROM record WHERE id < 20")
+        real(0)
+    monkeypatch.setattr(search_index.time, "sleep", drop)
+    with pytest.raises(search_index.Problem) as problem:
+        search_index.add(index, folder)
+    assert problem.value.code == "SOURCE_CHANGED" and search_index.collections(index) == []
+
+
+@pytest.mark.parametrize("where", ["before", "during"])
+def test_a_machine_that_was_away_too_long_ends_its_server(tmp_path, quick, monkeypatch, where):
+    guard, now, ended = index_owner.Guard(tmp_path), [0], []
+    monkeypatch.setattr(index_owner, "_clock", lambda: now[0])
+    monkeypatch.setattr(index_owner, "_read", lambda path: now.__setitem__(0, 100) if where == "before" else {"name": guard._name})
+    monkeypatch.setattr(guard, "_mark", lambda: ended.append("mark") or now.__setitem__(0, 100))
+    guard.on_end = lambda: ended.append("indexer")
+
+    class Left(BaseException):
+        pass
+
+    def leave(code):
+        ended.append(code)
+        raise Left
+    monkeypatch.setattr(index_owner.os, "_exit", leave)
+    guard.state = "mine"
+    with pytest.raises(Left):
+        guard._keep()
+    assert ended == (["indexer", 1] if where == "before" else ["mark", "indexer", 1])
+
+
+@pytest.mark.parametrize("half", [False, True])
+def test_ranking_does_not_read_the_text_of_each_hit(tmp_path, half):
+    """With millions of records, a common word would otherwise read gigabytes."""
+    index = tmp_path / "index.sqlite"
+    search_index.add(index, export(tmp_path / "one", [pump(number) for number in range(20)]))
+    asked = []
+    with_facts = search_index.search(index, "return pump")
+    with sqlite3.connect(index) as db:      # Something half finished is hidden, which goes another way.
+        if half:
+            db.execute("INSERT INTO program (name, type, created, manifest, details) VALUES ('half', 'program', '', '', '{}')")
+    with search_index.opened(index) as db:
+        search_index.seen(db)
+        for row in db.execute(f"EXPLAIN QUERY PLAN SELECT r.kind, r.address FROM {search_index._with_records(db)} WHERE words MATCH 'pump' AND r.program = 1"):
+            asked.append(row[3])
+    assert any("COVERING INDEX record_facts" in row for row in asked)
+    # An index from before gives the same answers, and gets it from the server.
+    with sqlite3.connect(index) as db:
+        db.execute("DROP INDEX record_facts")
+    assert search_index.search(index, "return pump")["hits"] == with_facts["hits"] and with_facts["hits"]
+    search_index.prepare(index)
+    with sqlite3.connect(index) as db:
+        assert db.execute("SELECT 1 FROM sqlite_master WHERE name = 'record_facts'").fetchone()

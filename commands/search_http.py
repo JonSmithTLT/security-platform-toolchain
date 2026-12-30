@@ -557,14 +557,19 @@ def main(argv=None):
                 server_state.log("error", f"The server cannot start: {exc.code if isinstance(exc, Problem) else server_state.failure(exc)}. It tries again.", "failure")
                 os._exit(1)     # As without a network drive: Docker starts it again.
 
+        def stop_indexer():
+            if indexer is not None:
+                indexer.stop()
+
         if guard:
+            guard.on_end = stop_indexer
             threading.Thread(target=begin_apart, daemon=True).start()
         else:
             begin()
         service = Service(args.index, exports, lambda: indexer is not None and indexer.running(), args.projects, args.documents,
                           lambda: indexer is not None and indexer.frozen(), run, guard)
         state = server_state.State("spt-search", details=service.details)
-        state.stopping += [run.ended, *([lambda: indexer is not None and indexer.stop(), guard.leave] if guard else [])]
+        state.stopping += [run.ended, *([stop_indexer, guard.leave] if guard else [])]
         mcp_http.run(build(service, state), state=state, routes=service.routes(), token_file=args.token_file, port=args.port,
                      healthy=service.queue.healthy)
     except (OSError, ValueError, Problem) as exc:

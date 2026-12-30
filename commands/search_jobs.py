@@ -583,12 +583,12 @@ def examine(index):
         return
     began = time.monotonic()
     server_state.log("warn", "The index is checked, because " + ("the machine stopped suddenly." if why == "stopped" else "an answer found it damaged."), "index_check")
-    if search_index.whole(index):
+    if not (said := search_index.fault(index)):
         server_state.log("info", f"The index is whole. The check took {server_state.seconds_text(time.monotonic() - began)}.", "index_check")
     else:
         Path(index).with_name("looked").unlink(missing_ok=True)
         name = search_index.put_away(index)
-        server_state.log("error", "The index is damaged. A new one is made now from the exports, repositories and documents. The old one stays beside it as "
+        server_state.log("error", f"The index is damaged ({said}). A new one is made now from the exports, repositories and documents. The old one stays beside it as "
                                   f"{name} until you delete it. Programs whose export is gone are only in that one.", "index_damaged")
         settle(index)       # The new one has another identity, so the list of imports begins again too.
         Path(index).with_name("made-again").write_text(_now(), encoding="ascii")
@@ -618,6 +618,7 @@ def watch(index, root, pause=PAUSE, projects=None, documents=None, parent=None):
         try:
             examine(index)
             settle(index)
+            search_index.prepare(index)
             lost = []
             try:
                 lost += look(index, projects, documents)

@@ -148,6 +148,7 @@ CREATE TABLE term (hash INTEGER NOT NULL, record INTEGER NOT NULL, PRIMARY KEY (
 CREATE INDEX record_name ON record (folded, program, kind);
 CREATE INDEX record_address ON record (address);
 CREATE INDEX record_digest ON record (digest);
+CREATE INDEX record_facts ON record (id, program, kind, address, file);
 CREATE TABLE span (record INTEGER NOT NULL, first TEXT NOT NULL, last TEXT NOT NULL);
 CREATE INDEX span_record ON span (record);
 CREATE INDEX span_first ON span (first, last, record);
@@ -328,26 +329,33 @@ def doubted(path):
     return (why or "damaged") if file in ("", str(_file_of(path))) else None
 
 
-def whole(path):
-    """Read the whole index and return whether nothing is wrong with it. This takes minutes for a large one."""
+def fault(path):
+    """Read the whole index and return what is wrong with it, or None. This takes minutes for a large one."""
     db = None
     try:
         db = sqlite3.connect(path, timeout=WRITE_SECONDS, isolation_level=None)
-        if db.execute("PRAGMA integrity_check(1)").fetchone()[0] != "ok":
-            return False
-        for table in ("words", "unread"):
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone():
-                db.execute(f"INSERT INTO {table} ({table}) VALUES ('integrity-check')")
+        if (said := db.execute("PRAGMA integrity_check(1)").fetchone()[0]) != "ok":
+            return said
+        # A stop can leave a file without any table. The next one who writes to it makes them.
+        tables = {name for name, in db.execute("SELECT name FROM sqlite_master")}
+        if "unread" in tables:
+            db.execute("INSERT INTO unread (unread) VALUES ('integrity-check')")
+        if "words" in tables:
+            # The check of SQLite 3.26 itself calls every table without content damaged, so this reads all of its terms instead.
+            db.execute("CREATE VIRTUAL TABLE temp.terms USING fts5vocab(main, words, row)")
+            db.execute("SELECT sum(doc), sum(cnt) FROM temp.terms").fetchone()
+            if db.execute("SELECT count(*) FROM words_docsize").fetchone() != db.execute("SELECT count(*) FROM record").fetchone():
+                return "The words of some records are missing"
         # SQLite does not know what a record says.
-        for body, in db.execute("SELECT body FROM record"):
+        for body, in db.execute("SELECT body FROM record") if "record" in tables else ():
             zlib.decompress(body)
-        return True
+        return None
     except zlib.error:
-        return False
+        return "The text of a record cannot be read"
     except sqlite3.DatabaseError as exc:
         if isinstance(exc, sqlite3.OperationalError) and not any(words in str(exc) for words in DAMAGE):
             raise broken(path, exc) from exc     # Such as a lock or a drive that is away. That says nothing about the index.
-        return False
+        return str(exc)
     finally:
         if db is not None:
             db.close()
@@ -367,6 +375,24 @@ def put_away(path):
 
 _held = {}
 _holding = threading.Lock()
+
+
+# To rank its hits, a search needs these of each one. In the table they lie beside the text, so a common word would read gigabytes.
+FACTS = "CREATE INDEX IF NOT EXISTS record_facts ON record (id, program, kind, address, file)"
+
+
+def _with_records(db):
+    """The words with their records, for a FROM. An index from before has the facts only when prepare() is done."""
+    if db.execute("SELECT 1 FROM main.sqlite_master WHERE name = 'record_facts'").fetchone() is None:
+        return "words JOIN record r ON r.id = words.rowid"
+    hides = db.execute("SELECT 1 FROM temp.sqlite_master WHERE name = 'facts'").fetchone()       # See seen().
+    return f"words CROSS JOIN {'facts r' if hides else 'record r INDEXED BY record_facts'} ON r.id = words.rowid"
+
+
+def prepare(path):
+    """Give an index from before what makes a search quick. That takes minutes for a large one, and searches go on meanwhile."""
+    with opened(path, write=True) as db:
+        db.execute(FACTS)
 
 
 def warm(path):
@@ -531,13 +557,17 @@ class _Saver:
 def _begin(db, details):
     """The number of a program that is new, or of which an import was cut off. From here on it belongs to this import: another one that still
     works on it ends when it looks the next time."""
-    old, mine = db.execute("SELECT id FROM program WHERE name = ?", (details["collection"],)).fetchone(), f"import {secrets.token_hex(8)}"
-    if old:
-        db.execute(f"UPDATE program SET created = ? WHERE id = ? AND NOT {WHOLE}", (mine, old[0]))
-        return old[0]
-    return db.execute(
-        "INSERT INTO program (name, type, created, manifest, details) VALUES (?, ?, ?, '', ?)",
-        (details["collection"], details["type"], mine, json.dumps({**details, "records": {}, "check": UNFINISHED}))).lastrowid
+    old = db.execute("SELECT id FROM program WHERE name = ?", (details["collection"],)).fetchone()
+    number = old[0] if old else db.execute(
+        "INSERT INTO program (name, type, created, manifest, details) VALUES (?, ?, '', '', ?)",
+        (details["collection"], details["type"], json.dumps({**details, "records": {}, "check": UNFINISHED}))).lastrowid
+    _own(db, number)
+    return number
+
+
+def _own(db, program):
+    """Take over a program that is not whole. _Saver sees by this mark that somebody else has it now."""
+    db.execute(f"UPDATE program SET created = ? WHERE id = ? AND NOT {WHOLE}", (f"import {secrets.token_hex(8)}", program))
 
 
 def drop_unfinished(path, wanted=()):
@@ -547,6 +577,7 @@ def drop_unfinished(path, wanted=()):
         for program, name in rows:
             if name not in wanted:
                 with transaction(db):
+                    _own(db, program)
                     _take_out(db, program, _Saver(db, program, True, _nothing))
 
 
@@ -1196,7 +1227,10 @@ def seen(db, versions=()):
                 f"ELSE NOT EXISTS (SELECT 1 FROM main.hides WHERE version IN {these} AND file = {file}) END")
 
     rest = "".join(f" AND +r.program != {number}" for number in halves)
-    db.execute(f"CREATE TEMP VIEW record AS SELECT * FROM main.record r WHERE {'(r.file IS NULL OR ' + visible('r.file') + ')' if others else 'true'}{rest}")
+    shows = f"WHERE {'(r.file IS NULL OR ' + visible('r.file') + ')' if others else 'true'}{rest}"
+    db.execute(f"CREATE TEMP VIEW record AS SELECT * FROM main.record r {shows}")
+    if db.execute("SELECT 1 FROM main.sqlite_master WHERE name = 'record_facts'").fetchone():
+        db.execute(f"CREATE TEMP VIEW facts AS SELECT r.id, r.program, r.kind, r.address FROM main.record r INDEXED BY record_facts {shows}")
     shown = "CASE id " + " ".join(f"WHEN {base} THEN '" + details.replace("'", "''") + "'" for _, base, details in mine) + " ELSE details END" if mine else "details"
     db.execute("CREATE TEMP VIEW program AS SELECT id, name, type, revision, created, manifest, "
                f"{shown} AS details FROM main.program WHERE type != '{VERSION_TYPE}' AND {WHOLE}")
@@ -1397,7 +1431,7 @@ def _in_unread(db, terms, program, found, lost):
 
 def _has_none(db, expression, field, where, values):
     """Whether no record has this word."""
-    return db.execute(f"SELECT 1 FROM words JOIN record r ON r.id = words.rowid WHERE words MATCH ?{where} LIMIT 1",
+    return db.execute(f"SELECT 1 FROM {_with_records(db)} WHERE words MATCH ?{where} LIMIT 1",
                       (f"{{{field}}} : ({expression})" if field else expression, *values)).fetchone() is None
 
 
@@ -1407,7 +1441,7 @@ def _nearly(db, terms, field, where, values):
     for left, (text, expression, _) in enumerate(terms):
         others = " AND ".join(row[1] for place, row in enumerate(terms) if place != left)
         asked = f"({others}) NOT {expression}"
-        count, = db.execute(f"SELECT count(*) FROM (SELECT 1 FROM words JOIN record r ON r.id = words.rowid WHERE words MATCH ?{where} LIMIT ?)",
+        count, = db.execute(f"SELECT count(*) FROM (SELECT 1 FROM {_with_records(db)} WHERE words MATCH ?{where} LIMIT ?)",
                             (f"{{{field}}} : ({asked})" if field else asked, *values, MAX_NAMES)).fetchone()
         if count:
             found.append({"word": text, "records": count})
@@ -1509,7 +1543,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
             more = db.execute(
                 "SELECT id, side FROM (SELECT id, score, row_number() OVER (PARTITION BY side ORDER BY score, id) AS place, side FROM ("
                 f"SELECT r.id AS id, {SIDE} AS side, bm25(words, {', '.join(map(str, WEIGHTS))}) * {IMPORTANCE} AS score "
-                f"FROM words JOIN record r ON r.id = words.rowid WHERE words MATCH ?{where} "
+                f"FROM {_with_records(db)} WHERE words MATCH ?{where} "
                 "AND r.id NOT IN (SELECT value FROM json_each(?)))) WHERE place <= ? ORDER BY place, score, id",
                 (expression, *values, json.dumps(list(named)), most)).fetchall()
             # The names of each side come before its other hits, and the sides take turns.

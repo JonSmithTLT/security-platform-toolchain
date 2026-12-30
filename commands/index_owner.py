@@ -94,7 +94,7 @@ class Run:
             self.restarted = {"at": server_state.now(), "calls": len(hangs), "tools": tools, "reason": (
                 f"{len(hangs)} call{'s' * (len(hangs) != 1)} of {' and '.join(tools)} did not end" if hangs else
                 "the machine was started again or stopped suddenly" if self.other_boot else
-                "it ended suddenly, for example because the memory ran out or it was killed")}
+                "it ended suddenly, for example because the memory ran out, its drive was away or it was killed")}
             self._hung = {row.get("question") for row in hangs} - {None}
             server_state.log("warn", f"The server before this one did not stop as it should: {self.restarted['reason']}.", "restarted")
         self._write({})
@@ -153,6 +153,7 @@ class Guard:
     def __init__(self, folder):
         self._file, self._name, self._beat = Path(folder) / "in-use.json", secrets.token_hex(8), 0
         self.state = "checking"
+        self.on_end = lambda: None      # ends what else writes to the index
 
     def _mark(self):
         self._beat += 1
@@ -212,13 +213,21 @@ class Guard:
                 if now and now.get("name") != self._name and now.get("boot") != boot():
                     # This machine slept, and another one took over. Nothing here may write any more.
                     server_state.log("error", "Another machine took over this index. This server ends.", "index_in_use")
-                    os._exit(1)
-                self._mark()
-                if _clock() - good > DEAD_SECONDS:
-                    # The drive or this machine was away for so long that another machine may have taken over in that time.
-                    server_state.log("error", "The drive of this index did not answer for over a minute. This server ends and starts again.", "index_in_use")
-                    os._exit(1)
+                    self._end()
+                for late in (False, True):
+                    if late:
+                        self._mark()
+                    if _clock() - good > DEAD_SECONDS:
+                        # The drive or this machine was away for so long that another machine may have taken over in that time.
+                        server_state.log("error", "The drive of this index did not answer for over a minute. This server ends and starts again.", "index_in_use")
+                        self._end(BEAT_SECONDS + SETTLE_SECONDS if late else 0)
                 good = _clock()
+
+    def _end(self, wait=0):
+        """End this server. The other machine needs up to one beat to see a mark that came too late for this one."""
+        self.on_end()
+        time.sleep(wait)
+        os._exit(1)
 
     def leave(self):
         """The server stops, so another machine can use the index at once."""

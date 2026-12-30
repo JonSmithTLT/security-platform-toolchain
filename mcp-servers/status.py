@@ -243,7 +243,7 @@ def facts(name, health):
         if last := more.get("last_restart"):
             yield f"It was started again at {last['at']}, because {last['reason']}"
         if more.get("index_made_again"):
-            yield f"The index was damaged, and a new one was begun at {more['index_made_again']}. The old one is damaged-index.sqlite in the folder of the index"
+            yield f"The index was damaged, and a new one was begun at {more['index_made_again']}. The old one stays in the folder of the index, in a file whose name begins with damaged"
     if name == "spt-ghidra" and "ghidra_server" in more:
         server = more["ghidra_server"]
         if server["signed_in"]:
