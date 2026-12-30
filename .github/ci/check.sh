@@ -62,7 +62,8 @@ code() {
     tool pyrefly \
         'https://github.com/facebook/pyrefly/releases/download/1.5.3/pyrefly-linux-x86_64.tar.gz' \
         '249cd42414923d4bf3df7db7f2f1d6bb7b2fd4d101389a1bf50844b10bd21f4f' 'pyrefly'
-    python3 .github/ci/check_code.py
+    # It needs Python 3.11 or newer.
+    "$(command -v python3.12 || command -v python3)" .github/ci/check_code.py
 }
 
 case ${1:-} in

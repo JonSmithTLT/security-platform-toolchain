@@ -57,7 +57,7 @@ def commands(empty):
         "pyrefly": ["pyrefly", "check", "--only", "bad-unpacking", "--error", "bad-unpacking", "--preset", "default",
                     "--check-unannotated-defs=true", "--infer-return-types", "checked", "--python-version", "3.12", "--python-platform", "linux",
                     "--skip-interpreter-query", *(word for folder in roots for word in ("--search-path", folder)),
-                    "--output-format", "min-text", "--summary", "none", "--"],
+                    "--output-format", "min-text", "--summary=none", "--"],
         # Rocky's cp is GNU's, so SC2336 says nothing here.
         "shellcheck": ["shellcheck", "--norc", "--severity=warning", "--exclude=SC2336", "--format=gcc", "--"],
     }
@@ -65,8 +65,10 @@ def commands(empty):
 
 def run(tool, command, files):
     """The findings of a tool in these files, as (path, line, rule, text)."""
+    # Settings of this machine, such as for colors, would change what comes out.
+    environment = {name: value for name, value in os.environ.items() if not name.startswith(("RUFF_", "TY_", "PYREFLY_", "SHELLCHECK_", "FORCE_COLOR", "CLICOLOR"))}
     try:
-        done = subprocess.run([*command, *files], cwd=ROOT, capture_output=True, text=True, check=False)
+        done = subprocess.run([*command, *files], cwd=ROOT, env=environment, capture_output=True, text=True, check=False)
     except OSError as error:
         raise Failed(f"{tool} could not start: {error}") from error
     if done.returncode not in (0, 1):

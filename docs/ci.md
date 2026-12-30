@@ -457,7 +457,7 @@ It takes about two minutes and finds most of what would otherwise turn a check r
 
 The rest of this section runs each check by itself.
 
-Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools, keep them in `~/.cache/spt-checks` and verify each one at every use. The third command needs no Python.
+Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools, keep them in `~/.cache/spt-checks` and verify each one at every use. The first two commands need Python 3.11 or newer, and the third needs none.
 
 The first command checks [the Python and shell code](#python-and-shell-code) and takes about ten seconds, so it also suits the time while you work.
 `analyze` does the same and then checks the workflows and Dockerfiles.
