@@ -578,6 +578,31 @@ def test_a_folder_whose_drive_is_missing_is_said_and_not_made(tmp_path, monkeypa
     assert check_up.folder_away() == folder
 
 
+def test_a_drive_that_gives_an_error_is_missing_too(servers, tmp_path, monkeypatch):
+    def stale(path):
+        raise OSError(116, "Stale file handle")
+    folder = tmp_path / "drive"
+    monkeypatch.setattr(check_up.first_run, "FOLDER", folder)
+    monkeypatch.setattr(check_up.first_run.spt_folder, "NOTE", servers[0] / "token")
+    monkeypatch.setattr(check_up.first_run, "docker_problem", lambda: None)
+    (servers[0] / ".env").write_text(ENV + f"SPT_PROJECTS='{folder}'\n")
+    monkeypatch.setattr(check_up.Path, "is_dir", stale)
+    assert ["Stale file handle" in line.text for line in check_up.look()] == [True]
+    assert "Stale file handle" in next(check_up.server_lines(servers[0])).text
+
+
+def test_nothing_in_the_menu_makes_the_folder_while_its_drive_is_missing(monkeypatch):
+    done = []
+    monkeypatch.setattr(menu.ui, "choose", lambda *_: None if done else 0)
+    monkeypatch.setattr(menu, "home_items", lambda: [("Add a job", "", lambda: done.append("made"))])
+    monkeypatch.setattr(menu, "everything_ok", lambda: done.append("check"))
+    monkeypatch.setattr(menu.State, "look", lambda self: None)
+    for away, does in ((Path("/drive"), "check"), (None, "made")):
+        done.clear()
+        monkeypatch.setattr(check_up, "folder_away", lambda away=away: away)
+        assert menu.menu() == 0 and done == [does]
+
+
 def test_a_folder_of_the_servers_whose_drive_is_missing(servers, tmp_path, monkeypatch):
     drive, own = tmp_path / "drive", tmp_path / "spt-data"
     monkeypatch.setattr(check_up.first_run, "FOLDER", own)
@@ -587,8 +612,11 @@ def test_a_folder_of_the_servers_whose_drive_is_missing(servers, tmp_path, monke
     lines = [line for line in check_up.server_lines(servers[0]) if line.role == "bad"]
     assert [line.code for line in lines[:2]] == ["FOLDER_AWAY"] * 2 and str(drive / "code") in lines[0].text
     told = {line.about: line for line in lines[2:]}
-    assert told["spt-source"].repair is None and "when that folder is there" in told["spt-source"].text
+    assert told["spt-source"].repair is None and "has to be there first" in told["spt-source"].text
+    (drive / "code").mkdir(parents=True)
+    told = {line.about: line for line in check_up.server_lines(servers[0]) if line.role == "bad"}
+    assert keys(told["spt-source"]) == ["servers"] and not told["spt-search"].repair   # Only the search reads the documents.
     for path in values.values():
-        path.mkdir(parents=True)
+        path.mkdir(parents=True, exist_ok=True)
     assert not check_up.folders_away(servers[0])
     assert all(line.repair for line in check_up.server_lines(servers[0]) if line.role == "bad")

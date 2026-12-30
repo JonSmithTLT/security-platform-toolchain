@@ -154,7 +154,8 @@ def menu():
         if chosen is None or leaving:
             return 128 + leaving if leaving else 0
         try:
-            items[chosen][2]()
+            # The others would make an empty folder where a drive is missing.
+            (everything_ok if check_up.folder_away() else items[chosen][2])()
         except STOPPED:
             print()
         except Exception as exc:  # Nothing that goes wrong in one part may end the menu.

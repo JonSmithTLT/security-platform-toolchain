@@ -137,7 +137,7 @@ def look(whole=True):
         return
     if folder := folder_away():
         # The next check would make an empty folder there, in which all looks well.
-        yield Line("bad", f"SPT's folder, {folder}, is not there. {NOT_CONNECTED}", code="FOLDER_AWAY")
+        yield Line("bad", f"SPT's folder, {folder}, {absent(folder) or 'has no settings of the servers'}. {NOT_CONNECTED}", code="FOLDER_AWAY")
         return
     version = first_run.output("docker", "info", "--format", "{{.ServerVersion}}")
     images = here()
@@ -159,19 +159,31 @@ NOT_CONNECTED = ("If it is on a network drive or a second disk, connect that, an
                  "If you moved or deleted it, choose a folder with: spt init --work FOLDER")
 
 
+MISSING = "is not there"
+
+
+def absent(folder):
+    """Why a folder cannot be used, or None. A network drive that lost its server gives an error and not a missing folder."""
+    try:
+        return None if folder.is_dir() else MISSING
+    except OSError as exc:
+        return f"cannot be opened ({exc.strerror})"
+
+
 def folder_away():
     """The folder that SPT was told to use, or that has its servers, when it is not there."""
     folder, servers = first_run.FOLDER, first_run.SERVERS
-    if servers.is_symlink() and not servers.exists():
+    if servers.is_symlink() and absent(servers):
         return folder
-    return folder if not folder.exists() and (folder.is_symlink() or first_run.spt_folder.NOTE.is_file()) else None
+    why = absent(folder)
+    return folder if why and (why != MISSING or folder.is_symlink() or first_run.spt_folder.NOTE.is_file()) else None
 
 
 def folders_away(home):
     """{what it is for: path} of the folders that the servers read and that are not there. The setup makes only SPT's own again."""
     values = settings(home)
     found = {what: Path(values[key]) for what, key in (("projects", "SPT_PROJECTS"), ("exports", "SPT_EXPORTS"), ("documents", "SPT_DOCUMENTS")) if values.get(key)}
-    return {what: path for what, path in found.items() if not path.is_dir() and (what == "projects" or path != first_run.FOLDER / what)}
+    return {what: path for what, path in found.items() if absent(path) and (what == "projects" or path != first_run.FOLDER / what)}
 
 
 def folder_line(version, images):
@@ -222,8 +234,8 @@ def server_lines(home):
         return
     away = folders_away(home)
     for what, path in away.items():
-        yield Line("bad", f"The servers' folder for {what}, {path}, is not there. If its network drive or disk is missing, connect that, and then "
-                   "look again. SPT makes no empty one in its place", code="FOLDER_AWAY")
+        yield Line("bad", f"The servers' folder for {what}, {path}, {absent(path)}. If its network drive or disk is missing, connect that, and then "
+                   f"look again. SPT makes no empty one in its place. If you moved it: {sys.executable} {ROOT / 'mcp-servers/setup.py'} --{what} FOLDER", code="FOLDER_AWAY")
     found, running = status.look(home), containers(home)
     fine = [name for name, health in found.items() if health["state"] in status.GOOD]
     with ThreadPoolExecutor() as pool:
@@ -233,8 +245,8 @@ def server_lines(home):
                 yield from answered(home, name, health, asked[name].result(), running.get(name))
             else:
                 told = silent(home, name, health["problem"] or {}, ports[name], running.get(name))
-                if away and name != "spt-ghidra":
-                    told.repair, told.text = None, f"{told.text}. It can start when that folder is there"
+                if any(name in setup.READ_BY[what] for what in away) and [one.key for one in repairs(told)] == ["servers"]:
+                    told.repair, told.text = None, f"{told.text}. Its folder has to be there first"
                 yield told
     if "spt-ghidra" not in ports and first_run.image_id(first_run.tag("ghidra-reader")):
         yield Line("dim", "No Ghidra Server is connected. If you have one, agents can read the programs on it", login_again(home, connect=True), "NO_GHIDRA")
