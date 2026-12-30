@@ -78,6 +78,25 @@ run left-out-by-list 0 '.component_count >= 1 and .not_scanned_count == 2 and [.
     -v "$unreadable:/mnt:ro" -e TARGET_REPO=/mnt
 printf 'requirements.txt\nlocked\nbroken.jar\n' > "$unreadable/.spt-scan-exclude"
 run nothing-left 20 '.reason | test("leaves out everything")' -v "$unreadable:/mnt:ro" -e TARGET_REPO=/mnt
+# Syft does not open the first. In the second it looks for the .jar only.
+unopened="$work/unopened"
+mkdir "$unopened"
+cp "$work/target/requirements.txt" "$unopened/"
+python3 -I - "$unopened" << 'PY'
+import io, sys, zipfile
+jar = io.BytesIO()
+with zipfile.ZipFile(jar, "w") as archive:
+    archive.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nImplementation-Title: sample-lib\nImplementation-Version: 1.0\n")
+for name, inside, data in (("tool.whl", "tool.py", b""), ("jars.zip", "sample-lib.jar", jar.getvalue())):
+    with zipfile.ZipFile(f"{sys.argv[1]}/{name}", "w") as archive:
+        archive.writestr(inside, data)
+PY
+for format in cyclonedx-json syft-json; do
+    run "unopened-$format" 30 '[.gaps[] | select(.code == "ARCHIVE_NOT_OPENED") | .at] == [["jars.zip", "tool.whl"]]' \
+        -v "$unopened:/mnt:ro" -e TARGET_REPO=/mnt -e "SBOM_FORMAT=$format" -e SYFT_SELECT_CATALOGERS=-file
+done
+jq -e 'any(.components[]; .name == "sample-lib") and all(.components[]; .name != "/tool.whl")' \
+    "$work/out/unopened-cyclonedx-json/sbom/sbom.cyclonedx.json" > /dev/null || fail "unopened: the list is wrong"
 run empty 20 '.reason | test("target folder is empty")' -e TARGET_REPO=/mnt
 # Offline, an image name cannot be read. The job must say so and leave no list.
 run no-such-target 20 '.reason | test("^syft failed")' -e TARGET_REPO=registry.invalid/none:1

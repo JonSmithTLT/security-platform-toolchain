@@ -559,8 +559,13 @@ def test_a_package_file_that_nobody_understood_is_not_clean(scan):
         rows = (scan.out / "results/image-scanner/not-scanned.jsonl").read_text(encoding="utf-8").splitlines()
         assert [json.loads(row)["path"] for row in rows] == ["lib/cut.jar"]
         # What Grype reads, and no settings of the target or for Syft alone.
-        settings = "CHECK_FOR_APP_UPDATE=false FROM=docker PLATFORM=linux/arm64 SCOPE=all-layers SOURCE_IMAGE_DEFAULT_PULL_SOURCE=podman "
+        settings = "CHECK_FOR_APP_UPDATE=false FILE_METADATA_DIGESTS= FILE_METADATA_SELECTION=all FROM=docker PLATFORM=linux/arm64 SCOPE=all-layers SOURCE_IMAGE_DEFAULT_PULL_SOURCE=podman "
         assert len(scan.syft) == 1 and scan.syft[0].startswith(f"syft|{{}}|{settings}|{scan.target} --config ")
+
+
+def test_an_archive_that_grype_does_not_open_is_not_clean(scan):
+    proc, job, _, _ = scan(FAKE_FILES=json.dumps({"files": [{"location": {"path": "/lib/tool.whl"}, "metadata": {"type": "RegularFile"}}]}))
+    assert proc.returncode == 30 and [(gap["code"], gap["at"]) for gap in job["gaps"]] == [("ARCHIVE_NOT_OPENED", ["lib/tool.whl"])]
 
 
 @pytest.mark.parametrize("env", [{"FAKE_SYFT_RC": "1"}, {"FAKE_FILES": "not JSON"}])
