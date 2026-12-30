@@ -1,5 +1,6 @@
 # tests
 
+`make check` runs what fits in about two minutes, and is meant for before a push.
 `make test` runs everything here that needs no image. First install the
 packages of `.github/ci/requirements.txt`, as [CI checks](../docs/ci.md#reproduce-locally)
 shows. It takes several minutes. One file runs alone with

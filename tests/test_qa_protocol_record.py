@@ -2593,8 +2593,15 @@ def test_a_closed_terminal_leaves_no_target_running(command):
     text = TARGET.replace("import socketserver, sys", "import os, pathlib, socketserver, sys")
     (command.base / "target.py").write_text(text.replace("\nServer(", f"\npathlib.Path({str(pid)!r}).write_text(str(os.getpid()))\nServer(", 1))
     _press_ctrl_c(command, "closed", pid, after=1, close=True)
-    deadline = time.monotonic() + 10
-    while (target := Path(f"/proc/{pid.read_text()}/stat")).exists() and target.read_text().rpartition(")")[2].split()[0] != "Z":
+    target, deadline = Path(f"/proc/{pid.read_text()}/stat"), time.monotonic() + 10
+
+    def running():
+        try:
+            return target.read_text().rpartition(")")[2].split()[0] != "Z"
+        except (FileNotFoundError, ProcessLookupError):  # The second when it ends while this reads.
+            return False
+
+    while running():
         assert time.monotonic() < deadline, "the target is still running"
         time.sleep(0.05)
 

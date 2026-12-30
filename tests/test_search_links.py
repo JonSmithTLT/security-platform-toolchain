@@ -3,6 +3,7 @@
 import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 
@@ -312,12 +313,15 @@ def test_one_odd_file_does_not_keep_out_the_others(world, monkeypatch):
 
     def records(path, raw, **options):
         if path == "slow.md":
+            # Its limit is set. Only here it is cut short: another file must not reach a short one on a busy machine.
+            left = signal.getitimer(signal.ITIMER_PROF)[0]
+            assert 0 < left < search_index.FILE_SECONDS + 1  # The system rounds it up.
+            signal.setitimer(signal.ITIMER_PROF, 0.2)
             while True:
                 pass
         return real(path, raw, **options)
 
     monkeypatch.setattr(search_index.search_text, "records", records)
-    monkeypatch.setattr(search_index, "FILE_SECONDS", 3)
     (world.documents / "slow.md").write_text("# Slow\n")
     (world.documents / "many.md").write_text("# a\n" * 30_000)
     (world.documents / "z.md").write_text("# Zebra\n")
