@@ -451,7 +451,8 @@ def freeze(checkout, deadline):
         fine, others = fitting(paths, first)
         end = min(deadline, time.monotonic() + SETTLE)
         new = secrets
-        while True:
+        # Without edits nothing was read that has to belong to one moment. Looking twice would double the wait on a network drive.
+        while paths or gone or new:
             # First what is gone: a folder can have become a file or a link.
             tell(("update-index", "--force-remove", "-z", "--stdin"), gone + new)
             tell(("update-index", "--add", "--remove", "-z", "--stdin"), fine)
