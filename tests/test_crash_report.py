@@ -1321,6 +1321,64 @@ def test_compare_crashes(earlier, now, expected, why):
     assert comparison == expected and why in reason
 
 
+# From a harness that GCC 8 and AFL++'s driver built, with an invented program: it reads as many bytes as the input claims. Addresses changed.
+PAST_INPUT = """==15==ERROR: AddressSanitizer: use-after-poison on address 0x7fc1326ff806 at pc 0x000000403bf9 bp 0x7fff6bab0dd0 sp 0x7fff6bab0dc0
+READ of size 1 at 0x7fc1326ff806 thread T0
+    #0 0x400040 in sum_items /w/values.c:5
+    #1 0x400044 in read_record /w/values.c:9
+    #2 0x400400 in LLVMFuzzerTestOneInput /w/harness.c:4
+    #3 0x400404 in ExecuteFilesOnyByOne (/w/harness+0x400404)
+    #4 0x400440 in LLVMFuzzerRunDriver (/w/harness+0x400440)
+    #5 0x400444 in main (/w/harness+0x400444)
+
+0x7fc1326ff806 is located 6 bytes inside of 1048576-byte region [0x7fc1326ff800,0x7fc1327ff800)
+allocated by thread T0 here:
+    #0 0x700000000000 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x404040 in ExecuteFilesOnyByOne (/w/harness+0x404040)
+
+SUMMARY: AddressSanitizer: use-after-poison /w/values.c:5 in sum_items
+"""
+
+
+def test_guarded_memory_is_not_freed_memory():
+    report = crash_report.parse_log(PAST_INPUT.encode())
+    event, = report["events"]
+    assert (event["kind"], event["crash_type"], event["access"]) == ("use-after-poison", "use-after-poison", "read")
+    finding, = crash_report.log_findings(report, "a.log")
+    assert finding["rule_id"] == "crash-use-after-poison"
+    assert "in sum_items, read_record at /w/values.c:5. The memory is the input" in finding["message"]
+    # Memory of the program itself: the log does not say why it was marked.
+    for own in (PAST_INPUT.replace("in ExecuteFilesOnyByOne (/w/harness+0x404040)", "in new_pool /w/pool.c:3"), PAST_INPUT.partition("\n0x7f")[0] + "\n"):
+        finding, = crash_report.log_findings(crash_report.parse_log(own.encode()), "a.log")
+        assert "A memory pool can mark its freed memory in the same way." in finding["message"] and "The memory is the input" not in finding["message"]
+    # Memory that really was freed, and the stack after a return or a block, keep their kind and their key.
+    for words in ("heap-use-after-free", "stack-use-after-return", "stack-use-after-scope"):
+        event, = crash_report.parse_log(PAST_INPUT.replace("use-after-poison", words).encode())["events"]
+        assert event["kind"] == "use-after-free"
+        assert event["crash_key"] == _named("use-after-free", "sum_items", "read_record")
+
+
+def test_a_baseline_from_before_that_kind_existed_still_fits():
+    now = _run(PAST_INPUT.encode())
+    stack = ("sum_items", "read_record")
+    assert now["crash_key"] == _named("use-after-poison", *stack)
+    old = _named("use-after-free", *stack)
+    assert crash_report.compare_runs({"crash_key": old}, now) == ("same", "")
+    assert crash_report.compare_runs({"crash_key": old, "reports": [{"fatal": True, "crash_key": old}]}, now) == ("same", "")
+    # A first error that every run prints does not matter.
+    start = _named("uninitialized", "start")
+
+    def run(*keys: dict) -> dict:
+        return {"crash_key": keys[0], "reports": [{"fatal": False, "crash_key": key} for key in keys]}
+
+    assert crash_report.compare_runs(run(start, old), run(start, now["crash_key"])) == ("same", "")
+    # Not in other functions, not for another kind, and not the other way round: freed memory never had that name.
+    assert crash_report.compare_runs({"crash_key": _named("use-after-free", "sum_items")}, now)[0] == "changed"
+    assert crash_report.compare_runs({"crash_key": _named("bad-free", *stack)}, now)[0] == "changed"
+    assert crash_report.compare_runs(now, {"crash_key": old})[0] == "changed"
+    assert crash_report.compare_runs({"crash_key": None}, now)[0] == "not_comparable"
+
+
 def test_the_output_of_a_run_is_read_whole(tmp_path, monkeypatch):
     log = tmp_path / "run.log"
     error = b"/a.c:%d:2: runtime error: signed integer overflow: 1 + 2\n"

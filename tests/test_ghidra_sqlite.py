@@ -119,6 +119,18 @@ def saved(tmp_path):
     return file
 
 
+def test_temporary_tables_get_memory_too(tmp_path, monkeypatch):
+    """SQLite gives them 2 MB, apart from the memory of the file. A table that does not fit was then read again and again."""
+    seen, build = [], ghidra_sqlite._build
+
+    def spy(db, *rest):
+        seen.append([db.execute(f"PRAGMA {name}.cache_size").fetchone()[0] for name in ("main", "temp")])
+        return build(db, *rest)
+    monkeypatch.setattr(ghidra_sqlite, "_build", spy)
+    ghidra_sqlite.save(tmp_path / "file", export(tmp_path / "export"))
+    assert seen == [[-200000, -200000]]
+
+
 def test_the_json_written_back_is_the_export_byte_for_byte(saved, tmp_path):
     ghidra_sqlite.write_json(saved, tmp_path / "back")
     assert files(tmp_path / "back") == files(tmp_path / "export")

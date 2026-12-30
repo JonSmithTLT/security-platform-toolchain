@@ -27,7 +27,7 @@ if [[ $1 == send ]]; then
     stage="$work/stage"
     for file in Makefile requirements/frontend/package{,-lock,-lock-1.0}.json images/frontend-node-toolchain/Dockerfile \
                 images/frontend-browser/{Dockerfile,check.cjs} \
-                images/tools-base/{Dockerfile,Dockerfile.node,requirements.txt} schemas/*.schema.json \
+                images/tools-base/{Dockerfile,Dockerfile.node,own-name.c,requirements.txt} schemas/*.schema.json \
                 common/{spt-packages.sh,entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
                 commands/{answer,job_answers}.py \
                 data-bundles/fetch/fetch-frontend-npm-cache.sh; do

@@ -349,6 +349,35 @@ def test_a_branch_in_a_worktree_has_the_edits_there(projects, tmp_path, place):
     assert reply["status"] == answer.EMPTY and reply["data"]["source"]["uncommitted"] == 0 and not reply["gaps"], reply
 
 
+def looks(monkeypatch):
+    """The Git commands that look at every file of a checkout, as they run."""
+    seen, real = [], source_git._git
+
+    def spy(directory, env, args, *rest, **options):
+        if args[0] == "status":
+            seen.append(args)
+        return real(directory, env, args, *rest, **options)
+    monkeypatch.setattr(source_git, "_git", spy)
+    return seen
+
+
+def test_a_question_looks_at_every_file_no_more_than_it_has_to(projects, monkeypatch):
+    """On a network drive, each look at every file takes seconds in a large project."""
+    seen = looks(monkeypatch)
+    assert found(ask(projects, "search_source", query="helper")) and len(seen) == 1
+    seen.clear()
+    (projects / "demo/a.c").write_text("int edited;\n")
+    assert found(ask(projects, "search_source", query="edited")) == [("a.c", 1)] and len(seen) == 2
+
+
+@pytest.mark.parametrize("tool, wrong", [("search_source", {"query": "x", "regex": True}), ("search_source", {}), ("trace_source", {"function": "x", "deep": True}),
+                                         ("source_history", {"at": "a.c:1", "deep": True})])
+def test_a_call_with_wrong_arguments_looks_at_no_file(projects, monkeypatch, tool, wrong):
+    seen = looks(monkeypatch)
+    reply = ask(projects, tool, **wrong)
+    assert reply["error"]["code"] == "INVALID_ARGUMENTS" and not seen, reply
+
+
 def test_when_the_edits_cannot_be_read_the_answer_says_so(projects, monkeypatch):
     def changing(*_):
         raise source_version.Changing

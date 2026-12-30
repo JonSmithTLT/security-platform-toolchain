@@ -8,7 +8,8 @@ failure and the first functions of the program on the crash stack. It holds no a
 number, so it stays the same when the program is loaded elsewhere, built in another folder or edited above
 the bug. Equal keys are a hint that two crashes may be the same bug. They are never proof.
 
-Any change to a rule or a list below changes keys. It needs a new KEY_VERSION.
+Any change to a rule or a list below changes keys. It needs a new KEY_VERSION. The one exception is POISONED, a kind split
+off from use-after-free: all other keys stayed, and compare_runs() knows its earlier name.
 
     python3 crash_report.py LOG [--binary FILE] [--job-id ID] [--copy FILE] [--exit-code N]    the report as JSON
     python3 crash_report.py --hash JSON                                        the old hashes of such a report
@@ -119,6 +120,17 @@ SANITIZERS = set(TOOLS.values()) - {"libfuzzer"}
 # A program that asks for a huge amount of memory at once, for example because an input holds a huge length.
 HUGE_ALLOCATION = "huge-allocation"
 
+# Memory that the program itself, or the driver of a fuzz harness, told AddressSanitizer to guard: often the end of the
+# input, and sometimes freed memory of the program's own pool. SPT 1.0 called it use-after-free.
+POISONED = "use-after-poison"
+POISONED_HINT = ("Something in the program marked this memory as not to be used. AFL++'s driver for harnesses does so right behind each "
+                 "input, so this is often an access past the end of the input, in the harness or in the code that it calls. A memory "
+                 "pool can mark its freed memory in the same way")
+PAST_INPUT_HINT = ("The memory is the input that AFL++'s driver for harnesses gave to the harness, so this is an access past the end of the "
+                   "input. The harness may have given the code a wrong size, or the code that it calls goes too far")
+# The function of AFL++'s driver that keeps the input of a replay. (Its name has this spelling.)
+_DRIVER_INPUT = "ExecuteFilesOnyByOne"
+
 # A program that has used up its memory in small pieces also ends at a request, but not because of the size of that one.
 OUT_OF_MEMORY, SMALL_REQUEST = "out-of-memory", 16 << 20
 OUT_OF_MEMORY_RE = re.compile(r"^(?:out of memory: allocator is trying|allocator is terminating the process)")
@@ -130,6 +142,7 @@ KINDS = tuple(
         (r"^call to function ", "function-type"),  # first: the function's name follows
         (r"(?:heap|stack|global)-buffer-(?:over|under)flow|container-overflow|intra-object-overflow", "out-of-bounds"),
         (r"with insufficient space for an object", "out-of-bounds"),
+        (r"use-after-poison", POISONED),
         (r"use-after-", "use-after-free"),
         (r"double-free|attempting free|bad-free|alloc-dealloc-mismatch|new-delete-type-mismatch", "bad-free"),
         (r"Invalid free|Mismatched (?:new/delete|free)", "bad-free"),
@@ -1265,7 +1278,7 @@ def _why_after(old: Event, event: Event) -> str:
         return "same_block"
     if event.site and event.site == old.site:
         return "same_line"
-    wrote = old.access == "write" and kind_of(old.text) in ("out-of-bounds", "use-after-free")
+    wrote = old.access == "write" and kind_of(old.text) in ("out-of-bounds", "use-after-free", POISONED)
     kind = kind_of(event.text)
     # ASan calls some broken pointers null too. Nothing tells them from a real null, so they are left alone.
     broken = (kind == "bad-access" and not event.null) or kind == "bad-free" or (
@@ -1887,6 +1900,23 @@ def listed_report(event: dict[str, Any]) -> dict[str, Any]:
     return {name: event[name] for name in (*names, "log") if name in event}
 
 
+def _with_new_name(earlier: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
+    """An earlier run, with the keys that this run has under the name POISONED.
+
+    SPT 1.0 wrote use-after-free for them. A result does not say which SPT wrote it. For one input that fails in the same
+    functions, the old name is far more likely than another bug, and "same" never makes a bug look fixed."""
+    poisoned = [key for run in (now, *(now.get("reports") or [])) if (key := run.get("crash_key")) and key["kind"] == POISONED and key["value"]]
+
+    def renamed(key: dict[str, Any] | None) -> dict[str, Any] | None:
+        old = key and key.get("value") and key.get("kind") == "use-after-free"
+        return next((new for new in poisoned if all(new[name] == key.get(name) for name in ("version", "basis", "build", "stacks"))), key) if old else key
+
+    if not poisoned:
+        return earlier
+    return {**earlier, "crash_key": renamed(earlier["crash_key"]),
+            "reports": [{**report, "crash_key": renamed(report["crash_key"])} for report in earlier.get("reports") or []]}
+
+
 def compare_runs(earlier: dict[str, Any], now: dict[str, Any]) -> tuple[str, str]:
     """("same", "changed" or "not_comparable", why) for two runs of one input that crashed.
 
@@ -1894,6 +1924,7 @@ def compare_runs(earlier: dict[str, Any], now: dict[str, Any]) -> tuple[str, str
     known. If no report ended a run, crash_key is the one of its first report. That can be a harmless error which every
     run prints, so all reports are compared then.
     """
+    earlier = _with_new_name(earlier, now)
     found = compare_crashes(earlier["crash_key"], now["crash_key"])
     if any(not (run["crash_key"] or {}).get("value") for run in (earlier, now)):
         return found
@@ -2011,6 +2042,13 @@ def huge_request(report: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _is_driver_input(report: dict[str, Any], event: dict[str, Any]) -> bool:
+    """Whether the log says that AFL++'s driver allocated the memory of this report."""
+    stack = report["frames"][event["frame_start"]: event["frame_start"] + event["frame_count"]]
+    starts = [number for number, line in enumerate(stack) if FRAME_ZERO_RE.match(line)]
+    return len(starts) == 2 and any(read_frame(line).name == _DRIVER_INPUT for line in stack[starts[1]:][1:2])
+
+
 def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_input: str = "") -> list[dict[str, Any]]:
     """A finding for each report of a log. A UBSan report about the line of the fatal one is part of that crash.
 
@@ -2035,6 +2073,8 @@ def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_in
         if place:
             text += f" at {place['file']}:{place.get('line_start', '?')}"
         text += "." if event["fatal"] else ". The log does not show that this ended the program."
+        if event["kind"] == POISONED:
+            text += f" {PAST_INPUT_HINT if _is_driver_input(report, event) else POISONED_HINT}."
         if key["value"] is None:
             text += f" It has no crash key: {key['reason']}."
             if key["suggestion"] and not key["stacks"]:

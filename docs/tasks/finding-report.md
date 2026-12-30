@@ -29,7 +29,8 @@ Two 0–3 scales, kept apart:
   time; execution reaching address zero is 1 — a null call, or a code pointer
   overwritten with zeros; a deep repeating stack is 1 — likely recursion, but
   confirm the frames do not grow; a buffer overflow flagged as a **read** is 2 —
-  only the first error, a replay must rule out a later write.
+  only the first error, a replay must rule out a later write; a read of memory
+  that the program itself had [marked as not to be used](crash-key.md#memory-that-the-program-guards) is 2, and a write 3.
 
   What stays **certain (computed)** rests on a measurement, not on reading a crash:
   a buffer overflow the sanitizer names as a **write** is 3, and a huge allocation

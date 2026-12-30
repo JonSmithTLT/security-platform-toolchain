@@ -135,6 +135,33 @@ async def check(name, url, token, work, everything, restart):
         print("SKIP Docker restart: give --restart-docker to check it")
 
 
+def one_fails(home, documents, port):
+    """A server that cannot start leaves the other one alone, which goes on without a restart."""
+    def started(server):
+        return live.container(home, server)["State"]["StartedAt"]
+
+    def away():
+        subprocess.run(["docker", "compose", "--project-directory", str(home), "rm", "--stop", "--force", "search"], check=True, capture_output=True)
+
+    def again():
+        return subprocess.run([sys.executable, str(ROOT / "mcp-servers/setup.py"), "--home", str(home), "--no-clients"], capture_output=True, text=True)
+
+    before = started("spt-source")
+    away()
+    with socket.create_server(("127.0.0.1", port + 2), reuse_port=False) as other:
+        done = again()
+        assert done.returncode == 0 and f"http://127.0.0.1:{port + 12}/mcp" in done.stdout and other.getsockname()[1] == port + 2, done
+    print("PASS taken port: another program keeps its port, and the server has the next free one")
+    away()
+    documents.rename(documents.with_name("away"))
+    done = again()
+    assert done.returncode == 3 and f"spt-search: NOT working: There is no folder {documents}" in done.stderr and f":{port}/mcp" in done.stdout, done
+    documents.with_name("away").rename(documents)
+    done = again()
+    assert done.returncode == 0 and started("spt-source") == before, done
+    print("PASS one server fails: it is named with the reason, the other one goes on, and the next setup repairs it")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
@@ -252,6 +279,7 @@ def main():
         found = asyncio.run(http("/v1/evidence", {"evidence": hit["evidence"]}))
         assert found["source"]["snapshot"] == snapshot and "/* later */" in json.dumps(found), found
         print("PASS SQLite file alone: indexed, and the evidence names its export")
+        one_fails(home, documents, args.port)
     except BaseException:
         subprocess.run([*compose, "logs", "--tail", "40"], check=False)
         raise
