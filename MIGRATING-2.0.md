@@ -44,6 +44,8 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `/v1/health` and `server_status` | `spt.server-health/1`, the fields at the top | `spt.server-health/2`, the same fields in `data`, and `details_problem` |
 | `spt servers --json` | The servers by name | The servers by name in `data.servers`, and what each client of this machine has in `data.clients` |
 | Entries of the servers in Claude Code and Codex | The address, and in Codex a copy of the token | A program that finds both. The setup replaces its old entries. The address and the token work as before, for sites and clients of your own |
+| `setup.py` when one server cannot start | No server was left running, and the exit code was 1 | The others go on, the setup says [which one does not work and why](docs/tasks/mcp-servers.md#one-server-does-not-start), and the exit code is 3. It is 1 only when none runs |
+| `setup.py` when another program has a port | It stopped | It takes a free port and says so, unless you gave the port in that command. A site or a script that has the old address needs the new one |
 | `setup.py` without `--ghidra`, a port or a folder that the last setup had | It went back to the default, and removed `spt-ghidra` | It keeps what the last setup had. `--no-ghidra` removes the server |
 | `spt replace-ghidra --json` | `image`, `ghidra` and `parts` at the top, and `error` as a text | The same in `data`. `status` is `partial` if a part does not work, and `error` has a code |
 | A request that a server refuses, such as one without the token | `{"error": "text"}` | The seven keys, with a code such as `WRONG_TOKEN` |

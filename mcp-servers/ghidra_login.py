@@ -189,6 +189,8 @@ def sign_in(image, volume, user, network):
             return [row["repository"] for row in reply["data"]["rows"]]
         code = reply["error"]["code"]
     except (ValueError, KeyError, TypeError):
+        if done.stdout.startswith('{"schema": "spt.tool-result/'):   # How SPT 1.0 answered.
+            raise Failure(f"The image {image} is older than this checkout. Build it or load it again.") from None
         raise Failure(f"The reader did not start: {done.stderr.strip()[-400:]}") from None
     raise Refused(code)
 
