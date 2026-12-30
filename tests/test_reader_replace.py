@@ -248,7 +248,20 @@ if words[:2] == ["image", "inspect"]:
     known = images.get(words[-1]); end(0 if known else 1, "sha256:" + str(known), "" if known else "No such image")
 if words[:2] == ["image", "rm"]: end(0 if images.pop(words[-1], None) else 1)
 if words[0] == "tag": images[words[2]] = images[words[1]]; end(0)
-if words[0] == "rm": end(0)
+if words[0] == "rm":
+    if "spt-ghidra-check-" in words[-1]: (home / "cleaning").touch(); time.sleep(plan.get("slow_rm", 0))
+    end(0)
+if words[0] == "ps": end(0, "left-over\\n")
+if words[0] == "info": end(0)
+if words[:2] == ["volume", "inspect"]: end(0, words[-1]) if "login" in plan else end(1)
+if "--entrypoint=/bin/cat" in words: end(0, plan["login"]) if words[-1].endswith("server.json") else end(1)
+if words[-1] == "repositories":
+    # What is typed or piped for the command itself must not end up here.
+    if sys.stdin.read(): end(9)
+    (home / "signing").touch(); time.sleep(plan.get("slow_server", 0))
+    code = plan.get("refused"); rows = [{"repository": "a"}, {"repository": "b"}]
+    if code == "nothing": end(1, error="no memory")
+    end(1 if code else 0, json.dumps({"error": {"code": code} if code else None, "data": {"rows": rows}}))
 if words[0] == "build":
     if "stalled" in plan: (home / "trying").touch(); time.sleep(20)
     sys.stdin.buffer.read(); without = "WITHOUT_PLUGINS=yes" in words
@@ -261,7 +274,7 @@ image = next(images[word] for word in words if word in images); plugins = [{"nam
 if words[-1] == "doctor":
     if "doctor" in plan: end(1, json.dumps({"status": "error", "error": {"message": plan["doctor"]}}))
     kept = plugins if plan.get("plugins") and image[0] == "a" else []
-    end(0, json.dumps({"status": "ok", "data": {"ghidra": "12.1.4", "replaced": {"was": "12.2", "sha256": "c" * 64,
+    end(0, json.dumps({"status": "ok", "data": {"ghidra": plan.get("ghidra", "12.1.4"), "replaced": {"was": "12.2", "sha256": "c" * 64,
         "official_release": None, "plugins": kept, "left_out": [] if kept else plugins, "warnings": []}}}))
 print("1 of 1: Try", file=sys.stderr, flush=True); (home / "asked").touch(); time.sleep(plan.get("sleep", 0))
 good = image[0] not in plan.get("broken", "")
@@ -316,6 +329,14 @@ def test_the_command_makes_an_image_and_keeps_the_old_one(lab):
     assert f"docker tag {READER}:latest {READER}:before-{'0' * 12}" in lab.said
 
 
+def test_a_ghidra_that_is_too_old_is_not_offered(lab):
+    code, _ = lab.run(ghidra="11.4.3", broken="ab", login=LOGIN, refused="CONNECTION_FAILED")
+    said = " ".join(lab.said.split())
+    assert code == 3 and "Take the zip of Ghidra 12.0.4 instead" in said and "docker tag" not in said
+    assert "That can be the reason, and not the server" in said and "Check the name" not in said
+    assert f"{READER}:ghidra-11.4.3" in lab.images
+
+
 def test_a_second_run_never_reuses_the_name_that_keeps_the_first_image(lab):
     lab.run()
     images = lab.images | {f"{READER}:before-{'0' * 12}": "0" * 64, f"{READER}:latest": "a" * 64}
@@ -323,6 +344,73 @@ def test_a_second_run_never_reuses_the_name_that_keeps_the_first_image(lab):
     code, _ = lab.run("--without-plugins")
     assert code == 0 and f"{READER}:latest {READER}:before-{'a' * 12}" in lab.said
     assert f"It is still there as {'a' * 12}" in lab.said
+
+
+LOGIN = json.dumps({"id": "team", "host": "ghidra.example", "port": 13100, "username": "reader"})
+
+
+def test_a_kept_login_is_tried_with_the_new_image(lab):
+    code, answer = lab.run(login=LOGIN)
+    assert code == 0 and answer["status"] == "ok" and answer["data"]["server"] == {
+        "host": "ghidra.example", "port": 13100, "signed_in": True, "repositories": 2, "code": None, "problem": None}
+    assert "Sign in to your Ghidra Server ghidra.example. The account sees 2 repositories" in " ".join(lab.said.split())
+    calls = [json.loads(line) for line in (lab.home / "calls").read_text().splitlines()]
+    tries = [call for call in calls if call[-1] == "repositories"]
+    # Once, because a server can lock an account, with the new image, and with a login that it cannot change.
+    assert len(tries) == 1 and tries[0][-2] == f"{READER}:ghidra-12.1.4"
+    assert tries[0][tries[0].index("--volume") + 1].endswith(":/run/spt:ro")
+
+
+@pytest.mark.parametrize(("refused", "code", "reason"), [
+    ("SERVER_VERSION_UNSUPPORTED", "SERVER_VERSION_UNSUPPORTED", "it connects to servers from 9.0 on"),
+    ("LOGIN_REFUSED", "LOGIN_REFUSED", "refused the username or the password"),
+    ("CONNECTION_FAILED", "CONNECTION_FAILED", "cannot connect to the server"),
+    ("nothing", "READER_FAILED", "no memory")])
+def test_a_server_that_refuses_is_told_and_the_image_stays(lab, refused, code, reason):
+    found, answer = lab.run(login=LOGIN, refused=refused)
+    server = answer["data"]["server"]
+    assert found == 3 and answer["status"] == "partial" and not server["signed_in"] and server["code"] == code
+    assert [gap["code"] for gap in answer["gaps"]] == ["SERVER_SIGN_IN_FAILED"]
+    assert reason in server["problem"] and reason in " ".join(lab.said.split())
+    assert lab.images[f"{READER}:ghidra-12.1.4"] == "a" * 64 and "To make it the one" in lab.said
+
+
+def test_without_a_login_or_when_asked_no_server_is_tried(lab):
+    code, answer = lab.run()
+    assert code == 0 and answer["data"]["server"] is None and "SPT keeps no login" in lab.said
+    code, answer = lab.run("--without-server", login=LOGIN)
+    assert code == 0 and answer["data"]["server"] is None and "as you asked" in lab.said
+    assert not (lab.home / "signing").exists()
+
+
+def test_a_login_that_cannot_be_read_is_told(lab):
+    code, answer = lab.run(login="{")
+    assert code == 3 and answer["data"]["server"]["code"] == "LOGIN_UNREADABLE"
+    assert not (lab.home / "signing").exists()
+
+
+def test_a_second_stop_during_the_sign_in_leaves_no_container(lab):
+    with lab.start(login=LOGIN, slow_server=30, slow_rm=5) as child:
+        for name in ("signing", "cleaning"):
+            end = time.monotonic() + 30
+            while not (lab.home / name).exists() and time.monotonic() < end:
+                time.sleep(0.05)
+            child.send_signal(signal.SIGINT)
+        child.communicate(timeout=20)
+    calls = [json.loads(line) for line in (lab.home / "calls").read_text().splitlines()]
+    assert child.returncode == 130 and ["rm", "--force", "left-over"] in calls
+
+
+def test_a_stop_during_the_sign_in_keeps_the_new_image(lab):
+    with lab.start(login=LOGIN, slow_server=30) as child:
+        end = time.monotonic() + 30
+        while not (lab.home / "signing").exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        child.send_signal(signal.SIGTERM)
+        out, said = child.communicate(timeout=20)
+    assert child.returncode == 130 and json.loads(out)["error"]["code"] == "STOPPED"
+    assert f"The new image is there: {READER}:ghidra-12.1.4" in said
+    assert json.loads((lab.home / "images").read_text()) == {f"{READER}:latest": "0" * 64, f"{READER}:ghidra-12.1.4": "a" * 64}
 
 
 @pytest.mark.parametrize(("plan", "code", "left_out", "image"), [
@@ -340,9 +428,11 @@ def test_the_try_without_plugins(lab, plan, code, left_out, image):
 
 @pytest.mark.parametrize(("plan", "reason"), [
     ({"stop": "there is no Ghidra in the package"}, "there is no Ghidra in the package"),
+    ({"stop": "write /var/lib/docker/x: no space left on device"}, "docker builder prune"),
     ({"doctor": "Ghidra is unreadable"}, "does not start: Ghidra is unreadable"),
     ({"test": 1}, "is from before this command"),
-    ({"test": 125, "test_error": "no space left"}, "Docker cannot run"),
+    ({"test": 125, "test_error": "no such runtime"}, "Docker cannot run"),
+    ({"test": 125, "test_error": "mkdir /x: no space left on device"}, "docker builder prune"),
 ])
 def test_a_stop_says_why_and_makes_nothing(lab, plan, reason):
     code, answer = lab.run(**plan)
