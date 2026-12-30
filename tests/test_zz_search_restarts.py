@@ -631,3 +631,22 @@ def test_a_program_that_became_whole_meanwhile_is_not_dropped(tmp_path, monkeypa
     monkeypatch.setattr(search_index, "transaction", late)
     search_index.drop_unfinished(index)
     assert len(search_index.collections(index)) == 1
+
+
+def test_a_name_in_one_program_is_looked_for_in_the_index_of_names(tmp_path, monkeypatch):
+    """An index of a program would have it read every record of that program."""
+    index, asked = tmp_path / "index.sqlite", []
+    search_index.add(index, export(tmp_path / "one", [pump(number) for number in range(20)]))
+    real = search_index._by_name
+
+    def traced(db, *rest):
+        db.set_trace_callback(lambda statement: asked.append(statement) if "FROM record r WHERE" in statement else None)
+        try:
+            return real(db, *rest)
+        finally:
+            db.set_trace_callback(None)
+    monkeypatch.setattr(search_index, "_by_name", traced)
+    assert search_index.search(index, "pump_0003", collection=PROGRAM, kind="function")["hits"]
+    with sqlite3.connect(index) as db:
+        plans = [" ".join(row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {statement}")) for statement in asked]
+    assert len(plans) == 3 and "record_name" in plans[0] and "record_address" in plans[1] and "COVERING INDEX record_name" in plans[2], plans

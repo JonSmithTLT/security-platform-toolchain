@@ -18,6 +18,7 @@ import secrets
 import shutil
 import signal
 import sqlite3
+import subprocess
 import threading
 import time
 import zlib
@@ -347,6 +348,13 @@ def fault(path):
     db = None
     try:
         db = sqlite3.connect(path, timeout=WRITE_SECONDS, isolation_level=None)
+        db.execute("PRAGMA cache_size = -200000")
+        # SQLite reads one page after the other from all over the file, and on a network drive each one is a trip. From its start to its end the
+        # file comes far quicker, and the system keeps it, but only what it read after the lock that this first question sets. In another
+        # program, because closing the file here would end SQLite's locks.
+        db.execute("SELECT 1 FROM sqlite_master").fetchall()
+        with contextlib.suppress(OSError):
+            subprocess.run(["cat", "--", str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         if (said := db.execute("PRAGMA integrity_check(1)").fetchone()[0]) != "ok":
             return said
         # A stop can leave a file without any table. The next one who writes to it makes them.
@@ -1356,24 +1364,26 @@ def _by_name(db, text, where, values):
     exact = address(text)
     order = "CASE r.kind WHEN 'function' THEN 0 WHEN 'global' THEN 1 WHEN 'data_type' THEN 2 "
     order += "WHEN 'source_function' THEN 0 WHEN 'source_variable' THEN 1 WHEN 'source_macro' THEN 2 WHEN 'source_type' THEN 2 ELSE 3 END"
+    # The plus keeps SQLite from the indexes of a program, which would read every record of it.
+    beside = where.replace("r.program", "+r.program").replace("r.kind", "+r.kind")
     for match, sql, given in (
-            ("name", "r.folded = ?", text.lower()),
-            ("address", "r.address = ?", exact or text)):
-        for number, in db.execute(f"SELECT r.id FROM record r WHERE {sql}{where} ORDER BY {order}, r.key LIMIT ?",
+            ("name", f"r.folded = ?{where}", text.lower()),
+            ("address", f"r.address = ?{beside}", exact or text)):
+        for number, in db.execute(f"SELECT r.id FROM record r WHERE {sql} ORDER BY {order}, r.key LIMIT ?",
                                   (given, *values, MAX_NAMES + 1)):
             found.setdefault(number, match)
     # A short decimal number is hardly ever meant as an address.
     if exact and (text.lower().startswith("0x") or len(text) >= 5):
         for number, in db.execute(
                 "SELECT r.id FROM span s JOIN record r ON r.id = s.record "
-                f"WHERE s.first <= ? AND s.last >= ?{where} ORDER BY s.first DESC LIMIT ?",
+                f"WHERE s.first <= ? AND s.last >= ?{beside} ORDER BY s.first DESC LIMIT ?",
                 (exact, exact, *values, MAX_NAMES + 1)):
             found.setdefault(number, "address")
     if len(text) >= 3 and _value(text) is None:
         _deadline(db, NAMES_SECONDS)
         try:
             for number, in db.execute(
-                    f"SELECT r.id FROM record r WHERE instr(r.folded, ?){where} "
+                    f"SELECT r.id FROM record r WHERE instr(r.folded, ?){beside} "
                     f"ORDER BY {order}, instr(r.folded, ?) > 1, length(r.folded), r.folded, r.id LIMIT ?",
                     (text.lower(), *values, text.lower(), MAX_NAMES + 1)).fetchall():
                 found.setdefault(number, "name")
