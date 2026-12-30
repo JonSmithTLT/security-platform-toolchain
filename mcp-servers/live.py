@@ -72,8 +72,9 @@ def setups():
     for one in told:
         labels = one["Config"]["Labels"]
         folder, project = Path(labels.get(FOLDER, "/")), labels.get("com.docker.compose.project", "")
-        # The servers run as the user who set them up. Only rootless Docker calls you root, and then all of them are yours.
-        if os.name == "posix" and one["Config"]["User"].partition(":")[0] not in (str(os.getuid()), "0"):
+        # The servers run as the user who set them up. Rootless Docker calls you root, and then the folder tells.
+        user = one["Config"]["User"].partition(":")[0]
+        if os.name == "posix" and user != str(os.getuid()) and not (user == "0" and mine(folder)):
             continue
         setup = found.setdefault(project, {"folder": folder, "project": project, "containers": [], "ports": {}, "made": ""})
         setup["containers"].append(one["Id"])
@@ -107,13 +108,28 @@ def described(setup, files):
     """One setup in a line, for a person who has to tell two apart."""
     servers = ", ".join(f"{name} on {port}" for name, port in sorted(setup["ports"].items()))
     by = ", ".join(f"{clients.TITLES[client]} ({file})" for client, file in users(setup, files))
-    return f"{setup['folder']}: {servers}. Made {setup['made'].replace('T', ' ')} UTC. " + (f"Used by {by}" if by else "No client that SPT knows uses it")
+    gone = "" if (setup["folder"] / ".env").is_file() else " (this folder is gone)"
+    return f"{setup['folder']}{gone}: {servers}. Made {setup['made'].replace('T', ' ')} UTC. " + (f"Used by {by}" if by else "No client that SPT knows uses it")
 
 
 def left_over(setup):
     """Whether these are the servers of the search example, which takes them away itself after a minute unless it was killed."""
     made = datetime.fromisoformat(setup["made"]).replace(tzinfo=timezone.utc)
     return setup["folder"].parts[-3:] == ("examples", "search", "settings") and datetime.now(timezone.utc) - made > timedelta(minutes=10)
+
+
+def pause(setup, on=False):
+    """Stop the servers of a setup for now, or start them again."""
+    done = subprocess.run(["docker", "start" if on else "stop", *setup["containers"]], capture_output=True, text=True)
+    if done.returncode:
+        raise ValueError(done.stderr.strip())
+
+
+def stop_folder(folder):
+    """Stop what runs of the setup in this folder."""
+    for setup in setups():
+        if setup["folder"].resolve() == folder.resolve():
+            pause(setup)
 
 
 def stop(setup):
@@ -149,9 +165,11 @@ def instead(usual):
     real = (account_home() / ".config" / usual.name).resolve()
     found = [folder for folder in found if folder.resolve() != real]
     if len(found) > 1:
-        # The one that you made last. A person is shown both.
-        newest = [setup["folder"] for setup in setups()]
-        found.sort(key=lambda folder: newest.index(folder) if folder in newest else len(newest))
+        # The one that the clients of this shell use, then one that any client uses, then the one made last. A person is shown all.
+        ours, all_files = clients.known_files(), clients.known_files(*found)
+        ranked = sorted((setup for setup in setups() if setup["folder"] in found), reverse=True,
+                        key=lambda setup: (bool(users(setup, ours)), bool(users(setup, all_files)), setup["made"]))
+        return ranked[0]["folder"] if ranked else None
     return found[0] if found else None
 
 

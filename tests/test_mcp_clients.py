@@ -151,6 +151,7 @@ def two(home, monkeypatch, capsys):
     first, stopped = home / ".config/spt-mcp", []
     monkeypatch.setattr(setup.live, "setups", lambda: [running(first, 8801, 8803)] if first not in stopped else [])
     monkeypatch.setattr(setup.live, "stop", lambda one: stopped.append(one["folder"]))
+    monkeypatch.setattr(setup.live, "pause", lambda one, on=False: None)
     capsys.readouterr()
     return first, ["--projects", str(home / "code"), "--home", str(home / "second")], stopped
 
@@ -169,6 +170,24 @@ def test_ports_that_spt_itself_has_are_no_reason_to_take_others(home, two, capsy
     (home / "second/token").unlink()
     assert setup.main([*command, "--stop-others"]) == 0
     assert stopped == [first] and "second/connect.py" in files[1].read_text()
+
+
+def test_servers_come_back_when_those_that_replace_them_do_not_start(home, two, monkeypatch, capsys):
+    first, command, stopped = two
+    done = []
+    monkeypatch.setattr(setup.live, "pause", lambda one, on=False: done.append(on))
+
+    def start(*_):
+        raise setup.Failure("Docker cannot open a folder.")
+    monkeypatch.setattr(setup, "start", start)
+    assert setup.main([*command, "--stop-others"]) == 1
+    said = capsys.readouterr().err
+    assert done == [False, True] and not stopped and f"--clients-only --home {first} ." in said and "Docker cannot open" in said
+    # A missing image is noticed before.
+    done.clear()
+    program(home.parent / "raw/docker", '#!/bin/sh\n[ "$1 $2" != "image inspect" ]\n')
+    assert setup.main([*command, "--stop-others"]) == 1
+    assert not done and "the servers in use were not stopped" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("reply, stops", [("y", True), ("n", False), ("", False), (None, False)])
@@ -197,6 +216,9 @@ def test_servers_that_an_example_left_behind_are_taken_away(home, monkeypatch, c
         stopped.clear()
         monkeypatch.setattr(setup.live, "setups", lambda made=made: [running(folder, 8821, 8823, made=made)])
         assert run(home) == 0 and stopped == gone
+    # Its own setup does not stop itself.
+    monkeypatch.setattr(setup.live, "setups", lambda: [running(folder, 8821, 8823)])
+    assert run(home, "--home", str(folder)) == 0 and not stopped
 
 
 def test_codex_that_does_not_name_its_folder_is_believed_when_it_lists_the_entries(home, capsys):
@@ -591,7 +613,8 @@ def test_the_servers_of_each_setup_are_told_apart(tmp_path, monkeypatch):
             "com.docker.compose.project": project, "com.docker.compose.service": service, live.FOLDER: str(tmp_path / project)}},
             "HostConfig": {"PortBindings": {"8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]}}}
     told = [one("1", "old", "source", 8801, me, "2026-01-01T00:00:00"), one("2", "old", "search", 8803, me, "2026-01-01T00:00:01"),
-            one("3", "new", "source", 8811, me, "2026-01-02T00:00:00"), one("4", "theirs", "source", 8821, "77777", "2026-01-03T00:00:00")]
+            one("3", "new", "source", 8811, me, "2026-01-02T00:00:00"), one("4", "theirs", "source", 8821, "77777", "2026-01-03T00:00:00"),
+            one("5", "of root", "source", 8831, "0", "2026-01-03T00:00:00")]
     monkeypatch.setattr(live.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(
         command, 0, json.dumps(told) if command[1] == "inspect" else "1\n2\n3\n4\n", ""))
     new, old = live.setups()   # The folders are gone, and the servers go on.
@@ -625,9 +648,15 @@ def test_docker_says_whose_servers_run(tmp_path, monkeypatch):
     says(one, example, tmp_path / "gone/spt-mcp")
     assert live.folders() == [one] and live.instead(usual) == one
     says(one, second)
-    for newest in (one, second):
-        monkeypatch.setattr(live, "setups", lambda newest=newest: [{"folder": newest}])
-        assert live.instead(usual) == newest
+    both = [running(one, 8801, made="2026-01-01T00:00:00"), running(second, 8811, made="2026-01-02T00:00:00")]
+    monkeypatch.setattr(live, "setups", lambda: both)
+    file = tmp_path / "claude.json"
+    monkeypatch.setattr(live.clients, "known_files", lambda *_: [("claude", str(file))])
+    assert live.instead(usual) == second   # The one made last, if no client says more.
+    file.write_text(json.dumps({"mcpServers": {"spt-source": {"url": "http://127.0.0.1:8801/mcp"}}}))
+    assert live.instead(usual) == one
+    monkeypatch.setattr(live, "setups", lambda: [])
+    assert live.instead(usual) is None
     says(one, code=1)
     assert live.folders() == [] and live.instead(usual) is None
     # What others can write to is not taken: a client would start what is in it.
