@@ -70,12 +70,15 @@ jq -r '"\(.path): \(.why)"' $spt/results/secrets/results/secrets/not-scanned.jso
 | `ARCHIVE_TOO_DEEP` | An archive in an archive, deeper than the limit | Raise `SECRETS_MAX_ARCHIVE_DEPTH` |
 | `FILE_NOT_READ` | A file that the tool gave up on | Look at `why` |
 | `PACKAGES_NOT_READ` | A lockfile, `.jar` or other package file that isn't understood | Repair it, or list its packages by hand |
-| `ARCHIVE_NOT_OPENED` | A `.whl`, `.tar.gz`, `.zip` or similar file, which `run-sbom` and `run-image-scanner` do not open | Unpack it and scan the folder |
+| `NOT_OPENED` | A `.whl`, `.tar.gz`, `.zip` or similar file, which the scan does not open. The exit code stays 0 if this is all | Unpack it and scan the folder |
 | `LEFT_OUT` | What your own list leaves out | See below |
 
-`ARCHIVE_NOT_OPENED` goes by the ending: `.tar` and what is compressed after it, such as
+`NOT_OPENED` goes by the ending of a file. For `run-sbom` and `run-image-scanner` it is `.tar` and what is compressed after it, such as
 `.tar.gz` and `.tgz`, `.zip`, `.7z`, `.cpio`, `.whl`, `.egg`, `.pyz`, `.pex`, `.gem`, `.crate`,
-`.nupkg`, `.conda`, `.apk`, `.aar`, `.vsix` and `.xpi`. Other kinds, such as `.iso`, are not named.
+`.nupkg`, `.conda`, `.apk`, `.aar`, `.vsix` and `.xpi`. `run-secrets` opens
+`.zip`, `.7z`, `.tar` and most kinds of `.tar.*`. It names the rest of these, and `.jar`, `.war` and `.ear`,
+but not `.gem`, which its policy skips. `run-osv-scanner` reads lockfiles only and names no archives.
+Other kinds, such as `.iso`, are not named, and damage in a file that a scan does not open is not noticed.
 
 A check that could read nothing at all exits 20.
 

@@ -75,8 +75,9 @@ package file that Grype cannot understand, such as a damaged `.jar`
 (`PACKAGES_NOT_READ`). Grype does not say so itself, so the image also asks Syft,
 which finds the packages for Grype. A damaged `.jar` inside another archive is not named.
 Grype does not open `.whl`, `.tar.gz` and other archives, and looks only for `.jar` files in
-a `.zip`. The result names [each](../README.md#what-a-scan-could-not-read) (`ARCHIVE_NOT_OPENED`),
-unless it came with an installed Linux package, which is compared as a whole. An empty `.jar` or lockfile
+a `.zip`. The result names [each](../README.md#what-a-scan-could-not-read) (`NOT_OPENED`),
+unless it came with an installed Linux package, which is compared as a whole. That alone
+does not change the exit code. An empty `.jar` or lockfile
 is named too. To leave such a file out, use `.spt-scan-exclude`, because Syft does not
 read the `.grype.yaml` of the target.
 

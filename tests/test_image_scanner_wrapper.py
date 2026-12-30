@@ -563,9 +563,14 @@ def test_a_package_file_that_nobody_understood_is_not_clean(scan):
         assert len(scan.syft) == 1 and scan.syft[0].startswith(f"syft|{{}}|{settings}|{scan.target} --config ")
 
 
-def test_an_archive_that_grype_does_not_open_is_not_clean(scan):
-    proc, job, _, _ = scan(FAKE_FILES=json.dumps({"files": [{"location": {"path": "/lib/tool.whl"}, "metadata": {"type": "RegularFile"}}]}))
-    assert proc.returncode == 30 and [(gap["code"], gap["at"]) for gap in job["gaps"]] == [("ARCHIVE_NOT_OPENED", ["lib/tool.whl"])]
+def test_an_archive_that_grype_does_not_open_is_named(scan):
+    files = [{"location": {"path": "/lib/tool.whl"}, "metadata": {"type": "RegularFile"}}]
+    proc, job, _, _ = scan(FAKE_FILES=json.dumps({"files": files}))
+    assert proc.returncode == 0 and [(gap["code"], gap["at"]) for gap in job["gaps"]] == [("NOT_OPENED", ["lib/tool.whl"])]
+    # It does not hide a damaged file, which still counts.
+    files.append({"location": {"path": "/lib/cut.jar"}, "unknowns": ["java-archive-cataloger: unable to read files from java archive: zip: not a valid zip file"]})
+    proc, job, _, _ = scan(FAKE_FILES=json.dumps({"files": files}))
+    assert proc.returncode == 30 and jobs.lacks(job) == [("PACKAGES_NOT_READ", 1), ("NOT_OPENED", 1)]
 
 
 @pytest.mark.parametrize("env", [{"FAKE_SYFT_RC": "1"}, {"FAKE_FILES": "not JSON"}])

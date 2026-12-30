@@ -33,7 +33,7 @@ MESSAGES = {
     "ARCHIVE_TOO_DEEP": "Archives inside archives, deeper than SECRETS_MAX_ARCHIVE_DEPTH",
     "FILE_NOT_READ": "Files or folders that the scanner could not read",
     "PACKAGES_NOT_READ": "Lockfiles, package lists or packages that the scanner could not read or understand. What they hold is missing",
-    "ARCHIVE_NOT_OPENED": "Archives and packages that this scan does not open. Unpack them to scan what they hold",
+    "NOT_OPENED": "Archives and packages of a kind that this scan does not open. This alone does not change the exit code. Unpack them to scan what they hold",
     "LEFT_OUT": "Files and folders that the project's list leaves out on purpose",
 }
 SCANNED = re.compile(r"Scanned (.*) file and found (\d+) packages?$")
@@ -335,7 +335,7 @@ def unopened(files, packages, target, rows):
         found = [os.path.basename(target)]  # A single file as the target has no path. If Syft opened it, the paths are those in it.
     for path in found:
         if UNOPENED.search(path) and path not in known:
-            yield row("ARCHIVE_NOT_OPENED", path, "Syft only looks for .jar files in it" if path.lower().endswith(".zip") else "Syft does not open this kind of file")
+            yield row("NOT_OPENED", path, "Syft only looks for .jar files in it" if path.lower().endswith(".zip") else "Syft does not open this kind of file")
 
 
 def osv(log, target):
@@ -364,7 +364,10 @@ def within(path, target):
 def report(place, file):
     rows, lines = {}, [json.loads(line) for line in Path(place).read_text(encoding="utf-8").splitlines()]
     named = {item["path"] for item in lines if item["code"] == ASKED}
-    for item in lines:
+    here = {item["path"] for item in lines if item["code"] == "NOT_OPENED" and "commit" not in item}
+    for item in sorted(lines, key=lambda item: item["code"] == "NOT_OPENED"):  # Last, so that it hides nothing worse.
+        if item["code"] == "NOT_OPENED" and "commit" in item and item["path"] in here:
+            continue  # An older version of what the folder has.
         above = [item["path"][:mark.start()] for mark in re.finditer("[/!]" if archives() else "/", item["path"])]
         if item["code"] != ASKED and named.intersection([item["path"], *above]):
             continue  # A scanner can still have a word about what is left out.

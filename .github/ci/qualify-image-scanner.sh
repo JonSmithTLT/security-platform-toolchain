@@ -204,7 +204,7 @@ run cut-jar 30 "$work/jars" '.finding_count == 0 and .not_scanned_count == 1 and
 jq -se 'map([.code, .path]) == [["PACKAGES_NOT_READ", "lib/cut.jar"]]' \
     "$work/out/cut-jar/results/image-scanner/not-scanned.jsonl" > /dev/null || fail "cut-jar: the file is not named"
 
-# Files that Grype does not open are not clean.
+# Files that Grype does not open are named. That alone does not change the exit code.
 mkdir -p "$work/unopened/lib"
 cp "$clean/src/main.c" "$work/unopened/"
 python3 -I - "$work/unopened/lib" << 'PY'
@@ -214,9 +214,12 @@ with zipfile.ZipFile(f"{sys.argv[1]}/requests-2.31.0-py3-none-any.whl", "w") as 
 with tarfile.open(f"{sys.argv[1]}/lib.tar.gz", "w:gz") as archive:
     archive.add(f"{sys.argv[1]}/requests-2.31.0-py3-none-any.whl", "a.whl")
 PY
-run unopened 30 "$work/unopened" '.finding_count == 0 and [.gaps[] | [.code, .count]] == [["ARCHIVE_NOT_OPENED", 2]]'
+run unopened 0 "$work/unopened" '.finding_count == 0 and [.gaps[] | [.code, .count]] == [["NOT_OPENED", 2]]'
 jq -se 'map(.path) == ["lib/lib.tar.gz", "lib/requests-2.31.0-py3-none-any.whl"]' \
     "$work/out/unopened/results/image-scanner/not-scanned.jsonl" > /dev/null || fail "unopened: the files are not named"
+cp "$work/jars/lib/cut.jar" "$work/unopened/lib/"
+run unopened-and-cut 30 "$work/unopened" '[.gaps[] | [.code, .count]] == [["PACKAGES_NOT_READ", 1], ["NOT_OPENED", 2]]'
+rm "$work/unopened/lib/cut.jar"
 printf 'lib/*.whl\nlib/*.tar.gz\n' > "$work/unopened/.spt-scan-exclude"
 run unopened-left-out 0 "$work/unopened" '[.gaps[].code] == ["LEFT_OUT"]'
 

@@ -92,7 +92,7 @@ for name, inside, data in (("tool.whl", "tool.py", b""), ("jars.zip", "sample-li
         archive.writestr(inside, data)
 PY
 for format in cyclonedx-json syft-json; do
-    run "unopened-$format" 30 '[.gaps[] | select(.code == "ARCHIVE_NOT_OPENED") | .at] == [["jars.zip", "tool.whl"]]' \
+    run "unopened-$format" 0 '[.gaps[] | select(.code == "NOT_OPENED") | .at] == [["jars.zip", "tool.whl"]]' \
         -v "$unopened:/mnt:ro" -e TARGET_REPO=/mnt -e "SBOM_FORMAT=$format" -e SYFT_SELECT_CATALOGERS=-file
 done
 jq -e 'any(.components[]; .name == "sample-lib") and all(.components[]; .name != "/tool.whl")' \

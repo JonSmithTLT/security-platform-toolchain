@@ -217,6 +217,16 @@ def test_what_the_list_leaves_out_is_shown_and_the_result_is_green(screen):
     assert "\x1b[32;1;7m" in shown and "Not scanned" not in shown
 
 
+def test_an_archive_that_no_scan_opens_is_shown_beside_a_good_result(screen):
+    where = screen.out / "results/secrets"
+    where.mkdir(parents=True)
+    (where / "not-scanned.jsonl").write_text('{"code": "NOT_OPENED", "path": "lib/a.whl", "why": "Not this ending"}\n', encoding="utf-8")
+    lines, shown, code = screen("run-secrets", secrets())
+    assert code == 0
+    has(lines, "NO SECRETS FOUND IN WHAT WAS SCANNED 1 archive not opened", "Not opened, unpack to scan 1 thing", "lib/a.whl Not this ending")
+    assert "\x1b[32;1;7m" in shown and "Not scanned" not in shown
+
+
 def test_a_failure_says_why_and_never_looks_clean(screen):
     lines, _, code = screen("run-secrets", EXIT="20", SAYS='log_warn "a warning"; log_error "Did not scan: the folder is empty"')
     assert code == 20

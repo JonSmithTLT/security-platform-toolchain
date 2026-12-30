@@ -62,6 +62,14 @@ def test_an_archive_that_is_accounted_for_is_not_named(tmp_path):
     assert unopened(tmp_path, ["/jars.zip", "/usr/share/pip.whl", "/cut.zip", "/other.whl"], artifacts, ["cut.zip"]) == ["jars.zip", "other.whl"]
 
 
+def test_what_no_scan_opens_hides_nothing_and_is_named_once(tmp_path):
+    rows = [not_scanned.row("NOT_OPENED", "a.jar", "x"), not_scanned.row("NOT_OPENED", "a.jar", "x", "1234567"), not_scanned.row("NOT_OPENED", "b.jar", "x"),
+            not_scanned.row("NOT_READABLE", "b.jar", "y"), not_scanned.row("NOT_OPENED", "c.jar", "x", "1234567")]
+    not_scanned.add(tmp_path / "rows", rows)
+    assert [(gap["code"], gap["at"]) for gap in not_scanned.report(tmp_path / "rows", tmp_path / "list")] == [
+        ("NOT_READABLE", ["b.jar"]), ("NOT_OPENED", ["a.jar", "c.jar (commit 1234567)"])]
+
+
 def test_a_single_file_as_the_target_has_its_own_name(tmp_path):
     for name in ("a.whl", "a.tar.gz", "i.tar"):
         (tmp_path / name).touch()

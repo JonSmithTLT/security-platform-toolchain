@@ -177,8 +177,9 @@ def test_an_archive_that_syft_does_not_open_is_named(sbom, form):
     files = [{"location": {"path": path}, "metadata": {"type": "RegularFile"}} for path in ("/lib/tool.whl", "/usr/pip.whl", "/main.c")]
     found = json.dumps({"artifacts": [{"name": "a", "type": "rpm", "metadata": {"files": [{"path": "/usr/pip.whl"}]}}]})
     proc, job, _ = sbom(SBOM_FORMAT=form, SYFT_SELECT_CATALOGERS="-file", FAKE_FILES=json.dumps({"files": files}), **{"FAKE_LIST" if form == "syft-json" else "FAKE_DETAILS": found})
-    assert proc.returncode == 30, proc.stderr
-    assert [(gap["code"], gap["at"]) for gap in job["gaps"]] == [("ARCHIVE_NOT_OPENED", ["lib/tool.whl"])]
+    assert proc.returncode == 0, proc.stderr
+    assert "Some archives were not opened" in proc.stderr and "lib/tool.whl" in proc.stderr
+    assert [(gap["code"], gap["at"]) for gap in job["gaps"]] == [("NOT_OPENED", ["lib/tool.whl"])]
 
 
 def test_a_report_that_cannot_be_written_is_told_to_the_program(sbom, tmp_path):

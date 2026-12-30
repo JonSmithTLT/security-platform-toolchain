@@ -145,7 +145,7 @@ built yet is in [Future Work](FUTURE_WORK.md).
   understand, such as a damaged `.jar`, but not one inside another archive.
   They do not open `.whl`, `.tar.gz` and other archives, and look only for `.jar`
   files in a `.zip`. The result names those with a [usual ending](images/scanners/README.md#what-a-scan-could-not-read)
-  (`ARCHIVE_NOT_OPENED`), but not one inside another archive. Unpack those first.
+  (`NOT_OPENED`), but not one inside another archive. Unpack those first.
 - Grype and Syft read a `.grype.yaml` or `.syft.yaml` in the folder that you
   scan, and it can leave things out. The result then has the gap `SETTINGS_IN_TARGET`.
 - The Grype database must come across once a month. `run-image-scanner`
