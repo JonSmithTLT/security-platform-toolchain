@@ -33,7 +33,7 @@
       ]
     },
     "report-convert": {
-      "version": 13,
+      "version": 14,
       "title": "Convert saved tool reports to JSON and SARIF",
       "requires": {
         "job-output": 10
@@ -64,7 +64,7 @@
       ]
     },
     "report-directory": {
-      "version": 22,
+      "version": 23,
       "title": "Check a report, a complete job or a smoke fixture",
       "requires": {
         "job-output": 10

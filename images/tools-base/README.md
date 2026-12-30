@@ -26,6 +26,7 @@ layer. An update on top of the pinned base would keep the old copy of each file 
 | `jq`, `curl`, `find`, `tar` | From Rocky's repositories |
 | `tini` | Release binary, pinned by checksum. Rocky's own repositories do not have it |
 | `jsonschema` | Pinned with hashes in [`requirements.txt`](requirements.txt) |
+| `/usr/lib64/libnss_spt.so.2` | A [name for the user](../../docs/tasks/native-build.md#the-name-of-your-user) that runs the image, from [`own-name.c`](own-name.c). The Ghidra image takes it out of `/etc/nsswitch.conf`, because Ghidra opens a project only for the user name that made it |
 | `/usr/local/bin/spt-packages` | [Installs Rocky packages](#install-packages-in-a-recipe) in a recipe |
 | `/usr/local/lib/spt/logging.sh` | Log helpers |
 | `/usr/local/bin/entrypoint.sh` | Standard entrypoint |

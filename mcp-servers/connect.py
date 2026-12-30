@@ -56,6 +56,15 @@ class Away(Trouble):
     """Nothing listens, which can be over in a moment."""
 
 
+def last(name):
+    """What the last setup said about a server that did not start."""
+    try:
+        found = json.loads((HOME / "not-started.json").read_text(encoding="utf-8")).get(name)
+    except (OSError, ValueError, AttributeError):
+        found = None
+    return f" The last setup said: {found}" if found else ""
+
+
 class Bridge:
     def __init__(self, name, out):
         self.name, self.out, self.lock = name, out, threading.Lock()
@@ -120,7 +129,7 @@ class Bridge:
                 return   # The client cancelled it.
             if isinstance(exc, TimeoutError):
                 raise Trouble(f"The server on port {port} hangs. Docker starts it again within a minute.") from None
-            raise Away(f"Nothing usable answers on port {port} ({type(exc).__name__}). The server is not running.") from None
+            raise Away(f"Nothing usable answers on port {port} ({type(exc).__name__}). The server is not running.{last(self.name)}") from None
         finally:
             self.running.pop(key, None)
             self.cancelled.discard(key)

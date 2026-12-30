@@ -40,7 +40,7 @@ MEMORY_SAFETY_CWE = {"CWE-119", "CWE-125", "CWE-416", "CWE-476", "CWE-787", "CWE
 HUGE_ALLOC_CWE = "CWE-789"
 # crash_report's normalized kinds (its KINDS table) that are a wild read/write, not an arithmetic or logic slip.
 # Kept as exact values so "overflow" does not sweep in integer-overflow or pointer-overflow.
-MEMORY_SAFETY_KINDS = {"out-of-bounds", "use-after-free", "bad-free", "invalid-access", "bad-access",
+MEMORY_SAFETY_KINDS = {"out-of-bounds", "use-after-free", "use-after-poison", "bad-free", "invalid-access", "bad-access",
                        "null-pointer"}
 # uninitialized (MSan) and misaligned (UBSan) are not wild reads/writes; _bad gives each its own rule, so
 # they are kept out of the memory-safety family and routed by their kind even when a broad CWE is attached.
@@ -648,6 +648,12 @@ def _bad_memory_safety(what: dict[str, Any]) -> dict[str, Any]:
     if access == "read" and what.get("also_writes"):
         return _scale(3, "the first error is a wild read, and a write of the same error, or to the same memory after it, "
                       "was seen too. What a program does after its first error can differ without the sanitizer", "guess")
+    if dk == "use-after-poison":
+        if access == "read":
+            return _scale(2, "a read of memory that the program had marked as not to be used, most often past the end of the "
+                          "input; if it is freed memory of the program's own pool instead, it is as bad as a use-after-free (3)", "guess")
+        return _scale(3, "a write to memory that the program had marked as not to be used can corrupt memory" if access == "write" else
+                      "memory that the program had marked as not to be used; the tool gave no direction, so the worst is assumed", "guess")
     if dk in ("out-of-bounds", "invalid-access"):
         if access == "write":
             return _scale(3, "a write past a buffer (the tool flagged it out of bounds) can corrupt memory and "
@@ -928,6 +934,10 @@ def _consequence(record: dict[str, Any]) -> str:
             return f"{frm} makes the program free a bad or already-freed pointer, which corrupts the allocator and can be turned into worse."
         if access == "read" and what.get("also_writes"):
             return f"{frm} makes the program read memory that is not its own and then write there too, which can corrupt memory and may be turned into worse."
+        if dk == "use-after-poison":
+            doing = access if access in ("read", "write") else "use"
+            return (f"{frm} makes the program {doing} memory that was marked as not to be used: most often memory past the end of the input, "
+                    "in the fuzz harness or in the code it calls, or else freed memory of the program's own pool.")
         if dk == "out-of-bounds":
             if access == "write":
                 return f"{frm} makes the program write outside a buffer, which can corrupt memory and may be turned into worse."

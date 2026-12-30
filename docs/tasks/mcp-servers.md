@@ -41,7 +41,7 @@ The setup:
 2. adds the servers to Claude Code and Codex, if they are installed.
    [How a client connects](#how-a-client-connects) says what the entries do.
    No client holds the token;
-3. starts the servers as your own user, with both folders read-only;
+3. starts the servers as your own user, with both folders read-only, each one by itself;
 4. asks each server a real question through each entry, as the client will. For
    `spt-ghidra` this needs the Ghidra Server too. The setup names every server that
    answered, and says what is wrong with the others.
@@ -57,7 +57,7 @@ Start a new Codex or Claude Code session and ask it to list the repositories and
 With `--no-clients` the setup leaves both clients alone. If a client already
 has an entry of your own with the name of one of these servers that leads elsewhere, such as to an old port, the setup does not
 change it. It says where the entry leads and how to remove it. The servers and the other client are still set up, but the exit status
-is 3. It is also 3 when a server does not answer through an entry, and 1 when the servers are not set up. What you add to the entries of the setup, such as a timeout, stays, unless
+is 3. It is also 3 when [some servers work and others do not](#one-server-does-not-start), and 1 when none is set up. What you add to the entries of the setup, such as a timeout, stays, unless
 Claude Code refuses it. Then the setup says so and writes the entry without
 your additions.
 
@@ -89,6 +89,28 @@ restart of the servers:
 ```bash
 python3.12 mcp-servers/setup.py --clients-only
 ```
+
+### One server does not start
+
+A server that cannot start does not stop the others. The setup says for each one whether it answered a question, and why not:
+
+```text
+Running, and started again by Docker when needed:
+  spt-source  http://127.0.0.1:8801/mcp
+  spt-search  http://127.0.0.1:8803/mcp
+spt-ghidra: NOT working: There is no image site/reader:1 on this machine. ...
+After the repair, run this again. It leaves spt-source and spt-search alone and keeps your settings and the token.
+```
+
+This goes for a missing image, a missing login or one that the Ghidra Server refuses, a folder that is gone or that Docker cannot open, and a server that ends
+at once. Repair what it names and run `setup.py` again without options. Servers that run with the same settings are not
+started again. A folder that you name now and that is not there still stops the setup, before it changes anything.
+
+**A port that another program has:** the setup takes a free one, 10 or more higher, says so and keeps it. SPT's entries in Claude Code
+and Codex follow by themselves. These do not, and need the new address: [clients on Windows](#clients-on-windows), a site or a script, and an entry that you typed. If the
+server ran before and the setup knows of such an entry, or SPT runs in WSL, it asks first. Without a terminal it then
+leaves that server out and says why. It cannot know of a site. A port that you give with `--source-port`, `--search-port` or `--ghidra-port`
+is not changed by that setup: if it is taken, the setup says so, and a server that ran on another port goes on there.
 
 ### Two setups on one machine
 
@@ -373,7 +395,7 @@ Files over 32 MiB, and those after the first 20,000 files or 128 MiB, are left o
 So are edits of a file that Git changes with a filter, such as `git-lfs` or `git-crypt`.
 A new file that may hold a password or a key is left out too, with the gap `SECRETS_LEFT_OUT`.
 Edits inside a submodule are not read.
-The look for edits may take 8 seconds. On a network drive it needs about as long as `git status` there; if that takes longer, answers are about the last commit and have `EDITS_NOT_READ`.
+The look for edits may take 8 seconds. On a network drive it needs about as long as `git status` there, and twice that if there are edits. If that takes longer than 8 seconds, answers are about the last commit and have `EDITS_NOT_READ`.
 Several checkouts of one project, such as one for each branch, are searched together. Text that is the same in the same place is one hit of `search`, and its `also_in` names the other checkouts.
 
 A trace reads the whole project again after an edit of a C file. That takes minutes for a very large one. Until then the answer is
@@ -441,8 +463,7 @@ and Docker with `userns-remap` as they are. To replace the token, run the setup
 with `--new-token`.
 [Clients on Windows](#clients-on-windows) then need the new one too.
 
-The second person on one machine needs other ports, such as
-`--source-port 8811 --search-port 8813 --ghidra-port 8812`.
+The second person on one machine gets other ports from the setup, because the servers of the first one have the usual ones.
 
 ## Not checked yet
 

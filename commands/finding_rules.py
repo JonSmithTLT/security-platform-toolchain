@@ -47,7 +47,7 @@ RULE_FIELDS = ("name", "match", "rating", "accept", "continue_run", "reason", "r
 # that names a kind outside this set is a typo or drift, so it is reported rather than silently matching
 # nothing. Keep in step with crash_report.KINDS and finding_report's folded labels.
 KNOWN_KINDS = frozenset({
-    "function-type", "out-of-bounds", "use-after-free", "bad-free", "stack-exhaustion", "uninitialized",
+    "function-type", "out-of-bounds", "use-after-free", "use-after-poison", "bad-free", "stack-exhaustion", "uninitialized",
     "data-race", "lock-order", "memory-leak", "abort", "arithmetic", "bad-access", "illegal-instruction",
     "deadly-signal", "integer-overflow", "bad-shift", "index", "pointer-overflow", "float-cast",
     "null-pointer", "misaligned", "invalid-access", "timeout", "huge-allocation",
@@ -65,7 +65,7 @@ RULE_NOT_CHECKED = "RULE_NOT_CHECKED"              # a supported field whose dat
 
 # Kinds where a write is worse than a read, so an accept that did not say which (no match.access) and a log
 # that did not record the access leaves a worse write unaccounted for - reported as a gap.
-WRITE_MATTERS_KINDS = frozenset({"out-of-bounds", "invalid-access", "bad-access", "memory-safety", "index"})
+WRITE_MATTERS_KINDS = frozenset({"out-of-bounds", "invalid-access", "bad-access", "memory-safety", "index", "use-after-poison"})
 
 # match fields SPT cannot evaluate yet, so a rule that uses one is skipped (never silences on its other
 # conditions alone) and reported. alloc_function needs crash_report to expose the allocation stack; it is

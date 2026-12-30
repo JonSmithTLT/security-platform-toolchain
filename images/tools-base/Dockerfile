@@ -30,12 +30,24 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos --mount=type=tmpfs,
         util-linux \
     && alternatives --set python3 /usr/bin/python3.12 \
     && groupadd --gid 1001 spt \
-    && useradd --uid 1001 --gid spt --shell /bin/bash --create-home spt
+    && useradd --uid 1001 --gid spt --shell /bin/bash --create-home spt \
+    && sed -i -E 's/^(passwd|group):.*/& spt/' /etc/nsswitch.conf \
+    && test "$(grep -cE '^(passwd|group):.* files.* spt$' /etc/nsswitch.conf)" = 2
+
+# What the last word above names: a name for the user that people run the image with. Only this stage has a compiler.
+FROM updated AS own-name
+COPY images/tools-base/own-name.c /tmp/own-name.c
+RUN --mount=type=bind,from=site-repos,target=/run/site-repos --mount=type=tmpfs,target=/run/site-dnf \
+    spt-packages install own-name gcc \
+    && gcc -O2 -Wall -Wextra -Werror -shared -fPIC -fvisibility=hidden -Wl,-soname,libnss_spt.so.2,-z,relro,-z,now \
+        -o /tmp/libnss_spt.so.2 /tmp/own-name.c \
+    && chmod 0755 /tmp/libnss_spt.so.2
 
 # One layer with the upgraded system. On top of the pinned base, the old copy of each upgraded file would stay in every
 # image, about 150 MB. A layer that all images start with is stored and downloaded once.
 FROM scratch
 COPY --from=updated / /
+COPY --from=own-name /tmp/libnss_spt.so.2 /usr/lib64/libnss_spt.so.2
 
 LABEL org.opencontainers.image.source="https://github.com/JonSmithTLT/security-platform-toolchain" \
       org.opencontainers.image.description="SPT Rocky Linux 8.10 base image" \

@@ -8,6 +8,9 @@ COPY app/requirements/ /app/requirements/
 
 FROM ${READER_BASE}
 USER root
+# Java takes the name of the user from here, and Ghidra opens a project only for the name that made it. So this image doesn't get
+# the name that the base has for an unknown user: projects from before would no longer open.
+RUN sed -i -E 's/^((passwd|group):.*) spt$/\1/' /etc/nsswitch.conf
 
 ARG PROFILE_SHA256
 LABEL org.opencontainers.image.description="SPT headless reader candidate for saved Ghidra programs" \
