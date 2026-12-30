@@ -390,8 +390,11 @@ def test_a_damaged_table_of_functions_is_said(tmp_path):
     # A number that never ends.
     data = (40).to_bytes(4, "little") + b"\0\0\0\0\x01zR\0" + b"\xff" * 32
     assert eh_frame.functions(data, 0x200000)[1] == 1
-    folder = write(tmp_path / "e", [record(), HELPER], WHOLE)
+    # The mark of a long entry, without its length. The first entry and a later one, which was once read forever.
     whole = table(0x200000, WHOLE)
+    assert eh_frame.functions(b"\xff" * 4, 0x200000) == ([], 1)
+    assert eh_frame.functions(whole[:-4] + b"\xff" * 11, 0x200000) == (WHOLE, 1)
+    folder = write(tmp_path / "e", [record(), HELPER], WHOLE)
     change(folder, "records/memory-00001.jsonl", lambda text: text.replace(whole.hex().encode(), whole[:-20].hex().encode()))
     report = export_check.check(folder)
     assert one(report, "table_unread") == 1 and any(".eh_frame" in line for line in report["cannot_know"])
