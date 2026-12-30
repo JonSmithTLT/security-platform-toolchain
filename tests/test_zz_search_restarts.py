@@ -392,6 +392,10 @@ def test_a_second_import_of_the_same_program_takes_over_and_the_first_one_ends(t
     second = export(tmp_path / "two", [pump(number) for number in range(300)], created="2026-12-30T00:00:00Z")
     begun, result = [], []
 
+    def owner():
+        with contextlib.closing(sqlite3.connect(index)) as db:
+            return db.execute("SELECT created FROM program").fetchall()
+
     def progress(done, **more):
         if done == 500 and not begun:
             begun.append(True)
@@ -399,8 +403,16 @@ def test_a_second_import_of_the_same_program_takes_over_and_the_first_one_ends(t
             code = f"import sys; sys.path.insert(0, {str(ROOT)!r}); from commands import search_index; from pathlib import Path; search_index.add(Path({str(index)!r}), Path({str(second)!r}))"
             thread = threading.Thread(target=lambda: result.append(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)))
             monkeypatch.undo()
-            monkeypatch.setattr(search_index, "YIELD_SECONDS", 2)
-            monkeypatch.setattr(search_index, "SAVE_SECONDS", 0)
+            check = search_index._checked
+
+            def checked(*arguments):
+                """The only time that the first one lets others write. It lasts until the second one has begun, however busy the machine is."""
+                while thread.is_alive() and owner() == mine:
+                    time.sleep(0.01)
+                return check(*arguments)
+
+            mine = owner()
+            monkeypatch.setattr(search_index, "_checked", checked)
             thread.start()
             begun.append(thread)
     look = search_index._Saver.look
