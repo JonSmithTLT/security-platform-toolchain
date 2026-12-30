@@ -1182,6 +1182,10 @@ class Check:
             unknown.append("The names and sizes that the source had: the program has no symbol table that this check can use.")
         if "data_type" in self.state["kinds"] and not any(path.startswith("/DWARF/") for path in self.types):
             unknown.append("The structs of the source: the program has no debug data that Ghidra read, so types are Ghidra's guesses.")
+        elif "function" in self.state["kinds"]:
+            unknown.append("Whether the parameters in the C have the right names and types. In a program with debug data, Ghidra can shift them all by "
+                           "one, mostly in C++ functions that return an object: what the C calls this can then be the place for the result or another "
+                           "parameter. No grade says so. If it matters, compare the registers in the instructions.")
         if self.source is not None and self.source.form == "sqlite" and export_source.noted(self.source.path) is None:
             unknown.append(f"Whether the tables of {self.source.path.name} are as SPT made them: the file with its checksum is not there or can't be read. "
                            "This checked its records and its history.")

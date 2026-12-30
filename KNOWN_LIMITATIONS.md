@@ -69,6 +69,12 @@ built yet is in [Future Work](FUTURE_WORK.md).
   into parts. `find_function` then does not find its real name. Look it up by its
   address, for example from `nm`, with `at_address` or `read_function`. The comment
   in the answer of `read_function` often has the real name.
+- In a program with debug data, Ghidra can shift the names and types of all parameters
+  of a function by one, mostly in C++ functions that return an object. No grade or
+  warning says so. [How to recognise it and what to do](docs/tasks/ghidra-verbose-export.md#parameters-that-are-shifted-by-one).
+  A repair is planned.
+- Calls of virtual functions in C++, and through function pointers in C, have
+  [no target](docs/tasks/ghidra-verbose-export.md#calls-through-a-table-of-functions). So a function without callers can still be called.
 - Python scripts do not run. They need PyGhidra, which the image does not have.
 - The [reader qualification job](docs/ci.md#reader-qualification) loads the
   image into an empty store, imports a local example and reads and exports a

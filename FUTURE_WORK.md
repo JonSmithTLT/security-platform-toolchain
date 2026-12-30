@@ -47,7 +47,9 @@ before it is built. The order after 2.4 can change.
   in the whole program, and `read_function` finds text in the instructions of
   functions that you name. For anything else you need a full export. Also the stack size of
   each function, tables with their texts and pointers, more functions in one request, less time for the same
-  answers, and two programs with the same file name open at once.
+  answers, and two programs with the same file name open at once. For C++, parameters that are no longer
+  [shifted by one](docs/tasks/ghidra-verbose-export.md#parameters-that-are-shifted-by-one), the class that holds a virtual function,
+  and what [a call through a table](docs/tasks/ghidra-verbose-export.md#calls-through-a-table-of-functions) can reach, also for C.
 - **2.4, documents.** PDF files with their page numbers, and Confluence pages. Search names what it could not read, such as a scan
   without text.
 - **2.5, one export file.** Every full export writes [one SQLite file](docs/tasks/ghidra-sqlite.md) beside the JSON
