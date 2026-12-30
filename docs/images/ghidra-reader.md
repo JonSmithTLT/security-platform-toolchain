@@ -131,6 +131,7 @@ Before you rely on it, run `check-export /artifacts/MY_PROGRAM`: it says which f
 ## Limits
 
 - Decompiled C is Ghidra's reading of a program and can be wrong.
+- **C++ with debug data:** [parameters can be shifted by one](../tasks/ghidra-verbose-export.md#parameters-that-are-shifted-by-one), without a warning.
 - It reads a Ghidra Server and never writes to it, neither its programs nor its accounts. The image has Ghidra 12.2. For a server before 12.1, [put Ghidra 12.0.4 into the image](../tasks/ghidra-server.md#an-older-server).
 - Python scripts don't run, only Java.
 - The format of the export is experimental and can still change.

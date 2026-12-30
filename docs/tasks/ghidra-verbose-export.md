@@ -425,6 +425,73 @@ try never costs what is already there. If the time ran out for it,
 `decompiled.limit_seconds` says so, and a function without usable C counts as
 a [gap](#fill-the-gaps-of-an-export): more time can help.
 
+### Parameters that are shifted by one
+
+In a program with debug data, Ghidra 12.2 can give the parameters of a function the
+names and types of their neighbours. The C looks whole, and **no grade or warning
+says so**. It is mostly C++:
+
+- **A function returns a small object** of up to 16 bytes that has its own copy, move or
+  destructor, such as a status or a smart pointer. The caller passes the place for the
+  result as a hidden first parameter, and Ghidra leaves it out. So `this` is
+  really the result, and the real `this` has the name and type of the first parameter.
+  A plain struct without these has no such hidden parameter if it has up to 16 bytes.
+- **A function in a namespace, or a static one of a class.** Ghidra can add a `this` that the function does not
+  have. It is really the first parameter or the place for the result. The names after it can be right or shifted.
+- A function takes such an object by value, or is a constructor or destructor of a class with virtual bases. Here the names can be off by more than one.
+- Less often, in C too: the compiler removed a parameter that nobody uses.
+
+This is `Own K::nameOf(int i, const char *z)`. It adds `i` to a counter of its object and returns an `Own`
+that holds a copy of `z`:
+
+```c
+Own __thiscall K::nameOf(K *this,int i,char *z)
+
+{
+  char *pcVar1;
+  char *in_RCX;
+  undefined4 in_register_00000034;
+  
+  *(int *)CONCAT44(in_register_00000034,i) = *(int *)CONCAT44(in_register_00000034,i) + (int)z;
+  pcVar1 = strdup(in_RCX);
+  *(char **)this = pcVar1;
+  return (Own)(char *)this;
+}
+```
+
+**Signs:** the C reads a register that is no parameter, such as `in_RCX`. It returns `this`
+as an object of another class. Or a member makes no sense for what the code does with it.
+None of them is proof: a function that returns a plain struct can also return its first parameter this way, and be right.
+
+**The registers decide.** In a program built with optimization, the record often has both: `comment` of a parameter is where
+the debug data has it, and `storage` is where Ghidra looks. In `export.sqlite`:
+
+```sql
+SELECT v.name, v.storage, v.comment FROM variable v JOIN function f ON f.id = v.function
+WHERE f.name = 'nameOf' AND v.role = 'parameter' ORDER BY v.n;
+```
+
+```text
+this|RDI:8 (auto)|
+i|ESI:4|DW_OP_reg1(RDX)
+z|RDX:8|DW_OP_reg2(RCX)
+```
+
+`ESI` against `RDX` means shifted. `ESI` against `RSI` is the same register with another width, and a
+value in two registers can list them in the other order. Without a `comment`, compare with how the instructions use the registers.
+
+**What to do until it is repaired:** go by the registers. Here `RDI` is the result, `RSI` is
+`this`, `RDX` is `i` and `RCX` is `z`. The instructions, calls and strings are right. The
+names of members behind such a parameter are wrong, also in the lists of who uses a field.
+A repair is planned for the [release that improves the Ghidra answers](../../FUTURE_WORK.md).
+
+### Calls through a table of functions
+
+A C++ call of a virtual function, and a C call through a pointer in a struct, have
+no target in the export: `calls` in `export.sqlite` says `unknown`. So a list of
+callers can lack them, and a function without callers can still be called. `held_functions` shows
+[which tables hold a function](ghidra-sqlite.md#ask-in-sql). Following these calls is planned too.
+
 ### Names for C without types
 
 You don't need Ghidra for this. If you have the source, read the function there.

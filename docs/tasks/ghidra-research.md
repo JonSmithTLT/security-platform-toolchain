@@ -281,6 +281,8 @@ and callees, and with `detail` `full` all of them.
   crash.
 - **C is Ghidra's reconstruction.** Names such as `uVar1` are made up, and
   a wrong type changes a line. Check a surprising line in the disassembly.
+- **In C++ with debug data, parameters can be shifted by one**, so that `this` can really be the result.
+  [How to recognise it](ghidra-verbose-export.md#parameters-that-are-shifted-by-one). No gap says so.
 - `full` adds `body_sha256`, the hash of the code. Two builds with the
   same hash have the same bytes there.
 
