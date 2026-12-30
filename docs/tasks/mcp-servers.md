@@ -429,7 +429,8 @@ The folder for the index can be on a network drive such as NFS, for example beca
   10 seconds. A server on another machine sees that, answers `INDEX_IN_USE` and takes over when the first one stops.
 - **After a crash or a power cut** of the same machine, the server starts within a minute. It then reads the whole index once to see whether it is damaged, and answers
   have the gap `INDEX_BEING_CHECKED` until that ends.
-- **It is slower.** Every part of the index that a question needs comes over the network.
+- **It is slower.** Every part of the index that a question needs comes over the network. With millions of records, one word that hundreds of thousands of
+  them have, such as `string`, can end with `SEARCH_TIMEOUT`. Add a second word, or name the field `name`.
 - **If the drive itself does not answer**, the server cannot note there which calls hung. After the restart, answers then do not name them, and the same
   question is not refused.
 
