@@ -325,7 +325,8 @@ def run():
     print("HALF WAY", flush=True)
     if sys.argv[2] == "fault": raise check_up.status.NoSetup("it is gone")
     if sys.argv[2] == "gone": os.kill(os.getpid(), signal.SIGHUP)
-    time.sleep(60)
+    # One long sleep can miss a signal that comes just before it, and Python then sees it only at its end.
+    for _ in range(600): time.sleep(0.1)
 menu.checked = lambda: []
 menu.listen()
 menu.repaired(check_up.Repair("servers", "Repair", "", run, [file]), [])
@@ -358,7 +359,7 @@ if sys.argv[2] == "child":
         file.write_text("old" if "before-" in image else image)
         if "before-" not in image:
             print("HALF WAY", flush=True)
-            r.time.sleep(60)
+            for _ in range(600): r.time.sleep(0.1)   # As in REPAIR.
     import time
     r.time, r.lead = time, lead
     for number in (r.signal.SIGHUP, r.signal.SIGTERM, r.signal.SIGINT): r.signal.signal(number, r.stop)
