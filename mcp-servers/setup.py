@@ -362,10 +362,13 @@ def replace(others, home, begin):
         with contextlib.suppress(ValueError):
             live.stop_folder(home)   # What did start has the ports.
         for one in stopped:
-            with contextlib.suppress(ValueError):
+            back = f" --home {one['folder']} ." if (one["folder"] / ".env").is_file() else None
+            try:
                 live.pause(one, on=True)
-                say(f"The servers of {one['folder']} run again. To lead the clients back to them, run this with "
-                    f"--clients-only --home {one['folder']} .", "warn", sys.stderr)
+                say(f"The servers of {one['folder']} run again." + (f" To lead the clients back to them, run this with --clients-only{back}" if back else ""),
+                    "warn", sys.stderr)
+            except ValueError as why:
+                say(f"The servers of {one['folder']} do not run any more: {why}." + (f" To start them, run this with{back}" if back else ""), "bad", sys.stderr)
         if isinstance(exc, ValueError):
             raise Failure(str(exc)) from None
         raise

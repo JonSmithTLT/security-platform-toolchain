@@ -183,7 +183,14 @@ def test_servers_come_back_when_those_that_replace_them_do_not_start(home, two, 
     assert setup.main([*command, "--stop-others"]) == 1
     said = capsys.readouterr().err
     assert done == [False, True] and not stopped and f"--clients-only --home {first} ." in said and "Docker cannot open" in said
+    def broken(one, on=False):
+        if on:
+            raise ValueError("no space left")
+    monkeypatch.setattr(setup.live, "pause", broken)
+    assert setup.main([*command, "--stop-others"]) == 1
+    assert f"do not run any more: no space left. To start them, run this with --home {first} ." in capsys.readouterr().err
     # A missing image is noticed before.
+    monkeypatch.setattr(setup.live, "pause", lambda one, on=False: done.append(on))
     done.clear()
     program(home.parent / "raw/docker", '#!/bin/sh\n[ "$1 $2" != "image inspect" ]\n')
     assert setup.main([*command, "--stop-others"]) == 1

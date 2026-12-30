@@ -118,7 +118,7 @@ and the reason.
 | You see | Why | Do this |
 |---|---|---|
 | `There is no image` | The image isn't loaded, or has another tag | Load it, or give its name with `--image` |
-| `port is already allocated` | Another program has it, not SPT | Choose others with `--source-port` and `--search-port` |
+| `port is already allocated` | Another program or person has it | Choose others with `--source-port` and `--search-port` |
 | `There is no folder`, or `No folder directly in` | `--projects` is wrong, or has no Git checkout in it | Clone your project into it first |
 | `Claude Code: not found here` | It isn't on this machine, or runs on Windows | Follow what the setup prints below it |
 | A client has no SPT servers | Its entry or the servers | `python3.12 mcp-servers/status.py` says how to repair it |
