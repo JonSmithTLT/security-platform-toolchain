@@ -56,7 +56,7 @@ def servers(tmp_path):
         (tmp_path / ".env").write_text("".join(f"{key}='{value}'\n" for key, value in settings.items()))
         (tmp_path / "token").write_text(token + "\n")
         done = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/spt"), "servers", "--home", str(tmp_path), *options],
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, env={"HOME": str(tmp_path), "PATH": str(tmp_path / "bin")})
         assert TOKEN not in done.stdout + done.stderr
         return done
 
@@ -90,6 +90,50 @@ def test_it_says_what_each_server_does(servers):
     assert reply["status"] == "ok" and reply["data"]["servers"]["spt-source"] == replies["SOURCE"]["data"]
 
 
+def test_it_tries_what_each_client_has(servers, tmp_path):
+    """The servers can all be well while a client is locked out."""
+    replies = {"SOURCE": health("spt-source"), "SEARCH": health("spt-search")}
+    servers(replies)
+    codex, claude = tmp_path / ".codex/config.toml", tmp_path / ".claude.json"
+    codex.parent.mkdir()
+    (tmp_path / "token").write_text(TOKEN)
+
+    def shown(entry, *options):
+        """What it says of spt-source in Codex, for an entry of one with the port of the server."""
+        def show(replies, *options):
+            port = re.search("SPT_SOURCE_PORT='(.*)'", (tmp_path / ".env").read_text())[1]
+            codex.write_text("[mcp_servers.spt-source]\n" + entry.replace("PORT", port))
+            return subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/spt"), "servers", "--home", str(tmp_path), *options],
+                                  capture_output=True, text=True, timeout=60, env={"HOME": str(tmp_path), "PATH": str(tmp_path / "bin")})
+        reply = answers.check(json.loads(show(replies, "--json").stdout))
+        (one,) = reply["data"]["clients"]
+        assert (one["client"], one["file"], one["servers"]["spt-search"]) == ("codex", str(codex), "It has no entry for this server.")
+        text = show(replies).stdout
+        assert "own entries, run: python3.12" in text and "Codex" in text and TOKEN not in text
+        return one["servers"]["spt-source"]
+
+    url = 'url = "http://127.0.0.1:PORT/mcp"\n'
+    assert shown(url) == "Its entry has no token."
+    assert "another setup" in shown(url + 'http_headers = { Authorization = "Bearer old" }')
+    assert shown(url + f'http_headers = {{ Authorization = "Bearer {TOKEN}" }}') is None
+    assert shown('url = "http://127.0.0.1:1/mcp"').startswith("Its entry leads to http://127.0.0.1:1/mcp, and the server is at http")
+    assert "cannot be started" in shown('command = "/gone"\nargs = ["/x/connect.py", "spt-source"]')
+    assert "not one of SPT" in shown('command = "touch"\nargs = ["/tmp/x"]')   # Nothing of somebody else is started.
+    codex.unlink()
+    # Entries that can lead an agent to a wrong server.
+    for name, url, words in (("spt-ghidra", "http://127.0.0.1:8802/mcp", "without that server"), ("my-spt", "http://127.0.0.1:8811/mcp?key=private", "SPT did not write"),
+                             ("notes", "http://127.0.0.1:1/mcp", None)):
+        codex.write_text(f'[mcp_servers.{name}]\nurl = "{url}"\n')
+        text = servers(replies).stdout
+        assert (words in text if words else name not in text) and "private" not in text
+    codex.unlink()
+    claude.write_text(json.dumps({"projects": {"/code/app": {"mcpServers": {"spt-source": {"url": "http://127.0.0.1:1/mcp"}}}}}))
+    assert "claude mcp remove --scope local spt-source" in servers(replies).stdout
+    claude.write_text("{")
+    text = servers(replies).stdout
+    assert "cannot be read" in text
+
+
 @pytest.mark.parametrize("killed, said", [(0, None), (None, None), (1, "Out of memory 1 time since"), (2, "Out of memory 2 times since")])
 def test_it_says_when_the_memory_of_a_server_ran_out(servers, killed, said):
     reply = health("spt-search")
@@ -110,7 +154,7 @@ def test_a_wrong_token_and_a_missing_setup_say_what_to_do(servers, tmp_path):
     done = servers({"SOURCE": health("spt-source"), "SEARCH": health("spt-search")}, token="other")
     assert done.returncode == 1 and done.stdout.count("WRONG_TOKEN") == 2
     done = servers({}, "--home", str(tmp_path / "none"))
-    assert done.returncode == 2 and "setup.py sets them up" in done.stderr and not done.stdout
+    assert done.returncode == 2 and "setup.py --projects FOLDER sets them up" in done.stderr and not done.stdout
     reply = answers.check(json.loads(servers({}, "--home", str(tmp_path / "none"), "--json").stdout))
     assert (reply["status"], reply["error"]["code"]) == ("error", "NO_SETUP")
     reply = answers.check(json.loads(servers({"SOURCE": health("spt-source"), "SEARCH": 500}, "--json").stdout))

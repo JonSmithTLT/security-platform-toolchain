@@ -217,6 +217,24 @@ fixture_git "$rare" add -A
 fixture_git "$rare" commit -qm 'Add the archives'
 fixture_git "$rare" rm -q all.zip log.zz
 fixture_git "$rare" commit -qm 'Remove the archives'
+# Archives of a kind that gitleaks never opens. One is in a zip file, and one only in the history.
+closed="$work/closed"
+mkdir "$closed"
+python3 -I - "$closed" << 'PY'
+import sys, tarfile, zipfile
+with zipfile.ZipFile(f"{sys.argv[1]}/lib.jar", "w") as archive:
+    archive.writestr("a.txt", "x")
+with zipfile.ZipFile(f"{sys.argv[1]}/all.zip", "w") as archive:
+    archive.write(f"{sys.argv[1]}/lib.jar", "tool.whl")
+with tarfile.open(f"{sys.argv[1]}/old.tgz", "w:gz") as archive:
+    archive.add(f"{sys.argv[1]}/lib.jar", "lib.jar")
+PY
+cp "$clean/src/main.c" "$closed/"
+fixture_git "$closed" init -q
+fixture_git "$closed" add -A
+fixture_git "$closed" commit -qm 'Add the archives'
+fixture_git "$closed" rm -q old.tgz
+fixture_git "$closed" commit -qm 'Remove one'
 # Policies that leave out some of them, and all.
 policy() {
     printf '[extend]\npath = "/usr/local/share/spt/secrets/gitleaks.toml"\n[[allowlists]]\npaths = ["^(%s)\\\\.zip"]\n' "$1"
@@ -313,6 +331,8 @@ run alone 30 "$alone" "$ran"' and .finding_count == 0 and .not_scanned_count == 
 missing alone secrets 'ARCHIVE_NOT_READ cut.zip'
 run rare 30 "$rare" "$ran"' and .finding_count == 0'
 missing rare secrets 'ARCHIVE_NOT_CHECKED all.zip!app.tar.br' 'ARCHIVE_NOT_READ log.zz'
+run closed 0 "$closed" "$ran"' and .finding_count == 0 and [.gaps[].code] == ["NOT_OPENED"]'
+missing closed secrets 'NOT_OPENED lib.jar' 'NOT_OPENED all.zip!tool.whl' 'NOT_OPENED old.tgz'
 run history 30 "$history" "$ran"' and .finding_count == 0 and .not_scanned_count == 5'
 missing history secrets 'ARCHIVE_NOT_READ password.zip' 'ARCHIVE_NOT_READ nested.zip' 'ARCHIVE_NOT_READ nested.zip!broken.zip' 'ARCHIVE_NOT_READ cut.zip' 'ARCHIVE_NOT_READ lzma.zip'
 OPTIONS=(-v "$work/some.toml:/policy.toml:ro" -e SECRETS_CONFIG=/policy.toml)

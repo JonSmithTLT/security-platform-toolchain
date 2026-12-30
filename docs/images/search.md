@@ -121,7 +121,7 @@ and the reason.
 | `port is already allocated` | Something else has it | Choose others with `--source-port` and `--search-port` |
 | `There is no folder`, or `No folder directly in` | `--projects` is wrong, or has no Git checkout in it | Clone your project into it first |
 | `Claude Code: not found here` | It isn't on this machine, or runs on Windows | Follow what the setup prints below it |
-| `401`, or the client can't connect | The client has an old token | Run the setup again, and start a new session |
+| A client has no SPT servers | Its entry or the servers | `python3.12 mcp-servers/status.py` says how to repair it |
 | A repository, document or program is missing | It isn't committed, isn't finished or can't be read | Ask the agent for `collection_status` |
 | `The index is missing, damaged` | For example, a disk error | [Make it again](../tasks/program-search.md#use-it-without-a-server) |
 | The servers stop with WSL | Windows stopped WSL | [Keep WSL running](../tasks/mcp-servers.md#clients-on-windows) |

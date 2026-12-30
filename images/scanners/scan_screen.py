@@ -39,6 +39,7 @@ ROLES = {"critical": "bad", "high": "bad", "medium": "warn", "low": "dim"}
 
 
 MISSED = []  # what the scan could not look at, from its not-scanned.jsonl
+CLOSED = []  # archives of a kind that the scan does not open
 LEFT = []  # what the project's list leaves out, from there too
 
 
@@ -47,12 +48,17 @@ def clean(text, beside=""):
     if MISSED:
         band("warn", text + " IN WHAT WAS SCANNED" if text.startswith("NO ") else text, "but not everything could be scanned")
     else:
-        band("good", text, beside or (f"without the {many(len(LEFT), 'thing')} that your list leaves out" if LEFT else ""))
+        left = f"without the {many(len(LEFT), 'thing')} that your list leaves out" if LEFT else ""
+        if CLOSED:
+            text += " IN WHAT WAS SCANNED" if text.startswith("NO ") else ""
+            beside = f"{many(len(CLOSED), 'archive')} not opened" + (f", and {left}" if left else "")
+        band("good", text, beside or left)
 
 
 def missed(folder):
     """Name what was not looked at, after the result."""
     listed(folder, "Not scanned", MISSED, "warn")
+    listed(folder, "Not opened, unpack to scan", CLOSED, "warn")
     listed(folder, "Left out by your list", LEFT, "dim")
 
 
@@ -562,7 +568,7 @@ def show(name, command):
             if (place / "not-scanned.jsonl").is_file():
                 for line in (place / "not-scanned.jsonl").read_text(encoding="utf-8").splitlines():
                     item = json.loads(line)
-                    (LEFT if item["code"] == "LEFT_OUT" else MISSED).append(item)
+                    {"LEFT_OUT": LEFT, "NOT_OPENED": CLOSED}.get(item["code"], MISSED).append(item)
             where = result(folder)
             missed(place)
             # What Grype says of itself, such as a distribution without support, before what it logs as a warning.

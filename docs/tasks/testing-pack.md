@@ -96,8 +96,9 @@ It moves the images that you already use, and starts them for the same jobs. To 
 `~/spt/scripts/spt init`.
 
 **What stays as it is:** your projects with their `spt.toml`, your fuzzing and scan results, the exports and
-documents that agents search, the vulnerability data, and the servers' token, ports, memory limits and entries in
-Claude Code and Codex. Your own changes to files in `~/spt` stay with the old version. Read what changed for scripts and
+documents that agents search, the vulnerability data, and the servers' token, ports and memory limits. Claude Code and Codex get
+new entries, which also work after `spt-version back`. The setup of 1.0 then says that these clients are `NOT set up`, because it
+does not know the entries. Your own changes to files in `~/spt` stay with the old version. Read what changed for scripts and
 sites of your own in [the guide for moving to 2.0](../../MIGRATING-2.0.md).
 
 **If you set up 1.0 with another `HOME`**, run `upgrade` with your usual one. It says which folder it found. The servers

@@ -579,12 +579,12 @@ def account_home():
 def servers_home():
     """The folder with the settings of your servers. A setup that ran with another HOME left them there, and they still
     have the ports."""
-    if not (SERVERS / ".env").is_file():
+    if not (SERVERS / ".env").is_file() or server_setup().live.instead(SERVERS):
         running = output("docker", "ps", "--filter", "label=com.docker.compose.service=source", "--format",
                          '{{.Label "com.docker.compose.project.working_dir"}}') or ""
         # The one of an example has another name, and nobody can write to those of another person.
         found = {Path(line) for line in running.splitlines()
-                 if Path(line).name in (SERVERS.name, "servers") and os.access(Path(line) / ".env", os.W_OK)}
+                 if Path(line).name in (SERVERS.name, "servers") and server_setup().live.mine(Path(line))}
         # With a HOME for a trial, the servers of the real one are not to be touched.
         found -= {place for place in found if place.resolve() == (account_home() / ".config" / SERVERS.name).resolve()}
         if len(found) == 1:
@@ -975,6 +975,8 @@ def start_servers(servers):
             command += [option, old[name]]
     if servers["ghidra"]:
         command += ["--ghidra", *([] if servers["ghidra"] is True else [servers["ghidra"]]), "--ghidra-image", ghidra_image()]
+    else:
+        command.append("--no-ghidra")   # The setup would keep one that it had.
     for name, choice in servers.get("clients", {}).items():
         command += [f"--{name}", choice]
     # It prints its steps for Windows only in WSL. Here they come at the end, where they are not scrolled away.

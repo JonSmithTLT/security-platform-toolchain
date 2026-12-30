@@ -41,6 +41,43 @@ def test_what_a_tool_quotes_from_a_file_is_not_repeated(tmp_path):
     assert row["path"] == "yarn.lock" and "planted" not in json.dumps(row)
 
 
+def unopened(tmp_path, names, artifacts=(), rows=(), target="/w", kind="RegularFile"):
+    for name, data in (("files", {"files": [{"location": {"path": name}, "metadata": {"type": kind}} for name in names]}), ("packages", {"artifacts": artifacts})):
+        (tmp_path / name).write_text(json.dumps(data), encoding="utf-8")
+    (tmp_path / "rows").write_text("".join(json.dumps({"path": path}) + "\n" for path in rows), encoding="utf-8")
+    return [row["path"] for row in not_scanned.unopened(tmp_path / "files", tmp_path / "packages", target, tmp_path / "rows")]
+
+
+def test_an_archive_that_syft_does_not_open_is_named(tmp_path):
+    named = ["a.whl", "b/a.tar", "a.tar.gz", "A.TGZ", "a.tar.zst", "a.zip", "a.7z", "a.gem", "a.egg", "a.nupkg", "a.crate", "a.pex", "a.aar", "x!y.tar.xz"]
+    others = ["a.jar", "a.war", "a.rpm", "a.deb", "page.1.gz", "a.tar.gz.sig", "a.tar.md", "tar", "zip", "a.whl/x.py", "main.c"]
+    assert unopened(tmp_path, [f"/{name}" for name in named + others]) == named
+    assert unopened(tmp_path, ["/a.whl"], kind="SymbolicLink") == []
+
+
+def test_an_archive_that_is_accounted_for_is_not_named(tmp_path):
+    artifacts = [{"type": "java-archive", "locations": [{"path": "/jars.zip"}]},  # Syft looks for nothing else in a .zip.
+                 {"type": "rpm", "metadata": {"files": [{"path": "/usr/share/pip.whl"}]}},
+                 {"type": "deb", "metadata": {"files": None}}, {"type": "rpm", "metadata": None}]
+    assert unopened(tmp_path, ["/jars.zip", "/usr/share/pip.whl", "/cut.zip", "/other.whl"], artifacts, ["cut.zip"]) == ["jars.zip", "other.whl"]
+
+
+def test_what_no_scan_opens_hides_nothing_and_is_named_once(tmp_path):
+    rows = [not_scanned.row("NOT_OPENED", "a.jar", "x"), not_scanned.row("NOT_OPENED", "a.jar", "x", "1234567"), not_scanned.row("NOT_OPENED", "b.jar", "x"),
+            not_scanned.row("NOT_READABLE", "b.jar", "y"), not_scanned.row("NOT_OPENED", "c.jar", "x", "1234567")]
+    not_scanned.add(tmp_path / "rows", rows)
+    assert [(gap["code"], gap["at"]) for gap in not_scanned.report(tmp_path / "rows", tmp_path / "list")] == [
+        ("NOT_READABLE", ["b.jar"]), ("NOT_OPENED", ["a.jar", "c.jar (commit 1234567)"])]
+
+
+def test_a_single_file_as_the_target_has_its_own_name(tmp_path):
+    for name in ("a.whl", "a.tar.gz", "i.tar"):
+        (tmp_path / name).touch()
+    assert unopened(tmp_path, [""], target=f"file:{tmp_path}/a.whl") == unopened(tmp_path, [], target=f"{tmp_path}/a.whl") == ["a.whl"]
+    assert unopened(tmp_path, ["", "/in/package.json"], target=f"file:{tmp_path}/a.tar.gz") == []  # Syft opened this one.
+    assert unopened(tmp_path, [], target=f"docker-archive:{tmp_path}/i.tar") == []  # an image without a file
+
+
 def test_a_file_of_another_user_is_not_called_damaged(tmp_path):
     (tmp_path / "log").write_text("Error running javascript/packagelockjson extractor: w/package-lock.json: Open(package-lock.json): open x: permission denied\n")
     assert [row["code"] for row in not_scanned.osv(tmp_path / "log", "/w")] == ["NOT_READABLE"]

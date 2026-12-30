@@ -42,7 +42,9 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | Codes `import_failed`, `batch_failed` and `runtime_failed` of the reader | Small letters | Capitals |
 | Wrong options of the reader | Only a usage text | Also an answer with `INVALID_ARGUMENTS`, if standard output is no terminal |
 | `/v1/health` and `server_status` | `spt.server-health/1`, the fields at the top | `spt.server-health/2`, the same fields in `data`, and `details_problem` |
-| `spt servers --json` | The servers by name | The servers by name in `data.servers` |
+| `spt servers --json` | The servers by name | The servers by name in `data.servers`, and what each client of this machine has in `data.clients` |
+| Entries of the servers in Claude Code and Codex | The address, and in Codex a copy of the token | A program that finds both. The setup replaces its old entries. The address and the token work as before, for sites and clients of your own |
+| `setup.py` without `--ghidra`, a port or a folder that the last setup had | It went back to the default, and removed `spt-ghidra` | It keeps what the last setup had. `--no-ghidra` removes the server |
 | `spt replace-ghidra --json` | `image`, `ghidra` and `parts` at the top, and `error` as a text | The same in `data`. `status` is `partial` if a part does not work, and `error` has a code |
 | A request that a server refuses, such as one without the token | `{"error": "text"}` | The seven keys, with a code such as `WRONG_TOKEN` |
 | `job-report.json` of fuzzing, replays, builds and tests, and its line on standard output | The facts at the top | The seven keys. The facts are in `data`, under the same names |
@@ -60,7 +62,7 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | Findings ignored, packages not compared and folders left out by a scan | Only counts or a log line | Also in `gaps` |
 | `gaps` and `reason` in the report of a scan with exit code 30 | `gaps` at the top, and `reason` | `gaps`, where also `at` names the first places, and `status` `partial`. `error` is null |
 | A file `.spt-scan-exclude` in the scanned folder | Not read | The [list of what to leave out](images/scanners/README.md#leave-files-out-on-purpose), for all four scans. The gap `LEFT_OUT` names it |
-| Warnings of Grype and Syft, settings that they find in the target, and archives that nobody opened | Only in the log | In `gaps`: `TOOL_WARNED`, `SETTINGS_IN_TARGET` and `ARCHIVES_NOT_OPENED` |
+| Warnings of Grype and Syft, settings that they find in the target, and archives that nobody opened | Only in the log | In `gaps`: `TOOL_WARNED`, `SETTINGS_IN_TARGET`, `ARCHIVES_NOT_OPENED` and `NOT_OPENED` |
 | Standard output of a scan, if it is no terminal | The table of Grype or Syft | The same answer as one line. The table is on standard error and in the log |
 | Standard output of `file_jobs.py` | `status`, `result`, `error` | The seven keys. The paths in `result` or `error` are in `data.files`, and those of `list` and `check` in `data` |
 | `spt status --json` and the other install commands, and the receipt of `file_job_pack.py` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data`. `status` is `empty` if nothing is installed or offered |
@@ -199,6 +201,9 @@ Server each time they signed in, to the same password. The programs on the serve
 
 A login of 2.0 can have the server's [address](docs/tasks/ghidra-server.md#a-name-that-only-your-machine-knows), which 1.0 does
 not know. If 1.0 then says `CONFIG_INVALID`, run its `ghidra_login.py` once.
+
+`spt replace-ghidra` now signs in to your Ghidra Server once with the new image, if SPT keeps a login. If that fails, the
+exit code is 3 and the new image stays. `--without-server` leaves the server alone, as 1.0 did.
 
 ## Building images
 
