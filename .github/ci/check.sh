@@ -59,6 +59,9 @@ code() {
     tool ty \
         'https://github.com/astral-sh/ty/releases/download/1.5.0/ty-x86_64-unknown-linux-gnu.tar.gz' \
         'de0fbbcdecc1de7c6afc6f27719e342786113836ee1dc493c998b5a311e95e2e' 'ty-x86_64-unknown-linux-gnu/ty'
+    tool pyrefly \
+        'https://github.com/facebook/pyrefly/releases/download/1.5.3/pyrefly-linux-x86_64.tar.gz' \
+        '249cd42414923d4bf3df7db7f2f1d6bb7b2fd4d101389a1bf50844b10bd21f4f' 'pyrefly'
     python3 .github/ci/check_code.py
 }
 

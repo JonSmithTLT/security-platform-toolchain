@@ -1,4 +1,4 @@
-"""The check of the Python and shell code, with stand-ins for Ruff, ty and ShellCheck."""
+"""The check of the Python and shell code, with stand-ins for Ruff, ty, Pyrefly and ShellCheck."""
 
 import json
 import os
@@ -26,6 +26,7 @@ if os.environ.get("BROKEN") == name:
 form, control = {{
     "ruff": ("{{0}}:{{1}}:1: {{2}} found in {{3}}", "F811"),
     "ty": ("{{0}}:{{1}}:1: error[{{2}}] found in {{3}}", "missing-argument"),
+    "pyrefly": ("ERROR {{0}}:{{1}}:1-9: found in {{3}} [{{2}}]", "bad-unpacking"),
     "shellcheck": ("{{0}}:{{1}}:1: warning: found in {{3}} [{{2}}]", "SC2164"),
 }}[name]
 status = 0
@@ -48,7 +49,8 @@ def check(tmp_path):
     (repo / ".github/ci").mkdir(parents=True)
     tools.mkdir()
     shutil.copy(ROOT / CHECK, repo / CHECK)
-    for name in ("ruff", "ty", "shellcheck"):
+    shutil.copy(ROOT / "ty.toml", repo / "ty.toml")
+    for name in ("ruff", "ty", "pyrefly", "shellcheck"):
         (tools / name).write_text(TOOL.format(python=sys.executable), encoding="utf-8")
         (tools / name).chmod(0o755)
     (repo / KNOWN).write_text("# Known\n", encoding="utf-8")
@@ -71,7 +73,8 @@ def test_nothing_new(check):
     assert done.stdout.splitlines()[-1] == "Nothing new. 0 known findings are left."
 
 
-@pytest.mark.parametrize("tool, file, rule", [("ruff", "one.py", "F401"), ("ty", "one.py", "not-callable"), ("shellcheck", "run.sh", "SC2086")])
+@pytest.mark.parametrize("tool, file, rule", [("ruff", "one.py", "F401"), ("ty", "one.py", "not-callable"),
+                                              ("pyrefly", "one.py", "bad-unpacking"), ("shellcheck", "run.sh", "SC2086")])
 def test_a_new_finding_fails_and_the_list_stays(check, tool, file, rule):
     with (check.repo / file).open("a", encoding="utf-8") as out:
         out.write(f"# {tool} finds: {rule}\n")
@@ -135,7 +138,7 @@ def test_the_list_stays_as_it_is_while_something_is_new(check):
     assert (check.repo / KNOWN).read_text(encoding="utf-8") == lines
 
 
-@pytest.mark.parametrize("tool", ["ruff", "ty", "shellcheck"])
+@pytest.mark.parametrize("tool", ["ruff", "ty", "pyrefly", "shellcheck"])
 @pytest.mark.parametrize("problem, says", [
     ({"STATUS": "2"}, "ended with status 2"),
     ({"STATUS": "1", "SAYS": "Something else"}, "wrote a line that this check cannot read"),
@@ -164,4 +167,5 @@ def test_which_files_are_checked(check):
     assert check().returncode == 0
     files = {name: call[call.index("--") + 1:] for name, call in map(json.loads, check.calls.read_text(encoding="utf-8").splitlines())
              if "control." not in call[-1]}
-    assert files == {"ruff": [CHECK, "one.py", "tool"], "ty": [CHECK, "one.py", "tool"], "shellcheck": ["run.sh", "start"]}
+    assert files == {"ruff": [CHECK, "one.py", "tool"], "ty": [CHECK, "one.py", "tool"],
+                     "pyrefly": [CHECK, "one.py", "tool"], "shellcheck": ["run.sh", "start"]}

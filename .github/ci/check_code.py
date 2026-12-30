@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the Python and shell code with Ruff, ty and ShellCheck, which must be on PATH.
+"""Check the Python and shell code with Ruff, ty, Pyrefly and ShellCheck, which must be on PATH.
 
 A finding of today is a line in known-findings.txt. A new one fails. One that is gone leaves the list: here by itself, on
 CI with a note. This check never adds one: repair a new finding, or say in the code why it is none.
@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import venv
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -27,6 +28,7 @@ HEAD = """\
 FINDING = {
     "ruff": re.compile(r"(?P<path>.+?):(?P<line>\d+):\d+: (?P<rule>[\w-]+):? (?:\[\*\] )?(?P<text>.+)"),
     "ty": re.compile(r"(?P<path>.+?):(?P<line>\d+):\d+: \w+\[(?P<rule>[\w-]+)\] (?P<text>.+)"),
+    "pyrefly": re.compile(r"\s*\w+ (?P<path>.+?):(?P<line>\d+):[\d:-]+: (?P<text>.+) \[(?P<rule>[\w-]+)\]"),
     "shellcheck": re.compile(r"(?P<path>.+?):(?P<line>\d+):\d+: \w+: (?P<text>.+) \[(?P<rule>SC\d+)\]"),
 }
 SUMMARY = re.compile(r"Found \d+ (errors?|diagnostics?)\.?|All checks passed!|.* with .*`--(fix|unsafe-fixes)\b.*|")
@@ -34,9 +36,11 @@ SUMMARY = re.compile(r"Found \d+ (errors?|diagnostics?)\.?|All checks passed!|.*
 CONTROL = {
     "ruff": ("control.py", "def same():\n    pass\n\n\ndef same():\n    pass\n", "F811"),
     "ty": ("control.py", "def one(value):\n    return value\n\n\none()\n", "missing-argument"),
+    "pyrefly": ("control.py", "def three():\n    return 1, 2, 3\n\n\none, two = three()\n", "bad-unpacking"),
     "shellcheck": ("control.sh", "#!/usr/bin/env bash\ncd /somewhere\n", "SC2164"),
 }
-AGAIN = {"ruff": "# noqa: RULE - why", "ty": "# ty: ignore[RULE] - why", "shellcheck": "# shellcheck disable=RULE  # why"}
+AGAIN = {"ruff": "# noqa: RULE - why", "ty": "# ty: ignore[RULE] - why", "pyrefly": "# pyrefly: ignore[RULE] - why",
+         "shellcheck": "# shellcheck disable=RULE  # why"}
 
 
 class Failed(Exception):
@@ -44,10 +48,16 @@ class Failed(Exception):
 
 
 def commands(empty):
+    roots = tomllib.loads((ROOT / "ty.toml").read_text(encoding="utf-8"))["environment"]["root"]
     return {
         "ruff": ["ruff", "check", "--config", str(ROOT / "ruff.toml"), "--no-cache", "--output-format", "concise", "--force-exclude", "--"],
         # Without the packages of this machine, or the answer would depend on them.
         "ty": ["ty", "check", "--config-file", str(ROOT / "ty.toml"), "--python", str(empty), "--output-format", "concise", "--"],
+        # Only what ty misses. The other rules say much about good code.
+        "pyrefly": ["pyrefly", "check", "--only", "bad-unpacking", "--error", "bad-unpacking", "--preset", "default",
+                    "--check-unannotated-defs=true", "--infer-return-types", "checked", "--python-version", "3.12", "--python-platform", "linux",
+                    "--skip-interpreter-query", *(word for folder in roots for word in ("--search-path", folder)),
+                    "--output-format", "min-text", "--summary", "none", "--"],
         # Rocky's cp is GNU's, so SC2336 says nothing here.
         "shellcheck": ["shellcheck", "--norc", "--severity=warning", "--exclude=SC2336", "--format=gcc", "--"],
     }
@@ -109,7 +119,7 @@ def main():
     python, shell = tracked()
     if not python or not shell:
         raise Failed("no Python or no shell files were found")
-    print(f"Checking {len(python)} Python files with Ruff and ty, and {len(shell)} shell scripts with ShellCheck", flush=True)
+    print(f"Checking {len(python)} Python files with Ruff, ty and Pyrefly, and {len(shell)} shell scripts with ShellCheck", flush=True)
     with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor() as pool:
         venv.create(Path(work) / "empty", with_pip=False)
         jobs = {tool: pool.submit(check, tool, command, shell if tool == "shellcheck" else python)

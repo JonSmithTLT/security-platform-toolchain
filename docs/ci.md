@@ -493,12 +493,13 @@ To investigate a failure, rerun the affected command privately. The hosted workf
 
 ## Python and shell code
 
-[check_code.py](../.github/ci/check_code.py) runs three tools at the same time. They look for mistakes, not for style:
+[check_code.py](../.github/ci/check_code.py) runs four tools at the same time. They look for mistakes, not for style:
 
 | Tool | What it finds | Its rules |
 |---|---|---|
 | Ruff | Names that do not exist, code that does something else than it looks like, dropped errors, what blocks a server | [ruff.toml](../ruff.toml) |
 | ty | A call with a missing or unknown argument, a method that does not exist, a name that only one branch sets, a missing `return` | [ty.toml](../ty.toml) |
+| Pyrefly | A wrong number of names in an assignment, such as `one, two = three_things` | One rule, in the script |
 | ShellCheck | Everything from the level "warning" up | In the script |
 
 What the tools found when they were added is in [known-findings.txt](../.github/ci/known-findings.txt). It does not fail, and most of
@@ -512,19 +513,20 @@ it is no mistake. A new finding fails:
 
 If a tool does not find a mistake that is planted for it, the check fails too, with exit status 2.
 
-ty was chosen by a trial. We planted 302 mistakes of eight kinds in SPT's own code and counted how many each tool found, and how much it
-says about the code as it is. A type checker that says much about good code is one that people stop reading.
+The type checkers were chosen by a trial. We planted 302 mistakes of eight kinds in SPT's own code and counted how many each tool found,
+and how much it says about the code as it is. A check that often reports good code is one that people stop reading.
 
-| Tool | Planted mistakes found | Findings in the code as it was |
+| Tools | Planted mistakes found | Findings in the code as it was |
 |---|---|---|
-| ty 1.5.0 with the rules in ty.toml | 229 | 112 |
-| Pyrefly with its rules for the same mistakes | 262 | 306 |
-| Pyright with its rules for the same mistakes | 258 | 313 |
+| Ruff, ty and one rule of Pyrefly, as set here | 259 | 147 |
+| Ruff and ty, as set here | 236 | 147 |
+| Pyrefly with its rules for these mistakes | 262 | 306 |
+| Pyright with its rules for these mistakes | 258 | 313 |
 | mypy with its own rules | 81 | 476 |
+| Ruff with all its rules for bugs | 49 | not counted |
 
-Ruff alone found 49, and Ruff and ty with the rules of today found 236 together. Pyrefly and Pyright also find a wrong number of
-names in an assignment, which ty misses. All of them miss most functions that forget to return a value. ty says least about good code,
-is one program without other packages and needs about two seconds.
+The rule of Pyrefly found all 23 wrong numbers of names, of which Ruff and ty found none, and says nothing about the code as it was. All of them miss
+most functions that forget to return a value.
 
 These were tried too, and are left out because they found no mistake that the others miss: Pylint, Vulture, Bandit, PMD for the Java
 code, and more warnings of GCC with its analyzer for the C code. CodeQL checks the Python, Java and C code separately.
@@ -554,7 +556,7 @@ old number in every line of those pages.
 - The [search image tests](../tests/test_search_image.py) run the wheel check of its recipe against changed, missing and extra files. The [wheel tests](../tests/test_fetch_wheelhouse.py) run the fetch with a stand-in for pip. [Image qualification](#image-qualification) does the actual offline install.
 - Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
 - The [retired image check](../tests/test_retired_images.py) fails when a tracked file names a removed image as something to build or run. When you retire an image, add its name to that test.
-- For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. A new version of Ruff, ty or ShellCheck can find more in code that did not change. Judge each such finding like a new one. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
+- For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. A new version of Ruff, ty, Pyrefly or ShellCheck can find more in code that did not change. Judge each such finding like a new one. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
 - The [Gitleaks policy](../.github/ci/gitleaks.toml) extends the default rules. Its narrow exception identifies one synthetic control by rule, path and exact contents. Recheck the negative control if the sample or scanner changes. File-wide exceptions would mask unrelated matches.
 - The normalizer runner checks expected fields and SARIF counts for each fixture. The contract check requires all four original fixtures and one pass per fixture directory. The report check exercises all three statuses and rejects an empty job ID.
 - The nightly contract requires one daily `cron` under `schedule:` in each qualification workflow, with its own start time, at least 10 minutes from the others, with a minute other than 0, and a matching row in the [nightly table](#nightly-qualification). Change both together.
