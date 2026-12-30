@@ -33,7 +33,7 @@
       ]
     },
     "report-convert": {
-      "version": 13,
+      "version": 14,
       "title": "Convert saved tool reports to JSON and SARIF",
       "requires": {
         "job-output": 10

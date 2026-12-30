@@ -149,6 +149,17 @@ Everything else is "not comparable", which is not the same as different.
 
 Before you close a crash as a duplicate, replay its input against the fix.
 
+### Memory that the program guards
+
+`use-after-poison` means that something in the program had told AddressSanitizer that this memory is not to be used. AFL++'s
+driver for harnesses does so right behind each input. The error is then an access past the end of the input: by the
+harness, by the code that it calls, or because the harness gave that code a wrong size. Look at the first functions of
+the stack, then at the size that the harness passes on. A memory pool can mark its freed memory in the same way. The
+message of the finding says so if the log shows that the memory was the input of AFL++'s driver.
+
+SPT 1.0 called these crashes `use-after-free`, so they have another key and another finding `id` now. A `replay` with a
+baseline from 1.0 still knows them. For one input that fails in the same functions, it counts the two names as one crash.
+
 ### Known misses
 
 One bug can get two keys when:
