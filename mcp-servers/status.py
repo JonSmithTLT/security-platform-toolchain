@@ -174,6 +174,10 @@ def look_at_clients(home):
     return [{"client": name, "file": path, "servers": client(home, name, path, ports, token)} for name, path in places(home)]
 
 
+def files(connected):
+    return [(one["client"], one["file"]) for one in connected]
+
+
 def client_lines(found):
     for one in found:
         bad = {server: problem for server, problem in one["servers"].items() if problem}
@@ -183,7 +187,7 @@ def client_lines(found):
             yield "    " + ui.paint(clean(f"{server}: {problem}"), role)
 
 
-def told(found, connected):
+def told(found, connected, others=()):
     """The answer for a program: the health of each server, or why it has none."""
     down = [name for name, health in found.items() if health["state"] == "down"]
     gaps = [answer.gap("SERVER_DOWN", "These servers gave no usable answer. The problem of each one says why.", count=len(down), at=down)]
@@ -191,7 +195,8 @@ def told(found, connected):
     for name, health in found.items():
         if unsure := health.get("details_problem"):
             gaps.append(answer.gap(unsure["code"], unsure["message"], at=[name]))
-    return answer.found(SERVERS_TOLD, {"servers": found, "clients": connected}, gaps=gaps, anything=len(down) < len(found))
+    return answer.found(SERVERS_TOLD, {"servers": found, "clients": connected, "other_setups": [
+        {"folder": str(one["folder"]), "ports": one["ports"], "made": one["made"] + "Z", "clients": [file for _, file in live.users(one, files(connected))]} for one in others]}, gaps=gaps, anything=len(down) < len(found))
 
 
 # For a person
@@ -286,20 +291,22 @@ def main(argv=None):
             home = other
             print(f"Your servers run from {home}, which a setup with another HOME made.", file=sys.stderr)
         connected = look_at_clients(home)
+        others = [one for one in live.setups() if one["folder"].resolve() != home.resolve()]
         while True:
             found = look(home)
             if args.json:
-                print(json.dumps(told(found, connected)), flush=True)
+                print(json.dumps(told(found, connected, others)), flush=True)
             else:
                 text = "\n".join([*lines(found), *client_lines(connected)])
                 if (any(any(one["servers"].values()) for one in connected)
                         or any((health["problem"] or {}).get("code") in ("WRONG_TOKEN", "NOT_RUNNING") for health in found.values())):
-                    if others := [str(folder) for folder in live.folders() if folder.resolve() != home.resolve()]:
-                        text += f"\nServers of another setup of yours run from {', '.join(others)}. To see or use those, add --home and that folder."
                     text += (f"\nTo repair the servers and SPT's own entries, run: {REPAIR}" + ("" if args.home == parser.get_default("home") else f" --home {home}")
                              + "\n    It keeps your settings and the token. --clients-only changes no server. For a client that you start with a wrapper, add --claude or --codex "
                              "and the command that you type."
                              f"\n    Until then, an agent can ask the servers from a shell: python3.12 {home / 'connect.py'} spt-source tools")
+                for one in others:
+                    text += "\n" + ui.paint(clean(f"Another setup of yours runs too, from {live.described(one, files(connected))}. One is enough: "
+                                                  f"{REPAIR} --home {home} --stop-others keeps this one. To keep the other, name its folder there."), "warn")
                 if args.watch and ui.styled():
                     text = f"\x1b[H\x1b[2J{ui.paint(time.strftime('%H:%M:%S'), 'dim')}  Ctrl+C ends this, not the servers\n{text}"
                 print(text, flush=True)

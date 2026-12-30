@@ -34,6 +34,9 @@ also names other entries that lead to these servers or to an old port. When
 one does not work, it says why, and at the end the command that repairs it. With `--json` this is in
 `data.clients`: for each server null, or what is wrong. With `--watch` the clients are tried once, at the start.
 
+If a second setup of yours runs too, the last line says from which folder, on which ports and for which clients. With `--json`
+this is in `data.other_setups`.
+
 If the servers run from the folder of a setup with another `HOME`, the command reads that folder and says so.
 
 The exit code is about the servers only: 0 when every server is ready or starting, 1 when one is not,

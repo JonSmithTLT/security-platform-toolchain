@@ -2,6 +2,7 @@
 """Set up SPT's always-running MCP servers once: token, containers, Codex and Claude Code."""
 
 import argparse
+import contextlib
 import getpass
 import hashlib
 import json
@@ -286,20 +287,102 @@ class Taken(Failure):
     """Another setup of yours has the ports."""
 
 
+def confirmed(question):
+    """Ask yes or no. Without a person at the terminal, the answer is no."""
+    return sys.stdin.isatty() and sys.stdout.isatty() and input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+
+
 def free_ports(home, args):
-    """Stop before anything changes when another setup of yours has the ports: its clients work, and must not move to one
-    that cannot start."""
-    wanted = {str(args.source_port), str(args.search_port), *([str(args.ghidra_port)] if args.ghidra else [])}
-    for folder in live.folders():
-        try:
-            text = (folder / ".env").read_text(encoding="utf-8")
-        except OSError:
+    """Say so when other servers of yours have the ports, before anything changes: the clients that use them work, and must
+    not move to servers that cannot start. Returns the setups to stop first."""
+    wanted = {args.source_port, args.search_port, *([args.ghidra_port] if args.ghidra else [])}
+    taken = [one for one in live.setups() if one["folder"].resolve() != home.resolve() and wanted & set(one["ports"].values())]
+    if not taken or args.stop_others:
+        return taken
+    files = clients.known_files(home, *(one["folder"] for one in taken))
+    said = "The ports are in use by SPT's own servers, of another setup of yours:\n" + "\n".join(f"    {live.described(one, files)}" for one in taken)
+    say(said, "warn", sys.stderr)
+    if confirmed(f"Stop those, and start the ones of {home}? Their settings stay in their folder."):
+        return taken
+    use = f"To go on with the servers that run, add --home {taken[0]['folder']} . " if (taken[0]["folder"] / ".env").is_file() else ""
+    raise Taken("Nothing was changed. Do not take other ports: two setups have two tokens, and a client can end up with the wrong one. "
+                f"{use}To replace them with the ones of {home}, add --stop-others .")
+
+
+def can_start(args):
+    """Notice what would stop the start while the servers in use still run."""
+    for option, image in (("--image", args.image), *([("--ghidra-image", args.ghidra_image)] if args.ghidra else [])):
+        if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
+            raise Failure(f"There is no image {image} on this machine, so the servers in use were not stopped. Name the one that you have with {option}.")
+
+
+def look_at_others(home, args):
+    """Show every other setup of yours that runs, and offer to stop it."""
+    others = []
+    for one in live.setups():
+        if one["folder"].resolve() == home.resolve():
             continue
-        servers = "SOURCE|SEARCH|GHIDRA" if "COMPOSE_PROFILES='ghidra'" in text else "SOURCE|SEARCH"
-        if folder.resolve() != home.resolve() and wanted & set(re.findall(rf"^SPT_(?:{servers})_PORT='(\d+)'$", text, re.MULTILINE)):
-            raise Taken(f"The servers of another setup of yours run on these ports, from {folder}. Nothing was changed. To use those, "
-                          f"run this again with --home {folder}. To use the ones of {home}, stop those first: docker compose "
-                          f"--project-directory {folder} stop. Or give these other ports with --source-port, --search-port and --ghidra-port.")
+        if live.left_over(one):
+            stop_other(one)
+        else:
+            others.append(one)
+    if not others:
+        return
+    files = clients.known_files(home, *(one["folder"] for one in others))
+    say(f"You have {len(others) + 1} setups of SPT's servers running. This one is {home}. Also:\n"
+        + "\n".join(f"    {live.described(one, files)}" for one in others), "warn")
+    for one in others:
+        if args.stop_others or confirmed(f"Stop the servers of {one['folder']}? A folder with its settings stays."):
+            stop_other(one)
+        else:
+            say(f"The servers of {one['folder']} go on. One setup is enough: to stop the others, run this again with --stop-others.")
+
+
+def looked_at_others(home, args):
+    """The same, and whether it went well."""
+    try:
+        look_at_others(home, args)
+    except (Failure, OSError) as exc:
+        say(str(exc), "bad", sys.stderr)
+        return False
+    except (EOFError, KeyboardInterrupt):
+        print()
+    return True
+
+
+def replace(others, home, begin):
+    """Start servers in place of others, which come back when that fails."""
+    stopped = []
+    try:
+        for one in others:
+            stopped.append(one)
+            live.pause(one)
+        begin()
+    except (Failure, OSError, ValueError, KeyboardInterrupt) as exc:
+        with contextlib.suppress(ValueError):
+            live.stop_folder(home)   # What did start has the ports.
+        for one in stopped:
+            back = f" --home {one['folder']} ." if (one["folder"] / ".env").is_file() else None
+            try:
+                live.pause(one, on=True)
+                say(f"The servers of {one['folder']} run again." + (f" To lead the clients back to them, run this with --clients-only{back}" if back else ""),
+                    "warn", sys.stderr)
+            except ValueError as why:
+                say(f"The servers of {one['folder']} do not run any more: {why}." + (f" To start them, run this with{back}" if back else ""), "bad", sys.stderr)
+        if isinstance(exc, ValueError):
+            raise Failure(str(exc)) from None
+        raise
+    for one in stopped:
+        stop_other(one)
+
+
+def stop_other(one):
+    try:
+        live.stop(one)
+    except ValueError as exc:
+        raise Failure(f"The servers of {one['folder']} could not be stopped: {exc}") from None
+    kept = (one["folder"] / ".env").is_file()
+    say(f"The servers of {one['folder']} are stopped." + (" Their settings are still there." if kept else ""), "good")
 
 
 def start(home, images, ghidra=False):
@@ -645,6 +728,7 @@ def main(argv=None):
                         "logs. Default: the value of the last setup, at first text")
     parser.add_argument("--new-token", action="store_true", help="replace the token")
     parser.add_argument("--no-clients", action="store_true", help="do not change the Codex and Claude Code settings")
+    parser.add_argument("--stop-others", action="store_true", help="stop the servers of your other setups. Their settings stay")
     parser.add_argument("--clients-only", action="store_true", help="only repair the entries in Claude Code and Codex. Changes and "
                         "starts no server, and needs no Docker")
     for name, title in clients.TITLES.items():
@@ -675,7 +759,7 @@ def main(argv=None):
             if why := spt_folder.newer(spt_folder.current()):
                 raise Failure(why)
             projects_folder(args.projects)
-            free_ports(home, args)
+            in_the_way = free_ports(home, args)
             kept(home, args)   # A wrong value is refused before anyone types a password.
             folder, args.checked = args.ghidra, None
             args.ghidra = ghidra_storage(args) if args.ghidra else None
@@ -685,6 +769,8 @@ def main(argv=None):
             plain = old_login(home)
             if not args.ghidra or folder is not True and args.checked is None:
                 plain = None   # Its password is not the one that SPT uses.
+            if in_the_way:
+                can_start(args)
             configure(home, args)
         if args.ghidra:
             urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
@@ -707,7 +793,7 @@ def main(argv=None):
     places, partly, missing = ({}, {}, False) if args.no_clients else set_up_clients(home, urls, chosen)
     try:
         if not args.clients_only:
-            start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra))
+            replace(in_the_way, home, lambda: start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra)))
             show(urls, f"python3.12 {HERE / 'status.py'}" + ("" if home == args.home.resolve() and usual else f" --home {home}"))
         if plain:
             # Only now, when no server reads the folder any more.
@@ -726,12 +812,14 @@ def main(argv=None):
         return 1
     if args.no_clients:
         say(f"Clients were not changed. They send the header in {home / 'headers.json'}.")
-        return 0
+        return int(args.stop_others and not looked_at_others(home, args))
     failed = bool(partly)
     for name, place in (partly | places).items():
         if place and (problems := prove(home, place, urls, name not in partly)):
             failed = True
             say(f"{clients.TITLES[name]}: its entries are written, but NOT every server answers through them. " + " ".join(problems), "bad", sys.stderr)
+    if not args.clients_only and not looked_at_others(home, args):
+        failed = True
     if failed:
         say(f"Until this is repaired, an agent can ask from a shell: python3.12 {home / 'connect.py'} spt-source tools", stream=sys.stderr)
     if missing and (steps := windows_steps(home, urls)):

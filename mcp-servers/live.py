@@ -5,9 +5,13 @@ own, and then nothing of the second fits the servers of the first. Docker knows 
 
 import json
 import os
+import re
 import subprocess
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import clients
 
 NAMES = ("spt-mcp", "servers")   # What a setup calls its folder. An example has another name.
 SECONDS = 45
@@ -29,10 +33,10 @@ def account_home():
         return Path.home()
 
 
-def containers(*options):
-    """What `docker ps` prints for SPT's servers, line by line, or None when Docker does not say."""
+def containers(*options, every=False):
+    """What `docker ps` prints for each setup, or for every server, line by line, or None when Docker does not say."""
     try:
-        done = subprocess.run(["docker", "ps", "--filter", "label=com.docker.compose.service=source", "--filter", "label=spt.token-id",
+        done = subprocess.run(["docker", "ps", *([] if every else ["--filter", "label=com.docker.compose.service=source"]), "--filter", "label=spt.token-id",
                                *options], capture_output=True, text=True, timeout=SECONDS)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -52,6 +56,88 @@ def folders():
     """The folders of the setups of yours whose servers run."""
     lines = containers("--format", '{{.Label "' + FOLDER + '"}}') or []
     return sorted({Path(line) for line in lines if Path(line).name in NAMES and mine(Path(line))})
+
+
+def setups():
+    """Every setup of yours whose servers run, the newest first, as {folder, project, containers, ports, made}.
+
+    Also one whose folder is gone, because its servers go on and hold their ports."""
+    if not (numbers := containers("--quiet", "--no-trunc", every=True)):
+        return []
+    try:
+        told = json.loads(subprocess.run(["docker", "inspect", *numbers], capture_output=True, text=True, timeout=SECONDS).stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    found = {}
+    for one in told:
+        labels = one["Config"]["Labels"]
+        folder, project = Path(labels.get(FOLDER, "/")), labels.get("com.docker.compose.project", "")
+        # The servers run as the user who set them up. Rootless Docker calls you root, and then the folder tells.
+        user = one["Config"]["User"].partition(":")[0]
+        if os.name == "posix" and user != str(os.getuid()) and not (user == "0" and mine(folder)):
+            continue
+        setup = found.setdefault(project, {"folder": folder, "project": project, "containers": [], "ports": {}, "made": ""})
+        setup["containers"].append(one["Id"])
+        setup["made"] = max(setup["made"], one["Created"][:19])
+        for ports in (one["HostConfig"].get("PortBindings") or {}).values():
+            setup["ports"]["spt-" + labels.get("com.docker.compose.service", "")] = int(ports[0]["HostPort"])
+    return sorted(found.values(), key=lambda setup: setup["made"], reverse=True)
+
+
+def users(setup, files):
+    """The settings files, of (client, file), with an entry that leads to this setup."""
+    found, ports = [], set(setup["ports"].values())
+    for client, file in files:
+        try:
+            entries = clients.servers_in(client, file)
+        except ValueError:
+            continue
+        for name, entry in entries.items():
+            if name not in QUESTIONS or not isinstance(entry, dict):
+                continue
+            arguments = entry.get("args")
+            port = re.match(r"http://(?:127\.0\.0\.1|localhost):(\d+)/", str(entry.get("url")))
+            if (port and int(port[1]) in ports or isinstance(arguments, list) and arguments and str(arguments[0]).endswith("/connect.py")
+                    and Path(arguments[0]).parent.resolve() == setup["folder"].resolve()):
+                found.append((client, file))
+                break
+    return found
+
+
+def described(setup, files):
+    """One setup in a line, for a person who has to tell two apart."""
+    servers = ", ".join(f"{name} on {port}" for name, port in sorted(setup["ports"].items()))
+    by = ", ".join(f"{clients.TITLES[client]} ({file})" for client, file in users(setup, files))
+    gone = "" if (setup["folder"] / ".env").is_file() else " (this folder is gone)"
+    return f"{setup['folder']}{gone}: {servers}. Made {setup['made'].replace('T', ' ')} UTC. " + (f"Used by {by}" if by else "No client that SPT knows uses it")
+
+
+def left_over(setup):
+    """Whether these are the servers of the search example, which takes them away itself after a minute unless it was killed."""
+    made = datetime.fromisoformat(setup["made"]).replace(tzinfo=timezone.utc)
+    return setup["folder"].parts[-3:] == ("examples", "search", "settings") and datetime.now(timezone.utc) - made > timedelta(minutes=10)
+
+
+def pause(setup, on=False):
+    """Stop the servers of a setup for now, or start them again."""
+    done = subprocess.run(["docker", "start" if on else "stop", *setup["containers"]], capture_output=True, text=True)
+    if done.returncode:
+        raise ValueError(done.stderr.strip())
+
+
+def stop_folder(folder):
+    """Stop what runs of the setup in this folder."""
+    for setup in setups():
+        if setup["folder"].resolve() == folder.resolve():
+            pause(setup)
+
+
+def stop(setup):
+    """Take away the containers of a setup, so that they do not come back after a restart. Its folder stays."""
+    done = subprocess.run(["docker", "rm", "--force", *setup["containers"]], capture_output=True, text=True)
+    if done.returncode:
+        raise ValueError(done.stderr.strip())
+    subprocess.run(["docker", "network", "rm", f"{setup['project']}_default"], capture_output=True)
 
 
 def used(folder):
@@ -78,7 +164,13 @@ def instead(usual):
     # With a HOME for a trial, the servers of the real one are not to be touched.
     real = (account_home() / ".config" / usual.name).resolve()
     found = [folder for folder in found if folder.resolve() != real]
-    return found[0] if len(found) == 1 else None
+    if len(found) > 1:
+        # The one that the clients of this shell use, then one that any client uses, then the one made last. A person is shown all.
+        ours, all_files = clients.known_files(), clients.known_files(*found)
+        ranked = sorted((setup for setup in setups() if setup["folder"] in found), reverse=True,
+                        key=lambda setup: (bool(users(setup, ours)), bool(users(setup, all_files)), setup["made"]))
+        return ranked[0]["folder"] if ranked else None
+    return found[0] if found else None
 
 
 def tools(command, arguments, server=None):
