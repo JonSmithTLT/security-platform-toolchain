@@ -591,6 +591,7 @@ def set_up():
 
 def first_run_again(*options):
     run_and_wait([sys.executable, "-I", "-B", str(ROOT / "scripts/first_run.py"), *options])
+    first_run.FOLDER = first_run.spt_folder.current()   # It can have recorded another place.
 
 
 def another_folder():

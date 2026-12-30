@@ -620,3 +620,19 @@ def test_a_folder_of_the_servers_whose_drive_is_missing(servers, tmp_path, monke
         path.mkdir(parents=True, exist_ok=True)
     assert not check_up.folders_away(servers[0])
     assert all(line.repair for line in check_up.server_lines(servers[0]) if line.role == "bad")
+
+
+def test_a_setup_from_the_menu_can_choose_another_place(tmp_path, monkeypatch):
+    note, done = tmp_path / "note", []
+    monkeypatch.setattr(check_up.first_run, "FOLDER", tmp_path / "home/spt-data")
+    monkeypatch.setattr(check_up.first_run, "SERVERS", tmp_path / "spt-mcp")
+    monkeypatch.setattr(check_up.first_run.spt_folder, "NOTE", note)
+
+    def set_up(*_, **__):
+        (tmp_path / "disk/spt-data").mkdir(parents=True)
+        note.write_text(f"{tmp_path}/disk/spt-data\n")
+        return 0
+    monkeypatch.setattr(check_up, "run_and_wait", set_up)
+    monkeypatch.setattr(check_up.subprocess, "run", set_up)
+    check_up.first_run_again()
+    assert check_up.first_run.FOLDER == tmp_path / "disk/spt-data" and check_up.folder_away() is None
