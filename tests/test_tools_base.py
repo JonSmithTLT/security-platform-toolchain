@@ -1,7 +1,10 @@
 """Keep the Rocky 8 tools base on the same shared files and Python pins as the rest of the tree."""
 
 import re
+import shutil
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -63,3 +66,54 @@ def test_the_scanners_image_builds_and_qualifies_on_the_tools_base():
     assert '-f "$stage/images/tools-base/Dockerfile" -t "$base"' in script and "images/ghidra-reader/" not in script
     workflow = (ROOT / ".github/workflows/scanners-qualification.yml").read_text(encoding="utf-8")
     assert "      - images/tools-base/**\n" in workflow
+
+
+# Asks the C library's way, but the module directly: what it says about an ID, and with how much room.
+ASK = """
+import ctypes, os, sys
+module = ctypes.CDLL(sys.argv[1])
+class Passwd(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_char_p), ("password", ctypes.c_char_p), ("uid", ctypes.c_uint), ("gid", ctypes.c_uint),
+                ("gecos", ctypes.c_char_p), ("home", ctypes.c_char_p), ("shell", ctypes.c_char_p)]
+class Group(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_char_p), ("password", ctypes.c_char_p), ("gid", ctypes.c_uint), ("members", ctypes.POINTER(ctypes.c_char_p))]
+if os.getuid() == 0:
+    os.setgroups([4444, 4445]); os.setgid(4343); os.setuid(4242)
+def ask(function, key, entry, size=200):
+    room, error = ctypes.create_string_buffer(size + 8), ctypes.c_int(0)
+    room[size:] = b"unmoved!"
+    state = getattr(module, "_nss_spt_" + function)(key, ctypes.byref(entry), room, ctypes.c_size_t(size), ctypes.byref(error))
+    assert room[size:] == b"unmoved!"
+    return state, error.value, entry, room
+uid, gid = os.getuid(), os.getgid()
+state, _, user, _room = ask("getpwuid_r", ctypes.c_uint(uid), Passwd())
+assert (state, user.name, user.uid, user.gid, user.home) == (1, b"uid%d" % uid, uid, gid, b"/some/home"), (state, user.name)
+assert ask("getpwnam_r", b"uid%d" % uid, Passwd())[2].uid == uid
+for number in {gid, *os.getgroups()}:
+    state, _, group, _room = ask("getgrgid_r", ctypes.c_uint(number), Group())
+    assert (state, group.name, group.gid, group.members[0]) == (1, b"gid%d" % number, number, None)
+    assert ask("getgrnam_r", b"gid%d" % number, Group())[2].gid == number
+for name in (b"uid%d" % (uid + 1), b"uid0", b"uid", b"uid0%d" % uid, b"uid%dx" % uid, b"uid-1", b"uid4294967295", b"uid" + b"9" * 40, b"root", b""):
+    assert ask("getpwnam_r", name, Passwd())[0] == 0, name
+for function, entry in (("getpwuid_r", Passwd), ("getgrgid_r", Group)):
+    assert ask(function, ctypes.c_uint(0), entry())[0] == 0
+    assert ask(function, ctypes.c_uint(3999999999), entry())[0] == 0
+    for size in range(200):
+        state, error, _, _room = ask(function, ctypes.c_uint(uid if entry is Passwd else gid), entry(), size)
+        assert state == 1 or (state, error) == (-2, 34), (size, state, error)
+"""
+
+
+@pytest.mark.skipif(not (sys.platform == "linux" and shutil.which("gcc")), reason="needs gcc on Linux")
+def test_the_user_of_the_container_has_a_name():
+    folder = Path(tempfile.mkdtemp(prefix="own-name-", dir="/tmp"))
+    folder.chmod(0o755)  # tests that run as root ask as another user
+    try:
+        module = folder / "libnss_spt.so.2"
+        subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-fvisibility=hidden", "-o", module,
+                        ROOT / "images/tools-base/own-name.c"], check=True)
+        module.chmod(0o755)
+        run = subprocess.run([sys.executable, "-c", ASK, module], env={"HOME": "/some/home", "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+        assert run.returncode == 0, run.stderr
+    finally:
+        shutil.rmtree(folder)

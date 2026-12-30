@@ -122,7 +122,8 @@ def check_users(runner):
     """Build in the mounted project as two users, with and without the hardened flags."""
     for label, user in (("ci-user", CI_USER), ("developer", DEVELOPER)):
         if runner.engine == "docker":
-            known = runner.container(None, [*runner.identity(user), "--entrypoint", "getent"], "passwd", str(user[0]))
+            # For its own ID, the user would get the name that SPT makes up.
+            known = runner.container(None, ["--user", "0:0", "--entrypoint", "getent"], "passwd", str(user[0]))
             require(known.returncode == 2, f"the image knows uid {user[0]}, choose another")
         for mode, flags in (("hardened", HARDENED), ("plain", ())):
             print(f"Checking {label}-{mode}", flush=True)
@@ -272,12 +273,13 @@ def check_build_preset(runner):
 
 
 def check_user_names(runner):
-    """Tools that ask for the account of an unknown ID need an entry in a read-only /etc/passwd."""
+    """An unknown ID has a name that SPT makes up, unless a read-only /etc/passwd has one."""
     if runner.engine == "podman":
         return  # Podman adds the entry itself.
     print("Checking user names", flush=True)
     project = runner.project("names", DEVELOPER)
-    require(runner.build(project, DEVELOPER, "whoami", flags=HARDENED).returncode == 1, "whoami knows the user")
+    run = runner.build(project, DEVELOPER, "whoami", flags=HARDENED)
+    require(run.stdout.strip() == f"uid{DEVELOPER[0]}", f"whoami says {run.stdout or run.stderr}")
     accounts = runner.container(None, ["--entrypoint", "cat"], "/etc/passwd").stdout
     passwd = runner.work / "passwd"
     passwd.write_text(accounts + "dev:x:{}:{}::/tmp/spt:/bin/bash\n".format(*DEVELOPER))
@@ -391,6 +393,7 @@ def use_project_image(runner, image):
 
 FUZZ_BUILD = r"""
 set -euo pipefail
+[[ $(whoami) == "uid$(id -u)" && $(id -gn) == "gid$(id -g)" ]]
 printf 'int half(int x) { return x > 7 ? x / 2 : x; }\n' > half.c
 printf 'int half(int x);\nint main(int c, char **v) { return half(c); }\n' > main.c
 gcc -c half.c && ar rc libhalf.a half.o
@@ -411,7 +414,8 @@ def check_fuzz_build(runner, image=None):
     project = runner.project(f"fuzz-{uuid.uuid4().hex[:8]}", DEVELOPER)
     run = runner.build(project, DEVELOPER, "bash", "-c", FUZZ_BUILD, flags=HARDENED, image=image)
     require_success(run, "the fuzz build")
-    require(run.stdout.count("instrumentation afl") == 2 and run.stderr.count("warning: libhalf.a") == 2,
+    require(run.stdout.count("instrumentation afl") == 2 and run.stderr.count("warning: libhalf.a") == 2
+            and run.stderr.count("the fuzzer can see almost no code in the program") == 2,  # main() has no branch, and the rest is in the library
             f"fuzz build: {run.stdout}{run.stderr}")
     require_owner(project, runner.owner(DEVELOPER))
 
