@@ -164,6 +164,54 @@ def test_callers_and_inlined_functions_help_to_find_the_source(world):
     assert links["source_function", "open_valve"]["certainty"] == "likely"
 
 
+def _unfinished(record, status):
+    """What an export holds of a function that Ghidra did not finish: none of its lists, and no address but in the ID."""
+    kept = {key: record[key] for key in ("format", "kind", "id", "name")}
+    return {**kept, "status": status, "stage": "decompile", **({"limit_seconds": 60.0} if status == "timed_out" else {"error": {"type": "x", "message": None}})}
+
+
+VALVE = [
+    function("run_all", "00103000", callees=[
+        {"call_site": f"0010300{at}", "is_external": False, "is_thunk": False, "name": name, "target": target}
+        for at, (name, target) in enumerate((("FUN_00103100", "00103100"), ("open_valve", "00103200"), ("FUN_00103400", "00103400")))]),
+    function("FUN_00103100", "00103100", callers=[{"call_site": "00103000", "function": "00103000", "name": "run_all"}]),
+    function("open_valve", "00103200", callers=[{"call_site": "00103001", "function": "00103000", "name": "run_all"}]),
+    # Two functions have this text, so only a neighbour can tell which of them it is.
+    function("FUN_00103400", "00103400", callers=[{"call_site": "00103002", "function": "00103000", "name": "run_all"}],
+             callees=[{"call_site": "00103404", "is_external": False, "is_thunk": False, "name": "FUN_00103500", "target": "00103500"}],
+             strings=[{"from": "00103408", "address": "00104000", "value": "cannot open the valve"}]),
+    function("FUN_00103500", "00103500", callers=[{"call_site": "00103404", "function": "00103400", "name": "FUN_00103400"}],
+             strings=[{"from": "00103508", "address": "00104020", "value": "valve %d is stuck since the last start"}]),
+    function("FUN_00103600", "00103600", strings=[{"from": "00103608", "address": "00104000", "value": "cannot open the valve"}])]
+
+
+@pytest.mark.parametrize("status", ["timed_out", "error"])
+@pytest.mark.parametrize("lost", [row["name"] for row in VALVE])
+def test_a_function_that_ghidra_did_not_finish_stops_no_search(world, lost, status):
+    commit(world.projects / "meter", {"src/valve.c": CALLS})
+    export(world.exports / "valve", [_unfinished(row, status) if row["name"] == lost else row for row in VALVE], name="valve", sha="d" * 64)
+    world.look()
+    for name in (row["name"] for row in VALVE):
+        found = search_index.search(world.index, name, limit=1, kind="function")["hits"][0]
+        answer = search_index.evidence(world.index, found["evidence"])
+        assert found["name"] == name and answer["record"]["links"] is not None
+        assert answer.get("unfinished") == (status if name == lost else None)
+        if name == lost and name.startswith("FUN_"):
+            assert answer["record"]["links"] == []
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_an_unfinished_caller_is_no_sign_of_which_function_this_is(world, finished):
+    commit(world.projects / "meter", {"src/valve.c": CALLS})
+    caller, *others = VALVE[:3]
+    caller = {**caller, "callees": caller["callees"][:2]}
+    export(world.exports / "valve", [caller if finished else _unfinished(caller, "timed_out"), *others], name="valve", sha="d" * 64)
+    world.look()
+    found = world.links("FUN_00103100", kind="function").get(("source_function", "hidden_step"))
+    # Nobody knows what else an unfinished function calls.
+    assert (found and found["certainty"]) == ("likely" if finished else None)
+
+
 def test_types_strings_and_addresses_link_too(world):
     station = world.links("Station", kind="data_type")["source_type", "Station"]
     assert station["certainty"] == "strong" and "1 of 1 members" in station["because"][1]
