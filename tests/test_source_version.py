@@ -2,6 +2,7 @@
 
 import asyncio
 import concurrent.futures
+import itertools
 import os
 import shutil
 import re
@@ -883,7 +884,10 @@ def test_a_branch_in_a_worktree_in_another_folder_of_the_project_has_its_edits(d
     assert found(ask(deep, "search_source", repository="meter/main/demo", commit="side", query="beside")) == [("a.c", 4)]
 
 
-def test_the_same_text_in_several_checkouts_is_one_hit(deep, tmp_path):
+def test_the_same_text_in_several_checkouts_is_one_hit(deep, tmp_path, monkeypatch):
+    # The clock moves on between two checkouts.
+    clock = itertools.count(10)
+    monkeypatch.setattr(search_jobs, "_now", lambda seconds=0: f"2026-01-01T00:00:{next(clock):02}Z" if not seconds else "2025-01-01T00:00:00Z")
     fill(index := tmp_path / "index.sqlite", deep)
     service = search_http.Service(index, None, projects=deep)
     def hits(**arguments):

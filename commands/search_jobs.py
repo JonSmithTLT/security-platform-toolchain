@@ -516,7 +516,9 @@ def work(index, root, projects=None, documents=None):
     while True:
         with _opened(index) as db:
             row = db.execute("SELECT id, source, attempts, type FROM job WHERE state IN ('queued', 'running') "
-                             "ORDER BY type = 'program', revision DESC, exported DESC, id LIMIT 1").fetchone()
+                             # Repositories go by name, not by the second in which they were found: of the same text in two, the first one is shown.
+                             "ORDER BY type = 'program', revision DESC, CASE type WHEN 'program' THEN exported END DESC, "
+                             "CASE type WHEN 'program' THEN id ELSE source END LIMIT 1").fetchone()
             if not row:
                 return ran
             if row[3] == "program":
