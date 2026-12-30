@@ -440,12 +440,19 @@ def setup_command(now):
 
 def start_servers():
     """Let the setup start the servers and update the clients, their skills and their agents."""
-    done = start(setup_command(settings()), cwd=ITEMS["spt"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    reasons = SERVERS / "not-started.json"
+    reasons.unlink(missing_ok=True)   # 1.0 does not write it, and one of a newer version would say nothing about it.
+    done = start(setup_command(settings()), cwd=ITEMS["spt"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                 env=os.environ | {"SPT_SETTINGS_REPEATED": "1"})
     lines = [line for line in done.stdout.splitlines() if not re.match(r" (Container|Network|Volume) ", line)]
-    # 3: the servers run, but a client is not completely set up. That is no reason to leave a version.
+    # 3: a server runs, but another one or a client is not completely set up. That is no reason to leave a version.
     if done.returncode not in (0, 3):
         raise Problem("The servers did not start:\n" + "\n".join(lines[-15:]))
-    for line in lines if os.environ.get("WSL_DISTRO_NAME") else [line for line in lines if "NOT set up" in line or "NOT every server" in line or "--stop-others" in line or "skills and agents" in line]:
+    # The setup keeps what works when one server does not start. A version has to start all that ran before.
+    with contextlib.suppress(FileNotFoundError):
+        if away := {name: why for name, why in json.loads(reasons.read_text(encoding="utf-8")).items() if not why.startswith("It runs, but")}:
+            raise Problem("Not every server started:\n" + "\n".join(f"{name}: {why}" for name, why in away.items()))
+    for line in lines if os.environ.get("WSL_DISTRO_NAME") else [line for line in lines if "NOT set up" in line or "NOT every server" in line or "NOT working" in line or "NOT updated" in line or "uses" in line and "Another program" in line or "--stop-others" in line or "skills and agents" in line]:
         say(f"  {line}")
     if found := re.findall(r"also here, and not set up.*(--(?:claude|codex) \S+)", done.stdout):
         say(f"  LOOK AT THIS: there is another Claude Code or Codex. If you start that one, set it up too:\n"
