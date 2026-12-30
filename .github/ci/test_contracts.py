@@ -109,9 +109,10 @@ def test_normalizer_fixtures_and_sarif():
 
 def test_frontend_lock_matches_manifest():
     root = ROOT / "requirements/frontend"
-    package = read_json(root / "package.json")
-    assert package["dependencies"]
-    for name in ("package-lock.json", "package-lock-1.0.json"):
+    for version in ("", "-1.0"):
+        package = read_json(root / f"package{version}.json")
+        assert package["dependencies"]
+        name = f"package-lock{version}.json"
         lock = read_json(root / name)["packages"][""]
         for key in ("name", "version", "dependencies", "devDependencies",
                     "peerDependencies", "optionalDependencies"):

@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/frontend-qualification.yml
+      - .github/ci/check-evidence-app.sh
       - .github/ci/check-react-app.sh
       - .github/ci/qualify-frontend.sh
       - .gitattributes
@@ -19,6 +20,7 @@ on:
       - docs/images/frontend-node-toolchain.md
       - docs/tasks/frontend-build.md
       - examples/browser-tests/**
+      - examples/evidence-app/**
       - examples/frontend-build/**
       - examples/react-app/**
       - images/frontend-browser/**

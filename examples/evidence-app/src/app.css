@@ -1,0 +1,144 @@
+@import "@xyflow/react/dist/style.css";
+
+body {
+  margin: 0;
+  font:
+    15px/1.5 system-ui,
+    sans-serif;
+  color: #1b1f24;
+  background: #fff;
+}
+nav,
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+nav {
+  padding: 10px 20px;
+  border-bottom: 1px solid #d5d9de;
+}
+nav a.active {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+}
+main {
+  padding: 12px 20px;
+}
+h2 {
+  font-size: 16px;
+}
+button:not([class]) {
+  padding: 3px 10px;
+  border: 1px solid #8a929c;
+  border-radius: 6px;
+  background: #f6f7f9;
+  font: inherit;
+}
+[role="alert"] {
+  padding: 10px 14px;
+  border-left: 4px solid #b3541e;
+  background: #fdf3ec;
+}
+pre {
+  white-space: pre-wrap;
+}
+
+/* The graph. The sizes of a title and a field are those in layout.ts. */
+.graph {
+  height: calc(100vh - 130px);
+  min-height: 300px;
+  margin-top: 10px;
+  border: 1px solid #d5d9de;
+}
+.react-flow__node-box {
+  box-sizing: border-box;
+  border: 1px solid #51606f;
+  border-radius: 5px;
+  background: #fff;
+  font:
+    12px/28px ui-monospace,
+    monospace;
+}
+.react-flow__node-box > div:not(.react-flow__handle),
+.react-flow__node-group > .title {
+  overflow: hidden;
+  padding: 0 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.react-flow__node-box .title {
+  height: 27px;
+}
+.react-flow__node-box .field {
+  box-sizing: border-box;
+  height: 20px;
+  border-top: 1px solid #d5d9de;
+  color: #51606f;
+  line-height: 19px;
+}
+.react-flow__node-group {
+  border: 1px dashed #9aa5b1;
+  border-radius: 8px;
+  background: #f4f6f8;
+  font-size: 12px;
+  line-height: 28px;
+  text-align: left;
+}
+.react-flow__handle {
+  visibility: hidden;
+}
+
+/* The code */
+.code {
+  border: 1px solid #d5d9de;
+}
+.code > .cm-editor,
+.code > .cm-mergeView {
+  height: calc(100vh - 160px);
+  min-height: 300px;
+}
+.code > .cm-mergeView {
+  overflow: auto;
+}
+.code .marked {
+  background: #ffec9e;
+}
+
+/* The note */
+.note > div {
+  min-height: 200px;
+  margin-top: 10px;
+  padding: 4px 14px;
+  border: 1px solid #8a929c;
+  border-radius: 6px;
+}
+.source {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #dbeafe;
+}
+.note :not(pre) > code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #eef0f3;
+}
+.note :is(td, th) {
+  padding: 3px 8px;
+  border: 1px solid #9aa5b1;
+}
+.note table {
+  border-collapse: collapse;
+}
+.note ul[data-type="taskList"] {
+  padding-left: 4px;
+  list-style: none;
+}
+.note ul[data-type="taskList"] li {
+  display: flex;
+  gap: 8px;
+}
+.note :is(li, td, th) p {
+  margin: 0;
+}
