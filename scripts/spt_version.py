@@ -338,25 +338,25 @@ def other_home():
     """
     if settings() or os.path.lexists(SERVERS):
         return None
-    homes = set()
+    homes = {}   # The first is the one that was made last.
     for number in run("docker", "container", "ls", "--quiet").split():
         place = Path(attempt("docker", "container", "inspect", "--format",
                              '{{index .Config.Labels "com.docker.compose.project.working_dir"}}', number) or "/")
         # Nobody else can write to yours.
         if place.parts[-2:] == (".config", SERVERS.name) and os.access(place / ".env", os.W_OK):
-            homes.add(place.parent.parent)
+            homes.setdefault(place.parent.parent)
     if not homes:
         return None
     account = account_home()
     if account and account.resolve() in {home.resolve() for home in homes} and not (HOME.exists() and account.samefile(HOME)):
         raise Problem(f"The SPT in use is the one of your home folder {account}, but HOME is {HOME} now. Nothing was changed. To move it, run this "
                       f"with HOME={account}.")
-    if len(homes) > 1 or ITEMS["spt"].exists() or not (max(homes) / "spt/mcp-servers/setup.py").is_file():
+    if len(homes) > 1 or ITEMS["spt"].exists() or not (next(iter(homes)) / "spt/mcp-servers/setup.py").is_file():
         raise Problem(f"The servers that run were set up with HOME={' and '.join(map(str, sorted(homes)))}, and this can't move them together with "
                       f"{ITEMS['spt']}. Nothing was changed. The setup of this pack takes them over and keeps the old files, but has no "
-                      f"command that leads back:\n    bash spt-pack.sh init --work {shlex.quote(str(max(homes)))}\n"
+                      f"command that leads back:\n    bash spt-pack.sh init --work {shlex.quote(str(next(iter(homes))))}\n"
                       f"If {ITEMS['spt']} is there, move it away first.")
-    return homes.pop()
+    return next(iter(homes))
 
 
 @contextlib.contextmanager
@@ -445,7 +445,7 @@ def start_servers():
     # 3: the servers run, but a client is not completely set up. That is no reason to leave a version.
     if done.returncode not in (0, 3):
         raise Problem("The servers did not start:\n" + "\n".join(lines[-15:]))
-    for line in lines if os.environ.get("WSL_DISTRO_NAME") else [line for line in lines if "NOT set up" in line or "NOT every server" in line or "skills and agents" in line]:
+    for line in lines if os.environ.get("WSL_DISTRO_NAME") else [line for line in lines if "NOT set up" in line or "NOT every server" in line or "--stop-others" in line or "skills and agents" in line]:
         say(f"  {line}")
     if found := re.findall(r"also here, and not set up.*(--(?:claude|codex) \S+)", done.stdout):
         say(f"  LOOK AT THIS: there is another Claude Code or Codex. If you start that one, set it up too:\n"

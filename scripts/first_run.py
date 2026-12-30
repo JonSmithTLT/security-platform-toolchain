@@ -632,6 +632,8 @@ def servers_home():
         found -= {place for place in found if place.resolve() == (account_home() / ".config" / SERVERS.name).resolve()}
         if len(found) == 1:
             return found.pop()
+        if found:   # The one that was set up last. The setup shows both.
+            return server_setup().live.instead(SERVERS) or SERVERS
     return SERVERS
 
 

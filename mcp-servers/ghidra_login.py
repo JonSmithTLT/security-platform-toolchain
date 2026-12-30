@@ -64,6 +64,9 @@ def storage():
 
 
 def docker(*arguments, **options):
+    if "input" not in options:
+        # `docker run --interactive` would take what is meant for this program, and stop it when it runs in the background.
+        options["stdin"] = subprocess.DEVNULL
     return subprocess.run(["docker", *map(str, arguments)], capture_output=True, text=True, **options)
 
 

@@ -4,7 +4,8 @@
   "type": "object",
   "required": [
     "servers",
-    "clients"
+    "clients",
+    "other_setups"
   ],
   "properties": {
     "servers": {
@@ -80,6 +81,42 @@
                 "string",
                 "null"
               ]
+            }
+          }
+        }
+      }
+    },
+    "other_setups": {
+      "type": "array",
+      "description": "Other setups of the same user whose servers run too, each with its own token",
+      "items": {
+        "type": "object",
+        "required": [
+          "folder",
+          "ports",
+          "made",
+          "clients"
+        ],
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "ports": {
+            "type": "object",
+            "description": "The port of each server",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "made": {
+            "type": "string",
+            "description": "When its containers were made"
+          },
+          "clients": {
+            "type": "array",
+            "description": "The settings files of clients whose entries lead to it",
+            "items": {
+              "type": "string"
             }
           }
         }

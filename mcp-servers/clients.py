@@ -86,6 +86,18 @@ def settings_file(place):
     return place.file if place.client == "claude" else place.folder / "config.toml"
 
 
+def known_files(*homes):
+    """Every settings file of a client that the setups in these folders wrote into, or that the clients of this shell read,
+    as [(client, file)]."""
+    found = {(name, path) for home in homes for name, paths in set_up(home).items() for path in paths}
+    for name in TITLES:
+        try:
+            found.add((name, str(settings_file(find(name)))))
+        except (Failure, OSError):
+            continue
+    return sorted(found)
+
+
 def servers_in(client, path):
     """The servers of the user in a settings file, as {name: entry}. ValueError if it cannot be read as such."""
     try:
