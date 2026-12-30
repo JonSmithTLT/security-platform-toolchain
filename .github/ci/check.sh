@@ -5,13 +5,29 @@ set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export PATH="$work:$PATH"
+kept=
+[[ ${GITHUB_ACTIONS:-} == true ]] || kept=${XDG_CACHE_HOME:-$HOME/.cache}/spt-checks
 
 tool() {
     local name=$1 url=$2 digest=$3 member=$4
     echo "Verifying $name"
-    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-        --retry 2 --max-time 90 --output "$work/download" "$url"
-    printf '%s  %s\n' "$digest" "$work/download" | sha256sum --check --status -
+    # Outside CI, the downloads stay for the next run, which then takes seconds and needs no internet.
+    if [[ -n $kept && -f $kept/$digest ]]; then
+        cp -- "$kept/$digest" "$work/download"
+    else
+        curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 2 --max-time 90 --output "$work/download" "$url"
+    fi
+    printf '%s  %s\n' "$digest" "$work/download" | sha256sum --check --status - || {
+        echo "The download of $name is not the pinned one." >&2
+        [[ -z $kept ]] || rm -f -- "$kept/$digest"
+        return 1
+    }
+    if [[ -n $kept && ! -f $kept/$digest ]]; then
+        mkdir -p -- "$kept"
+        cp -- "$work/download" "$kept/$digest.$$"
+        mv -- "$kept/$digest.$$" "$kept/$digest"
+    fi
     if [[ $member == - ]]; then
         mv "$work/download" "$work/$name"
     else
@@ -30,6 +46,24 @@ private_check() {
     else
         "$@"
     fi
+}
+
+# The quickest check with the most to say, so it runs first.
+code() {
+    tool shellcheck \
+        'https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz' \
+        '28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754' 'shellcheck-v0.12.0/shellcheck'
+    tool ruff \
+        'https://github.com/astral-sh/ruff/releases/download/0.17.7/ruff-x86_64-unknown-linux-gnu.tar.gz' \
+        '1dedddb9cf7cf14b1e15192a5b8fc916a0fcab9517ada3a1a861f9cbcdd3a3cf' 'ruff-x86_64-unknown-linux-gnu/ruff'
+    tool ty \
+        'https://github.com/astral-sh/ty/releases/download/1.5.0/ty-x86_64-unknown-linux-gnu.tar.gz' \
+        'de0fbbcdecc1de7c6afc6f27719e342786113836ee1dc493c998b5a311e95e2e' 'ty-x86_64-unknown-linux-gnu/ty'
+    tool pyrefly \
+        'https://github.com/facebook/pyrefly/releases/download/1.5.3/pyrefly-linux-x86_64.tar.gz' \
+        '249cd42414923d4bf3df7db7f2f1d6bb7b2fd4d101389a1bf50844b10bd21f4f' 'pyrefly'
+    # It needs Python 3.11 or newer.
+    "$(command -v python3.12 || command -v python3)" .github/ci/check_code.py
 }
 
 case ${1:-} in
@@ -60,10 +94,11 @@ secrets)
     echo 'Checking the working tree, including the proposed merge'
     private_check gitleaks dir "${flags[@]}" .
     ;;
+code)
+    code
+    ;;
 analyze)
-    tool shellcheck \
-        'https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz' \
-        '28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754' 'shellcheck-v0.12.0/shellcheck'
+    code
     tool actionlint \
         'https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz' \
         '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' 'actionlint'
@@ -73,10 +108,6 @@ analyze)
     tool hadolint \
         'https://github.com/hadolint/hadolint/releases/download/v2.16.1/hadolint-linux-x86_64' \
         'a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244' '-'
-    tool ruff \
-        'https://github.com/astral-sh/ruff/releases/download/0.17.7/ruff-x86_64-unknown-linux-gnu.tar.gz' \
-        '1dedddb9cf7cf14b1e15192a5b8fc916a0fcab9517ada3a1a861f9cbcdd3a3cf' 'ruff-x86_64-unknown-linux-gnu/ruff'
-
     echo 'Checking Actions workflows'
     actionlint
     private_check zizmor --offline --no-config --no-ignores --no-progress \
@@ -85,12 +116,10 @@ analyze)
     git ls-files -z -- '*.sh' > "$work/scripts"
     mapfile -d '' -t scripts < "$work/scripts"
     (( ${#scripts[@]} > 0 ))
-    echo "Checking ${#scripts[@]} shell scripts"
+    echo "Checking the syntax of ${#scripts[@]} shell scripts"
     for script in "${scripts[@]}"; do
         bash -n -- "$script"
     done
-    shellcheck --norc --severity=error -- "${scripts[@]}"
-    shellcheck --norc --severity=warning -- .github/ci/*.sh
 
     # Include opt-in recipes alongside the standard Dockerfiles.
     dockerfiles=(images/*/Dockerfile*)
@@ -100,9 +129,6 @@ analyze)
         cat "$work/hadolint.log" >&2
         exit 1
     }
-    echo 'Checking Python syntax and undefined names'
-    ruff check --isolated --no-cache --select E9,F63,F7,F82 .
-    ruff check --isolated --no-cache .github/ci/test_contracts.py
     ;;
 text)
     # Hidden characters in files, file names, commit messages and the PR text. Needs full history.
@@ -169,7 +195,7 @@ PYTHON
     exit "$status"
     ;;
 *)
-    echo 'Usage: bash .github/ci/check.sh secrets|analyze|text' >&2
+    echo 'Usage: bash .github/ci/check.sh code|analyze|secrets|text' >&2
     exit 2
     ;;
 esac

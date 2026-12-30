@@ -244,6 +244,16 @@ def switch(machine):
 
 # The other images, on the repository
 
+def package_server(machine, said):
+    """After a build that failed: the errors in its whole output, and whether the company's server answers this machine now."""
+    log = re.search(r"The whole output is in (\S+\.log)", said)
+    shown = machine.person(f"grep -iE 'error|fail' {log[1]} | tail -8")[1] if log else ""
+    code, answer = machine.person("curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "
+                                  "https://packages.harbour.example/rocky8/repodata/repomd.xml")
+    lines = "".join(f"\n    {line[:400]}" for line in shown.splitlines())
+    return f"{lines}\n    Afterwards, curl on the machine ends with {code}: {answer.strip()[:300]}"
+
+
 @check("build", "The project builds with its own libraries, and a package from the company's server", "2.0")
 def build(machine):
     make = f"cd {CODE} && docker run --rm --network none --user $(id -u):$(id -g) -v $PWD:$PWD -w $PWD"
@@ -254,7 +264,9 @@ def build(machine):
         # The company does not sign its packages. SPT says what to add.
         code, said = machine.person(f"{image} --allow-unsigned")
     if code:
-        raise Failed(end(said) if "project-image" in machine.person(f"{machine.spt()} --help")[1] else "There is no command that adds them")
+        if "project-image" not in machine.person(f"{machine.spt()} --help")[1]:
+            raise Failed("There is no command that adds them")
+        raise Failed(f"{end(said)}{package_server(machine, said)}")
     code, said = machine.person(f"{make} tidewatch-build:1 build -- sh -c 'cmake -S . -B build-spt && cmake --build build-spt -j4 && build-spt/tidegate'")
     if "north pier: 1 above the limit" not in said:
         raise Failed(end(said))

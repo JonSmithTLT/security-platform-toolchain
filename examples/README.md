@@ -13,6 +13,7 @@ in the last column use them. What only the tests use is in
 | `ghidra-reader/` | Two small C programs | [Ghidra reader](../docs/tasks/ghidra-reader.md), [large global variables](../docs/tasks/ghidra-globals.md) |
 | `frontend-build/` | A small React app | [frontend-node-toolchain](../docs/images/frontend-node-toolchain.md) |
 | `react-app/` | A larger React app with TypeScript, Tailwind, a form, a table, a chart, a graph, tests and lint rules. The check of the frontend images builds it | [frontend-node-toolchain](../docs/images/frontend-node-toolchain.md) |
+| `evidence-app/` | Three pages for a site about code: a graph laid out by ELK, C code and two versions of it in CodeMirror, and a note in Tiptap that stays Markdown. The check of the frontend images builds it | [Evidence pages](../docs/tasks/frontend-evidence-pages.md) |
 | `results-site/` | A web site that shows what SPT found in one program: the bugs, why they matter, the code, the search | [Its own page](results-site/README.md) |
 | `browser-tests/` | A page, a test for it and the Playwright settings | [frontend-browser](../docs/images/frontend-browser.md) |
 | `frontend-browser-smoke/` | A page that can show old data, and the check that notices | [Detect old data](../docs/tasks/frontend-browser-smoke.md) |

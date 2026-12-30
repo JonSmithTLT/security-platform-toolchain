@@ -1,7 +1,7 @@
 # frontend-node-toolchain
 
 **Bottom line:** builds and tests a React web app without internet. It has Node
-22, npm and about 700 packages ready to install, so `npm ci` works on a machine
+22, npm and about 750 packages ready to install, so `npm ci` works on a machine
 that can't reach the npm registry.
 
 | | |
@@ -89,6 +89,9 @@ For an app with TypeScript, Tailwind, Radix, forms, unit tests and tests in both
 browsers, copy `examples/react-app/` too. Its `vite.config.mts` shows the two plugins
 that React and Tailwind need, and its `playwright.config.cjs` tests the built app.
 
+For a graph, C code or an editor for notes, start from the
+[evidence pages](../tasks/frontend-evidence-pages.md).
+
 **To develop,** with a page that changes as you save, follow [work on a web app every day](../tasks/frontend-develop.md).
 
 Then run your own npm scripts with the `docker run` of the first run, with
@@ -135,6 +138,7 @@ before. Your files, `node_modules` included, belong to you.
 
 - [Work on a web app every day](../tasks/frontend-develop.md), and move it to newer packages
 - [Which package to use for what](../tasks/frontend-choose-packages.md), with versions and examples
+- [Show a graph, C code and notes](../tasks/frontend-evidence-pages.md)
 - [How to update the packages](../tasks/frontend-packages.md)
 - [Move and check it as a verified delivery](../tasks/frontend-build.md)
 - [Test the app in a browser](frontend-browser.md)

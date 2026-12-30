@@ -25,7 +25,7 @@ if [[ $1 == send ]]; then
     mkdir -m 0700 "$work"
     # COPY retains input modes. Exercise owner-only originals.
     stage="$work/stage"
-    for file in Makefile requirements/frontend/package{,-lock,-lock-1.0}.json images/frontend-node-toolchain/Dockerfile \
+    for file in Makefile requirements/frontend/package{,-lock,-1.0,-lock-1.0}.json images/frontend-node-toolchain/Dockerfile \
                 images/frontend-browser/{Dockerfile,check.cjs} \
                 images/tools-base/{Dockerfile,Dockerfile.node,own-name.c,requirements.txt} schemas/*.schema.json \
                 common/{spt-packages.sh,entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
@@ -36,7 +36,7 @@ if [[ $1 == send ]]; then
     # This builds the base and Node too.
     FRONTEND_ENGINE=docker NODE_IMAGE="$node" bash "$stage/data-bundles/fetch/fetch-frontend-npm-cache.sh"
     docker build -t "$carrier" --build-arg NODE_IMAGE="$node" -f "$stage/images/frontend-node-toolchain/Dockerfile" "$stage"
-    for input in "$stage"/requirements/frontend/package{,-lock,-lock-1.0}.json; do
+    for input in "$stage"/requirements/frontend/package{,-lock,-1.0,-lock-1.0}.json; do
         [[ $(stat -c %a "$input") == 600 ]]
     done
     save node "$carrier"
@@ -50,6 +50,7 @@ if [[ $1 == send ]]; then
     python3.12 scripts/check_docs.py --run frontend-node-toolchain
     python3.12 scripts/check_docs.py --run frontend-browser
     bash .github/ci/check-react-app.sh "$carrier" "$browser"
+    bash .github/ci/check-evidence-app.sh "$carrier" "$browser"
     exit 0
 fi
 

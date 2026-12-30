@@ -73,7 +73,7 @@ An app installs exactly the versions in its own `package-lock.json`, and all of 
 | Lockfile in `/opt/spt-frontend/package/` | Versions |
 |---|---|
 | `package-lock.json` | The current ones. New apps start here |
-| `package-lock-1.0.json` | Those of SPT 1.0, so that an app from 1.0 builds without a change |
+| `package-lock-1.0.json` | Those of SPT 1.0, so that an app from 1.0 builds without a change. It goes with `package-1.0.json`: npm refuses it beside the current `package.json` |
 
 To move, take the new lockfile, install, and then [change what the new versions ask for](../../MIGRATING-2.0.md#frontend-packages):
 
