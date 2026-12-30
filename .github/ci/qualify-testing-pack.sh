@@ -149,7 +149,7 @@ as_visitor "mv ~/late ~/downloads/$version-start.tar
 
 step "Load"
 as_user "bash $pack/spt-pack.sh load"
-du -sh /var/lib/docker
+du -sh /var/lib/docker || true   # Docker tidies up meanwhile, and a file that goes away then is no fault.
 step "Test"
 as_user "bash $pack/spt-pack.sh test" || { tail -n 30 /home/tester/spt-pack-test.*/*.log; exit 1; }
 

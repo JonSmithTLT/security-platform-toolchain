@@ -14,6 +14,7 @@ on:
       - Makefile
       - commands/answer.py
       - commands/job_answers.py
+      - commands/index_owner.py
       - commands/mcp_http.py
       - commands/ghidra_reader/eh_frame.py
       - commands/ghidra_reader/elf_symbols.py
