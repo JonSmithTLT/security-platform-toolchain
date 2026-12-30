@@ -387,7 +387,9 @@ A function whose C is there, but not its reads and writes of memory, is
 that says it has none, although its C goes through a pointer to a struct. SPT
 before 2.0 [lost them](#functions-without-usable-c) without saying so.
 `check-export`, search and the agent tools see this in an old export too. Export
-the program again. A function whose C has no `->` can be missed.
+the program again. A function whose C has no `->` can be missed, and one that only
+compares the address of a field is named although it has none. The `export.sqlite`
+of an older export stays as it was made, so it does not say this.
 
 The check finds what Ghidra's own warnings, missing calls and an empty body
 give away. It can't prove that the rest of the C is right. In doubt it lists

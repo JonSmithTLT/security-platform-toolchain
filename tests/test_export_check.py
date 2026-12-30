@@ -705,6 +705,13 @@ def test_an_older_export_that_lost_uses_without_saying_so_is_seen(tmp_path):
     assert "reads and writes" in told["text"] and told["try_again"].endswith("export the program again.")
     report = export_check.check(write(tmp_path / "e", [old, HELPER], WHOLE))
     assert report["code"]["reasons"] == {"no_memory_uses": 1} and one(report, "functions_partial") == 1
+    # What an older SPT kept about this function in an index lacks the reason.
+    kept = trust.told(old, {"grade": "good", "reasons": ["removed_little"], "lost": 0.01})
+    assert (kept["grade"], kept["reasons"], kept["try_again"]) == ("partial", ["removed_little", "no_memory_uses"], told["try_again"])
+    assert "reads and writes" in kept["text"] and "seems whole" not in kept["text"]
+    assert trust.told(old, {"grade": "unusable", "reasons": ["blank"], "lost": 1.0})["grade"] == "unusable"
+    late = {**old, "decompiled": {**old["decompiled"], "limit_seconds": 60}}
+    assert trust.told(late)["try_again"] == told["try_again"]
     # One use of any kind shows that they were looked for, and an arrow in a text or a comment is none.
     for name, value in (("accesses", [{}]), ("addresses", [{}]), ("open_arguments", [{}]), ("open_result", True), ("tables", [{}]), ("unknown_bases", 1)):
         assert "no_memory_uses" not in trust.check(record(code, memory=none | {name: value})).reasons
