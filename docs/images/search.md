@@ -107,7 +107,7 @@ The agent gets each hit with its place and its links. Every link says how sure i
 |---|---|
 | `strong` | Two separate things agree, or a longer text that nothing else has |
 | `likely` | One thing says so, and nothing else fits as well |
-| `possible` | Something else fits too. Check it first |
+| `possible` | Something else fits too, or only numbers fit. Check first |
 
 `python3.12 mcp-servers/status.py` shows whether the servers are well and [what they
 do now](../tasks/server-status.md). The setup ends with exit code 0, or with 1
