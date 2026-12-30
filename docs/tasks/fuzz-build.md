@@ -80,17 +80,34 @@ docker run --rm --init --network=none --user "$(id -u):$(id -g)" -v "$PWD:$PWD" 
 Leave it out to fuzz a build that is closer to the release.
 
 `spt-fuzz-package` finds the libraries as the loader does. Name the directory of one that is not found in
-`LD_LIBRARY_PATH`, and add one that the program opens later (`dlopen`) with `--library FILE`. It prints which
-libraries have AFL++ coverage:
+`LD_LIBRARY_PATH`, and add one that the program opens later (`dlopen`) with `--library FILE`. It prints how much code
+the fuzzer can see, and which libraries have AFL++ coverage:
 
 ```text
 fuzz-package: bin/topics, instrumentation afl, sanitizers address
+  the fuzzer can see about 1,514 blocks of code in the program, with its libraries
   lib/libasan.so.8: without AFL++ coverage
   lib/libcrypto.so.1.1: without AFL++ coverage
   lib/libmosquitto.so.1: with AFL++ coverage
 ```
 
 A library of your own should have coverage. For the others it does not matter.
+
+### Is the code compiled for the fuzzer?
+
+Many build scripts name `gcc` or `/usr/bin/gcc` themselves and take no notice of `CC`. The link can still go through
+`afl-gcc-fast`. The program then starts in the fuzzer, but the fuzzer can't see which way an input takes, and only
+guesses. `spt-fuzz-package` warns if the fuzzer can see next to nothing of it:
+
+```text
+spt-fuzz-package: WARNING: the fuzzer can see almost no code in the program. It was linked with afl-gcc-fast, but its code was compiled with another compiler, so a campaign only guesses.
+```
+
+A campaign with such a program says `The fuzzer runs blind`. Look at the compile lines, for example with `make V=1` or
+`ninja -v`, and make the script call `afl-gcc-fast`.
+
+If only a part of the files was compiled for the fuzzer, there is mostly no warning. Compare the number of blocks with the size of
+your program: a few dozen for a large one means that most of it is missing.
 
 ### Static libraries
 

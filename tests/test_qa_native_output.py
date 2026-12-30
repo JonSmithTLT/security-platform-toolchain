@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -19,6 +20,7 @@ if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
 import crash_report  # noqa: E402
+import fuzz_package  # noqa: E402
 import qa_tools  # noqa: E402
 from test_crash_findings import _cases, _check, _fuzzer, _normalized, job  # noqa: E402, F401 - a fixture
 from test_crash_report import LOGS  # noqa: E402
@@ -368,10 +370,18 @@ def test_the_size_of_the_program_comes_from_the_engine_if_it_knows_it(tmp_path):
     # GCC's plugin leaves no number, so its stores are counted. The C library has the same ones, but not the map.
     built, other, shorter = tmp_path / "built", tmp_path / "libc.so.6", tmp_path / "empty"
     stores = b"\x64\xc7\x04\x25" + b"\x64\x41\xc7\x00" + b"\x64\x89\x0a" + b"\x64\x89\x04\x25" + b"\x64\x8b\x12"
-    built.write_bytes(b"\x7fELF" + b"__afl_area_ptr\0" + stores * 10)
-    other.write_bytes(b"\x7fELF" + stores * 10)
+
+    def program(mark):
+        """A file with one section of code, and the same bytes again where no code is."""
+        code = stores * 10
+        header = b"\x7fELF".ljust(40, b"\0") + struct.pack("<Q", 64) + bytes(10) + struct.pack("<HHH", 64, 1, 0)
+        section = struct.pack("<IIQQQQ", 0, 1, 4, 0, 128, len(code)).ljust(64, b"\0")
+        return header + section + code + mark + code
+
+    built.write_bytes(program(b"__afl_area_ptr\0"))
+    other.write_bytes(program(b""))
     shorter.write_bytes(b"")
-    assert qa_tools.gcc_block_count([built, other, shorter, tmp_path / "missing"]) == 30
+    assert fuzz_package.gcc_block_count([built, other, shorter, tmp_path / "missing"]) == 30
 
 
 @pytest.mark.parametrize("found, total, runs, seconds, few", [
@@ -391,6 +401,18 @@ def test_a_campaign_of_unknown_size_is_not_judged():
     assert not qa_tools.with_few_edges({"edges_found": 8, "edges_total": 1514}, 1_000_000, 60, crashed=True)["few_edges"]
     # At its end, a short one is judged too.
     assert qa_tools.with_few_edges({"edges_found": 8, "edges_total": 1514}, 1_000_000, 5, last=True)["few_edges"]
+
+
+def test_a_program_that_the_fuzzer_cannot_see_is_named_even_after_a_crash(capsys):
+    blind = qa_tools.with_few_edges({"edges_found": 1, "edges_total": 0}, 1_000, 1, crashed=True)
+    assert blind["few_edges"] is True
+    text = qa_tools.few_edges_text(blind, 1_033_023)
+    assert text.startswith("The fuzzer runs blind: 1,033,023 runs") and "/usr/bin/gcc" in text and "--corpus" not in text
+    table = qa_tools.Progress()
+    for elapsed in (5.0, 10.0):
+        table.show({**blind, "state": "running", "exec_count": 5_000, "elapsed_seconds": elapsed})
+    assert capsys.readouterr().err.count("runs blind") == 1
+    assert qa_tools._engine_lines({"edges_found": 1, "edges_total": 0}, 1) == ["- Edges reached (branches of the program's code): 1"]
 
 
 def test_the_lines_say_once_that_a_campaign_gets_nowhere(capsys):

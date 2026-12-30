@@ -294,7 +294,8 @@ class Dashboard:
                         self.found_at = self.new_at = now
             if fields.get("few_edges") and self.told_few is False:
                 self.told_few = True
-                self.tell("Few edges reached. Try valid inputs as seeds, or a build without its checksum", "warn")
+                self.tell("The fuzzer can't see the program's code. Compile it with AFL++'s compiler" if not fields.get("edges_total") else
+                          "Few edges reached. Try valid inputs as seeds, or a build without its checksum", "warn")
             elif self.told_few and fields.get("edges_found", 0) > qa_tools.FEW_EDGES:
                 self.told_few = None
                 self.tell(f"The fuzzer got further: {fields['edges_found']:,} edges", "good")
@@ -420,6 +421,8 @@ class Dashboard:
             return "warn", "STUCK", f"No new {'test case' if self.protocol else 'run'} for {clock(now - self.worked_at)}"
         if self.slow_at is not None and now - self.slow_at > max(SLOW_SECONDS, self.slack):
             return "warn", "VERY SLOW", f"{self.speed()} runs per second, less than {SLOW_SHARE:.0%} of the {qa_tools.rate_text(self.held)} that it held earlier"
+        if self.fields.get("few_edges") and not self.fields.get("edges_total"):
+            return "warn", "RUNS BLIND", "The code that runs was not compiled for the fuzzer. Use AFL++'s compiler for all of it"
         if self.fields.get("few_edges"):
             return "warn", "STUCK EARLY", (f"{self.count('edges_found')} of about {self.count('edges_total')} edges. "
                                            "The program may reject every input. Better seeds can help")
