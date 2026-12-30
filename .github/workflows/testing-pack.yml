@@ -71,8 +71,7 @@ jobs:
           df -h /
       - name: Fetch the vulnerability data
         run: |
-          make data-fetch-grype-db
-          make data-fetch-osv OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm,OSS-Fuzz"
+          make -j2 --output-sync data-fetch-grype-db data-fetch-osv OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm,OSS-Fuzz"
       - name: Build and pack
         id: pack
         env:
