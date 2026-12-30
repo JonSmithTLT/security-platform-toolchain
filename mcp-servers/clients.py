@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,8 @@ VARIABLES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
 # An entry that is added to Claude Code and removed at once: it then names the file that it changed.
 CHECK = "spt-setup-check"
 KEPT = "clients.json"
+# The settings files that a setup wrote into, for `spt servers`.
+SET_UP = "set-up.json"
 SECONDS = 60
 
 
@@ -67,6 +70,42 @@ def kept(home):
     except (OSError, ValueError):
         return {}
     return {name: value for name, value in found.items() if name in TITLES and isinstance(value, str)} if isinstance(found, dict) else {}
+
+
+def set_up(home):
+    """The settings files that got the servers, as {client: [file]}."""
+    try:
+        found = json.loads((home / SET_UP).read_text(encoding="utf-8"))
+        return {name: [str(path) for path in found[name]] for name in TITLES if name in found}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+
+
+def settings_file(place):
+    """The file in which a client keeps its servers."""
+    return place.file if place.client == "claude" else place.folder / "config.toml"
+
+
+def servers_in(client, path):
+    """The servers in a settings file, as {name: entry}. ValueError if it cannot be read as such."""
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")
+        found = json.loads(text or "{}").get("mcpServers", {}) if client == "claude" else tomllib.loads(text).get("mcp_servers", {})
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, AttributeError) as exc:
+        raise ValueError(f"{path} cannot be read: {type(exc).__name__}") from None
+    return found if isinstance(found, dict) else {}
+
+
+def connections(place, names):
+    """The program and its arguments of each server that a client starts."""
+    try:
+        found = servers_in(place.client, settings_file(place))
+    except ValueError as exc:
+        raise Failure(str(exc)) from None
+    return {name: (entry["command"], entry["args"]) for name in names
+            if isinstance(entry := found.get(name), dict) and "command" in entry and isinstance(entry.get("args"), list)}
 
 
 def others(client, used=None):

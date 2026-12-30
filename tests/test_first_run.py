@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -281,7 +282,7 @@ def test_the_servers_follow_to_the_other_folder(machine, tmp_path, monkeypatch):
                                str(home / ".config/spt-mcp/compose.yml"), "down"]
     assert commands[0] == commands[1]
     assert commands[0][3:] == ["--projects", "/code", "--home", str(disk / "servers"), "--exports", str(disk / "exports"),
-                               "--documents", "/given"]
+                               "--documents", "/given", "--no-ghidra"]
     assert first_run.SERVERS.resolve() == disk / "servers" and (disk / "servers/.env").is_file()
     # A second move takes the settings along too, and the link follows.
     (disk / "servers/.env").write_text(f"SPT_EXPORTS='{disk}/exports'\n")
@@ -975,6 +976,20 @@ def test_the_reason_why_the_servers_did_not_move_is_shown(machine, tmp_path, mon
     monkeypatch.setattr(first_run, "start_servers", full)
     assert first_run.main(["--for", "search", "--projects", str(tmp_path / "code")]) == 1
     assert "The index takes 9 GB, and 1 GB is free." in capfd.readouterr().out
+
+
+def test_the_running_servers_win_over_a_setup_that_failed_beside_them(machine, tmp_path, monkeypatch):
+    """A second setup with another HOME wrote settings of its own and then found the ports taken."""
+    running = tmp_path / "other/.config/spt-mcp"
+    running.mkdir(parents=True)
+    (running / ".env").touch()
+    first_run.SERVERS.mkdir(parents=True)
+    (first_run.SERVERS / ".env").touch()
+    monkeypatch.setattr(first_run, "output", lambda *command: str(running))
+    monkeypatch.setattr(first_run, "server_setup", lambda: SimpleNamespace(live=SimpleNamespace(instead=lambda _: running)))
+    assert first_run.servers_home() == running
+    monkeypatch.setattr(first_run, "server_setup", lambda: SimpleNamespace(live=SimpleNamespace(instead=lambda _: None)))
+    assert first_run.servers_home() == first_run.SERVERS
 
 
 def test_a_home_for_a_trial_does_not_take_the_servers_of_the_real_one(machine, tmp_path, monkeypatch):

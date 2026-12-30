@@ -39,10 +39,9 @@ The setup:
 1. makes a token and keeps it with the settings in `~/.config/spt-mcp`, which
    only you can read. The search index is there too, in `index`;
 2. starts the servers as your own user, with both folders read-only;
-3. adds the servers to Claude Code and Codex, if they are installed. Claude
-   Code reads the token from its file. Codex keeps a copy in
-   `~/.codex/config.toml`, which becomes readable by you alone. If you keep
-   that file in a repository, such as your dotfiles, do not commit the token.
+3. adds the servers to Claude Code and Codex, if they are installed, and tries each
+   entry. [How a client connects](#how-a-client-connects) says what the entries do.
+   No client holds the token.
 
 The setup says which Claude Code and Codex it set up, and in which settings
 folder. [Several of them, or a wrapper](#several-claude-codes-or-codexes-or-a-wrapper)
@@ -56,10 +55,25 @@ is 3. It is 1 when the servers are not set up. What you add to the entries of th
 Claude Code refuses it. Then the setup says so and writes the entry without
 your additions.
 
-The token of the setup is the only one that the servers accept. So an
-authorization header that you add to the Claude Code entry is removed. A Codex
-entry that takes a token from an environment variable is not changed, and the
-setup says what to remove.
+An entry with the name and the address of one of these servers, but with another
+token or none, is replaced: such as one that SPT 1.0 wrote, or that somebody typed.
+
+## How a client connects
+
+Claude Code and Codex start a small program, `connect.py` in the settings folder,
+once for each server and session. It passes the questions on to the server that Docker
+keeps running, and reads the token and the port from its folder for each one. So:
+
+- a new token or another port needs no change in a client, and no new session;
+- a proxy that your shell names is never asked for the address on this machine;
+- a server that cannot be reached does not disappear. The client then has one tool,
+  `spt_connection_problem`, that says what is wrong and which command shows the repair.
+  When the server is back, calling that tool brings the others back. If they do not
+  show up, start a new session.
+
+`python3.12 mcp-servers/status.py` tries the entry of every client that a setup wrote
+to, and of the ones that your shell finds. To repair any of it, run the setup again
+without options. It keeps your settings and the token.
 
 Docker must start at boot, or nothing comes back after a reboot. Check with
 `systemctl is-enabled docker`. Docker Desktop has its own setting for this and
@@ -96,8 +110,7 @@ at once. Codex says it in `codex doctor`. If a command does not say it, name the
 folder. A command that you chose is not set up without it, and the setup warns
 about any other.
 
-A client that an earlier setup set up keeps its entries, and later setups do not
-update them. To remove them, run `claude mcp remove --scope user spt-source` with
+A client that an earlier setup set up keeps its entries, and they go on working. To remove them, run `claude mcp remove --scope user spt-source` with
 that client, and the same for `spt-search` and `spt-ghidra`. For Codex the command is
 `codex mcp remove spt-source`.
 
@@ -207,9 +220,8 @@ delete the readable password. To change the password later, run
 `python3.12 mcp-servers/ghidra_login.py`. It also starts
 the server again, if that uses the stored login already.
 
-Give both options again each time that you run the setup. Without them it
-takes the server away, but its entries in Codex and Claude Code stay until
-you remove them. Give the name of the server and not `localhost`, because that
+Later setups keep the server. `--no-ghidra` takes it away, and clients that have its
+entry are told so. Give the name of the server and not `localhost`, because that
 means the container itself.
 
 `spt-ghidra` takes up to 7 GB of memory, 3 GB of it for Java.
@@ -252,8 +264,7 @@ password, run `python3.12 mcp-servers/ghidra_login.py`.
 
 ## Give a server more memory or cores
 
-Run the setup again with the same options as before and one of these. The value
-is kept for later setups.
+Run the setup again with one of these. The value is kept for later setups.
 
 | Option | Default | Raise it when |
 |---|---|---|
@@ -328,9 +339,8 @@ longer than 30 seconds gets `SEARCH_BUSY`,
 and the agent can send it again.
 
 When a server goes away in the middle of a call, that call fails. The next ones
-work as soon as the server is back, in the same session. If a server stays away
-for more than about 30 seconds while Claude Code tries to use it, Claude Code
-gives up on it. Then reconnect with `/mcp`, or start a new session.
+work as soon as the server is back, in the same session. Until then each call says
+that the server is not there.
 
 ## Look after it
 
@@ -352,15 +362,18 @@ A server that you stop or remove yourself does not come back after a reboot.
 `docker compose up -d` brings it back.
 
 To use a new image, or to change a folder, the image or a port,
-run `setup.py` again. Give every option that is not at its default. The token stays
-the same. `--new-token` replaces it, for example after it was shared by
-mistake.
+run `setup.py` again with that option. It keeps the folders, the ports, the Ghidra
+Server, the token and images of your own from the last setup. SPT's own images it takes
+as they are now under the tag `latest`. `--new-token` replaces
+the token, for example after it was shared by mistake.
 
 ## If something is wrong
 
 | You see | Do this |
 |---|---|
-| `401` or a failed connection in the client | Run `setup.py` again. It writes the current token into both clients. |
+| A client has no SPT servers, or only `spt_connection_problem` | Run `python3.12 mcp-servers/status.py`. It names each client that is not connected, why, and the command that repairs it. |
+| The setup says that your servers run from another folder | An earlier setup ran with another `HOME`. The new one uses that folder and its token, and lets `~/.config/spt-mcp` lead there. Keep the folder. |
+| `401` in a program of your own | It sends no token or an old one. The right one is in `headers.json` of the settings folder. |
 | A repository is missing | Ask the agent for `list_repositories` and read `skipped`. A checkout counts if it lies in the projects folder or up to three folders deeper, such as `PROJECT/BRANCH/CHECKOUT`. |
 | A linked worktree is skipped | Its main checkout must be in the projects folder too. A projects folder under `/tmp`, `/opt` or `/var`, or on Windows, cannot serve linked worktrees. |
 | A Ghidra program is missing | Ask the agent for `collection_status`. It names exports that are unfinished, unreadable or failed. |
@@ -373,13 +386,13 @@ Each server listens on `127.0.0.1` only, so other machines cannot connect.
 Other users of the same machine can reach the address but not use it without
 the token. The token gives access to all servers in this setup. Treat it as a
 password, and give each person their own setup. A program that runs as you can
-read the token, because your clients do too.
+read the token, because what your clients start does too.
 
 The setup makes the token file private. If you run it again and the file was
 opened to other users in the meantime, it closes the file and tells you. It
 leaves a file of another user, a link, a Windows drive that ignores permissions
 and Docker with `userns-remap` as they are. To replace the token, run the setup
-with all its options and `--new-token`.
+with `--new-token`.
 [Clients on Windows](#clients-on-windows) then need the new one too.
 
 The second person on one machine needs other ports, such as
@@ -392,5 +405,7 @@ The second person on one machine needs other ports, such as
   Desktop, rootless Docker and SELinux enforcing.
 - The steps for clients on Windows, and the setting that keeps WSL running, were
   written from the documentation and not run on Windows.
-- Codex 0.180 and Claude Code 2.1.357 were checked on Linux. Older versions
+- An entry that starts `connect.py` through `wsl.exe` from Windows. The steps for Windows
+  still give the client a copy of the token.
+- Codex 0.180 and Claude Code 2.1.358 were checked on Linux. Older versions
   were not.

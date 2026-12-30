@@ -305,7 +305,8 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
         given = [value for name, value in scope["headers"] if name == b"authorization"]
         if len(given) != 1 or not hmac.compare_digest(given[0], expected):
             state.refused(401, "without the right token")
-            await reply(send, 401, refusal(None, "WRONG_TOKEN", "Send the SPT token as a bearer token."),
+            await reply(send, 401, refusal(None, "WRONG_TOKEN", "This request has no token of SPT's servers here, or a wrong one. "
+                                              "Do not look for a token. The command `spt servers` says which client is not set up and how to repair it."),
                         (b"www-authenticate", b"Bearer"))
         elif path == DETAILS and method == "GET":
             await reply(send, 200, server_state.shown(await state.health()), (b"cache-control", b"no-store"))

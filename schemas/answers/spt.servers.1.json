@@ -3,7 +3,8 @@
   "title": "data of spt servers --json",
   "type": "object",
   "required": [
-    "servers"
+    "servers",
+    "clients"
   ],
   "properties": {
     "servers": {
@@ -50,6 +51,38 @@
           }
         },
         "additionalProperties": true
+      }
+    },
+    "clients": {
+      "type": "array",
+      "description": "Each settings file of Claude Code or Codex that was looked at. servers has, for each server, what is wrong with the entry of this client, or null when it was tried and works",
+      "items": {
+        "type": "object",
+        "required": [
+          "client",
+          "file",
+          "servers"
+        ],
+        "properties": {
+          "client": {
+            "enum": [
+              "claude",
+              "codex"
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "servers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
       }
     }
   }

@@ -94,8 +94,7 @@ A Ghidra before 12.2 does not check who issued the server's certificate unless y
 that certificate, `ca.crt`. With 12.2 that check is always on. A server from before 12.0.3 also needs
 [a certificate that names its host](ghidra-server.md#an-older-server).
 
-After you switched, run the `mcp-servers/setup.py` command that you used before
-once more. The always-running server then starts with the new image. An export
+After you switched, run `python3.12 mcp-servers/setup.py` once more. The always-running server then starts with the new image. An export
 that stopped halfway has to finish with the image that started it.
 
 ## Read the result

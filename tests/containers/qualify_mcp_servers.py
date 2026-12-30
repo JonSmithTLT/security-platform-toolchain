@@ -27,6 +27,8 @@ import httpx  # noqa: E402
 from mcp import ClientSession  # noqa: E402
 from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
 
+sys.path.append(str(ROOT / "mcp-servers"))
+import live  # noqa: E402
 from commands import ghidra_sqlite  # noqa: E402
 from containers import every_tool, export_sample  # noqa: E402
 from tests import answers  # noqa: E402
@@ -180,6 +182,10 @@ def main():
             ports = json.loads(run("docker", "inspect", "--format", "{{json .NetworkSettings.Ports}}", name))
             assert [entry["HostIp"] for entry in ports["8000/tcp"]] == ["127.0.0.1"], ports
             print("PASS address: published on 127.0.0.1 only")
+            # As Claude Code and Codex get there, with the same tools as by the address.
+            through = live.tools(sys.executable, [str(home / "connect.py"), f"spt-{service}"])
+            assert "server_status" in through and len(through) >= 4, through
+            print(f"PASS connect.py: {len(through)} tools without a token in the client")
             asyncio.run(check(name, f"http://127.0.0.1:{port}/mcp", token, ask, everything, args.restart_docker))
             # Without a token, and not even HTTP: one line, so that nobody can push the others out.
             for _ in range(100):

@@ -2,9 +2,16 @@
 
 The programs here are small stand-ins that say and write what the real ones do."""
 
+import contextlib
+import http.server
 import importlib.util
 import json
+import shutil
+import socket
+import subprocess
 import sys
+import threading
+import time
 import tomllib
 from pathlib import Path
 
@@ -61,6 +68,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{tmp_path / 'raw'}:{tmp_path / 'team'}:/usr/bin:/bin")
     monkeypatch.setattr(setup, "owner", lambda: (1234, 5678))
     monkeypatch.setattr(setup, "start", lambda *_: None)
+    monkeypatch.setattr(setup.live, "folders", lambda: [])
+    monkeypatch.setattr(setup.live, "tools", lambda command, arguments: ["search"])
     program(tmp_path / "raw/docker", "#!/bin/sh\n")
     for name, text in (("claude", CLAUDE), ("codex", CODEX)):
         real = program(tmp_path / "raw" / name, text)
@@ -101,9 +110,25 @@ def test_a_wrapper_is_named_and_can_be_chosen_once_for_all_later_setups(home, ca
     assert "also here, and not set up" in said and "run this again" not in said
     assert has(home / "team/claude") and has(home / "team/codex") and (home / ".claude.json").read_text() == before
     # The next setup is not told again.
-    assert run(home, "--source-port", "8811") == 0
-    assert "8811" in (home / "team/claude/.claude.json").read_text() and "8811" in (home / "team/codex/config.toml").read_text()
-    assert "8811" not in (home / ".claude.json").read_text() + (home / ".codex/config.toml").read_text()
+    for file in (home / "team/claude/.claude.json", home / "team/codex/config.toml"):
+        file.unlink()
+    assert run(home) == 0
+    assert has(home / "team/claude") and "connect.py" in (home / "team/codex/config.toml").read_text()
+    assert (home / ".claude.json").read_text() == before
+    # `spt servers` looks at all of them.
+    found = clients.set_up(home / ".config/spt-mcp")
+    assert found == {"claude": [str(home / ".claude.json"), str(home / "team/claude/.claude.json")],
+                     "codex": [str(home / ".codex/config.toml"), str(home / "team/codex/config.toml")]}
+
+
+def test_an_entry_that_does_not_work_is_no_success(home, monkeypatch, capsys):
+    def broken(command, arguments):
+        assert arguments[0] == str(home / ".config/spt-mcp/connect.py")
+        raise ValueError("The server hangs.")
+
+    monkeypatch.setattr(setup.live, "tools", broken)
+    assert run(home) == setup.CLIENTS_FAILED
+    assert capsys.readouterr().err.count("its entries were written, but do not work. spt-source: The server hangs.") == 2
 
 
 def test_a_wrapper_with_the_usual_name_needs_no_choice(home):
@@ -238,3 +263,178 @@ def test_the_same_program_is_named_once_and_other_files_never(home):
     assert clients.others("claude", home.parent / "raw/claude") == [str(team / "team-claude")]
     assert clients.others("claude") == [str(home.parent / "raw/claude"), str(team / "team-claude")]
     assert clients.others("codex", home.parent / "raw/codex") == [str(team / "team-codex")]
+
+
+# The program that a client starts, with a server that answers as told
+
+@pytest.fixture
+def served(tmp_path):
+    """A settings folder with connect.py, and a small MCP server for it. Yields the folder, what the server got, and how it answers."""
+    got, how = [], {"status": 200, "wait": threading.Event()}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.answer({}, 200)
+
+        def do_POST(self):
+            message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            got.append((message, dict(self.headers)))
+            if how["status"] != 200 or self.headers["Authorization"] != f"Bearer {(tmp_path / 'token').read_text()}":
+                return self.answer({"error": {}}, 401)
+            key, method = message.get("id"), message["method"]
+            if key is None:
+                return self.answer(None, 202)
+            if method == "initialize":
+                return self.answer({"jsonrpc": "2.0", "id": key, "result": {"protocolVersion": "2025-06-18"}}, 200)
+            if method == "tools/list":
+                return self.answer({"jsonrpc": "2.0", "id": key, "result": {"tools": [{"name": "search"}, {"name": "status"}]}}, 200)
+            if message["params"]["name"] == "slow":
+                # Ends when the client closes the connection.
+                got.append(("left", self.rfile.read(1)))
+                return how["wait"].set()
+            told = [{"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}}, {"jsonrpc": "2.0", "id": key, "result": {"x": "é"}}]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for one in told[:1] if message["params"]["name"] == "cut" else told:
+                self.wfile.write(f"event: message\ndata: {json.dumps(one)}\n\n".encode())
+
+        def answer(self, body, status):
+            data = b"" if body is None else json.dumps(body).encode()
+            self.send_response(status)
+            for name, value in (("Content-Type", "application/json"), ("Content-Length", str(len(data))), ("Mcp-Session-Id", "a" * 32)):
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args): pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    shutil.copy(ROOT / "mcp-servers/connect.py", tmp_path)
+    (tmp_path / "token").write_text("t" * 43)
+    (tmp_path / ".env").write_text(f"SPT_SOURCE_PORT='{server.server_port}'\nCOMPOSE_PROFILES=''\n")
+    yield tmp_path, got, how
+    server.shutdown()
+    server.server_close()
+
+
+@contextlib.contextmanager
+def connected(folder, name="spt-source"):
+    """A client's side: a function that sends one message, and one that reads the next. A proxy in the shell must not matter."""
+    child = subprocess.Popen([sys.executable, str(folder / "connect.py"), name], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             env={"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9"})
+
+    def send(method, number=None, **params):
+        message = {"jsonrpc": "2.0", "method": method, "params": params} | ({} if number is None else {"id": number})
+        child.stdin.write(json.dumps(message).encode() + b"\n")
+        child.stdin.flush()
+
+    with child:
+        yield send, lambda: json.loads(child.stdout.readline())
+        child.stdin.close()
+        assert child.wait(10) == 0
+
+
+HELLO = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "x", "version": "1"}}
+
+
+def test_a_client_gets_through_without_knowing_the_token(served):
+    folder, got, how = served
+    with connected(folder) as (send, read):
+        send("initialize", 1, **HELLO)
+        assert read()["result"]["protocolVersion"] == "2025-06-18"
+        send("tools/list", "two")
+        assert (told := read())["id"] == "two" and len(told["result"]["tools"]) == 2
+        # The name of the client and the version of MCP go along from now on.
+        assert got[-1][1]["Mcp-Session-Id"] == "a" * 32 and got[-1][1]["MCP-Protocol-Version"] == "2025-06-18"
+        # A new token needs no new session.
+        (folder / "token").write_text("n" * 43)
+        send("tools/call", 3, name="search")
+        assert read()["method"] == "notifications/progress" and read() == {"jsonrpc": "2.0", "id": 3, "result": {"x": "é"}}
+        # A cancelled call is dropped by the server, and has no answer.
+        send("tools/call", 4, name="slow")
+        deadline = time.monotonic() + 10
+        while got[-1][0].get("id") != 4 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        send("notifications/cancelled", requestId=4)
+        assert how["wait"].wait(10)
+        send("tools/call", 5, name="cut")
+        assert read()["method"] == "notifications/progress"
+        assert (told := read())["id"] == 5 and told["result"]["isError"] and "went away" in told["result"]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("fault, words", [("token", "belongs to another setup"), ("port", "The server is not running"), ("settings", "cannot be read"),
+                                          ("ghidra", "without spt-ghidra")])
+def test_a_client_is_told_what_is_wrong_and_notices_the_repair(served, fault, words):
+    folder, _, how = served
+    before = (folder / ".env").read_text()
+    if fault == "token":
+        how["status"] = 401
+    elif fault == "port":
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = free.getsockname()[1]
+        (folder / ".env").write_text(f"SPT_SOURCE_PORT='{port}'\n")
+    elif fault == "settings":
+        (folder / ".env").unlink()
+    (folder / "program").write_text("/spt/mcp-servers\n")
+    with connected(folder, "spt-ghidra" if fault == "ghidra" else "spt-source") as (send, read):
+        send("initialize", 1, **HELLO)
+        assert words in read()["result"]["instructions"]
+        send("tools/list", 2)
+        (tool,) = read()["result"]["tools"]
+        assert tool["name"] == "spt_connection_problem" and words in tool["description"]
+        assert f"python3.12 '/spt/mcp-servers/status.py' --home '{folder}'" in tool["description"]
+        send("tools/call", 3, name="search")
+        assert (told := read())["result"]["isError"] and words in told["result"]["content"][0]["text"]
+        send("prompts/list", 4)
+        assert words in read()["error"]["message"]
+        if fault in ("port", "settings"):
+            (folder / ".env").write_text(before)
+            send("tools/call", 5, name="spt_connection_problem")
+            assert read()["method"] == "notifications/tools/list_changed" and "works again" in read()["result"]["content"][0]["text"]
+            send("tools/list", 6)
+            assert len(read()["result"]["tools"]) == 2
+
+
+def test_an_entry_is_tried_as_the_client_does(served):
+    folder, _, how = served
+    live = spec_live()
+    arguments = [str(folder / "connect.py"), "spt-source"]
+    assert live.tools(sys.executable, arguments) == ["search", "status"]
+    how["status"] = 401
+    with pytest.raises(ValueError, match="belongs to another setup"):
+        live.tools(sys.executable, arguments)
+    with pytest.raises(ValueError, match="no answer"):
+        live.tools("true", [])
+    with pytest.raises(ValueError, match="cannot be started"):
+        live.tools("/gone", [])
+
+
+def spec_live():
+    """The module as it is, without what the other tests put in its place."""
+    spec = importlib.util.spec_from_file_location("live_as_it_is", ROOT / "mcp-servers/live.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_docker_says_whose_servers_run(tmp_path, monkeypatch):
+    live = spec_live()
+    mine, second, example = (tmp_path / name for name in ("a/.config/spt-mcp", "b/servers", "c/settings"))
+    for folder in (mine, second, example):
+        folder.mkdir(parents=True)
+        (folder / ".env").touch()
+    usual = tmp_path / "home/.config/spt-mcp"
+    monkeypatch.setattr(live, "account_home", lambda: tmp_path / "account")
+
+    def says(*folders, code=0):
+        monkeypatch.setattr(live.subprocess, "run", lambda *_, **__: subprocess.CompletedProcess([], code, "".join(f"{one}\n" for one in folders), ""))
+
+    says(mine, example, tmp_path / "gone/spt-mcp")
+    assert live.folders() == [mine] and live.instead(usual) == mine and live.instead(mine) is None
+    says(mine, second)
+    assert live.instead(usual) is None   # Which one is a question for the person.
+    says(mine, code=1)
+    assert live.folders() is None and live.instead(usual) is None
