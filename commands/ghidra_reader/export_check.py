@@ -805,7 +805,8 @@ class Check:
         if called and (target in self.imported or self.stub(target)) and not self.surely_ends(target):
             return False
         # C that is cut has no way back either. So this counts only where nothing of the called function is missing.
-        return bool(called and called.get("never_returns") and called.get("returns") is False and called["grade"] == trust.GOOD
+        return bool(called and called.get("never_returns") and called.get("returns") is False
+                    and (called["grade"] == trust.GOOD or called["grade"] == trust.PARTIAL and set(called["reasons"]) - trust.NOTES <= trust.ALL_CODE)
                     and self.is_whole(target))
 
     def is_whole(self, start: int) -> bool:
