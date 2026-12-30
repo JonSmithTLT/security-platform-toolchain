@@ -91,7 +91,7 @@ class Run:
             self.other_boot = before.get("boot") != boot()
             tools = sorted({str(row.get("tool")) for row in hangs})
             self.restarted = {"at": server_state.now(), "calls": len(hangs), "tools": tools, "reason": (
-                f"{len(hangs)} calls of {' and '.join(tools)} did not end" if hangs else
+                f"{len(hangs)} call{'s' * (len(hangs) != 1)} of {' and '.join(tools)} did not end" if hangs else
                 "the machine was started again or stopped suddenly" if self.other_boot else
                 "it ended suddenly, for example because the memory ran out or it was killed")}
             self._hung = {row.get("question") for row in hangs} - {None}

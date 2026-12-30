@@ -75,7 +75,10 @@ def test_it_says_what_each_server_does(servers):
             "ghidra_server": {"signed_in": True, "last_answer_seconds_ago": 12.1, "sessions": 1, "next_try_seconds": None}, "clients": 1,
             "programs": [{"repository": "Weather", "program_path": "/v1/a\x1b[31m\nforged", "revision": 4, "clients": 1}]}),
         "SEARCH": health("spt-search", state="starting", details={
-            "queued": 2, "failed": 1, "last_added": "2026-12-24T00:00:00Z", "collections": 5, "indexing": {"type": "program", "done": 50, "total": 200},
+            "queued": 2, "failed": 1, "last_added": "2026-12-24T00:00:00Z", "collections": 5, "indexing": {
+                "type": "program", "collection": "fw@1", "step": "Reading the records", "done": 50, "total": 200, "began": "2026-12-24T00:00:00Z",
+                "moved_seconds_ago": 130, "interrupted": {"times": 1, "last": "2026-12-23T00:00:00Z"}},
+            "last_restart": {"at": "2026-12-23T00:00:00Z", "reason": "5 calls of search did not end", "calls": 5, "tools": ["search"]}, "index_made_again": None,
             "checked_seconds_ago": None, "index_bytes": 5, "free_bytes": 5})}
     done = servers(replies)
     text = done.stdout
@@ -83,7 +86,10 @@ def test_it_says_what_each_server_does(servers):
     assert "trace_source for codex/0.180.0 a1b2c3, 2 min: Reading C files: 1,200 of 4,000 (30%)" in text
     assert "up 3 d 4 h   1 running, 0 waiting   1,200 answered, 3 refused or failed   1.2 GB of 8.0 GB memory" in text
     assert "Signed in to the Ghidra Server, which last answered 12 s ago" in text
-    assert "Indexing a program now: 25%. The first look through all folders is not finished, 2 waiting, 1 FAILED" in text
+    assert ". The first look through all folders is not finished, 2 waiting, 1 FAILED" in text
+    assert ("Indexing fw@1: Reading the records, 50 of 200 (25%). It runs since 2026-12-24T00:00:00Z, and has said nothing for 2 min. A restart cut it off 1 time, "
+            "the last one at 2026-12-23T00:00:00Z, and it went on from what was saved") in text
+    assert "It was started again at 2026-12-23T00:00:00Z, because 5 calls of search did not end" in text
     # The name of a program comes from somebody else.
     assert "Open: Weather/v1/a?[31m?forged, revision 4" in text and "\x1b" not in text
     reply = answers.check(json.loads(servers(replies, "--json").stdout))

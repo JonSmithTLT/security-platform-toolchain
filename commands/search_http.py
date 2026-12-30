@@ -524,6 +524,7 @@ def main(argv=None):
             nonlocal indexer
             if guard:
                 guard.take()
+                search_index.hold(args.index)
             run.begin()
             # Make an empty index now, so that the first search says what is missing and not that it failed.
             # One of an earlier version is brought up to date by the indexing process, which nobody stops for being slow.
@@ -536,6 +537,8 @@ def main(argv=None):
             if guard and run.other_boot:
                 search_index.doubt(args.index, "stopped")
             indexer = Indexer(args.index, exports, args.projects, args.documents)
+            if guard:
+                search_index.warm(args.index)
 
         if guard:
             threading.Thread(target=begin, daemon=True).start()
@@ -544,11 +547,9 @@ def main(argv=None):
         service = Service(args.index, exports, lambda: indexer is not None and indexer.running(), args.projects, args.documents,
                           lambda: indexer is not None and indexer.frozen(), run, guard)
         state = server_state.State("spt-search", details=service.details)
+        state.stopping += [run.ended, *([guard.leave] if guard else [])]
         mcp_http.run(build(service, state), state=state, routes=service.routes(), token_file=args.token_file, port=args.port,
                      healthy=service.queue.healthy)
-        run.ended()
-        if guard:
-            guard.leave()
     except (OSError, ValueError, Problem) as exc:
         print(f"The server cannot start: {exc}", file=sys.stderr)
         return 1

@@ -488,10 +488,10 @@ def test_an_export_that_ends_the_process_does_not_keep_the_others_waiting(tmp_pa
     search_jobs.scan(index, root)
     add = search_index.add
 
-    def killed(path, folder, progress):
+    def killed(path, folder, progress, check=True):
         if folder.name == "big":
             raise KeyboardInterrupt
-        return add(path, folder, progress)
+        return add(path, folder, progress, check)
 
     monkeypatch.setattr(search_index, "add", killed)
     # A normal stop, such as a reboot, does not count.
@@ -514,10 +514,10 @@ def test_only_the_import_that_ran_is_blamed_for_a_crash(tmp_path, monkeypatch):
     export(root / "poison", name="poison", created="2026-05-05T00:00:00Z")
     add = search_index.add
 
-    def killed(path, folder, progress):
+    def killed(path, folder, progress, check=True):
         if folder.name == "poison":
             raise KeyboardInterrupt
-        return add(path, folder, progress)
+        return add(path, folder, progress, check)
 
     monkeypatch.setattr(search_index, "add", killed)
     for _ in range(search_jobs.ATTEMPTS):
@@ -957,10 +957,10 @@ def test_what_arrives_during_a_long_import_is_listed(tmp_path, monkeypatch):
     seen = []
     add = search_index.add
 
-    def slow(path, folder, progress):
+    def slow(path, folder, progress, check=True):
         progress(0)
         seen.append(len(search_jobs.pending(index)["waiting"]))
-        return add(path, folder, progress)
+        return add(path, folder, progress, check)
 
     monkeypatch.setattr(search_index, "add", slow)
     search_jobs.work(index, root)

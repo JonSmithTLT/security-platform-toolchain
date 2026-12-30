@@ -45,8 +45,24 @@ error code `NO_SETUP`, and the reason is also on standard error.
 | `ready` | It answers calls |
 | `starting` | It cannot answer yet. The line below says at which step it is |
 | `failing` | It runs but cannot do its work. The line below says why, such as a login that the Ghidra Server refused. `spt-search` can still answer from what it has when a folder is missing, but that gets old |
-| `stuck` | A call never ended. Docker starts the server again within a minute |
+| `stuck` | Too many calls hang at once. Docker starts the server again within a minute |
 | `down` | Nothing usable answers. The line below says why and what to do |
+
+## While something is indexed
+
+`spt servers` says what is being read, the step, how far it is and since when:
+
+```text
+✓ spt-search  ready     up 12 min   0 running, 0 waiting   7 answered, 0 refused or failed   402 MB of 3.0 GB memory
+    3 collections in the index, the last one added 2026-12-30T02:03:37Z, 1 waiting
+    Indexing firmware.elf@1f2e3d4c5b6a: Reading the records, 293,000 of 890,000 (32%). It runs since 2026-12-30T02:08:50Z. A restart cut it off 1 time, the last one at 2026-12-30T02:08:50Z, and it went on from what was saved
+```
+
+An import of something new is saved every 30 seconds, so a restart loses at most that. It then reads the export from its start again, but keeps what the index
+has, which is quicker. An update of a collection that is there already appears all at once, so a restart begins that one again.
+After the records, it checks the whole export, which counts from 0 again. If nothing moves for a minute, the line says for how long.
+
+An agent that searches meanwhile gets the gap `NOT_INDEXED_YET` with the same step. It never sees half of a program.
 
 ## While a call takes long
 
@@ -102,6 +118,8 @@ These options of `setup.py` change the log. The value is kept for later setups:
 | `--log-level warn` | Only what needs attention |
 | `--log-format json` | One JSON object in each line, for a program that reads the logs. `text` is the default |
 
+`spt-search` also writes a line for each step of an import, when a restart cut one off, when a question was given up, and when the index is checked.
+
 Docker keeps up to 30 MB of log for each server and drops the oldest lines. It also
 drops them when the container is made again, which a new setup can do.
 
@@ -127,7 +145,7 @@ Every server has this address, on its own port. It gives [an answer](answers.md)
 | Server | `details` |
 |---|---|
 | `spt-source` | How many repositories can be searched, how many cannot, and the memory of the trace process |
-| `spt-search` | Collections, waiting and failed imports, what it indexes now, when it added something last, the size of the index and the free disk space. `checked_seconds_ago` grows during a long import |
+| `spt-search` | Collections, waiting and failed imports, what it indexes now, when it added something last, the size of the index and the free disk space. `checked_seconds_ago` grows during a long import. `indexing` has the collection, the step, `done` and `total`, when it began, `moved_seconds_ago`, and in `interrupted` how often a restart cut it off. `last_restart` says when and why the server was started again if it did not stop as it should, and `index_made_again` when a damaged index was replaced |
 | `spt-ghidra` | Whether it is signed in, how long ago the Ghidra Server last answered, when it tries again, the number of clients, and each open program with its path and revision. An agent that calls `server_status` sees only its own programs, and how many others are open |
 
 Look at `data.state`. The HTTP status is 200 and `status` is `ok` also for a server that

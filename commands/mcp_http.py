@@ -72,7 +72,7 @@ MESSAGES = {
                          f"again: ask for less. {TELL}",
     "STILL_WORKING": "The server still works on this and goes on without you. Send the same call again in a minute. server_status shows how far it is.",
     "SERVER_RESTARTING": "The server ends now and is started again, because too many questions hang. Yours was not the reason. Send it again in a "
-                         f"minute. {TELL}",
+                         "minute. If another agent gave you your task, tell it this in your report.",
 }
 
 
@@ -425,6 +425,8 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
             await send({"type": "lifespan.startup.complete"})
             await receive()
             server_state.log("info", f"{state.server} stops.", "stop", server=state.server)
+            for function in state.stopping:
+                await asyncio.to_thread(function)
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)

@@ -15,7 +15,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from commands import search_files, search_index, server_state
+from commands import index_owner, search_files, search_index, server_state
 from commands.ghidra_reader import export_source
 from commands.search_index import Problem, require
 
@@ -454,14 +454,14 @@ def look(index, projects=None, documents=None):
     return lost
 
 
-def _import(index, root, projects, documents, number, type_, source, progress):
+def _import(index, root, projects, documents, number, type_, source, progress, check=True):
     """Do the work of one job."""
     if type_ == "program":
         folder = Path(root) / source
         require(folder.is_dir(), "EXPORT_UNKNOWN")
         # The folder can hold another export by now. That one has a job of its own.
         require(search_index.read_manifest(folder)[1] == number, "EXPORT_INVALID")
-        return search_index.add(index, folder, progress)
+        return search_index.add(index, folder, progress, check)
     for found in search_files.found(projects, documents, source)[0]:
         if (found.type, found.name) == (type_, source) and found.digest == number:
             listed, details = found.list()
@@ -549,10 +549,16 @@ def work(index, root, projects=None, documents=None):
                 # The process can also have ended between the import and the note about it.
                 note(**dict(state="done") if _indexed(index, "manifest", row[0]) else dict(state="failed", error="IMPORT_FAILED"))
                 continue
+            # The check of a very large export can need more memory than the server may have. Without it, all but its warnings is there.
+            step, = db.execute("SELECT step FROM job WHERE id = ?", row[:1]).fetchone()
+            check = not (row[2] and step == search_index.CHECKING)
+            if not check:
+                server_state.log("warn", "The check of a whole export ended this process before, probably for want of memory. It is left out now, and "
+                                 "the answers say so.", "import")
             note(state="running", done=0, began=_now(), step="Starting", saved=0)
             began = time.monotonic()
             try:
-                result = _import(index, root, projects, documents, row[0], row[3], row[1], progress)
+                result = _import(index, root, projects, documents, row[0], row[3], row[1], progress, check)
                 note(state="done", done=result["added"] + result.get("updated", 0) + result["kept"], result=json.dumps(result), step=None)
                 server_state.log("info", f"The import of a {row[3]} ended after {server_state.seconds_text(time.monotonic() - began)}: "
                                  f"{result['added'] + result.get('updated', 0):,} records added, {result['kept']:,} kept", "import")
@@ -601,6 +607,8 @@ def watch(index, root, pause=PAUSE, projects=None, documents=None, parent=None):
     """Index what appears in the folders, for as long as the process that started this one lives."""
     # The parent can be gone before this line, so it gives its number.
     parent = parent or os.getppid()
+    if index_owner.shared(Path(index).parent):
+        search_index.hold(index)
     # These were true for the process before.
     for name in ("looked", "missing"):
         Path(index).with_name(name).unlink(missing_ok=True)

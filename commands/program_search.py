@@ -195,6 +195,9 @@ def search(index, asked, *, brief=False, folders=None, versions=(), late=None, *
         result = search_index.brief_hits(result)
     if result.pop("incomplete"):
         gaps.append(answer.gap("TOO_MANY_HITS", "More records match than the pages can list. Ask a narrower question."))
+    if result.pop("names_incomplete", False):
+        gaps.append(answer.gap("NAMES_LEFT_OUT", "Names that only contain the text took too long to look for, so some hits can be missing. Ask again: "
+                                                 "what this question has read makes the next one faster. Or name a collection and a kind."))
     if result.pop("shifting", False):
         gaps.append(answer.gap("ORDER_CHANGES", "While something is imported, the order of the hits can change between two pages, so one can be missing or come "
                                                 "twice. Repeat the search when collection_status shows no import."))

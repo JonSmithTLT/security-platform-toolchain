@@ -545,8 +545,8 @@ def is_right(question):
             answer = ask_server(question["port"], question["tool"], question["arguments"])
         except (OSError, ValueError) as exc:
             raise Problem(f"The server on port {question['port']} did not answer: {exc}") from None
-        # A version can bring the index up to date first.
-        if "INDEX_UPGRADING" not in answer or time.monotonic() > until:
+        # A version can bring the index up to date first. On a network drive it first makes sure that no other machine uses it.
+        if not any(code in answer for code in ("INDEX_UPGRADING", "STARTING")) or time.monotonic() > until:
             return all(part in answer for part in question["answer"])
         time.sleep(5)
 
@@ -664,9 +664,27 @@ def move_index(source, target):
     shutil.rmtree(gone, ignore_errors=True)
 
 
+def live_index():
+    """The folder of the index in use. It can be a link, or lie behind one."""
+    return (SERVERS / "index").resolve()
+
+
+def index_of(version):
+    """Where a version finds its index again. A large one on another disk, such as a network drive, stays on that disk: the one of the
+    home folder can be too small for it."""
+    live, kept = live_index(), DATA / version / "index"
+    if kept.is_dir() or not live.parent.is_dir() or not DATA.is_dir() or device(live.parent) == device(DATA):
+        return kept
+    return live.with_name(f"index-of-{version}")
+
+
+def size(folder):
+    return sum(path.stat().st_size for path in folder.glob("*"))
+
+
 def place_index(target, other):
     """Give a version an index that it can read. The servers are stopped."""
-    live, back, aside = SERVERS / "index", DATA / target / "index", DATA / other / "index"
+    live, back, aside = live_index(), index_of(target), index_of(other)
     if back.is_dir():
         # This version left its index here, because the other one changed the format.
         if live.exists():
@@ -678,9 +696,18 @@ def place_index(target, other):
         return
     here = repository(target)
     if live.is_dir() and not aside.exists() and (live / "index.sqlite").exists() and index_format(live) != format_of(here):
-        say("  The new version changes the format of the search index, so a copy of the old one stays")
-        copy = DATA / other / "index.copy"
+        if (index_format(live) or 0) > (format_of(here) or 0):
+            say(f"  {target} can't read the search index of {other}, so it makes a new one from your exports and repositories. A large export takes a while")
+            aside.parent.mkdir(parents=True, exist_ok=True)
+            move_index(live, aside)
+            live.mkdir(mode=0o700)
+            return
+        copy = aside.with_name(f"{aside.name}.copy")
         shutil.rmtree(copy, ignore_errors=True)
+        if size(live) + SPARE > (free(live.parent) or 0) and aside.parent == live.parent:
+            say(f"  There is no room in {live.parent} for a copy of the old search index. After a way back, {other} would make its index again")
+            return
+        say("  The new version changes the format of the search index, so a copy of the old one stays")
         shutil.copytree(live, copy)
         os.sync()
         reached("index copied")
@@ -1008,7 +1035,8 @@ def fits(pack, plan):
     parts = {part for name in plan["load"] for part in pack_images(pack)[name][1]}
     needed = UNPACKED * sum(path.stat().st_size for part in parts for path in archive(pack, part))
     tools = UNPACKED * sum(path.stat().st_size for path in pack.glob("other/tools.tar.gz*"))
-    index = sum(path.stat().st_size for path in (SERVERS / "index").glob("*")) if settings() else 0
+    # On another disk it stays there, and without room for a copy the move goes on.
+    index = size(live_index()) if settings() and index_of(plan["active"]).is_relative_to(DATA) else 0
     root = Path(attempt("docker", "info", "--format", "{{.DockerRootDir}}") or "/none")
     # With its newer kind of store, Docker leaves the images to containerd.
     stores = [Path("/var/lib/containerd")] if "containerd.snapshotter" in (attempt("docker", "info", "--format", "{{.DriverStatus}}") or "") else []
@@ -1152,8 +1180,10 @@ def back():
         target, other = now["previous"], now["active"]
         if not target:
             raise Problem("There is no earlier version to go back to.")
-        kept = DATA / target / "index"
-        asked = questions(kept if kept.is_dir() else SERVERS / "index")
+        kept, live = index_of(target), live_index()
+        # Without an index that it can read, that version begins a new one, which knows no answer yet.
+        readable = (index_format(live) or 0) <= (format_of(repository(target)) or 0)
+        asked = questions(kept if kept.is_dir() or not readable else live)
     find_images(target, now)
     no_jobs(images())
     can_start(target, repository(target))
@@ -1254,7 +1284,7 @@ def remove(version, pack):
     if version == now["active"]:
         raise Problem(f"{version} is in use. Go back or move to another version first.")
     there = {name: tags for name, tags in sorted(found.items()) if version in tags}
-    kept_folder = DATA / version
+    kept_folder, index = DATA / version, index_of(version)
     if not there and not kept_folder.exists():
         raise Problem(f"There are no images of {version}. Run this without a version to see which are here.")
     used, kept, second = containers(running=False), 0, None
@@ -1302,6 +1332,9 @@ def remove(version, pack):
             now["previous"] = None
         if now["active"]:
             save(now)
+        if index.is_dir() and not index.is_relative_to(DATA):
+            shutil.rmtree(index)
+            say(f"  removed  its search index in {index.parent}")
         if kept_folder.exists() and not changes:
             # From here on it does not count as a version any more, also if this is cut off.
             gone = DATA / f".removing-{version}"

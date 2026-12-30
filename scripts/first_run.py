@@ -462,13 +462,30 @@ def container(image, mount, command):
     return f"Docker said: {reason}"
 
 
+# Two processes use one SQLite file at once, as the search servers do. One is killed in the middle of a change.
+INDEX_TRIAL = """
+import os, sqlite3, subprocess, sys
+path = "/check/inside.sqlite"
+def opened():
+    return sqlite3.connect(path, timeout=5, isolation_level=None)
+if len(sys.argv) > 1:
+    db = opened()
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("INSERT INTO t SELECT value + 1000 FROM json_each('[' || (SELECT group_concat(x) FROM t) || ']')")
+    os.kill(os.getpid(), 9)
+db = opened()
+if db.execute("PRAGMA journal_mode = WAL").fetchone()[0] != "wal":
+    sys.exit("SQLite cannot use its write-ahead log there")
+db.execute("CREATE TABLE t (x)")
+db.executemany("INSERT INTO t VALUES (?)", [(n,) for n in range(50)])
+subprocess.run([sys.executable, "-c", os.environ["TRIAL"], "x"])
+if opened().execute("SELECT count(*) FROM t").fetchone()[0] != 50 or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+    sys.exit("A change that was cut off damaged the file")
+"""
+
+
 def refused(folder, image, private=False):
     """Try what every example does: a container of yours reads and writes a file there. Return what went wrong, or None."""
-    former = servers_home().resolve()
-    here = (former / ".env").is_file() and (stay(former) or former == folder / "servers")
-    if private and not here and filesystem(existing(folder)).startswith(SHARES):
-        # SQLite's WAL mode, which lets agents search while the index grows, does not work on one.
-        return "The search index does not work on a network drive."
     try:
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".spt-check-", dir=folder) as place:
@@ -477,6 +494,11 @@ def refused(folder, image, private=False):
             inside.mkdir(exist_ok=True)
             (inside / "in").write_text("in", encoding="utf-8")
             problem = container(image, f"{inside}:/check", "cat /check/in && echo out > /check/out")
+            if private and not problem and filesystem(existing(folder)).startswith(SHARES):
+                # Only one machine may use the index then, and the server sees to that. Whether the drive has the locks that it needs is tried here.
+                quoted = shlex.quote(INDEX_TRIAL)
+                if said := container(image, f"{inside}:/check", f"export TRIAL={quoted}; python3 -c \"$TRIAL\""):
+                    problem = f"The search index does not work on this network drive. {said}"
             if not problem and not (inside / "out").is_file():
                 problem = "A container did not see the files there."
             return problem

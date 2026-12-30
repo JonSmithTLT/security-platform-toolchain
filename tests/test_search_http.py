@@ -844,7 +844,7 @@ def test_an_import_that_ends_its_process_fails_and_a_deleted_index_is_made_again
     export(tmp_path / "exports/station")
     index = tmp_path / "index.sqlite"
     code = ("import os, sys; from pathlib import Path; from commands import search_index, search_jobs; add = search_index.add\n"
-            "def fatal(path, folder, progress): return os._exit(9) if folder.name == 'poison' else add(path, folder, progress)\n"
+            "def fatal(path, folder, progress, check=True): return os._exit(9) if folder.name == 'poison' else add(path, folder, progress)\n"
             "search_index.add = fatal; search_jobs.watch(Path(sys.argv[1]), Path(sys.argv[2]), 0.1)")
     started = []
 

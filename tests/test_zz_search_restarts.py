@@ -1,0 +1,386 @@
+"""What the search server keeps over a restart, a crash and a damaged index, and who may use an index on a network drive."""
+
+import asyncio
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from commands import index_owner, mcp_http, search_http, search_index, search_jobs  # noqa: E402
+from containers.export_sample import export, function  # noqa: E402
+from tests import answers  # noqa: E402
+
+PROGRAM = "station@" + "a" * 12
+
+
+def pump(number):
+    return function(f"pump_{number:04}", f"{0x100000 + 16 * number:08x}", code=f"int pump_{number:04}(void) {{ return valve_{number}(); }}")
+
+
+@pytest.fixture
+def saves(monkeypatch):
+    """An import that is saved at every chance."""
+    monkeypatch.setattr(search_index, "SAVE_SECONDS", 0)
+    monkeypatch.setattr(search_index, "YIELD_SECONDS", 0)
+
+
+def killed(tmp_path, at, body):
+    """Run an import in a process of its own that is killed when it is at this record or file."""
+    code = f"""
+import os, signal, sys
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+from commands import search_index, search_jobs
+search_index.SAVE_SECONDS = search_index.YIELD_SECONDS = 0
+def progress(done, **more):
+    if done == {at} and more.get("step", "").startswith("Reading"):
+        os.kill(os.getpid(), signal.SIGKILL)
+index, here = Path({str(tmp_path / 'index.sqlite')!r}), Path({str(tmp_path)!r})
+{body}
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == -signal.SIGKILL, done.stderr
+
+
+def state(index):
+    """Everything that the index says, without the numbers that depend on the order of the work."""
+    with sqlite3.connect(index) as db:
+        return [db.execute(question).fetchall() for question in (
+            "SELECT p.name, r.kind, r.key, r.name, r.address, hex(r.digest) FROM record r JOIN program p ON p.id = r.program ORDER BY 1, 2, 3",
+            "SELECT name, type, revision, created, manifest, details FROM program ORDER BY name",
+            "SELECT t.hash, r.key FROM term t JOIN record r ON r.id = t.record ORDER BY 1, 2", "SELECT s.first, r.key FROM span s JOIN record r ON r.id = s.record ORDER BY 1, 2",
+            "SELECT path, digest, problem FROM file ORDER BY path", "SELECT words, path FROM unread ORDER BY path")]
+
+
+def test_a_killed_import_of_a_program_goes_on_and_nobody_sees_half_of_it(tmp_path, saves):
+    index, folder = tmp_path / "index.sqlite", export(tmp_path / "big", [pump(number) for number in range(2500)])
+    killed(tmp_path, 2000, "search_index.add(index, here / 'big', progress)")
+    with sqlite3.connect(index) as db:
+        kept, = db.execute("SELECT count(*) FROM record").fetchone()
+        digest, = db.execute("SELECT hex(digest) FROM record LIMIT 1").fetchone()
+    assert 1000 <= kept <= 2000
+    assert search_index.collections(index) == [] and search_index.search(index, "pump_0007")["hits"] == []
+    assert search_index.search(index, "valve_7")["hits"] == [] and search_index.search(index, "0x100070")["hits"] == []
+    with pytest.raises(search_index.Problem, match="EVIDENCE_UNKNOWN"):
+        search_index.evidence(index, f"{PROGRAM}#{digest[:16].lower()}")
+    with pytest.raises(search_index.Problem, match="COLLECTION_UNKNOWN"):
+        search_index.search(index, "pump_0007", collection="station")
+    told = []
+    result = search_index.add(index, folder, lambda done, **more: told.append((done, more)))
+    assert (result["state"], result["added"], result["kept"], result["updated"], result["removed"]) == ("added", 2500 - kept, kept, 0, 0)
+    assert [hit["name"] for hit in search_index.search(index, "valve_7")["hits"]] == ["pump_0007"]
+    assert {more["step"] for _, more in told if "step" in more} == {"Reading the records", "Checking the whole export", "Finishing"}
+    assert any(more.get("saved") for _, more in told)
+    # Word for word what an import without a restart gives.
+    other = tmp_path / "other/index.sqlite"
+    other.parent.mkdir()
+    search_index.add(other, folder)
+    assert state(index) == state(other) and search_index.whole(index)
+
+
+def test_an_export_that_changes_during_its_import_is_right_in_the_end(tmp_path, saves):
+    """Such as by --fill-gaps, which writes some functions again and then the manifest."""
+    index = tmp_path / "index.sqlite"
+    folder = export(tmp_path / "big", [pump(number) for number in range(2500)])
+    killed(tmp_path, 2000, "search_index.add(index, here / 'big', progress)")
+    rows = [pump(number) for number in range(2499)]
+    rows[3] = function("pump_0003", "00100030", code="int pump_0003(void) { return repaired(); }")
+    for path in sorted(folder.rglob("*"), reverse=True):
+        path.unlink() if path.is_file() else path.rmdir()
+    export(folder, rows)
+    result = search_index.add(index, folder)
+    assert (result["updated"], result["removed"]) == (1, 0) and search_index.search(index, "valve_3")["matched"] == "all_words"
+    assert [hit["name"] for hit in search_index.search(index, "repaired")["hits"]] == ["pump_0003"]
+    assert search_index.search(index, "pump_2499")["hits"] == [] and search_index.search(index, "valve_3")["hits"] == []
+
+
+FILES = """
+listed = {f"f{n}.c": f"digest {n}" for n in range(200)}
+def read(names):
+    for name in names:
+        yield name, f"int tank_{name[1:-2]}(void)\\n{{\\n    return 1;\\n}}\\n".encode()
+details = {"collection": "code", "type": "repository", "commit": "c" * 40, "missing": {}}
+others = {f"x{n}.bin": f"other {n}" for n in range(120)}
+def peek(names):
+    for name in names:
+        yield name, f"secret word {name}".encode()
+"""
+
+
+def test_a_killed_import_of_a_repository_goes_on(tmp_path, saves):
+    index, given = tmp_path / "index.sqlite", {}
+    killed(tmp_path, 150, FILES + "search_index.add_files(index, details, 'd' * 64, listed, read, progress, others, peek)")
+    exec(FILES, given)
+    assert search_index.collections(index) == [] and search_index.search(index, "tank_7")["hits"] == []
+    asked = []
+
+    def read(names):
+        asked.extend(names)
+        return given["read"](names)
+    result = search_index.add_files(index, dict(given["details"]), "d" * 64, given["listed"], read, others=given["others"], peek=given["peek"])
+    assert result["state"] == "added" and 0 < len(asked) <= 100 and result["files_kept"] == 200 - len(asked)
+    other = tmp_path / "other/index.sqlite"
+    other.parent.mkdir()
+    search_index.add_files(other, dict(given["details"]), "d" * 64, given["listed"], given["read"], others=given["others"], peek=given["peek"])
+    assert state(index) == state(other)
+
+
+def test_a_restart_is_counted_and_only_a_crash_without_progress_is_an_attempt(tmp_path, capsys):
+    index = tmp_path / "index.sqlite"
+    export(tmp_path / "exports/station")
+    search_jobs.scan(index, tmp_path / "exports")
+
+    def attempts(**values):
+        with search_jobs._opened(index) as db:
+            db.execute("UPDATE job SET state = 'running'" + "".join(f", {name} = {value}" for name, value in values.items()))
+        search_jobs.cut_off(index, crashed=True)
+        with search_jobs._opened(index) as db:
+            return db.execute("SELECT attempts, state, saved FROM job").fetchone()
+    assert attempts() == (1, "queued", 0) and attempts() == (2, "queued", 0) and attempts(saved=1, done=5) == (0, "queued", 0)
+    assert "cut off at 5 of" in capsys.readouterr().err
+    job, = search_jobs.jobs(index)
+    assert job["interrupted"]["times"] == 3 and job["interrupted"]["last"]
+    search_jobs.work(index, tmp_path / "exports")
+    job, = search_jobs.jobs(index)
+    assert (job["state"], job["step"]) == ("done", None) and job["began"]
+
+
+def test_what_nobody_will_finish_is_taken_out(tmp_path, saves):
+    index, folder = tmp_path / "index.sqlite", export(tmp_path / "exports/big", [pump(number) for number in range(2500)])
+    killed(tmp_path, 2000, "search_index.add(index, here / 'exports/big', progress)")
+    search_jobs.scan(index, tmp_path / "exports")
+    search_jobs.tidy(index)
+    with sqlite3.connect(index) as db:
+        assert db.execute("SELECT count(*) FROM record").fetchone()[0] >= 1000      # Its job still waits.
+    (folder / "manifest.json").unlink()
+    with search_jobs._opened(index) as db:
+        db.execute("DELETE FROM job")
+    search_jobs.tidy(index)
+    with sqlite3.connect(index) as db:
+        assert [db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("record", "program", "term", "span")] == [0] * 4
+
+
+def test_an_older_list_of_imports_keeps_its_jobs(tmp_path):
+    with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
+        db.execute("CREATE TABLE job (id TEXT PRIMARY KEY, type TEXT NOT NULL, source TEXT NOT NULL, collection TEXT, revision INTEGER, exported TEXT NOT NULL, "
+                   "state TEXT NOT NULL, done INTEGER NOT NULL, total INTEGER NOT NULL, result TEXT, error TEXT, updated TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)")
+        db.execute("INSERT INTO job VALUES ('1', 'program', 'e', 'c', NULL, '', 'done', 5, 5, NULL, NULL, '', 0)")
+        db.execute("PRAGMA user_version = 3")
+    job, = search_jobs.jobs(tmp_path / "index.sqlite")
+    assert (job["job"], job["state"], job["step"], job["interrupted"]) == ("1", "done", None, None)
+
+
+@pytest.mark.parametrize("damage", ["page", "record", "nonsense"])
+def test_a_damaged_index_is_noticed_and_made_again(tmp_path, damage):
+    index, exports = tmp_path / "index.sqlite", tmp_path / "exports"
+    export(exports / "station", [pump(number) for number in range(300)])
+
+    def look():
+        search_jobs.examine(index)
+        search_jobs.settle(index)
+        search_jobs.scan(index, exports)
+        search_jobs.work(index, exports)
+        search_jobs.settle(index)
+    look()
+    good = search_index.search(index, "pump_0007")["hits"][0]
+    if damage == "record":
+        with sqlite3.connect(index) as db:
+            db.execute("UPDATE record SET body = CAST(substr(body, 1, 40) || x'00000000' || substr(body, 45) AS BLOB)")
+    elif damage == "nonsense":
+        index.write_bytes(b"no database" * 1000)
+    else:
+        with sqlite3.connect(index) as db:
+            size, = db.execute("PRAGMA page_size").fetchone()
+        data = bytearray(index.read_bytes())
+        for page in range(2, len(data) // size):
+            data[page * size:page * size + 200] = b"\xff" * 200
+        index.write_bytes(data)
+    with pytest.raises(search_index.Problem, match="INDEX_DAMAGED"):
+        search_index.evidence(index, good["evidence"])
+    assert search_index.doubted(index)
+    look()
+    assert search_index.search(index, "pump_0007")["hits"][0] == good and not search_index.doubted(index)
+    assert search_jobs.made_again(index) and (tmp_path / "damaged-index.sqlite").exists()
+
+
+def test_a_doubt_about_a_good_index_changes_nothing(tmp_path):
+    index = tmp_path / "index.sqlite"
+    export(tmp_path / "exports/station")
+    search_jobs.scan(index, tmp_path / "exports")
+    search_jobs.work(index, tmp_path / "exports")
+    before = index.read_bytes()
+    search_index.doubt(index, "stopped")
+    search_jobs.examine(index)
+    assert index.read_bytes() == before and not search_index.doubted(index) and not search_jobs.made_again(index)
+
+
+def test_opening_evidence_does_not_walk_all_records(tmp_path):
+    """On a slow drive that took over a minute and stopped the server for everybody."""
+    index = tmp_path / "index.sqlite"
+    search_index.add(index, export(tmp_path / "station", [pump(number) for number in range(50)]))
+    asked = []
+    evidence = search_index.search(index, "pump_0007")["hits"][0]["evidence"]
+    connect = sqlite3.connect
+
+    def traced(*args, **options):
+        db = connect(*args, **options)
+        db.set_trace_callback(asked.append)
+        return db
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sqlite3, "connect", traced)
+        search_index.evidence(index, evidence)
+    question, = [text for text in asked if "r.digest >=" in text]
+    with connect(index) as db:
+        plan = " ".join(row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {question}"))
+    assert "record_digest" in plan and "SCAN record" not in plan and "SCAN r " not in plan
+
+
+# How a server ended, and what the next one says
+
+def ask(service, name, arguments):
+    return answers.check(asyncio.run(service.call(name, arguments)))
+
+
+def test_after_a_hang_everybody_hears_of_the_restart_and_the_question_is_refused(tmp_path, monkeypatch):
+    index = tmp_path / "index.sqlite"
+    export(tmp_path / "exports/station")
+    search_jobs.scan(index, tmp_path / "exports")
+    search_jobs.work(index, tmp_path / "exports")
+    first = index_owner.Run(tmp_path)
+    first.begin()
+    assert first.restarted is None and first.notice() is None
+    asked = {"query": "sensor", "kind": "program"}
+    first.hangs([("search", 61.2, mcp_http.question("search", asked))])
+    first._note.join()
+    first.ended()       # It was killed, but some of it still ran.
+    second = index_owner.Run(tmp_path)
+    second.begin()
+    service = search_http.Service(index, tmp_path / "exports", run=second)
+    for name, arguments in (("collection_status", {}), ("search", {"query": "sensor"})):
+        assert "1 call of search did not end" in ask(service, name, arguments)["data"]["server_restarted"]
+    refused = ask(service, "search", asked)["error"]
+    assert (refused["code"], refused["retry"]) == ("QUESTION_GIVEN_UP", "no") and "stop and tell it this now" in refused["message"]
+    assert "server_restarted" in refused
+    assert asyncio.run(service.details())["last_restart"]["tools"] == ["search"]
+    assert "sensor" not in (tmp_path / "last-run.json").read_text()
+    monkeypatch.setattr(index_owner, "TOLD_SECONDS", 0)
+    assert ask(service, "search", asked)["error"] is None and "server_restarted" not in ask(service, "collection_status", {})["data"]
+    second.ended()
+    third = index_owner.Run(tmp_path)
+    third.begin()
+    assert third.restarted is None
+
+
+def test_a_start_of_the_machine_is_noted_but_not_told_to_agents(tmp_path, monkeypatch):
+    index_owner.Run(tmp_path).begin()
+    monkeypatch.setattr(index_owner, "boot", lambda: "later")
+    run = index_owner.Run(tmp_path)
+    run.begin()
+    assert run.other_boot and "machine" in run.restarted["reason"] and run.notice() is None
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    for name, seconds in (("BEAT_SECONDS", 0.05), ("DEAD_SECONDS", 1), ("SETTLE_SECONDS", 0.05)):
+        monkeypatch.setattr(index_owner, name, seconds)
+
+
+def mark(folder, boot, beat=1):
+    (folder / "in-use.json").write_text(json.dumps({"name": "theirs", "boot": boot, "beat": beat}))
+
+
+def test_a_second_machine_waits_and_takes_over_when_the_first_one_stops(tmp_path, quick):
+    import threading
+    import time
+    stop = threading.Event()
+
+    def theirs():
+        beat = 0
+        while not stop.is_set():
+            beat += 1
+            mark(tmp_path, "another", beat)
+            time.sleep(0.02)
+    other = threading.Thread(target=theirs)
+    other.start()
+    guard = index_owner.Guard(tmp_path)
+    mine = threading.Thread(target=guard.take, daemon=True)
+    try:
+        time.sleep(0.02)
+        mine.start()
+        time.sleep(0.6)
+        assert guard.state == "theirs"
+        service = search_http.Service(tmp_path / "index.sqlite", tmp_path, guard=guard)
+        assert ask(service, "search", {"query": "x"})["error"]["code"] == "INDEX_IN_USE"
+        assert asyncio.run(service.details())["problem"]["code"] == "INDEX_IN_USE"
+    finally:
+        stop.set()
+        other.join()
+    mine.join(10)
+    assert guard.state == "mine"
+    guard.leave()
+    assert not (tmp_path / "in-use.json").exists()
+
+
+@pytest.mark.parametrize("boot, age, seconds", [("same", 0, 0.5), ("earlier", 100, 0.5), ("earlier", 0, 3)])
+def test_nobody_is_locked_out_after_a_crash_of_the_same_machine(tmp_path, quick, monkeypatch, boot, age, seconds):
+    import time
+    monkeypatch.setattr(index_owner, "boot", lambda: "same")
+    mark(tmp_path, boot)
+    then = time.time() - age
+    os.utime(tmp_path / "in-use.json", (then, then))
+    guard, began = index_owner.Guard(tmp_path), time.monotonic()
+    guard.take()
+    assert guard.state == "mine" and time.monotonic() - began < seconds
+    guard.leave()
+
+
+def test_the_setup_and_the_server_know_the_same_network_drives():
+    text = (ROOT / "scripts/first_run.py").read_text()
+    assert next(line for line in text.splitlines() if line.startswith("SHARES = ")) == next(
+        line for line in (ROOT / "commands/index_owner.py").read_text().splitlines() if line.startswith("SHARES = "))
+
+
+def test_names_that_take_too_long_do_not_take_the_words_with_them(tmp_path, monkeypatch):
+    index = tmp_path / "index.sqlite"
+    folder = export(tmp_path / "station", [pump(1), pump(2)])
+    search_index.add(index, folder)
+    whole = search_index.search(index, "pump")
+    assert not whole["names_incomplete"] and {hit["match"] for hit in whole["hits"]} == {"name"}
+
+    def deadline(db, seconds):
+        # With this, SQLite ends the question that follows by itself.
+        db.set_progress_handler((lambda: 1) if seconds == search_index.NAMES_SECONDS else None, 1)
+
+    monkeypatch.setattr(search_index, "_deadline", deadline)
+    late = search_index.search(index, "pump")
+    assert late["names_incomplete"] and len(late["hits"]) == 2 and {hit["match"] for hit in late["hits"]} == {"words"}
+
+
+def test_a_check_that_needs_too_much_memory_does_not_keep_the_program_out(tmp_path):
+    """The system then kills the process, at the same place each time."""
+    index = tmp_path / "index.sqlite"
+    export(tmp_path / "exports/station")
+    search_jobs.scan(index, tmp_path / "exports")
+    body = f"""
+def check(folder, progress):
+    progress(1, 5)
+    os.kill(os.getpid(), signal.SIGKILL)
+search_index.export_check.for_search = check
+search_jobs.cut_off(index, crashed=True)
+search_jobs.work(index, {str(tmp_path / "exports")!r})"""
+    killed(tmp_path, -1, body)
+    search_jobs.cut_off(index, crashed=True)      # That one had saved what it read.
+    killed(tmp_path, -1, body.replace("search_jobs.cut_off(index, crashed=True)", ""))
+    search_jobs.cut_off(index, crashed=True)
+    search_jobs.work(index, tmp_path / "exports")
+    job, = search_jobs.jobs(index)
+    assert job["state"] == "done"
+    assert search_index.collections(index)[0]["check"]["verdict"] == "not_checked"

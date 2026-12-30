@@ -22,6 +22,8 @@ from setup import SERVERS, ours  # noqa: E402
 
 
 WAIT = 10
+# An import that says nothing for so many seconds may hang, or does something that takes long.
+QUIET = 60
 STARTING = "NO_ANSWER", "The server took no question. It can still be starting: ask again in some seconds."
 GOOD = ("ready", "starting")
 HEALTH, SERVERS_TOLD = "spt.server-health/2", "spt.servers/1"
@@ -224,11 +226,24 @@ def facts(name, health):
         text = f"{more['collections']} collections in the index"
         if more.get("last_added"):
             text += f", the last one added {more['last_added']}"
-        if (job := more.get("indexing")):
-            text += f". Indexing a {job['type']} now" + (f": {100 * job['done'] // job['total']}%" if job["total"] else "")
         if more.get("checked_seconds_ago") is None:
             text += ". The first look through all folders is not finished"
         yield text + (f", {more['queued']} waiting" if more.get("queued") else "") + (f", {more['failed']} FAILED" if more.get("failed") else "")
+        if job := more.get("indexing"):
+            text = f"Indexing {job.get('collection') or 'a ' + job['type']}: {job.get('step') or 'working'}"
+            if job["total"]:
+                text += f", {job['done']:,} of {job['total']:,} ({min(100, 100 * job['done'] // job['total'])}%)"
+            if job.get("began"):
+                text += f". It runs since {job['began']}"
+            if job.get("moved_seconds_ago", 0) >= QUIET:
+                text += f", and has said nothing for {span(job['moved_seconds_ago'])}"
+            if cut := job.get("interrupted"):
+                text += f". A restart cut it off {cut['times']} {'time' if cut['times'] == 1 else 'times'}, the last one at {cut['last']}, and it went on from what was saved"
+            yield text
+        if last := more.get("last_restart"):
+            yield f"It was started again at {last['at']}, because {last['reason']}"
+        if more.get("index_made_again"):
+            yield f"The index was damaged, and a new one was begun at {more['index_made_again']}. The old one is damaged-index.sqlite in the folder of the index"
     if name == "spt-ghidra" and "ghidra_server" in more:
         server = more["ghidra_server"]
         if server["signed_in"]:

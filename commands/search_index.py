@@ -6,6 +6,8 @@ need neither the export folder nor Ghidra. Only one process may add to it at a
 time. Searches go on meanwhile and see the last complete state.
 """
 
+import array
+import bisect
 import contextlib
 import hashlib
 import itertools
@@ -62,6 +64,8 @@ MAX_TERMS = 16
 MAX_LIMIT = 50
 MAX_OFFSET = 10_000
 MAX_NAMES = 1_000
+# Looking for a part of a name reads every name. The words of a search don't wait longer for that.
+NAMES_SECONDS = 5
 MAX_WORD = 200
 MAX_UNREAD = 5
 UNREAD_LATE = ("Search does not read files of every kind. Whether one of the others has the words took too long to find out. Name a collection "
@@ -341,13 +345,39 @@ def put_away(path):
             old.replace(path.with_name(f"damaged-{old.name}"))
 
 
-def _body(path, data):
-    """The text of a record. SQLite does not notice when it is damaged, but this does."""
-    try:
-        return zlib.decompress(data)
-    except zlib.error:
-        doubt(path, "record")
-        raise Problem("INDEX_DAMAGED") from None
+_held = {}
+_holding = threading.Lock()
+
+
+def warm(path):
+    """Read every name once, so that the first search on a network drive finds them in the memory of this machine."""
+    with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(f"{Path(path).absolute().as_uri()}?mode=ro", uri=True)) as db:
+        db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)
+        db.execute("SELECT count(*) FROM record INDEXED BY record_name WHERE instr(folded, '\n')").fetchone()
+
+
+def hold(path):
+    """Keep this index open for as long as this process lives.
+
+    A network drive throws away what this machine has read of a file whenever a program locks it again. Each question opens the index and so
+    locks it, unless this process has it open already."""
+    with _holding:
+        _held.setdefault(str(path), (None, None))
+
+
+def _hold(path):
+    """Open the file that has the name now, if it is one to keep open."""
+    if str(path) not in _held:
+        return
+    with _holding, contextlib.suppress(OSError, sqlite3.Error):
+        db, inode = _held[str(path)]
+        if (now := path.stat().st_ino) != inode:
+            if db is not None:
+                db.close()
+            _held[str(path)] = None, None
+            db = sqlite3.connect(path, timeout=5, isolation_level=None, check_same_thread=False)
+            db.execute("SELECT 1 FROM sqlite_master").fetchall()      # Until the first question, it is not really open.
+            _held[str(path)] = db, now
 
 
 def broken(path, error, code="INDEX_UNAVAILABLE"):
@@ -365,6 +395,7 @@ def broken(path, error, code="INDEX_UNAVAILABLE"):
 def opened(path, *, write=False, patience=WRITE_SECONDS):
     path = Path(path)
     require(write or path.is_file(), "INDEX_UNAVAILABLE")
+    _hold(path)
     db = None
     try:
         # A reader also needs write access to the folder, for the lock file of SQLite's write-ahead log.
@@ -393,12 +424,19 @@ def opened(path, *, write=False, patience=WRITE_SECONDS):
         else:
             _watch.begin(db)
             db.execute("PRAGMA query_only = ON")
+            if str(path) in _held:
+                # At its end it would try to lock the file for itself, which has the same effect as opening it.
+                db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)
         require(_version(db) == VERSION, "INDEX_UPGRADING" if 0 < _version(db) < VERSION else "INDEX_UNAVAILABLE")
         yield db
     except sqlite3.Error as exc:
         if "interrupted" in str(exc):
             raise Problem("SEARCH_TIMEOUT") from None
         raise broken(path, exc) from exc
+    except zlib.error:
+        # The text of a record. SQLite does not notice when that is damaged.
+        doubt(path, "record")
+        raise Problem("INDEX_DAMAGED") from None
     finally:
         if db is not None:
             _watch.end(db)
@@ -596,16 +634,48 @@ def outdated(details, held):
     return order < 0 or order == 0 and "records" in details and details["exported"] <= held["exported"] and not fuller(details, held)
 
 
-def _records(source, manifest):
-    """Yield each record with its digest. Every part must have the digest that the manifest names."""
+class _Known:
+    """The records of a program that the index has. Millions fit: it is about 50 bytes for each one, and a dict would take 400."""
+
+    def __init__(self, db, program):
+        self._shas, self._starts, self._ids = bytearray(), array.array("Q"), array.array("q")
+        for sha, number in db.execute("SELECT digest, id FROM record WHERE program = ? ORDER BY digest", (program,)):
+            self._shas += sha
+            self._starts.append(int.from_bytes(sha[:8], "big"))
+            self._ids.append(number)
+        self._seen = bytearray(len(self._ids))
+
+    def take(self, sha):
+        """Whether the index has this record. A second one like it counts as another one."""
+        start = int.from_bytes(sha[:8], "big")
+        place = bisect.bisect_left(self._starts, start)
+        while place < len(self._ids) and self._starts[place] == start:
+            if not self._seen[place] and self._shas[32 * place:32 * place + 32] == sha:
+                self._seen[place] = 1
+                return True
+            place += 1
+        return False
+
+    def left(self):
+        """The numbers of the records that nobody took."""
+        return [number for number, seen in zip(self._ids, self._seen, strict=True) if not seen]
+
+
+def _records(source, manifest, known):
+    """Yield each record with its digest, or None for one that the index has. To read such a one again would take most of the time.
+
+    Every part must have the digest that the manifest names."""
     for part in manifest["parts"]:
         digest, count = hashlib.sha256(), 0
         for line in source.lines(part, MAX_RECORD):
             digest.update(line)
             count += 1
-            record = load(line)
-            require(record["format"] == FORMAT and record["kind"] == part["kind"], "EXPORT_INVALID")
-            yield record, line, hashlib.sha256(line).digest()
+            sha = hashlib.sha256(line).digest()
+            record = None
+            if not known.take(sha):
+                record = load(line)
+                require(record["format"] == FORMAT and record["kind"] == part["kind"], "EXPORT_INVALID")
+            yield record, line, sha
         require(digest.hexdigest() == part["sha256"] and count == part["records"], "EXPORT_INVALID")
 
 
@@ -694,14 +764,17 @@ def _kept_c(db, program, source, details):
     return seen
 
 
+CHECKING = "Checking the whole export"
 NOT_CHECKED = {"verdict": "not_checked", "headline": "This export was not checked as a whole. Each answer judges only its own record, "
                                                      "so a function that ends too early has no warning.", "findings": []}
 
 
-def _checked(folder, progress=_nothing):
+def _checked(folder, progress=_nothing, check=True):
     """What the check of the whole export says: its summary, the functions whose C can't be trusted, and those that are not there."""
+    if not check:
+        return dict(NOT_CHECKED), {}, []
     try:
-        return export_check.for_search(Path(folder), lambda done, total: progress(done, step="Checking the whole export", total=total))
+        return export_check.for_search(Path(folder), lambda done, total: progress(done, step=CHECKING, total=total))
     except Exception as exc:
         # Nothing would ask for the check again later, so the import has to wait. Too little memory for the check can last.
         cause = exc.__cause__ if isinstance(exc, export_check.CheckError) else exc
@@ -764,11 +837,11 @@ def _told(db, program, record, details):
         return NOT_JUDGED
 
 
-def add(path, folder, progress=_nothing):
+def add(path, folder, progress=_nothing, check=True):
     """Add or update the program of one finished export. A search sees nothing of it unless every record is right.
 
     A new program is saved while this runs. If it is cut off, the next call goes on: it reads the export from its start, and keeps the
-    records that the index has already."""
+    records that the index has already. Without `check` nobody looks at the export as a whole, and the answers say so."""
     manifest, digest, details = read_manifest(folder)
     require(complete(folder, manifest), "EXPORT_INVALID")
     try:
@@ -787,7 +860,7 @@ def add(path, folder, progress=_nothing):
             held = json.loads(old[4])
             unchecked = held.get("check", NOT_CHECKED)["verdict"] == "not_checked"
             if unchecked:       # First, because it says which C cannot be used.
-                _doubts(db, old[0], _Saver(db, old[0], False, progress).apart(lambda: _checked(folder, progress)), details)
+                _doubts(db, old[0], _Saver(db, old[0], False, progress).apart(lambda: _checked(folder, progress, check)), details)
                 held = {**details, **{key: held[key] for key in ("sqlite",) if key in held}}
             late = _file(source) and _file(source).version > (held.get("sqlite") or 0) and _kept_c(db, old[0], source, held)
             if unchecked or late:
@@ -812,19 +885,21 @@ def add(path, folder, progress=_nothing):
         saver, total = _Saver(db, program, not old, progress), sum(details["records"].values())
         # First, because it can take the C of a function for cut although its record alone looks whole. For a new program nothing asks for that,
         # so it comes last: what it takes minutes to find out cannot be saved.
-        checked = saver.apart(lambda: _checked(folder, progress)) if old else None
-        known = {(kind, key): (number, sha) for number, kind, key, sha in db.execute(
-            "SELECT id, kind, key, digest FROM record WHERE program = ?", (program,))}
+        checked = saver.apart(lambda: _checked(folder, progress, check)) if old else None
+        known = _Known(db, program)
         changes = dict.fromkeys(("added", "updated", "kept"), 0)
         try:
-            for done, (record, line, sha) in enumerate(_records(source, manifest)):
-                if done % 1000 == 0:
+            for done, (record, line, sha) in enumerate(_records(source, manifest, known)):
+                if done % 100 == 0:
                     progress(done, step="Reading the records", total=total)
                     saver.look()
-                before = known.pop((record["kind"], record["id"]), None)
-                if before and before[1] == sha:
+                if record is None:
                     changes["kept"] += 1
                     continue
+                before = db.execute("SELECT id, digest FROM record WHERE program = ? AND kind = ? AND key = ?",
+                                    (program, record["kind"], record["id"])).fetchone()
+                # An export that has one thing twice is damaged.
+                require(before is None or known.take(before[1]), "EXPORT_INVALID")
                 if before and old:
                     _keep_c(db, program, before[0], record, held["exported"], checked[1].get(record["id"]))
                 if before:
@@ -835,10 +910,11 @@ def add(path, folder, progress=_nothing):
             raise _unread(exc) from None
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, sqlite3.IntegrityError):
             raise Problem("EXPORT_INVALID") from None
-        for number, _ in known.values():
+        gone = known.left()
+        for number in gone:
             _forget(db, db.execute("SELECT id, body FROM record WHERE id = ?", (number,)).fetchall())
         if checked is None:
-            checked = saver.apart(lambda: _checked(folder, progress))
+            checked = saver.apart(lambda: _checked(folder, progress, check))
         progress(total, step="Finishing", total=total)
         _doubts(db, program, checked, details)
         details["sqlite"] = _kept_c(db, program, source, details)        # Now, so that nothing stays of a function that is gone or whole again.
@@ -846,7 +922,7 @@ def add(path, folder, progress=_nothing):
                    (details["revision"], details["exported"], digest, json.dumps(details), program))
         db.execute("UPDATE state SET generation = generation + 1")
         return {"collection": details["collection"], "revision": details["revision"],
-                "state": "updated" if old else "added", **changes, "removed": len(known)}
+                "state": "updated" if old else "added", **changes, "removed": len(gone)}
 
 
 class _Late(Exception):
@@ -1190,8 +1266,9 @@ def _terms(query):
 
 
 def _by_name(db, text, where, values):
-    """Records whose name holds the text, or that hold this address, best first, as {record: how it matches}."""
-    found = {}
+    """Records whose name holds the text, or that hold this address, best first, as {record: how it matches}, and whether
+    looking for a part of a name took too long."""
+    found, late = {}, False
     exact = address(text)
     order = "CASE r.kind WHEN 'function' THEN 0 WHEN 'global' THEN 1 WHEN 'data_type' THEN 2 "
     order += "WHEN 'source_function' THEN 0 WHEN 'source_variable' THEN 1 WHEN 'source_macro' THEN 2 WHEN 'source_type' THEN 2 ELSE 3 END"
@@ -1209,12 +1286,19 @@ def _by_name(db, text, where, values):
                 (exact, exact, *values, MAX_NAMES + 1)):
             found.setdefault(number, "address")
     if len(text) >= 3 and _value(text) is None:
-        for number, in db.execute(
-                f"SELECT r.id FROM record r WHERE instr(r.folded, ?){where} "
-                f"ORDER BY {order}, instr(r.folded, ?) > 1, length(r.folded), r.folded, r.id LIMIT ?",
-                (text.lower(), *values, text.lower(), MAX_NAMES + 1)):
-            found.setdefault(number, "name")
-    return found
+        _deadline(db, NAMES_SECONDS)
+        try:
+            for number, in db.execute(
+                    f"SELECT r.id FROM record r WHERE instr(r.folded, ?){where} "
+                    f"ORDER BY {order}, instr(r.folded, ?) > 1, length(r.folded), r.folded, r.id LIMIT ?",
+                    (text.lower(), *values, text.lower(), MAX_NAMES + 1)).fetchall():
+                found.setdefault(number, "name")
+        except sqlite3.OperationalError as exc:
+            if "interrupted" not in str(exc):
+                raise
+            late = True
+        _deadline(db, SEARCH_SECONDS)
+    return found, late
 
 
 def _part(line, terms):
@@ -1387,7 +1471,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
         if kind:
             where += f" AND r.kind IN ({', '.join('?' * len(GROUPS[kind]))})"
             values += GROUPS[kind]
-        named = _by_name(db, terms[0][0], where, values) if len(terms) == 1 and field in (None, "name") else {}
+        named, names_late = _by_name(db, terms[0][0], where, values) if len(terms) == 1 and field in (None, "name") else ({}, False)
         # So many names contain the text that the rest is left out. The answer says so.
         cut = len(named) > MAX_NAMES
         named = dict(list(named.items())[:MAX_NAMES])
@@ -1431,7 +1515,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
             name, details, key, where_, digest, body, program = db.execute(
                 "SELECT p.name, p.details, r.key, r.address, r.digest, r.body, p.id FROM record r "
                 "JOIN program p ON p.id = r.program WHERE r.id = ?", (number,)).fetchone()
-            record = load(_body(path, body))
+            record = load(zlib.decompress(body))
             found, details = None, json.loads(details)
             doubt = _told(db, program, record, details)
             doubt = None if doubt is NOT_JUDGED else doubt   # The evidence says it.
@@ -1481,7 +1565,7 @@ def search(path, query, *, collection=None, kind=None, field=None, limit=10, cur
                 **({"files_not_read": unread} if unread else {}), **({"nearly": nearly} if nearly else {}),
                 **({"not_checked": {"collections": alone, "text": NOT_CHECKED["headline"]}} if alone else {}),
                 "next_cursor": f"{generation}-{matched[:3]}-{following}-{question}-{state}" if more and following <= MAX_OFFSET else None,
-                "incomplete": cut or more and following > MAX_OFFSET,
+                "names_incomplete": names_late, "incomplete": cut or more and following > MAX_OFFSET,
                 # The order depends on how often a word is in the whole index, also in what an import has saved but not finished.
                 "shifting": cursor is not None and db.execute(f"SELECT 1 FROM main.program WHERE NOT {WHOLE}").fetchone() is not None}
 
@@ -1593,7 +1677,7 @@ def evidence(path, reference, *, field=None, offset=0, brief=False, versions=())
                 raise
             links = None
         _deadline(db, SEARCH_SECONDS)
-        record = load(_body(path, row[1]))
+        record = load(zlib.decompress(row[1]))
         details = json.loads(row[0])
         doubt = _told(db, row[4], record, details)
         earlier = _has_doubts(db) and db.execute("SELECT found FROM doubt WHERE program = ? AND key = ?", (row[4], f"earlier:{record['id']}")).fetchone()
