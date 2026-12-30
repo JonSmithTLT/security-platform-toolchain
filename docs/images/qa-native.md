@@ -85,9 +85,9 @@ are much faster. [A settings file](../tasks/settings.md) keeps such choices.
 
 ```bash
 results=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/results/$(basename "$PWD")
-mkdir -p "$results/job-1" "$results/state"
-docker run --rm -it --network none --user "$(id -u):$(id -g)" -e JOB_ID=job-1 \
-    -v "$PWD:/workspace:ro" -v "$results/job-1:/artifacts" \
+mkdir -p "$results/fuzz" "$results/state"
+docker run --rm -it --network none --user "$(id -u):$(id -g)" \
+    -v "$PWD:/workspace:ro" -v "$results/fuzz:/artifacts" \
     -v "$results/state:/state" \
     registry.internal/security-platform/spt-qa-native:latest \
     fuzz --engine afl --package fuzz-package --corpus seeds \
@@ -95,8 +95,8 @@ docker run --rm -it --network none --user "$(id -u):$(id -g)" -e JOB_ID=job-1 \
 ```
 
 It shows [a dashboard](../tasks/qa-rocky8.md#the-dashboard). Scripts omit `-it`.
-To go on later, use a new `JOB_ID` and output folder, leave out `--corpus` and
-add `--resume`. If your program takes options, see
+To go on later, run it again without `--corpus` and with `--resume`. The older
+results [move to `earlier/1`](../tasks/qa-rocky8.md#run-a-job-again). If your program takes options, see
 [`--target-arg`](../tasks/qa-rocky8.md#engines-and-expansion).
 
 **3. Replay the crashes.** The job ends with the command for that. It says how
@@ -104,10 +104,10 @@ many different bugs there are, and where. After a fix, pack the new build and re
 
 ```bash
 results=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/results/$(basename "$PWD")
-mkdir -p "$results/replay-1"
-docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=replay-1 \
-    -v "$PWD:/workspace:ro" -v "$results/replay-1:/artifacts" \
-    -v "$results/job-1:/job:ro" \
+mkdir -p "$results/replay"
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+    -v "$PWD:/workspace:ro" -v "$results/replay:/artifacts" \
+    -v "$results/fuzz:/job:ro" \
     registry.internal/security-platform/spt-qa-native:latest \
     replay --package fuzz-package \
     --cases /job/results/fuzzing/evidence/crashes
@@ -115,7 +115,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=replay-1 \
 
 ## Read the result
 
-The job prints its summary at the end. For a program that watches the job,
+The job prints its summary at the end. For a program,
 `heartbeat.json` in the output folder has [its progress](../tasks/qa-rocky8.md#progress-for-a-program).
 These are below
 `results/fuzzing/`, or `results/replay-runner/` for a replay:
@@ -137,9 +137,9 @@ These are below
 
 | You see | Why | Do this |
 |---|---|---|
-| `mount a fresh empty output directory` | The output folder has an older job | Use a new folder |
+| `another job is still writing to` | Two jobs share a folder | Wait, or use another |
+| `has something that no SPT job made` | The output folder has your files | Use another |
 | `cannot write to` a folder | It is root's, or isn't yours | Make it first, with `mkdir -p` |
-| `set JOB_ID` | The job has no name | Add `-e JOB_ID=NAME` |
 | `EMPTY_CORPUS` | There are no example inputs | Add `--corpus seeds` |
 | `PACKAGE_NOT_INSTRUMENTED` | A normal compiler built the program | Compile with `afl-gcc-fast` or `afl-g++-fast` |
 | `fuzz-package exists` | It is an older one | Give `--output` a new name |

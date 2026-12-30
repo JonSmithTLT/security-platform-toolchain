@@ -41,7 +41,7 @@ in your workspace, which shows how to start on your own work. If something is
 missing on the machine, it says how to fix it, and you run it again.
 
 The repository with all guides is then in `~/spt`. To come back or to add a
-job, run `~/spt/scripts/spt init`. Keep the pack for that, because later jobs
+job, type `spt` in any folder, which opens [the menu](menu.md), or run `~/spt/scripts/spt init`. Keep the pack for that, because later jobs
 load their images from it. If the archive of an image was left behind, the setup
 names that file and changes nothing.
 

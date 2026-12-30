@@ -113,8 +113,8 @@ file can use, and does not mark it.
 
 - **`NEWER_REVISION`** in `gaps` comes only from the always-running
   server. It names a program that you have open and that was left out,
-  because a newer revision was saved or the program was moved. Close it, and
-  open what `browse` shows.
+  because a newer revision was saved or the program was moved. Open it
+  again without `revision` to get the newest.
 - **`LIBRARY_NOT_OPEN`** in `gaps` means that no open library defines
   some imports. `full` lists them, without `to_program`. Open their
   library too. With `NOT_READ`, an open program could not be read, and it
