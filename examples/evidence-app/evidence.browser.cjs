@@ -448,8 +448,7 @@ test("a line of 10,000 is shown and marked, and a word is found", async ({ page 
   const word = "sqlite3VdbeMemSetZeroBlob";
   const where = lines.findIndex((line) => line.includes(word));
   expect(where).toBeGreaterThan(0);
-  await page.locator(".cm-content").click();
-  await page.keyboard.press("Control+f");
+  await page.getByRole("button", { name: "Find" }).click();
   await page.keyboard.type(word);
   await page.getByRole("button", { name: "all" }).waitFor();
   await page.keyboard.press("Enter");
@@ -550,7 +549,8 @@ async function save(page, saved) {
   const count = saved.length;
   await page.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => saved.length).toBe(count + 1);
-  return saved.at(-1);
+  expect(saved.at(-1)).toMatch(/\S\n$|^$/); // A file ends with a line break.
+  return saved.at(-1).trimEnd();
 }
 /** Selects a word as a person does with a double click. */
 async function select(page, word) {
@@ -696,6 +696,76 @@ test("lines pasted into a cell stay in that cell", async ({ page }) => {
   await clean();
 });
 
+test("a table from a spreadsheet goes into the note, and its cells into cells", async ({ page }) => {
+  const copy = (html) =>
+    page.evaluate(
+      (data) =>
+        addEventListener(
+          "copy",
+          (e) => {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            e.clipboardData.setData("text/html", data);
+          },
+          { capture: true, once: true },
+        ),
+      html,
+    );
+  const table =
+    "<html><head></head><body><!--StartFragment--><table><col width=64><col width=80>" +
+    "<tr><td>n1</td><td>n2</td></tr><tr><td>n3</td><td>n4</td></tr></table><!--EndFragment--></body></html>";
+  const saved = await openNote(page, "Start\n");
+  await select(page, "Start");
+  await copy(table);
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+v");
+  expect((await save(page, saved)).replace(/ +/g, " ").trim()).toBe(
+    "| n1 | n2 |\n| --- | --- |\n| n3 | n4 |",
+  );
+
+  const again = await openNote(page, "| a | b |\n| - | - |\n| one | two |\n| c | d |\n");
+  await editor(page).locator("td").first().dblclick();
+  await copy(table);
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+v");
+  expect((await save(page, again)).replace(/ +/g, " ").trim()).toBe(
+    "| a | b |\n| --- | --- |\n| n1 | n2 |\n| n3 | n4 |",
+  );
+
+  // Merged cells have no form in Markdown. The page says so, also for a row that has no cell of its own.
+  for (const rows of [
+    "<tr><td rowspan=2>m1</td></tr><tr></tr>",
+    "<tr><td colspan=2>m1</td></tr><tr><td>m2</td><td>m3</td></tr>",
+  ]) {
+    const none = await openNote(page, "Start\n");
+    await select(page, "Start");
+    await copy(`<table>${rows}</table>`);
+    await page.keyboard.press("Control+c");
+    await page.keyboard.press("Control+v");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("status")).toContainText(
+      "Not saved. Markdown has no form for this part: “m1",
+    );
+    expect(none).toEqual([]);
+  }
+
+  // What is not one plain table stays whole, as lines in the cell.
+  for (const [html, whole] of [
+    [
+      "<table><tr><td>c1</td></tr></table><p>between</p><table><tr><td>c2</td></tr></table>",
+      "c1<br>between<br>c2",
+    ],
+    ["<table><tr><td><ul><li>x1</li><li>x2</li></ul></td><td>x3</td></tr></table>", "x1<br>x2<br>x3"],
+  ]) {
+    const next = await openNote(page, "| a | b |\n| - | - |\n| one | two |\n");
+    await editor(page).locator("td").first().dblclick();
+    await copy(html);
+    await page.keyboard.press("Control+c");
+    await page.keyboard.press("Control+v");
+    expect((await save(page, next)).replace(/ +/g, " ")).toContain(`\n| ${whole} | two |`);
+  }
+});
+
 test("two numbered lists that meet keep their numbers", async ({ page }) => {
   const meet = async (first) => {
     const saved = await openNote(page, `1. a\n2. b\n\nX\n\n${first}. c\n`);
@@ -747,7 +817,7 @@ test("the page says Saved only when all of it is, and asks before it loses text"
   await expect.poll(() => saved.length).toBe(2);
   reply();
   await expect(status).toHaveText("Saved");
-  expect(saved).toEqual(["Start one", "Start one two"]);
+  expect(saved).toEqual(["Start one\n", "Start one two\n"]);
   await page.keyboard.press("Tab");
   await code.click();
   await expect(page.locator(".cm-line.marked")).toBeVisible();

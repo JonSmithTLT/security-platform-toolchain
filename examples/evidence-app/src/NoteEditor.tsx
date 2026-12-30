@@ -5,10 +5,15 @@ import { extensions, pasteInCell, read, write } from "./note-format";
 
 type Props = {
   text: string;
+  /** What a screen reader calls the text box. */
+  name?: string;
   onSave: (text: string) => Promise<void>;
   /** Says when there is text that is not saved, and when it is. */
   onUnsaved?: (unsaved: boolean) => void;
 };
+
+const HELP =
+  "It can help to put a space between bold text and the letters beside it, or some text between two lists.";
 
 const actions: [string, (editor: Editor) => void][] = [
   ["Bold", (editor) => editor.chain().focus().toggleBold().run()],
@@ -18,7 +23,7 @@ const actions: [string, (editor: Editor) => void][] = [
   ["Tasks", (editor) => editor.chain().focus().toggleTaskList().run()],
 ];
 
-function Writing({ content, onSave, onUnsaved }: { content: object } & Omit<Props, "text">) {
+function Writing({ content, onSave, onUnsaved, name = "Note" }: { content: object } & Omit<Props, "text">) {
   const [state, setState] = useState("");
   const [saving, setSaving] = useState(false);
   const [unsaved, setUnsaved] = useState(false);
@@ -28,7 +33,7 @@ function Writing({ content, onSave, onUnsaved }: { content: object } & Omit<Prop
     injectNonce: nonce(), // Without it, a strict policy blocks the styles of Tiptap.
     editorProps: {
       handlePaste: pasteInCell,
-      attributes: { "aria-label": "Note", role: "textbox", "aria-multiline": "true" },
+      attributes: { "aria-label": name, role: "textbox", "aria-multiline": "true" },
     },
     onUpdate: () => {
       setState("Not saved yet");
@@ -45,9 +50,7 @@ function Writing({ content, onSave, onUnsaved }: { content: object } & Omit<Prop
     const sent = editor.state.doc;
     const result = write(sent.toJSON());
     if ("lost" in result)
-      return setState(
-        `Not saved. Markdown has no form for this part: ${result.lost}. Often a space between bold text and the letters beside it helps.`,
-      );
+      return setState(`Not saved. Markdown has no form for this part: ${result.lost}. ${HELP}`);
     setSaving(true);
     setState("Saving");
     try {

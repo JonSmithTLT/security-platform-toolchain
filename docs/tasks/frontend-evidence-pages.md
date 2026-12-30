@@ -33,7 +33,7 @@ docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp -e HOST=0.0.0
     node server.mjs
 ```
 
-The browser tests take about two minutes, and end with `102 passed`:
+The browser tests take about two minutes, and end with `104 passed`:
 
 ```bash
 try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/evidence-app
@@ -47,7 +47,8 @@ To change the pages and see it at once, follow [work on a web app every day](fro
 
 ## Give them your data
 
-`server.mjs` answers these addresses with the samples in `data/`. Let your own API answer them:
+`api()` in `server.mjs` answers these addresses with the samples in `data/`. Put your data into this form there, or let your
+own server do it:
 
 | Address | Answer |
 |---|---|
@@ -55,14 +56,18 @@ To change the pages and see it at once, follow [work on a web app every day](fro
 | `/api/code` | `{"name": "cargo.c", "text": "...", "before": "..."}`. `before` is the older version, for the comparison |
 | `/api/note` | `{"text": "..."}` in Markdown. Save sends the same with `PUT` |
 
-To take one part into an app of yours, copy its files from `src/`:
+**For a new app, start from a copy of the folder.** You can delete `data/`, `test-data/` and `evidence.browser.cjs`. The last one
+has checks that you can use again, such as `faults`, which finds lines that go through a box. `eslint.config.mjs` lists
+each global of Node and the browser that the code uses, so add yours.
+
+To take one part into an app that you have, copy its files from `src/`:
 
 | Part | Files | Use |
 |---|---|---|
 | Graph | `GraphView.tsx`, `layout.ts` | `<GraphView graph={graph} />` |
 | Code | `CodeView.tsx`, `code.ts`, `nonce.ts` | `<CodeView text={text} line={12} />` marks line 12 and shows it in the middle |
 | Comparison | `CompareView.tsx`, `line-diff.ts`, `code.ts`, `nonce.ts` | `<CompareView before={old} after={text} />` |
-| Note | `NoteEditor.tsx`, `note-format.ts`, `nonce.ts` | `<NoteEditor text={text} onSave={save} />`. `save` gets the Markdown and returns a promise. `onUnsaved` is optional, and hears `true` or `false` when there is unsaved text or none |
+| Note | `NoteEditor.tsx`, `note-format.ts`, `nonce.ts` | `<NoteEditor text={text} onSave={save} />`. `save` gets the Markdown and returns a promise. `name` is what the text box is called, for example for a screen reader. `onUnsaved` is optional, and hears `true` or `false` when there is unsaved text or none |
 
 Take their styles in `app.css` along. A part starts anew when it gets another `key`, which `NoteEditor` needs when you
 give it another note.
@@ -84,8 +89,8 @@ read, so the page starts at full size and the reader moves or zooms.
 
 ## The code
 
-CodeMirror draws only what is in the window, so 10,000 lines open at once. Ctrl-F also finds what is not drawn, which the
-browser's own search can't. The image has C and C++ for it, and no other language.
+CodeMirror draws only what is in the window, so 10,000 lines open at once. **Find**, or Ctrl-F after a click into the code, also
+finds what is not drawn. The browser's own search can't. The image has C and C++ for it, and no other language.
 
 **Keep `line-diff.ts` with the comparison.** CodeMirror's own way gives up early in a long file: with 7 changed lines in
 10,000 it marked 8,572. This one compares whole lines first and marked exactly the 7. Files of 10,000 lines that differ almost
@@ -99,7 +104,8 @@ The page keeps nothing itself. `onSave` gets the whole note as Markdown.
 
 - **A note that would lose something is not opened.** The editor has no place for pictures, footnotes and HTML, and would
   turn a tab in the code of a list into spaces. The page names what it found and shows the text as it is. It also compares
-  the note before and after, and refuses one that would look different, with the part that it can't keep.
+  the note before and after, and refuses one that would look different, with the part that it can't keep. To let people edit
+  such a note too, show its Markdown in a plain `<textarea>`.
 - **Save reads its own text again** before it hands it over. If a part would come back as something else, the page names
   it and does not save. Empty paragraphs, list items and quotes are left out, because Markdown has no form
   for them, and two line breaks after each other become a new paragraph.
@@ -110,13 +116,15 @@ The page keeps nothing itself. `onSave` gets the whole note as Markdown.
 - Names and code such as `cargo_copy` and `buf[i]` stay as they are, so that a text search still finds them. Tiptap alone
   would write `cargo\_copy`. Text that Markdown would read as something else still gets a sign in front or another form:
   `__init__` becomes `\_\_init\_\_`, and `vector<int>` becomes `vector&lt;int&gt;`. As code, in backticks, both stay whole.
+- Markdown has no table without a head, so the first row of a pasted table becomes one. A table with
+  merged cells can't be saved.
 - Enter in a table cell makes a new line in the same cell, and pasted lines stay in the cell. A cell takes no list and no
   heading.
 - A bold word directly beside other letters can have no form in Markdown, such as **Note:** followed by `text` without a
   space. Save then names the place.
 - Opening a note of 250 KB took about 6 seconds, and one of 60 KB less than 1. The page stands still for that time.
-- A source mark such as `[E1]` goes as a whole or not at all, also one that is typed or pasted. Its form is in `Source` in `note-format.ts`. Nothing checks
-  that the source exists.
+- A source mark such as `[E1]` goes as a whole or not at all, also one that is typed or pasted. Its form is in
+  `Source` in `note-format.ts`. Nothing checks that the source exists.
 - A pasted picture is left out, and its address too. If you add Tiptap's picture extension, which is not in the image, a
   pasted picture from outside stays in the note as an address, and every reader's browser asks that address on a site
   without a policy.

@@ -56,7 +56,7 @@ const inCell = {
 };
 
 /** Pasted lines stay together in the cell. Otherwise each goes into the next cell, over what is there. */
-export function pasteInCell({ state, dispatch }: EditorView, event: ClipboardEvent, slice: Slice): boolean {
+export function pasteInCell({ state, dispatch }: EditorView, _event: ClipboardEvent, slice: Slice): boolean {
   const { $from, $to } = state.selection;
   if (!$from.sameParent($to) || !/^table(Cell|Header)$/.test($from.node(-1)?.type.name ?? "")) return false;
   const { nodes } = state.schema;
@@ -68,12 +68,9 @@ export function pasteInCell({ state, dispatch }: EditorView, event: ClipboardEve
         lines.push(line ? Fragment.from(state.schema.text(line)) : Fragment.empty);
     return !node.isTextblock;
   });
-  // Copied cells go into cells, if there is no text beside their table.
-  const html = event.clipboardData?.getData("text/html") ?? "";
-  const { body } = new DOMParser().parseFromString(html, "text/html");
-  const hasTable = body.querySelector("td, th");
-  body.querySelectorAll("table, style").forEach((part) => part.remove());
-  if (lines.length < 2 || (hasTable && !body.textContent.trim())) return false;
+  // Copied cells go into cells, if there is nothing beside their table.
+  const onlyTable = slice.content.childCount === 1 && /^table/.test(slice.content.firstChild!.type.name);
+  if (lines.length < 2 || onlyTable) return false;
   const parts = lines.flatMap((line, i) => [...(i ? [nodes.hardBreak.create()] : []), ...line.content]);
   const change = state.tr.replaceSelection(new Slice(Fragment.from(parts), 0, 0)).scrollIntoView();
   dispatch(change.setMeta("uiEvent", "paste")); // So that [E1] in it becomes a source.
@@ -272,7 +269,16 @@ function tidy(node: JSONContent, parent?: JSONContent): JSONContent[] {
     });
     return lines.map((some) => ({ ...node, content: tidyLine(some) }));
   }
-  if (/^table/.test(node.type!)) return [{ ...node, content }];
+  // A table in Markdown has heads in its first row and nowhere else, and no widths.
+  if (node.type === "table") {
+    const rows = content.map((row, i) => ({
+      ...row,
+      content: row.content?.map((cell) => ({ ...cell, type: i ? "tableCell" : "tableHeader" })),
+    }));
+    return [{ ...node, content: rows }];
+  }
+  if (node.type === "tableRow") return [{ ...node, content }];
+  if (/^table/.test(node.type!)) return [{ ...node, attrs: { ...node.attrs, colwidth: null }, content }];
   const goes = ({ type, content }: JSONContent) =>
     /List$|^blockquote$/.test(type!) ? !content!.length : /Item$/.test(type!) && content!.every(isEmpty);
   const kept: JSONContent[] = [];
@@ -402,6 +408,7 @@ const joinLines = (node: JSONContent): JSONContent =>
  * cargo\_copy. This writes such words as they are, wherever they are then still read the same way.
  */
 export function write(content: JSONContent): { text: string } | { lost: string } {
+  let reason = "";
   const attempt = (part: JSONContent) => {
     const [tidied] = tidy(part);
     const [wanted, links] = [meaning(tidied), ownLinks(tidied)];
@@ -411,15 +418,17 @@ export function write(content: JSONContent): { text: string } | { lost: string }
         const text = markdown
           .serialize(keepPlain(line, choose))
           .replace(/[\ue000-\ue008]/g, (place) => SIGNS[PLACES.indexOf(place)]);
-        if (unknownParts(text).length) continue;
+        const [unknown] = unknownParts(text);
+        if (choose === never) reason = unknown ?? "";
+        if (unknown) continue;
         const [again] = tidy(markdown.parse(text));
         const kept = ownLinks(again);
         if (meaning(again) === wanted && links.every((link) => kept.includes(link))) return text;
       }
   };
   const text = attempt(content);
-  if (text !== undefined) return { text };
+  if (text !== undefined) return { text: text.trim() && `${text.replace(/^\n+|\s+$/g, "")}\n` };
   const bad = content.content?.find((block) => attempt({ type: "doc", content: [block] }) === undefined);
   const node = schema.nodeFromJSON(bad ?? content);
-  return { lost: start(node.textBetween(0, node.content.size, " ")) };
+  return { lost: start(node.textBetween(0, node.content.size, " ")) + (reason && `, because of ${reason}`) };
 }

@@ -16,5 +16,5 @@ in_image() {
 in_image "$node_image" 'npm ci --offline --ignore-scripts
 npm run typecheck && npm run lint && npx prettier --check --print-width 110 . && npm test && npm run build'
 in_image "$browser_image" 'npx playwright test --reporter=list' | tee "$work/browsers.log"
-grep -q '^ *102 passed' "$work/browsers.log"
+grep -q '^ *104 passed' "$work/browsers.log"
 echo 'Evidence pages: passed in Chromium and Firefox.'

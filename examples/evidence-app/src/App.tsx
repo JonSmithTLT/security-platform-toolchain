@@ -35,7 +35,8 @@ function Load<Data>({ from, show: Show }: { from: string; show: ComponentType<{ 
 type Code = { name: string; text: string; before?: string };
 
 function OneFile({ data }: { data: Code }) {
-  const line = Number(useSearchParams()[0].get("line") ?? 1);
+  const asked = Math.floor(Number(useSearchParams()[0].get("line"))) || 1;
+  const line = Math.min(Math.max(1, asked), data.text.split("\n").length);
   return (
     <>
       <h2>
