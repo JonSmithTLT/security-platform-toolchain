@@ -72,6 +72,7 @@ module.exports.refused = [
   { name: "HTML", text: "<details>\n<summary>Log</summary>\n\nlong\n\n</details>\n" },
   { name: "link address", text: 'Text\n\n[log]: http://example.test/log "the only copy"\n' },
   { name: "more cells", text: "| a | b |\n| - | - |\n| 1 | 2 | the third |\n" },
+  { name: "a tab in the code", text: "1. Build\n   ```make\n   all:\n   \tgcc\n   ```\n" },
   { name: "front matter", text: "---\ntitle: x\n---\n\nText\n" },
   { name: "“**[E1]** is bold”", text: "First.\n\n**[E1]** is bold\n" },
 ];

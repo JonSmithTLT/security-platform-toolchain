@@ -68,10 +68,15 @@ export function pasteInCell({ state, dispatch }: EditorView, event: ClipboardEve
         lines.push(line ? Fragment.from(state.schema.text(line)) : Fragment.empty);
     return !node.isTextblock;
   });
-  // Copied cells go into cells.
-  if (lines.length < 2 || /<t[dh]\b/i.test(event.clipboardData?.getData("text/html") ?? "")) return false;
+  // Copied cells go into cells, if there is no text beside their table.
+  const html = event.clipboardData?.getData("text/html") ?? "";
+  const { body } = new DOMParser().parseFromString(html, "text/html");
+  const hasTable = body.querySelector("td, th");
+  body.querySelectorAll("table, style").forEach((part) => part.remove());
+  if (lines.length < 2 || (hasTable && !body.textContent.trim())) return false;
   const parts = lines.flatMap((line, i) => [...(i ? [nodes.hardBreak.create()] : []), ...line.content]);
-  dispatch(state.tr.replaceSelection(new Slice(Fragment.from(parts), 0, 0)).scrollIntoView());
+  const change = state.tr.replaceSelection(new Slice(Fragment.from(parts), 0, 0)).scrollIntoView();
+  dispatch(change.setMeta("uiEvent", "paste")); // So that [E1] in it becomes a source.
   return true;
 }
 
@@ -164,6 +169,9 @@ function unknownParts(text: string): string[] {
       return [`a link address that nothing uses: ${raw.trim()}`];
     if (type === "code" && /\s/.test((token.lang as string) ?? ""))
       return ["a code block with more than its language"];
+    // The reader puts spaces in place of it, and a copied Makefile would no longer work.
+    if (type === "list" && /\t/.test(raw) && everything([token]).some(({ type }) => type === "code"))
+      return ["a tab in the code of a list"];
     if (type === "table") {
       const cells = (row: string) =>
         row
@@ -272,8 +280,10 @@ function tidy(node: JSONContent, parent?: JSONContent): JSONContent[] {
     const last = kept.at(-1);
     // An item starts with its line of text, also with an empty one.
     if (goes(part) || (isEmpty(part) && (i || !/Item$/.test(node.type!)))) return;
-    // Two lists after each other are one.
-    if (/List$/.test(part.type!) && last?.type === part.type)
+    // Two lists after each other are one, if that gives no item another number.
+    const start = part.attrs?.start ?? 1;
+    const goesOn = start === 1 || start === (last?.attrs?.start ?? 1) + (last?.content?.length ?? 0);
+    if (/List$/.test(part.type!) && last?.type === part.type && goesOn)
       kept.splice(-1, 1, { ...last, content: [...last!.content!, ...part.content!] });
     else kept.push(part);
   });
@@ -287,6 +297,7 @@ const isOwn = ({ text }: JSONContent, { type, attrs }: { type: string; attrs?: R
 /** For comparing. A space is the same bold or not, and an address is the same as its own link. */
 function meaning(content: JSONContent): string {
   const plain = (node: JSONContent): JSONContent[] => {
+    if (node.type === "codeBlock") return [node];
     if (node.text === undefined)
       return [{ ...node, ...(node.content && { content: node.content.flatMap(plain) }) }];
     const marks = node.marks?.filter((mark) => !isOwn(node, mark));

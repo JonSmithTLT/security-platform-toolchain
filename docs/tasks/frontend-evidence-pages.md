@@ -33,7 +33,7 @@ docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp -e HOST=0.0.0
     node server.mjs
 ```
 
-The browser tests take about two minutes, and end with `98 passed`:
+The browser tests take about two minutes, and end with `102 passed`:
 
 ```bash
 try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/evidence-app
@@ -97,15 +97,16 @@ The page also says when two files differ in their kind of line break, or in the 
 
 The page keeps nothing itself. `onSave` gets the whole note as Markdown.
 
-- **A note that would lose something is not opened.** The editor has no place for pictures, footnotes and HTML. The page
-  names what it found and shows the text as it is. It also compares the note before and after, and refuses one that would
-  look different, with the part that it can't keep.
+- **A note that would lose something is not opened.** The editor has no place for pictures, footnotes and HTML, and would
+  turn a tab in the code of a list into spaces. The page names what it found and shows the text as it is. It also compares
+  the note before and after, and refuses one that would look different, with the part that it can't keep.
 - **Save reads its own text again** before it hands it over. If a part would come back as something else, the page names
   it and does not save. Empty paragraphs, list items and quotes are left out, because Markdown has no form
   for them, and two line breaks after each other become a new paragraph.
 - The page asks before someone leaves a note with unsaved text. In your app, `onUnsaved` tells you when to ask. `App.tsx`
   shows how.
-- The Markdown keeps its meaning, but not each sign: `* a` becomes `- a`, and a table gets spaces around its cells.
+- The Markdown keeps its meaning, but not each sign: `* a` becomes `- a`, a wrapped list item loses the indent of its
+  further lines, and a table gets spaces around its cells.
 - Names and code such as `cargo_copy` and `buf[i]` stay as they are, so that a text search still finds them. Tiptap alone
   would write `cargo\_copy`. Text that Markdown would read as something else still gets a sign in front or another form:
   `__init__` becomes `\_\_init\_\_`, and `vector<int>` becomes `vector&lt;int&gt;`. As code, in backticks, both stay whole.

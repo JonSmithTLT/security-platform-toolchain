@@ -682,7 +682,7 @@ test("lines pasted into a cell stay in that cell", async ({ page }) => {
       (e) => {
         e.stopImmediatePropagation();
         e.preventDefault();
-        e.clipboardData.setData("text/plain", " x\n\ny\nz");
+        e.clipboardData.setData("text/plain", " x\n\nsee [E8] y\nz");
       },
       { capture: true, once: true },
     ),
@@ -691,7 +691,23 @@ test("lines pasted into a cell stay in that cell", async ({ page }) => {
   await page.keyboard.press("Control+c");
   await page.keyboard.press("Control+v");
   const text = await save(page, saved);
-  expect(text).toMatch(/^\| on ?x<br>(<br>)?y<br>z +\| two +\|$/m);
+  await expect(editor(page).locator("td [data-source=E8]")).toHaveCount(1);
+  expect(text).toMatch(/^\| on ?x<br>(<br>)?see \[E8\] y<br>z +\| two +\|$/m);
+  await clean();
+});
+
+test("two numbered lists that meet keep their numbers", async ({ page }) => {
+  const meet = async (first) => {
+    const saved = await openNote(page, `1. a\n2. b\n\nX\n\n${first}. c\n`);
+    await select(page, "X");
+    for (let i = 0; i < 2; i++) await page.keyboard.press("Backspace");
+    return saved;
+  };
+  expect(await save(page, await meet(3))).toBe("1. a\n2. b\n3. c");
+  const saved = await meet(10);
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toContainText("Not saved. Markdown has no form for this part");
+  expect(saved).toEqual([]);
   await clean();
 });
 
