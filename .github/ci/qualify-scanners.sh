@@ -24,7 +24,7 @@ trap cleanup EXIT
 stage="$work/stage"
 for file in common/{spt-packages.sh,entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
             common/terminal_ui.py common/result_screen.py commands/{answer,job_answers,replay_command}.py \
-            schemas/*.schema.json images/tools-base/{Dockerfile,requirements.txt} \
+            schemas/*.schema.json images/tools-base/{Dockerfile,own-name.c,requirements.txt} \
             images/scanners/{,secrets/,osv-scanner/,image-scanner/,sbom/}*.* images/scanners/Dockerfile; do
     install -D -m 0600 "$file" "$stage/$file"
 done

@@ -12,7 +12,7 @@ search="spt-search:$tag"
 # scripts and schemas even when the builder used owner-only input files.
 parent_context="$work/base"
 for file in common/{spt-packages.sh,entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
-            commands/{answer,job_answers}.py schemas/*.schema.json images/tools-base/{Dockerfile,requirements.txt}; do
+            commands/{answer,job_answers}.py schemas/*.schema.json images/tools-base/{Dockerfile,own-name.c,requirements.txt}; do
     install -D -m 0600 "$file" "$parent_context/$file"
 done
 # The report writer must refuse an invalid report. Without jsonschema it only warns.
@@ -49,6 +49,17 @@ docker run --rm --pull=never --network=none "$tools" /bin/bash -ec '
     # The upgraded system was copied into one layer. That must keep the rights and capabilities of its files.
     test "$(stat -c %a /usr/bin/su)" = 4755
     getcap /usr/bin/newuidmap | grep -q cap_setuid
+'
+# A user ID and groups that the image doesn't know have a name, and a program with more rights doesn't take HOME from its caller.
+docker run --rm --pull=never --network=none --read-only --user 4242:4343 --group-add 4444 -e HOME=/work "$tools" /bin/bash -ec '
+    test "$(whoami) $(id -gn) $(id -Gn)" = "uid4242 gid4343 gid4343 gid4444"
+    test "$(getent passwd 4242)" = "uid4242:x:4242:4343::/work:/bin/bash"
+    test "$(getent passwd uid4242)" = "$(getent passwd 4242)"
+    python3 -c "import pwd, os; assert pwd.getpwuid(os.getuid()).pw_name == \"uid4242\""
+    for other in 4243 uid4243 uid04242 nobody2; do if getent passwd "$other"; then exit 1; fi; done
+    if getent group 4445; then exit 1; fi
+    test "$(id -un 0) $(id -un 1001)" = "root spt"
+    test ! -w /etc/passwd && test ! -w /etc/group
 '
 # A child image installs packages with dnf. One that needs Rocky's python36 must not take over python3.
 docker build -t "$tools-child" - <<EOF

@@ -185,6 +185,49 @@ def test_a_program_without_debug_information_names_no_flags(build):
     assert said["flags"] == [] and said["afl_plugins"] == [] and said["instrumentation"] == "none"
 
 
+# What GCC's plugin leaves in a program: AFL++'s map, and a store to a variable of the thread in each block.
+AFL_BLOCKS = ("__thread unsigned before; extern unsigned char *__afl_area_ptr; unsigned char *__afl_area_ptr;\n"
+              "int seen(int n) { __afl_area_ptr = 0; before = 0x4711; return n; }\n")
+
+
+@pytest.mark.parametrize("where, stripped, seen", [(None, False, False), (None, True, False), ("program", True, True), ("library", False, True)])
+def test_a_program_that_only_the_link_made_ready_is_named(build, tmp_path, monkeypatch, capsys, where, stripped, seen):
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(build))
+    (build / "blocks.c").write_text(AFL_BLOCKS)
+    if where == "library":
+        gcc(build, "-shared", "-fPIC", "-ftls-model=initial-exec", "-Wl,-soname,libparse.so.1", "parse.c", "blocks.c", "-o", "libparse.so.1")
+    gcc(build, "-O1", *(["-s"] if stripped else ["-g"]), "main.c", "mark.c", *(["blocks.c"] if where == "program" else []), "libparse.so.1", "-o", "app")
+    assert fuzz_package.main(["--target", str(build / "app"), "--output", str(tmp_path / "package")]) == 0
+    said = capsys.readouterr()
+    assert ("the fuzzer can see about 1 blocks of code in the program" in said.out) is seen
+    assert ("WARNING: the fuzzer can see almost no code in the program" in said.err and "/usr/bin/gcc" in said.err) is not seen
+    assert "instrumentation afl" in said.out  # it can still be fuzzed, blindly
+
+
+def test_bytes_that_only_look_like_the_plugins_do_not_count(build, tmp_path):
+    """A large program from another compiler has some, in its code, its tables and its debug information."""
+    source = 'const char table[] = "\\x64\\xc7\\x04\\x25";\n__asm__(".text\\n.fill {blocks}, 8, 0x2504c764\\n.fill {size}, 1, 0x90\\n.data\\n");\n'
+    seen = {}
+    for name, blocks, size in (("large", 3, 1_000_000), ("small", 3, 1_000), ("good", 3_000, 1_000_000), ("table", 0, 10)):
+        (build / f"{name}.c").write_text(AFL_MARK + source.format(blocks=blocks, size=size))
+        gcc(build, "-shared", "-fPIC", f"{name}.c", "-o", f"{name}.so")
+        seen[name] = fuzz_package.gcc_block_count([build / f"{name}.so"])
+    assert seen == {"large": 0, "small": 3, "good": 3_000, "table": 0}
+    assert not fuzz_package.has_afl_driver([build / "good.so", tmp_path / "missing"])
+    (build / "good.so").write_bytes((build / "good.so").read_bytes() + b"You can also use AFL_FUZZER_LOOPCOUNT to set N")
+    assert fuzz_package.has_afl_driver([build / "small.so", build / "good.so"])
+
+
+def test_nothing_is_said_of_a_program_from_clang_or_one_that_is_not_for_afl(build, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(build))
+    (build / "clang.c").write_text(AFL_MARK + '__asm__(".ident \\"clang version 22.0.0\\"");\n')
+    for name, source in (("other", "clang.c"), ("normal", "parse.c")):
+        gcc(build, "main.c", source, "libparse.so.1", "-o", name)
+        assert fuzz_package.main(["--target", str(build / name), "--output", str(tmp_path / name)]) == 0
+        said = capsys.readouterr()
+        assert "can see" not in said.out + said.err
+
+
 def job(monkeypatch, output, *arguments):
     output.mkdir()
     monkeypatch.setenv("JOB_ID", "package-test")

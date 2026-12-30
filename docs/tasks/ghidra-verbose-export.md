@@ -400,6 +400,11 @@ Before that, the export tries to get C by itself:
   once more for all of the code (`keep_unreachable`). The C then has
   conditions such as `if (true)` where Ghidra is wrong about a value, so
   the function stays listed as `partial`, with the reason `kept_code`.
+- If the function uses a pointer to a bit field of a union, Ghidra gives no
+  result, with the message `Pointer reference data-type may not be a bitfield`.
+  The export asks once more with whole numbers in place of these bit fields
+  (`whole_union_fields`). The C has the same masks, but it can name another
+  field of the union that has the same place.
 - If there is no C at all, it asks once more without the types of the
   function and of those it calls (`no_types`). It changes them only in a copy
   that is not saved.

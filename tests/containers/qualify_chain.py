@@ -505,6 +505,12 @@ for kind in fuzz file plain; do
     "$compiler" "${flags[@]}" "${main[@]}" main.c "$version/$kind/libplanted.so.1" -o "$version/$kind/harness"
     LD_LIBRARY_PATH=$version/$kind spt-fuzz-package --target "$version/$kind/harness" --output "$version/package-$kind"
 done
+# The same again by a build script that calls its own compiler, so that only the link is for the fuzzer.
+if [[ $version == gcc8 ]]; then
+    gcc -g -O1 -fno-delete-null-pointer-checks -fsanitize=address -c campaign_libfuzzer.c main.c
+    /opt/spt/afl/gcc8/bin/afl-gcc-fast -fsanitize=address,fuzzer campaign_libfuzzer.o main.o -o blind
+    spt-fuzz-package --target blind --output "$version/package-blind" 2>&1 | grep "can see almost no code in the program"
+fi
 # The same harness for a campaign on several cores: without a sanitizer, and also with CMPLOG.
 compiler=/opt/spt/afl/$version/bin/afl-gcc-fast
 others=()
@@ -613,7 +619,7 @@ def stage_package(chain: Chain, native: str, image: str, work: Path, per_key: di
         # Hand over the package alone: the build tree, with its libraries, stays behind.
         stage = work / "stage" / f"package-{version}"
         stage.mkdir(mode=0o755)
-        for kind in ("fuzz", "file", "plain", "cores"):
+        for kind in ("fuzz", "file", "plain", "cores", *(["blind"] if version == "gcc8" else [])):
             (project / version / f"package-{kind}").rename(stage / kind)
         (stage / "seeds").mkdir(mode=0o755)
         (stage / "seeds/s1").write_bytes(b"AAAA\n")
@@ -654,6 +660,12 @@ def stage_package(chain: Chain, native: str, image: str, work: Path, per_key: di
             require(named == {per_key[key]["crash_key"] for key in inputs}, f"{version}: the findings name the bugs {named}, and the inputs are {inputs}")
         if version == "gcc8":
             report["huge_request"] = huge_request(chain, native, image, project, stage, version)
+            blind_fz, _ = chain.run("fuzz-package-blind", image, mounts, ["fuzz", "--engine", "afl", "--package", "blind", "--corpus", "seeds",
+                                                                          "--timeout", "8"], tool="fuzzing", timeout=120)
+            blind = read_json(blind_fz / "results/fuzzing/normalized/fuzz-campaign.json")
+            require(blind["engine_details"]["edges_total"] == 0 and any("runs blind" in text for text in blind["limitations"]),
+                    "nobody says that the fuzzer sees no code: " + qa._campaign_facts(blind_fz, blind))
+        require(not any("runs blind" in text for text in camp["limitations"]), f"{version}: a good build is called blind")
         # afl-fuzz must start an ordinary program too: it takes some texts in a target for a driver like the one above.
         plain_fz, _ = chain.run(f"fuzz-package-{version}-file", image, mounts,
                                 ["fuzz", "--engine", "afl", "--package", "file", "--corpus", "seeds", "--timeout", "8"],
