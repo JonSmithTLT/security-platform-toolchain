@@ -695,6 +695,22 @@ def test_a_function_without_its_uses_of_memory_is_named_everywhere(tmp_path):
     assert report["code"]["reasons"] == {"no_memory_uses": 1} and one(report, "functions_partial") == 1
 
 
+def test_an_older_export_that_lost_uses_without_saying_so_is_seen(tmp_path):
+    """SPT before 2.0 wrote an empty list as complete for a function that uses a pointer to a bit field of a union."""
+    none = {"status": "complete", "accesses": [], "addresses": [], "open_arguments": [], "open_result": False, "tables": [], "unknown_bases": 0}
+    code = WORK.replace("return ", "s->low = 1;\n  return ", 1)
+    old = record(code, memory=none)
+    assert trust.check(old)[:2] == ("partial", ("no_memory_uses",))
+    told = trust.told(old)
+    assert "reads and writes" in told["text"] and told["try_again"].endswith("export the program again.")
+    report = export_check.check(write(tmp_path / "e", [old, HELPER], WHOLE))
+    assert report["code"]["reasons"] == {"no_memory_uses": 1} and one(report, "functions_partial") == 1
+    # One use of any kind shows that they were looked for, and an arrow in a text or a comment is none.
+    for name, value in (("accesses", [{}]), ("addresses", [{}]), ("open_arguments", [{}]), ("open_result", True), ("tables", [{}]), ("unknown_bases", 1)):
+        assert "no_memory_uses" not in trust.check(record(code, memory=none | {name: value})).reasons
+    assert "no_memory_uses" not in trust.check(record(code.replace("s->low", "low", 1) + '/* a->b */ "c->d"', memory=none)).reasons
+
+
 def test_the_advice_for_a_cut_function_is_about_the_cut():
     cut = record()
     cut["decompiled"] |= {"tried": ["no_types"], "way": "no_types", "limit_seconds": 60}

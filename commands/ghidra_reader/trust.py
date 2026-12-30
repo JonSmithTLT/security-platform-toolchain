@@ -40,6 +40,7 @@ REASONS = {
 }
 # The C can have everything, but the record lacks what it reads and writes.
 NO_USES = "no_memory_uses"
+_USES = ("accesses", "addresses", "open_arguments", "open_result", "tables", "unknown_bases")
 # Reasons that alone don't make the C worse: a tail call through a pointer looks the same as a lost jump.
 NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code", "system_call", "removed_little", "unproved_switch"})
 
@@ -181,7 +182,7 @@ def check(record: dict) -> Trust | None:
             reasons.add("removed_little")
     if "lost_jump" in reasons and any(_is_switch(lines, set(_numbers(warning))) for warning in warnings):
         reasons.add("lost_switch")
-    if record.get("memory", {}).get("status") in ("error", "no_syntax_tree"):
+    if record.get("memory", {}).get("status") in ("error", "no_syntax_tree") or _uses_lost(record, code):
         reasons.add(NO_USES)
     if "syscall" in names and any(line["text"] == "SYSCALL" for line in lines):
         reasons.add("system_call")
@@ -215,6 +216,15 @@ def returns(record: dict) -> bool | None:
     """Whether the C has a way back to the caller. None without C."""
     text = record["decompiled"]["c"]
     return None if text is None else bool(re.search(r"\breturn\b", _split(text, record["comments"]["listing"])[0]))
+
+
+def _uses_lost(record: dict, code: str) -> bool:
+    """Whether the record calls its uses of memory complete and has none, although the C goes through a pointer to a struct.
+
+    SPT before 2.0 wrote that for functions that use a pointer to a bit field of a union.
+    """
+    uses = record.get("memory", {})
+    return uses.get("status") == "complete" and "->" in code and not any(uses.get(name) for name in _USES)
 
 
 def _split(text: str, comments: list[dict]) -> tuple[str, list[str]]:
@@ -453,6 +463,8 @@ def _again(found: dict, reasons: list[str], record: dict) -> str:
         return f"If it matters, disassemble what follows such calls in Ghidra, the first at {found['behind_from']}."
     if found.get("missing_from"):
         return f"In Ghidra, disassemble from {found['missing_from']} on and create this function again."
+    if own is not None and NO_USES in own.reasons and record["memory"]["status"] == "complete":
+        return "An SPT before 2.0 lost them for some functions. If one made this export, export the program again."
     if poor and "tried" in decompiled:
         return "The export already tried other ways, and none gave better C. Look at the function in Ghidra."
     if own is not None and "removed_code" in own.reasons and "unreached_code" not in own.reasons and own.lost >= MOST and own.lost * len(record["disassembly"]) >= FEW:
