@@ -50,6 +50,7 @@ entry of each client. A line with `✗` has its repair as the first key:
 | The login of the Ghidra Server is gone or refused | Asks for the username and the password, and tries them. If no login is left, it also asks for the server |
 | The Ghidra in the image does not fit the version of the server | Opens `Replace Ghidra` |
 | SPT's folder, or one that the servers read, is not there, such as a network drive after a restart | Nothing, and it makes no empty folder. Connect the drive and look again: then a key starts the servers |
+| The drive of the exports folder came after the server started, so the server sees an empty folder | Restarts the servers |
 | Docker does not run, or your user may not use it | Nothing. It shows the line that you or your administrator can run |
 
 After a repair SPT looks again. If it is no better, or if you press Ctrl+C, it puts back what was

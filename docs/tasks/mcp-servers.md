@@ -476,6 +476,7 @@ the token, for example after it was shared by mistake.
 | A linked worktree is skipped | Its main checkout must be in the projects folder too. A projects folder under `/tmp`, `/opt` or `/var`, or on Windows, cannot serve linked worktrees. |
 | A Ghidra program is missing | Ask the agent for `collection_status`. It names exports that are unfinished, unreadable or failed. |
 | The server does not come back after a reboot | The folders for projects, exports and documents must be there when Docker starts. A network drive that is mounted later is not. Run `docker compose up -d`. |
+| New exports are not found after a reboot, and all servers are well | A drive that is mounted on the exports folder itself came after Docker, so `spt-search` still sees the empty folder. Run `docker compose restart search`, or let `spt` do it. |
 | `permission denied` on a host with SELinux enforcing | Docker needs a label on the folders for projects, exports and documents, and on `~/.config/spt-mcp/index`. See the [container access guide](linux-container-access.md). |
 
 ## Who can reach it

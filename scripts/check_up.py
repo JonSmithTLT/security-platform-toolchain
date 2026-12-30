@@ -226,6 +226,14 @@ def image_lines(images):
         yield Line("good", f"Ghidra {other}, which you put in")
 
 
+def sees_an_empty_folder(home, container):
+    """Whether the search server looks into an empty exports folder although the one here has files. That is so when a drive was
+    mounted on that folder after the server started. For projects and documents the server says it itself."""
+    with contextlib.suppress(OSError, KeyError):
+        return bool(os.listdir(settings(home)["SPT_EXPORTS"])) and first_run.output("docker", "exec", container[2], "ls", "-A", "/exports") == ""
+    return False
+
+
 def server_lines(home):
     try:
         token, ports = status.settings(home)
@@ -241,7 +249,10 @@ def server_lines(home):
     with ThreadPoolExecutor() as pool:
         asked = {name: pool.submit(question, home, name) for name in fine}
         for name, health in found.items():
-            if name in asked:
+            if name == "spt-search" and name in asked and name in running and sees_an_empty_folder(home, running[name]):
+                yield Line("bad", "spt-search runs, but sees an empty folder for exports, so new exports are not found. Their drive came after "
+                           "the server started. What was in the search before is still there", servers_again(home, restart=True), "FOLDER_NOT_SEEN")
+            elif name in asked:
                 yield from answered(home, name, health, asked[name].result(), running.get(name))
             else:
                 told = silent(home, name, health["problem"] or {}, ports[name], running.get(name))
