@@ -462,13 +462,51 @@ def container(image, mount, command):
     return f"Docker said: {reason}"
 
 
+# Two processes use one SQLite file at once, as the search servers do. One is killed in the middle of a change.
+INDEX_TRIAL = """
+import os, sqlite3, subprocess, sys
+path = "/check/inside.sqlite"
+def opened():
+    return sqlite3.connect(path, timeout=5, isolation_level=None)
+if len(sys.argv) > 1:
+    db = opened()
+    db.execute("PRAGMA cache_size = 5")
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("INSERT INTO t SELECT randomblob(2000) FROM t, t AS u LIMIT 500")    # More than fits in memory, so half of it is on the drive.
+    print("written", flush=True)
+    sys.stdin.read()
+    os._exit(0)
+db = opened()
+if db.execute("PRAGMA journal_mode = WAL").fetchone()[0] != "wal":
+    sys.exit("SQLite cannot use its write-ahead log there")
+db.execute("CREATE TABLE t (x)")
+db.executemany("INSERT INTO t VALUES (?)", [(n,) for n in range(50)])
+other = subprocess.Popen([sys.executable, "-c", os.environ["TRIAL"], "x"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+if other.stdout.readline().strip() != b"written":
+    sys.exit("A second process cannot write to the same file there")
+db.execute("PRAGMA busy_timeout = 0")
+try:
+    db.execute("BEGIN IMMEDIATE")
+    sys.exit("Locks do nothing there, so two processes write at once")
+except sqlite3.OperationalError:
+    pass
+other.kill()
+other.wait()
+db.execute("PRAGMA busy_timeout = 5000")
+try:
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("INSERT INTO t VALUES (50)")
+    db.execute("DELETE FROM t WHERE x = 50")
+    db.execute("COMMIT")
+except sqlite3.OperationalError:
+    sys.exit("The lock of a process that was killed stays there")
+if opened().execute("SELECT count(*) FROM t").fetchone()[0] != 50 or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+    sys.exit("A change that was cut off damaged the file")
+"""
+
+
 def refused(folder, image, private=False):
     """Try what every example does: a container of yours reads and writes a file there. Return what went wrong, or None."""
-    former = servers_home().resolve()
-    here = (former / ".env").is_file() and (stay(former) or former == folder / "servers")
-    if private and not here and filesystem(existing(folder)).startswith(SHARES):
-        # SQLite's WAL mode, which lets agents search while the index grows, does not work on one.
-        return "The search index does not work on a network drive."
     try:
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".spt-check-", dir=folder) as place:
@@ -477,6 +515,11 @@ def refused(folder, image, private=False):
             inside.mkdir(exist_ok=True)
             (inside / "in").write_text("in", encoding="utf-8")
             problem = container(image, f"{inside}:/check", "cat /check/in && echo out > /check/out")
+            if private and not problem and filesystem(existing(folder)).startswith(SHARES):
+                # Only one machine may use the index then, and the server sees to that. Whether the drive has the locks that it needs is tried here.
+                quoted = shlex.quote(INDEX_TRIAL)
+                if said := container(image, f"{inside}:/check", f"export TRIAL={quoted}; python3 -c \"$TRIAL\""):
+                    problem = f"The search index does not work on this network drive. {said}"
             if not problem and not (inside / "out").is_file():
                 problem = "A container did not see the files there."
             return problem

@@ -7,6 +7,7 @@ and load script, and archives that can travel alone. docs/tasks/testing-pack.md 
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, wait
 import contextlib
 from datetime import datetime, timezone
 import fcntl
@@ -20,6 +21,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
+import threading
 import zipfile
 
 
@@ -30,6 +33,7 @@ RECEIVER = "scripts/testing-pack-receive.sh"
 VERSIONS = "scripts/spt_version.py"
 DATA = "data/vulnerability-data"
 SHARED_BYTES = 1_000_000  # a smaller layer that images share is not worth a file of its own
+AT_ONCE = 3  # steps that need nothing of each other. A compiler or packer in one of them can use every CPU by itself
 UNFINISHED = ".spt-pack-"  # and the version: the folder of a pack that is being made
 SEVERITIES = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
 # What more than one image starts from. Built first and only once, or the images would share no layers.
@@ -115,15 +119,71 @@ class Problem(Exception):
     """A message for the person who makes the pack."""
 
 
+STEP = threading.local()  # its `name`, in a step that runs beside others
+
+
+class Stopped(Exception):
+    """Another step failed, so this one ends between two of its parts."""
+
+
 def say(text):
-    print(f"==> {text}", flush=True)
+    print(f"==> {text}\n", end="", flush=True)
 
 
 def run(*command, **options):
-    done = subprocess.run([str(part) for part in command], cwd=ROOT, **options)
+    command = [str(part) for part in command]
+    if getattr(STEP, "name", None):
+        done = run_beside(command, **options)
+    else:
+        done = subprocess.run(command, cwd=ROOT, **options)
     if done.returncode:
-        raise Problem(f"This command failed with {done.returncode}: {' '.join(map(str, command[:6]))}")
+        raise Problem(f"This command failed with {done.returncode}: {' '.join(command[:6])}")
     return done
+
+
+def run_beside(command, stdout=subprocess.STDOUT, text=False):
+    """Run a command with the name of its step before each line that it says, because the lines of several steps mix."""
+    with tempfile.TemporaryFile() as kept:
+        # What the caller wants is kept in a file, or a full pipe of one kind would hold up the other.
+        target = {subprocess.PIPE: kept, subprocess.STDOUT: subprocess.PIPE}.get(stdout, stdout)
+        with subprocess.Popen(command, cwd=ROOT, stdout=target, stderr=subprocess.STDOUT if stdout == subprocess.STDOUT else subprocess.PIPE) as done:
+            for line in done.stdout or done.stderr:
+                print(f"{STEP.name}: {line.decode(errors='replace').rstrip()}\n", end="", flush=True)
+        kept.seek(0)
+        said = kept.read() if stdout == subprocess.PIPE else None
+    return subprocess.CompletedProcess(command, done.returncode, said.decode() if text and said is not None else said)
+
+
+def side_by_side(steps):
+    """Do steps that need nothing of each other, {name: action}, several at a time. Returns {name: result}.
+
+    After a failure no other one starts. Those that run may end, because the next run then need not do them again.
+    """
+    results, failures = {}, []
+
+    def one(name, action):
+        if failures:
+            return
+        STEP.name, STEP.failures = name, failures
+        try:
+            results[name] = action()
+        except Stopped:
+            pass
+        except Exception as exc:
+            failures.append(exc)
+            say(f"{exc}\n==> No other step starts. Those that run may end")
+
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        try:
+            wait([pool.submit(one, name, action) for name, action in steps.items()])
+        except BaseException as exc:  # Ctrl+C reaches the commands too
+            failures.append(exc)
+            say("Stopping. No other step starts")
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+    if failures:
+        raise failures[0]
+    return results
 
 
 def output(*command):
@@ -197,6 +257,8 @@ class Steps:
                 say(f"Finished before: {name}")
                 return result
             done.unlink()
+        if getattr(STEP, "failures", None):
+            raise Stopped
         for path in leftovers:
             for item in path.parent.glob(path.name):
                 try:
@@ -253,9 +315,9 @@ def build_images(version, work, aflpp, steps):
     # Fetching the npm packages builds Node and its base too. Before the bases of the pack, it can't replace them.
     make_image("frontend-npm-cache")
     steps.run("build-bases", bases, still_there=there)
-    for name, (how, _) in IMAGES.items():
-        if name not in BASES:
-            steps.run(f"build-{name}", lambda name=name, how=how: one(name, how), work / "reader-assets", still_there=there)
+    side_by_side({name: lambda name=name, how=how: steps.run(
+        f"build-{name}", lambda: one(name, how), *([work / "reader-assets"] if how == "reader" else []), still_there=there)
+        for name, (how, _) in IMAGES.items() if name not in BASES})
 
 
 @contextlib.contextmanager
@@ -708,36 +770,42 @@ def fill(args, version, commit, work):
     steps = Steps(work / "done")
     pack, aflpp = work / "pack", work / "aflpp-source"
     pack.mkdir(exist_ok=True)
-    if args.data:
-        def pack_data():
-            say("Packing the vulnerability data")
-            data_part(pack, work, args.data_dir.resolve(), args.data, args.split)
-            shutil.rmtree(work / "vulnerability-data")
-
-        steps.run("data", pack_data, work / "vulnerability-data", pack / "data")
     steps.run("aflpp-source", lambda: fetch_aflpp(aflpp), aflpp)
     build_images(version, work, aflpp, steps)
     # What is made from the images goes with exactly these. Somebody can remove one between two runs.
     ids = image_ids(IMAGES, version)
-    for name, prepare in (("tools", lambda folder: tools(version, folder, work)),
-                          ("rebuild", lambda folder: rebuild_inputs(version, folder, work, aflpp, args.extra_rpm)),
-                          ("host-setup", lambda folder: fetch_rpms("host", folder, work, HOST_RPMS))):
-        def pack_folder(name=name, prepare=prepare):
+
+    def same(made):
+        return made == ids
+
+    def pack_folder(name, prepare):
+        def action():
             say(f"Packing {name}")
             prepare(work / name)
             save_folder(work / name, pack / f"other/{name}.tar.gz", args.split)
             shutil.rmtree(work / name)
             return ids
 
-        steps.run(f"pack-{name}", pack_folder, work / name, pack / f"other/{name}.tar.gz*",
-                  *(work / left for left in SCRATCH[name]), still_there=lambda made: made == ids)
-    save_images(version, pack, work, args.split, steps)
+        return lambda: steps.run(f"pack-{name}", action, work / name, pack / f"other/{name}.tar.gz*",
+                                 *(work / left for left in SCRATCH[name]), still_there=same)
+
+    def pack_data():
+        say("Packing the vulnerability data")
+        data_part(pack, work, args.data_dir.resolve(), args.data, args.split)
+        shutil.rmtree(work / "vulnerability-data")
 
     def scan():
         return {"images": ids, "scanned": reports(version, pack, work, grype_database(args))}
 
-    scanned = steps.run("reports", scan, pack / "reports", work / "scan",
-                        still_there=lambda made: made["images"] == ids)["scanned"]
+    # The images and their reports take longest, so what is behind them fills the gaps.
+    made = side_by_side({
+        **({"data": lambda: steps.run("data", pack_data, work / "vulnerability-data", pack / "data")} if args.data else {}),
+        "images": lambda: save_images(version, pack, work, args.split, steps),
+        "reports": lambda: steps.run("reports", scan, pack / "reports", work / "scan", still_there=lambda made: same(made["images"])),
+        "rebuild": pack_folder("rebuild", lambda folder: rebuild_inputs(version, folder, work, aflpp, args.extra_rpm)),
+        "host-setup": pack_folder("host-setup", lambda folder: fetch_rpms("host", folder, work, HOST_RPMS)),
+        "tools": pack_folder("tools", lambda folder: tools(version, folder, work))})
+    scanned = made["reports"]["scanned"]
     shutil.copyfile(ROOT / GUIDE, pack / "START-HERE.md")
     shutil.copyfile(ROOT / RECEIVER, pack / "spt-pack.sh")
     (pack / "spt-pack.sh").chmod(0o755)

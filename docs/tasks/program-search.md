@@ -116,6 +116,7 @@ be read with `field`, a long one in parts. For the next page, send the arguments
 | `FUNCTION_NOT_DETECTED` | The program has a function at this address that Ghidra did not find |
 | `NOT_CHECKED` | Nobody checked the whole export of this program, see below |
 | `LINKS_LEFT_OUT` | The links took too long |
+| `NAMES_LEFT_OUT` | Names that only contain the text took too long to look for, so some hits can be missing. Ask again: that is faster |
 | `C_MISSING`, `C_UNUSABLE`, `C_PARTIAL`, `C_IN_DOUBT`, `RECORD_CUT`, `MEMORY_USES_MISSING`, `TYPES_LEFT_OUT`, `FUNCTION_NOT_EXPORTED` | Only in the evidence: this function can't be relied on in full, and `trust` says why |
 | `C_FROM_EARLIER_EXPORT` | Only in the evidence: the field `earlier.c` is from an older export than the one that `source` names |
 | `RECORD_NOT_EXPORTED` | Only in the evidence: Ghidra did not finish this data type, string or global |

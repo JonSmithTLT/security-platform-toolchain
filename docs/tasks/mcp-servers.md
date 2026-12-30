@@ -407,9 +407,38 @@ program searches run together, and the others wait their turn. A call that waits
 longer than 30 seconds gets `SEARCH_BUSY`,
 and the agent can send it again.
 
+A question that hangs, such as on a drive that does not answer, ends alone. The others go on:
+
+| Error | What happened | What the agent hears |
+|---|---|---|
+| `QUESTION_GIVEN_UP` | The question did not end: after 45 seconds in `spt-search`, after a minute in `spt-source` | Not to send it again as it is, and to tell whoever gave it the task. While it hangs, the same question is refused at once |
+| `STILL_WORKING` | It is over that time but still works | To send the same call again in a minute |
+| `SERVER_RESTARTING` | More than four searches hang, or more than two in `spt-source` or one trace there. So the server ends and Docker starts it again | That its question was not the reason, and to send it again in a minute |
+
+For ten minutes after such a restart, every answer of `spt-search` has `server_restarted` with the time and the reason, so that an agent which leads others
+hears of it too. The questions that hung are refused for as long.
+
 When a server goes away in the middle of a call, that call fails. The next ones
 work as soon as the server is back, in the same session. Until then each call says
 that the server is not there.
+
+### Put the search index on a network drive
+
+The folder for the index can be on a network drive such as NFS, for example because the exports are large. Four things differ there:
+
+- **Only one machine may use it.** SQLite needs memory that all its processes share. The server writes into `in-use.json` every
+  10 seconds. A server on another machine sees that, answers `INDEX_IN_USE` and takes over when the first one stops.
+- **After a crash or a power cut** of the same machine, the server starts within a minute. It then reads the whole index once to see whether it is damaged, and answers
+  have the gap `INDEX_BEING_CHECKED` until that ends.
+- **It is slower.** Every part of the index that a question needs comes over the network. With millions of records, one word that hundreds of thousands of
+  them have, such as `string`, can end with `SEARCH_TIMEOUT`. Add a second word, or name the field `name`.
+- **If the drive itself does not answer**, the server cannot note there which calls hung. After the restart, answers then do not name them, and the same
+  question is not refused.
+
+The setup tries with a small file whether the drive has what SQLite needs, and says so if not.
+
+If the index is damaged, on any drive, the server puts it aside as `damaged-index.sqlite`, or as `damaged-again-index.sqlite` if there is one already, and makes a new one from the exports, repositories
+and documents. Programs whose export is gone are then missing. Delete the old files when you do not need them.
 
 ## Look after it
 

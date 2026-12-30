@@ -884,25 +884,40 @@ def test_a_folder_is_tried_one_level_down_as_the_servers_use_theirs(machine, mon
     assert not list((tmp_path / "work").iterdir())
 
 
-def test_no_new_index_goes_to_a_network_drive_and_an_old_setup_stays(machine, tmp_path, monkeypatch):
-    """SQLite's WAL mode, which the search servers use, does not work on one."""
-    monkeypatch.setattr(first_run, "container", lambda *_: (tmp_path / "ran").touch())
-    monkeypatch.setattr(first_run, "filesystem", lambda folder: "nfs4")
+def test_a_network_drive_must_pass_the_trial_of_an_index(machine, tmp_path, monkeypatch):
+    """Not every drive has the locks that SQLite needs, so a container tries them in the folder."""
+    said, ran = [None], []
+
+    def container(_, mount, command):
+        ran.append(command)
+        (Path(mount.removesuffix(":/check")) / "out").touch()
+        return said[0] if "python3" in command else None
+    monkeypatch.setattr(first_run, "container", container)
     folder = tmp_path / "share/spt-data"
-    monkeypatch.setattr(first_run, "FOLDER", folder)
-    assert "network drive" in first_run.refused(folder, "an:image", private=True)
-    assert not folder.exists() and not (tmp_path / "ran").exists()
-    # The other jobs can use one, and so can a setup that runs there already.
-    first_run.refused(folder, "an:image")
-    assert (tmp_path / "ran").exists()
-    # Settings that are elsewhere would be moved there.
-    first_run.SERVERS.mkdir(parents=True)
-    (first_run.SERVERS / ".env").touch()
-    assert "network drive" in first_run.refused(folder, "an:image", private=True)
-    (folder / "servers").mkdir()
-    (folder / "servers/.env").touch()
-    monkeypatch.setattr(first_run, "SERVERS", folder / "servers")
-    assert "network drive" not in (first_run.refused(folder, "an:image", private=True) or "")
+    monkeypatch.setattr(first_run, "filesystem", lambda _: "xfs")
+    assert first_run.refused(folder, "an:image", private=True) is None and len(ran) == 1
+    monkeypatch.setattr(first_run, "filesystem", lambda _: "nfs4")
+    assert first_run.refused(folder, "an:image", private=True) is None and len(ran) == 3
+    said[0] = "Docker said: database is locked"
+    assert "does not work on this network drive. Docker said: database is locked" in first_run.refused(folder, "an:image", private=True)
+    assert first_run.refused(folder, "an:image") is None        # Without the servers there is no index.
+
+
+def test_the_trial_of_an_index_sees_a_drive_that_works_and_one_that_does_not(tmp_path):
+    def tried(trial):
+        trial = trial.replace("/check/", f"{tmp_path}/")
+        done = subprocess.run([sys.executable, "-c", trial], capture_output=True, text=True, env={"TRIAL": trial}, timeout=60)
+        for path in tmp_path.glob("inside*"):
+            path.unlink()
+        return done.returncode, done.stderr
+    assert tried(first_run.INDEX_TRIAL) == (0, "")
+    # A drive that takes a lock and forgets it, one that keeps the lock of a process that is gone, and one that loses a file.
+    for before, after, said in (
+            ('    print("written"', '    db.execute("COMMIT")\n    print("written"', "Locks do nothing there, so two processes write at once\n"),
+            ("other.kill()\nother.wait()\n", 'db.execute("PRAGMA busy_timeout = 100")\n', "The lock of a process that was killed stays there\n"),
+            ("other.wait()\n", 'other.wait()\ndb.execute("DELETE FROM t WHERE x = 7")\n', "A change that was cut off damaged the file\n")):
+        broken = first_run.INDEX_TRIAL.replace(before, after)
+        assert broken != first_run.INDEX_TRIAL and tried(broken) == (1, said)
 
 
 @pytest.mark.parametrize("place, stays", [("disk/new", True), ("other", False)])

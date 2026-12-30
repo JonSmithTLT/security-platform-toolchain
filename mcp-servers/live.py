@@ -308,7 +308,8 @@ def tools(command, arguments, server=None):
                         error = {}
                     if not isinstance(error, dict):
                         error = {"message": str(error)}
-                    if error.get("code") in ("STARTING", "BUSY", "STILL_WORKING", "SEARCH_BUSY", "INDEX_UPGRADING", "INDEX_BUSY"):
+                    if error.get("code") in ("STARTING", "BUSY", "STILL_WORKING", "SEARCH_BUSY", "INDEX_UPGRADING", "INDEX_BUSY",
+                                             "SERVER_RESTARTING", "INDEX_DAMAGED"):
                         note = "it is still starting or busy, so no question was answered yet"
                     elif reply.get("isError") or error:
                         raise Wrong(f"{CONNECTED}{error.get('code', 'ERROR')}: {error.get('message', text[:300])}")

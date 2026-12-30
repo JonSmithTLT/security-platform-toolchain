@@ -48,10 +48,13 @@ jobs:
         run: |
           # The version of the newest notes, because the files of a release need notes. A release is newer than its candidates.
           version=$(find docs/releases -name 'v*.md' | sed 's|.*/||; s/\.md$//; s/-rc/~rc/' | sort -V | tail -1 | sed 's/~rc/-rc/')
+          # The machine of the visit is built beside the pack.
+          python3.12 -B tests/lived-in/visit.py --vm --build-only &
+          machine=$!
           make testing-pack PACK_ARGS="--output $RUNNER_TEMP/pack --version ${version#v} --data"
           python3.12 -I scripts/release_files.py "$RUNNER_TEMP/pack/spt-${version#v}" "$RUNNER_TEMP/release" > /dev/null
           rm -r "$RUNNER_TEMP/pack"
-          docker system prune --all --force > /dev/null
+          wait "$machine"
       - name: Unpack the source as a user does
         run: |
           mkdir "$RUNNER_TEMP/source"
@@ -62,3 +65,4 @@ jobs:
         run: |
           python3.12 -B tests/lived-in/visit.py --vm --show --release "$RUNNER_TEMP/release" --source "$RUNNER_TEMP/source" \
             --result "$RUNNER_TEMP/lived-in.json"
+          df -h /

@@ -21,13 +21,17 @@ import threading
 import time
 from pathlib import Path
 
-from commands import answer, mcp_http, program_search, search_files, search_index, search_jobs, server_state, source_answer, source_git, source_http, source_version
+from commands import answer, index_owner, mcp_http, program_search, search_files, search_index, search_jobs, server_state, source_answer, source_git, source_http, source_version
 from commands.search_index import FIELDS, GROUPS, MAX_LIMIT, MAX_QUERY, Problem, require
 
 
 WORKERS = 4
 WAIT = 30
-STUCK_SECONDS = 4 * search_index.SEARCH_SECONDS
+# A question that did not end after so long is given up, and the others go on. Many clients wait a minute, so this is less. The questions to
+# the index have limits of their own, which are shorter. Only a drive that does not answer gets here.
+STUCK_SECONDS = 45
+# With more calls than this that hang at once, the server ends and is started again.
+SPARE = WORKERS
 RESTART_SECONDS = 5
 # An indexing process that neither worked nor looked at the folders for this long is stuck.
 FROZEN_SECONDS, LOOK_SECONDS = 120, 10
@@ -41,6 +45,9 @@ SILENT_SECONDS = 30
 FOLDERS_WAIT, FOLDERS_KEEP, FOLDERS_OLD = 2, 15, 60
 STATUS, SEARCH, EVIDENCE = "collection_status", "search", "get_evidence"
 OTHER = {
+    **mcp_http.MESSAGES,
+    "INDEX_IN_USE": f"Another machine uses this index, and only one may do that. The search works again when the server there stops. {mcp_http.TELL}",
+    "STARTING": "The server makes sure that no other machine uses its index. That takes up to a minute after a crash. Send the same call again then.",
     "SEARCH_BUSY": "The server is busy. Try again.",
     "SEARCH_FAILED": "The search failed. Tell the person who set it up to check the log of the server.",
 }
@@ -108,9 +115,10 @@ def message(code):
     return OTHER.get(code) or search_index.MESSAGES[code]
 
 
-HTTP = {**dict.fromkeys(("SEARCH_BUSY", "INDEX_UNAVAILABLE", "INDEX_FULL", "JOBS_UNAVAILABLE", "INDEX_UPGRADING", "INDEX_BUSY"), 503),
+HTTP = {**dict.fromkeys(("SEARCH_BUSY", "INDEX_UNAVAILABLE", "INDEX_FULL", "JOBS_UNAVAILABLE", "INDEX_UPGRADING", "INDEX_BUSY", "STILL_WORKING", "SERVER_RESTARTING",
+                         "INDEX_DAMAGED", "INDEX_IN_USE", "STARTING"), 503),
         **dict.fromkeys(("COLLECTION_UNKNOWN", "EVIDENCE_UNKNOWN", "EXPORT_UNKNOWN", "JOB_UNKNOWN", "VERSION_UNKNOWN", "VERSION_NOT_INDEXED"), 404),
-        "SEARCH_FAILED": 500, "SEARCH_TIMEOUT": 504}
+        "SEARCH_FAILED": 500, "SEARCH_TIMEOUT": 504, "QUESTION_GIVEN_UP": 504}
 
 
 def _marked(node, name, commit):
@@ -124,10 +132,13 @@ def _marked(node, name, commit):
 class Service:
     """The functions behind the tools and the HTTP paths, with one queue for all of them."""
 
-    def __init__(self, index, exports, indexing=lambda: True, projects=None, documents=None, frozen=lambda: False):
+    def __init__(self, index, exports, indexing=lambda: True, projects=None, documents=None, frozen=lambda: False, run=None, guard=None):
         from jsonschema import Draft7Validator
 
-        self.queue = mcp_http.Queue(WORKERS, WAIT, STUCK_SECONDS)
+        self.queue = mcp_http.Queue(WORKERS, WAIT, STUCK_SECONDS, SPARE)
+        self._run, self._guard = run, guard
+        if run is not None:
+            self.queue.on_end = run.hangs
         self._index, self._exports, self._indexing, self._projects, self._documents = index, exports, indexing, projects, documents
         self._frozen, self._look = frozen, server_state.Look(self._away)
         self._folders = server_state.Look(self._in_folders)
@@ -176,7 +187,8 @@ class Service:
                 raise
             source = search_files.Repository(Path(self._projects) / name, name, version.commit)
             listed, details = source.list()
-            search_index.add_version(self._index, name, label, details | version.told(), listed, source.others, source.read, source.peek, **limits)
+            search_index.add_version(self._index, name, label, details | version.told(), listed, source.others, source.read, source.peek,
+                                     progress=lambda done, step="Reading the files that differ", total=None, **_: server_state.step(step, done, total), **limits)
 
     def _now(self, collection=None):
         """The files as they are now, of each repository that a question is about: its versions that differ from what the index has of it,
@@ -274,7 +286,9 @@ class Service:
         lost = search_jobs.missing(self._index)
         # The list of imports is made again by itself, but it says nothing until then.
         lost_jobs = {} if Path(self._index).with_name("jobs.sqlite").exists() else {"no_jobs": True}
-        return {**lost_jobs, "indexing": self._indexing(), "frozen": self._indexing() and self._frozen(), "looked": search_jobs.looked(self._index) is not None,
+        # During a check, this process waits for the drive. That has its own gap.
+        frozen = self._indexing() and self._frozen() and not search_index.doubted(self._index)
+        return {**lost_jobs, "indexing": self._indexing(), "frozen": frozen, "looked": search_jobs.looked(self._index) is not None,
                 "silent": silent, "missing_folders": lost + [name for name in gone if name not in lost and not silent]}
 
     def _status(self):
@@ -302,7 +316,10 @@ class Service:
         gone = self._look.result if isinstance(self._look.result, list) and not silent else []
 
         def ask():
-            problem, more = None, {}
+            problem, more = None, {"last_restart": self._run and self._run.restarted, "index_made_again": search_jobs.made_again(self._index)}
+            if self._guard is not None and self._guard.state != "mine":
+                code = "STARTING" if self._guard.state == "checking" else "INDEX_IN_USE"
+                return {"state": "starting" if code == "STARTING" else "failing", "problem": {"code": code, "message": OTHER[code]}, **more}
             for read in (search_jobs.overview, lambda index: {"collections": len(search_index.collections(index))}):
                 try:
                     more |= read(self._index)
@@ -320,6 +337,9 @@ class Service:
             # What the indexing process found, and what goes away while it is busy with a long import.
             lost = search_jobs.missing(self._index)
             lost += [name for name in gone if name not in lost]
+            if problem is None and search_index.doubted(self._index):
+                problem = {"code": "INDEX_BEING_CHECKED", "message": (
+                    "The machine stopped suddenly or the index seems damaged, so it is checked now. If it is damaged, a new one is made by itself.")}
             if problem is None and lost:
                 problem = {"code": "FOLDER_MISSING", "message": (
                     f"Missing, empty or not readable: the folder for {' and for '.join(lost)}. The index keeps what it had from "
@@ -346,27 +366,41 @@ class Service:
 
     async def call(self, name, arguments, agent=False):
         """Answer one question. An agent gets the short form, since it pays for every word. A program gets every field."""
+        reply = await self._answered(name, arguments, agent)
+        # Nobody else would hear of a restart: the call that it cut off belonged to one agent, and that one can have ended.
+        if name in INPUTS and self._run is not None and (notice := self._run.notice()):
+            for part in ("data", "error"):
+                if reply[part] is not None:
+                    reply[part] = {**reply[part], "server_restarted": notice}
+        return reply
+
+    async def _answered(self, name, arguments, agent):
         function, _ = self._calls[name]
 
-        def error(code, **details):
-            return program_search.failed(KINDS[name], code, message(code), **details)
+        def error(code, text=None, **details):
+            return program_search.failed(KINDS[name], code, text or message(code), **details)
         try:
             require(self._validators[name].is_valid(arguments), "INVALID_ARGUMENTS")
             # JSON Schema takes 5.0 for an integer.
             arguments = {key: int(value) if isinstance(value, float) else value for key, value in arguments.items()}
+            if self._guard is not None and self._guard.state != "mine":
+                return error("STARTING" if self._guard.state == "checking" else "INDEX_IN_USE")
+            question = mcp_http.question(name, arguments) if name in (SEARCH, EVIDENCE) else None
+            if question and self._run is not None and self._run.hung(question):
+                return error("QUESTION_GIVEN_UP", "This question did not end the last time, and the server had to be started again because of such questions. So it is "
+                             f"not started again for some minutes. Ask for less. {mcp_http.TELL}")
             if agent and name in (SEARCH, EVIDENCE):
                 arguments["brief"] = True
             if name in (SEARCH, STATUS):
                 # An answer does not wait for a slow drive. It says that this is not known then.
                 looks = [self._look, self._folders] if name == SEARCH else [self._look]
                 await asyncio.gather(*(look.ask(FOLDERS_WAIT, keep=FOLDERS_KEEP) for look in looks))
-            return await self.queue.run(lambda: function(**arguments))
+            return await self.queue.run(lambda: function(**arguments), question=question)
         except Problem as exc:
-            if text := exc.details.pop("text", None):
-                return program_search.failed(KINDS[name], exc.code, text, **exc.details)
-            return error(exc.code, **exc.details)
-        except mcp_http.Busy:
-            return error("SEARCH_BUSY")
+            text = exc.details.pop("text", None)
+            return error(exc.code, text, **exc.details)
+        except mcp_http.Busy as exc:
+            return error(mcp_http.why(exc))
         except Exception as exc:
             # Keep exception text and local paths out of the answer.
             server_state.log("error", f"{name} failed: {server_state.failure(exc)}", "failure", tool=name)
@@ -426,18 +460,28 @@ class Indexer:
                          "--exports", str(exports), "--watch", str(os.getpid())]
         for name, folder in (("--projects", projects), ("--documents", documents)):
             self._command += [name, str(folder)] if folder is not None else []
-        self._child = None
+        self._child, self._stopped = None, False
         self._sign, self._moved = None, time.monotonic()
         threading.Thread(target=self._keep, daemon=True).start()
         threading.Thread(target=self._look_after, daemon=True).start()
 
+    def stop(self):
+        """End it at once. It loses nothing that was saved."""
+        self._stopped = True
+        if self._child is not None:
+            self._child.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self._child.wait(3)
+
     def _keep(self):
-        while True:
+        while not self._stopped:
             try:
                 self._child = subprocess.Popen(self._command)
                 self._child.wait()
+                if self._stopped:
+                    return
                 server_state.log("error", "The indexing process ended. Starting it again.", "indexer")
-                search_jobs.crashed(self._index)
+                search_jobs.cut_off(self._index, crashed=True)
             except (OSError, Problem) as exc:   # Such as too little memory for a moment.
                 server_state.log("error", "The indexing process has a problem: "
                                  + (exc.code if isinstance(exc, Problem) else server_state.failure(exc)), "indexer")
@@ -484,16 +528,50 @@ def main(argv=None):
         return mcp_http.supervise(command, args.port)
     try:
         exports = args.exports.resolve(strict=True)
-        # Make an empty index now, so that the first search says what is missing and not that it failed.
-        # One of an earlier version is brought up to date by the indexing process, which nobody stops for being slow.
-        if not args.index.exists():
-            with search_index.opened(args.index, write=True):
-                pass
-        # It was true for the server before. The indexing process also takes it away, but only once it runs.
-        args.index.with_name("looked").unlink(missing_ok=True)
-        indexer = Indexer(args.index, exports, args.projects, args.documents)
-        service = Service(args.index, exports, indexer.running, args.projects, args.documents, indexer.frozen)
+        indexer, folder = None, args.index.parent
+        guard = index_owner.Guard(folder) if index_owner.shared(folder) else None
+        run = index_owner.Run(folder)
+
+        def begin():
+            nonlocal indexer
+            if guard:
+                guard.take()
+                search_index.hold(args.index)
+            run.begin()
+            # Make an empty index now, so that the first search says what is missing and not that it failed.
+            # One of an earlier version is brought up to date by the indexing process, which nobody stops for being slow.
+            if not args.index.exists():
+                with search_index.opened(args.index, write=True):
+                    pass
+            # It was true for the server before. The indexing process also takes it away, but only once it runs.
+            args.index.with_name("looked").unlink(missing_ok=True)
+            # A drive on another machine can have lost what this one had written when it stopped.
+            if guard and run.other_boot:
+                search_index.doubt(args.index, "stopped")
+            indexer = Indexer(args.index, exports, args.projects, args.documents)
+            if guard:
+                search_index.warm(args.index)
+
+        def begin_apart():
+            try:
+                begin()
+            except BaseException as exc:
+                server_state.log("error", f"The server cannot start: {exc.code if isinstance(exc, Problem) else server_state.failure(exc)}. It tries again.", "failure")
+                os._exit(1)     # As without a network drive: Docker starts it again.
+
+        def stop_indexer():
+            if indexer is not None:
+                indexer.stop()
+
+        if guard:
+            guard.on_end = stop_indexer
+            threading.Thread(target=begin_apart, daemon=True).start()
+        else:
+            begin()
+        service = Service(args.index, exports, lambda: indexer is not None and indexer.running(), args.projects, args.documents,
+                          lambda: indexer is not None and indexer.frozen(), run, guard)
         state = server_state.State("spt-search", details=service.details)
+        state.stopping += [run.ended, *([stop_indexer, guard.leave] if guard else [])]
         mcp_http.run(build(service, state), state=state, routes=service.routes(), token_file=args.token_file, port=args.port,
                      healthy=service.queue.healthy)
     except (OSError, ValueError, Problem) as exc:

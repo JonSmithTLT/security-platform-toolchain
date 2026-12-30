@@ -216,7 +216,7 @@ def test_every_wait_and_search_fits_in_the_time_a_client_allows():
     longest = max(source_http.LIST_SECONDS, source_http.HEAD_SECONDS + source_http.source_git.SECONDS)
     assert source_http.WAIT + longest < 60 and source_http.STUCK_SECONDS > 2 * longest
     assert source_http.WAIT + source_http.TRACE_WAIT < 60 and source_http.STUCK_SECONDS > source_http.TRACE_WAIT + 10
-    assert source_http.MESSAGES.keys() - {"SEARCH_BUSY"} <= source_search.MESSAGES.keys()
+    assert source_http.MESSAGES.keys() - {"SEARCH_BUSY", "QUESTION_GIVEN_UP", "STILL_WORKING", "SERVER_RESTARTING"} <= source_search.MESSAGES.keys()
 
 
 def test_the_image_has_every_module_the_server_needs():

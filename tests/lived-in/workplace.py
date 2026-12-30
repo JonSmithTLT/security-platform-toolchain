@@ -28,12 +28,16 @@ class Machine:
         self.door = ["ssh", "-i", "/system/boot/key", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
                      "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=30"]
 
-    def start(self):
+    def build(self):
+        """The images of the machine. They need nothing of the release, so they can be made before it is there."""
         arguments = shlex.split(os.environ.get("LIVED_IN_BUILD", ""))
         for target in ("build", "office", "vm" if self.vm else "workplace"):
             done = docker("build", *arguments, "--target", target, "--tag", f"lived-in-{target}", str(HERE / "machine"))
             if done.returncode:
                 sys.exit(done.stderr[-3000:])
+
+    def start(self):
+        self.build()
         self.stop()
         network = f"{self.name}-office"
         # Nothing here can reach the internet.

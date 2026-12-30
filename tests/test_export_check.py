@@ -512,6 +512,16 @@ def with_program(tmp_path, data, *functions, entries=WHOLE):
     return folder, tmp_path / "program"
 
 
+@pytest.mark.parametrize("path, warned", [("/DWARF/a.h/s", True), ("/a.h/s", False), (None, True)])
+def test_with_debug_data_the_report_says_that_parameters_can_be_shifted(tmp_path, path, warned):
+    folder = write(tmp_path / "e", [record()], others=[STRUCT | {"id": f"data_type:{path}", "path": path}] if path else [])
+    if not path:  # Without the types, nobody can tell whether there was debug data.
+        kinds = json.loads((folder / "manifest.json").read_text())["kinds"]
+        edited(folder, kinds=[kind for kind in kinds if kind != "data_type"])
+    report = export_check.check(folder)
+    assert any("shift them all by one" in line for line in report["cannot_know"]) == warned, report["cannot_know"]
+
+
 @pytest.mark.parametrize("data, source, caveat", [
     (elf(), True, False),
     (elf(sections=(11,)), True, True),      # Only the names for other programs: most functions are not in it.
@@ -1019,7 +1029,7 @@ def test_kinds_that_were_left_out_are_a_gap(tmp_path):
 def test_a_search_result_says_too_if_nobody_checked_the_program(tmp_path, monkeypatch):
     index, folder = tmp_path / "index.sqlite", searchable(write(tmp_path / "e", [record(), HELPER], WHOLE))
     with monkeypatch.context() as patch:
-        patch.setattr(export_check, "for_search", lambda _folder: 1 / 0)
+        patch.setattr(export_check, "for_search", lambda _folder, _progress: 1 / 0)
         search_index.add(index, folder)
     name = search_index.collections(index)[0]["collection"]
     assert search_index.search(index, "helper")["not_checked"]["collections"] == [name]

@@ -488,10 +488,10 @@ def test_an_export_that_ends_the_process_does_not_keep_the_others_waiting(tmp_pa
     search_jobs.scan(index, root)
     add = search_index.add
 
-    def killed(path, folder, progress):
+    def killed(path, folder, progress, check=True):
         if folder.name == "big":
             raise KeyboardInterrupt
-        return add(path, folder, progress)
+        return add(path, folder, progress, check)
 
     monkeypatch.setattr(search_index, "add", killed)
     # A normal stop, such as a reboot, does not count.
@@ -499,7 +499,7 @@ def test_an_export_that_ends_the_process_does_not_keep_the_others_waiting(tmp_pa
         with pytest.raises(KeyboardInterrupt):
             search_jobs.work(index, root)
         if number >= search_jobs.ATTEMPTS:
-            search_jobs.crashed(index)
+            search_jobs.cut_off(index, crashed=True)
     search_jobs.work(index, root)
     assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {"big": "failed", "station": "done"}
 
@@ -514,16 +514,16 @@ def test_only_the_import_that_ran_is_blamed_for_a_crash(tmp_path, monkeypatch):
     export(root / "poison", name="poison", created="2026-05-05T00:00:00Z")
     add = search_index.add
 
-    def killed(path, folder, progress):
+    def killed(path, folder, progress, check=True):
         if folder.name == "poison":
             raise KeyboardInterrupt
-        return add(path, folder, progress)
+        return add(path, folder, progress, check)
 
     monkeypatch.setattr(search_index, "add", killed)
     for _ in range(search_jobs.ATTEMPTS):
         with pytest.raises(KeyboardInterrupt):
             search_jobs.watch(index, root)
-        search_jobs.crashed(index)
+        search_jobs.cut_off(index, crashed=True)
     search_jobs.work(index, root)
     assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {"innocent": "done", "poison": "failed"}
     # The process can end after the import and before the note about it.
@@ -644,7 +644,7 @@ def test_with_no_room_at_all_an_unreadable_index_is_not_called_damaged(tmp_path,
     index = tmp_path / "index.sqlite"
     index.write_bytes(b"no database" * 1000)
     (tmp_path / "jobs.sqlite").write_bytes(b"no database" * 1000)
-    for free, codes in ((1 << 30, ("INDEX_UNAVAILABLE", "JOBS_UNAVAILABLE")), (16 << 10, ("INDEX_FULL", "INDEX_FULL"))):
+    for free, codes in ((1 << 30, ("INDEX_DAMAGED", "JOBS_UNAVAILABLE")), (16 << 10, ("INDEX_FULL", "INDEX_FULL"))):
         monkeypatch.setattr(shutil, "disk_usage", lambda _, free=free: types.SimpleNamespace(free=free))
         for ask, code in zip((lambda: search_index.search(index, "motor"), lambda: search_jobs.jobs(index)), codes):
             with pytest.raises(search_index.Problem, match=code):
@@ -920,7 +920,7 @@ def test_an_update_leaves_the_jobs_of_repositories(tmp_path):
     search_jobs.jobs(index)
     with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
         for type_ in ("program", "repository", "documents"):
-            db.execute(f"INSERT INTO job VALUES ({', '.join('?' * len(search_jobs.COLUMNS))})",
+            db.execute(f"INSERT INTO job ({', '.join(search_jobs.COLUMNS[:13])}) VALUES ({', '.join('?' * 13)})",
                        (type_, type_, type_, type_, None, "", "done", 0, 0, None, None, "", 0))
         db.execute("PRAGMA user_version = 2")
     assert {job["type"] for job in search_jobs.jobs(index)} == {"repository", "documents"}
@@ -957,10 +957,10 @@ def test_what_arrives_during_a_long_import_is_listed(tmp_path, monkeypatch):
     seen = []
     add = search_index.add
 
-    def slow(path, folder, progress):
+    def slow(path, folder, progress, check=True):
         progress(0)
         seen.append(len(search_jobs.pending(index)["waiting"]))
-        return add(path, folder, progress)
+        return add(path, folder, progress, check)
 
     monkeypatch.setattr(search_index, "add", slow)
     search_jobs.work(index, root)
