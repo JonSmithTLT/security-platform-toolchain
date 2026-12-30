@@ -298,7 +298,8 @@ def main(argv=None):
                         text += f"\nServers of another setup of yours run from {', '.join(others)}. To see or use those, add --home and that folder."
                     text += (f"\nTo repair the servers and SPT's own entries, run: {REPAIR}" + ("" if args.home == parser.get_default("home") else f" --home {home}")
                              + "\n    It keeps your settings and the token. --clients-only changes no server. For a client that you start with a wrapper, add --claude or --codex "
-                             "and the command that you type.")
+                             "and the command that you type."
+                             f"\n    Until then, an agent can ask a server that is ready from a shell: python3.12 {home / 'connect.py'} spt-source tools")
                 if args.watch and ui.styled():
                     text = f"\x1b[H\x1b[2J{ui.paint(time.strftime('%H:%M:%S'), 'dim')}  Ctrl+C ends this, not the servers\n{text}"
                 print(text, flush=True)

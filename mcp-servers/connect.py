@@ -4,11 +4,20 @@
 The client starts this as a local MCP server: connect.py spt-source. It passes every message on to the server that Docker
 keeps running, and reads the token and the port from the folder it lies in, each time. So no client holds a token, a new
 token or port needs no change in a client, and a proxy is never asked. When the server cannot be reached, the client
-still connects, and gets one tool that says why and how to repair it."""
+still connects, and gets one tool that says why and how to repair it.
 
+It also asks a server from a shell, for when a client has no connection:
+
+  connect.py spt-source tools                             the names of its tools
+  connect.py spt-source tools search_source               what one of them does and takes
+  connect.py spt-source search_source '{"text": "main"}'  the answer of one, as the tool gives it"""
+
+import argparse
 import contextlib
 import http.client
+import io
 import json
+import os
 import re
 import socket
 import sys
@@ -159,6 +168,22 @@ class Bridge:
         self.tell({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text":
                    f"{self.name} works again. If its tools do not show up, start a new session."}]}})
 
+    def ask(self, method, params):
+        """One question and its answer, or Trouble."""
+        until = time.monotonic() + PATIENCE
+        while True:
+            try:
+                self.post({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+                break
+            except Away:
+                if time.monotonic() > until:
+                    raise
+                time.sleep(.2)
+        told = next(one for one in map(json.loads, self.out.getvalue().splitlines()) if one.get("id") == 1 and "method" not in one)
+        if "error" in told:
+            raise ValueError(told["error"]["message"])
+        return told["result"]
+
     def handle(self, message):
         if message.get("method") == "tools/call" and message["params"].get("name") == TOOL:
             return self.again(message)
@@ -205,5 +230,49 @@ class Bridge:
                 threading.Thread(target=self.handle, args=(message,), daemon=True).start()
 
 
+def shell(argv):
+    """Ask a server from a shell. Returns 0 for an answer, 1 when there is none or a refusal, and 2 for a wrong question."""
+    parser = argparse.ArgumentParser(prog="connect.py", description="Ask one of SPT's servers from a shell. No token is needed.")
+    parser.add_argument("server", choices=PORTS)
+    parser.add_argument("tool", help="its name, or the word tools for all names")
+    parser.add_argument("arguments", nargs="?", default="{}", help="the arguments of the tool as a JSON object, or after tools the name of one")
+    args = parser.parse_args(argv)
+    listed = args.tool == "tools"
+    try:
+        arguments = {} if listed else json.loads(args.arguments)
+        if not isinstance(arguments, dict):
+            raise ValueError
+    except ValueError:
+        parser.error("the arguments must be one JSON object, such as '{\"name\": \"value\"}'")
+    bridge = Bridge(args.server, io.BytesIO())
+    try:
+        if listed:
+            tools = {tool["name"]: tool for tool in bridge.ask("tools/list", {})["tools"]}
+            if args.arguments == "{}":
+                for name, tool in tools.items():
+                    print(f"{name}: {tool['description'].partition('. ')[0].rstrip('.')}.")
+            elif tool := tools.get(args.arguments):
+                print(f"{tool['description']}\n{json.dumps(tool['inputSchema'], separators=(',', ':'))}")
+            else:
+                parser.error(f"{args.server} has no tool {args.arguments}, only {', '.join(tools)}")
+            sys.stdout.flush()
+            return 0
+        result = bridge.ask("tools/call", {"name": args.tool, "arguments": arguments})
+        print("\n".join(part["text"] for part in result["content"] if part.get("type") == "text"), flush=True)
+        return int(bool(result.get("isError")))
+    except Trouble as exc:
+        print(bridge.explain(exc), file=sys.stderr)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+    except BrokenPipeError:   # Such as with head. Python would complain again at its end.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    return 1
+
+
 if __name__ == "__main__":
-    Bridge(sys.argv[1], sys.stdout.buffer).run(sys.stdin.buffer)
+    if len(sys.argv) == 2 and sys.argv[1] in PORTS:
+        if sys.stdin.isatty():
+            print("A client starts this and writes to it. To ask from a shell, add the word tools, or a tool.", file=sys.stderr)
+        Bridge(sys.argv[1], sys.stdout.buffer).run(sys.stdin.buffer)
+    else:
+        raise SystemExit(shell(sys.argv[1:]))

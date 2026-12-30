@@ -185,6 +185,9 @@ def main():
             # As Claude Code and Codex get there, with the same tools as by the address.
             through, note = live.tools(sys.executable, [str(home / "connect.py"), f"spt-{service}"], f"spt-{service}")
             assert "server_status" in through and len(through) >= 4 and not note, (through, note)
+            question = live.QUESTIONS[f"spt-{service}"]
+            told = answers.check(json.loads(run(sys.executable, str(home / "connect.py"), f"spt-{service}", question)))
+            assert told["status"] in ("ok", "partial") and told["data"], told
             print(f"PASS connect.py: {len(through)} tools and an answered question without a token in the client")
             asyncio.run(check(name, f"http://127.0.0.1:{port}/mcp", token, ask, everything, args.restart_docker))
             # Without a token, and not even HTTP: one line, so that nobody can push the others out.

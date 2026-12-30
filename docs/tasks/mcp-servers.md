@@ -91,6 +91,22 @@ restart of the servers:
 python3.12 mcp-servers/setup.py --clients-only
 ```
 
+### Ask from a shell
+
+The same program asks a server without a client, and prints what the tool answers. You and an agent need no token for it:
+
+```bash
+python3.12 ~/.config/spt-mcp/connect.py spt-source tools
+python3.12 ~/.config/spt-mcp/connect.py spt-source tools list_repositories
+python3.12 ~/.config/spt-mcp/connect.py spt-source list_repositories
+```
+
+`tools` prints the names of the tools, and with a name what that one takes. The arguments of a tool are one JSON object after its name, such as
+`'{"repository": "NAME"}'`. The exit code is 0 for an answer, 1 when there is none or the server refuses, and 2 for a wrong
+command. The setup installs a skill that tells an agent to ask this way when its tools are missing.
+
+### After a reboot
+
 Docker must start at boot, or nothing comes back after a reboot. Check with
 `systemctl is-enabled docker`. Docker Desktop has its own setting for this and
 starts when you sign in. A WSL distribution without systemd can start Docker with
@@ -150,6 +166,7 @@ folder takes the place of `~/.claude` or `~/.codex`.
 | Skill `spt-reverse-engineer-binary` and agent `spt-reverse-engineer` | [Questions about compiled programs](ghidra-research.md) | `spt-ghidra` or a full export |
 | Skill `spt-research-program-source-and-documents` and agent `spt-researcher` | [Questions that need programs, source and documents together](program-search.md) | `spt-search`. `spt-source` for tracing C code |
 | Skill `spt-review-c-code-for-security` and agent `spt-c-security-reviewer` | Security reviews of C code and C changes | `spt-source` helps, but it works without |
+| Skill `spt-ask-without-mcp` | Any of these questions [when the client has no connection](#ask-from-a-shell) | The servers |
 | Skill `spt-triage-fuzz-crashes` | [What a fuzzing job found](crash-key.md): which bugs, in which order, and whether a fix works | The image of the job, `qa-native` or `qa-protocol`, to replay. For `qa-protocol` this repository too |
 | Skill `spt-write-protocol-fuzz-campaign` | [Campaign scripts for `qa-protocol`](qa-rocky8.md#campaign-scripts) | The `qa-protocol` image, to run them |
 

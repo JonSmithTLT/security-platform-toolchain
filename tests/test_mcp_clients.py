@@ -357,7 +357,7 @@ def served(tmp_path):
             if method == "initialize":
                 return self.answer({"jsonrpc": "2.0", "id": key, "result": {"protocolVersion": "2025-06-18"}}, 200)
             if method == "tools/list":
-                return self.answer({"jsonrpc": "2.0", "id": key, "result": {"tools": [{"name": "search"}, {"name": "status"}]}}, 200)
+                return self.answer({"jsonrpc": "2.0", "id": key, "result": {"tools": [{"name": name, "description": "D", "inputSchema": {}} for name in ("search", "status")]}}, 200)
             if message["params"]["name"] == "slow":
                 # Ends when the client closes the connection.
                 got.append(("left", self.rfile.read(1)))
@@ -450,6 +450,25 @@ def test_a_client_gets_through_without_knowing_the_token(served):
         send("tools/call", 5, name="cut")
         assert read()["method"] == "notifications/progress"
         assert (told := read())["id"] == 5 and told["result"]["isError"] and "went away" in told["result"]["content"][0]["text"]
+
+
+def test_a_shell_asks_a_server_without_a_token(served):
+    folder, _, how = served
+
+    def ask(*arguments):
+        return subprocess.run([sys.executable, str(folder / "connect.py"), *arguments], capture_output=True, text=True, timeout=30)
+
+    how["text"] = '{"status":"ok"}'
+    done = ask("spt-source", "list_repositories", '{"a": 1}')
+    assert (done.returncode, done.stdout, done.stderr) == (0, '{"status":"ok"}\n', "")
+    assert ask("spt-source", "list_repositories", "[1]").returncode == ask("spt-other", "x").returncode == 2
+    assert ask("spt-source", "tools").stdout == "search: D.\nstatus: D.\n"
+    assert ask("spt-source", "tools", "search").stdout == "D\n{}\n" and ask("spt-source", "tools", "none").returncode == 2
+    done = ask("spt-source", "long")
+    assert done.returncode == 1 and "too long" in done.stderr
+    how["status"] = 401
+    done = ask("spt-source", "list_repositories")
+    assert done.returncode == 1 and "belongs to another setup" in done.stderr and "spt servers" in done.stderr and not done.stdout
 
 
 @pytest.mark.parametrize("fault, words", [("token", "belongs to another setup"), ("port", "The server is not running"), ("settings", "cannot be read"), ("two tokens", "cannot be read"), ("no port", "cannot be read"),

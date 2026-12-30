@@ -732,6 +732,8 @@ def main(argv=None):
         if place and (problems := prove(home, place, urls, name not in partly)):
             failed = True
             say(f"{clients.TITLES[name]}: its entries are written, but NOT every server answers through them. " + " ".join(problems), "bad", sys.stderr)
+    if failed:
+        say(f"Until this is repaired, an agent can ask from a shell: python3.12 {home / 'connect.py'} spt-source tools", stream=sys.stderr)
     if missing and (steps := windows_steps(home, urls)):
         print(steps)
     return CLIENTS_FAILED if failed else 0
