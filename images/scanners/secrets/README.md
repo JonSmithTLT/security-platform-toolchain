@@ -109,7 +109,8 @@ The image writes no `tool-result.json`. The
 - A clean result means no recognised keys or tokens. Ordinary passwords are
   often missed.
 - Archives are read, four deep, if the name has an ending such as `.zip`, `.tar.gz` or
-  `.7z`. Files named `.tgz`, `.tbz2`, `.txz`, `.jar` and `.whl` are not read: unpack them first.
+  `.7z`. Files named `.tgz`, `.tbz2`, `.txz`, `.jar` and `.whl` are not read. The result names them (`NOT_OPENED`), and
+  the exit code stays 0 if that is all. Unpack them to scan them.
 - Zip files packed with LZMA, Deflate64 or PPMd can't be read. The result names them.
 - Gitleaks goes by the name alone, so `main.browser.js` (`.br`) or `app.tar.gz.sig` is an
   archive for it. The image scans a copy of each such file under another name. In a

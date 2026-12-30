@@ -462,6 +462,43 @@ def test_an_archive_without_a_mark_is_named_too(scan):
     assert incomplete(scan, FAKE_REPORT_GIT="[]") == [("ARCHIVE_NOT_READ", "log.br", first[:7]), ("ARCHIVE_NOT_READ", "log.zz", first[:7])]
 
 
+def test_an_archive_that_gitleaks_never_opens_is_named(scan):
+    for folder in ("lib", "node_modules"):  # The policy of the fake skips the second.
+        (scan.target / folder).mkdir()
+        write_zip(scan.target / folder / "a.jar", a=b"x")
+    write_zip(scan.target / "all.zip", **{"in/b.whl": b"\0", "c.txt": b"x"})
+    (scan.target / "text.jar").write_text("x\n", encoding="utf-8")
+    write_zip(scan.target / "old.whl", a=b"x")
+    with (scan.target / "run.jar").open("wb") as file:  # It starts itself, with a script in front.
+        file.write(b"#!/bin/sh\n" + b"# a line\n" * 1200 + (scan.target / "old.whl").read_bytes())
+    commit_all(scan, ["rm", "-q", "old.whl"], ["commit", "-qm", "two"])
+    write_zip(scan.target / "lib/a.jar", a=b"y")
+    *_, last = commit_all(scan)
+    proc, job, _ = scan(FAKE_REPORT_GIT="[]")
+    assert proc.returncode == 0, proc.stderr
+    assert jobs.lacks(job) == [("NOT_OPENED", 4)] and [row[:2] for row in missing(scan)] == [
+        ("NOT_OPENED", "all.zip!in/b.whl"), ("NOT_OPENED", "lib/a.jar"), ("NOT_OPENED", "old.whl"), ("NOT_OPENED", "run.jar")]
+
+
+def test_an_archive_in_the_history_is_named_whatever_has_its_name_now(scan):
+    names = ("text.jar", "empty.jar", "link.jar", "folder.jar")
+    for name in names:
+        write_zip(scan.target / name, a=b"x")
+    write_zip(scan.target / "all.zip", **{"b.whl": b"\0", "text.war": b"x"})
+    (scan.target / "never.pex").write_text("x\n", encoding="utf-8")
+    first, *_ = commit_all(scan)
+    for name in names:
+        (scan.target / name).unlink()
+    (scan.target / "text.jar").write_text("x\n", encoding="utf-8")
+    (scan.target / "empty.jar").touch()
+    (scan.target / "link.jar").symlink_to("text.jar")
+    (scan.target / "folder.jar").mkdir()
+    write_zip(scan.target / "all.zip", a=b"x")
+    commit_all(scan)
+    proc, _, _ = scan(FAKE_REPORT_GIT="[]")
+    assert proc.returncode == 0 and missing(scan) == [("NOT_OPENED", name, first[:7]) for name in ("all.zip!b.whl", *sorted(names))]
+
+
 def test_what_the_policy_skips_is_no_gap_in_the_history_either(scan):
     # The policy of the fake skips images and node_modules.
     for folder in ("node_modules", "libs"):

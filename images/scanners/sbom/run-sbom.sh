@@ -22,6 +22,7 @@ LOG_FILE="${ARTIFACTS_DIR}/logs/sbom.log"
 RESULT="${RESULTS_DIR}/tool-result.json"
 NOT_SCANNED_ROWS="${RESULTS_DIR}/.rows.jsonl"
 DETAILS="${RESULTS_DIR}/.syft.json"
+FILES="${RESULTS_DIR}/.files.json"
 START_TIME=$(date +%s)
 ERROR_CODE=NOT_SCANNED
 ENDING=""
@@ -44,7 +45,7 @@ report() {
         {schema_version: "1.0.0", tool: "sbom", target: $target,
          summary: {total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0}, findings: []}
         + (if $reason == "" then {} else {status: "error", reason: $reason} end)' > "${RESULT}" || return
-    rm -f -- "${NOT_SCANNED_ROWS}" "${DETAILS}"
+    rm -f -- "${NOT_SCANNED_ROWS}" "${DETAILS}" "${FILES}"
     SPT_REPORT=""
     emit-job-report \
         --tool sbom \
@@ -93,7 +94,7 @@ if ! mkdir -p "${SBOM_DIR}" "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
 fi
 # Never leave a list from an earlier run in place, in any format.
 rm -f -- "${SBOM_DIR}"/sbom.* "${RAW_DIR}"/sbom.* "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json" \
-    "${RESULTS_DIR}/not-scanned.jsonl" "${NOT_SCANNED_ROWS}" "${DETAILS}"
+    "${RESULTS_DIR}/not-scanned.jsonl" "${NOT_SCANNED_ROWS}" "${DETAILS}" "${FILES}"
 : > "${NOT_SCANNED_ROWS}"
 # A mistyped option must not look like a clean scan.
 if (( $# )); then
@@ -159,10 +160,22 @@ if [[ "${SBOM_FORMAT}" == cyclonedx-json ]]; then
     COMPONENTS=(--extra "component_count=${COUNT}")
 fi
 cp -- "${SBOM_FILE}" "${RAW_DIR}/${SBOM_FILE##*/}"
-log_step_end
-if ! unread syft "${LOG_FILE}" "${DETAILS_FROM}" "${FOLDER}" "${NOT_SCANNED_ROWS}" || ! collect_gaps "${RESULTS_DIR}"; then
+# All files, to see which archives it did not open. Not in the run above, because some formats would then list every file.
+# What it says goes to the log only if it fails: a warning would count twice.
+all_files() {
+    local said
+    said=$(SYFT_FILE_METADATA_SELECTION=all SYFT_FILE_METADATA_DIGESTS="" SYFT_SELECT_CATALOGERS="" syft "${TARGET_REPO}" --output "syft-json=${FILES}" \
+        --override-default-catalogers file-metadata-cataloger "${EXCLUDE_ARGS[@]}" 2>&1) || { tail -n 20 <<< "${said}" >> "${LOG_FILE}"; return 1; }
+}
+files_step() { printf 'looking for archives that were not opened'; }
+log_watch_start files_step
+if ! unread syft "${LOG_FILE}" "${DETAILS_FROM}" "${FOLDER}" "${NOT_SCANNED_ROWS}" || ! all_files \
+    || ! unread unopened "${FILES}" "${DETAILS_FROM}" "${FOLDER}" "${NOT_SCANNED_ROWS}" || ! collect_gaps "${RESULTS_DIR}"; then
     not_scanned "cannot tell what syft did not read (see logs/sbom.log)"
 fi
+log_watch_stop
+log_step_note ""
+log_step_end
 mapfile -t TOLD < <(gaps_of syft "${LOG_FILE}")
 if (( INCOMPLETE )); then
     report failure "${EXIT_INCOMPLETE}" "" "${TOLD[@]}" "${GAP_ARGS[@]}" "${COMPONENTS[@]}"

@@ -16,6 +16,11 @@ FAKE_SYFT = r"""#!/bin/sh
 echo "[0000]  INFO fake syft: $*"
 [ -z "${FAKE_SAID:-}" ] || echo "$FAKE_SAID"
 [ -z "${FAKE_STOP:-}" ] || kill -TERM "$PPID"
+if [ "$4" = --override-default-catalogers ]; then  # the list of all files
+    [ "$5" = file-metadata-cataloger ] && [ "$SYFT_FILE_METADATA_SELECTION$SYFT_SELECT_CATALOGERS" = all ] || exit 1
+    printf '%s' "${FAKE_FILES:-{\}}" > "${3#*=}"
+    exit
+fi
 [ "$FAKE_LIST" = none ] || printf '%s' "$FAKE_LIST" > "${3#*=}"
 [ "$4" != --output ] || printf '%s' "${FAKE_DETAILS:-{\}}" > "${5#*=}"
 [ -z "${FAKE_LOG:-}" ] || echo "$FAKE_LOG"
@@ -162,8 +167,19 @@ def test_what_syft_did_not_understand_is_named(sbom, tmp_path):
     assert "reason" not in job
     assert sorted(path.name for path in (sbom.out / "results/sbom").iterdir()) == ["not-scanned.jsonl", "raw", "tool-result.json"]
     # A list for which that is not known is not a whole one.
-    proc, job, _ = sbom(FAKE_DETAILS="cut")
-    assert proc.returncode == 20 and "cannot tell what syft did not read" in job["reason"]
+    for unknown in ("FAKE_DETAILS", "FAKE_FILES"):
+        proc, job, _ = sbom(**{unknown: "cut"})
+        assert proc.returncode == 20 and "cannot tell what syft did not read" in job["reason"]
+
+
+@pytest.mark.parametrize("form", ["cyclonedx-json", "syft-json"])
+def test_an_archive_that_syft_does_not_open_is_named(sbom, form):
+    files = [{"location": {"path": path}, "metadata": {"type": "RegularFile"}} for path in ("/lib/tool.whl", "/usr/pip.whl", "/main.c")]
+    found = json.dumps({"artifacts": [{"name": "a", "type": "rpm", "metadata": {"files": [{"path": "/usr/pip.whl"}]}}]})
+    proc, job, _ = sbom(SBOM_FORMAT=form, SYFT_SELECT_CATALOGERS="-file", FAKE_FILES=json.dumps({"files": files}), **{"FAKE_LIST" if form == "syft-json" else "FAKE_DETAILS": found})
+    assert proc.returncode == 0, proc.stderr
+    assert "Some archives were not opened" in proc.stderr and "lib/tool.whl" in proc.stderr
+    assert [(gap["code"], gap["at"]) for gap in job["gaps"]] == [("NOT_OPENED", ["lib/tool.whl"])]
 
 
 def test_a_report_that_cannot_be_written_is_told_to_the_program(sbom, tmp_path):

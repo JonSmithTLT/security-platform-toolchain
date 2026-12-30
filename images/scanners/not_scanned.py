@@ -5,6 +5,7 @@ Each command adds lines to ROWS, a file of JSON lines with `code`, `path`, `why`
     not_scanned.py paths TARGET ROWS [folders]                 what this user can't read. With `folders`, only folders
     not_scanned.py gitleaks LOG ROWS KNOWN [COPIES]            what gitleaks says that it skipped. Exit 1: another error
     not_scanned.py syft LOG REPORT TARGET ROWS                 what Syft says that it skipped or did not understand
+    not_scanned.py unopened FILES PACKAGES TARGET ROWS         archives that Syft did not open. FILES has all files, PACKAGES what it found
     not_scanned.py osv LOG TARGET ROWS                         the same for OSV Scanner
     not_scanned.py excluded TARGET ROWS                        what the list leaves out. Exit 3: everything
     not_scanned.py names PATH                                  exit 0 if the list leaves it out
@@ -32,6 +33,7 @@ MESSAGES = {
     "ARCHIVE_TOO_DEEP": "Archives inside archives, deeper than SECRETS_MAX_ARCHIVE_DEPTH",
     "FILE_NOT_READ": "Files or folders that the scanner could not read",
     "PACKAGES_NOT_READ": "Lockfiles, package lists or packages that the scanner could not read or understand. What they hold is missing",
+    "NOT_OPENED": "Archives and packages of a kind that this scan does not open. This alone does not change the exit code. Unpack them to scan what they hold",
     "LEFT_OUT": "Files and folders that the project's list leaves out on purpose",
 }
 SCANNED = re.compile(r"Scanned (.*) file and found (\d+) packages?$")
@@ -40,6 +42,9 @@ NAMED = 20  # places in a gap. The file has all.
 PLACES_SIZE = 10_000  # The gaps go through a command line, which has a limit.
 # Syft notes these for every program and archive. They are no package that it failed to read.
 NOT_PACKAGES = re.compile(r"^[^:]*(binary|executable|elf)[^:]*-cataloger: |archive not cataloged|no package identified", re.IGNORECASE)
+
+# Files that can hold packages and that Syft does not open, or a .zip only to look for .jar files.
+UNOPENED = re.compile(r"\.(tar(\.(gz|bz2?|xz|zst|lz4?|lzma|z|br))?|tgz|taz|tbz2?|txz|tlz|tzst|zip|7z|cpio|whl|egg|pyz|pex|gem|crate|nupkg|conda|apk|aar|vsix|xpi)$", re.IGNORECASE)
 
 
 @functools.lru_cache
@@ -318,6 +323,21 @@ def syft(log, report, target):
             yield row("PACKAGES_NOT_READ", file["location"]["path"].lstrip("/"), "Syft could not read or understand it")
 
 
+def unopened(files, packages, target, rows):
+    """Not those that belong to an installed package, or that have a row already."""
+    known = {json.loads(line)["path"] for line in Path(rows).read_text(encoding="utf-8").splitlines()}
+    for package in json.loads(Path(packages).read_text(encoding="utf-8")).get("artifacts") or []:
+        if package.get("type") in ("rpm", "deb", "apk"):  # The package itself is compared, with all that it brought.
+            known.update((file.get("path") or "").lstrip("/") for file in (package.get("metadata") or {}).get("files") or [])
+    found = [file["location"]["path"].lstrip("/") for file in json.loads(Path(files).read_text(encoding="utf-8")).get("files") or []
+             if (file.get("metadata") or {}).get("type") == "RegularFile"]
+    if not any(found) and os.path.isfile(target.removeprefix("file:")):
+        found = [os.path.basename(target)]  # A single file as the target has no path. If Syft opened it, the paths are those in it.
+    for path in found:
+        if UNOPENED.search(path) and path not in known:
+            yield row("NOT_OPENED", path, "Syft only looks for .jar files in it" if path.lower().endswith(".zip") else "Syft does not open this kind of file")
+
+
 def osv(log, target):
     more = False
     for line in Path(log).read_text(encoding="utf-8", errors="replace").split("\n"):
@@ -344,7 +364,10 @@ def within(path, target):
 def report(place, file):
     rows, lines = {}, [json.loads(line) for line in Path(place).read_text(encoding="utf-8").splitlines()]
     named = {item["path"] for item in lines if item["code"] == ASKED}
-    for item in lines:
+    here = {item["path"] for item in lines if item["code"] == "NOT_OPENED" and "commit" not in item}
+    for item in sorted(lines, key=lambda item: item["code"] == "NOT_OPENED"):  # Last, so that it hides nothing worse.
+        if item["code"] == "NOT_OPENED" and "commit" in item and item["path"] in here:
+            continue  # An older version of what the folder has.
         above = [item["path"][:mark.start()] for mark in re.finditer("[/!]" if archives() else "/", item["path"])]
         if item["code"] != ASKED and named.intersection([item["path"], *above]):
             continue  # A scanner can still have a word about what is left out.
@@ -383,6 +406,8 @@ def main(command, *given):
         return 1 if other else 0
     elif command == "syft":
         add(given[3], syft(*given[:3]))
+    elif command == "unopened":
+        add(given[3], list(unopened(*given)))
     elif command == "osv":
         add(given[2], osv(*given[:2]))
     else:
