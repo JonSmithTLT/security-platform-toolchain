@@ -2,7 +2,8 @@
 
 **Bottom line:** one command takes the Ghidra zip that you have and puts it into
 the SPT image that you have. It downloads nothing. It makes a new image next to
-the old one, tries it on a small program, and tells you what works.
+the old one, tries it on a small program and on your Ghidra Server, and tells you
+what works.
 
 ## Do it
 
@@ -23,6 +24,7 @@ ends like this:
   + Analyze a program
   + Export everything, with C code
   + Answer an agent's questions
+  + Sign in to your Ghidra Server ghidra.example. The account sees 4 repositories
   ! The MCP extension 7.1.0 in this image was made for Ghidra 12.2, not 12.1.4.
 ```
 
@@ -75,15 +77,21 @@ question above stayed `unknown`. It also read and exported programs of servers o
 
 ## Before you use it with a Ghidra Server
 
-The try-out does not touch your server. Take a Ghidra that can connect to it:
+Take a Ghidra that can connect to it:
 
 | Your server | Ghidra for the image |
 |---|---|
 | 12.1 or newer | None. The 12.2 that the image has connects to it |
 | 9.0 to 12.0.4 | 12.0.4, not the older version of the server. SPT needs 12.0 or newer for exports |
 
-Then check the new image with a read that changes nothing. With the
-[login that SPT keeps](ghidra-server.md#where-the-login-is-kept):
+If [SPT keeps a login](ghidra-server.md#where-the-login-is-kept) for your server, the command
+signs in once with the new image and lists the repositories, which changes nothing there. If
+that fails, it says why, and the new image stays. A server that is switched off is such a
+reason too. With `--without-server` it leaves the server alone. It tries only the login with
+the usual name, not one that you stored with `--name`, and only from Docker's usual network.
+If your server needs another one, the sign-in fails here although the login is right.
+
+To try it again later:
 
 ```bash
 docker run --rm --user "$(id -u):60999" -v "spt-ghidra-$(id -u):/run/spt:ro" \
@@ -103,13 +111,14 @@ that stopped halfway has to finish with the image that started it.
 | Exit code | Meaning |
 |---|---|
 | 0 | The image is there and every part works |
-| 3 | The image is there, and at least one part doesn't work. The output says which and why |
+| 3 | The image is there, and at least one part doesn't work or it can't sign in to your Ghidra Server. The output says which and why |
 | 1 | There is no new image. The one you have did not change |
 | 2 | The command has a word that SPT does not know |
-| 130 | You stopped it. Nothing is left behind |
+| 130 | You stopped it. Nothing is left behind, except the new image if it was ready. Then the output names it |
 
-`--json` prints [an answer](answers.md) for a program. A part that doesn't work is a gap, and `data` has
-`image`, `ghidra`, `parts` and `warnings`. `docker run --rm IMAGE doctor` shows
+`--json` prints [an answer](answers.md) for a program. A part that doesn't work is a gap, and so is
+a failed sign-in, `SERVER_SIGN_IN_FAILED`. `data` has `image`, `ghidra`, `parts`, `server` and
+`warnings`. `server` is `null` when none was tried, and else its `code` has the reason. `docker run --rm IMAGE doctor` shows
 later which Ghidra an image has, under `replaced`, with the same warnings.
 
 ## When it goes wrong

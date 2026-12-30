@@ -2,7 +2,8 @@
 """Put your own Ghidra into the SPT image: `spt replace-ghidra PACKAGE`. Nothing is downloaded.
 
 PACKAGE is a zip or tar of Ghidra, or its unpacked folder, also with plugins added. The result is a new image next to
-the one you have. It is tried on a small program, and what does not work is told, not hidden and not a reason to stop.
+the one you have. It is tried on a small program and, if SPT keeps a login, on your Ghidra Server. What does not work is
+told, not hidden and not a reason to stop.
 docs/tasks/ghidra-replace.md is the guide.
 """
 
@@ -21,8 +22,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands")]
+sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands"), str(ROOT / "mcp-servers")]
 import answer  # noqa: E402
+import ghidra_login  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
 READER = "registry.internal/security-platform/spt-ghidra-reader"
@@ -224,7 +226,59 @@ def make(image, package, without_plugins, temporary):
     return name, result, tried
 
 
-def show(result, tried, why_without):
+def why_not(code, ghidra):
+    """The reason for a person. When a login is set up, the advice about a version is only about the image's own Ghidra."""
+    if code == "SERVER_VERSION_UNSUPPORTED":
+        return f"Ghidra {ghidra} cannot connect to a server of this version." + (
+            "" if ghidra == "12.0.4" else " For an older server, put Ghidra 12.0.4 into the image: it connects to servers from 9.0 on.")
+    return ghidra_login.REASONS.get(code, "The sign-in failed.")
+
+
+def ask_server(before, image, ghidra):
+    """Sign in to the Ghidra Server with the login that SPT keeps, once, and change nothing. None when there is no login."""
+    volume = ghidra_login.storage()
+    if not ghidra_login.stored(volume):
+        return None
+    server = {"host": None, "port": None, "signed_in": False, "repositories": None, "code": None, "problem": None}
+    login = ghidra_login.before(before, volume)
+    try:
+        settings = json.loads(login["server.json"])
+        server |= {"host": settings["host"], "port": settings["port"]}
+    except (TypeError, ValueError, KeyError):
+        return server | {"code": "LOGIN_UNREADABLE", "problem": "SPT could not read the login that it keeps. "
+                         "Run mcp-servers/ghidra_login.py to give it again."}
+    with ui.Progress("Sign in to the server") as work:
+        work.text = f"{server['host']}, port {server['port']}"
+        try:
+            server |= {"signed_in": True, "repositories": len(ghidra_login.sign_in(image, volume, ghidra_login.owner(), "bridge"))}
+        except ghidra_login.Refused as exc:
+            server |= {"code": exc.code, "problem": why_not(exc.code, ghidra)}
+        except ghidra_login.Failure as exc:
+            server |= {"code": "READER_FAILED", "problem": str(exc)}
+        except BaseException:
+            # A second Ctrl+C can end the cleanup of the sign-in, and its container would go on.
+            deaf()
+            for container in docker("ps", "--all", "--quiet", "--filter", f"volume={volume}", "--filter", f"ancestor={image}",
+                                    "--filter", "name=spt-ghidra-check-").stdout.split():
+                docker("rm", "--force", container)
+            raise
+    work.result(server["signed_in"], server["code"] or "")
+    return server
+
+
+def show_server(server, skipped):
+    if server is None:
+        ui.note("dim", "Not tried: your Ghidra Server, " + ("as you asked." if skipped else "because SPT keeps no login for one."))
+        return
+    place = f"your Ghidra Server {server['host']}" if server["host"] else "your Ghidra Server"
+    if server["signed_in"]:
+        count = server["repositories"]
+        ui.note("good", f"Sign in to {place}. The account sees {count} repositor{'y' if count == 1 else 'ies'}")
+    else:
+        ui.note("bad", f"Sign in to {place}: {server['problem']} ({server['code']})")
+
+
+def show(result, tried, why_without, server, skipped):
     replaced = result["replaced"]
     ui.heading(f"Ghidra {result['ghidra']} is in a new image")
     official = replaced["official_release"]
@@ -236,13 +290,15 @@ def show(result, tried, why_without):
     print()
     for part in tried["parts"]:
         ui.note("good" if part["works"] else "bad", part["text"] + ("" if part["works"] else f": {part['problem']}"))
+    show_server(server, skipped)
     for warning in replaced["warnings"]:
         ui.note("warn", warning)
     for line in tried["plugin_errors"]:
         ui.note("warn", f"Ghidra says about a plugin: {line}")
     if replaced["left_out"]:
         ui.note("warn", f"Without the plugins {', '.join(plugin['name'] for plugin in replaced['left_out'])}, {why_without}.")
-    ui.note("dim", "Not tried: your Ghidra Server" + (", and what the plugins themselves do." if replaced["plugins"] else "."))
+    if replaced["plugins"]:
+        ui.note("dim", "Not tried: what the plugins themselves do.")
     if replaced["sha256"]:
         ui.note("dim", f"SHA-256 of the package:\n    {replaced['sha256']}")
 
@@ -268,10 +324,12 @@ def advise(name):
 def main():
     parser = answer.parser(prog="spt replace-ghidra", description=__doc__.split("\n\n")[0],
                            epilog="Exit code 0: everything works. 3: the image is there, but a part of it does not "
-                                  "work. 1: there is no new image. 130: you stopped it.")
+                                  "work or it cannot sign in to your Ghidra Server. 1: there is no new image. 130: you stopped it.")
     parser.add_argument("package", type=Path, help="zip or tar of Ghidra, or its unpacked folder")
     parser.add_argument("--image", default=USED, help="SPT image to start from (default: %(default)s)")
     parser.add_argument("--without-plugins", action="store_true", help="leave out plugins that were added to the package")
+    parser.add_argument("--without-server", action="store_true",
+                        help="do not sign in to your Ghidra Server with the login that SPT keeps")
     parser.add_argument("--json", action="store_true", help="print the result as JSON, and the progress on stderr")
     args = parser.parse_args()
     out = sys.stdout
@@ -305,16 +363,20 @@ def main():
         if docker("tag", built, wanted).returncode:
             raise Problem(f"Docker could not name the image {wanted}")
         name = wanted
-        show(result, tried, why_without)
+        server = None if args.without_server else ask_server(args.image, name, result["ghidra"])
+        good = good and (server is None or server["signed_in"])
+        show(result, tried, why_without, server, args.without_server)
         if earlier and earlier != number(name):
             ui.note("dim", f"An earlier image had this name. It is still there as {earlier}.")
         advise(name)
         if args.json:
             gaps = [answer.gap("PART_DOES_NOT_WORK", f"{part['text']}: {part['problem']}", at=[part["part"]])
                     for part in tried["parts"] if not part["works"]]
+            if server and not server["signed_in"]:
+                gaps.append(answer.gap("SERVER_SIGN_IN_FAILED", f"{server['problem']} ({server['code']})", at=["server"]))
             print(json.dumps(answer.found(SCHEMA, {
                 "image": name, "ghidra": result["ghidra"], **result["replaced"], "parts": tried["parts"],
-                "plugin_errors": tried["plugin_errors"]}, gaps=gaps)), file=out)
+                "server": server, "plugin_errors": tried["plugin_errors"]}, gaps=gaps)), file=out)
         return 0 if good else 3
     except (Problem, OSError) as exc:
         print()

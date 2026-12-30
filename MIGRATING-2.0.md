@@ -195,6 +195,9 @@ Server each time they signed in, to the same password. The programs on the serve
 A login of 2.0 can have the server's [address](docs/tasks/ghidra-server.md#a-name-that-only-your-machine-knows), which 1.0 does
 not know. If 1.0 then says `CONFIG_INVALID`, run its `ghidra_login.py` once.
 
+`spt replace-ghidra` now signs in to your Ghidra Server once with the new image, if SPT keeps a login. If that fails, the
+exit code is 3 and the new image stays. `--without-server` leaves the server alone, as 1.0 did.
+
 ## Building images
 
 This is only for people who build SPT's images themselves. The finished images are used as before.
