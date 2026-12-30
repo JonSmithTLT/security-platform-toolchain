@@ -31,7 +31,11 @@ class Machine:
     def build(self):
         """The images of the machine. They need nothing of the release, so they can be made before it is there."""
         arguments = shlex.split(os.environ.get("LIVED_IN_BUILD", ""))
-        for target in ("build", "office", "vm" if self.vm else "workplace"):
+        for target in ("harbour", "build", "office", "vm" if self.vm else "workplace"):
+            if target == "build":
+                # All others take the company's certificate from this one image. Docker can drop a stage from its cache at any time, and a stage
+                # that runs again makes another certificate, which would not fit an image from before.
+                arguments += ["--build-context", "harbour=docker-image://lived-in-harbour"]
             done = docker("build", *arguments, "--target", target, "--tag", f"lived-in-{target}", str(HERE / "machine"))
             if done.returncode:
                 sys.exit(done.stderr[-3000:])
