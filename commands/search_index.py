@@ -330,6 +330,18 @@ def doubted(path):
     return (why or "damaged") if file in ("", str(_file_of(path))) else None
 
 
+def _varints(data):
+    """The numbers in bytes that SQLite wrote: 7 bits of each byte, the first ones first, and 8 of a ninth."""
+    numbers, value, size = [], 0, 0
+    for byte in data:
+        size += 1
+        value = value << 8 | byte if size == 9 else value << 7 | byte & 127
+        if size == 9 or byte < 128:
+            numbers.append(value)
+            value = size = 0
+    return numbers
+
+
 def fault(path):
     """Read the whole index and return what is wrong with it, or None. This takes minutes for a large one."""
     db = None
@@ -344,8 +356,15 @@ def fault(path):
         if "words" in tables:
             # The check of SQLite 3.26 itself calls every table without content damaged, so this reads all of its terms instead.
             db.execute("CREATE VIRTUAL TABLE temp.terms USING fts5vocab(main, words, row)")
-            db.execute("SELECT sum(doc), sum(cnt) FROM temp.terms").fetchone()
-            if db.execute("SELECT count(*) FROM words_docsize").fetchone() != db.execute("SELECT count(*) FROM record").fetchone():
+            # In one transaction, because a server can write to the index meanwhile.
+            db.execute("BEGIN")
+            records, sizes, found, totals = db.execute(
+                "SELECT (SELECT count(*) FROM record), (SELECT count(*) FROM words_docsize), (SELECT sum(cnt) FROM temp.terms), "
+                "(SELECT block FROM words_data WHERE id = 1)").fetchone()
+            db.execute("COMMIT")
+            # FTS5 keeps how many records it has, and then how many words in each column.
+            totals = _varints(totals or b"")
+            if sizes != records or records and (totals[:1] != [records] or sum(totals[1:]) != (found or 0)):
                 return "The words of some records are missing"
         # SQLite does not know what a record says.
         for body, in db.execute("SELECT body FROM record") if "record" in tables else ():
@@ -582,8 +601,10 @@ def drop_unfinished(path, wanted=()):
         for program, name in rows:
             if name not in wanted:
                 with transaction(db):
-                    _own(db, program)
-                    _take_out(db, program, _Saver(db, program, True, _nothing))
+                    # Its import can have ended while this waited.
+                    if db.execute(f"SELECT 1 FROM program WHERE id = ? AND NOT {WHOLE}", (program,)).fetchone():
+                        _own(db, program)
+                        _take_out(db, program, _Saver(db, program, True, _nothing))
 
 
 def _nothing(done, **more):

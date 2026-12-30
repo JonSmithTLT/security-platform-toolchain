@@ -1,6 +1,7 @@
 """What the search server keeps over a restart, a crash and a damaged index, and who may use an index on a network drive."""
 
 import asyncio
+import contextlib
 import json
 import os
 import signal
@@ -568,3 +569,65 @@ def test_the_sample_of_a_program_does_not_read_all_of_its_functions(tmp_path):
     search_index.prepare(index)
     with sqlite3.connect(index) as db:
         assert "COVERING INDEX record_kind" in db.execute("EXPLAIN QUERY PLAN " + ask).fetchone()[3]
+
+
+def test_each_damaged_block_of_the_words_is_noticed(tmp_path):
+    index = tmp_path / "index.sqlite"
+    search_index.add(index, export(tmp_path / "one", [pump(number) for number in range(400)]))
+    search_index.add(index, export(tmp_path / "two", [pump(number) for number in range(30)], name="two"))
+    search_index.remove(index, "station@" + "a" * 12)
+    assert search_index.fault(index) is None
+    with sqlite3.connect(index) as db:
+        blocks = db.execute("SELECT id, block FROM words_data").fetchall()
+    assert {1, 10} < {number for number, _ in blocks}
+    for number, block in blocks:
+        for statement, values in (("DELETE FROM words_data WHERE id = ?", (number,)),
+                                  ("UPDATE words_data SET block = zeroblob(length(block)) WHERE id = ?", (number,))):
+            with contextlib.closing(sqlite3.connect(index)) as db, db:
+                db.execute(statement, values)
+            assert search_index.fault(index), (number, statement)
+            with contextlib.closing(sqlite3.connect(index)) as db, db:
+                db.execute("REPLACE INTO words_data (id, block) VALUES (?, ?)", (number, block))
+    assert search_index.fault(index) is None
+
+
+def test_the_numbers_of_the_word_index():
+    assert search_index._varints(bytes((5, 0x83, 0x10, 0))) == [5, 400, 0]
+    assert search_index._varints(b"\xff" * 9) == [2**64 - 1]
+
+
+def test_writes_beside_the_check_do_not_make_an_index_damaged(tmp_path):
+    index = tmp_path / "index.sqlite"
+    search_index.add(index, export(tmp_path / "one", [pump(number) for number in range(200)]))
+    code = f"import sys; sys.path.insert(0, {str(ROOT)!r}); from commands import search_index\nwhile True: print(search_index.fault({str(index)!r}), flush=True)"
+    with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) as check:
+        for size in range(1, 25):
+            search_index.add(index, export(tmp_path / f"e{size}", [pump(number) for number in range(size)], name=f"p{size}"))
+        check.terminate()
+        said = check.stdout.read().split("\n")[:-1]
+    assert said and set(said) == {"None"}
+
+
+def test_what_makes_searches_quick_may_fail(tmp_path, monkeypatch, capsys):
+    def full(_):
+        raise search_index.Problem("INDEX_FULL")
+    monkeypatch.setattr(search_index, "prepare", full)
+    search_jobs._prepare(tmp_path / "index.sqlite")
+    assert "INDEX_FULL" in capsys.readouterr().err
+
+
+def test_a_program_that_became_whole_meanwhile_is_not_dropped(tmp_path, monkeypatch):
+    index = tmp_path / "index.sqlite"
+    search_index.add(index, export(tmp_path / "one", [pump(1)]))
+    with sqlite3.connect(index) as db:
+        manifest = db.execute("SELECT manifest FROM program").fetchone()[0]
+        db.execute("UPDATE program SET manifest = ''")
+    real = search_index.transaction
+
+    def late(db):
+        with sqlite3.connect(index) as other:
+            other.execute("UPDATE program SET manifest = ?", (manifest,))
+        return real(db)
+    monkeypatch.setattr(search_index, "transaction", late)
+    search_index.drop_unfinished(index)
+    assert len(search_index.collections(index)) == 1

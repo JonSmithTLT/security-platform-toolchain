@@ -603,22 +603,35 @@ def made_again(index):
         return None
 
 
+def _prepare(index):
+    """Make searches quick in an index from before. They work without it, so a failure stops nothing."""
+    try:
+        search_index.prepare(index)
+    except Problem as exc:
+        server_state.log("warn", f"The index could not get what makes some searches quick: {exc.code}. The next start tries it again.", "failure")
+
+
 def watch(index, root, pause=PAUSE, projects=None, documents=None, parent=None):
     """Index what appears in the folders, for as long as the process that started this one lives."""
     # The parent can be gone before this line, so it gives its number.
     parent = parent or os.getppid()
     if index_owner.shared(Path(index).parent):
         search_index.hold(index)
+    # SQLite sorts large things in files. In the container /tmp is small, and the drive of the index has room.
+    os.environ["SQLITE_TMPDIR"] = str(Path(index).parent)
     # These were true for the process before.
     for name in ("looked", "missing"):
         Path(index).with_name(name).unlink(missing_ok=True)
     # A job that a stop cut off waits again. Only the one that really runs may then be blamed for a crash.
     cut_off(index)
+    prepared = False
     while os.getppid() == parent:
         try:
             examine(index)
             settle(index)
-            search_index.prepare(index)
+            if not prepared:
+                _prepare(index)
+                prepared = True
             lost = []
             try:
                 lost += look(index, projects, documents)

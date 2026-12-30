@@ -225,6 +225,7 @@ class Guard:
 
     def _end(self, wait=0):
         """End this server. The other machine needs up to one beat to see a mark that came too late for this one."""
+        self.state = "theirs"         # No new question from here on: one can write to the index.
         self.on_end()
         time.sleep(wait)
         os._exit(1)
