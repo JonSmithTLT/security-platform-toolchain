@@ -149,6 +149,7 @@ CREATE INDEX record_name ON record (folded, program, kind);
 CREATE INDEX record_address ON record (address);
 CREATE INDEX record_digest ON record (digest);
 CREATE INDEX record_facts ON record (id, program, kind, address, file);
+CREATE INDEX record_kind ON record (program, kind, digest);
 CREATE TABLE span (record INTEGER NOT NULL, first TEXT NOT NULL, last TEXT NOT NULL);
 CREATE INDEX span_record ON span (record);
 CREATE INDEX span_first ON span (first, last, record);
@@ -379,6 +380,9 @@ _holding = threading.Lock()
 
 # To rank its hits, a search needs these of each one. In the table they lie beside the text, so a common word would read gigabytes.
 FACTS = "CREATE INDEX IF NOT EXISTS record_facts ON record (id, program, kind, address, file)"
+# Whether a program belongs to a repository is judged by a sample of its records, the first ones by digest. Without this, picking 400
+# functions reads every function.
+SAMPLE = "CREATE INDEX IF NOT EXISTS record_kind ON record (program, kind, digest)"
 
 
 def _with_records(db):
@@ -393,6 +397,7 @@ def prepare(path):
     """Give an index from before what makes a search quick. That takes minutes for a large one, and searches go on meanwhile."""
     with opened(path, write=True) as db:
         db.execute(FACTS)
+        db.execute(SAMPLE)
 
 
 def warm(path):

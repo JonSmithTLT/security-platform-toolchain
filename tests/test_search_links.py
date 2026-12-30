@@ -292,7 +292,7 @@ def test_an_index_of_the_first_version_keeps_programs_without_an_export(world, t
     search_index.add(index, world.exports / "station")
     with search_index.sqlite3.connect(index) as db:
         # What the first version wrote.
-        for statement in ("DROP TABLE term", "DROP TABLE file", "DROP INDEX record_file", "ALTER TABLE record DROP COLUMN file",
+        for statement in ("DROP TABLE term", "DROP TABLE file", "DROP INDEX record_file", "DROP INDEX record_facts", "ALTER TABLE record DROP COLUMN file",
                           "ALTER TABLE program DROP COLUMN type", "PRAGMA user_version = 1"):
             db.execute(statement)
         (details,), = db.execute("SELECT details FROM program")

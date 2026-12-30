@@ -453,9 +453,7 @@ def test_a_server_that_waits_or_recovers_leaves_the_note_right(tmp_path):
     run.begin()
     run.hangs([("search", 50, "x")])
     run.hangs([])         # The drive answers again.
-    until = time.monotonic() + 5
-    while "hangs" in json.loads(note.read_text()) and time.monotonic() < until:
-        time.sleep(0.01)
+    run._writer.join(5)
     assert "hangs" not in json.loads(note.read_text())
     run.ended()
     assert not note.exists()
@@ -556,3 +554,17 @@ def test_ranking_does_not_read_the_text_of_each_hit(tmp_path, half):
     search_index.prepare(index)
     with sqlite3.connect(index) as db:
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name = 'record_facts'").fetchone()
+
+
+def test_the_sample_of_a_program_does_not_read_all_of_its_functions(tmp_path):
+    index = tmp_path / "index.sqlite"
+    search_index.add(index, export(tmp_path / "one", [pump(number) for number in range(20)]))
+    ask = "SELECT id FROM record WHERE program = 1 AND kind = 'function' ORDER BY digest LIMIT 4"
+    with sqlite3.connect(index) as db:
+        first = db.execute(ask).fetchall()
+        assert len(first) == 4 and "COVERING INDEX record_kind" in db.execute("EXPLAIN QUERY PLAN " + ask).fetchone()[3]
+        db.execute("DROP INDEX record_kind")
+        assert db.execute(ask).fetchall() == first
+    search_index.prepare(index)
+    with sqlite3.connect(index) as db:
+        assert "COVERING INDEX record_kind" in db.execute("EXPLAIN QUERY PLAN " + ask).fetchone()[3]
