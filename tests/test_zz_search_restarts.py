@@ -396,19 +396,39 @@ def test_a_second_import_of_the_same_program_takes_over_and_the_first_one_ends(t
         if done == 500 and not begun:
             begun.append(True)
             search_index._Saver.look = lambda self: None     # The other one takes its place here, and this one goes on after it.
-            code = f"import sys; sys.path.insert(0, {str(ROOT)!r}); from commands import search_index; from pathlib import Path; search_index.add(Path({str(index)!r}), Path({str(second)!r}))"
+            code = f"""
+import sys, time
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+from commands import search_index
+here, check = Path({str(tmp_path)!r}), search_index._checked
+def checked(*asked):
+    (here / "half").touch()
+    until = time.monotonic() + 60
+    while not (here / "ended").exists() and time.monotonic() < until:
+        time.sleep(0.01)
+    return check(*asked)
+search_index._checked = checked
+search_index.add(Path({str(index)!r}), Path({str(second)!r}))"""
             thread = threading.Thread(target=lambda: result.append(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)))
-            monkeypatch.undo()
-            monkeypatch.setattr(search_index, "YIELD_SECONDS", 2)
-            monkeypatch.setattr(search_index, "SAVE_SECONDS", 0)
-            thread.start()
             begun.append(thread)
-    look = search_index._Saver.look
+            thread.start()
+
+    def checked(*asked):
+        """The first one lets go of the index here. However slowly the other one starts, it gets its turn."""
+        until = time.monotonic() + 60
+        while not (tmp_path / "half").exists() and time.monotonic() < until:
+            time.sleep(0.01)
+        return check(*asked)
+
+    check, look = search_index._checked, search_index._Saver.look
+    monkeypatch.setattr(search_index, "_checked", checked)
     try:
         with pytest.raises(search_index.Problem) as problem:
             search_index.add(index, first, progress)
     finally:
         search_index._Saver.look = look
+        (tmp_path / "ended").touch()
     begun[1].join()
     assert problem.value.code == "SOURCE_CHANGED" and result[0].returncode == 0, result[0].stderr
     assert "goes on in the place" in search_index.MESSAGES["SOURCE_CHANGED"]
