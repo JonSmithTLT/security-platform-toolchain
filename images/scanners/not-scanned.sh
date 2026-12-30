@@ -8,7 +8,7 @@ readonly EXIT_INCOMPLETE=30
 NOT_SCANNED_ROWS=""
 GAPS='[]'
 GAP_ARGS=()
-INCOMPLETE=0  # whether something is missing that the user did not leave out
+INCOMPLETE=0  # whether something is missing, other than what the user left out and the kinds of files that no scan opens
 EXCLUDE_ARGS=()
 
 # The rows of not_scanned.py. -I: do not import from the scanned folder, which can be the current one.
@@ -73,8 +73,13 @@ collect_gaps() {
     GAPS=$(unread report "${NOT_SCANNED_ROWS}" "${list}") && [[ "${GAPS}" == \[* ]] || { GAPS='[]'; return 1; }
     [[ "${GAPS}" != '[]' ]] || return 0
     GAP_ARGS=(--gaps "${GAPS}" --extra "not_scanned_count=$(wc -l < "${list}")")
-    ! jq -e 'any(.[]; .code != "LEFT_OUT")' <<< "${GAPS}" > /dev/null || { INCOMPLETE=1 level=warn; }
-    if (( INCOMPLETE )); then words="Not everything was scanned. The rest was. ${list} names all"; else words="Your list left something out. ${list} names all"; fi
+    # A healthy archive that this scan never opens is named, but it is not a fault that someone could repair.
+    ! jq -e 'any(.[]; .code | IN("LEFT_OUT", "NOT_OPENED") | not)' <<< "${GAPS}" > /dev/null || INCOMPLETE=1
+    ! jq -e 'any(.[]; .code != "LEFT_OUT")' <<< "${GAPS}" > /dev/null || level=warn
+    if (( INCOMPLETE )); then words="Not everything was scanned. The rest was."
+    elif [[ "${level}" == warn ]]; then words="Some archives were not opened, because this scan does not read their kind."
+    else words="Your list left something out."; fi
+    words+=" ${list} names all"
     local SPT_STEPS=  # The screen has its own list.
     # Also into the log, where a command has its own function for that.
     if declare -F say > /dev/null; then words_of() { say "$@"; }; else words_of() { "log_$1" "$2"; }; fi

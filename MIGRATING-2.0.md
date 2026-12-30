@@ -62,7 +62,7 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | Findings ignored, packages not compared and folders left out by a scan | Only counts or a log line | Also in `gaps` |
 | `gaps` and `reason` in the report of a scan with exit code 30 | `gaps` at the top, and `reason` | `gaps`, where also `at` names the first places, and `status` `partial`. `error` is null |
 | A file `.spt-scan-exclude` in the scanned folder | Not read | The [list of what to leave out](images/scanners/README.md#leave-files-out-on-purpose), for all four scans. The gap `LEFT_OUT` names it |
-| Warnings of Grype and Syft, settings that they find in the target, and archives that nobody opened | Only in the log | In `gaps`: `TOOL_WARNED`, `SETTINGS_IN_TARGET` and `ARCHIVES_NOT_OPENED` |
+| Warnings of Grype and Syft, settings that they find in the target, and archives that nobody opened | Only in the log | In `gaps`: `TOOL_WARNED`, `SETTINGS_IN_TARGET`, `ARCHIVES_NOT_OPENED` and `NOT_OPENED` |
 | Standard output of a scan, if it is no terminal | The table of Grype or Syft | The same answer as one line. The table is on standard error and in the log |
 | Standard output of `file_jobs.py` | `status`, `result`, `error` | The seven keys. The paths in `result` or `error` are in `data.files`, and those of `list` and `check` in `data` |
 | `spt status --json` and the other install commands, and the receipt of `file_job_pack.py` | `status`, `result`, `error` | The seven keys. What was in `result` is in `data`. `status` is `empty` if nothing is installed or offered |

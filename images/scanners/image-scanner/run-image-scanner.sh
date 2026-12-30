@@ -342,11 +342,13 @@ unread_packages() (
     [[ -z "${GRYPE_SEARCH_INDEXED_ARCHIVES:-}" ]] || export SYFT_PACKAGE_SEARCH_INDEXED_ARCHIVES="${GRYPE_SEARCH_INDEXED_ARCHIVES}"
     [[ -z "${GRYPE_SEARCH_UNINDEXED_ARCHIVES:-}" ]] || export SYFT_PACKAGE_SEARCH_UNINDEXED_ARCHIVES="${GRYPE_SEARCH_UNINDEXED_ARCHIVES}"
     [[ -z "${GRYPE_DEFAULT_IMAGE_PULL_SOURCE:-}" ]] || export SYFT_SOURCE_IMAGE_DEFAULT_PULL_SOURCE="${GRYPE_DEFAULT_IMAGE_PULL_SOURCE}"
-    export SYFT_CHECK_FOR_APP_UPDATE=false
+    # All files, to see which archives it did not open.
+    export SYFT_CHECK_FOR_APP_UPDATE=false SYFT_FILE_METADATA_SELECTION=all SYFT_FILE_METADATA_DIGESTS=""
     mkdir "${SYFT_WORK}" && printf '{}\n' > "${SYFT_WORK}/config.yaml" || exit 1
     syft "${IMAGE_SCAN_TARGET}" --config "${SYFT_WORK}/config.yaml" --output "syft-json=${SYFT_WORK}/files.json" "${EXCLUDE_ARGS[@]}" \
         > "${SYFT_WORK}/log" 2>&1 || exit 1
-    unread syft "${SYFT_WORK}/log" "${SYFT_WORK}/files.json" "${FOLDER}" "${NOT_SCANNED_ROWS}"
+    unread syft "${SYFT_WORK}/log" "${SYFT_WORK}/files.json" "${FOLDER}" "${NOT_SCANNED_ROWS}" || exit 1
+    unread unopened "${SYFT_WORK}/files.json" "${SYFT_WORK}/files.json" "${FOLDER}" "${NOT_SCANNED_ROWS}"
 )
 syft_step() { printf 'looking for package files that could not be read'; }
 SYFT_FAILED=""

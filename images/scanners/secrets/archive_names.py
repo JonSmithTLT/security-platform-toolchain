@@ -41,6 +41,8 @@ import not_scanned  # noqa: E402 - Python -I does not look beside this file
 # gitleaks looks for .lz and .mz at the end only.
 NAME = re.compile(r"\.(7z|br|bz2|gz|lz4|rar|s2|sz|tar|xz|zip|zst|zz|(?:lz|mz)$)", re.IGNORECASE)
 ENDING = re.compile(rf"(?:{NAME.pattern})$", re.IGNORECASE)
+# Archives that gitleaks does not open, because it does not know the ending.
+UNOPENED = re.compile(r"\.(tgz|taz|tbz2?|txz|tlz|tzst|cpio|jar|war|ear|hpi|jpi|whl|egg|pyz|pex|gem|crate|nupkg|conda|apk|aar|vsix|xpi)$", re.IGNORECASE)
 MAGIC = (
     (b"PK\3\4", "zip"), (b"PK\5\6", "zip"), (b"\x1f\x8b", "gz"), (b"BZh", "bz2"), (b"\xfd7zXZ\0", "xz"),
     (b"\x28\xb5\x2f\xfd", "zst"), (b"\x04\x22\x4d\x18", "lz4"), (b"LZIP", "lz"), (b"7z\xbc\xaf\x27\x1c", "7z"),
@@ -76,6 +78,11 @@ def is_text(start):
     return start.startswith((b"\xff\xfe", b"\xfe\xff")) or not re.search(rb"[\0-\x08\x0e-\x1a\x1c-\x1f]", start)
 
 
+def only_text(start):
+    """Whether a file is nothing but text. If it goes on after START, nobody knows: a .jar can have a long script in front."""
+    return len(start) < START and is_text(start)
+
+
 def holds_tar(start, stream):
     """Whether a compressed file is a tar file. STREAM is at its start. gitleaks looks into one only if its name says so."""
     opener = {"gz": gzip.open, "bz2": bz2.open, "xz": lzma.open}.get(content_type(start, set()))
@@ -105,6 +112,9 @@ def stops_at(name, start, tar):
     if not start and endings(name) <= {"tar", "zst"}:
         return False
     return fitting_name(name, start, tar) is not None
+
+
+UNREADABLE = (OSError, EOFError, RuntimeError, ValueError, NotImplementedError, zipfile.BadZipFile, zlib.error, lzma.LZMAError)
 
 
 class NoRoom(OSError):
@@ -234,7 +244,7 @@ class Report:
             (work / name).mkdir(parents=True)
         self.files = {name: (work / name).open("w", encoding="utf-8", errors="surrogateescape")
                       for name in ("copied.jsonl", "copied.txt", "archives.jsonl", "known.txt", "left.jsonl", "outer.txt", "probes.jsonl")}
-        self.excluded, self.left = not_scanned.left_out, set()
+        self.excluded, self.left, self.closed = not_scanned.left_out, set(), set()
 
     def copy(self, path, name):
         place = Path(str(self.copies), os.path.dirname(path), name)
@@ -266,6 +276,20 @@ class Report:
             row = not_scanned.row(not_scanned.ASKED, path, f"{not_scanned.by(line)}. Only the git history has it", commit[:7])
             print(json.dumps(row), file=self.files["left.jsonl"])
         self.left.add(path)
+
+    def unopened(self, parts, commit=""):
+        """Name it once, however many versions the history has. not_scanned.py drops it if the folder has it too."""
+        if tuple(parts) not in self.closed:
+            self.missing("NOT_OPENED", parts, "Gitleaks does not open a file with this ending", commit)
+        self.closed.add(tuple(parts))
+
+    @staticmethod
+    def text_in(opened):
+        try:
+            with opened() as stream:
+                return only_text(stream.read(START))
+        except UNREADABLE:
+            return False
 
     def known(self, parts, commit=""):
         print(f"{commit[:7]}\t{'!'.join(parts)}", end="\0", file=self.files["known.txt"])
@@ -315,6 +339,8 @@ class Report:
                     continue
                 named, start, tar = endings(base), b"", False
                 if not named:
+                    if opened and UNOPENED.search(base) and not (not password and self.text_in(opened)):
+                        self.unopened(inside, commit)
                     continue
                 if opened and not password:
                     try:
@@ -322,7 +348,7 @@ class Report:
                             start = stream.read(START)
                         with opened() as stream:
                             tar = holds_tar(start, stream)
-                    except (OSError, EOFError, RuntimeError, ValueError, NotImplementedError, zipfile.BadZipFile, zlib.error, lzma.LZMAError):
+                    except UNREADABLE:
                         pass  # gitleaks can't read it either
                 if stops_at(base, start, tar):
                     # gitleaks goes on after a file that it can't decompress, but not after one that it can't unpack.
@@ -379,19 +405,21 @@ def files(report):
             folders.remove(".git")
         for name in names:
             path = os.path.join(folder, name)
-            if endings(name) and not report.excluded(os.path.relpath(path, report.target)) and not os.path.islink(path) and os.path.isfile(path) and os.path.getsize(path):
+            if (endings(name) or UNOPENED.search(name)) and not report.excluded(os.path.relpath(path, report.target)) and not os.path.islink(path) and os.path.isfile(path) and os.path.getsize(path):
                 try:
                     handle = open(path, "rb")  # noqa: SIM115 - closed below
                 except OSError:
                     continue  # not_scanned.py names these
                 with handle:
+                    if not endings(name):
+                        if not only_text(handle.read(START)):
+                            report.unopened([os.path.relpath(path, report.target)])
+                        continue
                     report.look(os.path.relpath(path, report.target), handle)
 
 
 def history(report):
     """The archives in all commits, each once. A text file with such a name is no archive for gitleaks here."""
-    if not report.depth and not not_scanned.excludes():
-        return
     git = ["git", "-C", str(report.target)]
     # The commits and changes that gitleaks reads, see --log-opts in run-secrets.sh. A renamed file has its old content.
     log = [*git, "log", "--full-history", "--all", "--diff-filter=uxdb", "--no-renames", "--no-show-signature", "--no-ext-diff",
@@ -404,6 +432,14 @@ def history(report):
                 blob = ""
                 if report.excluded(path):
                     report.left_out(path, commit)
+                elif regular and UNOPENED.search(path) and not endings(os.path.basename(path)):
+                    if (path,) not in report.closed and item not in seen:
+                        seen.add(item)
+                        with subprocess.Popen([*git, "cat-file", "blob", item[0]], stdout=subprocess.PIPE) as blob_of:
+                            start = blob_of.stdout.read(START)
+                        # git ends early, because nobody reads the rest. Without a word from it, name the file.
+                        if not start and blob_of.returncode or not only_text(start):
+                            report.unopened([path], commit)
                 elif report.depth and regular and endings(os.path.basename(path)) and item not in seen:
                     seen.add(item)
                     print(path, end="\0", file=report.files["outer.txt"])
