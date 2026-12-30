@@ -909,9 +909,13 @@ def test_the_trial_of_an_index_sees_a_drive_that_works_and_one_that_does_not(tmp
             path.unlink()
         return done.returncode, done.stderr
     assert tried(first_run.INDEX_TRIAL) == (0, "")
-    # Without the lock and the undoing, the change that was cut off stays.
-    broken = first_run.INDEX_TRIAL.replace("    os.kill(", '    db.execute("COMMIT")\n    os.kill(')
-    assert broken != first_run.INDEX_TRIAL and tried(broken) == (1, "A change that was cut off damaged the file\n")
+    # A drive that takes a lock and forgets it, one that keeps the lock of a process that is gone, and one that loses a file.
+    for before, after, said in (
+            ('    print("written"', '    db.execute("COMMIT")\n    print("written"', "Locks do nothing there, so two processes write at once\n"),
+            ("other.kill()\nother.wait()\n", 'db.execute("PRAGMA busy_timeout = 100")\n', "The lock of a process that was killed stays there\n"),
+            ("other.wait()\n", 'other.wait()\ndb.execute("DELETE FROM t WHERE x = 7")\n', "A change that was cut off damaged the file\n")):
+        broken = first_run.INDEX_TRIAL.replace(before, after)
+        assert broken != first_run.INDEX_TRIAL and tried(broken) == (1, said)
 
 
 @pytest.mark.parametrize("place, stays", [("disk/new", True), ("other", False)])

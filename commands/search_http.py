@@ -458,16 +458,26 @@ class Indexer:
                          "--exports", str(exports), "--watch", str(os.getpid())]
         for name, folder in (("--projects", projects), ("--documents", documents)):
             self._command += [name, str(folder)] if folder is not None else []
-        self._child = None
+        self._child, self._stopped = None, False
         self._sign, self._moved = None, time.monotonic()
         threading.Thread(target=self._keep, daemon=True).start()
         threading.Thread(target=self._look_after, daemon=True).start()
 
+    def stop(self):
+        """End it at once. It loses nothing that was saved."""
+        self._stopped = True
+        if self._child is not None:
+            self._child.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self._child.wait(3)
+
     def _keep(self):
-        while True:
+        while not self._stopped:
             try:
                 self._child = subprocess.Popen(self._command)
                 self._child.wait()
+                if self._stopped:
+                    return
                 server_state.log("error", "The indexing process ended. Starting it again.", "indexer")
                 search_jobs.cut_off(self._index, crashed=True)
             except (OSError, Problem) as exc:   # Such as too little memory for a moment.
@@ -540,14 +550,21 @@ def main(argv=None):
             if guard:
                 search_index.warm(args.index)
 
+        def begin_apart():
+            try:
+                begin()
+            except BaseException as exc:
+                server_state.log("error", f"The server cannot start: {exc.code if isinstance(exc, Problem) else server_state.failure(exc)}. It tries again.", "failure")
+                os._exit(1)     # As without a network drive: Docker starts it again.
+
         if guard:
-            threading.Thread(target=begin, daemon=True).start()
+            threading.Thread(target=begin_apart, daemon=True).start()
         else:
             begin()
         service = Service(args.index, exports, lambda: indexer is not None and indexer.running(), args.projects, args.documents,
                           lambda: indexer is not None and indexer.frozen(), run, guard)
         state = server_state.State("spt-search", details=service.details)
-        state.stopping += [run.ended, *([guard.leave] if guard else [])]
+        state.stopping += [run.ended, *([lambda: indexer is not None and indexer.stop(), guard.leave] if guard else [])]
         mcp_http.run(build(service, state), state=state, routes=service.routes(), token_file=args.token_file, port=args.port,
                      healthy=service.queue.healthy)
     except (OSError, ValueError, Problem) as exc:

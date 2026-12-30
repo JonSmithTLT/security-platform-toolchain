@@ -118,7 +118,7 @@ class Queue:
         self._waiting = 0
         self._ending = asyncio.Event()
         self._again = None      # the next look, while there are calls that hang
-        self.on_end = lambda hangs: None        # gets the calls that hang when this server has to end
+        self.on_end = lambda hangs: None        # gets the calls that hang when this server has to end, and none when it can go on after all
 
     async def _turn(self, seconds):
         """Wait for a slot. Raise Busy after so many seconds, and Restarting when the server is about to end."""
@@ -139,16 +139,18 @@ class Queue:
         if not got:
             raise Restarting if self._ending.is_set() else Busy
 
+    def _not_again(self, question):
+        for call in self._calls:
+            if question is not None and call.lost and call.question == question:
+                raise GivenUp(time.monotonic() - call.began, moving=not call.quiet(), again=True)
+
     async def run(self, function, *args, question=None):
         """Run function(*args) when it is its turn. `question` stands for what is asked: while one hangs, the same one is
         not started again."""
         work = server_state.CURRENT.get()
         if self._ending.is_set():
             raise Restarting
-        if question is not None:
-            for call in self._calls:
-                if call.lost and call.question == question:
-                    raise GivenUp(time.monotonic() - call.began, moving=not call.quiet(), again=True)
+        self._not_again(question)
         if self._slots.locked():
             server_state.step(f"Waiting for its turn, because {self._workers} call{'s' * (self._workers != 1)} can run at a time and "
                               f"{self._waiting} wait{'s' * (self._waiting == 1)} before it")
@@ -161,6 +163,11 @@ class Queue:
         if gone is not None and gone.is_set():
             self._slots.release()
             raise Busy
+        try:
+            self._not_again(question)       # The same one can have been given up while this one waited.
+        except GivenUp:
+            self._slots.release()
+            raise
         if work is not None:
             work.running()
             work.at("Working on it")
@@ -217,7 +224,9 @@ class Queue:
     def _look(self):
         """See whether the server can go on, as long as there are calls that hang."""
         if self.healthy():
-            self._ending.clear()
+            if self._ending.is_set():
+                self._ending.clear()
+                self.on_end([])
         elif not self._ending.is_set():
             self._ending.set()
             self.on_end(self.hangs())

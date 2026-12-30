@@ -583,13 +583,13 @@ def examine(index):
         return
     began = time.monotonic()
     server_state.log("warn", "The index is checked, because " + ("the machine stopped suddenly." if why == "stopped" else "an answer found it damaged."), "index_check")
-    if why != "record" and search_index.whole(index):
+    if search_index.whole(index):
         server_state.log("info", f"The index is whole. The check took {server_state.seconds_text(time.monotonic() - began)}.", "index_check")
     else:
-        server_state.log("error", "The index is damaged. A new one is made now from the exports, repositories and documents. The old one stays beside it as "
-                                  "damaged-index.sqlite until you delete it. Programs whose export is gone are only in that one.", "index_damaged")
         Path(index).with_name("looked").unlink(missing_ok=True)
-        search_index.put_away(index)
+        name = search_index.put_away(index)
+        server_state.log("error", "The index is damaged. A new one is made now from the exports, repositories and documents. The old one stays beside it as "
+                                  f"{name} until you delete it. Programs whose export is gone are only in that one.", "index_damaged")
         settle(index)       # The new one has another identity, so the list of imports begins again too.
         Path(index).with_name("made-again").write_text(_now(), encoding="ascii")
     Path(index).with_name(search_index.DOUBTED).unlink(missing_ok=True)

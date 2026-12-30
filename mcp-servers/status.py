@@ -238,7 +238,7 @@ def facts(name, health):
             if job.get("moved_seconds_ago", 0) >= QUIET:
                 text += f", and has said nothing for {span(job['moved_seconds_ago'])}"
             if cut := job.get("interrupted"):
-                text += f". A restart cut it off {cut['times']} {'time' if cut['times'] == 1 else 'times'}, the last one at {cut['last']}, and it went on from what was saved"
+                text += f". A restart cut it off {cut['times']} {'time' if cut['times'] == 1 else 'times'}, the last one at {cut['last']}"
             yield text
         if last := more.get("last_restart"):
             yield f"It was started again at {last['at']}, because {last['reason']}"

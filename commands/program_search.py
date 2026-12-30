@@ -15,7 +15,7 @@ INDEX = Path.home() / ".local/share/spt-search/index.sqlite"
 COLLECTIONS, SEARCH, EVIDENCE, JOB, CHANGE = (
     "spt.collections/1", "spt.search/1", "spt.evidence/1", "spt.import-job/1", "spt.index-change/1")
 # What helps after an error. Everything else needs another question or a person.
-SAME = {"STILL_WORKING", "SERVER_RESTARTING", "INDEX_DAMAGED", "INDEX_IN_USE", "SEARCH_BUSY", "INDEX_UPGRADING", "INDEX_BUSY", "EXPORT_INCOMPLETE", "EXPORT_BUSY"}
+SAME = {"STARTING", "STILL_WORKING", "SERVER_RESTARTING", "INDEX_DAMAGED", "INDEX_IN_USE", "SEARCH_BUSY", "INDEX_UPGRADING", "INDEX_BUSY", "EXPORT_INCOMPLETE", "EXPORT_BUSY"}
 RESTART = {"INVALID_CURSOR", "INDEX_CHANGED", "EVIDENCE_UNKNOWN"}
 # Reasons that say that a record itself can stop early, so that also its instructions, calls and strings do.
 CUT = {"after_exception", "after_no_return", "lost_jump", "cut_short", "cut_after_call", "listing_cut", "part_cut",
@@ -79,7 +79,7 @@ def lacks(known, collections):
     if known.get("cut"):
         gaps.append(answer.gap("TOO_MANY_FOLDERS", "The folder for exports has more folders than are looked at, so exports can be missing. Move "
                                                    "what is no export somewhere else."))
-    add("NOT_INDEXED_YET", "These still wait for the index, so nothing in this answer is from them" + (
+    add("NOT_INDEXED_YET", "These still wait for the index. An answer has nothing of what is new in them, and of an older state only what the index had before" + (
         f". Being read now is {known['running']}" if known.get("running") else "") + ". Ask again in a while.", known.get("waiting"))
     add("IMPORT_FAILED", "These could not be imported. collection_status and program_search status say why.", known.get("broken"))
     add("EXPORT_REFUSED", "These exports were not used, because the index has more of the program or they have nothing to search. "

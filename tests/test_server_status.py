@@ -88,7 +88,7 @@ def test_it_says_what_each_server_does(servers):
     assert "Signed in to the Ghidra Server, which last answered 12 s ago" in text
     assert ". The first look through all folders is not finished, 2 waiting, 1 FAILED" in text
     assert ("Indexing fw@1: Reading the records, 50 of 200 (25%). It runs since 2026-12-24T00:00:00Z, and has said nothing for 2 min. A restart cut it off 1 time, "
-            "the last one at 2026-12-23T00:00:00Z, and it went on from what was saved") in text
+            "the last one at 2026-12-23T00:00:00Z") in text
     assert "It was started again at 2026-12-23T00:00:00Z, because 5 calls of search did not end" in text
     # The name of a program comes from somebody else.
     assert "Open: Weather/v1/a?[31m?forged, revision 4" in text and "\x1b" not in text

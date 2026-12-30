@@ -80,12 +80,13 @@ class Run:
     """This run of the server. `restarted` says after begin() how the one before ended, or is None if that stopped as it should."""
 
     def __init__(self, folder):
-        self._file, self._began, self._note = Path(folder) / "last-run.json", time.monotonic(), None
+        self._file, self._began, self._note = Path(folder) / "last-run.json", time.monotonic(), []      # the calls that hang
+        self._mine, self._writer = False, None
         self.restarted, self._hung, self.other_boot = None, (), False
 
     def begin(self):
         """Read how the run before this one ended, and note that this one runs. The folder must be this server's."""
-        before = _read(self._file)
+        before, self._mine = _read(self._file), True
         if before is not None:
             hangs = [row for row in before.get("hangs") or () if isinstance(row, dict)]
             self.other_boot = before.get("boot") != boot()
@@ -104,14 +105,25 @@ class Run:
             _write(self._file, {"started": server_state.now(), "boot": boot(), **more})
 
     def hangs(self, calls):
-        """Keep which calls hang, as (tool, seconds, question), because this server ends now. A drive that does not answer must not hold it up."""
+        """Keep which calls hang, as (tool, seconds, question), because this server ends now. A drive that does not answer must not hold it up.
+        None at all means that it can go on after all."""
         rows = [{"tool": tool, "seconds": round(seconds), "question": question} for tool, seconds, question in calls]
-        self._note = threading.Thread(target=self._write, args=({"hangs": rows},), daemon=True)
-        self._note.start()
+        before = self._writer
+
+        def write():
+            if before is not None:
+                before.join()
+            self._write({"hangs": rows} if rows else {})
+
+        self._note, self._writer = rows, threading.Thread(target=write, daemon=True)
+        self._writer.start()
 
     def ended(self):
         """The server stops as it should."""
-        if self._note is None:
+        # Before begin() the file is the one of the server before this one, or of another machine.
+        if self._writer is not None:
+            self._writer.join(2)
+        if not self._note and self._mine:
             with contextlib.suppress(OSError):
                 self._file.unlink(missing_ok=True)
 
@@ -128,6 +140,11 @@ class Run:
             return None
         return (f"This server was started again at {self.restarted['at']}, because {self.restarted['reason']}. Calls that ran then got no answer: send "
                 "them again. If another agent gave you your task, tell it this.")
+
+
+def _clock():
+    """Seconds that also count while the machine sleeps."""
+    return time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
 
 
 class Guard:
@@ -185,6 +202,7 @@ class Guard:
         threading.Thread(target=self._keep, daemon=True).start()
 
     def _keep(self):
+        good = _clock()
         while self.state == "mine":
             time.sleep(BEAT_SECONDS)
             if self.state != "mine":
@@ -196,6 +214,11 @@ class Guard:
                     server_state.log("error", "Another machine took over this index. This server ends.", "index_in_use")
                     os._exit(1)
                 self._mark()
+                if _clock() - good > DEAD_SECONDS:
+                    # The drive or this machine was away for so long that another machine may have taken over in that time.
+                    server_state.log("error", "The drive of this index did not answer for over a minute. This server ends and starts again.", "index_in_use")
+                    os._exit(1)
+                good = _clock()
 
     def leave(self):
         """The server stops, so another machine can use the index at once."""

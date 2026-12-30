@@ -388,18 +388,20 @@ that the server is not there.
 
 ### Put the search index on a network drive
 
-The folder for the index can be on a network drive such as NFS, for example because the exports are large. Three things differ there:
+The folder for the index can be on a network drive such as NFS, for example because the exports are large. Four things differ there:
 
 - **Only one machine may use it.** SQLite needs memory that all its processes share. The server writes into `in-use.json` every
   10 seconds. A server on another machine sees that, answers `INDEX_IN_USE` and takes over when the first one stops.
 - **After a crash or a power cut** of the same machine, the server starts within a minute. It then reads the whole index once to see whether it is damaged, and answers
   have the gap `INDEX_BEING_CHECKED` until that ends.
 - **It is slower.** Every part of the index that a question needs comes over the network.
+- **If the drive itself does not answer**, the server cannot note there which calls hung. After the restart, answers then do not name them, and the same
+  question is not refused.
 
 The setup tries with a small file whether the drive has what SQLite needs, and says so if not.
 
-If the index is damaged, on any drive, the server puts it aside as `damaged-index.sqlite` and makes a new one from the exports, repositories
-and documents. Programs whose export is gone are then missing. Delete the old file when you do not need it.
+If the index is damaged, on any drive, the server puts it aside as `damaged-index.sqlite`, or as `damaged-again-index.sqlite` if there is one already, and makes a new one from the exports, repositories
+and documents. Programs whose export is gone are then missing. Delete the old files when you do not need them.
 
 ## Look after it
 

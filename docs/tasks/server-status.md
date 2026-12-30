@@ -55,7 +55,7 @@ error code `NO_SETUP`, and the reason is also on standard error.
 ```text
 ✓ spt-search  ready     up 12 min   0 running, 0 waiting   7 answered, 0 refused or failed   402 MB of 3.0 GB memory
     3 collections in the index, the last one added 2026-12-30T02:03:37Z, 1 waiting
-    Indexing firmware.elf@1f2e3d4c5b6a: Reading the records, 293,000 of 890,000 (32%). It runs since 2026-12-30T02:08:50Z. A restart cut it off 1 time, the last one at 2026-12-30T02:08:50Z, and it went on from what was saved
+    Indexing firmware.elf@1f2e3d4c5b6a: Reading the records, 293,000 of 890,000 (32%). It runs since 2026-12-30T02:08:50Z. A restart cut it off 1 time, the last one at 2026-12-30T02:08:50Z
 ```
 
 An import of something new is saved every 30 seconds, so a restart loses at most that. It then reads the export from its start again, but keeps what the index

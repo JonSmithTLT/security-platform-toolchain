@@ -14,6 +14,7 @@ import itertools
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import sqlite3
@@ -91,6 +92,7 @@ TEXT_HIDDEN = {"calls", "members", "numbers", "signature", "strings"}
 MESSAGES = {
     "INVALID_QUERY": "Give up to 16 words, numbers or \"quoted phrases\", at least one with a letter or digit.",
     "INVALID_ARGUMENTS": "Check the arguments against the tool's schema.",
+    "SOURCE_CHANGED": "Another import of the same program or repository goes on in the place of this one, or somebody took it out of the index.",
     "INVALID_CURSOR": "The cursor is not from this search. Repeat the search without cursor, or with the same arguments as the page before.",
     "INDEX_CHANGED": "A collection was added or updated since that page, or somebody edited a file. Repeat the search without cursor.",
     "COLLECTION_UNKNOWN": "No indexed collection matches. See collection_status for the names.",
@@ -299,25 +301,35 @@ def address(text):
 DAMAGE = "database disk image is malformed", "file is not a database", "malformed database schema"
 
 
-def doubt(path, why):
-    """Ask the process that fills the index of a server to look whether it is damaged: "damaged", or "stopped" after the machine stopped
-    suddenly. An index of your own has no such process."""
-    path = Path(path)
-    if path.with_name("jobs.sqlite").exists() and not (flag := path.with_name(DOUBTED)).exists():
+def _file_of(path):
+    """What tells this file from one that takes its name later."""
+    try:
+        return Path(path).stat().st_ino
+    except OSError:
+        return None
+
+
+def doubt(path, why, file=None):
+    """Ask the process that fills the index of a server to look whether it is damaged: "damaged", "record" if the text of one is, or
+    "stopped" after the machine stopped suddenly. An index of your own has no such process. `file` is the one that was read: a search can end
+    after a new index took its place."""
+    path, now = Path(path), _file_of(path)
+    if path.with_name("jobs.sqlite").exists() and doubted(path) is None and file in (None, now):
         with contextlib.suppress(OSError):
-            flag.write_text(why, encoding="ascii")
+            path.with_name(DOUBTED).write_text(f"{why} {now}", encoding="ascii")
 
 
 def doubted(path):
     """Why the index is being checked, or None."""
     try:
-        return Path(path).with_name(DOUBTED).read_text(encoding="ascii") or "damaged"
+        why, _, file = Path(path).with_name(DOUBTED).read_text(encoding="ascii").partition(" ")
     except OSError:
         return None
+    return (why or "damaged") if file in ("", str(_file_of(path))) else None
 
 
 def whole(path):
-    """Read the whole index and return whether SQLite finds nothing wrong with it. This takes minutes for a large one."""
+    """Read the whole index and return whether nothing is wrong with it. This takes minutes for a large one."""
     db = None
     try:
         db = sqlite3.connect(path, timeout=WRITE_SECONDS, isolation_level=None)
@@ -326,7 +338,12 @@ def whole(path):
         for table in ("words", "unread"):
             if db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone():
                 db.execute(f"INSERT INTO {table} ({table}) VALUES ('integrity-check')")
+        # SQLite does not know what a record says.
+        for body, in db.execute("SELECT body FROM record"):
+            zlib.decompress(body)
         return True
+    except zlib.error:
+        return False
     except sqlite3.DatabaseError as exc:
         if isinstance(exc, sqlite3.OperationalError) and not any(words in str(exc) for words in DAMAGE):
             raise broken(path, exc) from exc     # Such as a lock or a drive that is away. That says nothing about the index.
@@ -337,12 +354,15 @@ def whole(path):
 
 
 def put_away(path):
-    """Give a damaged index another name, so that a new one takes its place. Only the last one is kept."""
+    """Give a damaged index another name, so that a new one takes its place. The first one stays: later ones have less of what cannot be
+    imported again. Of those only the last one is kept. Return the name."""
     path = Path(path)
+    name = "damaged-index.sqlite" if not path.with_name("damaged-index.sqlite").exists() else "damaged-again-index.sqlite"
     for end in ("-wal", "-shm", ""):
         old = path.with_name(path.name + end)
         with contextlib.suppress(FileNotFoundError):
-            old.replace(path.with_name(f"damaged-{old.name}"))
+            old.replace(path.with_name(name + end))
+    return name
 
 
 _held = {}
@@ -380,13 +400,13 @@ def _hold(path):
             _held[str(path)] = db, now
 
 
-def broken(path, error, code="INDEX_UNAVAILABLE"):
+def broken(path, error, code="INDEX_UNAVAILABLE", file=None):
     """The problem behind an error of SQLite. With no room at all, it only speaks of a disk I/O error, as for a damaged disk."""
     full = "is full" in str(error)
     with contextlib.suppress(OSError):
         full = full or shutil.disk_usage(Path(path).parent).free < MIN_FREE
     if not full and code == "INDEX_UNAVAILABLE" and any(words in str(error) for words in DAMAGE):
-        doubt(path, "damaged")
+        doubt(path, "damaged", file)
         return Problem("INDEX_DAMAGED")
     return Problem("INDEX_BUSY" if "locked" in str(error) else "INDEX_FULL" if full else code)
 
@@ -396,7 +416,7 @@ def opened(path, *, write=False, patience=WRITE_SECONDS):
     path = Path(path)
     require(write or path.is_file(), "INDEX_UNAVAILABLE")
     _hold(path)
-    db = None
+    db, file = None, _file_of(path)
     try:
         # A reader also needs write access to the folder, for the lock file of SQLite's write-ahead log.
         db = sqlite3.connect(path, timeout=patience if write else 5, isolation_level=None)
@@ -432,10 +452,10 @@ def opened(path, *, write=False, patience=WRITE_SECONDS):
     except sqlite3.Error as exc:
         if "interrupted" in str(exc):
             raise Problem("SEARCH_TIMEOUT") from None
-        raise broken(path, exc) from exc
+        raise broken(path, exc, file=file) from exc
     except zlib.error:
         # The text of a record. SQLite does not notice when that is damaged.
-        doubt(path, "record")
+        doubt(path, "record", file)
         raise Problem("INDEX_DAMAGED") from None
     finally:
         if db is not None:
@@ -487,7 +507,7 @@ class _Saver:
         self._manifest, self._changes = self._now(), db.total_changes
 
     def _now(self):
-        return self._db.execute("SELECT manifest FROM program WHERE id = ?", (self._program,)).fetchone()
+        return self._db.execute("SELECT manifest, created FROM program WHERE id = ?", (self._program,)).fetchone()
 
     def look(self):
         """Call this between two records or files."""
@@ -502,18 +522,22 @@ class _Saver:
             self._changes = self._db.total_changes
         result = function()
         self._db.execute("BEGIN IMMEDIATE")
-        # Somebody can have taken it out meanwhile.
+        # Somebody can have taken it out meanwhile, or go on with it in this one's place.
         require(self._now() == self._manifest, "SOURCE_CHANGED")
         self._saved = time.monotonic()
         return result
 
 
 def _begin(db, details):
-    """The number of a program that is new, or of which an import was cut off."""
-    old = db.execute("SELECT id FROM program WHERE name = ?", (details["collection"],)).fetchone()
-    return old[0] if old else db.execute(
-        "INSERT INTO program (name, type, created, manifest, details) VALUES (?, ?, '', '', ?)",
-        (details["collection"], details["type"], json.dumps({**details, "records": {}, "check": UNFINISHED}))).lastrowid
+    """The number of a program that is new, or of which an import was cut off. From here on it belongs to this import: another one that still
+    works on it ends when it looks the next time."""
+    old, mine = db.execute("SELECT id FROM program WHERE name = ?", (details["collection"],)).fetchone(), f"import {secrets.token_hex(8)}"
+    if old:
+        db.execute(f"UPDATE program SET created = ? WHERE id = ? AND NOT {WHOLE}", (mine, old[0]))
+        return old[0]
+    return db.execute(
+        "INSERT INTO program (name, type, created, manifest, details) VALUES (?, ?, ?, '', ?)",
+        (details["collection"], details["type"], mine, json.dumps({**details, "records": {}, "check": UNFINISHED}))).lastrowid
 
 
 def drop_unfinished(path, wanted=()):
@@ -1056,7 +1080,7 @@ def add_files(path, details, digest, listed, read, progress=_nothing, others=Non
         details["missing"] |= {"closed": closed[:20], "closed_count": len(closed)}
         details["check"] = files_check(len(listed), details["missing"])
         counts = dict(db.execute("SELECT kind, count(*) FROM record WHERE program = ? AND file IN (SELECT id FROM file WHERE program = ?) GROUP BY kind", (number, number)))
-        db.execute("UPDATE program SET manifest = ?, details = ? WHERE id = ?",
+        db.execute("UPDATE program SET created = '', manifest = ?, details = ? WHERE id = ?",
                    (digest, json.dumps(dict(details, records=counts)), number))
         db.execute("UPDATE state SET generation = generation + 1")
         return {"collection": name, "state": "updated" if old else "added", "files_read": len(new), "files_kept": len(listed) - len(new),

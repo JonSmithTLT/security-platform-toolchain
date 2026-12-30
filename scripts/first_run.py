@@ -470,15 +470,36 @@ def opened():
     return sqlite3.connect(path, timeout=5, isolation_level=None)
 if len(sys.argv) > 1:
     db = opened()
+    db.execute("PRAGMA cache_size = 5")
     db.execute("BEGIN IMMEDIATE")
-    db.execute("INSERT INTO t SELECT value + 1000 FROM json_each('[' || (SELECT group_concat(x) FROM t) || ']')")
-    os.kill(os.getpid(), 9)
+    db.execute("INSERT INTO t SELECT randomblob(2000) FROM t, t AS u LIMIT 500")    # More than fits in memory, so half of it is on the drive.
+    print("written", flush=True)
+    sys.stdin.read()
+    os._exit(0)
 db = opened()
 if db.execute("PRAGMA journal_mode = WAL").fetchone()[0] != "wal":
     sys.exit("SQLite cannot use its write-ahead log there")
 db.execute("CREATE TABLE t (x)")
 db.executemany("INSERT INTO t VALUES (?)", [(n,) for n in range(50)])
-subprocess.run([sys.executable, "-c", os.environ["TRIAL"], "x"])
+other = subprocess.Popen([sys.executable, "-c", os.environ["TRIAL"], "x"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+if other.stdout.readline().strip() != b"written":
+    sys.exit("A second process cannot write to the same file there")
+db.execute("PRAGMA busy_timeout = 0")
+try:
+    db.execute("BEGIN IMMEDIATE")
+    sys.exit("Locks do nothing there, so two processes write at once")
+except sqlite3.OperationalError:
+    pass
+other.kill()
+other.wait()
+db.execute("PRAGMA busy_timeout = 5000")
+try:
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("INSERT INTO t VALUES (50)")
+    db.execute("DELETE FROM t WHERE x = 50")
+    db.execute("COMMIT")
+except sqlite3.OperationalError:
+    sys.exit("The lock of a process that was killed stays there")
 if opened().execute("SELECT count(*) FROM t").fetchone()[0] != 50 or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
     sys.exit("A change that was cut off damaged the file")
 """

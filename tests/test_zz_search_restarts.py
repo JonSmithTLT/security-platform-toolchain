@@ -7,6 +7,8 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -259,7 +261,7 @@ def test_after_a_hang_everybody_hears_of_the_restart_and_the_question_is_refused
     assert first.restarted is None and first.notice() is None
     asked = {"query": "sensor", "kind": "program"}
     first.hangs([("search", 61.2, mcp_http.question("search", asked))])
-    first._note.join()
+    first._writer.join()
     first.ended()       # It was killed, but some of it still ran.
     second = index_owner.Run(tmp_path)
     second.begin()
@@ -384,3 +386,96 @@ search_jobs.work(index, {str(tmp_path / "exports")!r})"""
     job, = search_jobs.jobs(index)
     assert job["state"] == "done"
     assert search_index.collections(index)[0]["check"]["verdict"] == "not_checked"
+
+
+def test_a_second_import_of_the_same_program_takes_over_and_the_first_one_ends(tmp_path, saves, monkeypatch):
+    """Two people can start one, for an index of their own. What is whole in the end is what one of the exports has."""
+    index, first = tmp_path / "index.sqlite", export(tmp_path / "one", [pump(number) for number in range(1500)])
+    second = export(tmp_path / "two", [pump(number) for number in range(300)], created="2026-12-30T00:00:00Z")
+    begun, result = [], []
+
+    def progress(done, **more):
+        if done == 500 and not begun:
+            begun.append(True)
+            search_index._Saver.look = lambda self: None     # The other one takes its place here, and this one goes on after it.
+            code = f"import sys; sys.path.insert(0, {str(ROOT)!r}); from commands import search_index; from pathlib import Path; search_index.add(Path({str(index)!r}), Path({str(second)!r}))"
+            thread = threading.Thread(target=lambda: result.append(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)))
+            monkeypatch.undo()
+            monkeypatch.setattr(search_index, "YIELD_SECONDS", 2)
+            monkeypatch.setattr(search_index, "SAVE_SECONDS", 0)
+            thread.start()
+            begun.append(thread)
+    look = search_index._Saver.look
+    try:
+        with pytest.raises(search_index.Problem) as problem:
+            search_index.add(index, first, progress)
+    finally:
+        search_index._Saver.look = look
+    begun[1].join()
+    assert problem.value.code == "SOURCE_CHANGED" and result[0].returncode == 0, result[0].stderr
+    assert "goes on in the place" in search_index.MESSAGES["SOURCE_CHANGED"]
+    whole = tmp_path / "whole.sqlite"
+    search_index.add(whole, second)
+    assert state(index) == state(whole)
+
+
+def test_a_doubt_from_the_old_index_does_not_touch_the_new_one(tmp_path):
+    index = tmp_path / "index.sqlite"
+    search_jobs.scan(index, tmp_path)
+    search_index.add(index, export(tmp_path / "one"))
+    old = index.stat().st_ino
+    with sqlite3.connect(index) as db:
+        db.execute("UPDATE record SET body = x'00'")
+    search_index.doubt(index, "record", old)
+    search_jobs.examine(index)
+    assert (tmp_path / "damaged-index.sqlite").stat().st_ino == old and search_index.collections(index) == []
+    search_index.doubt(index, "record", old)      # by a search that had it open all the time
+    assert search_index.doubted(index) is None
+    (tmp_path / search_index.DOUBTED).write_text(f"record {old}")       # A stop came before the note was taken away.
+    now = index.stat().st_ino
+    search_jobs.examine(index)
+    assert index.stat().st_ino == now
+    with sqlite3.connect(tmp_path / "damaged-index.sqlite") as db:
+        assert db.execute("SELECT count(*) FROM program").fetchone()[0] == 1
+    # A record in doubt that is fine after all does not cost the index.
+    search_index.doubt(index, "record", now)
+    assert search_index.doubted(index) == "record"
+    search_jobs.examine(index)
+    assert index.stat().st_ino == now and search_index.doubted(index) is None
+
+
+def test_a_server_that_waits_or_recovers_leaves_the_note_right(tmp_path):
+    note = tmp_path / "last-run.json"
+    note.write_text(json.dumps({"boot": "before"}))
+    index_owner.Run(tmp_path).ended()         # It never had the folder.
+    assert json.loads(note.read_text())["boot"] == "before"
+    run = index_owner.Run(tmp_path)
+    run.begin()
+    run.hangs([("search", 50, "x")])
+    run.hangs([])         # The drive answers again.
+    until = time.monotonic() + 5
+    while "hangs" in json.loads(note.read_text()) and time.monotonic() < until:
+        time.sleep(0.01)
+    assert "hangs" not in json.loads(note.read_text())
+    run.ended()
+    assert not note.exists()
+
+
+def test_a_server_whose_start_fails_on_a_network_drive_ends(tmp_path):
+    """It must not wait for ever without the process that fills the index."""
+    (tmp_path / "exports").mkdir()
+    (tmp_path / "index").mkdir()
+    (tmp_path / "token").write_text("t" * 40)
+    code = f"""
+import sys
+sys.path.insert(0, {str(ROOT)!r})
+from commands import index_owner, search_http, search_index
+index_owner.shared = lambda folder: True
+index_owner.SETTLE_SECONDS = 0
+def full(*_, **__):
+    raise search_index.Problem("INDEX_FULL")
+search_index.opened = full
+sys.exit(search_http.main(["--serve", "--port", "0", "--exports", {str(tmp_path / "exports")!r}, "--index", {str(tmp_path / "index/index.sqlite")!r}, "--token-file", {str(tmp_path / "token")!r}]))
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=40)
+    assert done.returncode == 1 and "INDEX_FULL" in done.stderr
