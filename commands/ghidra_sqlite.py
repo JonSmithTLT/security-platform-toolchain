@@ -1044,7 +1044,8 @@ def _replace(file, new, lock, manifest, build, tell, beside, changed=False):
     try:
         with contextlib.closing(sqlite3.connect(new, isolation_level=None)) as db:
             # Nobody reads this file yet, and a broken one is thrown away.
-            for pragma in ("journal_mode = OFF", "synchronous = OFF", "cache_size = -200000"):
+            # Temporary tables have a memory of their own. With the 2 MB that SQLite gives them, a large one was read dozens of times.
+            for pragma in ("journal_mode = OFF", "synchronous = OFF", "cache_size = -200000", "temp.cache_size = -200000"):
                 db.execute(f"PRAGMA {pragma}")
             db.execute("BEGIN")
             changes = build(db)
