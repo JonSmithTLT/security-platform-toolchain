@@ -721,6 +721,28 @@ def test_an_older_export_that_lost_uses_without_saying_so_is_seen(tmp_path):
     assert "no_memory_uses" not in trust.check(record(code.replace("s->low", "low", 1) + '/* a->b */ "c->d"', memory=none)).reasons
 
 
+def test_c_that_was_made_without_types_is_said(tmp_path):
+    bare = record()
+    bare["decompiled"] |= {"tried": ["no_types"], "way": "no_types"}
+    assert trust.check(bare)[:2] == ("partial", ("no_types",)) and trust.usable_c(bare)
+    told = trust.told(bare)
+    assert "names of fields and types are missing" in told["text"] and "not the whole function" not in told["text"]
+    assert "disassembly" in told["still_usable"] and "still have their types" in told["try_again"]
+    assert "param_1 + 0x18" in told["try_again"] and "source" in told["try_again"]
+    # An index of an older SPT has no reason for it.
+    kept = trust.told(bare, {"grade": "good", "reasons": ["removed_little"], "lost": 0.01})
+    assert (kept["grade"], kept["reasons"], kept["try_again"]) == ("partial", ["removed_little", "no_types"], told["try_again"])
+    alone = trust.told(bare, {"grade": "good", "reasons": ["after_no_return"], "lost": 0.0, "behind_calls": 8, "behind_from": "00101040"})
+    assert alone["reasons"] == ["no_types"] and alone["try_again"] == told["try_again"] and "8 bytes after calls" in alone["text"]
+    other = trust.told(bare, {"grade": "good", "reasons": ["holds_another"], "lost": 0.0, "holds": ["00101020"]})
+    assert other["try_again"].startswith("Create the other functions") and other["try_again"].endswith(told["try_again"])
+    report = export_check.check(write(tmp_path / "e", [bare, HELPER], WHOLE))
+    assert report["code"]["reasons"] == {"no_types": 1} and one(report, "functions_partial") == 1
+    # It was tried, but another way gave the C, or this is the first C.
+    for way in (None, "larger_limits"):
+        assert trust.check(record() | {"decompiled": {**bare["decompiled"], "way": way}})[:2] == ("good", ())
+
+
 def test_the_advice_for_a_cut_function_is_about_the_cut():
     cut = record()
     cut["decompiled"] |= {"tried": ["no_types"], "way": "no_types", "limit_seconds": 60}
@@ -1052,17 +1074,25 @@ def test_a_switch_that_ghidra_could_not_follow_is_told_from_a_call_at_the_end(tm
     assert report["code"]["reasons"] == {"lost_jump": 1}
 
 
-def after_call(tmp_path, entries, *others):
+def after_call(tmp_path, entries, *others, dies=DIES):
     work = record(count=60, calls=())
     work["disassembly"][59]["text"] = "CALL 0x00102000"
     work["callees"] = [{"call_site": work["disassembly"][59]["address"], "target": "00102000", "name": "helper", "external": False}]
-    return searchable(write(tmp_path / "e", [work, DIES, *others], entries))
+    return searchable(write(tmp_path / "e", [work, dies, *others], entries))
 
 
 def test_a_function_right_after_such_a_call_does_not_vanish(tmp_path):
     report = export_check.check(after_call(tmp_path, [(0x101000, 60, False), (0x10103C, 100, False), WHOLE[1]]))
     missing, = report["code"]["found_by_table"]["no_record"]["first"]
     assert missing["address"] == "0010103c" and report["code"]["found_by_table"]["part_of_another"] == 0
+
+
+@pytest.mark.parametrize("reason", ["no_types", "no_memory_uses"])
+def test_a_caller_is_not_cut_because_the_called_function_has_no_types(tmp_path, reason):
+    dies = DIES | ({"decompiled": DIES["decompiled"] | {"tried": ["no_types"], "way": "no_types"}} if reason == "no_types" else
+                   {"memory": {"status": "no_syntax_tree", "accesses": [], "addresses": []}})
+    folder = after_call(tmp_path, [(0x101000, 100, False), WHOLE[1]], dies=dies)
+    assert export_check.check(folder)["code"]["reasons"] == {reason: 1}
 
 
 def test_the_evidence_names_code_that_was_not_read_after_a_call(tmp_path):

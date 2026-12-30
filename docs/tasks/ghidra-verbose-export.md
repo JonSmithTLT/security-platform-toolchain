@@ -413,13 +413,43 @@ Before that, the export tries to get C by itself:
   field of the union that has the same place.
 - If there is no C at all, it asks once more without the types of the
   function and of those it calls (`no_types`). It changes them only in a copy
-  that is not saved.
+  that is not saved. This C has no names of fields and types. The function's
+  reads and writes of memory don't say which struct they belong to, and some can
+  be missing. So the function is `partial` with the reason `no_types`, also when
+  `check-export` or search reads an older export. The parameters and variables in
+  the record keep their types, so [the names can be found](#names-for-c-without-types).
 
 `decompiled.tried` in the record lists what was tried, and `decompiled.way`
 says which one gave this C. Both are absent in all other functions. Such a
 try never costs what is already there. If the time ran out for it,
 `decompiled.limit_seconds` says so, and a function without usable C counts as
 a [gap](#fill-the-gaps-of-an-export): more time can help.
+
+### Names for C without types
+
+You don't need Ghidra for this. If you have the source, read the function there.
+If not, the export has both halves of each name:
+
+1. See which type a parameter or a variable has.
+2. Take the offset from the C, such as 4 in `*(short *)(param_1 + 4)`, or the
+   `offset` in `memory.accesses` of the record, which is always in bytes. In
+   `param_1[3]` it is 3 times the size of an element.
+3. Look for the member at that offset.
+
+```bash
+# The types of the parameters of by_parameter
+jq -c 'select(.name == "by_parameter") | .parameters[] | [.name, .type.name]' \
+  "$exports/temperature/records/"function-*.jsonl
+
+# The member of struct station at offset 4
+jq -r 'select(.name == "station" and .members) | .members[] | select(.offset <= 4 and .offset + .size > 4) | .name' \
+  "$exports/temperature/records/"data_type-*.jsonl
+```
+
+If the member is a struct, take its offset off and look in that one. A `typedef`
+has the struct in `base_type`. An offset outside of the struct belongs to a
+larger struct around it. A pointer that comes from another member has the type
+of that member. The callers show which struct a parameter without a type is.
 
 ## Fields of global structs
 
