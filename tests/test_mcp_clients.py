@@ -143,9 +143,13 @@ def test_the_servers_of_another_setup_stop_this_one_before_the_clients_move(home
     running = home / ".config/spt-mcp"
     monkeypatch.setattr(setup.live, "folders", lambda: [running])
     capsys.readouterr()
+    (home / "second").mkdir()
+    (home / "second/token").touch()
     command = ["--projects", str(home / "code"), "--home", str(home / "second")]
     assert setup.main(command) == 1
-    assert f"run this again with --home {running}" in capsys.readouterr().err and not (home / "second").exists()
+    said = capsys.readouterr().err
+    assert f"run this again with --home {running}" in said and "--clients-only" not in said and not (home / "second/.env").exists()
+    (home / "second/token").unlink()
     assert before == [(home / name).read_text() for name in (".claude.json", ".codex/config.toml", ".config/spt-mcp/.env")]
     assert setup.main([*command, "--source-port", "8811", "--search-port", "8813"]) == 0
 
@@ -162,6 +166,21 @@ def test_a_default_folder_that_is_gone_is_made_again(home):
     assert str(folder).startswith(str(home))
     shutil.rmtree(folder)
     assert setup.main([]) == 0 and folder.is_dir()
+    # One that you chose is not: its drive is missing, and an empty folder would look right.
+    mine = home.parent / "drive/exports"
+    mine.mkdir(parents=True)
+    assert run(home, "--exports", str(mine)) == 0
+    shutil.rmtree(mine.parent)
+    assert setup.main([]) == 1 and not mine.parent.exists()
+
+
+def test_a_program_of_your_own_is_not_started(home, monkeypatch, capsys):
+    assert run(home) == 0
+    path, started = home / ".codex/config.toml", []
+    path.write_text('[mcp_servers.spt-source]\ncommand = "my-program"\nargs = ["--mine"]\n')
+    monkeypatch.setattr(setup.live, "tools", lambda command, arguments, server=None: started.append((command, server)) or (["search"], ""))
+    assert run(home) == setup.CLIENTS_FAILED
+    assert "my-program" not in [command for command, _ in started] and len(started) == 3
 
 
 @pytest.mark.parametrize("option", [["--new-token"], ["--source-port", "8811"], ["--no-clients"], ["--image", "x:1"]])

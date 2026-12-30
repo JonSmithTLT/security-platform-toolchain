@@ -135,8 +135,10 @@ def old_login(home, folder=None, checked=False):
 
 def own_folder(value, name):
     """The folder for exports or documents. The default one is made when it is missing, a mistyped one is not."""
-    folder = Path(value or spt_folder.part(spt_folder.current(), name)).expanduser().resolve()
-    if value is None or folder == Path(spt_folder.part(spt_folder.current(), name)).expanduser().resolve():
+    usual = Path(spt_folder.part(spt_folder.current(), name)).expanduser()
+    folder = Path(value or usual).expanduser().resolve()
+    # A link leads to a folder that you chose. When its drive is missing, an empty one in its place would look right.
+    if value is None or folder == usual.resolve() and not usual.is_symlink():
         folder.parent.mkdir(parents=True, exist_ok=True)
         folder.mkdir(mode=0o700, exist_ok=True)
     if not folder.is_dir():
@@ -280,6 +282,10 @@ def closed_to_docker(home, image):
     return None
 
 
+class Taken(Failure):
+    """Another setup of yours has the ports."""
+
+
 def free_ports(home, args):
     """Stop before anything changes when another setup of yours has the ports: its clients work, and must not move to one
     that cannot start."""
@@ -291,7 +297,7 @@ def free_ports(home, args):
             continue
         servers = "SOURCE|SEARCH|GHIDRA" if "COMPOSE_PROFILES='ghidra'" in text else "SOURCE|SEARCH"
         if folder.resolve() != home.resolve() and wanted & set(re.findall(rf"^SPT_(?:{servers})_PORT='(\d+)'$", text, re.MULTILINE)):
-            raise Failure(f"The servers of another setup of yours run on these ports, from {folder}. Nothing was changed. To use those, "
+            raise Taken(f"The servers of another setup of yours run on these ports, from {folder}. Nothing was changed. To use those, "
                           f"run this again with --home {folder}. To use the ones of {home}, stop those first: docker compose "
                           f"--project-directory {folder} stop. Or give these other ports with --source-port, --search-port and --ghidra-port.")
 
@@ -509,12 +515,12 @@ def windows_steps(home, urls):
         'For Codex on Windows, and to keep WSL running, read "Clients on Windows" in docs/tasks/mcp-servers.md.'])
 
 
-def prove(place, urls, whole=True):
+def prove(home, place, urls, whole=True):
     """Use each entry as the client will, and return what went wrong. An entry that was written is no connection yet.
 
-    whole is False when it was said already that some are missing."""
+    whole is False when it was said already that some are missing. An own entry is not started."""
     try:
-        found = clients.connections(place, urls)
+        found = {name: one for name, one in clients.connections(place, urls).items() if list(one[1]) == entry(home, name)[1]}
     except Failure as exc:
         return [str(exc)] if whole else []
     problems = [f"{name}: {clients.settings_file(place)} has no entry for it, although the setup added one." for name in urls if whole and name not in found]
@@ -691,7 +697,7 @@ def main(argv=None):
             write(home / clients.KEPT, json.dumps(chosen) + "\n")
     except (Failure, ghidra_login.Failure, OSError) as exc:
         say(f"Setup stopped: {exc}", "bad", sys.stderr)
-        if (home / "token").is_file() and not args.clients_only:
+        if (home / "token").is_file() and not args.clients_only and not isinstance(exc, Taken):
             say("To repair only the entries in Claude Code and Codex, add --clients-only.", stream=sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):
@@ -723,7 +729,7 @@ def main(argv=None):
         return 0
     failed = bool(partly)
     for name, place in (partly | places).items():
-        if place and (problems := prove(place, urls, name not in partly)):
+        if place and (problems := prove(home, place, urls, name not in partly)):
             failed = True
             say(f"{clients.TITLES[name]}: its entries are written, but NOT every server answers through them. " + " ".join(problems), "bad", sys.stderr)
     if missing and (steps := windows_steps(home, urls)):
