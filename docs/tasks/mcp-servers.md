@@ -47,7 +47,8 @@ The setup:
    answered, and says what is wrong with the others.
 
 The clients come before the servers, so that they are right even if Docker cannot
-start a server.
+start a server. If another setup of yours runs on the same ports, the setup stops
+before it changes anything, and says how to use the one or the other.
 
 The setup says which Claude Code and Codex it set up, and in which settings
 folder. [Several of them, or a wrapper](#several-claude-codes-or-codexes-or-a-wrapper)

@@ -55,7 +55,7 @@
     },
     "clients": {
       "type": "array",
-      "description": "Each settings file of Claude Code or Codex that was looked at. servers has, for each server, what is wrong with the entry of this client, or null when it was tried and works",
+      "description": "Each settings file of Claude Code or Codex that was looked at. servers has, for each server, what is wrong with the entry of this client, or null: an entry that starts connect.py was asked a question and got an answer, and one with the address has the right token",
       "items": {
         "type": "object",
         "required": [

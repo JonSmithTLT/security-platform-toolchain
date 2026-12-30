@@ -445,7 +445,7 @@ def start_servers():
     # 3: the servers run, but a client is not completely set up. That is no reason to leave a version.
     if done.returncode not in (0, 3):
         raise Problem("The servers did not start:\n" + "\n".join(lines[-15:]))
-    for line in lines if os.environ.get("WSL_DISTRO_NAME") else [line for line in lines if "NOT set up" in line or "skills and agents" in line]:
+    for line in lines if os.environ.get("WSL_DISTRO_NAME") else [line for line in lines if "NOT set up" in line or "NOT every server" in line or "skills and agents" in line]:
         say(f"  {line}")
     if found := re.findall(r"also here, and not set up.*(--(?:claude|codex) \S+)", done.stdout):
         say(f"  LOOK AT THIS: there is another Claude Code or Codex. If you start that one, set it up too:\n"

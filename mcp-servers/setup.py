@@ -136,7 +136,7 @@ def old_login(home, folder=None, checked=False):
 def own_folder(value, name):
     """The folder for exports or documents. The default one is made when it is missing, a mistyped one is not."""
     folder = Path(value or spt_folder.part(spt_folder.current(), name)).expanduser().resolve()
-    if value is None:
+    if value is None or folder == Path(spt_folder.part(spt_folder.current(), name)).expanduser().resolve():
         folder.parent.mkdir(parents=True, exist_ok=True)
         folder.mkdir(mode=0o700, exist_ok=True)
     if not folder.is_dir():
@@ -280,6 +280,22 @@ def closed_to_docker(home, image):
     return None
 
 
+def free_ports(home, args):
+    """Stop before anything changes when another setup of yours has the ports: its clients work, and must not move to one
+    that cannot start."""
+    wanted = {str(args.source_port), str(args.search_port), *([str(args.ghidra_port)] if args.ghidra else [])}
+    for folder in live.folders():
+        try:
+            text = (folder / ".env").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        servers = "SOURCE|SEARCH|GHIDRA" if "COMPOSE_PROFILES='ghidra'" in text else "SOURCE|SEARCH"
+        if folder.resolve() != home.resolve() and wanted & set(re.findall(rf"^SPT_(?:{servers})_PORT='(\d+)'$", text, re.MULTILINE)):
+            raise Failure(f"The servers of another setup of yours run on these ports, from {folder}. Nothing was changed. To use those, "
+                          f"run this again with --home {folder}. To use the ones of {home}, stop those first: docker compose "
+                          f"--project-directory {folder} stop. Or give these other ports with --source-port, --search-port and --ghidra-port.")
+
+
 def start(home, images, ghidra=False):
     compose = ["docker", "compose", "--project-directory", str(home), "-f", str(home / "compose.yml")]
     command = [*compose, "up", "--detach", "--wait", "--remove-orphans"]
@@ -301,10 +317,6 @@ def start(home, images, ghidra=False):
             raise Failure(f"Docker cannot open {closed}, so the servers did not start. Docker opens folders as root, and a network drive "
                           "often gives root no access. Use a folder on a disk of this machine: --projects, --exports and --documents "
                           f"name yours, and --home the one with the settings, which is {home} now.")
-        if others := [str(folder) for folder in live.folders() if folder.resolve() != home.resolve()]:
-            raise Failure(f"The servers did not start. Docker's message is above. Servers of another setup of yours run: {', '.join(others)}. "
-                          "To use those, run this again with --home and that folder. To use these, stop those first: docker compose stop, "
-                          "in that folder.")
         raise Failure("The servers did not start. Docker's message is above. If a port is in use, for example by "
                       "another person's servers, choose others: python3.12 mcp-servers/setup.py --projects FOLDER with "
                       "--source-port, --search-port or --ghidra-port. The guided setup keeps them after that. If "
@@ -373,7 +385,7 @@ def each(urls, register):
 
 def yours(old, name, url, remove):
     """What to do about an entry that SPT did not write. It can lead to another machine, so only a person removes it."""
-    leads = f" leads to {old['url']} and" if type(old) is dict and type(old.get("url")) is str else ""
+    leads = f" leads to {clients.address(old['url'])} and" if type(old) is dict and type(old.get("url")) is str else ""
     return Failure(f"it already has an entry of your own for {name}, which{leads} was not changed. SPT's server is at {url}. "
                    f"To use that, remove yours and run this again: {remove} {name}. With a wrapper, use its name in that command.")
 
@@ -469,8 +481,7 @@ def codex(home, urls, place=None):
     each(urls, register)
     # Without its program, the folder is all there is to know.
     if not place.sure:
-        place.sure = not place.program or all(url in clients.ask(place.program, "mcp", "list", "--json", env=place.env).stdout
-                                              for url in urls.values())
+        place.sure = not place.program or str(home / "connect.py") in clients.ask(place.program, "mcp", "list", "--json", env=place.env).stdout
     return True
 
 
@@ -498,10 +509,17 @@ def windows_steps(home, urls):
         'For Codex on Windows, and to keep WSL running, read "Clients on Windows" in docs/tasks/mcp-servers.md.'])
 
 
-def prove(home, place, urls):
-    """Use each entry as the client will, and return what went wrong. An entry that was written is no connection yet."""
-    problems, good = [], []
-    for name, (command, arguments) in clients.connections(place, urls).items():
+def prove(place, urls, whole=True):
+    """Use each entry as the client will, and return what went wrong. An entry that was written is no connection yet.
+
+    whole is False when it was said already that some are missing."""
+    try:
+        found = clients.connections(place, urls)
+    except Failure as exc:
+        return [str(exc)] if whole else []
+    problems = [f"{name}: {clients.settings_file(place)} has no entry for it, although the setup added one." for name in urls if whole and name not in found]
+    good = []
+    for name, (command, arguments) in found.items():
         try:
             found, note = live.tools(command, arguments, name)
             good.append(f"{name} ({len(found)} tools{f', but {note}' if note else ''})")
@@ -629,8 +647,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.ghidra and args.no_ghidra:
         parser.error("--ghidra and --no-ghidra exclude each other")
-    if args.clients_only and args.no_clients:
-        parser.error("--clients-only and --no-clients exclude each other")
+    others = [name for name, value in vars(args).items() if value != parser.get_default(name) and name not in ("home", "clients_only", *clients.TITLES)]
+    if args.clients_only and others:
+        parser.error(f"--clients-only changes no server, so it does not go with --{others[0].replace('_', '-')}")
     home, usual, other, plain = args.home.expanduser().resolve(), args.home == parser.get_default("home"), None, None
     try:
         if usual and shutil.which("docker") and (other := live.instead(args.home)):
@@ -650,6 +669,7 @@ def main(argv=None):
             if why := spt_folder.newer(spt_folder.current()):
                 raise Failure(why)
             projects_folder(args.projects)
+            free_ports(home, args)
             kept(home, args)   # A wrong value is refused before anyone types a password.
             folder, args.checked = args.ghidra, None
             args.ghidra = ghidra_storage(args) if args.ghidra else None
@@ -671,12 +691,14 @@ def main(argv=None):
             write(home / clients.KEPT, json.dumps(chosen) + "\n")
     except (Failure, ghidra_login.Failure, OSError) as exc:
         say(f"Setup stopped: {exc}", "bad", sys.stderr)
+        if (home / "token").is_file() and not args.clients_only:
+            say("To repair only the entries in Claude Code and Codex, add --clients-only.", stream=sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):
         print("\nSetup stopped. Run it again to finish.", file=sys.stderr)
         return 1
     # Before the servers start: a client needs only the folder, and must not be left with old entries because Docker failed.
-    places, failed, missing = ({}, False, False) if args.no_clients else set_up_clients(home, urls, chosen)
+    places, partly, missing = ({}, {}, False) if args.no_clients else set_up_clients(home, urls, chosen)
     try:
         if not args.clients_only:
             start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra))
@@ -699,8 +721,9 @@ def main(argv=None):
     if args.no_clients:
         say(f"Clients were not changed. They send the header in {home / 'headers.json'}.")
         return 0
-    for name, place in places.items():
-        if problems := prove(home, place, urls):
+    failed = bool(partly)
+    for name, place in (partly | places).items():
+        if place and (problems := prove(place, urls, name not in partly)):
             failed = True
             say(f"{clients.TITLES[name]}: its entries are written, but NOT every server answers through them. " + " ".join(problems), "bad", sys.stderr)
     if missing and (steps := windows_steps(home, urls)):
@@ -709,10 +732,10 @@ def main(argv=None):
 
 
 def set_up_clients(home, urls, chosen):
-    """Write the entries, skills and agents. Returns the clients that have the entries, whether something failed, and
-    whether Claude Code is missing."""
-    failed = missing = False
-    places, known = {}, clients.set_up(home)
+    """Write the entries, skills and agents. Returns the clients that have the entries, those with which
+    something failed, and whether Claude Code is missing."""
+    missing = False
+    places, partly, known = {}, {}, clients.set_up(home)
     # A problem with one client must not leave the other one with old entries.
     for name, register in (("claude", claude), ("codex", codex)):
         title, place, choice, found = clients.TITLES[name], None, chosen.get(name), True
@@ -728,9 +751,9 @@ def set_up_clients(home, urls, chosen):
                 say(f"{title}: not found here, so not set up. If you install it here later, run this again.")
                 look_alikes(place, choice)
         except (Failure, OSError) as exc:
-            failed = True
+            partly[name] = None if not place or place.wrong else place
             say(f"{title}: NOT set up: {exc}", "bad", sys.stderr)
-            if place and not place.wrong:   # So that `spt servers` shows what is wrong there.
+            if partly[name]:   # So that `spt servers` shows what is wrong there.
                 known[name] = sorted({*known.get(name, []), str(clients.settings_file(place))})
         # Without the right folder, the skills would go to a client that is not in use.
         if not found or not place or place.wrong:
@@ -743,11 +766,11 @@ def set_up_clients(home, urls, chosen):
         for note in notes:
             say(f"{title}, skills and agents: {note}")
         for error in errors:
-            failed = True
+            partly.setdefault(name, place)
             say(f"{title}, skills and agents: {error}", "bad", sys.stderr)
     # One whose settings are gone is no client any more.
     write(home / clients.SET_UP, json.dumps({name: [path for path in paths if Path(path).exists()] for name, paths in known.items()}) + "\n")
-    return places, failed, missing
+    return places, partly, missing
 
 
 if __name__ == "__main__":

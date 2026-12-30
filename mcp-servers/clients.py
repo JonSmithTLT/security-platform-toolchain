@@ -98,6 +98,11 @@ def servers_in(client, path):
     return found if isinstance(found, dict) else {}
 
 
+def address(url):
+    """An address to show, without what can be a secret in it."""
+    return re.sub(r"[?#].*", "", re.sub(r"//[^/@]*@", "//", url), flags=re.DOTALL)
+
+
 def connections(place, names):
     """The program and its arguments of each server that a client starts."""
     try:

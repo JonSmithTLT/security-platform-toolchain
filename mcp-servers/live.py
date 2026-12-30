@@ -55,9 +55,17 @@ def folders():
 
 
 def used(folder):
-    """Whether a folder has a setup whose servers ran once. One that found the ports taken only made its containers."""
+    """Whether a folder has a setup whose servers ran once. One that found the ports taken only made its containers, and
+    has no index. New containers of a used one can be in that state too."""
     if not (folder / ".env").is_file():
         return False
+    try:
+        if any((folder / "index").iterdir()):
+            return True
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return True
     states = containers("--all", "--filter", f"label={FOLDER}={folder.resolve()}", "--format", "{{.State}}")
     return not states or any(state != "created" for state in states)
 
@@ -105,7 +113,9 @@ def tools(command, arguments, server=None):
                         error = json.loads(text)["error"] or {}
                     except (ValueError, KeyError, TypeError):
                         error = {}
-                    if error.get("code") in ("STARTING", "BUSY", "STILL_WORKING", "SEARCH_BUSY"):
+                    if not isinstance(error, dict):
+                        error = {"message": str(error)}
+                    if error.get("code") in ("STARTING", "BUSY", "STILL_WORKING", "SEARCH_BUSY", "INDEX_UPGRADING", "INDEX_BUSY"):
                         note = "it is still starting or busy, so no question was answered yet"
                     elif reply.get("isError") or error:
                         raise Wrong(f"The connection works, but the server cannot answer: {error.get('code', 'ERROR')}: {error.get('message', text[:300])}")

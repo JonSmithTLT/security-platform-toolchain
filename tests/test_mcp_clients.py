@@ -67,6 +67,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", f"{tmp_path / 'raw'}:{tmp_path / 'team'}:/usr/bin:/bin")
     monkeypatch.setattr(setup, "owner", lambda: (1234, 5678))
+    monkeypatch.setattr(setup.spt_folder, "NOTE", home / ".config/spt/folder")
     monkeypatch.setattr(setup, "start", lambda *_: None)
     monkeypatch.setattr(setup.live, "folders", lambda: [])
     monkeypatch.setattr(setup.live, "tools", lambda command, arguments, server=None: (["search"], ""))
@@ -127,6 +128,48 @@ def test_a_client_that_could_not_be_set_up_whole_is_still_looked_at(home):
     path.write_text('[mcp_servers.spt-source]\nurl = "http://127.0.0.1:1/mcp"\n')
     assert run(home) == setup.CLIENTS_FAILED
     assert clients.set_up(home / ".config/spt-mcp")["codex"] == [str(path)]
+
+
+def test_a_client_that_says_yes_and_writes_nothing_is_no_success(home, capsys):
+    program(home.parent / "raw/claude", f"#!{sys.executable}\n")
+    assert run(home) == setup.CLIENTS_FAILED
+    errors = capsys.readouterr().err
+    assert "spt-source: " in errors and ".claude.json has no entry for it" in errors
+
+
+def test_the_servers_of_another_setup_stop_this_one_before_the_clients_move(home, monkeypatch, capsys):
+    assert run(home) == 0
+    before = [(home / name).read_text() for name in (".claude.json", ".codex/config.toml", ".config/spt-mcp/.env")]
+    running = home / ".config/spt-mcp"
+    monkeypatch.setattr(setup.live, "folders", lambda: [running])
+    capsys.readouterr()
+    command = ["--projects", str(home / "code"), "--home", str(home / "second")]
+    assert setup.main(command) == 1
+    assert f"run this again with --home {running}" in capsys.readouterr().err and not (home / "second").exists()
+    assert before == [(home / name).read_text() for name in (".claude.json", ".codex/config.toml", ".config/spt-mcp/.env")]
+    assert setup.main([*command, "--source-port", "8811", "--search-port", "8813"]) == 0
+
+
+def test_codex_that_does_not_name_its_folder_is_believed_when_it_lists_the_entries(home, capsys):
+    program(home.parent / "raw/codex", CODEX.replace('if sys.argv[1] == "doctor":', 'if sys.argv[1] == "doctor": sys.exit(1)\nif False:'))
+    assert run(home) == 0
+    assert "did not say where" not in capsys.readouterr().out
+
+
+def test_a_default_folder_that_is_gone_is_made_again(home):
+    assert run(home) == 0
+    folder = setup.spt_folder.part(setup.spt_folder.current(), "exports")
+    assert str(folder).startswith(str(home))
+    shutil.rmtree(folder)
+    assert setup.main([]) == 0 and folder.is_dir()
+
+
+@pytest.mark.parametrize("option", [["--new-token"], ["--source-port", "8811"], ["--no-clients"], ["--image", "x:1"]])
+def test_only_the_clients_goes_with_no_option_for_the_servers(home, option):
+    assert run(home) == 0
+    with pytest.raises(SystemExit) as stopped:
+        setup.main(["--clients-only", *option])
+    assert stopped.value.code == 2
 
 
 def test_an_entry_that_does_not_work_is_no_success(home, monkeypatch, capsys):
@@ -492,6 +535,10 @@ def test_docker_says_whose_servers_run(tmp_path, monkeypatch):
     # A usual setup stays, also when it is stopped. Only one whose servers never ran gives way.
     usual.mkdir(parents=True)
     (usual / ".env").touch()
+    (usual / "index").mkdir()
     for states, found in (([], None), (["exited", "exited"], None), (["running"], None), (["created"], one)):
         says(one, states=states)
         assert live.instead(usual) == found, states
+    # New containers of a setup that was used can be in the same state.
+    (usual / "index/index.sqlite").touch()
+    assert live.instead(usual) is None

@@ -382,6 +382,7 @@ def skills_setup(home, monkeypatch, claude=True):
     monkeypatch.setattr(setup, "start", lambda *_: None)
     monkeypatch.setattr(setup, "claude", lambda *_: claude)
     monkeypatch.setattr(setup, "codex", lambda *_: True)
+    monkeypatch.setattr(setup, "prove", lambda *_: [])   # Nothing was written here.
     return setup.main(["--projects", str(home.parent / "code"), "--home", str(home)])
 
 
@@ -737,6 +738,7 @@ def test_a_setup_in_wsl_says_how_to_add_the_servers_on_windows(home, monkeypatch
     assert (home / "token").read_text().strip() not in said
     # A setup that finds Claude Code has nothing to add.
     monkeypatch.setattr(setup, "claude", lambda *_: True)
+    monkeypatch.setattr(setup, "prove", lambda *_: [])
     assert setup.main(arguments) == 0
     assert "PowerShell" not in capsys.readouterr().out
 

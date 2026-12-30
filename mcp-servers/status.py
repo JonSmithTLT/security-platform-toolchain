@@ -121,7 +121,7 @@ def strays(name, path, entries, ports):
         if entry in SERVERS:
             found[entry] = "This setup is without that server. Remove the entry, or add the server with --ghidra."
         elif url in addresses or "spt" in entry.lower() and re.fullmatch(r"http://(127\.0\.0\.1|localhost)(:\d+)?(/.*)?", url):
-            found[entry] = f"An entry that SPT did not write leads to {url}. Remove it, so that an agent does not ask there."
+            found[entry] = f"An entry that SPT did not write leads to {clients.address(url)}. Remove it, so that an agent does not ask there."
     if name == "claude":
         # Claude Code prefers these to the entries of the user.
         with contextlib.suppress(OSError, ValueError, AttributeError):
@@ -154,7 +154,7 @@ def client(home, name, path, ports, token):
         elif isinstance(entry.get("command"), str) and isinstance(entry.get("args"), list) and ours(entry, server, url):
             found[server] = tried(entry, server)
         elif entry.get("url") != url:
-            found[server] = (f"Its entry leads to {entry['url']}, and the server is at {url}." if isinstance(entry.get("url"), str) else
+            found[server] = (f"Its entry leads to {clients.address(entry['url'])}, and the server is at {url}." if isinstance(entry.get("url"), str) else
                              f"Its entry is not one of SPT, and does not lead to {url}.")
         else:
             sent = entry.get("http_headers") if name == "codex" else entry.get("headers")

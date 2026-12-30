@@ -121,11 +121,11 @@ def test_it_tries_what_each_client_has(servers, tmp_path):
     assert "not one of SPT" in shown('command = "touch"\nargs = ["/tmp/x"]')   # Nothing of somebody else is started.
     codex.unlink()
     # Entries that can lead an agent to a wrong server.
-    for name, url, words in (("spt-ghidra", "http://127.0.0.1:8802/mcp", "without that server"), ("my-spt", "http://127.0.0.1:8811/mcp", "SPT did not write"),
+    for name, url, words in (("spt-ghidra", "http://127.0.0.1:8802/mcp", "without that server"), ("my-spt", "http://127.0.0.1:8811/mcp?key=private", "SPT did not write"),
                              ("notes", "http://127.0.0.1:1/mcp", None)):
         codex.write_text(f'[mcp_servers.{name}]\nurl = "{url}"\n')
         text = servers(replies).stdout
-        assert words in text if words else name not in text
+        assert (words in text if words else name not in text) and "private" not in text
     codex.unlink()
     claude.write_text(json.dumps({"projects": {"/code/app": {"mcpServers": {"spt-source": {"url": "http://127.0.0.1:1/mcp"}}}}}))
     assert "claude mcp remove --scope local spt-source" in servers(replies).stdout
