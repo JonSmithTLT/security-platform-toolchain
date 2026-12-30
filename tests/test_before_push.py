@@ -83,9 +83,10 @@ def test_a_file_that_the_time_stops_has_no_result(tmp_path, monkeypatch):
     assert ended.exists() and time.monotonic() - begin < 30
 
 
-def test_a_failure_before_the_time_was_up_is_told(tmp_path, monkeypatch):
+@pytest.mark.parametrize("wrong", ["def test_wrong(): assert 1 == 2", "@pytest.fixture\ndef broken(): assert 1 == 2\ndef test_wrong(broken): pass"])
+def test_a_failure_before_the_time_was_up_is_told(tmp_path, monkeypatch, wrong):
     monkeypatch.setattr(run_tests, "ROOT", tmp_path)
-    (tmp_path / "test_both.py").write_text("import time\ndef test_wrong(): assert 1 == 2\ndef test_slow(): time.sleep(60)\n")
+    (tmp_path / "test_both.py").write_text(f"import pytest, time\n{wrong}\ndef test_slow(): time.sleep(60)\n")
     name, code, said, _ = run_tests.run("test_both.py", tmp_path / "scratch", time.monotonic() + 3)
     assert code == 1 and "assert 1 == 2" in said
 

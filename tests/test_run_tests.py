@@ -56,7 +56,8 @@ def test_the_tests_can_be_stopped_when_the_run_is_in_the_background(tmp_path):
     shutil.copy(run_tests.__file__, tmp_path / ".github/ci")
     (tmp_path / "tests/test_it.py").write_text(
         "import signal\ndef test_it():\n    assert signal.getsignal(signal.SIGINT) == signal.default_int_handler\n"
-        "    assert signal.getsignal(signal.SIGHUP) == signal.SIG_DFL\n")
+        # Who starts it with nohup wants it to outlive the terminal, and its tests too.
+        "    assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN\n")
     line = "trap '' INT HUP; exec \"$0\" \"$1\""
     done = subprocess.run(["bash", "-c", line, sys.executable, tmp_path / ".github/ci/run_tests.py"], capture_output=True, text=True)
     assert done.returncode == 0, done.stdout

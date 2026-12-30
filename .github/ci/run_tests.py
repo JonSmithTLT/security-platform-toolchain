@@ -32,11 +32,10 @@ def share(files, part, parts):
 
 
 def let_tests_be_stopped():
-    """A shell starts a command with & or nohup so that it ignores Ctrl+C or a closed terminal, and so would every test."""
-    for number in (signal.SIGINT, signal.SIGHUP):
-        if signal.getsignal(number) == signal.SIG_IGN:
-            # Still nothing happens here. But what starts from here has the usual behavior again.
-            signal.signal(number, lambda *_: None)
+    """A shell starts a command with & so that it ignores Ctrl+C, and so would every test."""
+    if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        # Still nothing happens here. But what starts from here has the usual behavior again.
+        signal.signal(signal.SIGINT, lambda *_: None)
 
 
 def run(name, scratch, end=None, python=sys.executable, **options):
@@ -57,7 +56,7 @@ def run(name, scratch, end=None, python=sys.executable, **options):
         except subprocess.TimeoutExpired:
             child.kill()
             said, _ = child.communicate()
-        failed = re.search(r"^[1-9]\d* failed\b", said, re.MULTILINE)
+        failed = re.search(r"^[1-9]\d* failed\b|^_+ ERROR at setup of ", said, re.MULTILINE)
         return name, 1 if failed else None, said, time.monotonic() - begin
     return name, child.returncode, said, time.monotonic() - begin
 
