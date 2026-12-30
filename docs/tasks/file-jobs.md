@@ -193,7 +193,7 @@ applying it. An earlier plan cannot authorize a different selection.
 
 ```bash
 plan=$(jq -er --slurpfile approved "$added_receipt" '
-    .data | select(.changes=={"file-inventory":[null,10]}) | .proposed as $items |
+    .data | select(.changes=={"file-inventory":[null,11]}) | .proposed as $items |
     select(["reporting","job-output","file-inventory"] |
         all($items[.].sha256 == $approved[0].data.component_sha256[.])) |
     .plan_sha256' "$tools/add.json")

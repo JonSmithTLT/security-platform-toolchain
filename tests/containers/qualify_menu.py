@@ -153,6 +153,8 @@ def repair(name, key="1", says="REPAIRED", typed=(), stop_at=None):
             terminal.press(reply)
         ended = terminal.until("NOT REPAIRED", "REPAIRED, except", "REPAIRED", "CONNECTED")
         terminal.until("a Look again")
+        if stop_at and stop_at[1] and ended == "REPAIRED":
+            return None   # It was faster than the stop.
         require(ended == says, f"{name}: it said {ended}\n{terminal.text[-3000:]}")
         return shown, terminal.text
     finally:
@@ -251,12 +253,19 @@ def failing_repair():
 
 def stopped_repairs():
     """Ctrl+C at several moments of two repairs."""
-    for seconds in (0, 0.6, 1.5):
+    def early(name):
+        require(not right(), f"{name}: SPT does not work after it: {right()}")
+        print(f"  --  {name}: it had ended before that, and all works", flush=True)
+
+    for seconds in (0, 0.3, 0.6, 1.5):
         name = f"a repair of the entries, stopped after {seconds} s"
         old_entries()
         before = files()
-        _, text = repair(name, says="NOT REPAIRED", stop_at=("Write the entries", seconds))
-        require("You stopped it" in text, f"{name}: it did not say so")
+        done = repair(name, says="NOT REPAIRED", stop_at=("Write the entries", seconds))
+        if not done:
+            early(name)
+            continue
+        require("You stopped it" in done[1], f"{name}: it did not say so")
         same(before, name)
         repair(name)
         print(f"  ok  {name}", flush=True)
@@ -264,7 +273,9 @@ def stopped_repairs():
         name = f"a repair of the servers, stopped after {seconds} s"
         stopped_server()
         before = files()
-        repair(name, says="NOT REPAIRED", stop_at=("Set up the servers again", seconds))
+        if not repair(name, says="NOT REPAIRED", stop_at=("Set up the servers again", seconds)):
+            early(name)
+            continue
         same(before, name)
         require([gap for gap in right() if "spt-source" not in gap] == [], f"{name}: a server that worked before does not now: {right()}")
         if right():
@@ -315,7 +326,9 @@ def two_setups():
         started, link = sorted(running(other)), (os.readlink(SERVERS) if SERVERS.is_symlink() else None)
         for key, moment in (("1", "Repair that setup"), ("1", "Wait for the servers"), ("2", "Stop the other servers"), ("2", "Set up the servers again")):
             name = f"two setups, stopped at {moment!r}"
-            _, text = repair(name, key, says="NOT REPAIRED", stop_at=(moment, 0.5))
+            done = repair(name, key, says="NOT REPAIRED", stop_at=(moment, 0.3))
+            require(done, f"{name}: it had ended before the stop")
+            text = done[1]
             require("What was there before is back" in text, f"{name}: not all is back:\n{text[-2000:]}")
             same(before, name)
             require({file: (other / file).read_bytes() for file in theirs} == theirs, f"{name}: the files of the other setup changed")

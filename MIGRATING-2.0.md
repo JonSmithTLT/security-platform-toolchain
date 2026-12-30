@@ -77,8 +77,8 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `run-secrets`, `run-sbom`, `run-osv-scanner` and `run-image-scanner` with a word after them, such as a mistyped option | It was ignored | Exit code 20 with `INVALID_ARGUMENTS`, and nothing is scanned |
 | The next page of `program_search search` and `evidence` | The question as a word | The question as a word, or as `--query` or `--evidence`, so that `next` can be sent as options |
 | `check_runtime_mounts.py`, `qualify_frontend.py`, `examples/frontend-browser-smoke/run.cjs` and `common/spt_export.py` | `status`, `result`, `error` | The seven keys, and codes in capitals, such as `MISSING_BROWSER` |
-| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 23, `job-output` 10 and `reporting` 7 |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 14, `report-directory` 23, `reporting` 7, and the others 10. `spt update` offers them |
+| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 24, `job-output` 11 and `reporting` 7 |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 15, `report-directory` 24, `reporting` 7, and the others 11. `spt update` offers them |
 | What a target prints for one input of a `qa-native replay` | Kept whole | The start and the end, up to 20 MB of each output. The gap `OUTPUT_SHORTENED` says so. `--max-output-mb 0` keeps everything |
 | What `spt-source` and `search` read without `commit` | The commit that is checked out | The files as they are now, with uncommitted edits. Give `HEAD` for the commit |
 | `commit` of `search_source`, `trace_source` and `source_history` | A full commit ID | Also a branch, a tag or a short ID. `search` has it too |
