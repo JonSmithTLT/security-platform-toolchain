@@ -20,7 +20,6 @@ commands/ghidra_reader/research_read.py  F401  1  `.research.place` imported but
 commands/ghidra_reader/research_routes.py  not-callable  1  Object of type `object` is not callable
 commands/ghidra_reader/screen.py  possibly-unresolved-reference  3  Name `before` used when possibly not defined
 commands/ghidra_reader/screen.py  possibly-unresolved-reference  1  Name `filled` used when possibly not defined
-commands/ghidra_reader/service.py  possibly-unresolved-reference  2  Name `selected` used when possibly not defined
 commands/ghidra_reader/service.py  possibly-unresolved-reference  3  Name `settings` used when possibly not defined
 commands/ghidra_reader/shared.py  F841  1  Local variable `exc` is assigned to but never used
 commands/ghidra_reader/transport.py  ASYNC230  1  Async functions should not open files with blocking methods like `open`
@@ -80,7 +79,6 @@ images/scanners/secrets/archive_names.py  missing-attribute  1  Module `tarfile`
 images/scanners/secrets/archive_names.py  missing-attribute  1  Object of type `<super: <class 'TarHeader'>, type[Self@_frombuf]>` has no attribute `_frombuf`
 images/scanners/secrets/run-secrets.sh  SC2034  1  SPT_REPORT appears unused. Verify use (or export if used externally).
 mcp-servers/setup.py  possibly-unresolved-reference  1  Name `in_the_way` used when possibly not defined
-mcp-servers/status.py  B006  1  Do not use mutable data structures for parameter defaults
 scripts/find_fix.py  F841  1  Local variable `start` is assigned to but never used
 scripts/first_run.py  missing-attribute  1  Unresolved attribute `code` on type `Problem`
 scripts/first_run.py  possibly-unresolved-reference  2  Name `home` used when possibly not defined
