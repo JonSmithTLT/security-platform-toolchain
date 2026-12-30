@@ -965,6 +965,48 @@ def test_an_index_moves_to_another_disk_whole(tmp_path, monkeypatch, left):
     assert (target / "sub/part").read_text() == "new"
 
 
+OTHER_DISK = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); from scripts import spt_version as v; real = v.free; "
+              "v.device = lambda folder: 'spt-mcp' in str(folder); {} sys.exit(v.main(sys.argv[1:]))")
+
+
+def index_formats(world):
+    """The format of each index, by its place."""
+    found = {}
+    for path in world.home.rglob("index.sqlite"):
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            found[str(path.parent.relative_to(world.home))] = db.execute("PRAGMA user_version").fetchone()[0]
+    return found
+
+
+def test_an_index_on_another_disk_stays_there(world):
+    """It can be larger than all of the home folder."""
+    def run(*words):
+        done = subprocess.run([sys.executable, "-B", "-c", OTHER_DISK.format(""), *words], env=world.env, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+    live, old, new = ".config/spt-mcp/index", f".config/spt-mcp/index-of-{OLD}", f".config/spt-mcp/index-of-{NEW}"
+    run("upgrade", "--pack", str(world.new), "--yes")
+    assert index_formats(world) == {live: 2, old: 1}
+    run("back")
+    assert index_formats(world) == {live: 1, new: 2}
+    run("upgrade", "--pack", str(world.new), "--yes")
+    assert index_formats(world) == {live: 2, old: 1}
+    assert "its search index" in run("remove", OLD) and index_formats(world) == {live: 2}
+
+
+def test_without_room_for_a_copy_the_way_back_begins_a_new_index(world):
+    code = OTHER_DISK.format("v.free = lambda folder: 5 if 'spt-mcp' in str(folder) else real(folder);")
+
+    def run(*words):
+        done = subprocess.run([sys.executable, "-B", "-c", code, *words], env=world.env, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+    assert "There is no room" in run("upgrade", "--pack", str(world.new), "--yes")
+    assert index_formats(world) == {".config/spt-mcp/index": 2}
+    assert "makes a new one" in run("back")
+    assert index_formats(world) == {".config/spt-mcp/index": 1, f".config/spt-mcp/index-of-{NEW}": 2}
+
+
 def test_a_client_behind_a_wrapper_is_updated_too(tmp_path, monkeypatch):
     for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
         monkeypatch.delenv(name, raising=False)

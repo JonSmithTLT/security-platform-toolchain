@@ -16,7 +16,7 @@ INDEX = Path.home() / ".local/share/spt-search/index.sqlite"
 COLLECTIONS, SEARCH, EVIDENCE, JOB, CHANGE = (
     "spt.collections/1", "spt.search/1", "spt.evidence/1", "spt.import-job/1", "spt.index-change/1")
 # What helps after an error. Everything else needs another question or a person.
-SAME = {"SEARCH_BUSY", "INDEX_UPGRADING", "INDEX_BUSY", "EXPORT_INCOMPLETE", "EXPORT_BUSY"}
+SAME = {"STARTING", "STILL_WORKING", "SERVER_RESTARTING", "INDEX_DAMAGED", "INDEX_IN_USE", "SEARCH_BUSY", "INDEX_UPGRADING", "INDEX_BUSY", "EXPORT_INCOMPLETE", "EXPORT_BUSY"}
 RESTART = {"INVALID_CURSOR", "INDEX_CHANGED", "EVIDENCE_UNKNOWN"}
 # Reasons that say that a record itself can stop early, so that also its instructions, calls and strings do.
 CUT = {"after_exception", "after_no_return", "lost_jump", "cut_short", "cut_after_call", "listing_cut", "part_cut",
@@ -57,6 +57,9 @@ def lacks(known, collections):
 
     add("FOLDER_MISSING", "These folders are missing, empty or not readable. The index keeps what it had from there, which can be old.",
         known.get("missing_folders"))
+    if known.get("doubted"):
+        gaps.append(answer.gap("INDEX_BEING_CHECKED", "The machine stopped suddenly or the index seems damaged, so it is checked now. Until that ends, an answer can "
+                                                      "be wrong or lack something. Ask again in a while."))
     if known.get("looked") is False:
         gaps.append(answer.gap("FIRST_LOOK_RUNNING", "The server has not looked through all folders since it started, so something can be missing. "
                                                      "Ask again in a while."))
@@ -77,7 +80,8 @@ def lacks(known, collections):
     if known.get("cut"):
         gaps.append(answer.gap("TOO_MANY_FOLDERS", "The folder for exports has more folders than are looked at, so exports can be missing. Move "
                                                    "what is no export somewhere else."))
-    add("NOT_INDEXED_YET", "These still wait for the index. Ask again in a while.", known.get("waiting"))
+    add("NOT_INDEXED_YET", "These still wait for the index. An answer has nothing of what is new in them, and of an older state only what the index had before" + (
+        f". Being read now is {known['running']}" if known.get("running") else "") + ". Ask again in a while.", known.get("waiting"))
     add("IMPORT_FAILED", "These could not be imported. collection_status and program_search status say why.", known.get("broken"))
     add("EXPORT_REFUSED", "These exports were not used, because the index has more of the program or they have nothing to search. "
                           "collection_status and program_search status say why.", known.get("refused"))
@@ -103,7 +107,7 @@ def is_known(index, collection=None, types=None):
     if not index.with_name("jobs.sqlite").exists():
         return {}
     looked = search_jobs.looked(index)
-    known = {"looked": looked is not None, "old": looked is not None and time.time() - looked > OLD_SECONDS,
+    known = {"doubted": search_index.doubted(index) is not None, "looked": looked is not None, "old": looked is not None and time.time() - looked > OLD_SECONDS,
              "missing_folders": search_jobs.missing(index), "look_failed": search_jobs.look_failed(index)}
     try:
         return known | search_jobs.pending(index, collection, types)
@@ -183,7 +187,7 @@ def search(index, asked, *, brief=False, folders=None, versions=(), late=None, *
         waits = known.get("waiting") or known.get("looked") is False
         if exc.code == "COLLECTION_UNKNOWN" and (gaps := lacks(known, ())):
             return answer.failed(SEARCH, exc.code, "No indexed collection matches, but " + (
-                "something still waits for the index. Ask again in a while." if waits else "not everything could be looked at: see gaps."),
+                ("something still waits for the index" + (f". Being read now is {known['running']}" if known.get("running") else "") + ". Ask again in a while.") if waits else "not everything could be looked at: see gaps."),
                                  retry=answer.SAME if waits else answer.NO, gaps=gaps)
         raise
     cursor = result.pop("next_cursor")
@@ -192,6 +196,12 @@ def search(index, asked, *, brief=False, folders=None, versions=(), late=None, *
         result = search_index.brief_hits(result)
     if result.pop("incomplete"):
         gaps.append(answer.gap("TOO_MANY_HITS", "More records match than the pages can list. Ask a narrower question."))
+    if result.pop("names_incomplete", False):
+        gaps.append(answer.gap("NAMES_LEFT_OUT", "Names that only contain the text took too long to look for, so some hits can be missing. Ask again: "
+                                                 "what this question has read makes the next one faster."))
+    if result.pop("shifting", False):
+        gaps.append(answer.gap("ORDER_CHANGES", "While something is imported, the order of the hits can change between two pages, so one can be missing or come "
+                                                "twice. Repeat the search when collection_status shows no import."))
     if result.pop("links_incomplete"):
         gaps.append(answer.gap("LINKS_LEFT_OUT", "The links took too long, so some hits have none. The evidence of a hit still has them."))
     unread = result.get("files_not_read")
@@ -259,7 +269,7 @@ def told(job, index):
     problem, done, total = job.pop("error"), job.pop("done"), job.pop("total")
     if job["state"] in ("queued", "running"):
         waits = job["state"] == "queued"
-        return answer.running(JOB, job, "Waiting for its turn" if waits else "Indexing", None if waits else done, total)
+        return answer.running(JOB, job, "Waiting for its turn" if waits else job["step"] or "Indexing", None if waits else done, total)
     if problem:
         return failed(JOB, problem["code"], problem["message"], data=job)
     gaps = lacks({}, [row for row in search_index.collections(index) if row["collection"] == job["collection"]])

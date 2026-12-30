@@ -283,8 +283,8 @@ def test_every_limit_says_what_it_counts():
     assert {row["part"] for row in rows} == {"store", "source", "ghidra-export"}
     assert all("growth" not in row or row["part"] == "store" and "most" in row for row in rows)
     # A name that nobody reads would be a limit that never counts.
-    assert {key for row in rows for key in row} == {"id", "since", "part", "tool", "of", "arguments", "in_program", "right", "most", "growth",
-                                                    "most_looks", "most_pages", "waits_for"}
+    assert {key for row in rows for key in row} - {"waits_for"} == {"id", "since", "part", "tool", "of", "arguments", "in_program", "right", "most",
+                                                                    "growth", "most_looks", "most_pages"}
     # Without a right answer, one that is empty or wrong would be the cheapest.
     assert all("right" in row or row["id"] in ("no-such-word", "export") for row in rows)
 

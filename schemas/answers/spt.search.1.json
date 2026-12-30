@@ -315,6 +315,10 @@
         },
         "description": "A repository of which another version than the indexed commit was searched, such as with uncommitted edits"
       }
+    },
+    "server_restarted": {
+      "type": "string",
+      "description": "Only for some minutes after the server was restarted by itself: when, and why. Tell it whoever gave you the task"
     }
   }
 }

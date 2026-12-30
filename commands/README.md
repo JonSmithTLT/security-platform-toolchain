@@ -30,6 +30,7 @@ first lines.
 | `job_answers.py` | `ghidra-reader`, `native-rocky8`, `qa-native`, `qa-protocol`, `tools-base` | What became of a job, in that form: its result, its gaps and its progress |
 | `mcp_http.py` | `search`, `ghidra-reader` | Keep a server for agents running |
 | `server_state.py` | `search`, `ghidra-reader` | Log, health and progress of a server for agents |
+| `index_owner.py` | `search` | Keeps an index on a network drive to one machine, and says how the server before this one ended |
 | `listing_client.py` | none | Reads a long listing from the Ghidra server, page by page. [Guide](../docs/tasks/ghidra-server.md) |
 | `file_jobs/` | none | The [file jobs](../docs/tasks/file-jobs.md). `scripts/file_jobs.py` starts them |
 

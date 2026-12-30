@@ -216,8 +216,9 @@ class Links:
             f"SELECT id, name FROM record WHERE folded = ? AND kind IN ({', '.join('?' * len(kinds))}){where} LIMIT 200",
             (name.lower(), *kinds, *values)).fetchall()
         if copies:
+            # The plus: only the few names count, and not all records of the program.
             rows += self._db.execute(
-                f"SELECT id, name FROM record WHERE folded > ? AND folded < ? AND kind IN ({', '.join('?' * len(kinds))}){where} LIMIT 50",
+                f"SELECT id, name FROM record WHERE folded > ? AND folded < ? AND kind IN ({', '.join('?' * len(kinds))}){where.replace('program', '+program')} LIMIT 50",
                 (name.lower() + ".", name.lower() + "/", *kinds, *values)).fetchall()
         return [number for number, found in rows if plain(found) == name]
 
@@ -943,7 +944,7 @@ class Links:
         wanted, others, votes = self.record(top)[2]["name"], {self.record(one)[2]["name"] for one in rivals}, []
         rows = []
         for where, shown in list(dict.fromkeys((row["function"], row["name"]) for row in record.get("callers") or () if row.get("function")))[:MAX_AROUND]:
-            for near, in self._db.execute("SELECT id FROM record WHERE program = ? AND address = ? AND kind = 'function' LIMIT 1",
+            for near, in self._db.execute("SELECT id FROM record WHERE +program = ? AND address = ? AND kind = 'function' LIMIT 1",
                                           (program, where.lower().zfill(16))).fetchall():
                 caller = self._identity(near, self.record(top)[0]) if near != number else None
                 if caller is None:
@@ -988,7 +989,7 @@ class Links:
         for key_, field, called in (("callees", "target", True), ("callers", "function", False)):
             places = dict.fromkeys(row[field] for row in record[key_] if row.get(field) and not named(row["name"]))
             for where in list(places)[:MAX_AROUND]:
-                for near, in self._db.execute("SELECT id FROM record WHERE program = ? AND address = ? AND kind = 'function' LIMIT 1",
+                for near, in self._db.execute("SELECT id FROM record WHERE +program = ? AND address = ? AND kind = 'function' LIMIT 1",
                                               (program, where.lower().zfill(16))).fetchall():
                     if near == number:
                         continue
@@ -1135,7 +1136,7 @@ class Links:
                     for row in (self.record(above)[2].get("callees") or ())[:MAX_AROUND]:
                         if not named(row["name"]) and not row.get("is_external") and not row.get("is_thunk"):
                             near |= {other: None for other, in self._db.execute(
-                                "SELECT id FROM record WHERE program = ? AND address = ? AND kind = 'function' LIMIT 1",
+                                "SELECT id FROM record WHERE +program = ? AND address = ? AND kind = 'function' LIMIT 1",
                                 (program, row["target"].lower().zfill(16)))}
         for other in sorted(weights, key=lambda other: (-weights[other], other))[:12]:
             if not named(self.record(other)[2]["name"]) and (weights[other] >= 4 or self.record(other)[0] not in done):

@@ -338,6 +338,7 @@ class State:
     def __init__(self, server, version=None, details=None):
         self.server, self.version, self.details = server, version or source_version(), details
         self.healthy, self.libraries = lambda: True, Libraries()
+        self.stopping = []      # functions to call when the server stops as it should
         # Changes the health to what one agent may see. The person who has the token file sees all of it.
         self.for_agent = lambda health: health
         self.began, self.started = time.monotonic(), now()
@@ -473,7 +474,7 @@ class State:
             unsure = {"code": "DETAILS_OLD", "message": f"The server is busy, so its details are {more['seconds_old']} seconds old."}
         if not self.healthy():
             state, problem = "stuck", {"code": "STUCK", "message": (
-                "A call never ended. Docker starts the server again within a minute.")}
+                "Too many calls hang at once. Docker starts the server again within a minute.")}
         work = [one.shown() for one in self.work_now()]
         return {
             "server": self.server, "version": self.version,

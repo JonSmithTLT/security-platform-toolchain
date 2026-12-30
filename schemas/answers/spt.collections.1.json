@@ -166,7 +166,10 @@
           "updated",
           "done",
           "total",
-          "error"
+          "error",
+          "step",
+          "began",
+          "interrupted"
         ],
         "properties": {
           "job": {
@@ -253,6 +256,48 @@
                 "type": "null"
               }
             ]
+          },
+          "step": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the import does now"
+          },
+          "began": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it began the last time"
+          },
+          "interrupted": {
+            "anyOf": [
+              {
+                "type": "object",
+                "description": "A restart cut the import off so often. It then goes on with what was saved",
+                "required": [
+                  "times",
+                  "last"
+                ],
+                "properties": {
+                  "times": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "last": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       }
@@ -295,6 +340,10 @@
     },
     "indexing": {
       "type": "boolean"
+    },
+    "server_restarted": {
+      "type": "string",
+      "description": "Only for some minutes after the server was restarted by itself: when, and why. Tell it whoever gave you the task"
     }
   }
 }

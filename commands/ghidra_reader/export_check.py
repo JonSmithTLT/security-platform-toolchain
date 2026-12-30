@@ -235,8 +235,8 @@ def find_source(folder: Path, json_only: bool = False):
 class Check:
     """One pass over the records, then the comparisons that need all of them."""
 
-    def __init__(self, folder: Path, program: Path | None = None, *, json_only: bool = False):
-        self.program = program
+    def __init__(self, folder: Path, program: Path | None = None, *, json_only: bool = False, progress=None):
+        self.program, self.progress = program, progress
         self.source = find_source(folder, json_only)
         self.state, self.finished = read_state(folder, self.source)
         self.unproven = None
@@ -299,9 +299,11 @@ class Check:
 
     def read(self) -> None:
         listed = set()
-        for part in self.state.get("parts", []):
+        parts, done = self.state.get("parts", []), 0
+        for part in parts:
             listed.add(part["path"])
-            self.part(part)
+            self.part(part, done, sum(part["records"] for part in parts) if self.progress else 0)
+            done += part["records"]
         for part in self.state.get("derived", []):
             listed.add(part["path"])
             self.digest(part)
@@ -340,8 +342,10 @@ class Check:
         for _ in self.lines(part):
             pass
 
-    def part(self, part: dict) -> None:
+    def part(self, part: dict, done: int = 0, total: int = 0) -> None:
         for count, line in self.lines(part):
+            if self.progress and count % 1000 == 0:
+                self.progress(done + count, total)
             where = f"{part['path']}:{count}"
             try:
                 record = json.loads(line, parse_constant=_strict)
@@ -1388,10 +1392,10 @@ def check(folder: Path, program: Path | None = None, *, json_only: bool = False)
         raise CheckError("EXPORT_INVALID", f"the export has something that this check does not understand ({type(exc).__name__})") from exc
 
 
-def for_search(folder: Path) -> tuple[dict, dict[str, dict], list[dict]]:
+def for_search(folder: Path, progress=None) -> tuple[dict, dict[str, dict], list[dict]]:
     """What a search needs: the summary of the check, each function that can't be trusted in full by its id, and the
-    functions that Ghidra did not find."""
-    checked = Check(folder)
+    functions that Ghidra did not find. `progress` is called with the records that were read and all that there are."""
+    checked = Check(folder, progress=progress)
     if checked.source is not None:
         # The index keeps this answer, and what else the folder has can change a minute later.
         checked.source.other = checked.source.copy = checked.unproven = None

@@ -408,8 +408,8 @@ def test_the_whole_check_decides_which_c_was_lost(tmp_path, monkeypatch):
     """A function can look whole in its own record and still be cut, which only the check of all records sees."""
     real, cut = export_check.for_search, set()
 
-    def judged(folder):
-        summary, found, absent = real(folder)
+    def judged(folder, *progress):
+        summary, found, absent = real(folder, *progress)
         return summary, found | ({"function:00101000": {"grade": "unusable", "reasons": ["cut_short"]}} if cut else {}), absent
 
     changed = [{**STATION[0], "decompiled": {**STATION[0]["decompiled"], "c": STATION[0]["decompiled"]["c"] + " "}}, *STATION[1:]]
