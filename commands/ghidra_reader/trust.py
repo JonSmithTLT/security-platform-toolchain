@@ -37,9 +37,15 @@ REASONS = {
     "removed_little": "Ghidra left out a little code that it takes for code that never runs",
     "unproved_switch": "nothing proves that Ghidra has all cases of a switch",
     "no_memory_uses": "its reads and writes of memory could not be found",
+    "no_types": "Ghidra gave this C only without the function's types, so names of fields and types are missing in it. Its reads and "
+                "writes of memory don't say which struct they belong to, and some can be missing",
 }
 # The C can have everything, but the record lacks what it reads and writes.
 NO_USES = "no_memory_uses"
+# Ghidra gave the C only without the types of the function.
+NO_TYPES = "no_types"
+# With these, the C has all of the code. Something else is missing.
+ALL_CODE = frozenset({NO_USES, NO_TYPES})
 _USES = ("accesses", "addresses", "open_arguments", "open_result", "tables", "unknown_bases")
 # Reasons that alone don't make the C worse: a tail call through a pointer looks the same as a lost jump.
 NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code", "system_call", "removed_little", "unproved_switch"})
@@ -125,6 +131,8 @@ def check(record: dict) -> Trust | None:
     reasons, removed = set(), set()
     if record["decompiled"].get("way") == "keep_unreachable":
         reasons.add("kept_code")
+    if record["decompiled"].get("way") == NO_TYPES:
+        reasons.add(NO_TYPES)
     # The export compared the C with where the instructions say that each switch goes.
     if record["decompiled"].get("wrong_switches"):
         reasons.add("wrong_switch")
@@ -421,9 +429,11 @@ def told(record: dict, found: dict | None = None, *, notes: bool = False) -> dic
         if judged is None or judged.ok and not (notes and judged.reasons):
             return None
         found = {"grade": judged.grade, "reasons": list(judged.reasons), "lost": judged.lost}
-    elif NO_USES not in found["reasons"] and _uses_lost(record):
-        # An SPT that did not see this yet made that check.
-        found = {**found, "reasons": [*found["reasons"], NO_USES], "grade": PARTIAL if found["grade"] == GOOD else found["grade"]}
+    elif unsaid := [reason for reason, held in ((NO_TYPES, record["decompiled"].get("way") == NO_TYPES), (NO_USES, _uses_lost(record)))
+                    if held and reason not in found["reasons"]]:
+        # An SPT that did not see this yet made that check. Two of its reasons only stood for a function without any.
+        found = {**found, "reasons": [*(reason for reason in found["reasons"] if reason not in _ALONE), *unsaid],
+                 "grade": PARTIAL if found["grade"] == GOOD else found["grade"]}
     reasons = sorted(found["reasons"], key=NOTES.__contains__)
     said = "; ".join({**REASONS, **WHOLE}.get(reason, reason) for reason in reasons)
     share = f" About {found['lost']:.0%} of its instructions are not in the C." if 0.01 <= (found.get("lost") or 0) < 1 else ""
@@ -432,7 +442,7 @@ def told(record: dict, found: dict | None = None, *, notes: bool = False) -> dic
     start = {NONE: "This function has no C", UNUSABLE: "Don't rely on this C"}.get(found["grade"], "This C is not the whole function")
     if found["grade"] == GOOD:
         start = "The C seems whole, but look out"
-    elif found["grade"] == PARTIAL and set(reasons) - NOTES <= {"kept_code", NO_USES}:
+    elif found["grade"] == PARTIAL and set(reasons) - NOTES <= {"kept_code", NO_USES, NO_TYPES}:
         start = "Check the conditions in this C" if "kept_code" in reasons else "The C is here, but not all that belongs to it"
     if held := found.get("holds"):
         share += f" The functions at {', '.join(held[:10])}{' and others' if len(held) > 10 else ''} have no record of their own."
@@ -450,6 +460,12 @@ def told(record: dict, found: dict | None = None, *, notes: bool = False) -> dic
 
 def _again(found: dict, reasons: list[str], record: dict) -> str:
     # --fill-gaps goes by the record alone, so what only a check of the whole export finds does not count here.
+    if NO_TYPES in reasons:
+        others = [reason for reason in reasons if reason != NO_TYPES]
+        if set(others) <= NOTES | _ALONE:
+            return _WITHOUT_TYPES
+        mild = set(others) <= NOTES | _ALONE | {"holds_another", "goes_on_elsewhere", "slightly_short"}
+        return f"{_again({**found, 'grade': GOOD if mild else found['grade']}, others, record)} {_WITHOUT_TYPES}"
     own, decompiled = check(record), record["decompiled"]
     poor = own is not None and (own.grade in (NONE, UNUSABLE) or NO_USES in own.reasons)
     if own is not None and own.grade == PARTIAL and NO_USES in own.reasons and record["memory"]["status"] == "complete":
@@ -481,6 +497,11 @@ def _again(found: dict, reasons: list[str], record: dict) -> str:
 
 _AGAIN = ("Run export-verbose --output EXPORT --fill-gaps on the export, with a longer --function-timeout if the time ran out, or "
           "a larger --heap-mb if the memory did. It needs the project folder that the export kept.")
+_WITHOUT_TYPES = ("Most names can be found without Ghidra. If you have the source, read the function there. If not, the parameters and variables "
+                  "of this record still have their types: take the offset from the C, such as 0x18 in param_1 + 0x18, or from memory, and look "
+                  "for it in the members of that struct in the export. The instructions and calls are the same as with types.")
+# A check of the whole export gives one of these to a function that has no other reason.
+_ALONE = frozenset({"after_exception", "after_no_return"})
 # What only a look at the whole export shows. export_check.py finds these.
 WHOLE = {
     "cut_short": "the function goes on after the place where Ghidra ended it",

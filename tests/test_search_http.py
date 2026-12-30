@@ -695,7 +695,9 @@ def test_a_field_that_stops_early_is_a_gap_too(trust, code):
 @pytest.mark.parametrize("field, reasons, codes", [
     (None, ["no_memory_uses"], ["MEMORY_USES_MISSING"]), ("memory", ["no_memory_uses"], ["MEMORY_USES_MISSING"]),
     ("memory", ["lost_calls", "no_memory_uses"], ["MEMORY_USES_MISSING"]), ("memory", ["lost_calls"], []), ("strings", ["no_memory_uses"], []),
-    ("decompiled.c", ["lost_calls", "no_memory_uses"], ["C_PARTIAL", "MEMORY_USES_MISSING"])])
+    ("decompiled.c", ["lost_calls", "no_memory_uses"], ["C_PARTIAL", "MEMORY_USES_MISSING"]), (None, ["no_types"], ["TYPES_LEFT_OUT"]),
+    ("memory", ["no_types"], ["TYPES_LEFT_OUT"]), ("decompiled.c", ["lost_calls", "no_types"], ["C_PARTIAL", "TYPES_LEFT_OUT"]),
+    ("disassembly", ["no_types"], [])])
 def test_memory_uses_that_were_lost_are_a_gap_of_their_own(field, reasons, codes):
     reply = program_search.opened({"source": {}, "trust": {"grade": "partial", "reasons": reasons}, "record": {"memory": {"accesses": []}},
                                    "omitted": {}, "offset": 0, "next_offset": None}, {"evidence": "x"} | ({"field": field} if field else {}))
