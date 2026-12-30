@@ -108,13 +108,13 @@ def test_a_client_that_could_not_be_set_up_whole_is_still_looked_at(home):
     path = home / ".codex/config.toml"
     path.parent.mkdir(exist_ok=True)
     path.write_text('[mcp_servers.spt-source]\nurl = "http://127.0.0.1:1/mcp"\n')
-    assert run(home) == setup.CLIENTS_FAILED
+    assert run(home) == setup.PARTLY
     assert clients.set_up(home / ".config/spt-mcp")["codex"] == [str(path)]
 
 
 def test_a_client_that_says_yes_and_writes_nothing_is_no_success(home, capsys):
     program(home.parent / "raw/claude", f"#!{sys.executable}\n")
-    assert run(home) == setup.CLIENTS_FAILED
+    assert run(home) == setup.PARTLY
     errors = capsys.readouterr().err
     assert "spt-source: " in errors and ".claude.json has no entry for it" in errors
 
@@ -225,7 +225,7 @@ def test_a_default_folder_that_is_gone_is_made_again(home):
     mine.mkdir(parents=True)
     assert run(home, "--exports", str(mine)) == 0
     shutil.rmtree(mine.parent)
-    assert setup.main([]) == 1 and not mine.parent.exists()
+    assert setup.main([]) == setup.PARTLY and not mine.parent.exists()
 
 
 def test_a_program_of_your_own_is_not_started(home, monkeypatch, capsys):
@@ -233,8 +233,8 @@ def test_a_program_of_your_own_is_not_started(home, monkeypatch, capsys):
     path, started = home / ".codex/config.toml", []
     path.write_text('[mcp_servers.spt-source]\ncommand = "my-program"\nargs = ["--mine"]\n')
     monkeypatch.setattr(setup.live, "tools", lambda command, arguments, server=None: started.append((command, server)) or (["search"], ""))
-    assert run(home) == setup.CLIENTS_FAILED
-    assert "my-program" not in [command for command, _ in started] and len(started) == 3
+    assert run(home) == setup.PARTLY
+    assert "my-program" not in [command for command, _ in started] and len(started) == 2 + 3   # Each server once, and then each entry.
 
 
 @pytest.mark.parametrize("option", [["--new-token"], ["--source-port", "8811"], ["--no-clients"], ["--image", "x:1"]])
@@ -246,13 +246,23 @@ def test_only_the_clients_goes_with_no_option_for_the_servers(home, option):
 
 
 def test_an_entry_that_does_not_work_is_no_success(home, monkeypatch, capsys):
+    calls = []
+
     def broken(command, arguments, server):
         assert arguments[0] == str(home / ".config/spt-mcp/connect.py")
-        raise ValueError("The server hangs.")
+        calls.append(server)
+        if len(calls) > good:
+            raise ValueError("The server hangs.")
+        return ["search"], ""
 
     monkeypatch.setattr(setup.live, "tools", broken)
-    assert run(home) == setup.CLIENTS_FAILED
+    good = 2   # The setup asks each server itself before it tries the clients.
+    assert run(home) == setup.PARTLY
     assert capsys.readouterr().err.count("its entries are written, but NOT every server answers through them. spt-source: The server hangs.") == 2
+    calls, good = [], 0
+    # A server that does not answer is said once, and not again for each client.
+    assert run(home) == setup.PARTLY and len(calls) == 2
+    assert capsys.readouterr().err.count("The server hangs.") == 2
 
 
 def test_a_wrapper_with_the_usual_name_needs_no_choice(home):
@@ -289,12 +299,12 @@ def test_a_folder_that_the_command_does_not_use_is_refused(home, capsys):
     (home / "mine").mkdir()
     real = (home.parent / "raw/claude").rename(home.parent / "real")
     wrapper(home.parent / "raw/claude", real, 'export CLAUDE_CONFIG_DIR="$HOME/team/claude"')
-    assert run(home, "--claude", str(home / "mine")) == setup.CLIENTS_FAILED
+    assert run(home, "--claude", str(home / "mine")) == setup.PARTLY
     assert f"NOT set up: {home.parent}/raw/claude keeps its settings in {home}/team/claude" in capsys.readouterr().err
     assert not has(home / "mine") and not has(home / "team/claude") and has(home / ".codex")
     # The usual folder is a choice like any other.
     (home / ".claude").mkdir()
-    assert run(home, "--claude", "~/.claude") == setup.CLIENTS_FAILED
+    assert run(home, "--claude", "~/.claude") == setup.PARTLY
     assert not has(home / ".claude") and not has(home / "team/claude")
 
 
@@ -306,7 +316,7 @@ def test_a_command_that_does_not_say_where_its_settings_are(home, capsys):
     assert run(home) == 0
     before = (home / ".claude.json").read_text()
     capsys.readouterr()
-    assert run(home, "--claude", "team-claude", "--codex", "team-codex") == setup.CLIENTS_FAILED
+    assert run(home, "--claude", "team-claude", "--codex", "team-codex") == setup.PARTLY
     out, errors = capsys.readouterr()
     assert errors.count("did not say where it keeps its settings") == 2 and "--claude FOLDER" in errors and "--codex FOLDER" in errors
     assert "set up. Start" not in out and (home / ".claude.json").read_text() == before
@@ -314,7 +324,7 @@ def test_a_command_that_does_not_say_where_its_settings_are(home, capsys):
     for name in ("claude", "codex"):
         (home.parent / "raw" / name).rename(home.parent / f"real-{name}")
         program(home.parent / "raw" / name, f'#!/bin/sh\n{home.parent}/real-{name} "$@" >/dev/null\n')
-    assert run(home, "--claude", "claude") == setup.CLIENTS_FAILED
+    assert run(home, "--claude", "claude") == setup.PARTLY
     (home / ".config/spt-mcp/clients.json").unlink()
     capsys.readouterr()
     assert run(home) == 0
@@ -325,7 +335,7 @@ def test_a_command_that_does_not_say_where_its_settings_are(home, capsys):
 def test_a_wrapper_that_takes_no_servers_gets_nothing(home, capsys):
     program(home.parent / "team/team-claude", "#!/bin/sh\necho unknown option >&2\nexit 1\n")
     program(home.parent / "team/team-codex", "exit 0\n")
-    assert run(home, "--claude", "team-claude", "--codex", "team-codex") == setup.CLIENTS_FAILED
+    assert run(home, "--claude", "team-claude", "--codex", "team-codex") == setup.PARTLY
     errors = capsys.readouterr().err
     assert "did not add a server: unknown option" in errors and "needs a first line" in errors
     assert not (home / ".claude").exists() and not (home / ".codex").exists()
@@ -335,14 +345,14 @@ def test_a_named_folder_works_when_only_the_check_is_refused(home, capsys):
     (home / "mine").mkdir()
     real = (home.parent / "raw/claude").rename(home.parent / "real")
     program(home.parent / "raw/claude", f'#!/bin/sh\ncase "$*" in *spt-setup-check*) echo not allowed >&2; exit 1;; esac\nexec {real} "$@"\n')
-    assert run(home) == setup.CLIENTS_FAILED and "did not add a server: not allowed" in capsys.readouterr().err
+    assert run(home) == setup.PARTLY and "did not add a server: not allowed" in capsys.readouterr().err
     assert run(home, "--claude", str(home / "mine")) == 0 and has(home / "mine")
 
 
 def test_a_check_entry_that_stays_is_said(home, capsys):
     real = home.parent / "raw/claude"
     program(home.parent / "team/team-claude", f'#!/bin/sh\n[ "$2" = remove ] && exit 1\nexec {real} "$@"\n')
-    assert run(home, "--claude", "team-claude") == setup.CLIENTS_FAILED
+    assert run(home, "--claude", "team-claude") == setup.PARTLY
     assert "team-claude mcp remove --scope user spt-setup-check" in capsys.readouterr().err
     # The next setup clears it.
     assert run(home, "--claude", "claude") == 0 and has(home / ".claude", home / ".claude.json")
@@ -360,7 +370,7 @@ def test_a_wrong_choice_stops_before_anything_changes(home, capsys, choice, word
 def test_a_chosen_command_that_is_gone_later_is_not_replaced_by_another(home, capsys):
     assert run(home, "--claude", "team-claude") == 0
     (home.parent / "team/team-claude").unlink()
-    assert run(home) == setup.CLIENTS_FAILED
+    assert run(home) == setup.PARTLY
     out, errors = capsys.readouterr()
     assert "team-claude, which an earlier setup was told to use, is not here any more" in errors
     assert not (home / ".claude.json").exists() and has(home / ".codex")
@@ -371,7 +381,7 @@ def test_a_chosen_command_that_is_gone_later_is_not_replaced_by_another(home, ca
 def test_a_command_that_starts_a_session_does_not_hold_the_setup(home, monkeypatch, capsys):
     monkeypatch.setattr(clients, "SECONDS", 0.5)
     program(home.parent / "team/team-claude", "#!/bin/sh\nexec sleep 20\n")
-    assert run(home, "--claude", "team-claude") == setup.CLIENTS_FAILED
+    assert run(home, "--claude", "team-claude") == setup.PARTLY
     assert "did not end within" in capsys.readouterr().err and not (home / ".claude").exists() and has(home / ".codex")
 
 

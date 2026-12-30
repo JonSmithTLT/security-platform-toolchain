@@ -402,7 +402,7 @@ def test_the_steps_for_windows_need_running_servers_but_no_client_here(machine, 
     assert first_run.main(["--for", "search", "--projects", str(tmp_path / "code")]) == 1
     output = capfd.readouterr().out
     assert ("THE STEPS" in output) is shown
-    assert ("The servers for agents run, but" in output) is shown
+    assert ("Not every server for agents works" in output) is shown
 
 
 def test_an_image_of_another_version_is_replaced_by_the_one_in_the_pack(machine, pack):

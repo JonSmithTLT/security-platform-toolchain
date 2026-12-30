@@ -63,6 +63,9 @@ jq -es '.[0].status == "ok" and .[0].data_schema == "spt.reader-version/1" and .
     and .[1].recovery.default == false and .[1].contracts.functions.continue_with == "next"' \
     "$work/version.json" "$root/commands/ghidra_reader/compatibility.json"
 
+echo "Checking that an unknown user has the Java name with which earlier versions made their projects"
+"${runner[@]}" --user 4242:4242 --entrypoint /opt/jdk/bin/java "$image" -XshowSettings:properties -version 2>&1 | grep -E '^ *user\.name = \?$'
+
 echo "Checking a private diagnostic from the installed image without server settings"
 mkdir -m 700 "$work/check"
 rc=0

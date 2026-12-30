@@ -13,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import tomllib
 from datetime import datetime
 from pathlib import Path
@@ -58,8 +59,13 @@ PYTHON = next((path for path in ("/usr/bin/python3.12", "/usr/local/bin/python3.
               os.path.realpath(sys.executable) if sys.prefix != sys.base_prefix else shutil.which("python3.12"))
 CORES = re.compile(r"half|all|[1-9][0-9]{0,3}")
 GHIDRA_EXTRA_MB = 4096  # What the Ghidra container gets on top of Java's part.
-# The exit code when the servers run, but a client or its skills are not set up. scripts/first_run.py reads it.
-CLIENTS_FAILED = 3
+# The exit code when at least one server runs, but another one, a client or its skills do not work. scripts/first_run.py reads it.
+PARTLY = 3
+# What each folder is for, so that one that is gone stops only the servers that read it.
+READ_BY = {"projects": ("spt-source", "spt-search"), "exports": ("spt-search",), "documents": ("spt-search",)}
+START_SECONDS = 300
+EXAMPLE_PORTS = {8821, 8822, 8823}   # docs/images/search.md starts servers there.
+GOES_ON = "It still runs as an earlier setup started it."
 
 
 def write(path, text, mode=0o600):
@@ -149,13 +155,38 @@ def own_folder(value, name):
     return folder
 
 
+def saved(home):
+    """The settings of the setup before."""
+    try:
+        return dict(re.findall(r"^(\w+)='(.*)'$", (home / ".env").read_text(encoding="utf-8"), re.MULTILINE))
+    except FileNotFoundError:
+        return {}
+
+
+def folder_of(home, args, name):
+    """One of the three folders. One of an earlier setup that is gone is no reason to stop the servers that do not need it,
+    and one that you name now has to be right."""
+    given = getattr(args, name)
+    try:
+        return projects_folder(given) if name == "projects" else own_folder(given, name)
+    except (Failure, OSError) as exc:
+        if not given or name in getattr(args, "named", ()) or saved(home).get(f"SPT_{name.upper()}") != str(given):
+            raise
+        for server in READ_BY[name]:
+            args.broken.setdefault(server, f"{exc} --{name} names another one.")
+        return Path(given)
+
+
 def lead_there(args):
     """Let SPT's folder lead to the exports and documents that the servers read, so that a new export lands there."""
     folder = spt_folder.current()
     folder.mkdir(parents=True, exist_ok=True)
     spt_folder.adopt(folder)
     for name in ("exports", "documents"):
-        read = own_folder(getattr(args, name), name)
+        try:
+            read = own_folder(getattr(args, name), name)
+        except (Failure, OSError):
+            continue   # configure() said so.
         if not spt_folder.point(folder, name, read):
             say(f"The servers read {read}, but {folder / name} has files too. Move them there, so that agents can search them.", "warn")
     spt_folder.record(folder)
@@ -231,11 +262,11 @@ def program_files(home):
 
 def configure(home, args):
     """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
-    folder = projects_folder(args.projects)
+    folder = folder_of(home, args, "projects")
     ghidra = args.ghidra
     remembered = kept(home, args)
     uid, gid = owner()
-    exports, documents = own_folder(args.exports, "exports"), own_folder(args.documents, "documents")
+    exports, documents = folder_of(home, args, "exports"), folder_of(home, args, "documents")
     compose = (HERE / "compose.yml").read_text(encoding="utf-8")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Docker would make a missing folder as root.
@@ -269,10 +300,12 @@ def configure(home, args):
         write(home / name, text)
 
 
-def closed_to_docker(home, image):
-    """The first folder of the servers that Docker itself cannot open, or None."""
-    text = (home / ".env").read_text(encoding="utf-8")
-    for folder in (*re.findall(r"^SPT_(?:PROJECTS|EXPORTS|DOCUMENTS)='(.*)'$", text, re.MULTILINE), str(home / "index")):
+def closed_to_docker(home, server):
+    """The first folder of a server that Docker itself cannot open, or None."""
+    old = saved(home)
+    image = old["SPT_MCP_IMAGE"]
+    for folder in (*(old[f"SPT_{name.upper()}"] for name, servers in READ_BY.items() if server in servers),
+                   *([str(home / "index")] if server == "spt-search" else [])):
         # The engine reads this as CSV, and a path can have a comma.
         mount = '"' + f"source={folder}".replace('"', '""') + '",type=bind,target=/check,readonly'
         done = subprocess.run(["docker", "run", "--rm", "--pull=never", "--network=none", "--entrypoint", "true", "--mount", mount,
@@ -311,6 +344,9 @@ def free_ports(home, args):
 
 def can_start(args):
     """Notice what would stop the start while the servers in use still run."""
+    if args.broken:
+        raise Failure("The servers in use were not stopped, because not all of the new ones could start. "
+                      + " ".join(f"{name}: {reason}" for name, reason in args.broken.items()))
     for option, image in (("--image", args.image), *([("--ghidra-image", args.ghidra_image)] if args.ghidra else [])):
         if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
             raise Failure(f"There is no image {image} on this machine, so the servers in use were not stopped. Name the one that you have with {option}.")
@@ -360,7 +396,8 @@ def replace(others, home, begin):
         begin()
     except (Failure, OSError, ValueError, KeyboardInterrupt) as exc:
         with contextlib.suppress(ValueError):
-            live.stop_folder(home)   # What did start has the ports.
+            for name in live.stop_on(home, {port for one in stopped for port in one["ports"].values()}):
+                say(f"{name} of {home} is stopped, because the servers of the other setup need its port.", "warn", sys.stderr)
         for one in stopped:
             back = f" --home {one['folder']} ." if (one["folder"] / ".env").is_file() else None
             try:
@@ -385,31 +422,160 @@ def stop_other(one):
     say(f"The servers of {one['folder']} are stopped." + (" Their settings are still there." if kept else ""), "good")
 
 
-def start(home, images, ghidra=False):
+def no_image(home, name):
+    """What to say when the image of a server is not here, or None."""
+    old = saved(home)
+    image, option = (old["SPT_GHIDRA_IMAGE"], "--ghidra-image") if name == "spt-ghidra" else (old["SPT_MCP_IMAGE"], "--image")
+    if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
+        return f"There is no image {image} on this machine. Build it, load it from a bundle, or name the one that you have with {option}."
+    return None
+
+
+def explain(home, name, said):
+    """Why a server did not start, and what repairs it."""
+    ghidra, old = name == "spt-ghidra", saved(home)
+    if missing := no_image(home, name):
+        return missing
+    if live.PORT_TAKEN.search(said):
+        setting = SERVERS[name][0]
+        return f"Another program has port {old[setting]}, which you chose. Name another one with --{name.removeprefix('spt-')}-port."
+    if not ghidra and (closed := closed_to_docker(home, name)):
+        return (f"Docker cannot open {closed}. Docker opens folders as root, and a network drive often gives root no access. Use a folder on "
+                "a disk of this machine: --projects, --exports and --documents name yours, and --home the one with the settings, "
+                f"which is {home} now.")
+    found = live.why(home, name, said) or "Docker does not say why."
+    return found + ("" if said else " The image can be older than this checkout: build it or load it again.")
+
+
+def set_port(home, args, name, port):
+    """Keep the port that a server has, for the next setup and for the clients, which read it there."""
+    setting, text = SERVERS[name][0], (home / ".env").read_text(encoding="utf-8")
+    write(home / ".env", re.sub(rf"^{setting}='.*'$", f"{setting}='{port}'", text, flags=re.MULTILINE))
+    setattr(args, f"{name.removeprefix('spt-')}_port", port)
+
+
+def goes_on(home, args, name, reason):
+    """What to say about a server that could not be changed, when its container of before still runs."""
+    told = live.container(home, name)
+    if live.healthy(told) is False:   # None is one that is still starting.
+        return reason
+    if told["Config"]["Labels"]["spt.token-id"] != saved(home)["SPT_TOKEN_ID"]:
+        with contextlib.suppress(ValueError):
+            live.pause({"containers": [told["Id"]]})
+            return f"{reason} The one of before was stopped, because it still took the old token."
+        return f"{reason} The one of before still runs and TAKES THE OLD TOKEN. Stop it: docker stop {told['Name'].removeprefix('/')}"
+    # The clients must find it, and must not send the token to another program.
+    for port in live.ports_of(told) - {getattr(args, f"{name.removeprefix('spt-')}_port")}:
+        set_port(home, args, name, port)
+    return f"{GOES_ON} {reason}"
+
+
+def move_port(home, args, name):
+    """Give a server another port when a program that is not SPT's has its own. Returns why not, or None."""
+    option = name.removeprefix("spt-") + "_port"
+    port = getattr(args, option)
+    taken = EXAMPLE_PORTS | {getattr(args, f"{other.removeprefix('spt-')}_port") for other in SERVERS}
+    new = next((number for number in range(port + 10, min(port + 1000, 65536), 10) if number not in taken and live.free(number)), None)
+    if option in args.fixed or new is None:
+        return f"Another program has port {port}. Name another one with --{option.replace('_', '-')}."
+    typed = typed_in(home, port) if name in args.before else []
+    if typed:
+        say(f"Another program has port {port} of {name}. SPT can use {new}, but this has the old address and does not follow by itself: "
+            + ", ".join(typed), "warn", sys.stderr)
+        if not confirmed(f"Use port {new} for {name}?"):
+            return (f"Another program has port {port}, and {', '.join(typed)} would not follow to another one. End that program, or say yes to "
+                    f"another port with --{option.replace('_', '-')} {new}.")
+    set_port(home, args, name, new)
+    say(f"Another program has port {port}, so {name} uses {new} from now on. SPT's entries in Claude Code and Codex follow by themselves."
+        + (f" A site, a script or a client on Windows that has the old address needs the new one: http://127.0.0.1:{new}/mcp" if name in args.before else ""),
+        "warn")
+    return None
+
+
+def typed_in(home, port):
+    """What is known to have the address of a server typed in, so that it cannot follow to another port."""
+    found = ["the clients on Windows, if you added any"] if os.environ.get("WSL_DISTRO_NAME") else []
+    for client, file in clients.known_files(home):
+        with contextlib.suppress(ValueError):
+            if any(isinstance(one, dict) and re.match(rf"http://(127\.0\.0\.1|localhost):{port}/", str(one.get("url"))) for one in clients.servers_in(client, file).values()):
+                found.append(f"{clients.TITLES[client]} ({file})")
+    return found
+
+
+def start(home, args):
+    """Start each server by itself, and return {server: why it does not run}.
+
+    Compose stops the servers that started when another one of the same command fails, so each has a command of its own.
+    One that runs already with the same settings goes on."""
     compose = ["docker", "compose", "--project-directory", str(home), "-f", str(home / "compose.yml")]
-    command = [*compose, "up", "--detach", "--wait", "--remove-orphans"]
     # Compose prefers these variables to the settings file. COMPOSE_PROJECT_NAME would even make it remove the
     # containers of another project.
     env = {name: value for name, value in os.environ.items() if not name.startswith(("COMPOSE_", "SPT_"))}
-    if not ghidra:
+    if not args.ghidra:
         # Compose leaves a server of an earlier setup running when it is no longer asked for.
         old = [*compose, "--profile", "ghidra"]
         if subprocess.run([*old, "ps", "--all", "--quiet", "ghidra"], env=env, capture_output=True, text=True).stdout:
             subprocess.run([*old, "rm", "--stop", "--force", "ghidra"], env=env, capture_output=True)
             say("spt-ghidra was removed, because this setup is without it. Clients that have it are told so.")
-    if person.run("Starting the servers", command, env=env):
-        for option, image in images.items():
-            if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
-                raise Failure(f"There is no image {image} on this machine. Build it, load it from a bundle, or name the one that "
-                              f"you have with {option}.")
-        if closed := "--image" in images and closed_to_docker(home, images["--image"]):
-            raise Failure(f"Docker cannot open {closed}, so the servers did not start. Docker opens folders as root, and a network drive "
-                          "often gives root no access. Use a folder on a disk of this machine: --projects, --exports and --documents "
-                          f"name yours, and --home the one with the settings, which is {home} now.")
-        raise Failure("The servers did not start. Docker's message is above. If a port is in use, for example by "
-                      "another person's servers, choose others: python3.12 mcp-servers/setup.py --projects FOLDER with "
-                      "--source-port, --search-port or --ghidra-port. The guided setup keeps them after that. If "
-                      "a server ended at once, the image can be older than this checkout: build it again.")
+    failed, started = dict(args.broken), {}
+    for name in ("spt-source", "spt-search", *(["spt-ghidra"] if args.ghidra else [])):
+        if name in failed:
+            continue
+        command = [*compose, "up", "--detach", "--no-deps", "--remove-orphans", name.removeprefix("spt-")]
+        port = f"{name.removeprefix('spt-')}_port"
+        for _ in range(5):
+            said, before = [], live.container(home, name)
+            if getattr(args, port) not in live.ports_of(before) and any(getattr(args, port) in live.ports_of(live.container(home, other)) for other in SERVERS):
+                # Another server of this setup can have it and get another one in its turn. It is not stopped for nothing.
+                if missing := no_image(home, name):
+                    failed[name] = missing
+                    break
+                live.stop_on(home, {getattr(args, port)})
+            if not live.free(getattr(args, port)) and getattr(args, port) not in live.ports_of(before):
+                if reason := move_port(home, args, name):
+                    failed[name] = reason
+                    break
+            if not person.run(f"Starting {name}", command, said, env=env):
+                started[name] = (live.container(home, name) or {}).get("RestartCount", 0)
+                break
+            problem = said[-1] if said else "Docker does not say why."
+            # A port can also be taken where this machine does not see it, such as on the Windows side.
+            if not live.PORT_TAKEN.search(problem):
+                failed[name] = explain(home, name, problem)
+                break
+            if reason := move_port(home, args, name):
+                failed[name] = reason
+                break
+        else:
+            failed[name] = "No free port was found for it."
+    wait_for(home, started, failed)
+    # Such as with a missing image: Compose then leaves the container that it could not replace.
+    return {name: reason if name in started else goes_on(home, args, name, reason) for name, reason in failed.items()
+            if name not in started or not live.healthy(live.container(home, name))}
+
+
+def wait_for(home, started, failed):
+    """Wait until every server that was started can answer, or does not get there."""
+    waiting, until, slow, unknown = dict(started), time.monotonic() + START_SECONDS, [], dict.fromkeys(started, 0)
+    with person.progress("Waiting for the servers") as shown:
+        while waiting:
+            shown.text = f"until {' and '.join(waiting)} can answer"
+            for name, restarts in list(waiting.items()):
+                told = live.container(home, name)
+                if not told and unknown[name] < 10:   # Docker can be too busy to say.
+                    unknown[name] += 1
+                    continue
+                state = live.healthy(told)
+                if state is None and (told["RestartCount"] >= restarts + 2 or time.monotonic() > until):
+                    state = False
+                if state is not None:
+                    del waiting[name]
+                    slow += [] if state else [name]
+            if waiting:
+                time.sleep(.3)
+    shown.result(not slow)
+    for name in slow:
+        failed[name] = explain(home, name, "")
 
 
 def entry(home, name):
@@ -632,6 +798,11 @@ def prove(home, place, urls, whole=True):
     return problems
 
 
+def addresses(args):
+    return {name: f"http://127.0.0.1:{getattr(args, name.removeprefix('spt-') + '_port')}/mcp"
+            for name in ("spt-source", "spt-search", *(["spt-ghidra"] if args.ghidra else []))}
+
+
 def adopt(usual, other):
     """Let the usual place lead to the setup that is in use, so that it is also found when its servers do not run."""
     if os.path.lexists(usual):
@@ -650,12 +821,30 @@ def image_before(image):
     return None if ours or image in (None, "", "none") else image
 
 
+def ghidra_or_why(home, args):
+    """The volume with the login of the Ghidra Server, or None when it is left out. What is wrong with it must not stop
+    the other servers. It stays asked for, so that the next setup tries it again."""
+    try:
+        return ghidra_storage(args)
+    except (Failure, ghidra_login.Failure) as exc:
+        args.checked, volume = None, ghidra_login.storage()
+        if args.ghidra is not True and ghidra_login.stored(volume) and "spt-ghidra" in args.before:
+            args.refused = True
+            say(f"The login in {args.ghidra} was NOT taken: {exc} spt-ghidra goes on with the one that it had.", "bad", sys.stderr)
+        else:
+            args.broken["spt-ghidra"] = f"{exc} To go on without it, add --no-ghidra."
+        return volume
+
+
 def remember(home, args):
     """Take what is not given from the setup before, so that running this again without options repairs and loses nothing."""
-    try:
-        old = dict(re.findall(r"^(\w+)='(.*)'$", (home / ".env").read_text(encoding="utf-8"), re.MULTILINE))
-    except FileNotFoundError:
-        old = {}
+    old = saved(home)
+    # What is broken, by server, the ports that you gave now, which stay as they are, and the servers of the setup before.
+    args.broken, args.fixed, args.refused = {}, set(), False
+    # spt init and spt-version repeat what the last setup had. Only a person's option is a choice that has to stay.
+    repeated = os.environ.get("SPT_SETTINGS_REPEATED") == "1"
+    args.named = {name for name in READ_BY if getattr(args, name) is not None and not repeated}
+    args.before = {"spt-source", "spt-search", *(["spt-ghidra"] if "ghidra" in old.get("COMPOSE_PROFILES", "") else [])} if old else set()
     for option, name in (("projects", "SPT_PROJECTS"), ("exports", "SPT_EXPORTS"), ("documents", "SPT_DOCUMENTS")):
         if getattr(args, option) is None and old.get(name):
             setattr(args, option, old[name])
@@ -663,12 +852,17 @@ def remember(home, args):
         option = name.removeprefix("spt-") + "_port"
         if getattr(args, option) is None:
             setattr(args, option, int(old[setting]) if old.get(setting, "").isdecimal() else default)
+        elif not repeated or str(getattr(args, option)) != old.get(setting):
+            args.fixed.add(option)
     if args.ghidra is None and "ghidra" in old.get("COMPOSE_PROFILES", "") and not args.no_ghidra:
         args.ghidra = True
     if args.ghidra:
         args.ghidra_image = args.ghidra_image or image_before(old.get("SPT_GHIDRA_IMAGE")) or GHIDRA_IMAGE
     if args.image is None:
         args.image = image_before(old.get("SPT_MCP_IMAGE")) or IMAGE
+    ports = [getattr(args, f"{name.removeprefix('spt-')}_port") for name in SERVERS if name != "spt-ghidra" or args.ghidra]
+    if len(set(ports)) < len(ports):
+        raise Failure(f"Each server needs a port of its own, not {', '.join(map(str, ports))}.")
     if args.projects is None:
         raise Failure("Name the folder that contains your Git checkouts with --projects.")
 
@@ -692,17 +886,36 @@ def look_alikes(place, chosen):
             "dim" if chosen else "warn")
 
 
-def show(urls, status):
-    """Say which servers run, and where."""
+def show(urls, status, failed=None, notes=None):
+    """Say for each server whether it works, and why not."""
+    failed, notes = failed or {}, notes or {}
+    good = {name: url for name, url in urls.items() if name not in failed}
     if person.drawn():
-        say("The servers run. Docker starts them again when needed.", "good")
-        person.ui.box([row for name, url in urls.items() for row in ((name, ABOUT[name]), ("", url))])
-        say(f"See what they are doing:\n    {status}")
-        return
-    print("Running, and started again by Docker when needed:")
-    for name, url in urls.items():
-        print(f"  {name}  {url}")
-    print(f"See what they are doing: {status}", flush=True)
+        if good:
+            say(f"{'These servers work' if failed else 'The servers work'}. Docker starts them again when needed.", "good")
+            person.ui.box([row for name, url in good.items() for row in ((name, ABOUT[name] + (f" ({notes[name]})" if name in notes else "")), ("", url))])
+    elif good:
+        print("Running, and started again by Docker when needed:")
+        for name, url in good.items():
+            print(f"  {name}  {url}" + (f"  ({notes[name]})" if name in notes else ""), flush=True)
+    for name, reason in failed.items():
+        say(f"{name}: NOT {'updated' if reason.startswith(GOES_ON) else 'working'}: {reason}", "bad", sys.stderr)
+    if failed:
+        say("After the repair, run this again. It " + (f"leaves {' and '.join(good)} alone and " if good else "") + "keeps your settings and the token.", "warn", sys.stderr)
+    say(f"See what they are doing:{chr(10) + '    ' if person.drawn() else ' '}{status}")
+
+
+def answers(home, names):
+    """Ask each server a real question. Returns what is wrong, and what is only not finished yet, by server."""
+    wrong, notes = {}, {}
+    for name in names:
+        try:
+            _, note = live.tools(*entry(home, name), name)
+            if note:
+                notes[name] = note
+        except ValueError as exc:
+            wrong[name] = f"It runs, but gives no right answer. {str(exc).removeprefix(live.CONNECTED)}"
+    return wrong, notes
 
 
 def main(argv=None):
@@ -764,7 +977,6 @@ def main(argv=None):
         if args.clients_only and not (home / ".env").is_file():
             raise Failure(f"There is no setup in {home}. Run this without --clients-only first.")
         remember(home, args)
-        urls = {"spt-source": f"http://127.0.0.1:{args.source_port}/mcp", "spt-search": f"http://127.0.0.1:{args.search_port}/mcp"}
         given = {name: clients.checked(name, getattr(args, name)) for name in clients.TITLES if getattr(args, name) is not None}
         if args.clients_only:
             program_files(home)
@@ -773,11 +985,11 @@ def main(argv=None):
                 raise Failure("Docker is not installed, or not on your PATH. --clients-only repairs the clients without it.")
             if why := spt_folder.newer(spt_folder.current()):
                 raise Failure(why)
-            projects_folder(args.projects)
+            folder_of(home, args, "projects")
             in_the_way = free_ports(home, args)
             kept(home, args)   # A wrong value is refused before anyone types a password.
             folder, args.checked = args.ghidra, None
-            args.ghidra = ghidra_storage(args) if args.ghidra else None
+            args.ghidra = ghidra_or_why(home, args) if args.ghidra else None
             if args.ghidra and args.checked is not None:
                 old_login(home, Path(folder).expanduser().resolve(), args.checked)
             # Before the settings are written again, which forgets the folder of an older version.
@@ -787,8 +999,7 @@ def main(argv=None):
             if in_the_way:
                 can_start(args)
             configure(home, args)
-        if args.ghidra:
-            urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
+        urls = addresses(args)
         if other:
             adopt(args.home, other)
         if home == parser.get_default("home").resolve() and not args.clients_only:
@@ -805,11 +1016,24 @@ def main(argv=None):
         print("\nSetup stopped. Run it again to finish.", file=sys.stderr)
         return 1
     # Before the servers start: a client needs only the folder, and must not be left with old entries because Docker failed.
+    failed = {}
     places, partly, missing = ({}, {}, False) if args.no_clients else set_up_clients(home, urls, chosen, args.replace_entries)
     try:
         if not args.clients_only:
-            replace(in_the_way, home, lambda: start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra)))
-            show(urls, f"python3.12 {HERE / 'status.py'}" + ("" if home == args.home.resolve() and usual else f" --home {home}"))
+            def begin():
+                failed.update(args.broken | (start(home, args) or {}))
+                if failed and in_the_way:
+                    raise Failure("Not every server started. " + " ".join(f"{name}: {reason}" for name, reason in failed.items()))
+
+            replace(in_the_way, home, begin)
+            urls = addresses(args)   # A port can be another one now.
+            wrong, notes = answers(home, [name for name in urls if name not in failed])
+            none = len(failed) == len(urls) and not any(reason.startswith(GOES_ON) for reason in failed.values())
+            failed |= wrong
+            write(home / live.REASONS, json.dumps(failed) + "\n")
+            show(urls, f"python3.12 {HERE / 'status.py'}" + ("" if home == args.home.resolve() and usual else f" --home {home}"), failed, notes)
+            if none:
+                raise Failure("No server runs.")
         if plain:
             # Only now, when no server reads the folder any more.
             if (plain[0] / "password").is_file():
@@ -820,15 +1044,18 @@ def main(argv=None):
     except (Failure, ghidra_login.Failure, OSError) as exc:
         say(f"Setup stopped: {exc}", "bad", sys.stderr)
         if places:
-            say("The clients are set up already. They say that the servers do not run until this is repaired.", "warn", sys.stderr)
+            say("The clients are set up already. They name a server that does not run, until this is repaired.", "warn", sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):
         print("\nSetup stopped. Run it again to finish.", file=sys.stderr)
         return 1
     if args.no_clients:
         say(f"Clients were not changed. They send the header in {home / 'headers.json'}.")
-        return int(args.stop_others and not looked_at_others(home, args))
-    failed = bool(partly)
+        stopped = not args.stop_others or looked_at_others(home, args)
+        return PARTLY if failed or args.refused else int(not stopped)
+    # What is wrong with a server was said already, and is not the fault of a client.
+    urls = {name: url for name, url in urls.items() if name not in failed}
+    failed = bool(partly or failed or args.refused)
     for name, place in (partly | places).items():
         if place and (problems := prove(home, place, urls, name not in partly)):
             failed = True
@@ -839,7 +1066,7 @@ def main(argv=None):
         say(f"Until this is repaired, an agent can ask from a shell: python3.12 {home / 'connect.py'} spt-source tools", stream=sys.stderr)
     if missing and (steps := windows_steps(home, urls)):
         print(steps)
-    return CLIENTS_FAILED if failed else 0
+    return PARTLY if failed else 0
 
 
 def set_up_clients(home, urls, chosen, replace=False):

@@ -271,7 +271,7 @@ While the job runs, `status` is `running`. After that it is `ok`, or `error` wit
 | `exec_count`, `crash_count`, `hang_count` | The counts of `fuzz`. In a resumed AFL++ job, `exec_count` goes on from the earlier jobs |
 | `execs_per_second`, `edges_found`, `corpus_count`, `seconds_since_new_input` | The other columns of its table |
 | `huge_request_count`, `huge_request_max_bytes`, `huge_requests` | The number of different [huge memory requests](#huge-memory-requests) so far, the largest one, and the last 10 of them: `requested_bytes`, `place` (file and line), `functions`, and `saved_as`. That is `hang` if the engine took the input for a slow one. They are there with libFuzzer, and with AFL++ on several cores. There, SPT runs each saved input once more to find out |
-| `edges_total`, `few_edges` | About how many edges the program has, and whether the campaign [gets almost nowhere](#a-campaign-that-gets-almost-nowhere). For `afl-gcc-fast`, SPT counts the blocks of code in the program. Both are missing if the size is not known |
+| `edges_total`, `few_edges` | About how many edges the program has, and whether the campaign [gets almost nowhere](#a-campaign-that-gets-almost-nowhere). For `afl-gcc-fast`, SPT counts the blocks of code in the program. `edges_total` is 0 if the fuzzer can see none of the code that runs. Both are missing if the size is not known |
 | `corpus_waiting`, `rounds_done`, `timeout_count`, `stability_percent` | More from AFL++: the inputs that wait for their first turn, the full rounds, the runs that took too long, and the stability |
 | `test_case_count`, `failure_count`, `cases_per_second`, `changing`, `target_deaths` | The columns of a protocol campaign. `changing` is a list |
 | `problem_count`, `problems` | The different problems of a protocol campaign so far, and the last 10 of them: the `check` that failed, the `message` and the `field` that was changed, how many `times`, and whether it is `known` from an earlier job of the campaign. The last heartbeat has only the count |
@@ -294,6 +294,8 @@ It says so after 10 seconds and 10,000 runs, or for a slow program after 5 minut
 1. Give it valid inputs with `--corpus`, such as recorded messages or the inputs of your tests.
 2. Leave out a checksum or signature in the build that you fuzz. Changed inputs never have the right one.
 3. If both are fine, look whether the harness passes the input to the code that you mean. A harness for a small part of a large library can also reach few edges, and then nothing is wrong.
+
+If the fuzzer can see none of the code that runs, SPT says `The fuzzer runs blind`, also in a job that found a crash. The program was then linked for the fuzzer but [compiled with another compiler](fuzz-build.md#is-the-code-compiled-for-the-fuzzer). `edges_total` is 0.
 
 Without the warning, the campaign can still miss much: compare the edges with the size in the summary. Code that no fuzzer's compiler built, such as a ready-made library, is not in these numbers.
 

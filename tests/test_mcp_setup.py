@@ -18,6 +18,13 @@ SPEC.loader.exec_module(setup)
 URLS = {"spt-source": "http://127.0.0.1:8801/mcp"}
 
 
+RUNS = {"Id": "1", "RestartCount": 0, "State": {"Status": "running", "Health": {"Status": "healthy"}}, "HostConfig": {}, "Config": {"Labels": {"spt.token-id": "t"}}}
+
+
+def runs_on(port, token="t"):
+    return RUNS | {"HostConfig": {"PortBindings": {"8000/tcp": [{"HostPort": str(port)}]}}, "Config": {"Labels": {"spt.token-id": token}}, "Name": "/x"}
+
+
 @pytest.fixture(autouse=True)
 def installed(tmp_path, monkeypatch):
     """The clients that got the skills. No test here writes into the real home folder."""
@@ -28,6 +35,9 @@ def installed(tmp_path, monkeypatch):
     monkeypatch.setattr(setup.skills, "install", lambda client, folder=None: clients.append(client) or ([], []))
     # No test here asks the Docker of this machine or starts a connection.
     monkeypatch.setattr(setup.live, "folders", lambda: [])
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: RUNS)
+    monkeypatch.setattr(setup.live, "free", lambda port: True)
+    monkeypatch.setattr(setup.person, "run", lambda *_, **__: 0)
     monkeypatch.setattr(setup.live, "tools", lambda command, arguments, server=None: (["search"], ""))
     return clients
 
@@ -55,6 +65,11 @@ def options(home, **changes):
                                        search_port=8803, exports=str(home.parent / "code"), documents=str(home.parent / "code"),
                                        source_memory_mb=None, search_memory_mb=None, ghidra_heap_mb=None, ghidra_cores=None,
                                        new_token=False, log_level=None, log_format=None), **changes))
+
+
+def asked(home, **changes):
+    """The options as main() has them when it starts the servers."""
+    return options(home, **dict(dict(broken={}, fixed=set(), before=set(), refused=False), **changes))
 
 
 def test_the_token_is_private_and_kept_until_a_new_one_is_asked_for(home):
@@ -155,11 +170,13 @@ def test_the_ghidra_server_is_set_up_only_when_asked_for(home, tmp_path, monkeyp
     monkeypatch.setattr(setup.subprocess, "run",
                         lambda command, **_: seen.append(command) or subprocess.CompletedProcess(
                             command, 0, "0123abcd" if "ps" in command else ""))
-    setup.start(home, {}, True)
-    assert [("rm" in command, "up" in command) for command in seen] == [(False, True)]
+    monkeypatch.setattr(setup.person, "run", lambda name, command, said, **_: seen.append(command) or 0)
+    assert setup.start(home, asked(home, ghidra="x")) == {}
+    # One command for each: Compose stops all servers of a command when one of them fails.
+    assert [command[-1] for command in seen if "up" in command] == ["source", "search", "ghidra"] and len(seen) == 3
     # A setup without it takes the one of an earlier setup away, and says what stays.
-    setup.start(home, {})
-    assert [next(word for word in ("ps", "rm", "up") if word in command) for command in seen[1:]] == ["ps", "rm", "up"]
+    setup.start(home, asked(home))
+    assert [next(word for word in ("ps", "rm", "up") if word in command) for command in seen[3:]] == ["ps", "rm", "up", "up"]
     assert "spt-ghidra was removed, because this setup is without it." in capsys.readouterr().out
 
 
@@ -340,41 +357,265 @@ def test_the_compose_file_uses_the_settings_that_keep_setups_apart():
 def test_variables_of_the_shell_do_not_change_the_servers(home, monkeypatch):
     seen = []
     monkeypatch.setattr(setup.subprocess, "run",
-                        lambda command, env, **_: seen.append(env) or subprocess.CompletedProcess(command, 0))
+                        lambda command, env, **_: seen.append(env) or subprocess.CompletedProcess(command, 0, ""))
+    monkeypatch.setattr(setup.person, "run", lambda *_, env: seen.append(env) or 0)
     for name in ("COMPOSE_PROJECT_NAME", "SPT_SOURCE_PORT", "DOCKER_HOST"):
         monkeypatch.setenv(name, "x")
-    setup.start(home, {})
-    assert not [name for name in seen[0] if name.startswith(("COMPOSE_", "SPT_"))] and seen[0]["DOCKER_HOST"] == "x"
+    setup.start(home, asked(home))
+    assert len(seen) == 3 and all(env["DOCKER_HOST"] == "x" and not any(name.startswith(("COMPOSE_", "SPT_")) for name in env) for env in seen)
 
 
-@pytest.mark.parametrize("there, hint", [(1, "There is no image own:1"), (0, "If a port is in use")])
-def test_a_missing_image_is_named(home, monkeypatch, there, hint):
+def fails(*names, saying="no such thing"):
+    """Docker Compose that cannot start some servers."""
+    def run(name, command, said, **_):
+        if (bad := name.removeprefix("Starting ") in names):
+            said.append(f"Error response from daemon: {saying}")
+        return int(bad)
+    return run
+
+
+@pytest.mark.parametrize("there, hint", [(1, "There is no image site/image:1"), (0, "Docker says: no such thing")])
+def test_the_reason_is_named_for_the_server_that_did_not_start(home, monkeypatch, there, hint):
     setup.configure(home, options(home))
     monkeypatch.setattr(setup.subprocess, "run", lambda command, **options: subprocess.CompletedProcess(
-        command, {"image": there, "run": 0}.get(command[1], 1)))
-    with pytest.raises(setup.Failure, match=hint):
-        setup.start(home, {"--image": "own:1"})
+        command, {"image": there, "run": 0}.get(command[1], 1), "", ""))
+    monkeypatch.setattr(setup.person, "run", fails("spt-search"))
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: None if server == "spt-search" else RUNS)
+    found = setup.start(home, asked(home))
+    assert list(found) == ["spt-search"] and found["spt-search"].startswith(hint)
+    # Compose leaves the old one when it cannot make the new one.
+    same_token(monkeypatch)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: RUNS)
+    assert setup.start(home, asked(home))["spt-search"].startswith(f"{setup.GOES_ON} {hint}")
+
+
+@pytest.mark.parametrize("state, reason", [
+    ({"Status": "restarting", "ExitCode": 3, "Health": {"Status": "starting"}}, "It ended with exit code 3. Its last line is: “no such option”."),
+    ({"Status": "exited", "ExitCode": 137, "OOMKilled": True}, "It needed more memory than it may use."),
+    ({"Status": "running", "ExitCode": 0, "Health": {"Status": "unhealthy"}}, "It hangs: Docker's check of it gets no answer.")])
+def test_a_server_that_ends_at_once_is_not_waited_for_and_says_why(home, monkeypatch, state, reason):
+    setup.configure(home, options(home))
+    looks = []
+
+    def container(folder, server):
+        if server == "spt-source":
+            return RUNS
+        looks.append(server)
+        return RUNS | {"State": state, "RestartCount": len(looks)}
+
+    monkeypatch.setattr(setup.live, "container", container)
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(
+        command, 0, "no such option" if command[1] == "logs" else "", ""))
+    found = setup.start(home, asked(home))
+    assert list(found) == ["spt-search"] and found["spt-search"].startswith(reason) and len(looks) < 20   # Not until the end of its time.
+
+
+def same_token(monkeypatch):
+    kept = setup.saved
+    monkeypatch.setattr(setup, "saved", lambda home: kept(home) and kept(home) | {"SPT_TOKEN_ID": "t"})
+
+
+def port_of(home, name):
+    return int(setup.saved(home)[setup.SERVERS[name][0]])
+
+
+def test_a_port_of_another_program_is_left_to_it_and_the_next_free_one_is_kept(home, monkeypatch, capsys):
+    monkeypatch.setattr(setup.live, "free", lambda port: port not in (8803, 8813))
+    setup.configure(home, options(home))
+    chosen = asked(home)
+    assert setup.start(home, chosen) == {} and port_of(home, "spt-search") == chosen.search_port == 8833 and port_of(home, "spt-source") == 8801
+    said = capsys.readouterr().out
+    assert "Another program has port 8803, so spt-search uses 8833" in said and "needs the new one" not in said   # Nobody had the old one.
+    # The next setup goes on with it.
+    again = options(home, search_port=None, source_port=None, ghidra_port=None, no_ghidra=False)
+    setup.remember(home, again)
+    assert again.search_port == 8833 and not again.fixed and again.before == {"spt-source", "spt-search"}
+    # A port that you name stays, and its own server on it is no other program.
+    monkeypatch.setattr(setup.live, "free", lambda port: False)
+    given = options(home, search_port=8813, source_port=None, no_ghidra=False)
+    setup.remember(home, given)
+    same_token(monkeypatch)
+    setup.set_port(home, given, "spt-search", 8813)   # As configure() did.
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: runs_on({"spt-source": 8801, "spt-search": 8833}.get(server, 1)))
+    monkeypatch.setattr(setup.live, "pause", lambda *_: pytest.fail("stopped"))
+    found = setup.start(home, given)
+    assert found == {"spt-search": f"{setup.GOES_ON} Another program has port 8813. Name another one with --search-port."} and given.search_port == 8833
+    # It goes on where it was, and the clients read that port.
+    assert port_of(home, "spt-search") == 8833
+    # The same command again is still a choice, and one that spt init or spt-version repeats is none.
+    for repeated, fixed in (("0", {"search_port"}), ("1", set())):
+        monkeypatch.setenv("SPT_SETTINGS_REPEATED", repeated)
+        given = options(home, search_port=8833, source_port=None, ghidra_port=None, no_ghidra=False)
+        setup.remember(home, given)
+        assert given.fixed == fixed
+
+
+def test_two_servers_cannot_have_one_port(home):
+    with pytest.raises(setup.Failure, match="a port of its own"):
+        setup.remember(home, options(home, search_port=8801, no_ghidra=False))
+
+
+def test_a_server_that_goes_on_with_the_old_token_is_stopped(home, monkeypatch):
+    setup.configure(home, options(home))
+    stopped = []
+    monkeypatch.setattr(setup.live, "pause", stopped.append)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: runs_on(8803, "old"))
+    found = setup.goes_on(home, asked(home), "spt-search", "There is no image.")
+    assert stopped == [{"containers": ["1"]}] and found == "There is no image. The one of before was stopped, because it still took the old token."
+
+    # Also one that is still starting.
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: runs_on(8803, "old") | {"State": {"Status": "running", "Health": {"Status": "starting"}}})
+    assert "was stopped" in setup.goes_on(home, asked(home), "spt-search", "There is no image.") and len(stopped) == 2
+
+    def broken(setup):
+        raise ValueError("no")
+    monkeypatch.setattr(setup.live, "pause", broken)
+    assert "TAKES THE OLD TOKEN" in setup.goes_on(home, asked(home), "spt-search", "There is no image.")
+
+
+def test_ports_that_change_places_stop_no_server_when_the_image_is_missing(home, monkeypatch):
+    setup.configure(home, options(home))
+    same_token(monkeypatch)
+    monkeypatch.setattr(setup.live, "free", lambda port: port not in (8801, 8803))
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: runs_on({"spt-source": 8801, "spt-search": 8803}.get(server, 1)))
+    monkeypatch.setattr(setup.live, "pause", lambda *_: pytest.fail("stopped"))
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, int(command[1] == "image"), "", ""))
+    found = setup.start(home, asked(home, source_port=8803, search_port=8801, fixed={"source_port", "search_port"}))
+    assert all(reason.startswith(f"{setup.GOES_ON} There is no image") for reason in found.values()) and len(found) == 2
+    assert port_of(home, "spt-source") == 8801 and port_of(home, "spt-search") == 8803
+
+
+def test_only_the_servers_on_the_ports_that_are_needed_are_stopped(monkeypatch, tmp_path):
+    stopped = []
+    monkeypatch.setattr(setup.live, "pause", stopped.append)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: runs_on(8802) | {"Id": "g"} if server == "spt-ghidra" else runs_on(8801))
+    assert setup.live.stop_on(tmp_path, {8802}) == ["spt-ghidra"] and stopped == [{"containers": ["g"]}]
+
+
+def test_a_port_that_only_docker_finds_taken_is_changed_too(home, monkeypatch):
+    setup.configure(home, options(home))
+    tries = []
+
+    def run(name, command, said, **_):
+        tries.append(name)
+        if len(tries) < 3:
+            said.append("Error: Bind for 127.0.0.1:8801 failed: port is already allocated")
+        return int(len(tries) < 3)
+
+    monkeypatch.setattr(setup.person, "run", run)
+    assert setup.start(home, asked(home)) == {} and port_of(home, "spt-source") == 8831
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_a_port_does_not_change_without_a_question_when_somebody_has_it_typed_in(home, tmp_path, monkeypatch, capsys, yes):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    (tmp_path / "config.toml").write_text('[mcp_servers.mine]\nurl = "http://localhost:8803/mcp"\n')
+    monkeypatch.setattr(setup.live, "free", lambda port: port != 8803)
+    monkeypatch.setattr(setup, "confirmed", lambda question: yes)
+    same_token(monkeypatch)
+    setup.configure(home, options(home))
+    found = setup.start(home, asked(home, before={"spt-source", "spt-search"}))
+    assert (port_of(home, "spt-search"), list(found)) == ((8813, []) if yes else (8803, ["spt-search"]))
+    assert str(tmp_path / "config.toml") in capsys.readouterr().err
+    assert yes or "--search-port 8813" in found["spt-search"]
+
+
+def partly(home, monkeypatch, *more):
+    monkeypatch.setattr(setup.shutil, "which", lambda name: name if name == "docker" else None)
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 0, "", ""))
+    code = str(home.parent / "code")
+    return setup.main(["--home", str(home), "--projects", code, "--exports", code, "--documents", code, "--no-clients", *more])
+
+
+def test_one_server_that_fails_leaves_the_others_and_is_named(home, monkeypatch, capsys):
+    monkeypatch.setattr(setup.person, "run", fails("spt-search"))
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: RUNS if server == "spt-source" else None)
+    assert partly(home, monkeypatch) == setup.PARTLY
+    out, errors = capsys.readouterr()
+    assert "  spt-source  http" in out and "  spt-search  http" not in out and "spt-search: NOT working: Docker says: no such thing" in errors
+    assert "leaves spt-source alone" in errors and list(setup.live.reasons(home)) == ["spt-search"]
+    # Repaired: nothing is left of it.
+    monkeypatch.setattr(setup.person, "run", lambda *_, **__: 0)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: RUNS)
+    assert partly(home, monkeypatch) == 0 and setup.live.reasons(home) == {}
+    # None at all is another exit code.
+    monkeypatch.setattr(setup.person, "run", fails("spt-search", "spt-source"))
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: None)
+    assert partly(home, monkeypatch) == 1 and "No server runs." in capsys.readouterr().err
+
+
+def test_a_server_that_runs_and_refuses_the_question_is_not_said_to_work(home, monkeypatch, capsys):
+    def tools(command, arguments, server=None):
+        if server == "spt-search":
+            raise ValueError("no answer from it")
+        return [], ""
+
+    monkeypatch.setattr(setup.live, "tools", tools)
+    assert partly(home, monkeypatch) == setup.PARTLY
+    out, errors = capsys.readouterr()
+    assert "  spt-search  http" not in out and "spt-search: NOT working: It runs, but gives no right answer. no answer from it" in errors
+
+
+def test_a_ghidra_login_that_fails_does_not_stop_the_other_servers(home, monkeypatch, capsys):
+    def refused(args):
+        raise setup.ghidra_login.Failure("The server refused the login.")
+
+    commands = []
+    monkeypatch.setattr(setup, "ghidra_storage", refused)
+    monkeypatch.setattr(setup.person, "run", lambda name, *_, **__: commands.append(name) or 0)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: None if server == "spt-ghidra" else RUNS)
+    assert partly(home, monkeypatch, "--ghidra") == setup.PARTLY and commands == ["Starting spt-source", "Starting spt-search"]
+    assert "spt-ghidra: NOT working: The server refused the login. To go on without it, add --no-ghidra." in capsys.readouterr().err
+    # It is still asked for, so that a plain setup tries it again.
+    assert "COMPOSE_PROFILES='ghidra'" in (home / ".env").read_text()
+    # A new login that is refused leaves the one that works.
+    monkeypatch.setattr(setup.ghidra_login, "stored", lambda volume: True)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: RUNS)
+    assert partly(home, monkeypatch, "--ghidra", "/new") == setup.PARTLY and commands[-1] == "Starting spt-ghidra"
+    out, errors = capsys.readouterr()
+    assert "The login in /new was NOT taken: The server refused the login." in errors and "  spt-ghidra  http" in out
+
+
+def test_a_folder_that_is_gone_stops_only_the_servers_that_read_it(home, monkeypatch, capsys):
+    exports, code = home.parent / "exports", str(home.parent / "code")
+    exports.mkdir()
+    monkeypatch.setattr(setup.shutil, "which", lambda name: name if name == "docker" else None)
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 0, "", ""))
+    run = ["--home", str(home), "--no-clients"]
+    assert setup.main([*run, "--projects", code, "--exports", str(exports), "--documents", code]) == 0
+    exports.rmdir()
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: None if server == "spt-search" else RUNS)
+    before = (home / ".env").read_text()
+    assert setup.main(run) == setup.PARTLY and (home / ".env").read_text() == before
+    assert f"spt-search: NOT working: There is no folder {exports}. --exports names another one." in capsys.readouterr().err
+    # The one that started before it was gone goes on, and that is said.
+    same_token(monkeypatch)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: RUNS)
+    assert setup.main(run) == setup.PARTLY and "spt-search: NOT updated: It still runs" in capsys.readouterr().err
+    # A mistyped one changes nothing.
+    assert setup.main([*run, "--exports", str(exports) + "x"]) == 1 and (home / ".env").read_text() == before
 
 
 @pytest.mark.parametrize("closed", ["documents", "index", None])
 def test_a_folder_that_docker_cannot_open_is_named(home, monkeypatch, closed):
     (home.parent / "documents, old").mkdir()
     setup.configure(home, options(home, documents=str(home.parent / "documents, old")))
-    asked = []
+    tried = []
 
     def run(command, **_):
         if command[1] == "run":
-            asked.append(command[command.index("--mount") + 1])
+            tried.append(command[command.index("--mount") + 1])
             return subprocess.CompletedProcess(command, 126, "", f"stat {command[command.index('--mount') + 1]}: denied"
-                                               if closed and closed in asked[-1] else "no such command: true")
-        return subprocess.CompletedProcess(command, int(command[1] == "compose"), "")
+                                               if closed and closed in tried[-1] else "no such command: true")
+        return subprocess.CompletedProcess(command, 0, "")
 
     monkeypatch.setattr(setup.subprocess, "run", run)
-    with pytest.raises(setup.Failure) as said:
-        setup.start(home, {"--image": "own:1"})
+    monkeypatch.setattr(setup.person, "run", fails("spt-search"))
+    said = setup.start(home, asked(home))["spt-search"]
     names = {"documents": home.parent / "documents, old", "index": home / "index"}
-    assert (f"Docker cannot open {names[closed]}," if closed else "If a port is in use") in str(said.value)
-    assert f'"source={home.parent}/documents, old",type=bind,target=/check,readonly' in asked
+    assert (f"Docker cannot open {names[closed]}." if closed else "Docker says: no such thing") in said
+    assert f'"source={home.parent}/documents, old",type=bind,target=/check,readonly' in tried
 
 
 def skills_setup(home, monkeypatch, claude=True):
@@ -407,7 +648,7 @@ def test_a_problem_with_the_skills_of_one_client_is_an_error_and_the_other_gets_
         return [], ["not written"] if client == "claude" else []
 
     monkeypatch.setattr(setup.skills, "install", install)
-    assert skills_setup(home, monkeypatch) == setup.CLIENTS_FAILED and clients == ["claude", "codex"]
+    assert skills_setup(home, monkeypatch) == setup.PARTLY and clients == ["claude", "codex"]
     assert capsys.readouterr().err.startswith("Claude Code, skills and agents: not ")
 
 
@@ -426,7 +667,7 @@ def test_a_problem_with_one_client_leaves_the_other_one_up_to_date(home, tmp_pat
     monkeypatch.setattr(setup.shutil, "which", lambda name: name)
     monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: commands.append(command)
                         or subprocess.CompletedProcess(command, 0, "", ""))
-    assert setup.main(["--projects", str(tmp_path / "code"), "--home", str(home)]) == setup.CLIENTS_FAILED
+    assert setup.main(["--projects", str(tmp_path / "code"), "--home", str(home)]) == setup.PARTLY
     out, errors = capsys.readouterr()
     # The skills do not need the servers.
     assert installed == ["claude", "codex"]

@@ -408,14 +408,14 @@
             "signature": {"$ref": "#/definitions/text"},
             "error": {"$ref": "#/definitions/text"},
             "tried": {
-              "description": "Other ways that the export tried because the first C was missing or left most of the function out: larger_limits raises Ghidra's limits for the size of a function and of its C, keep_unreachable keeps code that Ghidra takes for code that never runs, no_types leaves out the types of the function and of those it calls. Absent if none was tried.",
+              "description": "Other ways that the export tried because the first C was missing or left most of the function out: larger_limits raises Ghidra's limits for the size of a function and of its C, keep_unreachable keeps code that Ghidra takes for code that never runs, no_types leaves out the types of the function and of those it calls, whole_union_fields takes the bit fields of unions for whole numbers of the same size, because Ghidra can't read a pointer to one. Absent if none was tried.",
               "type": "array",
               "minItems": 1,
-              "items": {"enum": ["larger_limits", "keep_unreachable", "no_types"]}
+              "items": {"enum": ["larger_limits", "keep_unreachable", "no_types", "whole_union_fields"]}
             },
             "way": {
               "description": "The one of `tried` that this C comes from. Null if it did not help and this is the first C, or none.",
-              "enum": ["larger_limits", "keep_unreachable", "no_types", null]
+              "enum": ["larger_limits", "keep_unreachable", "no_types", "whole_union_fields", null]
             },
             "wrong_switches": {
               "description": "The jumps of switches that this C does not have right, as far as the export can tell: a proved case is missing or has another number, its number can't be compared, or Ghidra shows only one case of a table. Absent if there are none.",

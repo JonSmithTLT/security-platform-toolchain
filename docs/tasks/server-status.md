@@ -49,7 +49,7 @@ error code `NO_SETUP`, and the reason is also on standard error.
 | `starting` | It cannot answer yet. The line below says at which step it is |
 | `failing` | It runs but cannot do its work. The line below says why, such as a login that the Ghidra Server refused. `spt-search` can still answer from what it has when a folder is missing, but that gets old |
 | `stuck` | A call never ended. Docker starts the server again within a minute |
-| `down` | Nothing usable answers. The line below says why and what to do |
+| `down` | Nothing usable answers. The line below says why, from what Docker or the last setup says about it, such as a missing image or a port that another program has |
 
 ## While a call takes long
 

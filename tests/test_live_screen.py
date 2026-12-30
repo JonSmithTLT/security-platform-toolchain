@@ -139,6 +139,8 @@ def test_a_campaign_that_gets_nowhere_says_what_to_try(clock):
     assert [event[2] for event in made.events if "Few edges" in event[2]] == [made.events[-1][2]]
     assert board({**few, "elapsed_seconds": 7200.0, "seconds_since_new_input": 7000}).status()[:2] == ("warn", "STUCK EARLY")  # more than a plateau
     assert board({**few, "few_edges": False}).status()[:2] == ("good", "RUNNING")
+    blind = board(AFL, {**few, "edges_found": 1, "edges_total": 0})
+    assert blind.status()[:2] == ("warn", "RUNS BLIND") and "about 0" not in text(blind) and "can't see" in blind.events[-1][2]
     further = {**few, "few_edges": False, "edges_found": 728}
     assert [event[2] for event in board(few, further, few, further).events if "edges" in event[2]] == [
         "Few edges reached. Try valid inputs as seeds, or a build without its checksum", "The fuzzer got further: 728 edges"]

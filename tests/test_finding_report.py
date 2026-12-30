@@ -209,6 +209,19 @@ def test_use_after_free_is_serious_even_on_a_read():
         assert "use-after-free" in bad["why"]
 
 
+@pytest.mark.parametrize("access, also, score", [("read", False, 2), ("read", True, 3), ("write", False, 3), (None, False, 3)])
+def test_guarded_memory_is_rated_by_what_was_done_to_it(access, also, score):
+    finding = _memory_safety()
+    finding["kind"], finding["cwe"] = "use-after-poison", []
+    finding["raw"] = {"tool": "asan", "kind": "use-after-poison", "crash_type": "use-after-poison", "access": access, "also_writes": also}
+    record = finding_report.build_record(finding, where="library")
+    assert (record["what"]["kind"], record["scores"]["bad"]["score"], record["scores"]["bad"]["basis"]) == ("memory-safety", score, "guess")
+    said = finding_report.render(record)
+    assert "after it was freed" not in said and "RATING_NOT_CLASSIFIED" not in said
+    if not also:
+        assert "marked as not to be used" in record["scores"]["bad"]["why"] and "past the end of the input" in said
+
+
 def test_a_deep_recursion_stack_is_a_low_guess_not_a_certain_low():
     # A deep repeating stack looks like runaway recursion (1), but one large input-sized frame can also
     # clear the guard page, so it is a low guess that names the check, never a certain low.

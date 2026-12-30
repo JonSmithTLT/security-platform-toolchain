@@ -983,10 +983,10 @@ def _recipes():
 MOUNTS = ("--mount=type=bind,from=site-repos,target=/run/site-repos --mount=type=tmpfs,target=/run/site-dnf \\\n")
 # Each recipe that installs Rocky packages, what it starts from, and the lists that it writes.
 PACKAGE_RECIPES = {
-    "images/tools-base/Dockerfile": (ROCKY_BASE, ["tools-base"]),
+    # own-name is a stage that stays out of the image, and so is afl.
+    "images/tools-base/Dockerfile": (ROCKY_BASE, ["tools-base", "own-name"]),
     "images/tools-base/Dockerfile.compilers": ("${BASE_IMAGE}", ["compilers"]),
     "images/tools-base/Dockerfile.node": ("${BASE_IMAGE}", ["node"]),
-    # afl is a stage that stays out of the image.
     "images/native-rocky8/Dockerfile": ("${COMPILERS_IMAGE}", ["native", "afl"]),
     "images/qa-native/Dockerfile": ("${COMPILERS_IMAGE}", ["qa-native"]),
     "images/qa-protocol/Dockerfile": ("${BASE_IMAGE}", ["qa-protocol"]),
