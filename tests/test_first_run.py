@@ -80,6 +80,7 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(first_run, "SAVED", home / ".config/spt/setup.json")
     monkeypatch.setattr(first_run, "SERVERS", home / ".config/spt-mcp")
     monkeypatch.setattr(first_run.spt_version, "COMMAND", home / ".local/bin/spt-version")
+    monkeypatch.delenv("SHELL", raising=False)   # With one that it knows, the setup asks one question more.
     monkeypatch.setattr(first_run.spt_folder, "NOTE", home / ".config/spt/folder")
     monkeypatch.setattr(first_run.spt_folder, "SAVED", home / ".config/spt/setup.json")
     monkeypatch.setattr(first_run, "FOLDER", home / "spt-data")
@@ -1011,3 +1012,20 @@ def test_a_home_for_a_trial_does_not_take_the_servers_of_the_real_one(machine, t
     real.symlink_to(moved)
     monkeypatch.setattr(first_run, "output", lambda *command: str(moved))
     assert first_run.servers_home() == first_run.SERVERS
+
+
+@pytest.mark.parametrize(("reply", "added"), [("", True), ("n", False)])
+def test_the_shell_finds_the_command_only_after_a_yes(machine, answers, monkeypatch, reply, added):
+    home = first_run.spt_version.COMMAND.parents[2]
+    for name, value in {"SHELL": "/bin/bash", "HOME": str(home), "PATH": "/usr/bin:/bin"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(first_run.shutil, "which", lambda name: None)
+    settings, path = home / ".bashrc", str(home / ".local/bin/spt")
+    settings.write_text("alias mine=ls\n")
+    answers += [reply]
+    assert first_run.add_command(True) == ("spt" if added else path) and answers == [] and Path(path).exists()
+    assert settings.read_text().startswith("alias mine=ls\n") and (settings.read_text() != "alias mine=ls\n") == added
+    found = subprocess.run(["bash", "-c", '. "$HOME/.bashrc"; command -v spt'], capture_output=True, text=True).stdout.strip()
+    assert found == (path if added else "")
+    # A second visit does not ask again, and never without a person.
+    assert first_run.add_command(False) == ("spt" if added else path) and settings.read_text().count("For the spt command") == added
