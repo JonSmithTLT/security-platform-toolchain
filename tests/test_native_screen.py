@@ -256,7 +256,9 @@ with s.Screen("preset", "Preset debug") as says:
     time.sleep(1)
     with log.open("a") as stream: stream.write("[16/16] Linking\\n")
     says.begin("Step 2 of 2", name="Test")
-    if sys.argv[4] == "stop": time.sleep(20)
+    # In short pieces: a signal in the moment before Python sleeps is only seen when the sleep ends.
+    if sys.argv[4] == "stop":
+        for _ in range(200): time.sleep(0.1)
     says.came_of("1 failed", good=False)
 """
 
