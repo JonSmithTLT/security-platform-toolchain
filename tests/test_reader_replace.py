@@ -274,7 +274,7 @@ image = next(images[word] for word in words if word in images); plugins = [{"nam
 if words[-1] == "doctor":
     if "doctor" in plan: end(1, json.dumps({"status": "error", "error": {"message": plan["doctor"]}}))
     kept = plugins if plan.get("plugins") and image[0] == "a" else []
-    end(0, json.dumps({"status": "ok", "data": {"ghidra": "12.1.4", "replaced": {"was": "12.2", "sha256": "c" * 64,
+    end(0, json.dumps({"status": "ok", "data": {"ghidra": plan.get("ghidra", "12.1.4"), "replaced": {"was": "12.2", "sha256": "c" * 64,
         "official_release": None, "plugins": kept, "left_out": [] if kept else plugins, "warnings": []}}}))
 print("1 of 1: Try", file=sys.stderr, flush=True); (home / "asked").touch(); time.sleep(plan.get("sleep", 0))
 good = image[0] not in plan.get("broken", "")
@@ -327,6 +327,14 @@ def test_the_command_makes_an_image_and_keeps_the_old_one(lab):
     assert code == 0 and answer["status"] == "ok" and answer["data"]["image"] == f"{READER}:ghidra-12.1.4"
     assert lab.images == {f"{READER}:latest": "0" * 64, f"{READER}:ghidra-12.1.4": "a" * 64}
     assert f"docker tag {READER}:latest {READER}:before-{'0' * 12}" in lab.said
+
+
+def test_a_ghidra_that_is_too_old_is_not_offered(lab):
+    code, _ = lab.run(ghidra="11.4.3", broken="ab", login=LOGIN, refused="CONNECTION_FAILED")
+    said = " ".join(lab.said.split())
+    assert code == 3 and "Take the zip of Ghidra 12.0.4 instead" in said and "docker tag" not in said
+    assert "That can be the reason, and not the server" in said and "Check the name" not in said
+    assert f"{READER}:ghidra-11.4.3" in lab.images
 
 
 def test_a_second_run_never_reuses_the_name_that_keeps_the_first_image(lab):
@@ -420,9 +428,11 @@ def test_the_try_without_plugins(lab, plan, code, left_out, image):
 
 @pytest.mark.parametrize(("plan", "reason"), [
     ({"stop": "there is no Ghidra in the package"}, "there is no Ghidra in the package"),
+    ({"stop": "write /var/lib/docker/x: no space left on device"}, "docker builder prune"),
     ({"doctor": "Ghidra is unreadable"}, "does not start: Ghidra is unreadable"),
     ({"test": 1}, "is from before this command"),
-    ({"test": 125, "test_error": "no space left"}, "Docker cannot run"),
+    ({"test": 125, "test_error": "no such runtime"}, "Docker cannot run"),
+    ({"test": 125, "test_error": "mkdir /x: no space left on device"}, "docker builder prune"),
 ])
 def test_a_stop_says_why_and_makes_nothing(lab, plan, reason):
     code, answer = lab.run(**plan)

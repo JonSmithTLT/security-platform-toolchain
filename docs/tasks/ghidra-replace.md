@@ -65,7 +65,8 @@ extension here, and the try-out shows whether the two fit.
 | 12.1.2, 12.1.3, 12.1.4, 12.2 | Everything in the try-out works |
 | 12.0, 12.0.4 | Everything in the try-out works. The agents' tool `field_accesses` does not find functions that reach a struct through a typed pointer, and then answers `unknown`. An export has those uses |
 | 12.1 | No C code. Its decompiler needs a newer Linux than Rocky 8. Take 12.1.2 or later |
-| 11.4.3 | Agents get answers from existing projects and servers. `analyze`, `describe`, `run-script` and `export-verbose` don't work, because it can't run scripts with Java 25 |
+| 11.4.3 and older | Don't use it. The command says so and names 12.0.4 instead. With 11.4.3, agents still get answers from existing projects and servers. `analyze`, `describe`, `run-script` and `export-verbose` don't work, because it can't run scripts with Java 25 |
+| 12.0 with an image of SPT 1.0 | The try-out works, but agents and `repositories` cannot sign in to a Ghidra Server: `CONNECTION_FAILED`, and `NoClassDefFoundError: generic/hash/HashUtilities` in the log. Take 12.0.4 |
 | Newer than 12.2 | Not tested. If it needs a newer Java than the image has, the command stops and says so |
 
 On a larger test, 12.0 and 12.1.4 found the same 7,078 struct fields and 50 uses as

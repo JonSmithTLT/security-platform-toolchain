@@ -226,11 +226,17 @@ def make(image, package, without_plugins, temporary):
     return name, result, tried
 
 
+def too_old(ghidra):
+    return int(re.match(r"\d+", ghidra)[0]) < 12
+
+
 def why_not(code, ghidra):
     """The reason for a person. When a login is set up, the advice about a version is only about the image's own Ghidra."""
     if code == "SERVER_VERSION_UNSUPPORTED":
         return f"Ghidra {ghidra} cannot connect to a server of this version." + (
             "" if ghidra == "12.0.4" else " For an older server, put Ghidra 12.0.4 into the image: it connects to servers from 9.0 on.")
+    if code in ("CONNECTION_FAILED", "BACKEND_FAILED") and too_old(ghidra):
+        return f"Ghidra {ghidra} is too old for this SPT. That can be the reason, and not the server or the network."
     return ghidra_login.REASONS.get(code, "The sign-in failed.")
 
 
@@ -309,7 +315,13 @@ def number(image):
     return done.stdout.strip().rpartition(":")[2][:12] if done.returncode == 0 else None
 
 
-def advise(name):
+def advise(name, ghidra):
+    if too_old(ghidra):
+        print()
+        ui.note("bad", f"Do not use this image. Ghidra {ghidra} is too old for this SPT, which cannot analyze or export with it. "
+                       "Take the zip of Ghidra 12.0.4 instead. It also connects to a Ghidra Server from 9.0 on.\n"
+                       f"To remove the new image:\n    docker image rm {name}")
+        return
     # Named after its content, so that a second replacement cannot take the name of the first image away.
     now = number(USED)
     before = f"{READER}:before-{now}"
@@ -368,7 +380,7 @@ def main():
         show(result, tried, why_without, server, args.without_server)
         if earlier and earlier != number(name):
             ui.note("dim", f"An earlier image had this name. It is still there as {earlier}.")
-        advise(name)
+        advise(name, result["ghidra"])
         if args.json:
             gaps = [answer.gap("PART_DOES_NOT_WORK", f"{part['text']}: {part['problem']}", at=[part["part"]])
                     for part in tried["parts"] if not part["works"]]
@@ -379,6 +391,10 @@ def main():
                 "server": server, "plugin_errors": tried["plugin_errors"]}, gaps=gaps)), file=out)
         return 0 if good else 3
     except (Problem, OSError) as exc:
+        # Not when the new image ran out of its own /tmp, which is in memory.
+        if "no space left on device" in str(exc).lower() and not str(exc).startswith("The new image"):
+            exc = ("Docker has no free disk space. This needs about 6 GB. Earlier builds, also ones that failed, can hold space. "
+                   "See how much with\n    docker system df\nand free it with\n    docker builder prune")
         print()
         ui.note("bad", f"{exc}\n" + (f"The new image is there: {name}" if name else "No new image was made.")
                 + " The one you have is as it was.")
