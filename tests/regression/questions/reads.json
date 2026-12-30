@@ -12,13 +12,12 @@
  {"id": "address-in-a-function", "part": "store", "arguments": {"query": "0x00416975"}, "right": "packet__cleanup_all_no_locks", "most": 500, "growth": 2},
  {"id": "three-words", "part": "store", "arguments": {"query": "persistence error message"}, "right": "config__read", "most": 500, "growth": 2},
 
- {"id": "one-file", "part": "source", "tool": "search_source", "arguments": {"repository": "redis", "query": "dictAdd", "path": "src/dict.c"}, "right": "src/dict.c:424:", "most_looks": 1.2, "most_pages": 500,
-  "waits_for": "Looking at each file of a project once for a question, and not twice"},
+ {"id": "one-file", "part": "source", "tool": "search_source", "arguments": {"repository": "redis", "query": "dictAdd", "path": "src/dict.c"}, "right": "src/dict.c:424:", "most_looks": 1.2, "most_pages": 500},
  {"id": "whole-project", "part": "source", "tool": "search_source", "arguments": {"repository": "redis", "query": "dictAdd"}, "right": "src/dict.c:424:"},
  {"id": "history-of-a-line", "since": "2.0", "part": "source", "tool": "source_history", "arguments": {"repository": "redis", "at": "src/dict.c:424"}, "right": "src/dict.c",
-  "most_looks": 1.2, "waits_for": "Looking at each file of a project once for a question, and not twice"},
+  "most_looks": 1.2},
  {"id": "what-changed", "since": "2.0", "part": "source", "tool": "list_changes", "arguments": {"repository": "redis"}, "right": "\"status\": \"empty\"",
-  "most_looks": 1.2, "waits_for": "Looking at each file of a project once for a question, and not twice"},
+  "most_looks": 1.2},
 
- {"id": "export", "part": "ghidra-export", "most": 14, "waits_for": "Enough memory for the temporary tables of the SQLite file"}
+ {"id": "export", "part": "ghidra-export", "most": 14}
 ]
