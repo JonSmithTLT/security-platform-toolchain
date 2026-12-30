@@ -10,7 +10,7 @@ It also asks a server from a shell, for when a client has no connection:
 
   connect.py spt-source tools                             the names of its tools
   connect.py spt-source tools search_source               what one of them does and takes
-  connect.py spt-source search_source '{"text": "main"}'  the answer of one, as the tool gives it"""
+  connect.py spt-source search_source '{"query": "main"}'  the answer of one, as the tool gives it"""
 
 import argparse
 import contextlib

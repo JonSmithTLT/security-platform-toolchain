@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import re
 import os
 import shlex
 import shutil
@@ -204,7 +205,7 @@ def main():
             assert 1 <= log.count("of a library since") < 10, log[-2000:]
             print("PASS log: a line for each call, without arguments, answers or the token")
         shown = run(sys.executable, "-I", str(ROOT / "scripts/spt"), "servers", "--home", str(home))
-        assert shown.count("ready") == 2 and token not in shown, shown
+        assert len(re.findall(r"^\S+ spt-\w+ +ready ", shown, re.MULTILINE)) == 2 and token not in shown, shown
         print("PASS spt servers: both are shown as ready")
         # A later export with only the strings must not take the functions away, and the status names it.
         smaller = export_sample.export(work / "strings", every_tool.RECORDS, created="2027-01-01T00:00:00Z")

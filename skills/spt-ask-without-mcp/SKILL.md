@@ -32,4 +32,5 @@ If the program is missing, or says that a server is not connected, run `docker p
 without a server, tell the person and use `rg` and `git`.
 
 At the end, tell the person that the connection of this client is broken, and that this command names the
-repair: `python3.12 "$(cat ~/.config/spt-mcp/program)/status.py"`.
+repair: `python3.12 "$(cat ~/.config/spt-mcp/program)/status.py"`. If you
+found another folder, take its `program`.
