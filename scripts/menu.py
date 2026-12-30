@@ -207,7 +207,7 @@ def everything_ok():
     lines, said = checked(), None
     while True:
         wrong = [line for line in lines if line.role in ("bad", "warn")]
-        offers = {repair.key: repair for line in lines for repair in check_up.repairs(line)}
+        offers = check_up.offers(lines)
         if "connect" in offers:
             offers["connect"] = offers.pop("connect")   # A wish, so it comes after what is broken.
         if "stop" in offers:

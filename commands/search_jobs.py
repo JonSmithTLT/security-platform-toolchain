@@ -29,6 +29,8 @@ MAX_JOBS = 200
 # In the file about missing folders, this says that nobody knows what is new in the projects and documents.
 LOOK_FAILED = "look failed"
 PAUSE = 15
+# A run that makes or fills an export writes its heartbeat every 30 seconds, unless someone set another time. An import moves every second.
+SILENT_SECONDS, STILL_SECONDS = 600, 60
 # A failure can have a cause that goes away, such as a full disk. An export that takes the process down must not
 # keep the others waiting.
 ATTEMPTS = 3
@@ -230,6 +232,48 @@ def program_of(root, export):
         return _begun(str(path), (status.st_mtime_ns, status.st_size, status.st_ino))
 
 
+def _told(path):
+    """What a file that another program writes says, or nothing if it is not there or not whole."""
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        told = json.loads(path.read_bytes())
+        return told if isinstance(told, dict) else {}
+    return {}
+
+
+def stopped(root, export):
+    """Whether the run that made or filled this export, which is not finished, has ended or gave no sign for SILENT_SECONDS, or for three
+    heartbeats if it was asked to write fewer of them.
+
+    Not if the export was whole, unless a fill was at work: then somebody copies it, or copied only a part."""
+    folder = Path(root) / export
+    try:
+        if (folder / "manifest.json").exists():
+            return False
+        fill = (folder / "gaps").exists()
+    except OSError:
+        # A folder that nobody may enter, or a drive with an error, must not take the answer about the other exports.
+        return False
+    beat, checkpoint = _told(folder / "heartbeat.json"), _told(folder / "checkpoint.json")
+    # 1.0 wrote only the phase.
+    end = beat.get("status") or {"finished": "ok", "failed": "error", "stopped": "error"}.get(str(beat.get("phase")))
+    # A fill that was cut off can leave the good end of the run before it.
+    if not fill and (end in ("ok", "partial") or not beat and checkpoint.get("state") == "complete"):
+        return False
+    signs = []
+    for name in ("checkpoint.json", "heartbeat.json"):
+        with contextlib.suppress(OSError):
+            signs.append((folder / name).stat().st_mtime)
+    if not signs:
+        return False
+    # A checkpoint after the error is from a run that goes on.
+    if end == "error" and signs[-1] == max(signs):
+        return True
+    seconds = 0
+    with contextlib.suppress(KeyError, IndexError, TypeError, ValueError, OverflowError):
+        seconds = 3 * int(checkpoint["runs"][-1]["options"]["heartbeat_seconds"])
+    return time.time() - max(signs) > max(SILENT_SECONDS, seconds)
+
+
 def submit(index, root, export, *, again=True):
     """Queue one export and return its job. An export that is queued, running or done keeps its job."""
     root = Path(root).resolve()
@@ -316,22 +360,22 @@ def jobs(index):
 def pending(index, collection=None, types=None):
     """The exports, repositories and folders that a search does not cover: those that wait for the index, those that could not
     be read, and those of which the index kept something older. `imported` has the numbers of all exports that the index took
-    or did not need, and `running` says how far the import is that runs.
+    or did not need, `running` says how far the import is that runs, and `still` for how many seconds it did not move, if that is long.
 
     `collection` is a name or a part of one, and `types` are those of the collections in question. Others are left out."""
     rows = search_index.collections(index) if Path(index).exists() else []
     # A search looks only at the collection with exactly this name, if there is one.
     exact = any(row["collection"] == collection for row in rows)
     held = {row["collection"]: row["revision"] or 0 for row in rows if row["type"] == "program"}
-    found = {"waiting": [], "broken": [], "refused": [], "imported": [], "running": None}
+    found = {"waiting": [], "broken": [], "refused": [], "imported": [], "running": None, "still": None}
     with _opened(index) as db:
-        jobs_ = db.execute("SELECT id, source, type, collection, revision, state, error, step, done, total FROM job ORDER BY updated DESC, id").fetchall()
+        jobs_ = db.execute("SELECT id, source, type, collection, revision, state, error, step, done, total, updated FROM job ORDER BY updated DESC, id").fetchall()
     # The list of jobs can be younger than the index.
     if Path(index).exists():
         with search_index.opened(index) as db:
             found["imported"] += [number for number, in db.execute("SELECT manifest FROM program WHERE type = 'program'")]
     found["imported"] += [number for number, _, type_, _, _, state, *_ in jobs_ if type_ == "program" and state in ("done", "skipped")]
-    for number, source, type_, name, revision, state, code, step, done, total in jobs_:
+    for number, source, type_, name, revision, state, code, step, done, total, updated in jobs_:
         if types is not None and type_ not in types:
             continue
         if collection is not None and name is not None and (name != collection if exact else collection.lower() not in name.lower()):
@@ -340,6 +384,7 @@ def pending(index, collection=None, types=None):
             found["waiting"].append(source)
             if state == "running":
                 found["running"] = f"{source}: {step or 'Starting'}" + (f", {done:,} of {total:,}" if total else "")
+                found["still"] = seconds if (seconds := _ago(updated)) >= STILL_SECONDS else None
         elif state == "failed":
             found["broken"].append(source)
         # The index lacks nothing if it has more of the same revision.
@@ -399,11 +444,16 @@ def overview(index):
             "indexing": _indexing(*running) if running else None}
 
 
+def _ago(moment):
+    """How many seconds ago this was, as _now() writes it."""
+    then = datetime.datetime.strptime(moment, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC)
+    return max(0, round((datetime.datetime.now(datetime.UTC) - then).total_seconds()))
+
+
 def _indexing(type_, done, total, step, began, updated, times, when, collection):
     """What the import that runs does, and whether it moves."""
-    moved = datetime.datetime.strptime(updated, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC)
     return {"type": type_, "collection": collection, "done": done, "total": total, "step": step, "began": began,
-            "moved_seconds_ago": max(0, round((datetime.datetime.now(datetime.UTC) - moved).total_seconds())),
+            "moved_seconds_ago": _ago(updated),
             "interrupted": {"times": times, "last": when} if times else None}
 
 

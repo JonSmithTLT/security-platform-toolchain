@@ -174,6 +174,38 @@ def test_a_question_decides_and_not_the_health(servers):
 
 # Putting things back
 
+@pytest.mark.parametrize("here, seen, told", [("one", "", True), ("one", "one", False), (None, "", False), ("one", None, False)])
+def test_an_exports_folder_that_the_server_does_not_see_is_no_success(servers, tmp_path, monkeypatch, here, seen, told):
+    """A drive that was mounted on the folder after the server started. An empty folder of yours, or no answer of Docker, is no fault."""
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    if here:
+        (exports / here).mkdir()
+    (servers[0] / ".env").write_text(f"SPT_EXPORTS='{exports}'\n")
+    asked = []
+    monkeypatch.setattr(check_up.first_run, "output", lambda *command: asked.append(command) or seen)
+    monkeypatch.setattr(check_up.first_run, "image_id", lambda name: None)
+    monkeypatch.setattr(check_up, "folders_away", lambda home: {})
+    monkeypatch.setattr(check_up.status, "settings", lambda home: ("t", {"spt-search": 8803}))
+    monkeypatch.setattr(check_up.status, "look", lambda home: {"spt-search": {"state": "ready", "details": {}, "problem": None}})
+    monkeypatch.setattr(check_up, "containers", lambda home: {"spt-search": ("running", None, "number")})
+    monkeypatch.setattr(check_up, "question", lambda home, name: None)
+    monkeypatch.setattr(check_up, "client_lines", lambda *_: [])
+    restarted = []
+    monkeypatch.setattr(check_up, "restarted", restarted.append)
+    line, = check_up.server_lines(servers[0])
+    assert (line.role, line.code) == (("bad", "FOLDER_NOT_SEEN") if told else ("good", None))
+    if told:
+        check_up.repairs(line)[0].run()
+        assert restarted == [servers[0]] and asked == [("docker", "exec", "number", "ls", "-A", "/exports")]
+
+
+@pytest.mark.parametrize("order", [(True, False), (False, True)])
+def test_a_restart_is_not_lost_beside_a_server_that_does_not_run(servers, order):
+    lines = [check_up.Line("bad", "spt-x", check_up.servers_again(servers[0], restart=restart)) for restart in order]
+    assert check_up.offers(lines)["servers"].restarts
+
+
 def repair(*files, key="clients"):
     return check_up.Repair(key, "title", "does", lambda: None, files)
 

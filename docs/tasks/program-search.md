@@ -104,7 +104,8 @@ be read with `field`, a long one in parts. For the next page, send the arguments
 
 | Code in `gaps` | Meaning |
 |---|---|
-| `NOT_INDEXED_YET`, `FIRST_LOOK_RUNNING` | The server still reads something, so ask again later |
+| `NOT_INDEXED_YET`, `FIRST_LOOK_RUNNING` | The server still reads something, so ask again later. If what it reads has not moved for a minute, the gap says for how long |
+| `EXPORT_STOPPED` | The run that made or filled an export ended before its end, or gave no sign for 10 minutes, or for three heartbeats if you set a longer `--heartbeat-interval`. Waiting does not help. Run the same command again with [`--resume`](ghidra-verbose-export.md#stop-and-resume). If its folder has a folder `gaps`, give [`--fill-gaps`](ghidra-verbose-export.md#fill-the-gaps-of-an-export) and no program. The clock of a network drive can be wrong by minutes, and then this comes too early or late |
 | `FOLDERS_NOT_CHECKED` | Whether the folders hold something that cannot be indexed is not known. A drive can be slow, or the command line looked at the index of a server |
 | `IMPORT_FAILED`, `EXPORT_REFUSED` | An export was not used, because it is damaged, has nothing to search, or the index has more of that program |
 | `EXPORT_UNFINISHED`, `EXPORT_UNREADABLE`, `EXPORT_TOO_DEEP`, `REPOSITORY_NOT_READABLE`, `PROJECTS_UNAVAILABLE`, `TOO_MANY_FOLDERS` | Something in the folders cannot be indexed |
@@ -169,7 +170,7 @@ Every link has `because`, which gives the reasons, and one of three levels in `c
 |---|---|
 | `strong` | Two independent things agree, such as the name and a string. Or a text of at least 8 characters is the same, and nothing else there has it. Or a document names it and is in the same repository. |
 | `likely` | One thing says so, and nothing else fits as well. |
-| `possible` | Something else fits as well, or something speaks against it. Check it before you use it. |
+| `possible` | Something else fits as well, or something speaks against it, or only numbers speak for it. Check it before you use it. |
 
 **Checks name functions.** `assert(x)` and its relatives leave the text `x`, the file, the line and often the function's name in a
 program, also without debug symbols. If the source in the index has that check at that line, the link can be `strong`. If the line is
@@ -182,6 +183,11 @@ texts, and the linker can then remove the function itself. So a link is only sur
 in the program, their own checks or texts are in another function of it, or a function calls this one that would not call them. Otherwise the link
 is `possible`, and `because` says why. Only callers that are compiled together with it count: those in its own file or in one that
 includes it, and all of them if the program shows signs of link-time optimization.
+
+**Numbers alone are not enough.** A link that rests only on numbers that both functions contain is `possible`, however many they are.
+A long table, such as that of a generated parser, shares many numbers with functions that have nothing to do with it. The price is
+that code known only by its numbers, such as MD5 or a checksum, is `possible` too, and then sometimes the function next to it.
+A caller, a called function or a text that also fits can still make the link `likely`.
 
 A function without a name also gets the documents that name its likely source.
 Such a link has `through`, and is only as sure as its weakest step. The place of a
@@ -198,20 +204,23 @@ Links are worked out when you ask, so they always fit what the index holds now.
 They do not prove that a program was built from the commit in the index. If
 the two differ in age, names still match while lines and strings can differ.
 
-How well this works was measured on eight programs without any names, built from Mosquitto (two ways), libuv (two ways), jq,
-Redis, libevent and lighttpd, with 3,553 functions whose real source is known:
+How well this works was measured on 23 programs without any names, built from 17 C and C++ projects, such as nginx, curl, OpenSSH and
+SQLite. The index had the exact source of all of them and of one more. The real source of their 21,409 functions is known:
 
-| Links to the program's own repository | Right | Wrong |
+| Links to source | Right | Wrong |
 |---|---|---|
-| `strong` | 123 | 0 |
-| `likely` | 341 | 0 |
+| `strong` | 85 | 0 |
+| `likely` | 2,310 | 22 |
 
-So most functions of such a program, about six in seven, have no sure link. Many have the right one among
-up to three possible ones. It depends on the program: of Mosquitto's broker, which has many checks, 26% have a sure link, and
-of libuv without its checks 3%. In one more case a `likely` link led to a repository that the program does not come from.
-With the source of another release in the index, such as Redis 7.0.0 for a program from 7.2.4, two of 651 sure links in ten
-comparisons were wrong, both `likely`.
-These programs were also used to improve the rules, so expect some wrong ones in others.
+So about 1 in 100 `likely` links is wrong: look at `because` and at the code before you rely on one. Of the 22, 6 led to a repository that the
+program does not come from, most of them because of many numbers and one ordinary text such as `out of memory`. The rule about numbers
+came from 17 of these programs. The other six were tried only afterwards, and there 10 of 692 sure links were wrong.
+
+With the source of another release in the index, 51 of 1,712 sure links of 20 of these programs led to a function with another name, all
+of them `likely`. Some of those functions were only renamed.
+
+About nine in ten functions of such a program have no sure link. For one in six of those, the right one is among the possible ones. It depends
+on the program: of Mosquitto's broker, which has many checks, 28% have a sure link, and of SQLite's shell 2%.
 
 ## Use it from a dashboard
 

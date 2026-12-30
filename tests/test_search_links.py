@@ -164,6 +164,54 @@ def test_callers_and_inlined_functions_help_to_find_the_source(world):
     assert links["source_function", "open_valve"]["certainty"] == "likely"
 
 
+def _unfinished(record, status):
+    """What an export holds of a function that Ghidra did not finish: none of its lists, and no address but in the ID."""
+    kept = {key: record[key] for key in ("format", "kind", "id", "name")}
+    return {**kept, "status": status, "stage": "decompile", **({"limit_seconds": 60.0} if status == "timed_out" else {"error": {"type": "x", "message": None}})}
+
+
+VALVE = [
+    function("run_all", "00103000", callees=[
+        {"call_site": f"0010300{at}", "is_external": False, "is_thunk": False, "name": name, "target": target}
+        for at, (name, target) in enumerate((("FUN_00103100", "00103100"), ("open_valve", "00103200"), ("FUN_00103400", "00103400")))]),
+    function("FUN_00103100", "00103100", callers=[{"call_site": "00103000", "function": "00103000", "name": "run_all"}]),
+    function("open_valve", "00103200", callers=[{"call_site": "00103001", "function": "00103000", "name": "run_all"}]),
+    # Two functions have this text, so only a neighbour can tell which of them it is.
+    function("FUN_00103400", "00103400", callers=[{"call_site": "00103002", "function": "00103000", "name": "run_all"}],
+             callees=[{"call_site": "00103404", "is_external": False, "is_thunk": False, "name": "FUN_00103500", "target": "00103500"}],
+             strings=[{"from": "00103408", "address": "00104000", "value": "cannot open the valve"}]),
+    function("FUN_00103500", "00103500", callers=[{"call_site": "00103404", "function": "00103400", "name": "FUN_00103400"}],
+             strings=[{"from": "00103508", "address": "00104020", "value": "valve %d is stuck since the last start"}]),
+    function("FUN_00103600", "00103600", strings=[{"from": "00103608", "address": "00104000", "value": "cannot open the valve"}])]
+
+
+@pytest.mark.parametrize("status", ["timed_out", "error"])
+@pytest.mark.parametrize("lost", [row["name"] for row in VALVE])
+def test_a_function_that_ghidra_did_not_finish_stops_no_search(world, lost, status):
+    commit(world.projects / "meter", {"src/valve.c": CALLS})
+    export(world.exports / "valve", [_unfinished(row, status) if row["name"] == lost else row for row in VALVE], name="valve", sha="d" * 64)
+    world.look()
+    for name in (row["name"] for row in VALVE):
+        found = search_index.search(world.index, name, limit=1, kind="function")["hits"][0]
+        answer = search_index.evidence(world.index, found["evidence"])
+        assert found["name"] == name and answer["record"]["links"] is not None
+        assert answer.get("unfinished") == (status if name == lost else None)
+        if name == lost and name.startswith("FUN_"):
+            assert answer["record"]["links"] == []
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_an_unfinished_caller_is_no_sign_of_which_function_this_is(world, finished):
+    commit(world.projects / "meter", {"src/valve.c": CALLS})
+    caller, *others = VALVE[:3]
+    caller = {**caller, "callees": caller["callees"][:2]}
+    export(world.exports / "valve", [caller if finished else _unfinished(caller, "timed_out"), *others], name="valve", sha="d" * 64)
+    world.look()
+    found = world.links("FUN_00103100", kind="function").get(("source_function", "hidden_step"))
+    # Nobody knows what else an unfinished function calls.
+    assert (found and found["certainty"]) == ("likely" if finished else None)
+
+
 def test_types_strings_and_addresses_link_too(world):
     station = world.links("Station", kind="data_type")["source_type", "Station"]
     assert station["certainty"] == "strong" and "1 of 1 members" in station["because"][1]
@@ -670,14 +718,15 @@ def test_a_far_closer_version_stays_first_although_the_compiler_changed_a_call(w
     assert _sources(world, "odd_one", collection="built@") == [("right", "odd_one", "strong"), ("old", "odd_one", "likely")]
 
 
-def test_a_small_library_keeps_links_by_several_numbers_or_a_neighbor(world):
+def test_a_small_library_keeps_links_by_a_neighbor_and_numbers_alone_are_only_possible(world):
     helper = {"call_site": "00103004", "is_external": False, "is_thunk": False, "name": "FUN_00110100", "target": "00110100"}
     _made_of(world, {"app": _bulk("app", FAULTS), "lib": _c("lib_open", FOUR[:2]) + _c("lib_crc", numbers=[79191, 65521, 54321])
                      + _c("lib_mix", numbers=[70001, 70003], calls=["lib_open"])},
              [function("FUN_00110000", "00110000", constants=[*_number(79191), *_number(65521), *_number(54321)]),
               function("FUN_00110100", "00110100", strings=_strings(*FOUR[:2])),
               function("FUN_00110200", "00110200", constants=[*_number(70001), *_number(70003)], callees=[helper])], FAULTS)
-    assert _sources(world, "FUN_00110000") == [("lib", "lib_crc", "likely")]
+    assert _sources(world, "FUN_00110000") == [("lib", "lib_crc", "possible")]
+    assert "but only numbers speak for it" in _reasons(world, "FUN_00110000")
     assert _sources(world, "FUN_00110200") == [("lib", "lib_mix", "likely")]
 
 
@@ -1008,14 +1057,44 @@ def test_a_function_with_its_name_in_the_program_is_not_found_a_second_time(worl
     assert "the program has another function with the name count_packets" in _reasons(world, "FUN_00110000")
 
 
-def test_a_few_numbers_of_a_long_table_do_not_make_a_link_likely(world):
+def test_numbers_alone_do_not_make_a_link_likely(world):
+    """The table of a generated parser shares many numbers with any function, and so does a way to count bits."""
     shared = [79191, 65521, 54321, 70001]
     numbers = [value for each in shared for value in _number(each)]
-    _made_of(world, {"app": _bulk("app", FAULTS) + _c("long_table", numbers=[*shared, *range(90001, 90101, 5)]) + _c("short_one", numbers=[80021, 80023, 80029, 80033])},
+    _made_of(world, {"app": _bulk("app", FAULTS) + _c("long_table", numbers=[*shared, *range(90001, 90101, 5)]) + _c("short_one", numbers=[80021, 80023, 80029, 80033])
+                     + _c("with_a_text", ["the pump of the shorter one stands still"], [80121, 80123, 80129])},
              [function("FUN_00110000", "00110000", constants=numbers),
-              function("FUN_00120000", "00120000", constants=[value for each in (80021, 80023, 80029, 80033) for value in _number(each)])], FAULTS)
+              function("FUN_00120000", "00120000", constants=[value for each in (80021, 80023, 80029, 80033) for value in _number(each)]),
+              function("FUN_00130000", "00130000", strings=_strings("the pump of the shorter one stands still"),
+                       constants=[value for each in (80121, 80123, 80129) for value in _number(each)])], FAULTS)
     assert _sources(world, "FUN_00110000") == [("app", "long_table", "possible")]
-    assert _sources(world, "FUN_00120000") == [("app", "short_one", "likely")]
+    assert _sources(world, "FUN_00120000") == [("app", "short_one", "possible")]
+    assert _sources(world, "FUN_00130000") == [("app", "with_a_text", "likely")]
+
+
+def test_numbers_with_a_named_caller_or_the_texts_of_a_built_in_helper_are_still_enough(world):
+    numbers = [value for each in (79191, 65521, 54321) for value in _number(each)]
+    others = [value for each in (80021, 80023, 80029) for value in _number(each)]
+    call = {"call_site": "00103004", "is_external": False, "is_thunk": False, "name": "FUN_00110000", "target": "00110000"}
+    caller = {"name": "open_the_valve", "function": "00100000", "call_site": "00103004"}
+    helper = ["the pump is out of coolant now", "valve seven refuses to close"]
+    _made_of(world, {"app": _bulk("app", FAULTS) + _c("wanted", numbers=[79191, 65521, 54321]) + _c("open_the_valve", FOUR[:2], calls=["wanted"])
+                     + _c("small_helper", helper).replace("int", "static int", 1) + _c("big_one", numbers=[80021, 80023, 80029], calls=["small_helper"])},
+             [function("open_the_valve", "00100000", strings=_strings(*FOUR[:2]), callees=[call]),
+              function("FUN_00110000", "00110000", constants=numbers, callers=[caller]),
+              function("FUN_00120000", "00120000", strings=_strings(*helper), constants=others)], FAULTS)
+    assert _sources(world, "FUN_00110000") == [("app", "wanted", "likely")]
+    assert _sources(world, "FUN_00120000")[0] == ("app", "big_one", "likely")
+    assert "only numbers" not in _reasons(world, "FUN_00120000")
+
+
+def test_a_function_that_fits_by_numbers_alone_still_speaks_against_one_that_fits_no_better(world):
+    """Neither is sure: the closer repository has as many of the numbers, and the other one an ordinary text."""
+    shared = [79191, 65521, 54321, 70001, 80021, 80023, 80029, 80033]
+    _made_of(world, {"app": _bulk("app", FAULTS) + _c("closer", numbers=shared),
+                     "far": _bulk("far", FAULTS[:80]) + _c("long_table", ["out of memory", "a text that the program does not have"], shared)},
+             [function("FUN_00110000", "00110000", strings=_strings("out of memory"), constants=[value for each in shared for value in _number(each)])], FAULTS)
+    assert sorted(_sources(world, "FUN_00110000")) == [("app", "closer", "possible"), ("far", "long_table", "possible")]
 
 
 def test_masks_that_code_everywhere_uses_are_no_link_to_an_unrelated_repository(world):

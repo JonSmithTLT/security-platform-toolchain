@@ -66,6 +66,7 @@ AHEAD = 1.6
 # It may be a little less if a function next to it, also without a name, calls it or is called as in the source.
 # Measured on Mosquitto and Redis: at 8 about one in seven more are found and no more are wrong, at 6 some more are wrong.
 ENOUGH_AROUND = 8.0
+ONLY_NUMBERS = "but only numbers speak for it"
 
 
 def key(role, value):
@@ -270,6 +271,11 @@ class Links:
             reasons.append(f"{len(numbers)} unusual number{'s' * (len(numbers) > 1)} in common, such as {numbers[0]:#x}")
         return reasons, sum(3 if len(value) >= 8 else 1 for value in strings) + len(numbers) + 2 * len(calls)
 
+    def _only_numbers(self, one, other):
+        """Whether two functions share nothing but numbers. A long table, such as that of a generated parser, shares many with any function."""
+        reasons, points = self._agreement(one, other)
+        return len(reasons) == 1 and points > 0 and points == len(self._common(one, other, "number"))
+
     def _library(self, number):
         """What a function calls that the program takes from a library."""
         record = self.record(number)[2]
@@ -313,7 +319,8 @@ class Links:
                 theirs, same = self._fit(number, rival), self.record(rival)[2]["name"] == name
                 # The compiler changes a call or a text here and there. Of a far closer version that is no sign.
                 near = same and ahead >= 0.1 and theirs[0] >= fit[0] - 1 and (fit[0] <= 0 or self._common(number, rival, "string"))
-                if match[0] != "possible" and (near or (theirs >= fit if ahead >= 0.02 else theirs > fit and same)) and (
+                # A rival by numbers alone is not sure itself, but this one is no better.
+                if (match[0] != "possible" or ONLY_NUMBERS in match[1]) and (near or (theirs >= fit if ahead >= 0.02 else theirs > fit and same)) and (
                         best is None or (ahead, theirs) > best[0]):
                     best = (ahead, theirs), rival
         return best and best[1]
@@ -395,10 +402,11 @@ class Links:
             program, _, record = self.record(caller)
             source = self._by_name(plain(record["name"]), ("source_function",), repository)
             names = []
-            if len(source) == 1:
+            # A function that Ghidra did not finish has no list of what it calls. Then nobody knows which of them are missing.
+            if len(source) == 1 and "callees" in record:
                 names = [name for name in self.record(source[0])[2]["calls"]
                          if self._by_name(name, ("source_function",), repository) and not self._by_name(name, ("function",), program, copies=True)]
-            self._gaps[caller, repository] = names, {row["target"] for row in record["callees"] if not named(row["name"])}
+            self._gaps[caller, repository] = names, {row["target"] for row in record.get("callees") or () if not named(row["name"])}
         return self._gaps[caller, repository]
 
     # --- What a check in the code leaves in the program: assert(x) keeps the file, the line and often the function ---
@@ -987,7 +995,7 @@ class Links:
         program, _, record = self.record(number)
         around, counted, chance = {}, set(), self._unrelated(program, repository)
         for key_, field, called in (("callees", "target", True), ("callers", "function", False)):
-            places = dict.fromkeys(row[field] for row in record[key_] if row.get(field) and not named(row["name"]))
+            places = dict.fromkeys(row[field] for row in record.get(key_) or () if row.get(field) and not named(row["name"]))
             for where in list(places)[:MAX_AROUND]:
                 for near, in self._db.execute("SELECT id FROM record WHERE +program = ? AND address = ? AND kind = 'function' LIMIT 1",
                                               (program, where.lower().zfill(16))).fetchall():
@@ -1019,7 +1027,7 @@ class Links:
             weights[fact], others = self._weight(*fact, repository)
             for other in others:
                 scores[other] = scores.get(other, 0) + weights[fact]
-        for name in sorted({row["name"] for row in record["callers"] if named(row["name"])})[:MAX_CALLERS]:
+        for name in sorted({row["name"] for row in record.get("callers") or () if named(row["name"])})[:MAX_CALLERS]:
             for caller in self._by_name(plain(name), ("function",), program)[:1]:
                 names, nameless = self._missing(caller, repository)
                 if names:
@@ -1068,6 +1076,9 @@ class Links:
             above = [caller for _, _, caller in (around or {}).get(other, ()) if caller is not None]
             if clear and (against := self._against(number, other, repository, above, other in (around or {}))):
                 clear, reasons = False, [*reasons, against]
+            elif clear and other not in (around or {}) and self.record(other)[2]["name"] not in called and all(
+                    self._only_numbers(number, one) for one in (other, inside.get(other)) if one is not None):
+                clear, reasons = False, [*reasons, ONLY_NUMBERS]
             elif not clear and place == 0 and not self._against(number, other, repository, above, other in (around or {})) and self._alone(number, other, repository) and not any(
                     self._alone(number, rival, repository) for _, rival in ranked[1:4] if rival not in self._reach(other)):
                 sure, reason = self._itself(number, other, above)
