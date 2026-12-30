@@ -1,0 +1,30 @@
+# What Ruff checks here: rules that find mistakes, not style. docs/ci.md says why, and what is left out.
+target-version = "py312"
+line-length = 120
+
+[lint]
+select = [
+    "F",       # Names that do not exist or are never used, the same test or key twice, wrong format strings
+    "E7", "E9",
+    "B",       # Code that does something else than it looks like
+    "PLE", "PLW",
+    "ASYNC",   # What stops every other request of a server
+    "LOG", "PGH", "T10",
+    "PIE794", "PIE796",  # A field of a class, or a value of an enum, twice
+    "RUF006", "RUF008", "RUF009", "RUF016", "RUF018", "RUF024", "RUF040", "RUF060",
+    "S110", "S112",  # An error that is dropped without a word
+    "S113", "S306", "S501", "S506",
+]
+ignore = [
+    # Tried on all the code in December 2026. They found much here, and none of it looked like a mistake.
+    "B007", "B008", "B019", "B904", "B905",
+    "PLW0603", "PLW1510", "PLW2901",
+    "PLW0108",
+    "ASYNC109", "ASYNC110",
+]
+
+[lint.per-file-ignores]
+# A test may block, and it asks for a fixture by an argument with its name.
+"tests/**" = ["ASYNC", "B023", "E731", "E741", "F402", "LOG015", "PLW1509", "RUF018", "RUF024"]
+"tests/test_qa_protocol_target.py" = ["F811"]
+"tests/test_reader_research_limits.py" = ["F811"]

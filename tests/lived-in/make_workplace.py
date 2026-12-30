@@ -18,7 +18,6 @@ import shutil
 import struct
 import subprocess
 import zipfile
-import zlib
 from pathlib import Path
 
 

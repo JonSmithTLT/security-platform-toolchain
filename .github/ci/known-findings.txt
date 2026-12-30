@@ -1,0 +1,106 @@
+# What check_code.py found when it was added: file, rule, how often, message. Most are no mistakes: the tool cannot
+# see what the code around it makes sure of. A line goes away when its finding does. None is added.
+commands/crash_report.py  B020  1  Loop control variable `number` overrides iterable it iterates
+commands/crash_report.py  possibly-unresolved-reference  1  Name `text` used when possibly not defined
+commands/finding_rules.py  E741  1  Ambiguous variable name: `l`
+commands/ghidra_reader/eh_frame.py  possibly-unresolved-reference  1  Name `end` used when possibly not defined
+commands/ghidra_reader/local_batch.py  F401  1  `signal` imported but unused
+commands/ghidra_reader/local_batch.py  S110  2  `try`-`except`-`pass` detected, consider logging the exception
+commands/ghidra_reader/local_project.py  possibly-unresolved-reference  3  Name `files` used when possibly not defined
+commands/ghidra_reader/local_project.py  possibly-unresolved-reference  2  Name `found` used when possibly not defined
+commands/ghidra_reader/local_project.py  possibly-unresolved-reference  1  Name `on_server` used when possibly not defined
+commands/ghidra_reader/local_project.py  possibly-unresolved-reference  1  Name `same` used when possibly not defined
+commands/ghidra_reader/pcode.py  B023  1  Function definition does not bind loop variable `first`
+commands/ghidra_reader/pcode.py  B023  2  Function definition does not bind loop variable `now`
+commands/ghidra_reader/pcode.py  missing-attribute  3  Object of type `object` has no attribute `base`
+commands/ghidra_reader/pcode.py  missing-attribute  1  Object of type `object` has no attribute `certain`
+commands/ghidra_reader/pcode.py  missing-attribute  2  Object of type `object` has no attribute `offset`
+commands/ghidra_reader/pcode.py  missing-attribute  3  Object of type `object` has no attribute `start`
+commands/ghidra_reader/pcode.py  missing-attribute  1  Object of type `object` has no attribute `step`
+commands/ghidra_reader/pcode.py  possibly-unresolved-reference  1  Name `target` used when possibly not defined
+commands/ghidra_reader/research.py  possibly-unresolved-reference  1  Name `reply` used when possibly not defined
+commands/ghidra_reader/research_fields.py  B023  4  Function definition does not bind loop variable `bases`
+commands/ghidra_reader/research_fields.py  B023  2  Function definition does not bind loop variable `code`
+commands/ghidra_reader/research_fields.py  B023  1  Function definition does not bind loop variable `entry`
+commands/ghidra_reader/research_fields.py  B023  1  Function definition does not bind loop variable `given`
+commands/ghidra_reader/research_fields.py  B023  1  Function definition does not bind loop variable `passed`
+commands/ghidra_reader/research_fields.py  B023  1  Function definition does not bind loop variable `still`
+commands/ghidra_reader/research_read.py  F401  1  `.research.place` imported but unused
+commands/ghidra_reader/research_routes.py  not-callable  1  Object of type `object` is not callable
+commands/ghidra_reader/screen.py  possibly-unresolved-reference  3  Name `before` used when possibly not defined
+commands/ghidra_reader/screen.py  possibly-unresolved-reference  1  Name `filled` used when possibly not defined
+commands/ghidra_reader/service.py  possibly-unresolved-reference  2  Name `selected` used when possibly not defined
+commands/ghidra_reader/service.py  possibly-unresolved-reference  3  Name `settings` used when possibly not defined
+commands/ghidra_reader/shared.py  F841  1  Local variable `exc` is assigned to but never used
+commands/ghidra_reader/transport.py  ASYNC230  1  Async functions should not open files with blocking methods like `open`
+commands/ghidra_reader/verbose_export.py  F401  1  `glob` imported but unused
+commands/ghidra_reader/verbose_export.py  S110  1  `try`-`except`-`pass` detected, consider logging the exception
+commands/ghidra_reader/verbose_export.py  possibly-unresolved-reference  1  Name `found` used when possibly not defined
+commands/mcp_http.py  missing-attribute  1  Unresolved attribute `stays` on type `def asked(body) -> CoroutineType[Any, Any, Unknown]`
+commands/native_ci.py  F401  1  `argparse` imported but unused
+commands/native_tools.py  B025  1  try-except block with duplicate exception `ValueError`
+commands/native_tools.py  F402  1  Import `stat` from line N shadowed by loop variable
+commands/program_search.py  F401  1  `argparse` imported but unused
+commands/qa_protocol.py  PLW1509  1  `preexec_fn` argument is unsafe when using threads
+commands/qa_protocol_fields.py  F401  1  `typing.Callable` imported but unused
+commands/qa_protocol_fields.py  unknown-argument  1  Argument `default_value` does not match any known parameter of `object.__init__`
+commands/qa_protocol_fields.py  unknown-argument  1  Argument `name` does not match any known parameter of `object.__init__`
+commands/qa_protocol_record.py  missing-attribute  1  Object of type `Iterator[Frame]` has no attribute `close`
+commands/qa_protocol_replay.py  B035  1  Dictionary comprehension uses static key: `findings_of.MEMORY_RULE`
+commands/qa_protocol_signals.py  missing-attribute  1  Object of type `IO[bytes]` has no attribute `read1`
+commands/qa_protocol_target.py  missing-attribute  2  Object of type `ArgumentParser` has no attribute `refused`
+commands/qa_protocol_watch.py  possibly-unresolved-reference  4  Name `born` used when possibly not defined
+commands/qa_tools.py  missing-attribute  1  Module `os.path` has no member `stat`
+commands/qa_tools.py  possibly-unresolved-reference  2  Name `all_execs` used when possibly not defined
+commands/qa_tools.py  possibly-unresolved-reference  5  Name `before` used when possibly not defined
+commands/qa_tools.py  possibly-unresolved-reference  6  Name `case_status` used when possibly not defined
+commands/qa_tools.py  possibly-unresolved-reference  2  Name `inputs_shared` used when possibly not defined
+commands/qa_tools.py  possibly-unresolved-reference  1  Name `known` used when possibly not defined
+commands/qa_tools.py  possibly-unresolved-reference  4  Name `rc` used when possibly not defined
+commands/qa_tools.py  possibly-unresolved-reference  5  Name `reason` used when possibly not defined
+commands/qa_tools.py  possibly-unresolved-reference  1  Name `run` used when possibly not defined
+commands/qa_tools.py  possibly-unresolved-reference  5  Name `sig` used when possibly not defined
+commands/qa_tools.py  possibly-unresolved-reference  1  Name `stderr_text` used when possibly not defined
+commands/qa_tools.py  possibly-unresolved-reference  1  Name `stdout_text` used when possibly not defined
+commands/qa_tools.py  possibly-unresolved-reference  5  Name `timed_out` used when possibly not defined
+commands/qa_tools.py  possibly-unresolved-reference  4  Name `unended` used when possibly not defined
+commands/search_http.py  missing-attribute  1  Object of type `SourceError & ~TimeoutExpired & ~Changing` has no attribute `detail`
+commands/search_index.py  F401  1  `os` imported but unused
+commands/search_index.py  possibly-unresolved-reference  1  Name `held` used when possibly not defined
+commands/search_index.py  possibly-unresolved-reference  4  Name `matched` used when possibly not defined
+commands/search_index.py  possibly-unresolved-reference  1  Name `rows` used when possibly not defined
+commands/search_jobs.py  B023  1  Function definition does not bind loop variable `row`
+commands/source_history.py  possibly-unresolved-reference  1  Name `line` used when possibly not defined
+commands/source_http.py  B023  1  Function definition does not bind loop variable `child`
+commands/source_http.py  missing-attribute  1  Object of type `SourceError | TimeoutExpired` has no attribute `detail`
+commands/source_http.py  possibly-unresolved-reference  1  Name `closed` used when possibly not defined
+commands/source_http.py  possibly-unresolved-reference  2  Name `older` used when possibly not defined
+commands/source_index.py  possibly-unresolved-reference  2  Name `last` used when possibly not defined
+commands/source_trace.py  PLW0128  1  Redeclared variable `text` in assignment
+commands/spt_settings.py  not-callable  1  Object of type `object` is not callable
+commands/spt_settings.py  not-callable  1  Object of type `str` is not callable
+commands/watch_lines_gdb.py  unresolved-reference  1  Name `PLAN` used when not defined
+common/emit-job-report.py  PGH003  1  Use specific rule codes when ignoring type issues
+common/logging.sh  SC2034  1  SPT_ENDED appears unused. Verify use (or export if used externally).
+data-bundles/fetch/fetch-lib.sh  SC2337  1  In pipefail mode, the exit code of grep -q/-m/-L is subject to a race. Use a non-pipe input like '< <(cmd)' or '<<<' instead.
+images/scanners/image-scanner/run-image-scanner.sh  SC2034  1  SPT_REPORT appears unused. Verify use (or export if used externally).
+images/scanners/not_scanned.py  possibly-unresolved-reference  1  Name `inside` used when possibly not defined
+images/scanners/osv-scanner/run-osv-scanner.sh  SC2034  1  SPT_REPORT appears unused. Verify use (or export if used externally).
+images/scanners/sbom/run-sbom.sh  SC2034  1  SPT_REPORT appears unused. Verify use (or export if used externally).
+images/scanners/secrets/archive_names.py  missing-attribute  1  Module `tarfile` has no member `calc_chksums`
+images/scanners/secrets/archive_names.py  missing-attribute  1  Object of type `<super: <class 'TarHeader'>, type[Self@_frombuf]>` has no attribute `_frombuf`
+images/scanners/secrets/run-secrets.sh  SC2034  1  SPT_REPORT appears unused. Verify use (or export if used externally).
+mcp-servers/setup.py  possibly-unresolved-reference  1  Name `in_the_way` used when possibly not defined
+mcp-servers/status.py  B006  1  Do not use mutable data structures for parameter defaults
+scripts/find_fix.py  F841  1  Local variable `start` is assigned to but never used
+scripts/first_run.py  missing-attribute  1  Unresolved attribute `code` on type `Problem`
+scripts/first_run.py  possibly-unresolved-reference  2  Name `home` used when possibly not defined
+scripts/source_census.py  F841  1  Local variable `form` is assigned to but never used
+scripts/spt_version.py  possibly-unresolved-reference  1  Name `changes` used when possibly not defined
+tests/containers/every_tool.py  F841  1  Local variable `report` is assigned to but never used
+tests/fixtures/crash-logs/build.sh  SC2164  1  Use 'cd ... || exit' or 'cd ... || return' in case cd fails.
+tests/regression/questions/checkers.sh  SC2164  1  Use 'cd ... || exit' or 'cd ... || return' in case cd fails.
+tests/regression/questions/compilers.sh  SC2164  1  Use 'cd ... || exit' or 'cd ... || return' in case cd fails.
+tests/test_reader_checkpoint.py  missing-argument  1  No arguments provided for required parameters 1, 2
+tests/test_reader_errors.py  B017  2  Do not assert blind exception: `Exception`
+tests/test_runtime_mounts.py  F841  1  Local variable `gid` is assigned to but never used

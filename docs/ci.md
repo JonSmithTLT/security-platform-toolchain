@@ -5,7 +5,7 @@
 | Check | What makes it fail |
 |---|---|
 | Gitleaks | A match in the history reachable from the checked-out commit or in the working tree, a shallow checkout, a scanner failure, or a control that fails to detect a second synthetic match. |
-| Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, ShellCheck or Hadolint errors, or selected Ruff correctness checks. ShellCheck warnings and Ruff defaults also apply to the CI scripts. Also a file job component whose files changed under [the same version](#versions-of-the-file-job-components). |
+| Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, Hadolint errors, or a new finding in [the Python and shell code](#python-and-shell-code). Also a file job component whose files changed under [the same version](#versions-of-the-file-job-components). |
 | Hidden text | A bidi control, a zero-width, invisible or tag character, or a control character other than tab, LF or a line-ending CR in a tracked file or file name, in a commit message of the pull request (or, on a push, of the pushed commits), or in the pull request title and description as they were when the run started. In messages and PR text, U+200B directly after `@` is allowed. Also a tracked file that is not UTF-8, unless its `text` attribute is unset. Every step runs, so one run reports every problem. See [hidden text](architecture/repository.md#hidden-text). |
 | Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, a page breaks the [documentation standard](contributing/documentation.md#what-is-checked), or a report or normalizer fixture fails. Runs all tests that need no image, in three parts at the same time. |
 | SPT CI gate | Any of the jobs above failed, was skipped or was cancelled. Use this stable check name when configuring a branch rule after a successful trial. |
@@ -446,11 +446,15 @@ To see nightly results and timings:
 
 ## Reproduce locally
 
-Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools into a temporary directory and verify each archive before use. The first two commands work independently of Python.
+Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools, keep them in `~/.cache/spt-checks` and verify each one at every use. The third command needs no Python.
+
+The first command checks [the Python and shell code](#python-and-shell-code) and takes about ten seconds, so run it before each push.
+`analyze` does the same and then checks the workflows and Dockerfiles.
 
 ```bash
-bash .github/ci/check.sh secrets
+bash .github/ci/check.sh code
 bash .github/ci/check.sh analyze
+bash .github/ci/check.sh secrets
 ```
 
 The hidden-text check needs Python 3 and no downloads. Check the tracked files, then your branch's commit messages:
@@ -473,6 +477,44 @@ if [[ -d tests ]]; then tests+=(tests); fi
 ```
 
 To investigate a failure, rerun the affected command privately. The hosted workflow withholds raw Gitleaks and zizmor output. Keep sensitive details out of PR comments, logs and artifacts.
+
+## Python and shell code
+
+[check_code.py](../.github/ci/check_code.py) runs three tools at the same time. They look for mistakes, not for style:
+
+| Tool | What it finds | Its rules |
+|---|---|---|
+| Ruff | Names that do not exist, code that does something else than it looks like, dropped errors, what blocks a server | [ruff.toml](../ruff.toml) |
+| ty | A call with a missing or unknown argument, a method that does not exist, a name that only one branch sets, a missing `return` | [ty.toml](../ty.toml) |
+| ShellCheck | Everything from the level "warning" up | In the script |
+
+What the tools found when they were added is in [known-findings.txt](../.github/ci/known-findings.txt). It does not fail, and most of
+it is no mistake. A new finding fails:
+
+- If it is a mistake, repair it.
+- If it is none, say so at its line, with the rule and the reason. The check prints the form for each tool.
+- Do not add it to the list. A finding that is gone leaves the list when you run the check and nothing is new.
+  Commit that with your change.
+- If you rename a file, change its name in the list too.
+
+If a tool does not find a mistake that is planted for it, the check fails too, with exit status 2.
+
+ty was chosen by a trial. We planted 302 mistakes of eight kinds in SPT's own code and counted how many each tool found, and how much it
+says about the code as it is. A type checker that says much about good code is one that people stop reading.
+
+| Tool | Planted mistakes found | Findings in the code as it was |
+|---|---|---|
+| ty 1.5.0 with the rules in ty.toml | 229 | 112 |
+| Pyrefly with its rules for the same mistakes | 262 | 306 |
+| Pyright with its rules for the same mistakes | 258 | 313 |
+| mypy with its own rules | 81 | 476 |
+
+Ruff alone found 49, and Ruff and ty with the rules of today found 236 together. Pyrefly and Pyright also find a wrong number of
+names in an assignment, which ty misses. All of them miss most functions that forget to return a value. ty says least about good code,
+is one program without other packages and needs about two seconds.
+
+These were tried too, and are left out because they found no mistake that the others miss: Pylint, Vulture, Bandit, PMD for the Java
+code, and more warnings of GCC with its analyzer for the C code. CodeQL checks the Python, Java and C code separately.
 
 ## Versions of the file job components
 
@@ -499,7 +541,7 @@ old number in every line of those pages.
 - The [search image tests](../tests/test_search_image.py) run the wheel check of its recipe against changed, missing and extra files. The [wheel tests](../tests/test_fetch_wheelhouse.py) run the fetch with a stand-in for pip. [Image qualification](#image-qualification) does the actual offline install.
 - Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
 - The [retired image check](../tests/test_retired_images.py) fails when a tracked file names a removed image as something to build or run. When you retire an image, add its name to that test.
-- For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
+- For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. A new version of Ruff, ty or ShellCheck can find more in code that did not change. Judge each such finding like a new one. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
 - The [Gitleaks policy](../.github/ci/gitleaks.toml) extends the default rules. Its narrow exception identifies one synthetic control by rule, path and exact contents. Recheck the negative control if the sample or scanner changes. File-wide exceptions would mask unrelated matches.
 - The normalizer runner checks expected fields and SARIF counts for each fixture. The contract check requires all four original fixtures and one pass per fixture directory. The report check exercises all three statuses and rejects an empty job ID.
 - The nightly contract requires one daily `cron` under `schedule:` in each qualification workflow, with its own start time, at least 10 minutes from the others, with a minute other than 0, and a matching row in the [nightly table](#nightly-qualification). Change both together.
