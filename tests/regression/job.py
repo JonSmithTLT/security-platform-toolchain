@@ -138,6 +138,13 @@ def _code(error):
     return error.get("code") if isinstance(error, dict) else error
 
 
+def counted(image, *command, options=(), **more):
+    """Like run, with the bytes that the job and all its programs read. The kernel counts them, also those that come from memory."""
+    start = json.loads(docker("inspect", "--format", "{{json .Config.Entrypoint}}", image).stdout) or []
+    done = run(image, "-c", '"$@"; code=$?; grep rchar "/proc/$$/io" >&2; exit "$code"', "count", *start, *command, options=[*options, "--entrypoint", "bash"], **more)
+    return {**done, "read": int(re.findall(r"^rchar: (\d+)$", done["err"], re.MULTILINE)[-1])}
+
+
 def last_json(text):
     """The answer of a job, among other lines."""
     for line in reversed(text.splitlines()):

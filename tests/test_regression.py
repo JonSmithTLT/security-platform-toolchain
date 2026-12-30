@@ -245,6 +245,50 @@ def test_times_count_only_on_the_same_machine(tmp_path, capsys, monkeypatch):
     assert "| part: job | size | 1,000,000 | 2,000,000 | +100% |" in said
 
 
+def test_counts_are_compared_between_machines(tmp_path, capsys, monkeypatch):
+    store(tmp_path, "1", measures={"part: job": {"pages": 200, "looks": 90}})
+    store(tmp_path, "2", measures={"part: job": {"pages": 900, "looks": 95}}, machine={"cpu": "two"})
+    said = compare(tmp_path, capsys, monkeypatch)[1]
+    assert "| part: job | pages | 200 | 900 | +350% |" in said and "looks" not in said
+
+
+@pytest.mark.parametrize("old,new,passes,said", [
+    ({}, {"count": 200, "most": 200}, True, "| Counts above their limit | 0 |"),
+    ({}, {"count": 7.2, "most": 5}, False, "| part: job | 7.2 | 5 | ABOVE |"),
+    # Being no worse than the older version is no excuse.
+    ({"count": 9_000, "most": 200}, {"count": 5_000, "most": 200}, False, "| part: job | 5,000 | 200 | ABOVE |"),
+    ({}, {"count": 9_000, "most": 200, "waits_for": "a repair"}, True, "| part: job | 9,000 | 200 | waits for: a repair |"),
+    ({"count": 9, "most": 200}, {"count": 9, "most": 200, "waits_for": "a repair"}, False, "| part: job | | | GONE, OR WAITS AGAIN |"),
+    ({"count": 9_000, "most": 200, "waits_for": "a repair"}, {}, False, "| part: job | | | GONE, OR WAITS AGAIN |"),
+    ({"count": 9, "most": 200}, {}, False, "| part: job | | | GONE, OR WAITS AGAIN |"),
+])
+def test_a_count_is_judged_by_its_limit_alone(tmp_path, capsys, monkeypatch, old, new, passes, said):
+    for name, limit in (("1", old), ("2", new)):
+        store(tmp_path, name)
+        path = tmp_path / name / "result.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "limits": {"part: job": limit} if limit else {}}))
+    code, text = compare(tmp_path, capsys, monkeypatch)
+    assert (code == 0) == passes and said in text
+
+
+def test_sqlite_reads_in_a_way_that_is_counted():
+    """What comes through mmap is not in the count of the kernel, so every limit would pass."""
+    root = regress.HERE.parents[1]
+    assert not [path.name for folder in ("commands", "common") for path in (root / folder).rglob("*")
+                if path.suffix in (".py", ".sql") and "mmap_size" in path.read_text().lower()]
+
+
+def test_every_limit_says_what_it_counts():
+    rows = json.loads((regress.HERE / "questions/reads.json").read_text())
+    assert {row["part"] for row in rows} == {"store", "source", "ghidra-export"}
+    assert all("growth" not in row or row["part"] == "store" and "most" in row for row in rows)
+    # A name that nobody reads would be a limit that never counts.
+    assert {key for row in rows for key in row} == {"id", "since", "part", "tool", "of", "arguments", "in_program", "right", "most", "growth",
+                                                    "most_looks", "most_pages", "waits_for"}
+    # Without a right answer, one that is empty or wrong would be the cheapest.
+    assert all("right" in row or row["id"] in ("no-such-word", "export") for row in rows)
+
+
 def test_inputs_that_changed_stop_the_run(tmp_path):
     (tmp_path / "a").write_text("one")
     listed = subprocess.run(["sha256sum", "a"], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
