@@ -558,3 +558,37 @@ def test_packages_are_found_where_people_keep_them(tmp_path, monkeypatch):
         (tmp_path / name).touch()
     os.symlink(tmp_path / "Ghidra-ours.tar.gz", tmp_path / "Downloads/ghidra-link.tar.gz")
     assert sorted(menu.short(path) for path in menu.packages()) == ["~/Downloads/ghidra_12.0.4_PUBLIC.zip", "~/Ghidra-ours.tar.gz"]
+
+
+def test_a_folder_whose_drive_is_missing_is_said_and_not_made(tmp_path, monkeypatch):
+    folder, link, note = tmp_path / "drive/spt-data", tmp_path / "spt-mcp", tmp_path / "folder"
+    for name, value in {"FOLDER": folder, "SERVERS": link, "docker_problem": lambda: None}.items():
+        monkeypatch.setattr(check_up.first_run, name, value)
+    monkeypatch.setattr(check_up.first_run.spt_folder, "NOTE", note)
+    assert check_up.folder_away() is None   # Nobody has chosen one, so the setup can make it.
+    note.write_text(f"{folder}\n")
+    for whole in (True, False):
+        lines = list(check_up.look(whole))
+        assert [(line.role, line.code, line.repair) for line in lines] == [("bad", "FOLDER_AWAY", None)] and str(folder) in lines[0].text
+    assert not folder.parent.exists()
+    # The empty folder under a mount point does not hide it.
+    folder.mkdir(parents=True)
+    assert check_up.folder_away() is None
+    link.symlink_to(folder / "servers")
+    assert check_up.folder_away() == folder
+
+
+def test_a_folder_of_the_servers_whose_drive_is_missing(servers, tmp_path, monkeypatch):
+    drive, own = tmp_path / "drive", tmp_path / "spt-data"
+    monkeypatch.setattr(check_up.first_run, "FOLDER", own)
+    values = {"SPT_PROJECTS": drive / "code", "SPT_EXPORTS": own / "exports", "SPT_DOCUMENTS": drive / "documents"}
+    (servers[0] / ".env").write_text(ENV + "".join(f"{key}='{value}'\n" for key, value in values.items()))
+    assert check_up.folders_away(servers[0]) == {"projects": drive / "code", "documents": drive / "documents"}   # The setup makes the other one.
+    lines = [line for line in check_up.server_lines(servers[0]) if line.role == "bad"]
+    assert [line.code for line in lines[:2]] == ["FOLDER_AWAY"] * 2 and str(drive / "code") in lines[0].text
+    told = {line.about: line for line in lines[2:]}
+    assert told["spt-source"].repair is None and "when that folder is there" in told["spt-source"].text
+    for path in values.values():
+        path.mkdir(parents=True)
+    assert not check_up.folders_away(servers[0])
+    assert all(line.repair for line in check_up.server_lines(servers[0]) if line.role == "bad")

@@ -135,6 +135,10 @@ def look(whole=True):
     if problem := first_run.docker_problem():
         yield Line("bad", problem, code="DOCKER")
         return
+    if folder := folder_away():
+        # The next check would make an empty folder there, in which all looks well.
+        yield Line("bad", f"SPT's folder, {folder}, is not there. {NOT_CONNECTED}", code="FOLDER_AWAY")
+        return
     version = first_run.output("docker", "info", "--format", "{{.ServerVersion}}")
     images = here()
     if not images:
@@ -149,6 +153,25 @@ def look(whole=True):
         yield Line("dim", "No servers for Claude Code and Codex are set up. The job for that in the menu does it")
         return
     yield from server_lines(home)
+
+
+NOT_CONNECTED = ("If it is on a network drive or a second disk, connect that, and then look again. SPT makes no empty one in its place. "
+                 "If you moved or deleted it, choose a folder with: spt init --work FOLDER")
+
+
+def folder_away():
+    """The folder that SPT was told to use, or that has its servers, when it is not there."""
+    folder, servers = first_run.FOLDER, first_run.SERVERS
+    if servers.is_symlink() and not servers.exists():
+        return folder
+    return folder if not folder.exists() and (folder.is_symlink() or first_run.spt_folder.NOTE.is_file()) else None
+
+
+def folders_away(home):
+    """{what it is for: path} of the folders that the servers read and that are not there. The setup makes only SPT's own again."""
+    values = settings(home)
+    found = {what: Path(values[key]) for what, key in (("projects", "SPT_PROJECTS"), ("exports", "SPT_EXPORTS"), ("documents", "SPT_DOCUMENTS")) if values.get(key)}
+    return {what: path for what, path in found.items() if not path.is_dir() and (what == "projects" or path != first_run.FOLDER / what)}
 
 
 def folder_line(version, images):
@@ -197,6 +220,10 @@ def server_lines(home):
     except status.NoSetup as exc:
         yield Line("bad", str(exc), servers_again(home), "SETTINGS")
         return
+    away = folders_away(home)
+    for what, path in away.items():
+        yield Line("bad", f"The servers' folder for {what}, {path}, is not there. If its network drive or disk is missing, connect that, and then "
+                   "look again. SPT makes no empty one in its place", code="FOLDER_AWAY")
     found, running = status.look(home), containers(home)
     fine = [name for name, health in found.items() if health["state"] in status.GOOD]
     with ThreadPoolExecutor() as pool:
@@ -205,7 +232,10 @@ def server_lines(home):
             if name in asked:
                 yield from answered(home, name, health, asked[name].result(), running.get(name))
             else:
-                yield silent(home, name, health["problem"] or {}, ports[name], running.get(name))
+                told = silent(home, name, health["problem"] or {}, ports[name], running.get(name))
+                if away and name != "spt-ghidra":
+                    told.repair, told.text = None, f"{told.text}. It can start when that folder is there"
+                yield told
     if "spt-ghidra" not in ports and first_run.image_id(first_run.tag("ghidra-reader")):
         yield Line("dim", "No Ghidra Server is connected. If you have one, agents can read the programs on it", login_again(home, connect=True), "NO_GHIDRA")
     if fine:
@@ -814,7 +844,7 @@ def report(lines, tried=""):
         done = subprocess.run(["docker", "logs", "--tail", "40", number], capture_output=True, text=True, errors="replace")
         parts += ["", f"## The last messages of {name}, which is {state}", (done.stdout + done.stderr).strip()]
     text = without_secrets("\n".join(parts) + "\n", home)
-    folder = first_run.FOLDER / "reports"
+    folder = first_run.FOLDER / "reports" if not folder_away() else Path.home()
     try:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=folder):
