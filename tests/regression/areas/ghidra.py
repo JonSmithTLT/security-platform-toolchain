@@ -150,7 +150,7 @@ def ask_sqlite(kit, program, folder, found):
 
 def export(kit, program, code=None, stores=None):
     with tempfile.TemporaryDirectory(dir=kit.work) as out:
-        done = job.run(kit.image(IMAGE), "export-verbose", f"/in/{program}", "--output", f"/out/{program}", codes=(0, 1),
+        done = job.counted(kit.image(IMAGE), "export-verbose", f"/in/{program}", "--output", f"/out/{program}", codes=(0, 1),
                        mounts=[(kit.input("programs"), "/in:ro"), (out, "/out")], options=ROOM)
         reply = job.answer(job.last_json(done["out"]))
         if reply["error"]:
@@ -158,7 +158,13 @@ def export(kit, program, code=None, stores=None):
         folder = Path(out) / program
         found = export_facts(folder)
         data = reply["data"]
-        kit.measure(f"export {program}", done, size=job.size_of(folder))
+        size = job.size_of(folder)
+        kit.measure(f"export {program}", {**done, "read_for_each_byte": round(done["read"] / size, 1)}, size=size)
+        least = kit.input(f"programs/{program}").stat().st_size
+        if done["read"] < least:
+            raise job.Failed(f"export of {program}: only {done['read']} bytes were counted as read, and the program has {least}")
+        row = next(row for row in kit.questions("reads") if row["id"] == "export")
+        kit.limit(f"export {program}, bytes read for each of its own", round(done["read"] / size, 1), row["most"], row.get("waits_for"))
         kit.measure(f"export {program}, JSON only", {}, size=sum(job.size_of(folder / part) for part in ("records", "derived")))
         kit.fact(f"{program}/counts", data["counts"])
         kit.fact(f"{program}/not-finished", {key: data[key] for key in ("timeouts", "errors", "decompile_errors", "unusable_c", "partial_c", "unchecked_c", "derived_errors")})
