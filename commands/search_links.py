@@ -395,10 +395,11 @@ class Links:
             program, _, record = self.record(caller)
             source = self._by_name(plain(record["name"]), ("source_function",), repository)
             names = []
-            if len(source) == 1:
+            # A function that Ghidra did not finish has no list of what it calls. Then nobody knows which of them are missing.
+            if len(source) == 1 and "callees" in record:
                 names = [name for name in self.record(source[0])[2]["calls"]
                          if self._by_name(name, ("source_function",), repository) and not self._by_name(name, ("function",), program, copies=True)]
-            self._gaps[caller, repository] = names, {row["target"] for row in record["callees"] if not named(row["name"])}
+            self._gaps[caller, repository] = names, {row["target"] for row in record.get("callees") or () if not named(row["name"])}
         return self._gaps[caller, repository]
 
     # --- What a check in the code leaves in the program: assert(x) keeps the file, the line and often the function ---
@@ -987,7 +988,7 @@ class Links:
         program, _, record = self.record(number)
         around, counted, chance = {}, set(), self._unrelated(program, repository)
         for key_, field, called in (("callees", "target", True), ("callers", "function", False)):
-            places = dict.fromkeys(row[field] for row in record[key_] if row.get(field) and not named(row["name"]))
+            places = dict.fromkeys(row[field] for row in record.get(key_) or () if row.get(field) and not named(row["name"]))
             for where in list(places)[:MAX_AROUND]:
                 for near, in self._db.execute("SELECT id FROM record WHERE +program = ? AND address = ? AND kind = 'function' LIMIT 1",
                                               (program, where.lower().zfill(16))).fetchall():
@@ -1019,7 +1020,7 @@ class Links:
             weights[fact], others = self._weight(*fact, repository)
             for other in others:
                 scores[other] = scores.get(other, 0) + weights[fact]
-        for name in sorted({row["name"] for row in record["callers"] if named(row["name"])})[:MAX_CALLERS]:
+        for name in sorted({row["name"] for row in record.get("callers") or () if named(row["name"])})[:MAX_CALLERS]:
             for caller in self._by_name(plain(name), ("function",), program)[:1]:
                 names, nameless = self._missing(caller, repository)
                 if names:
