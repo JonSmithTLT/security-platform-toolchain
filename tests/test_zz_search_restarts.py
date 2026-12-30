@@ -301,8 +301,6 @@ def mark(folder, boot, beat=1):
 
 
 def test_a_second_machine_waits_and_takes_over_when_the_first_one_stops(tmp_path, quick):
-    import threading
-    import time
     stop = threading.Event()
 
     def theirs():
@@ -334,7 +332,6 @@ def test_a_second_machine_waits_and_takes_over_when_the_first_one_stops(tmp_path
 
 @pytest.mark.parametrize("boot, age, seconds", [("same", 0, 0.5), ("earlier", 100, 0.5), ("earlier", 0, 3)])
 def test_nobody_is_locked_out_after_a_crash_of_the_same_machine(tmp_path, quick, monkeypatch, boot, age, seconds):
-    import time
     monkeypatch.setattr(index_owner, "boot", lambda: "same")
     mark(tmp_path, boot)
     then = time.time() - age
@@ -601,11 +598,12 @@ def test_writes_beside_the_check_do_not_make_an_index_damaged(tmp_path):
     search_index.add(index, export(tmp_path / "one", [pump(number) for number in range(200)]))
     code = f"import sys; sys.path.insert(0, {str(ROOT)!r}); from commands import search_index\nwhile True: print(search_index.fault({str(index)!r}), flush=True)"
     with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) as check:
+        said = [check.stdout.readline().strip()]        # It can take a while to start.
         for size in range(1, 25):
             search_index.add(index, export(tmp_path / f"e{size}", [pump(number) for number in range(size)], name=f"p{size}"))
         check.terminate()
-        said = check.stdout.read().split("\n")[:-1]
-    assert said and set(said) == {"None"}
+        said += check.stdout.read().split("\n")[:-1]
+    assert set(said) == {"None"}
 
 
 def test_what_makes_searches_quick_may_fail(tmp_path, monkeypatch, capsys):
