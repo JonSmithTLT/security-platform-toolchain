@@ -1,5 +1,7 @@
 """How .github/ci/run_tests.py divides the test files, and that a fault in one is never lost."""
 
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -46,6 +48,18 @@ def test_one_file_that_fails_fails_the_run(tmp_path, monkeypatch, capfd, names, 
     said = capfd.readouterr().out
     assert (f"FAILED: {failed}" in said) if failed else ("FAILED" not in said)
     assert ("Skipped as a whole: tests/test_left_out.py" in said) == ("test_left_out.py" in names)
+
+
+def test_the_tests_can_be_stopped_when_the_run_is_in_the_background(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / ".github/ci").mkdir(parents=True)
+    shutil.copy(run_tests.__file__, tmp_path / ".github/ci")
+    (tmp_path / "tests/test_it.py").write_text(
+        "import signal\ndef test_it():\n    assert signal.getsignal(signal.SIGINT) == signal.default_int_handler\n"
+        "    assert signal.getsignal(signal.SIGHUP) == signal.SIG_DFL\n")
+    line = "trap '' INT HUP; exec \"$0\" \"$1\""
+    done = subprocess.run(["bash", "-c", line, sys.executable, tmp_path / ".github/ci/run_tests.py"], capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout
 
 
 @pytest.mark.parametrize("value", ["0/3", "4/3", "3", "1/3/5", "a/b"])

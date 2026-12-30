@@ -85,6 +85,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--minutes", type=float, default=2, help="for the tests (default 2)")
     args = parser.parse_args()
+    run_tests.let_tests_be_stopped()
     base = goes_into()
     if not base:
         print("There is no origin/main here to compare with.", file=sys.stderr)

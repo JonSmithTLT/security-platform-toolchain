@@ -31,6 +31,14 @@ def share(files, part, parts):
     return [name for number, name in enumerate(ordered) if turn[number % len(turn)] == part - 1]
 
 
+def let_tests_be_stopped():
+    """A shell starts a command with & or nohup so that it ignores Ctrl+C or a closed terminal, and so would every test."""
+    for number in (signal.SIGINT, signal.SIGHUP):
+        if signal.getsignal(number) == signal.SIG_IGN:
+            # Still nothing happens here. But what starts from here has the usual behavior again.
+            signal.signal(number, lambda *_: None)
+
+
 def run(name, scratch, end=None, python=sys.executable, **options):
     """Run one file. After `end` it does not start, and what still runs then is stopped: its code is None, or 1 if a test failed by then."""
     begin = time.monotonic()
@@ -78,6 +86,7 @@ def main():
     parser.add_argument("--part", type=part_of, default=(1, 1))
     parser.add_argument("--at-once", type=int, default=os.cpu_count())
     args = parser.parse_args()
+    let_tests_be_stopped()
     found = [path for folder in (".github/ci", "tests") for path in (ROOT / folder).rglob("test_*.py")]
     files = share([(path.stat().st_size, path.relative_to(ROOT).as_posix()) for path in found], *args.part)
     if not files:
