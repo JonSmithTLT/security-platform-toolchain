@@ -26,6 +26,7 @@ first lines.
 | `search_*.py`, `program_search.py` | `search` | Search Ghidra exports, source and documents together |
 | `ghidra_sqlite.py`, `ghidra_sqlite.sql` | `ghidra-reader` | Experimental. Keeps a full Ghidra export in [one SQLite file](../docs/tasks/ghidra-sqlite.md) |
 | `answer.py` | `ghidra-reader`, `native-rocky8`, `qa-native`, `qa-protocol`, `search`, `tools-base` | The [one form of every answer](../docs/tasks/answers.md) to a program |
+| `job_folder.py` | `native-rocky8`, `qa-native`, `qa-protocol` | Takes the output folder of a job, and moves older results to `earlier` |
 | `job_answers.py` | `ghidra-reader`, `native-rocky8`, `qa-native`, `qa-protocol`, `tools-base` | What became of a job, in that form: its result, its gaps and its progress |
 | `mcp_http.py` | `search`, `ghidra-reader` | Keep a server for agents running |
 | `server_state.py` | `search`, `ghidra-reader` | Log, health and progress of a server for agents |

@@ -27,6 +27,7 @@ STOPPED = (KeyboardInterrupt, EOFError, first_run.Stopped)
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 AGAIN = 20   # The line over the menu is looked up again after so many seconds.
 leaving = 0  # The signal after which nobody is there any more to choose anything.
+repairing = False
 
 
 def stop(number, _):
@@ -34,18 +35,16 @@ def stop(number, _):
     global leaving
     if number != signal.SIGINT:
         leaving = number
-        ignore()
+    if leaving or repairing:
+        ignore()   # At once, so that a second one cannot stop the way back.
     if number == signal.SIGHUP:
-        # The terminal is gone, and each word to it would be an error.
-        nowhere = os.open(os.devnull, os.O_RDWR)
-        for stream in range(3):
-            os.dup2(nowhere, stream)
+        ui.closed()
     raise KeyboardInterrupt
 
 
 def ignore():
     for number in SIGNALS:
-        signal.signal(number, signal.SIG_IGN)
+        signal.signal(number, ui.closed if number == signal.SIGHUP else signal.SIG_IGN)
 
 
 def listen():
@@ -254,8 +253,10 @@ def repaired(repair, before):
     if repair.key == "replace":
         replace_ghidra()
         return again()
+    global repairing
     ui.heading(repair.title.upper())
     kept, lines, told, failed = check_up.Kept(repair), before, None, None
+    repairing = True
     try:
         try:
             told = repair.run()
@@ -272,6 +273,8 @@ def repaired(repair, before):
     except STOPPED:
         ignore()
         failed = "You stopped it."
+    finally:
+        repairing = False
     if failed is None:
         return well(repair, kept, lines, told)
     try:

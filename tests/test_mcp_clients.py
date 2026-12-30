@@ -189,7 +189,7 @@ def test_two_setups_are_shown_and_one_is_stopped_only_after_a_yes(home, two, mon
     said = capsys.readouterr().out
     assert "You have 2 setups of SPT's servers running" in said and "spt-search on 8803, spt-source on 8801" in said
     assert stopped == ([first] if stops else []) and len(asked) == (reply is not None)
-    assert ("run this again with --stop-others" in said) != stops
+    assert ("run this again with --stop-others" in " ".join(said.split())) != stops   # The lines break where the folder ends.
     # One with --no-clients is for a trial, and says nothing of the others.
     assert setup.main([*command, "--source-port", "8811", "--search-port", "8813", "--no-clients"]) == 0
     assert "2 setups" not in capsys.readouterr().out

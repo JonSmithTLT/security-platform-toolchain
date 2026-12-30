@@ -21,7 +21,7 @@ REPORT, BEAT = "job-report.json", "heartbeat.json"
 # In the order in which they go: without its report, nobody takes an old result for the new one.
 FILES, FOLDERS = (REPORT, BEAT, "manifest.json"), ("results", "logs", "sbom")
 TOOLS = {"fuzzing", "crash-triage", "replay-runner", "corpus-tools", "protocol-fuzzing", "native-ci"}
-GOING = {"starting", "running", "saving"}
+GOING = {"starting", "checking_seeds", "running", "saving"}
 FRESH_SECONDS = 60  # A job writes its heartbeat more often than this, unless somebody asked for less.
 WATCH_SECONDS = 15
 QUIET_SECONDS = 600  # A job without a heartbeat, such as a build, changes some file more often than this.
@@ -147,13 +147,13 @@ def _busy(folder, locks, say):
     """Whether a job that this process cannot see by its lock still writes there: one of SPT 1.0, or on another machine."""
     state, changed, every = _state(folder)
     if state in GOING:
-        if every is not None and locks:
-            return False  # Of this version, so it would have the lock.
         age = (_now(folder) - changed) / 1e9
         if age > max(FRESH_SECONDS, 3 * (every or 0)):
             return False
-        # Nobody waits for an hour to see the next one.
-        return every is not None and every > WATCH_SECONDS / 2 or _watched(lambda folder: _state(folder)[1], folder, say)
+        if every is not None and every > WATCH_SECONDS / 2:
+            return not locks  # Nobody waits for an hour to see the next one, so believe the lock.
+        # A network drive can keep a lock to one machine, so also a folder without one is watched.
+        return _watched(lambda folder: _state(folder)[1], folder, say)
     if state or (folder / REPORT).exists():
         return False
     # Without a heartbeat and a report, only its files tell a job that works from one that was killed.

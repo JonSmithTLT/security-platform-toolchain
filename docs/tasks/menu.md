@@ -47,7 +47,7 @@ entry of each client. A line with `✗` has its repair as the first key:
 | Another program has the port | Gives the server a free port. The other program goes on |
 | Another setup of yours has the ports | Uses that one, or stops it. You choose |
 | Claude Code or Codex has an old entry, a wrong one or none | Writes the entries `spt-source`, `spt-search` and `spt-ghidra` again. All others stay |
-| The login of the Ghidra Server is gone or refused | Asks for the username and the password, and tries them |
+| The login of the Ghidra Server is gone or refused | Asks for the username and the password, and tries them. If no login is left, it also asks for the server |
 | The Ghidra in the image does not fit the version of the server | Opens `Replace Ghidra` |
 | Docker does not run, or your user may not use it | Nothing. It shows the line that you or your administrator can run |
 

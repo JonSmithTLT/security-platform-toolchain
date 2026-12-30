@@ -354,12 +354,17 @@ def quietly(name, *command, asks=False):
                         work.text = line.strip()
             except BaseException:
                 # It must not go on while things are put back. Docker finishes the one step that it is at.
+                # A second Ctrl+C must not end this wait, or it writes after that.
+                former = {number: signal.signal(number, signal.SIG_IGN) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
                 child.terminate()
                 try:
                     child.wait(30)
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait()
+                finally:
+                    for number, handler in former.items():
+                        signal.signal(number, handler)
                 raise
     work.result(child.returncode == 0)
     if child.returncode:
@@ -369,12 +374,28 @@ def quietly(name, *command, asks=False):
 
 
 def run_and_wait(command, **options):
-    """Run a program in this terminal. Ctrl+C goes to it, and it ends with its own cleanup. Return its exit code."""
-    former = signal.signal(signal.SIGINT, lambda *_: None)
+    """Run a program in this terminal. Ctrl+C goes to it, and it ends with its own cleanup. Return its exit code.
+    When the terminal closes or something ends this program, the other one is told and cleans up first."""
+    child, got = None, []
+
+    def tell(number, _):
+        got.append(number)
+        if child:
+            child.send_signal(number)
+
+    former = {number: signal.signal(number, tell) for number in (signal.SIGTERM, signal.SIGHUP)}
+    former[signal.SIGINT] = signal.signal(signal.SIGINT, lambda *_: None)
     try:
-        return subprocess.run(command, **options).returncode
+        child = subprocess.Popen(command, **options)
+        for number in got[:1]:
+            child.send_signal(number)
+        code = child.wait()
     finally:
-        signal.signal(signal.SIGINT, former)
+        for number, handler in former.items():
+            signal.signal(number, handler)
+    if got:
+        signal.raise_signal(got[0])
+    return code
 
 
 def docker(*words):
@@ -399,8 +420,8 @@ def run_setup(home, *options, name="Set up the servers again", asks=False):
     try:
         quietly(name, sys.executable, "-B", ROOT / "mcp-servers/setup.py", *place, *options, asks=asks)
     except Failed as exc:
-        # The servers run. The check that follows says which client lacks what, and has a repair of its own for it.
-        if exc.code != setup.CLIENTS_FAILED:
+        # Something runs. The check that follows says which server or client lacks what, and has a repair of its own for it.
+        if exc.code != setup.PARTLY:
             raise
         return str(exc)
 
@@ -510,7 +531,7 @@ def login_again(home, connect=False, same=False):
         if not (connect and ghidra_login.stored(ghidra_login.storage())):   # One that was given before, and works.
             print("  Enter keeps what is in [ ]. Ctrl+C leaves this, and then nothing changes.")
             quietly("", sys.executable, "-B", ROOT / "mcp-servers/ghidra_login.py", "--image", image, *["--same-server"] * same, asks=True)
-            repair.stays = "SPT keeps the login that you gave, because the Ghidra Server took it."
+            repair.stays = "SPT keeps the login that you gave, whatever this repair ends with."
         port = int(values.get("SPT_GHIDRA_PORT", setup.SERVERS["spt-ghidra"][1]))
         running = containers(home).get("spt-ghidra", ("",))[0] == "running"
         # A server that never ran can get any port: no client knows it yet.
@@ -743,7 +764,7 @@ def better(before, after, repair):
         for line in lines:
             found[line.about] = max(found.get(line.about, 0), RANK.get(line.role, 0))
     was, now = ranks
-    if any(now.get(name, 0) == 2 and was.get(name) == 0 for name in SERVICES):
+    if any(now.get(name, 0) == 2 and was.get(name, 2) < 2 for name in SERVICES):
         return False
     wanted = {line.about for line in before if repair.key in [one.key for one in repairs(line)] and line.role in RANK}
     return not wanted or any(now.get(name, 0) < was[name] for name in wanted)
@@ -755,7 +776,7 @@ WORDS = r"pass(?:word|wd|phrase)?|pwd|token|secret|credentials?|api[-_]?key|priv
 SECRETS = (
     (re.compile(r"(?<=://)[^/\s@]+(?=@)"), "[removed]"),
     # A quoted value whole, and any other one up to the end of its line: a password can have spaces.
-    (re.compile(rf"""(?i)((?<![a-z])(?:[\w-]*[-_])?(?:{WORDS})(?:[-_][\w-]*)?["']?\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\n]+)"""), r"\1[removed]"),
+    (re.compile(rf"""(?i)((?<![a-z])(?:[\w-]{{0,40}}[-_])?(?:{WORDS})(?:[-_][\w-]*)?\\*["']?\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\n]+)"""), r"\1[removed]"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]+"), r"\1 [removed]"),
 )
 

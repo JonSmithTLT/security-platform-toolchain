@@ -2,9 +2,12 @@
 
 import json
 import os
+import pty
 import re
+import signal
 import subprocess
 import sys
+import threading
 import tomllib
 from pathlib import Path
 
@@ -285,6 +288,7 @@ def test_an_image_gets_its_name_back(servers, docker):
     ({"spt-source": "bad"}, {"DOCKER": "bad"}, "servers", False),
     ({"spt-source": "bad", "spt-search": "good"}, {"spt-source": "good", "spt-search": "bad"}, "servers", False),
     ({"images": "warn", "spt-search": "good"}, {"images": "good", "spt-search": "bad"}, "images", False),
+    ({"images": "warn", "spt-search": "warn"}, {"images": "good", "spt-search": "bad"}, "images", False),
     ({"spt-source": "bad"}, {"spt-source": "good", "Codex": "bad"}, "servers", True),   # Seen for the first time.
 ])
 def test_better_means_better(before, after, key, better):
@@ -334,9 +338,73 @@ def test_whatever_ends_a_repair_the_old_state_is_back(tmp_path, how):
     assert ("END" in shown) is (how != "gone") and ("What was there before is back" in shown) is (how != "gone")
 
 
+REPLACE = f"""
+import os, sys
+sys.path.insert(0, {str(ROOT / "scripts")!r})
+import menu
+file = menu.Path(sys.argv[1])
+if sys.argv[2] == "child":
+    import replace_ghidra as r
+    r.BEFORE, r.works_now, r.served = file.parent / "before.json", lambda: False, lambda: None
+    r.number, r.ghidra_in = lambda image: file.read_text() if image == r.USED else image, lambda image: "12.2"
+    r.docker = lambda *_, **__: r.subprocess.CompletedProcess([], 0, "", "")
+    def lead(image, server=None):
+        print("NOW", image, flush=True)
+        r.time.sleep(0.5)
+        file.write_text("old" if "before-" in image else image)
+        if "before-" not in image:
+            print("HALF WAY", flush=True)
+            r.time.sleep(60)
+    import time
+    r.time, r.lead = time, lead
+    for number in (r.signal.SIGHUP, r.signal.SIGTERM, r.signal.SIGINT): r.signal.signal(number, r.stop)
+    r.use("new")
+else:
+    menu.listen()
+    try:
+        menu.check_up.run_and_wait([sys.executable, __file__, str(file), "child"])
+    except KeyboardInterrupt:
+        pass
+    (file.parent / "end").write_text(str(menu.leaving))
+"""
+
+
+@pytest.mark.parametrize("number", [signal.SIGHUP, signal.SIGTERM])
+def test_a_closed_window_brings_the_old_ghidra_back(tmp_path, number):
+    script, file = tmp_path / "menu_and_child.py", tmp_path / "image"
+    script.write_text(REPLACE)
+    file.write_text("old")
+    main, terminal = pty.openpty()
+    child = subprocess.Popen([sys.executable, script, file, "menu"], stdin=terminal, stdout=terminal, stderr=terminal, start_new_session=True)
+    os.close(terminal)
+    shown = b""
+    while b"HALF WAY" not in shown:
+        shown += os.read(main, 4096)
+    assert file.read_text() == "new"
+    if number == signal.SIGHUP:
+        os.close(main)
+    child.send_signal(number)
+    assert child.wait(30) == 0 and file.read_text() == "old"
+    assert (tmp_path / "end").read_text() == str(int(number))
+
+
+def test_a_second_ctrl_c_waits_for_the_command_to_end(tmp_path, monkeypatch):
+    file = tmp_path / "file"
+    program = f"import signal, time; signal.signal(15, lambda *_: (time.sleep(1), open({str(file)!r}, 'w').write('late'), exit())); print('GO', flush=True); time.sleep(60)"
+
+    def stopped():
+        with pytest.raises(KeyboardInterrupt):
+            check_up.quietly("Work", sys.executable, "-c", program)
+        assert file.read_text() == "late"   # It has ended, so nothing comes after this.
+    timers = [threading.Timer(seconds, os.kill, (os.getpid(), signal.SIGINT)) for seconds in (1.5, 2)]
+    for timer in timers:
+        timer.start()
+    stopped()
+
+
 @pytest.mark.parametrize("line", [
     "Authorization: Bearer abc123", "Authorization: Token s3cret more", 'password="s3cret s3cret s3cret"', "https://user:s3cret@host/x", "X-Api-Key: s3cret",
-    "SPT_PASS=s3cret", "passphrase: s3cret s3cret", "Cookie: a=s3cret; b=s3cret", '{"token": "s3cret", "port": 1}', "the-token", "bearer abc123"])
+    "SPT_PASS=s3cret", "passphrase: s3cret s3cret", "Cookie: a=s3cret; b=s3cret", '{"token": "s3cret", "port": 1}', r'{"text": "{\"token\":\"s3cret\"}"}', "the-token", "bearer abc123"])
 def test_no_secret_is_in_a_report(servers, line):
     told = check_up.without_secrets(f"before\n{line}\nafter", servers[0])
     assert not [secret for secret in ("abc123", "s3cret", "the-token") if secret in told] and "before\n" in told and "\nafter" in told

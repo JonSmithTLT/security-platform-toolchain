@@ -11,6 +11,7 @@ import os
 import re
 import select
 import shutil
+import stat
 import sys
 import termios
 import textwrap
@@ -223,6 +224,16 @@ def keys():
     finally:
         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, before)
         print("\x1b[?25h", end="", flush=True)
+
+
+def closed(*_):
+    """The terminal is gone. Each word to it would be an error, which could stop a cleanup. Files and pipes stay."""
+    nowhere = os.open(os.devnull, os.O_RDWR)
+    for stream in range(3):
+        with contextlib.suppress(OSError):
+            if stat.S_ISCHR(os.fstat(stream).st_mode):
+                os.dup2(nowhere, stream)
+    os.close(nowhere)
 
 
 def forget_typed():

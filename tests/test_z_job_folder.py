@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "commands"))
+import job_answers
 import job_folder
 import qa_native
 
@@ -137,7 +138,7 @@ def test_a_job_of_an_older_image_has_no_lock(out, monkeypatch, beats, busy):
 
 
 @pytest.mark.parametrize(("locks", "every", "age", "busy"), [
-    (True, 3600, 70, False), (True, 5, 1, False),   # It would have the lock.
+    (True, 3600, 70, False), (True, 5, 70, False),   # It would have the lock.
     (False, 3600, 70, True), (False, 3600, 3 * 3600 + 60, False), (False, 5, 70, False)])
 def test_a_job_that_says_how_often_it_writes(out, monkeypatch, locks, every, age, busy):
     if not locks:
@@ -156,6 +157,20 @@ def test_a_job_that_says_how_often_it_writes(out, monkeypatch, locks, every, age
             job_folder.take(out, print)
     else:
         assert job_folder.take(out, print) == out / "earlier/1"
+
+
+def test_every_state_of_a_running_job_is_known(out):
+    assert job_folder.GOING >= set(job_answers.RUNNING_STATES)
+
+
+@pytest.mark.parametrize("state", ["checking_seeds", "running"])
+def test_a_lock_that_only_one_machine_sees(out, monkeypatch, state):
+    """The lock is free here, and the heartbeat says that the job works."""
+    job(out, None, tool="fuzzing")
+    beat(out, state)
+    monkeypatch.setattr(job_folder.time, "sleep", lambda _: beat(out, state))
+    with pytest.raises(ValueError, match="may still be writing"):
+        job_folder.take(out, print)
 
 
 def test_a_build_of_an_older_image_that_still_writes(out, monkeypatch):

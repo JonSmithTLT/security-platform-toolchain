@@ -52,14 +52,18 @@ def docker(*command, **options):
     return subprocess.run(["docker", *command], capture_output=True, text=True, **options)
 
 
-def stop(*_):
-    raise KeyboardInterrupt
-
-
 def deaf():
     """From here on only clean up. A second Ctrl-C must not leave an image of 4 GB behind."""
-    for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+    signal.signal(signal.SIGHUP, ui.closed)
+    for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, signal.SIG_IGN)
+
+
+def stop(number, _):
+    deaf()   # Another one can come at once: the terminal and the menu can both send it.
+    if number == signal.SIGHUP:
+        ui.closed()
+    raise KeyboardInterrupt
 
 
 def containers(image):
