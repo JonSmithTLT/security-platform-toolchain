@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 
 test("every package loads and is in packages.ts", async () => {
-  const listed = [...readFileSync("src/packages.ts", "utf8").matchAll(/from "(.+)"/g)].map((m) => m[1]);
+  const listed = [...readFileSync("src/packages.ts", "utf8").matchAll(/from "((?:@[^/"]+\/)?[^/"]+)/g)].map(
+    (m) => m[1],
+  );
   const { dependencies } = JSON.parse(readFileSync("package.json", "utf8"));
   // app.css loads tailwindcss-animate.
   const expected = Object.keys(dependencies).filter((name) => name !== "tailwindcss-animate");

@@ -185,6 +185,7 @@ test -s "$(FRONTEND_NPM_DIR)/frontend-npm-manifest.json" && \
 test -s "$(FRONTEND_NPM_DIR)/SHA256SUMS" && \
 cmp -s requirements/frontend/package.json "$(FRONTEND_NPM_DIR)/package/package.json" && \
 cmp -s requirements/frontend/package-lock.json "$(FRONTEND_NPM_DIR)/package/package-lock.json" && \
+cmp -s requirements/frontend/package-1.0.json "$(FRONTEND_NPM_DIR)/package/package-1.0.json" && \
 cmp -s requirements/frontend/package-lock-1.0.json "$(FRONTEND_NPM_DIR)/package/package-lock-1.0.json" || \
     { printf 'ERROR: stale or incomplete frontend cache. Run make frontend-npm-fetch DATA_DIR="%s"\n' "$(DATA_DIR)" >&2; exit 2; }
 endef

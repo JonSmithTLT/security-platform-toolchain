@@ -10,7 +10,14 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@codemirror/lang-cpp": "*",
+    "@codemirror/language": "*",
+    "@codemirror/merge": "*",
+    "@codemirror/search": "*",
+    "@codemirror/state": "*",
+    "@codemirror/view": "*",
     "@hookform/resolvers": "*",
+    "@lezer/highlight": "*",
     "@radix-ui/react-alert-dialog": "*",
     "@radix-ui/react-checkbox": "*",
     "@radix-ui/react-context-menu": "*",
@@ -30,12 +37,19 @@
     "@tanstack/react-query": "*",
     "@tanstack/react-table": "*",
     "@tanstack/react-virtual": "*",
+    "@tiptap/extension-list": "*",
+    "@tiptap/extension-table": "*",
+    "@tiptap/markdown": "*",
+    "@tiptap/pm": "*",
+    "@tiptap/react": "*",
+    "@tiptap/starter-kit": "*",
     "@xyflow/react": "*",
     "class-variance-authority": "*",
     "clsx": "*",
     "cmdk": "*",
     "dagre": "*",
     "date-fns": "*",
+    "elkjs": "*",
     "file-saver": "*",
     "lucide-react": "*",
     "msw": "*",
@@ -157,6 +171,7 @@
     ],
     "frontend-graph": [
       "@xyflow/react",
+      "elkjs",
       "dagre",
       "@types/dagre"
     ],
@@ -213,6 +228,23 @@
       "prettier",
       "@types/node",
       "vite-tsconfig-paths"
+    ],
+    "frontend-code-view": [
+      "@codemirror/state",
+      "@codemirror/view",
+      "@codemirror/language",
+      "@codemirror/search",
+      "@codemirror/lang-cpp",
+      "@codemirror/merge",
+      "@lezer/highlight"
+    ],
+    "frontend-text-editor": [
+      "@tiptap/react",
+      "@tiptap/pm",
+      "@tiptap/starter-kit",
+      "@tiptap/markdown",
+      "@tiptap/extension-table",
+      "@tiptap/extension-list"
     ]
   }
 }

@@ -274,6 +274,12 @@ tests loads every package that an app can import, so a package without types fai
 filter a table, compare the bars of a chart, and drag a node of a graph. A small app with the lockfile of SPT 1.0 must
 still build. The first app is then built without the Tailwind plugin, and the browser tests must notice.
 
+Last come the [evidence pages](../examples/evidence-app/). Their browser tests know each answer before. They read from what
+the browser drew that no line of a graph goes through a foreign box or behind a group, that a comparison of 10,000 lines
+marks exactly the planted ones, and that a note keeps its meaning, also with typed text. They click while a graph is laid out, and the same
+layout inside the page must fail that check. The pages run under a strict policy, and a server at another address counts
+what arrives there: nothing may.
+
 To repeat, select **Actions → Frontend qualification → Run workflow**.
 The CI helper needs `RUNNER_TEMP` shared between its `send` and `receive`
 steps and a fresh `spt-frontend-receiver` Docker context. For your own

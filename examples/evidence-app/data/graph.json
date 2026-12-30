@@ -1,0 +1,87 @@
+{
+  "boxes": [
+    {
+      "id": "main",
+      "group": "main.c"
+    },
+    {
+      "id": "read_list",
+      "group": "main.c"
+    },
+    {
+      "id": "print_total",
+      "group": "main.c"
+    },
+    {
+      "id": "cargo_set",
+      "group": "cargo.c"
+    },
+    {
+      "id": "cargo_total",
+      "group": "cargo.c"
+    },
+    {
+      "id": "cargo_free",
+      "group": "cargo.c"
+    },
+    {
+      "id": "struct cargo",
+      "group": "cargo.c",
+      "fields": ["len", "data", "next"]
+    },
+    {
+      "id": "log_line",
+      "group": "log.c"
+    }
+  ],
+  "lines": [
+    {
+      "from": "main",
+      "to": "read_list"
+    },
+    {
+      "from": "main",
+      "to": "print_total"
+    },
+    {
+      "from": "main",
+      "to": "cargo_free"
+    },
+    {
+      "from": "read_list",
+      "to": "cargo_set"
+    },
+    {
+      "from": "read_list",
+      "to": "struct cargo",
+      "field": "next"
+    },
+    {
+      "from": "read_list",
+      "to": "log_line"
+    },
+    {
+      "from": "print_total",
+      "to": "cargo_total"
+    },
+    {
+      "from": "print_total",
+      "to": "log_line"
+    },
+    {
+      "from": "cargo_set",
+      "to": "struct cargo",
+      "field": "len"
+    },
+    {
+      "from": "cargo_set",
+      "to": "struct cargo",
+      "field": "data"
+    },
+    {
+      "from": "cargo_free",
+      "to": "struct cargo",
+      "field": "data"
+    }
+  ]
+}

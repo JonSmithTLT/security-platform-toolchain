@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # data-bundles/fetch/fetch-frontend-npm-cache.sh
-# Fill a fresh offline cache from the reviewed frontend manifest and its two lockfiles: the current one, and that of
+# Fill a fresh offline cache from the reviewed frontend manifest and its lockfile, and from those of
 # SPT 1.0, so that an app from 1.0 installs without a change.
 
 set -euo pipefail
@@ -16,7 +16,7 @@ OUTPUT_ROOT="$(cd "${OUTPUT_ROOT}" && pwd)"
 
 FRONTEND_REQ="${ROOT_DIR}/requirements/frontend"
 FRONTEND_ROOT="${OUTPUT_ROOT}/frontend-npm/node22"
-INPUTS=(package.json package-lock.json package-lock-1.0.json)
+INPUTS=(package.json package-lock.json package-1.0.json package-lock-1.0.json)
 LOG_DIR="${FRONTEND_NPM_LOG_DIR:-${ROOT_DIR}/artifacts/frontend-npm-fetch}"
 LOG_FILE="${LOG_DIR}/frontend-npm-fetch.log"
 for name in "${INPUTS[@]}"; do
@@ -103,10 +103,11 @@ set -euo pipefail
 
 mkdir -p /out/npm-cache /out/package
 cd "$(mktemp -d)"
-cp /src/package.json .
-# The current lockfile comes last: the manifest below describes it.
-for lock in package-lock-1.0.json package-lock.json; do
-    cp "/src/$lock" package-lock.json
+# npm ci refuses a lockfile beside a package.json that names other packages, so each has its own.
+# The current pair comes last: the manifest below describes it.
+for version in -1.0 ""; do
+    cp "/src/package$version.json" package.json
+    cp "/src/package-lock$version.json" package-lock.json
     npm ci --ignore-scripts --no-audit --no-fund --logs-max=0 --cache /out/npm-cache
 done
 npm cache verify --logs-max=0 --cache /out/npm-cache

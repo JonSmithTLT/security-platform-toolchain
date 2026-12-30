@@ -21,7 +21,8 @@ grep -q '^ *6 passed' "$work/browsers.log"
 
 # An app that keeps the lockfile of SPT 1.0 gets the versions of 1.0.
 mkdir "$work/old"
-cp -R examples/frontend-build/. requirements/frontend/package.json "$work/old"
+cp -R examples/frontend-build/. "$work/old"
+cp requirements/frontend/package-1.0.json "$work/old/package.json"
 cp requirements/frontend/package-lock-1.0.json "$work/old/package-lock.json"
 in_image "$node_image" 'cd old
 npm ci --offline --ignore-scripts

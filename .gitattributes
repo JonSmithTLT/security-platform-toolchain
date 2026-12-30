@@ -18,6 +18,7 @@ Makefile text eol=lf
 requirements/ghidra/cp312/*.lock text eol=lf
 examples/frontend-build/** text eol=lf
 examples/react-app/** text eol=lf
+examples/evidence-app/** text eol=lf
 examples/native-project-image/** text eol=lf
 tests/fixtures/reader-programs/** text eol=lf
 tests/fixtures/trace-bench/** text eol=lf
