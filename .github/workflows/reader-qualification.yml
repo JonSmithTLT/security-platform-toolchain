@@ -12,6 +12,8 @@ on:
       - .github/ci/requirements.txt
       - .github/workflows/reader-qualification.yml
       - .github/ci/qualify-reader.sh
+      - .github/ci/qualify-reader-exports.sh
+      - .github/ci/qualify-reader-tools.sh
       - .github/ci/qualify-reader-globals.sh
       - .github/ci/qualify-reader-server.sh
       - .github/ci/see.sh
@@ -100,10 +102,15 @@ concurrency:
 
 jobs:
   docker-reader:
-    name: Linux Docker reader
+    name: Linux Docker reader (${{ matrix.part }})
     runs-on: ubuntu-24.04
-    # It takes 21 to 29 minutes, and a slow runner needs more.
-    timeout-minutes: 45
+    # It takes 9 to 15 minutes, and a slow runner needs more.
+    timeout-minutes: 30
+    # Each part builds the image itself, in 3 minutes, so that none waits for another or trusts what another made.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [exports, tools, server]
     permissions:
       contents: read
     steps:
@@ -120,30 +127,36 @@ jobs:
         with:
           version: v29.10.2
           context: spt-reader-receiver
-      - name: Load and verify the image, and import a local sample
+      - name: Load and verify the image, and check this part of it
         env:
           DOCKER_CONTEXT: spt-reader-receiver
-        run: bash .github/ci/qualify-reader.sh receive
+          PART: ${{ matrix.part == 'server' && 'load' || matrix.part }}
+        run: bash .github/ci/qualify-reader.sh receive "$PART"
       - name: Run the first run of the image page as it is written
+        if: matrix.part == 'tools'
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: |
           docker tag "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")" registry.internal/security-platform/spt-ghidra-reader:latest
           python3.12 scripts/check_docs.py --run ghidra-reader
       - name: Install the pinned libraries of the checks
+        if: matrix.part == 'tools'
         run: |
           python3.12 -m venv "$RUNNER_TEMP/ci"
           "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
             --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
       - name: Read answers of the reader's commands with the one reader and compare them with known right ones
+        if: matrix.part == 'tools'
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: '"$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_answers.py --ghidra-reader "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"'
       - name: Find every field of a large global and the functions that use it
+        if: matrix.part == 'exports'
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: bash .github/ci/qualify-reader-globals.sh "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"
       - name: Replace the Ghidra of the image from a package on disk
+        if: matrix.part == 'server'
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: |
@@ -161,6 +174,7 @@ jobs:
               (.warnings | length) >= 2 and ([.plugins[], .left_out[]] | map(.name) == ["TeamTools"]))' \
               "$RUNNER_TEMP/changed.json"
       - name: Read and export from a real Ghidra Server
+        if: matrix.part == 'server'
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: bash .github/ci/qualify-reader-server.sh "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"

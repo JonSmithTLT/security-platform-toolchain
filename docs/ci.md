@@ -7,7 +7,7 @@
 | Gitleaks | A match in the history reachable from the checked-out commit or in the working tree, a shallow checkout, a scanner failure, or a control that fails to detect a second synthetic match. |
 | Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, ShellCheck or Hadolint errors, or selected Ruff correctness checks. ShellCheck warnings and Ruff defaults also apply to the CI scripts. Also a file job component whose files changed under [the same version](#versions-of-the-file-job-components). |
 | Hidden text | A bidi control, a zero-width, invisible or tag character, or a control character other than tab, LF or a line-ending CR in a tracked file or file name, in a commit message of the pull request (or, on a push, of the pushed commits), or in the pull request title and description as they were when the run started. In messages and PR text, U+200B directly after `@` is allowed. Also a tracked file that is not UTF-8, unless its `text` attribute is unset. Every step runs, so one run reports every problem. See [hidden text](architecture/repository.md#hidden-text). |
-| Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, a page breaks the [documentation standard](contributing/documentation.md#what-is-checked), or a report or normalizer fixture fails. Runs all tests that need no image, in three parts at the same time. |
+| Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, a page breaks the [documentation standard](contributing/documentation.md#what-is-checked), or a report or normalizer fixture fails. Runs all tests that need no image, on three machines, with [several files at once](#reproduce-locally) on each. |
 | SPT CI gate | Any of the jobs above failed, was skipped or was cancelled. Use this stable check name when configuring a branch rule after a successful trial. |
 
 This workflow checks source and small fixtures. A green gate makes no claim about image builds, offline transfer, registry access, or application compatibility. Repository-managed CodeQL and Dependabot run independently.
@@ -20,8 +20,9 @@ The qualification of each image below also runs the first run of
 The separate [Reader qualification workflow](../.github/workflows/reader-qualification.yml)
 runs on manual dispatch, [nightly](#nightly-qualification) and on pull
 requests matching its reader, profile, guide and test paths.
-Review **Linux Docker reader** alongside the required SPT CI gate
-when it runs.
+Review the three **Linux Docker reader** jobs alongside the required SPT CI gate
+when they run. Each builds the image and checks a part: whole exports, the other commands and tools, or a Ghidra Server and
+another Ghidra in the image. They run at the same time, and none uses an image that another one built.
 
 The [script](../.github/ci/qualify-reader.sh) checks pinned inputs, builds
 with networking disabled for build steps and saves the image.
@@ -44,7 +45,7 @@ The job publishes no images or artifacts.
 
 On a disposable Linux x86-64 Docker host with CPython 3.12, pip, jq,
 a C compiler with binutils and internet access, run `bash .github/ci/qualify-reader.sh`
-as a non-root user. This one-daemon variant rechecks the existing image
+as a non-root user. Without a part, as here, it does the first two parts one after the other. This one-daemon variant rechecks the existing image
 and leaves local images on the builder. Use the hosted workflow to prove
 a fresh load. Compatibility with another server version and site-specific UID mappings require
 [separate acceptance](contributing/ghidra-reader.md#acceptance-before-switching).
@@ -467,10 +468,12 @@ venv=$(mktemp -d)
 python3.12 -m venv "$venv"
 "$venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
 "$venv/bin/python" -m pip check
-tests=(.github/ci/test_contracts.py)
-if [[ -d tests ]]; then tests+=(tests); fi
-"$venv/bin/python" -m pytest -q "${tests[@]}"
+"$venv/bin/python" .github/ci/run_tests.py
 ```
+
+[run_tests.py](../.github/ci/run_tests.py) gives each test file a process of its own, and runs as many at once as the machine has
+CPUs. `--part 1/3` takes a third of the files, as the workflow does. The files are divided by their size, so a new one needs no
+entry anywhere. A test must not depend on another file having run, or on a fixed port or name in `/tmp`.
 
 To investigate a failure, rerun the affected command privately. The hosted workflow withholds raw Gitleaks and zizmor output. Keep sensitive details out of PR comments, logs and artifacts.
 
