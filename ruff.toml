@@ -21,10 +21,11 @@ ignore = [
     "PLW0603", "PLW1510", "PLW2901",
     "PLW0108",
     "ASYNC109", "ASYNC110",
+    "B023",    # Reports each small function in a loop, also one that only the same round calls
 ]
 
 [lint.per-file-ignores]
 # A test may block, and it asks for a fixture by an argument with its name.
-"tests/**" = ["ASYNC", "B023", "E731", "E741", "F402", "LOG015", "PLW1509", "RUF018", "RUF024"]
+"tests/**" = ["ASYNC", "E731", "E741", "F402", "LOG015", "PLW1509", "RUF018", "RUF024"]
 "tests/test_qa_protocol_target.py" = ["F811"]
 "tests/test_reader_research_limits.py" = ["F811"]

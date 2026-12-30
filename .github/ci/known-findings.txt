@@ -3,15 +3,12 @@
 commands/crash_report.py  B020  1  Loop control variable `number` overrides iterable it iterates
 commands/crash_report.py  possibly-unresolved-reference  1  Name `text` used when possibly not defined
 commands/finding_rules.py  E741  1  Ambiguous variable name: `l`
-commands/ghidra_reader/eh_frame.py  possibly-unresolved-reference  1  Name `end` used when possibly not defined
 commands/ghidra_reader/local_batch.py  F401  1  `signal` imported but unused
 commands/ghidra_reader/local_batch.py  S110  2  `try`-`except`-`pass` detected, consider logging the exception
 commands/ghidra_reader/local_project.py  possibly-unresolved-reference  3  Name `files` used when possibly not defined
 commands/ghidra_reader/local_project.py  possibly-unresolved-reference  2  Name `found` used when possibly not defined
 commands/ghidra_reader/local_project.py  possibly-unresolved-reference  1  Name `on_server` used when possibly not defined
 commands/ghidra_reader/local_project.py  possibly-unresolved-reference  1  Name `same` used when possibly not defined
-commands/ghidra_reader/pcode.py  B023  1  Function definition does not bind loop variable `first`
-commands/ghidra_reader/pcode.py  B023  2  Function definition does not bind loop variable `now`
 commands/ghidra_reader/pcode.py  missing-attribute  3  Object of type `object` has no attribute `base`
 commands/ghidra_reader/pcode.py  missing-attribute  1  Object of type `object` has no attribute `certain`
 commands/ghidra_reader/pcode.py  missing-attribute  2  Object of type `object` has no attribute `offset`
@@ -19,12 +16,6 @@ commands/ghidra_reader/pcode.py  missing-attribute  3  Object of type `object` h
 commands/ghidra_reader/pcode.py  missing-attribute  1  Object of type `object` has no attribute `step`
 commands/ghidra_reader/pcode.py  possibly-unresolved-reference  1  Name `target` used when possibly not defined
 commands/ghidra_reader/research.py  possibly-unresolved-reference  1  Name `reply` used when possibly not defined
-commands/ghidra_reader/research_fields.py  B023  4  Function definition does not bind loop variable `bases`
-commands/ghidra_reader/research_fields.py  B023  2  Function definition does not bind loop variable `code`
-commands/ghidra_reader/research_fields.py  B023  1  Function definition does not bind loop variable `entry`
-commands/ghidra_reader/research_fields.py  B023  1  Function definition does not bind loop variable `given`
-commands/ghidra_reader/research_fields.py  B023  1  Function definition does not bind loop variable `passed`
-commands/ghidra_reader/research_fields.py  B023  1  Function definition does not bind loop variable `still`
 commands/ghidra_reader/research_read.py  F401  1  `.research.place` imported but unused
 commands/ghidra_reader/research_routes.py  not-callable  1  Object of type `object` is not callable
 commands/ghidra_reader/screen.py  possibly-unresolved-reference  3  Name `before` used when possibly not defined
@@ -69,9 +60,7 @@ commands/search_index.py  F401  1  `os` imported but unused
 commands/search_index.py  possibly-unresolved-reference  1  Name `held` used when possibly not defined
 commands/search_index.py  possibly-unresolved-reference  4  Name `matched` used when possibly not defined
 commands/search_index.py  possibly-unresolved-reference  1  Name `rows` used when possibly not defined
-commands/search_jobs.py  B023  1  Function definition does not bind loop variable `row`
 commands/source_history.py  possibly-unresolved-reference  1  Name `line` used when possibly not defined
-commands/source_http.py  B023  1  Function definition does not bind loop variable `child`
 commands/source_http.py  missing-attribute  1  Object of type `SourceError | TimeoutExpired` has no attribute `detail`
 commands/source_http.py  possibly-unresolved-reference  1  Name `closed` used when possibly not defined
 commands/source_http.py  possibly-unresolved-reference  2  Name `older` used when possibly not defined
