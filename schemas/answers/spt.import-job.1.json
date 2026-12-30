@@ -11,7 +11,10 @@
     "exported",
     "state",
     "result",
-    "updated"
+    "updated",
+    "step",
+    "began",
+    "interrupted"
   ],
   "properties": {
     "job": {
@@ -97,6 +100,48 @@
           "minimum": 0
         }
       }
+    },
+    "step": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What the import does now"
+    },
+    "began": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "When it began the last time"
+    },
+    "interrupted": {
+      "anyOf": [
+        {
+          "type": "object",
+          "description": "A restart cut the import off so often. It then goes on with what was saved",
+          "required": [
+            "times",
+            "last"
+          ],
+          "properties": {
+            "times": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "last": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   }
 }

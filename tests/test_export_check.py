@@ -971,7 +971,7 @@ def test_kinds_that_were_left_out_are_a_gap(tmp_path):
 def test_a_search_result_says_too_if_nobody_checked_the_program(tmp_path, monkeypatch):
     index, folder = tmp_path / "index.sqlite", searchable(write(tmp_path / "e", [record(), HELPER], WHOLE))
     with monkeypatch.context() as patch:
-        patch.setattr(export_check, "for_search", lambda _folder: 1 / 0)
+        patch.setattr(export_check, "for_search", lambda _folder, _progress: 1 / 0)
         search_index.add(index, folder)
     name = search_index.collections(index)[0]["collection"]
     assert search_index.search(index, "helper")["not_checked"]["collections"] == [name]

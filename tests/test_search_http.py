@@ -240,7 +240,7 @@ def test_an_export_that_was_imported_by_name_does_not_lie_too_deep(service, tmp_
 
 def whole(monkeypatch):
     """The samples are not whole exports. Let the check find nothing, so that nothing hides behind that."""
-    monkeypatch.setattr(search_index.export_check, "for_search", lambda folder: ({"verdict": "nothing_found", "headline": "", "findings": []}, {}, []))
+    monkeypatch.setattr(search_index.export_check, "for_search", lambda folder, progress=None: ({"verdict": "nothing_found", "headline": "", "findings": []}, {}, []))
 
 
 @pytest.fixture
@@ -616,7 +616,7 @@ def test_a_word_is_no_address(clean, tmp_path, monkeypatch):
     _, update, ask = clean
     absent = [{"address": "00000a00", "bytes": 0x100000}]
     monkeypatch.setattr(search_index.export_check, "for_search",
-                        lambda folder: ({"verdict": "nothing_found", "headline": "", "findings": []}, {}, absent))
+                        lambda folder, progress=None: ({"verdict": "nothing_found", "headline": "", "findings": []}, {}, absent))
     export(tmp_path / "exports/fw")
     update()
     assert ask("add") == ask("decade") == ask("3000") == ask("0xadd", field="code") == ("empty",)
@@ -634,7 +634,7 @@ def test_a_look_at_too_many_folders_is_said(service, tmp_path, monkeypatch):
 
 def test_a_count_covers_more_than_the_names(service, tmp_path):
     with search_jobs._opened(tmp_path / "index.sqlite") as db:
-        db.executemany(f"INSERT INTO job VALUES ({', '.join('?' * len(search_jobs.COLUMNS))})", [
+        db.executemany(f"INSERT INTO job ({', '.join(search_jobs.COLUMNS[:13])}) VALUES ({', '.join('?' * 13)})", [
             (f"{number:064x}", "program", f"e{number}", "\u00dcber@1", None, "2026-01-01T00:00:00Z", "queued", 0, 1, None, None,
              "2026-01-01T00:00:00Z", 0) for number in range(230)])
     count, names = gaps(call(service, "collection_status", {}))["NOT_INDEXED_YET"]

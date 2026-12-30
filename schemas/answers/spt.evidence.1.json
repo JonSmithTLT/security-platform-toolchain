@@ -148,6 +148,10 @@
     "offset": {
       "type": "integer",
       "minimum": 0
+    },
+    "server_restarted": {
+      "type": "string",
+      "description": "Only for some minutes after the server was restarted by itself: when, and why. Tell it whoever gave you the task"
     }
   }
 }

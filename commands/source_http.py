@@ -102,6 +102,7 @@ MESSAGES = {
     "REPOSITORY_UNAVAILABLE": f"This repository cannot be read here. Call {LIST} for the names and reasons.",
     "COMMIT_UNAVAILABLE": "The checkout has no such commit. Omit commit, or give a branch, a tag or a commit ID that exists there. An ID of "
                           "uncommitted work is gone after a while: ask with uncommitted again.",
+    **mcp_http.MESSAGES,
     "SEARCH_BUSY": "Other searches are still running. Wait a few seconds and send the same call again.",
 }
 SEARCH_MESSAGES = dict(source_search.PLAIN_MESSAGES, **MESSAGES, INVALID_ARGUMENTS=(
@@ -724,9 +725,9 @@ def details(root, tracer):
     return ask
 
 
-HTTP = {**dict.fromkeys(("SEARCH_BUSY", "TRACE_NOT_READY", "TRACE_STOPPED", "PROJECTS_UNAVAILABLE"), 503),
+HTTP = {**dict.fromkeys(("SEARCH_BUSY", "STILL_WORKING", "SERVER_RESTARTING", "TRACE_NOT_READY", "TRACE_STOPPED", "PROJECTS_UNAVAILABLE"), 503),
         **dict.fromkeys(("REPOSITORY_UNAVAILABLE", "COMMIT_UNAVAILABLE", "PATH_NOT_FOUND", "SUBMODULE_UNAVAILABLE"), 404),
-        "SOURCE_READ_FAILED": 500, "SEARCH_TIMEOUT": 504, "HISTORY_TIMEOUT": 504, "CHANGE_NOT_FOUND": 404, "BASE_UNKNOWN": 404, "NO_COMMON_COMMIT": 404, "CHANGES_TIMEOUT": 504, "LINE_NOT_FOUND": 404, "FILE_TOO_LARGE": 413}
+        "SOURCE_READ_FAILED": 500, "SEARCH_TIMEOUT": 504, "QUESTION_GIVEN_UP": 504, "HISTORY_TIMEOUT": 504, "CHANGE_NOT_FOUND": 404, "BASE_UNKNOWN": 404, "NO_COMMON_COMMIT": 404, "CHANGES_TIMEOUT": 504, "LINE_NOT_FOUND": 404, "FILE_TOO_LARGE": 413}
 INPUTS = {LIST: LIST_INPUT, source_mcp.TOOL: SEARCH_INPUT, source_mcp.TRACE: TRACE_INPUT, source_mcp.HISTORY: HISTORY_INPUT, CHANGES: CHANGES_INPUT}
 DESCRIPTIONS = {LIST: LIST_DESCRIPTION, source_mcp.TOOL: SEARCH_DESCRIPTION, source_mcp.TRACE: TRACE_DESCRIPTION,
                 source_mcp.HISTORY: HISTORY_DESCRIPTION, CHANGES: CHANGES_DESCRIPTION}
@@ -750,9 +751,9 @@ class Service:
         """Ask in the right queue. `failed` makes the reply for a code."""
         try:
             # Reading a project for a trace takes a while. It must not hold up the quick searches of other agents.
-            return await (self._tracing if name == source_mcp.TRACE else self._queue).run(function, arguments)
-        except mcp_http.Busy:
-            return failed("SEARCH_BUSY")
+            return await (self._tracing if name == source_mcp.TRACE else self._queue).run(function, arguments, question=mcp_http.question(name, arguments))
+        except mcp_http.Busy as exc:
+            return failed(mcp_http.why(exc))
         except Exception as exc:
             # Keep exception text and local paths out of the answer.
             server_state.log("error", f"{name} failed: {server_state.failure(exc)}", "failure", tool=name)
@@ -766,8 +767,8 @@ class Service:
         began = time.monotonic()
         try:
             return *await self._queue.run(lambda given: pinned(self._root, given, name), arguments), None
-        except mcp_http.Busy:
-            return arguments, None, ("SEARCH_BUSY", None)
+        except mcp_http.Busy as exc:
+            return arguments, None, (mcp_http.why(exc), None)
         except source_git.SourceError as exc:
             return arguments, None, (str(exc), getattr(exc, "detail", None))
         except subprocess.TimeoutExpired:
@@ -975,8 +976,9 @@ def main(argv=None):
         return mcp_http.supervise(command, args.port)
     try:
         root = args.root.resolve(strict=True)
-        queue = mcp_http.Queue(WORKERS, WAIT, STUCK_SECONDS)
-        tracing = mcp_http.Queue(1, WAIT, STUCK_SECONDS)
+        # So many calls may hang before this server has to be started again.
+        queue = mcp_http.Queue(WORKERS, WAIT, STUCK_SECONDS, spare=WORKERS)
+        tracing = mcp_http.Queue(1, WAIT, STUCK_SECONDS, spare=1)
         state = server_state.State("spt-source")
         tracer = Tracer(root, state)
         state.details = details(root, tracer)
