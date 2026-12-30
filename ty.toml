@@ -1,0 +1,37 @@
+# What ty checks here: calls, names and return values that cannot work. docs/ci.md says why, and what is left out.
+[environment]
+python-version = "3.12"
+python-platform = "linux"
+# The programs put these folders on sys.path themselves.
+root = [".", "commands", "common", "scripts", "mcp-servers", "images/scanners", "images/scanners/secrets"]
+
+[rules]
+all = "ignore"
+missing-argument = "error"
+too-many-positional-arguments = "error"
+unknown-argument = "error"
+parameter-already-assigned = "error"
+missing-attribute = "error"
+unresolved-reference = "error"
+possibly-unresolved-reference = "error"
+invalid-implicit-return = "error"
+invalid-implicit-return-in-function-with-stub-body = "error"
+not-callable = "error"
+unresolved-global = "error"
+unused-coroutine = "error"
+possibly-missing-submodule = "error"
+possibly-missing-import = "error"
+missing-module-member = "error"
+index-out-of-bounds = "error"
+invalid-await = "error"
+positional-only-parameter-as-kwarg = "error"
+
+[[overrides]]
+# Tests put stand-ins with other attributes in place of the real thing, and a name that is missing fails the test anyway.
+include = ["tests/**", "**/test_contracts.py"]
+
+[overrides.rules]
+missing-attribute = "ignore"
+not-callable = "ignore"
+possibly-unresolved-reference = "ignore"
+possibly-missing-submodule = "ignore"

@@ -624,7 +624,7 @@ def test_a_folder_of_the_servers_whose_drive_is_missing(servers, tmp_path, monke
 
 
 def test_a_setup_from_the_menu_can_choose_another_place(tmp_path, monkeypatch):
-    note, done = tmp_path / "note", []
+    note = tmp_path / "note"
     monkeypatch.setattr(check_up.first_run, "FOLDER", tmp_path / "home/spt-data")
     monkeypatch.setattr(check_up.first_run, "SERVERS", tmp_path / "spt-mcp")
     monkeypatch.setattr(check_up.first_run.spt_folder, "NOTE", note)

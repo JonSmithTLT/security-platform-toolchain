@@ -458,7 +458,7 @@ def test_planted_wrong_exports_score_lower(built):
     assert report["precision"]["value"] == 1.0
 
     def phantom(records, globs):
-        records.append({"kind": "global_access", "function": "function:" + oracle["functions"]["gs_read_magic"],
+        records.append({"function": "function:" + oracle["functions"]["gs_read_magic"],
                         "keys": [globs["g_cfg"]["leaves"][0]["key"]], "kind": "write", "method": "direct"})
     report = planted(oracle, phantom)["accesses"]
     assert (report["precision"]["hit"], report["precision"]["total"]) == (50, 51)

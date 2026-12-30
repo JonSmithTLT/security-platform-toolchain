@@ -5,11 +5,9 @@ commands/qa_protocol_signals.py reads them on the host. commands/qa_protocol_fin
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import sys
-import tarfile
 import time
 from pathlib import Path
 

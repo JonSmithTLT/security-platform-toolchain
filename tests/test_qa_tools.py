@@ -1311,7 +1311,6 @@ FAKE_AFL_UNTIL_TERM = (
 
 
 def test_afl_campaign_ends_at_its_budget_on_the_monotonic_clock(tmp_path, monkeypatch):
-    import os
 
     bindir = tmp_path / "bin"
     bindir.mkdir()

@@ -3,7 +3,6 @@
 import json
 import stat
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 

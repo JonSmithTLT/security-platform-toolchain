@@ -10,6 +10,8 @@ For people and agents who change SPT. To use SPT, start at the
   and run `make check`: it finds most mistakes in two minutes. `make test` runs
   all tests that need no image. [CI checks](docs/ci.md#reproduce-locally) says what
   to install first.
+- `bash .github/ci/check.sh code` checks only the Python and shell code, in about
+  ten seconds. [What to do with a finding](docs/ci.md#python-and-shell-code).
 - A change to an image or its programs also needs the check in the real image.
   The `qualify-*` scripts in `.github/ci/` and the files in
   [tests/containers](tests/containers/README.md) do that. A test compares the
