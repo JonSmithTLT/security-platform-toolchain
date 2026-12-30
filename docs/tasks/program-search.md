@@ -104,7 +104,8 @@ be read with `field`, a long one in parts. For the next page, send the arguments
 
 | Code in `gaps` | Meaning |
 |---|---|
-| `NOT_INDEXED_YET`, `FIRST_LOOK_RUNNING` | The server still reads something, so ask again later |
+| `NOT_INDEXED_YET`, `FIRST_LOOK_RUNNING` | The server still reads something, so ask again later. If what it reads has not moved for a minute, the gap says for how long |
+| `EXPORT_STOPPED` | The run that made or filled an export ended before its end, or gave no sign for 10 minutes, or for three heartbeats if you set a longer `--heartbeat-interval`. Waiting does not help. Run the same command again with [`--resume`](ghidra-verbose-export.md#stop-and-resume). If its folder has a folder `gaps`, give [`--fill-gaps`](ghidra-verbose-export.md#fill-the-gaps-of-an-export) and no program. The clock of a network drive can be wrong by minutes, and then this comes too early or late |
 | `FOLDERS_NOT_CHECKED` | Whether the folders hold something that cannot be indexed is not known. A drive can be slow, or the command line looked at the index of a server |
 | `IMPORT_FAILED`, `EXPORT_REFUSED` | An export was not used, because it is damaged, has nothing to search, or the index has more of that program |
 | `EXPORT_UNFINISHED`, `EXPORT_UNREADABLE`, `EXPORT_TOO_DEEP`, `REPOSITORY_NOT_READABLE`, `PROJECTS_UNAVAILABLE`, `TOO_MANY_FOLDERS` | Something in the folders cannot be indexed |

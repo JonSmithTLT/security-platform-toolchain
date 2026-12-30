@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from commands import answer, search_files, search_index, search_jobs, source_http
+from commands import answer, search_files, search_index, search_jobs, server_state, source_http
 from commands.ghidra_reader import trust
 
 
@@ -36,6 +36,16 @@ def failed(data_schema, code, message, **details):
 
 
 # The answers, from what the index returns
+
+def _reading(known):
+    """What is read into the index now, and what to do about what waits for it."""
+    if not known.get("running"):
+        return ". Ask again in a while."
+    if not known.get("still"):
+        return f". Being read now is {known['running']}. Ask again in a while."
+    return (f". Being read now is {known['running']}. That has not moved for {server_state.seconds_text(known['still'])}. The end of a large import can take some minutes "
+            "without a new number. If it still stands there then, waiting does not help: tell the person that `spt servers` says more.")
+
 
 def lacks(known, collections):
     """The gaps of everything that is read from the index. `known` has what is_known() and the server found out, and
@@ -80,12 +90,17 @@ def lacks(known, collections):
     if known.get("cut"):
         gaps.append(answer.gap("TOO_MANY_FOLDERS", "The folder for exports has more folders than are looked at, so exports can be missing. Move "
                                                    "what is no export somewhere else."))
-    add("NOT_INDEXED_YET", "These still wait for the index. An answer has nothing of what is new in them, and of an older state only what the index had before" + (
-        f". Being read now is {known['running']}" if known.get("running") else "") + ". Ask again in a while.", known.get("waiting"))
+    add("NOT_INDEXED_YET", "These still wait for the index. An answer has nothing of what is new in them, and of an older state only what the index had before" + _reading(known),
+        known.get("waiting"))
     add("IMPORT_FAILED", "These could not be imported. collection_status and program_search status say why.", known.get("broken"))
     add("EXPORT_REFUSED", "These exports were not used, because the index has more of the program or they have nothing to search. "
                           "collection_status and program_search status say why.", known.get("refused"))
-    add("EXPORT_UNFINISHED", "These exports are not finished, or not copied in full.", lacking("unfinished"), listed=True)
+    ended = set(known.get("stopped", ()))
+    add("EXPORT_UNFINISHED", "These exports are not finished, or not copied in full.", [name for name in lacking("unfinished") if name not in ended], listed=True)
+    add("EXPORT_STOPPED", "Nobody seems to work on these exports any more: the run that made or filled them ended before its end, or gave no sign for at least "
+                          f"{search_jobs.SILENT_SECONDS // 60} minutes. So waiting does not help. Tell the person to run the same export-verbose command again, with "
+                          "--resume, or if the folder of the export has a folder gaps, with --fill-gaps and without the program. It keeps what is done.",
+        [name for name in lacking("unfinished") if name in ended], listed=True)
     add("EXPORT_UNREADABLE", "These exports cannot be read, or lie in the folder for exports itself (.) and not in one of their own.", lacking("unreadable"), listed=True)
     add("EXPORT_TOO_DEEP", "These exports lie too deep in the folders to be found. Import them by name.",
         [name for name in lacking("too_deep") if known["too_deep"][name] not in known.get("imported", ())], listed=True)
@@ -187,7 +202,7 @@ def search(index, asked, *, brief=False, folders=None, versions=(), late=None, *
         waits = known.get("waiting") or known.get("looked") is False
         if exc.code == "COLLECTION_UNKNOWN" and (gaps := lacks(known, ())):
             return answer.failed(SEARCH, exc.code, "No indexed collection matches, but " + (
-                ("something still waits for the index" + (f". Being read now is {known['running']}" if known.get("running") else "") + ". Ask again in a while.") if waits else "not everything could be looked at: see gaps."),
+                ("something still waits for the index" + _reading(known)) if waits else "not everything could be looked at: see gaps."),
                                  retry=answer.SAME if waits else answer.NO, gaps=gaps)
         raise
     cursor = result.pop("next_cursor")
@@ -293,7 +308,7 @@ def folders(root=None, projects=None):
         deep = search_jobs.too_deep(root, cut)
     result = {"unfinished": unfinished[:MOST_FOLDERS], "unreadable": unreadable[:MOST_FOLDERS], "too_deep": list(deep)[:MOST_FOLDERS], "cut": bool(cut),
               # This and cut are for lacks(), and not in an answer.
-              "found": {"unfinished": unfinished, "unreadable": unreadable, "too_deep": deep,
+              "found": {"unfinished": unfinished, "stopped": [name for name in unfinished if search_jobs.stopped(root, name)], "unreadable": unreadable, "too_deep": deep,
                         "programs": {name: search_jobs.program_of(root, name) for name in (*unfinished, *unreadable, *deep)}}}
     if projects is not None:
         reply = source_http.list_repositories(projects)

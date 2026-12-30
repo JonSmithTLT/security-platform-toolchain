@@ -32,7 +32,7 @@ import answers
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import cores as machine_cores, ghidra_sqlite
+from commands import cores as machine_cores, ghidra_sqlite, search_jobs
 from commands.ghidra_reader import __main__ as cli
 from commands.ghidra_reader import config as server_config
 from commands.ghidra_reader import build, earlier, export_check, gaps, job_answers, local_project, runtime, verbose_export as ve
@@ -2840,6 +2840,62 @@ def test_a_damaged_new_part_is_dropped_and_the_old_export_stays(env, monkeypatch
         refill(env)
     assert kept(root) == before and not (root / "gaps").exists()
     assert refill(env)["fill_gaps"] is None
+
+
+def test_search_knows_a_stopped_run_from_one_at_work(env, monkeypatch):
+    with_gaps(env)
+    root, whole = env.tmp / "export", env.tmp / "whole"
+    assert not search_jobs.stopped(env.tmp, "export")
+    shutil.copytree(root, whole)
+    with monkeypatch.context() as patch:
+        kill_at(patch, root, 2, only=lambda: not (root / "manifest.json").exists())
+        with pytest.raises(Killed):
+            refill(env)
+    # What a run leaves when it is killed between two parts. The SQLite file still has the export as it was, but one of 1.0 has none.
+    assert not (root / "manifest.json").exists() and (root / "gaps/ready.json").exists() and search_jobs.problems(env.tmp)[0] == []
+    (root / "export.sqlite").unlink()
+    assert search_jobs.problems(env.tmp)[0] == ["export"]
+    # Until its last sign is old, it can also be at work.
+    def aged(folder, **seconds):
+        for name, old in seconds.items():
+            os.utime(folder / f"{name}.json", (time.time() - old,) * 2)
+        return search_jobs.stopped(env.tmp, folder.name)
+
+    assert not aged(root, heartbeat=5, checkpoint=700) and not aged(root, heartbeat=700, checkpoint=5) and aged(root, heartbeat=700, checkpoint=700)
+    # The end of the run before says nothing about the fill, also as 1.0 wrote it.
+    for told in ((whole / "heartbeat.json").read_text(), '{"phase": "finished"}', "[1]", ""):
+        (root / "heartbeat.json").write_text(told)
+        assert not aged(root, heartbeat=5, checkpoint=700) and aged(root, heartbeat=700, checkpoint=700)
+    (root / "heartbeat.json").unlink()
+    assert not aged(root, checkpoint=5) and aged(root, checkpoint=700)
+    # A finished export that somebody copies with its times has no manifest for a moment, and before that no heartbeat.
+    (whole / "manifest.json").unlink()
+    assert not aged(whole, heartbeat=9000, checkpoint=9000) and not search_jobs.stopped(env.tmp, "none")
+    (whole / "heartbeat.json").write_text('{"phase": "finished"}')
+    assert not aged(whole, heartbeat=9000, checkpoint=9000)
+    (whole / "heartbeat.json").unlink()
+    assert not aged(whole, checkpoint=9000)
+    env.script.crash_after = 1
+    with pytest.raises(ve.ExportError):
+        ve.run(args(env, "failed", heartbeat_seconds=3600))
+    failed = env.tmp / "failed"
+    assert search_jobs.stopped(env.tmp, "failed")
+    # A checkpoint after the error is from the next run. With a heartbeat each hour, 15 minutes without one say nothing.
+    assert not aged(failed, heartbeat=9000, checkpoint=5)
+    (failed / "heartbeat.json").write_text('{"phase": "export"}')
+    assert not aged(failed, heartbeat=900, checkpoint=9000) and aged(failed, heartbeat=11000, checkpoint=11000)
+    (failed / "heartbeat.json").write_text('{"phase": "stopped"}')
+    assert aged(failed, heartbeat=1, checkpoint=2)
+    # A folder that nobody may enter, or a drive with an error, says nothing, and takes no other answer with it.
+    real = Path.stat
+
+    def refused(path, **options):
+        if path.parent == failed:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, **options)
+
+    monkeypatch.setattr(Path, "stat", refused)
+    assert not search_jobs.stopped(env.tmp, "failed")
 
 
 def test_another_ghidra_does_not_finish_a_stopped_change(env, monkeypatch):
