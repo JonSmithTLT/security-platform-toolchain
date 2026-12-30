@@ -6,8 +6,9 @@ For people and agents who change SPT. To use SPT, start at the
 - SPT is nine Docker images and the programs in them.
   [How the repository is arranged](docs/architecture/repository.md) says what
   each folder holds.
-- `make help` lists what you can build, check and pack. `make test` runs the
-  tests that need no image. [CI checks](docs/ci.md#reproduce-locally) says what
+- `make help` lists what you can build, check and pack. Before each push, commit
+  and run `make check`: it finds most mistakes in two minutes. `make test` runs
+  all tests that need no image. [CI checks](docs/ci.md#reproduce-locally) says what
   to install first.
 - A change to an image or its programs also needs the check in the real image.
   The `qualify-*` scripts in `.github/ci/` and the files in

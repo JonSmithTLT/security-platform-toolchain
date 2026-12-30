@@ -49,7 +49,7 @@ FRONTEND_ENGINE        ?= docker
 export FRONTEND_ENGINE
 FRONTEND_NODE_IMAGE    ?= $(REGISTRY)/spt-frontend-node-toolchain:$(TAG)
 
-.PHONY: help build-all tools-base compilers node search scanners native-rocky8 qa-native qa-protocol ghidra-reader lint test \
+.PHONY: help check build-all tools-base compilers node search scanners native-rocky8 qa-native qa-protocol ghidra-reader lint test \
     test-normalizers functional-smoke python-wheel-locks python-wheel-locks-check frontend-npm-fetch \
     frontend-node-toolchain frontend-browser frontend-npm-smoke frontend-npm-verify image-sizes \
     container-structure-test testing-pack data-fetch data-fetch-grype-db data-fetch-osv
@@ -153,8 +153,11 @@ lint: ## Lint Dockerfiles (hadolint), shell scripts (shellcheck) and schemas
 
 ## ── Test ────────────────────────────────────────────────────────────────────
 
+check: ## Find common mistakes before a push, in about two minutes
+	@python3.12 -B .github/ci/before_push.py
+
 test: ## Run the tests that need no image (first: pip install -r .github/ci/requirements.txt)
-	@python3.12 -m pytest -q tests .github/ci/test_contracts.py
+	@python3.12 -B .github/ci/run_tests.py
 
 test-normalizers: ## Run golden fixture contract tests for result normalizers
 	@python3 tests/normalizer_fixtures.py
