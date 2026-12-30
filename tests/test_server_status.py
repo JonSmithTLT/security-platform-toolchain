@@ -109,17 +109,26 @@ def test_it_tries_what_each_client_has(servers, tmp_path):
         (one,) = reply["data"]["clients"]
         assert (one["client"], one["file"], one["servers"]["spt-search"]) == ("codex", str(codex), "It has no entry for this server.")
         text = show(replies).stdout
-        assert "To repair this, run: python3.12" in text and "Codex" in text and TOKEN not in text
+        assert "own entries, run: python3.12" in text and "Codex" in text and TOKEN not in text
         return one["servers"]["spt-source"]
 
     url = 'url = "http://127.0.0.1:PORT/mcp"\n'
     assert shown(url) == "Its entry has no token."
     assert "another setup" in shown(url + 'http_headers = { Authorization = "Bearer old" }')
     assert shown(url + f'http_headers = {{ Authorization = "Bearer {TOKEN}" }}') is None
-    assert "leads elsewhere" in shown('url = "http://127.0.0.1:1/mcp"')
+    assert shown('url = "http://127.0.0.1:1/mcp"').startswith("Its entry leads to http://127.0.0.1:1/mcp, and the server is at http")
     assert "cannot be started" in shown('command = "/gone"\nargs = ["/x/connect.py", "spt-source"]')
-    assert "leads elsewhere" in shown('command = "touch"\nargs = ["/tmp/x"]')   # Nothing of somebody else is started.
+    assert "not one of SPT" in shown('command = "touch"\nargs = ["/tmp/x"]')   # Nothing of somebody else is started.
     codex.unlink()
+    # Entries that can lead an agent to a wrong server.
+    for name, url, words in (("spt-ghidra", "http://127.0.0.1:8802/mcp", "without that server"), ("my-spt", "http://127.0.0.1:8811/mcp", "SPT did not write"),
+                             ("notes", "http://127.0.0.1:1/mcp", None)):
+        codex.write_text(f'[mcp_servers.{name}]\nurl = "{url}"\n')
+        text = servers(replies).stdout
+        assert words in text if words else name not in text
+    codex.unlink()
+    claude.write_text(json.dumps({"projects": {"/code/app": {"mcpServers": {"spt-source": {"url": "http://127.0.0.1:1/mcp"}}}}}))
+    assert "claude mcp remove --scope local spt-source" in servers(replies).stdout
     claude.write_text("{")
     text = servers(replies).stdout
     assert "cannot be read" in text

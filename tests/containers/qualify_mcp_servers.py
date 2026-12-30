@@ -183,9 +183,9 @@ def main():
             assert [entry["HostIp"] for entry in ports["8000/tcp"]] == ["127.0.0.1"], ports
             print("PASS address: published on 127.0.0.1 only")
             # As Claude Code and Codex get there, with the same tools as by the address.
-            through = live.tools(sys.executable, [str(home / "connect.py"), f"spt-{service}"])
-            assert "server_status" in through and len(through) >= 4, through
-            print(f"PASS connect.py: {len(through)} tools without a token in the client")
+            through, note = live.tools(sys.executable, [str(home / "connect.py"), f"spt-{service}"], f"spt-{service}")
+            assert "server_status" in through and len(through) >= 4 and not note, (through, note)
+            print(f"PASS connect.py: {len(through)} tools and an answered question without a token in the client")
             asyncio.run(check(name, f"http://127.0.0.1:{port}/mcp", token, ask, everything, args.restart_docker))
             # Without a token, and not even HTTP: one line, so that nobody can push the others out.
             for _ in range(100):

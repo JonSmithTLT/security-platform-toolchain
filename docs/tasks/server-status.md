@@ -29,7 +29,8 @@ python3.12 mcp-servers/status.py
 | `--home FOLDER` | Reads the settings from here, if you gave `setup.py` a `--home` |
 
 Below the servers it shows each settings file of Claude Code and Codex: those that a setup wrote
-to, and those of the clients that your shell finds. It starts SPT's entries as the client does. When
+to, and those of the clients that your shell finds. It starts SPT's entries as the client does. It
+also names other entries that lead to these servers or to an old port. When
 one does not work, it says why, and at the end the command that repairs it. With `--json` this is in
 `data.clients`: for each server null, or what is wrong. With `--watch` the clients are tried once, at the start.
 

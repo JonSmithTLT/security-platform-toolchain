@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Show what SPT's always-running servers are doing now, and whether they are well."""
 
+import contextlib
 import http.client
 import json
 import re
@@ -98,6 +99,45 @@ def places(home):
     return sorted(found)
 
 
+def tried(entry, server, done={}):
+    """What is wrong with an entry that starts connect.py, or None. Several clients have the same one, which is tried once."""
+    key = entry["command"], *entry["args"]
+    if key not in done:
+        try:
+            live.tools(entry["command"], entry["args"], server)
+            done[key] = None
+        except ValueError as exc:
+            done[key] = str(exc)
+    return done[key]
+
+
+def strays(name, path, entries, ports):
+    """Entries that can lead an agent to a wrong server: {name of the entry: what is wrong}."""
+    found, addresses = {}, {f"http://{host}:{port}/mcp" for port in ports.values() for host in ("127.0.0.1", "localhost")}
+    for entry, value in entries.items():
+        if not isinstance(value, dict) or entry in ports:
+            continue
+        url = str(value.get("url"))
+        if entry in SERVERS:
+            found[entry] = "This setup is without that server. Remove the entry, or add the server with --ghidra."
+        elif url in addresses or "spt" in entry.lower() and re.fullmatch(r"http://(127\.0\.0\.1|localhost)(:\d+)?(/.*)?", url):
+            found[entry] = f"An entry that SPT did not write leads to {url}. Remove it, so that an agent does not ask there."
+    if name == "claude":
+        # Claude Code prefers these to the entries of the user.
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            projects = json.loads(Path(path).read_text(encoding="utf-8-sig")).get("projects", {})
+            for project, value in projects.items():
+                for entry in value.get("mcpServers", {}):
+                    if entry in SERVERS:
+                        found[f"{entry} in {project}"] = ("In this project an entry of its own takes the place of SPT's. In that folder, run: "
+                                                          f"claude mcp remove --scope local {entry}")
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            for entry in json.loads(Path(".mcp.json").read_text(encoding="utf-8-sig")).get("mcpServers", {}):
+                if entry in SERVERS:
+                    found[f"{entry} in {Path('.mcp.json').resolve()}"] = "In this folder this entry takes the place of SPT's. Remove it from the file."
+    return found
+
+
 def client(home, name, path, ports, token):
     """What one settings file of a client has for these servers: a problem, or None for each."""
     try:
@@ -112,13 +152,10 @@ def client(home, name, path, ports, token):
         elif not isinstance(entry, dict):
             found[server] = "Its entry cannot be read."
         elif isinstance(entry.get("command"), str) and isinstance(entry.get("args"), list) and ours(entry, server, url):
-            try:
-                live.tools(entry["command"], entry["args"])
-                found[server] = None
-            except ValueError as exc:
-                found[server] = str(exc)
+            found[server] = tried(entry, server)
         elif entry.get("url") != url:
-            found[server] = f"Its entry leads elsewhere, and not to {url}."
+            found[server] = (f"Its entry leads to {entry['url']}, and the server is at {url}." if isinstance(entry.get("url"), str) else
+                             f"Its entry is not one of SPT, and does not lead to {url}.")
         else:
             sent = entry.get("http_headers") if name == "codex" else entry.get("headers")
             if isinstance(entry.get("headersHelper"), str) and (file := re.search(r"['\"](.*headers\.json)['\"]$", entry["headersHelper"])):
@@ -129,7 +166,7 @@ def client(home, name, path, ports, token):
             values = [value for key, value in sent.items() if key.lower() == "authorization"] if isinstance(sent, dict) else []
             found[server] = (None if values == [f"Bearer {token}"] else
                              "Its entry has no token." if not values else "Its entry has the token of another setup, or one that was replaced.")
-    return found
+    return found | strays(name, path, entries, ports)
 
 
 def look_at_clients(home):
@@ -257,8 +294,10 @@ def main(argv=None):
                 text = "\n".join([*lines(found), *client_lines(connected)])
                 if (any(any(one["servers"].values()) for one in connected)
                         or any((health["problem"] or {}).get("code") in ("WRONG_TOKEN", "NOT_RUNNING") for health in found.values())):
-                    text += (f"\nTo repair this, run: {REPAIR}" + ("" if args.home == parser.get_default("home") else f" --home {home}")
-                             + "\n    It keeps your settings and the token. For a client that you start with a wrapper, add --claude or --codex "
+                    if others := [str(folder) for folder in live.folders() if folder.resolve() != home.resolve()]:
+                        text += f"\nServers of another setup of yours run from {', '.join(others)}. To see or use those, add --home and that folder."
+                    text += (f"\nTo repair the servers and SPT's own entries, run: {REPAIR}" + ("" if args.home == parser.get_default("home") else f" --home {home}")
+                             + "\n    It keeps your settings and the token. --clients-only changes no server. For a client that you start with a wrapper, add --claude or --codex "
                              "and the command that you type.")
                 if args.watch and ui.styled():
                     text = f"\x1b[H\x1b[2J{ui.paint(time.strftime('%H:%M:%S'), 'dim')}  Ctrl+C ends this, not the servers\n{text}"

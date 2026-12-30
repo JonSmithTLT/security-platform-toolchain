@@ -52,6 +52,9 @@ LOGS = {"log_level": ("SPT_LOG_LEVEL", ("info", "debug", "warn", "error")), "log
 MEMORY = {"source_memory_mb": ("SPT_SOURCE_MEMORY_MB", 8192, 2048, 1048576),
           "search_memory_mb": ("SPT_SEARCH_MEMORY_MB", 3072, 1024, 1048576),
           "ghidra_heap_mb": ("SPT_GHIDRA_HEAP_MB", 3072, 512, 32768)}
+# Not the one of a virtual environment, which can be deleted and would take the servers out of the clients.
+PYTHON = next((path for path in ("/usr/bin/python3.12", "/usr/local/bin/python3.12") if os.access(path, os.X_OK)),
+              os.path.realpath(sys.executable) if sys.prefix != sys.base_prefix else shutil.which("python3.12"))
 CORES = re.compile(r"half|all|[1-9][0-9]{0,3}")
 GHIDRA_EXTRA_MB = 4096  # What the Ghidra container gets on top of Java's part.
 # The exit code when the servers run, but a client or its skills are not set up. scripts/first_run.py reads it.
@@ -217,6 +220,12 @@ def close(path):
         return False
 
 
+def program_files(home):
+    """Put what the clients start beside the token, so that it needs no option for it, and a moved repository does no harm."""
+    write(home / "connect.py", (HERE / "connect.py").read_text(encoding="utf-8"))
+    write(home / "program", f"{HERE}\n")
+
+
 def configure(home, args):
     """Write the token and the settings. Everything that can be wrong is checked before anything is written."""
     folder = projects_folder(args.projects)
@@ -232,15 +241,13 @@ def configure(home, args):
     if any([close(file) for file in (path, home / "headers.json")]) and not args.new_token:
         say("Other users of this machine may have been able to read SPT's token until now. The setup closed the file, so a "
             "program of another user cannot read it any more. The token itself still works. If somebody could have a copy, "
-            "run mcp-servers/setup.py with all the options of this setup and --new-token. Clients on Windows then need the "
+            "run mcp-servers/setup.py with --new-token. Clients on Windows then need the "
             "new token too.", "warn")
     if args.new_token or not path.exists():
         write(path, secrets.token_urlsafe(32) + "\n")
     token = path.read_text(encoding="utf-8").strip()
     write(home / "headers.json", json.dumps({"Authorization": f"Bearer {token}"}) + "\n")
-    # What the clients start. It lies beside the token, so that it needs no option for it, and a moved repository does no harm.
-    write(home / "connect.py", (HERE / "connect.py").read_text(encoding="utf-8"))
-    write(home / "program", f"{HERE}\n")
+    program_files(home)
     settings = {
         # One project name for each settings folder. Two people on one machine then never replace each other's servers.
         "SPT_NAME": "spt-mcp-" + hashlib.sha256(str(home).encode()).hexdigest()[:8],
@@ -294,6 +301,10 @@ def start(home, images, ghidra=False):
             raise Failure(f"Docker cannot open {closed}, so the servers did not start. Docker opens folders as root, and a network drive "
                           "often gives root no access. Use a folder on a disk of this machine: --projects, --exports and --documents "
                           f"name yours, and --home the one with the settings, which is {home} now.")
+        if others := [str(folder) for folder in live.folders() if folder.resolve() != home.resolve()]:
+            raise Failure(f"The servers did not start. Docker's message is above. Servers of another setup of yours run: {', '.join(others)}. "
+                          "To use those, run this again with --home and that folder. To use these, stop those first: docker compose stop, "
+                          "in that folder.")
         raise Failure("The servers did not start. Docker's message is above. If a port is in use, for example by "
                       "another person's servers, choose others: python3.12 mcp-servers/setup.py --projects FOLDER with "
                       "--source-port, --search-port or --ghidra-port. The guided setup keeps them after that. If "
@@ -302,7 +313,7 @@ def start(home, images, ghidra=False):
 
 def entry(home, name):
     """The program that a client starts to reach a server, and its arguments. Neither holds a token or a port."""
-    return shutil.which("python3.12") or sys.executable, [str(home / "connect.py"), name]
+    return PYTHON or sys.executable, [str(home / "connect.py"), name]
 
 
 def claude_entries(path):
@@ -360,12 +371,18 @@ def each(urls, register):
     return True
 
 
+def yours(old, name, url, remove):
+    """What to do about an entry that SPT did not write. It can lead to another machine, so only a person removes it."""
+    leads = f" leads to {old['url']} and" if type(old) is dict and type(old.get("url")) is str else ""
+    return Failure(f"it already has an entry of your own for {name}, which{leads} was not changed. SPT's server is at {url}. "
+                   f"To use that, remove yours and run this again: {remove} {name}. With a wrapper, use its name in that command.")
+
+
 def claude_entry(place, home, entries, name, url):
     """Add or update one server in Claude Code."""
     old = entries.get(name)
     if name in entries and not ours(old, name, url):
-        raise Failure(f"it already has an entry of your own for {name}, which was not changed. "
-                      "Rename or remove it, then run this again.")
+        raise yours(old, name, url, "claude mcp remove --scope user")
     program, arguments = entry(home, name)
     plain = {"type": "stdio", "command": program, "args": arguments}
     # Keep what you added to the entry, such as a timeout.
@@ -407,11 +424,12 @@ def codex_text(text, name, url, program, arguments):
     table = re.search(rf"^\[mcp_servers\.{re.escape(name)}\]\n(?:(?!\[).*\n?)*", text, re.MULTILINE)
     if table and (table[0].split("\n")[1] in (MARK, OLD_MARK) or old.get("url") == url):
         rest = [line for line in table[0].split("\n")[1:]
-                if line not in (MARK, OLD_MARK) and not re.match(rf"({'|'.join((*values, *BY_ADDRESS))}) = ", line)]
+                if line not in (MARK, OLD_MARK) and not re.match(rf"\s*({'|'.join((*values, *BY_ADDRESS))})\s*=", line)]
         text = text[:table.start()] + "\n".join([f"[mcp_servers.{name}]", MARK, *lines, *rest]) + text[table.end():]
+        # Headers can also have a table of their own.
+        text = re.sub(rf"^\[mcp_servers\.{re.escape(name)}\.(?:env_)?http_headers\]\n(?:(?!\[).*\n?)*", "", text, flags=re.MULTILINE)
     elif name in before.get("mcp_servers", {}):
-        raise Failure(f"it already has an entry of your own for {name}, which was not changed. "
-                      "Rename or remove it, then run this again.")
+        raise yours(old, name, url, "codex mcp remove")
     else:
         lines = [f"[mcp_servers.{name}]", MARK, *lines]
         text = (text.rstrip("\n") + "\n\n").lstrip("\n") + "\n".join(lines) + "\n"
@@ -485,11 +503,12 @@ def prove(home, place, urls):
     problems, good = [], []
     for name, (command, arguments) in clients.connections(place, urls).items():
         try:
-            good.append(f"{name} ({len(live.tools(command, arguments))} tools)")
+            found, note = live.tools(command, arguments, name)
+            good.append(f"{name} ({len(found)} tools{f', but {note}' if note else ''})")
         except ValueError as exc:
             problems.append(f"{name}: {exc}")
     if good:
-        say(f"{clients.TITLES[place.client]}: its entries were tried and reach {', '.join(good)}", "good")
+        say(f"{clients.TITLES[place.client]}: a question through its entries was answered by {', '.join(good)}", "good")
     return problems
 
 
@@ -506,7 +525,9 @@ def adopt(usual, other):
 
 def image_before(image):
     """An image of the last setup, if a person chose it. SPT's own is taken in the version that is latest now."""
-    return image if image and not image.startswith(IMAGE.rpartition("/")[0] + "/") else None
+    name, _, tag = (image or "none").rpartition(":")
+    ours = name.startswith(IMAGE.rpartition("/")[0] + "/") and (tag == "latest" or re.fullmatch(r"\d+\.\d+\.\d+(-rc\.\d+)?", tag))
+    return None if ours or image in (None, "", "none") else image
 
 
 def remember(home, args):
@@ -524,6 +545,7 @@ def remember(home, args):
             setattr(args, option, int(old[setting]) if old.get(setting, "").isdecimal() else default)
     if args.ghidra is None and "ghidra" in old.get("COMPOSE_PROFILES", "") and not args.no_ghidra:
         args.ghidra = True
+    if args.ghidra:
         args.ghidra_image = args.ghidra_image or image_before(old.get("SPT_GHIDRA_IMAGE")) or GHIDRA_IMAGE
     if args.image is None:
         args.image = image_before(old.get("SPT_MCP_IMAGE")) or IMAGE
@@ -599,46 +621,66 @@ def main(argv=None):
                         "logs. Default: the value of the last setup, at first text")
     parser.add_argument("--new-token", action="store_true", help="replace the token")
     parser.add_argument("--no-clients", action="store_true", help="do not change the Codex and Claude Code settings")
+    parser.add_argument("--clients-only", action="store_true", help="only repair the entries in Claude Code and Codex. Changes and "
+                        "starts no server, and needs no Docker")
     for name, title in clients.TITLES.items():
         parser.add_argument(f"--{name}", metavar="COMMAND|FOLDER", help=f"the command that starts your {title}, such as a wrapper, or "
                             f"the folder with its settings. Default: the one of the last setup, at first {name}")
     args = parser.parse_args(argv)
     if args.ghidra and args.no_ghidra:
         parser.error("--ghidra and --no-ghidra exclude each other")
-    home, usual = args.home.expanduser().resolve(), args.home == parser.get_default("home")
+    if args.clients_only and args.no_clients:
+        parser.error("--clients-only and --no-clients exclude each other")
+    home, usual, other, plain = args.home.expanduser().resolve(), args.home == parser.get_default("home"), None, None
     try:
         if usual and shutil.which("docker") and (other := live.instead(args.home)):
             say(f"Your servers run from {other}, which a setup with another HOME made. This setup uses that one, with its token, so that "
                 "there is only one.")
-            adopt(args.home, other)
             home = other.resolve()
+        if args.clients_only and not (home / ".env").is_file():
+            raise Failure(f"There is no setup in {home}. Run this without --clients-only first.")
         remember(home, args)
         urls = {"spt-source": f"http://127.0.0.1:{args.source_port}/mcp", "spt-search": f"http://127.0.0.1:{args.search_port}/mcp"}
-        if not shutil.which("docker"):
-            raise Failure("Docker is not installed, or not on your PATH.")
-        if why := spt_folder.newer(spt_folder.current()):
-            raise Failure(why)
-        projects_folder(args.projects)
-        kept(home, args)   # A wrong value is refused before anyone types a password.
         given = {name: clients.checked(name, getattr(args, name)) for name in clients.TITLES if getattr(args, name) is not None}
-        folder, args.checked = args.ghidra, None
-        args.ghidra = ghidra_storage(args) if args.ghidra else None
-        if args.ghidra and args.checked is not None:
-            old_login(home, Path(folder).expanduser().resolve(), args.checked)
-        # Before the settings are written again, which forgets the folder of an older version.
-        plain = old_login(home)
-        if not args.ghidra or folder is not True and args.checked is None:
-            plain = None   # Its password is not the one that SPT uses.
+        if args.clients_only:
+            program_files(home)
+        else:
+            if not shutil.which("docker"):
+                raise Failure("Docker is not installed, or not on your PATH. --clients-only repairs the clients without it.")
+            if why := spt_folder.newer(spt_folder.current()):
+                raise Failure(why)
+            projects_folder(args.projects)
+            kept(home, args)   # A wrong value is refused before anyone types a password.
+            folder, args.checked = args.ghidra, None
+            args.ghidra = ghidra_storage(args) if args.ghidra else None
+            if args.ghidra and args.checked is not None:
+                old_login(home, Path(folder).expanduser().resolve(), args.checked)
+            # Before the settings are written again, which forgets the folder of an older version.
+            plain = old_login(home)
+            if not args.ghidra or folder is not True and args.checked is None:
+                plain = None   # Its password is not the one that SPT uses.
+            configure(home, args)
         if args.ghidra:
             urls["spt-ghidra"] = f"http://127.0.0.1:{args.ghidra_port}/mcp"
-        configure(home, args)
-        if home == parser.get_default("home").resolve():
+        if other:
+            adopt(args.home, other)
+        if home == parser.get_default("home").resolve() and not args.clients_only:
             lead_there(args)
         chosen = clients.kept(home) | given
         if given:
             write(home / clients.KEPT, json.dumps(chosen) + "\n")
-        start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra))
-        show(urls, f"python3.12 {HERE / 'status.py'}" + ("" if home == args.home.resolve() and usual else f" --home {home}"))
+    except (Failure, ghidra_login.Failure, OSError) as exc:
+        say(f"Setup stopped: {exc}", "bad", sys.stderr)
+        return 1
+    except (EOFError, KeyboardInterrupt):
+        print("\nSetup stopped. Run it again to finish.", file=sys.stderr)
+        return 1
+    # Before the servers start: a client needs only the folder, and must not be left with old entries because Docker failed.
+    places, failed, missing = ({}, False, False) if args.no_clients else set_up_clients(home, urls, chosen)
+    try:
+        if not args.clients_only:
+            start(home, {"--image": args.image} | ({"--ghidra-image": args.ghidra_image} if args.ghidra else {}), bool(args.ghidra))
+            show(urls, f"python3.12 {HERE / 'status.py'}" + ("" if home == args.home.resolve() and usual else f" --home {home}"))
         if plain:
             # Only now, when no server reads the folder any more.
             if (plain[0] / "password").is_file():
@@ -646,18 +688,32 @@ def main(argv=None):
             if (plain[1] == ghidra_login.changed(plain[0]) and not ghidra_login.served_from(plain[0])
                     or not (plain[0] / "password").is_file()):
                 (home / "old-login.json").unlink(missing_ok=True)
-        if args.no_clients:
-            say(f"Clients were not changed. They send the header in {home / 'headers.json'}.")
-            return 0
     except (Failure, ghidra_login.Failure, OSError) as exc:
         say(f"Setup stopped: {exc}", "bad", sys.stderr)
+        if places:
+            say("The clients are set up already. They say that the servers do not run until this is repaired.", "warn", sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):
         print("\nSetup stopped. Run it again to finish.", file=sys.stderr)
         return 1
+    if args.no_clients:
+        say(f"Clients were not changed. They send the header in {home / 'headers.json'}.")
+        return 0
+    for name, place in places.items():
+        if problems := prove(home, place, urls):
+            failed = True
+            say(f"{clients.TITLES[name]}: its entries are written, but NOT every server answers through them. " + " ".join(problems), "bad", sys.stderr)
+    if missing and (steps := windows_steps(home, urls)):
+        print(steps)
+    return CLIENTS_FAILED if failed else 0
+
+
+def set_up_clients(home, urls, chosen):
+    """Write the entries, skills and agents. Returns the clients that have the entries, whether something failed, and
+    whether Claude Code is missing."""
     failed = missing = False
-    known = clients.set_up(home)
-    # A problem with one client must not leave the other one with an old token or port.
+    places, known = {}, clients.set_up(home)
+    # A problem with one client must not leave the other one with old entries.
     for name, register in (("claude", claude), ("codex", codex)):
         title, place, choice, found = clients.TITLES[name], None, chosen.get(name), True
         try:
@@ -665,8 +721,8 @@ def main(argv=None):
             found = register(home, urls, place)
             if found:
                 report(place, choice)
-                if problems := prove(home, place, urls):
-                    raise Failure("its entries were written, but do not work. " + " ".join(problems))
+                places[name] = place
+                known[name] = sorted({*known.get(name, []), str(clients.settings_file(place))})
             else:
                 missing = missing or name == "claude"
                 say(f"{title}: not found here, so not set up. If you install it here later, run this again.")
@@ -674,8 +730,8 @@ def main(argv=None):
         except (Failure, OSError) as exc:
             failed = True
             say(f"{title}: NOT set up: {exc}", "bad", sys.stderr)
-        if found and place:
-            known[name] = sorted({*known.get(name, []), str(clients.settings_file(place))})
+            if place and not place.wrong:   # So that `spt servers` shows what is wrong there.
+                known[name] = sorted({*known.get(name, []), str(clients.settings_file(place))})
         # Without the right folder, the skills would go to a client that is not in use.
         if not found or not place or place.wrong:
             continue
@@ -689,10 +745,9 @@ def main(argv=None):
         for error in errors:
             failed = True
             say(f"{title}, skills and agents: {error}", "bad", sys.stderr)
-    write(home / clients.SET_UP, json.dumps(known) + "\n")
-    if missing and (steps := windows_steps(home, urls)):
-        print(steps)
-    return CLIENTS_FAILED if failed else 0
+    # One whose settings are gone is no client any more.
+    write(home / clients.SET_UP, json.dumps({name: [path for path in paths if Path(path).exists()] for name, paths in known.items()}) + "\n")
+    return places, failed, missing
 
 
 if __name__ == "__main__":

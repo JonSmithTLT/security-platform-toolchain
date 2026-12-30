@@ -69,7 +69,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(setup, "owner", lambda: (1234, 5678))
     monkeypatch.setattr(setup, "start", lambda *_: None)
     monkeypatch.setattr(setup.live, "folders", lambda: [])
-    monkeypatch.setattr(setup.live, "tools", lambda command, arguments: ["search"])
+    monkeypatch.setattr(setup.live, "tools", lambda command, arguments, server=None: (["search"], ""))
     program(tmp_path / "raw/docker", "#!/bin/sh\n")
     for name, text in (("claude", CLAUDE), ("codex", CODEX)):
         real = program(tmp_path / "raw" / name, text)
@@ -121,14 +121,22 @@ def test_a_wrapper_is_named_and_can_be_chosen_once_for_all_later_setups(home, ca
                      "codex": [str(home / ".codex/config.toml"), str(home / "team/codex/config.toml")]}
 
 
+def test_a_client_that_could_not_be_set_up_whole_is_still_looked_at(home):
+    path = home / ".codex/config.toml"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text('[mcp_servers.spt-source]\nurl = "http://127.0.0.1:1/mcp"\n')
+    assert run(home) == setup.CLIENTS_FAILED
+    assert clients.set_up(home / ".config/spt-mcp")["codex"] == [str(path)]
+
+
 def test_an_entry_that_does_not_work_is_no_success(home, monkeypatch, capsys):
-    def broken(command, arguments):
+    def broken(command, arguments, server):
         assert arguments[0] == str(home / ".config/spt-mcp/connect.py")
         raise ValueError("The server hangs.")
 
     monkeypatch.setattr(setup.live, "tools", broken)
     assert run(home) == setup.CLIENTS_FAILED
-    assert capsys.readouterr().err.count("its entries were written, but do not work. spt-source: The server hangs.") == 2
+    assert capsys.readouterr().err.count("its entries are written, but NOT every server answers through them. spt-source: The server hangs.") == 2
 
 
 def test_a_wrapper_with_the_usual_name_needs_no_choice(home):
@@ -292,6 +300,12 @@ def served(tmp_path):
                 # Ends when the client closes the connection.
                 got.append(("left", self.rfile.read(1)))
                 return how["wait"].set()
+            if message["params"]["name"] == "list_repositories":
+                return self.answer({"jsonrpc": "2.0", "id": key, "result": {"content": [{"type": "text", "text": how["text"]}]}}, 200)
+            if message["params"]["name"] == "odd":
+                return self.answer([1], 200)
+            if message["params"]["name"] == "long":
+                return self.answer({"error": {}}, 413)
             told = [{"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}}, {"jsonrpc": "2.0", "id": key, "result": {"x": "é"}}]
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -360,12 +374,23 @@ def test_a_client_gets_through_without_knowing_the_token(served):
             time.sleep(0.02)
         send("notifications/cancelled", requestId=4)
         assert how["wait"].wait(10)
+        # One that is cancelled at once is dropped too, whether it was sent already or not.
+        send("tools/call", 6, name="search")
+        send("notifications/cancelled", requestId=6)
+        send("tools/call", 7, name="long")
+        told = read()
+        while told.get("id") != 7:   # It may have been faster than the cancellation.
+            assert told.get("id") in (None, 6) and "error" not in told and not told.get("result", {}).get("isError"), told
+            told = read()
+        assert "too long" in told["error"]["message"]
+        send("tools/call", 8, name="odd")
+        assert (told := read())["id"] == 8 and told["result"]["isError"]
         send("tools/call", 5, name="cut")
         assert read()["method"] == "notifications/progress"
         assert (told := read())["id"] == 5 and told["result"]["isError"] and "went away" in told["result"]["content"][0]["text"]
 
 
-@pytest.mark.parametrize("fault, words", [("token", "belongs to another setup"), ("port", "The server is not running"), ("settings", "cannot be read"),
+@pytest.mark.parametrize("fault, words", [("token", "belongs to another setup"), ("port", "The server is not running"), ("settings", "cannot be read"), ("two tokens", "cannot be read"), ("no port", "cannot be read"),
                                           ("ghidra", "without spt-ghidra")])
 def test_a_client_is_told_what_is_wrong_and_notices_the_repair(served, fault, words):
     folder, _, how = served
@@ -378,6 +403,10 @@ def test_a_client_is_told_what_is_wrong_and_notices_the_repair(served, fault, wo
         (folder / ".env").write_text(f"SPT_SOURCE_PORT='{port}'\n")
     elif fault == "settings":
         (folder / ".env").unlink()
+    elif fault == "two tokens":
+        (folder / "token").write_text("t" * 43 + "\n" + "u" * 43)
+    elif fault == "no port":
+        (folder / ".env").write_text("SPT_SOURCE_PORT=''\n")
     (folder / "program").write_text("/spt/mcp-servers\n")
     with connected(folder, "spt-ghidra" if fault == "ghidra" else "spt-source") as (send, read):
         send("initialize", 1, **HELLO)
@@ -402,7 +431,15 @@ def test_an_entry_is_tried_as_the_client_does(served):
     folder, _, how = served
     live = spec_live()
     arguments = [str(folder / "connect.py"), "spt-source"]
-    assert live.tools(sys.executable, arguments) == ["search", "status"]
+    assert live.tools(sys.executable, arguments) == (["search", "status"], "")
+    # Offering tools is not enough: the server has to answer a question.
+    for told, note in (("3 repositories", ""), ('{"error": null}', ""), ('{"error": {"code": "STARTING", "message": "Soon."}}', "still starting")):
+        how["text"] = told
+        assert note in live.tools(sys.executable, arguments, "spt-source")[1]
+        assert bool(note) == bool(live.tools(sys.executable, arguments, "spt-source")[1])
+    how["text"] = '{"error": {"code": "LOGIN_REFUSED", "message": "The password is wrong."}}'
+    with pytest.raises(ValueError, match="cannot answer: LOGIN_REFUSED: The password is wrong"):
+        live.tools(sys.executable, arguments, "spt-source")
     how["status"] = 401
     with pytest.raises(ValueError, match="belongs to another setup"):
         live.tools(sys.executable, arguments)
@@ -422,19 +459,39 @@ def spec_live():
 
 def test_docker_says_whose_servers_run(tmp_path, monkeypatch):
     live = spec_live()
-    mine, second, example = (tmp_path / name for name in ("a/.config/spt-mcp", "b/servers", "c/settings"))
-    for folder in (mine, second, example):
+    one, second, example = (tmp_path / name for name in ("a/.config/spt-mcp", "b/servers", "c/settings"))
+    for folder in (one, second, example):
         folder.mkdir(parents=True)
-        (folder / ".env").touch()
+        (folder / ".env").touch(mode=0o600)
+        folder.chmod(0o700)
     usual = tmp_path / "home/.config/spt-mcp"
     monkeypatch.setattr(live, "account_home", lambda: tmp_path / "account")
 
-    def says(*folders, code=0):
-        monkeypatch.setattr(live.subprocess, "run", lambda *_, **__: subprocess.CompletedProcess([], code, "".join(f"{one}\n" for one in folders), ""))
+    def says(*folders, code=0, states=()):
+        """What docker ps prints: the folders that run, and with --all the states of the containers of the usual one."""
+        def run(command, **_):
+            lines = states if "--all" in command else folders
+            return subprocess.CompletedProcess(command, code, "".join(f"{line}\n" for line in lines), "")
+        monkeypatch.setattr(live.subprocess, "run", run)
 
-    says(mine, example, tmp_path / "gone/spt-mcp")
-    assert live.folders() == [mine] and live.instead(usual) == mine and live.instead(mine) is None
-    says(mine, second)
+    says(one, example, tmp_path / "gone/spt-mcp")
+    assert live.folders() == [one] and live.instead(usual) == one
+    says(one, second)
     assert live.instead(usual) is None   # Which one is a question for the person.
-    says(mine, code=1)
-    assert live.folders() is None and live.instead(usual) is None
+    says(one, code=1)
+    assert live.folders() == [] and live.instead(usual) is None
+    # What others can write to is not taken: a client would start what is in it.
+    says(one)
+    one.chmod(0o777)
+    assert live.folders() == []
+    one.chmod(0o700)
+    monkeypatch.setattr(live.os, "getuid", lambda: -1)
+    assert live.folders() == []
+    monkeypatch.undo()
+    monkeypatch.setattr(live, "account_home", lambda: tmp_path / "account")
+    # A usual setup stays, also when it is stopped. Only one whose servers never ran gives way.
+    usual.mkdir(parents=True)
+    (usual / ".env").touch()
+    for states, found in (([], None), (["exited", "exited"], None), (["running"], None), (["created"], one)):
+        says(one, states=states)
+        assert live.instead(usual) == found, states

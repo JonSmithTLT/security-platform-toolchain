@@ -21,8 +21,8 @@ PORTS = {"spt-source": ("SPT_SOURCE_PORT", 8801), "spt-ghidra": ("SPT_GHIDRA_POR
 TOOL = "spt_connection_problem"
 # How long a server that does not listen gets, because Docker may be starting it. A client that starts goes on without a slow one.
 PATIENCE = 1
-# How long the first questions may take. A server that hangs must not hold up the client. Calls of tools have no limit here.
-FIRST = {"initialize": 5, "tools/list": 10}
+# How long the first questions may take, together less than the 10 seconds that Codex waits. Calls of tools have no limit here.
+FIRST = {"initialize": 4, "tools/list": 4}
 
 
 class Trouble(Exception):
@@ -33,12 +33,14 @@ def settings(name):
     try:
         values = dict(re.findall(r"^(\w+)='(.*)'$", (HOME / ".env").read_text(encoding="utf-8"), re.MULTILINE))
         token = (HOME / "token").read_text(encoding="ascii").strip()
+        port = int(values.get(PORTS[name][0], PORTS[name][1]))
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
+            raise ValueError
     except (OSError, ValueError) as exc:
         raise Trouble(f"The settings of SPT's servers in {HOME} cannot be read ({type(exc).__name__}).") from None
-    variable, default = PORTS[name]
     if name == "spt-ghidra" and "ghidra" not in values.get("COMPOSE_PROFILES", ""):
         raise Trouble("This setup of SPT is without spt-ghidra.")
-    return token, int(values.get(variable, default))
+    return token, port
 
 
 class Away(Trouble):
@@ -72,7 +74,9 @@ class Bridge:
             link.connect()
             if key is not None:
                 self.running[key] = link
-            link.request("POST", "/mcp", json.dumps(message).encode(), headers)
+            if key in self.cancelled:
+                return
+            link.request("POST", "/mcp", json.dumps(message, ensure_ascii=False).encode(), headers)
             reply = link.getresponse()
             if reply.status == 401:
                 raise Trouble(f"The server on port {port} belongs to another setup than the one in {HOME}.")
@@ -87,13 +91,15 @@ class Bridge:
                         told = json.loads(line[5:])
                         answered = answered or told.get("id") == key and "method" not in told
                         self.tell(told)
-                if answered:
+                if answered or key in self.cancelled:
                     return
                 raise Trouble("The server went away in the middle of the call.")
             try:
                 told = json.loads(reply.read())
             except ValueError:
                 raise Trouble(f"Something else than an SPT server answers on port {port}.") from None
+            if reply.status == 413:
+                return self.tell({"jsonrpc": "2.0", "id": key, "error": {"code": -32600, "message": "The request is too long. Ask for less at once."}})
             if not isinstance(told, dict) or told.get("jsonrpc") != "2.0":
                 raise Trouble(f"The server answered with HTTP status {reply.status}.")
             told["id"] = key
@@ -167,6 +173,10 @@ class Bridge:
                 if message.get("id") is not None:
                     self.instead(message, exc)
                 return
+            except Exception as exc:   # Whatever it is, the client must not wait forever. Its text could hold the token.
+                if message.get("id") is not None:
+                    self.instead(message, f"Its answer could not be passed on ({type(exc).__name__}).")
+                return
 
     def run(self, source):
         for line in source:
@@ -176,15 +186,20 @@ class Bridge:
                 message = json.loads(line)
             except ValueError:
                 continue
-            if message.get("method") == "notifications/cancelled":
-                key = message["params"].get("requestId")
-                link = self.running.get(key)
-                if link and link.sock:
+            if not isinstance(message, dict) or "method" not in message:
+                continue   # The servers ask the client nothing, so an answer of it is for nobody.
+            key = message.get("id")
+            if message["method"] == "notifications/cancelled":
+                key = message.get("params", {}).get("requestId")
+                if key in self.running:
                     self.cancelled.add(key)
-                    with contextlib.suppress(OSError):
+                    link = self.running.get(key)
+                    with contextlib.suppress(OSError, AttributeError):   # It may not be connected yet, and looks itself then.
                         link.sock.shutdown(socket.SHUT_RDWR)   # The server drops a call whose client has gone.
                 continue
-            if message.get("method") == "initialize":
+            if key is not None:
+                self.running[key] = None
+            if message["method"] == "initialize":
                 self.handle(message)   # The next messages need what it says.
             else:
                 threading.Thread(target=self.handle, args=(message,), daemon=True).start()

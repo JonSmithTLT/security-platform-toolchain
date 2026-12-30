@@ -73,7 +73,9 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", str(programs))
     monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
-    monkeypatch.setattr(first_run.os, "getuid", lambda: 1234)
+    # The setup refuses root. Only the owner of a settings folder uses it, so everybody else keeps their own number.
+    user = os.getuid() or 1234
+    monkeypatch.setattr(first_run.os, "getuid", lambda: user)
     monkeypatch.setattr(first_run.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(first_run, "SAVED", home / ".config/spt/setup.json")
     monkeypatch.setattr(first_run, "SERVERS", home / ".config/spt-mcp")
@@ -986,9 +988,9 @@ def test_the_running_servers_win_over_a_setup_that_failed_beside_them(machine, t
     first_run.SERVERS.mkdir(parents=True)
     (first_run.SERVERS / ".env").touch()
     monkeypatch.setattr(first_run, "output", lambda *command: str(running))
-    monkeypatch.setattr(first_run, "server_setup", lambda: SimpleNamespace(live=SimpleNamespace(instead=lambda _: running)))
+    monkeypatch.setattr(first_run, "server_setup", lambda: SimpleNamespace(live=SimpleNamespace(instead=lambda _: running, mine=lambda _: True)))
     assert first_run.servers_home() == running
-    monkeypatch.setattr(first_run, "server_setup", lambda: SimpleNamespace(live=SimpleNamespace(instead=lambda _: None)))
+    monkeypatch.setattr(first_run, "server_setup", lambda: SimpleNamespace(live=SimpleNamespace(instead=lambda _: None, mine=lambda _: True)))
     assert first_run.servers_home() == first_run.SERVERS
 
 

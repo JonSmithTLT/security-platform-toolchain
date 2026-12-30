@@ -584,7 +584,7 @@ def servers_home():
                          '{{.Label "com.docker.compose.project.working_dir"}}') or ""
         # The one of an example has another name, and nobody can write to those of another person.
         found = {Path(line) for line in running.splitlines()
-                 if Path(line).name in (SERVERS.name, "servers") and os.access(Path(line) / ".env", os.W_OK)}
+                 if Path(line).name in (SERVERS.name, "servers") and server_setup().live.mine(Path(line))}
         # With a HOME for a trial, the servers of the real one are not to be touched.
         found -= {place for place in found if place.resolve() == (account_home() / ".config" / SERVERS.name).resolve()}
         if len(found) == 1:

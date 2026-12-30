@@ -87,7 +87,7 @@ def settings_file(place):
 
 
 def servers_in(client, path):
-    """The servers in a settings file, as {name: entry}. ValueError if it cannot be read as such."""
+    """The servers of the user in a settings file, as {name: entry}. ValueError if it cannot be read as such."""
     try:
         text = Path(path).read_text(encoding="utf-8-sig")
         found = json.loads(text or "{}").get("mcpServers", {}) if client == "claude" else tomllib.loads(text).get("mcp_servers", {})

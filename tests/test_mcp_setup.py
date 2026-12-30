@@ -28,7 +28,7 @@ def installed(tmp_path, monkeypatch):
     monkeypatch.setattr(setup.skills, "install", lambda client, folder=None: clients.append(client) or ([], []))
     # No test here asks the Docker of this machine or starts a connection.
     monkeypatch.setattr(setup.live, "folders", lambda: [])
-    monkeypatch.setattr(setup.live, "tools", lambda command, arguments: ["search"])
+    monkeypatch.setattr(setup.live, "tools", lambda command, arguments, server=None: (["search"], ""))
     return clients
 
 
@@ -149,7 +149,7 @@ def test_the_ghidra_server_is_set_up_only_when_asked_for(home, tmp_path, monkeyp
     assert "COMPOSE_PROFILES=''\n" in (home / ".env").read_text()
     setup.configure(home, options(home, ghidra="spt-ghidra-1234", ghidra_image="site/reader:1", ghidra_port=8812))
     text = (home / ".env").read_text()
-    assert (f"SPT_GHIDRA_IMAGE='site/reader:1'\nSPT_GHIDRA_PORT='8812'\nSPT_GHIDRA_LOGIN='spt-ghidra-1234'\n"
+    assert ("SPT_GHIDRA_IMAGE='site/reader:1'\nSPT_GHIDRA_PORT='8812'\nSPT_GHIDRA_LOGIN='spt-ghidra-1234'\n"
             "COMPOSE_PROFILES='ghidra'\n") in text
     seen = []
     monkeypatch.setattr(setup.subprocess, "run",
@@ -526,12 +526,12 @@ def test_a_second_setup_keeps_what_was_added_to_the_codex_entry(home, tmp_path, 
     assert path.read_text() == text
 
 
-@pytest.mark.parametrize("line", ['', 'http_headers = { "Authorization" = "wrong" }', 'bearer_token_env_var = "X"'])
+@pytest.mark.parametrize("line", ['', 'http_headers = { "Authorization" = "wrong" }', 'bearer_token_env_var="X"', '\n[mcp_servers.spt-source.http_headers]\nAuthorization = "x"'])
 def test_an_entry_that_somebody_typed_for_this_very_server_is_repaired(home, tmp_path, monkeypatch, line):
     setup.configure(home, options(home))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     path = tmp_path / "config.toml"
-    path.write_text(f'[mcp_servers.spt-source]\nurl = "{URLS["spt-source"]}"\n{line}\n')
+    path.write_text(f'[mcp_servers.spt-source]\nurl="{URLS["spt-source"]}"\n{line}\n')
     setup.codex(home, URLS)
     assert tomllib.loads(path.read_text())["mcp_servers"]["spt-source"] == program(home) | {"tool_timeout_sec": setup.TIMEOUT}
 
@@ -556,7 +556,7 @@ def test_codex_changes_are_checked_before_they_are_written():
         setup.codex_text(tricky, "spt-source", "http://a", "python", ["b"])
     # A line of ours that was written another way is not found.
     with pytest.raises(ValueError):
-        setup.codex_text(text.replace("command = ", "command="), "spt-source", "http://a", "python", ["b"])
+        setup.codex_text(text.replace("command = ", '"command" = '), "spt-source", "http://a", "python", ["b"])
 
 
 @pytest.mark.parametrize("text", ['mcp_servers = { other = { command = "x" } }\n', "model = \n", 'mcp_servers = "x"\n'])
@@ -638,8 +638,9 @@ def test_codex_settings_with_an_own_entry_are_not_touched(home, tmp_path, monkey
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     path = tmp_path / "config.toml"
     path.write_text(f'{header}\nurl = "http://elsewhere"\n')
-    with pytest.raises(setup.Failure, match="of your own"):
+    with pytest.raises(setup.Failure, match=f"of your own.*SPT's server is at {URLS['spt-source']}.*codex mcp remove spt-source") as said:
         setup.codex(home, URLS)
+    assert ("leads to http://elsewhere" in str(said.value)) == ("headers" not in header and "[x]" not in header)
     assert path.read_text() == f'{header}\nurl = "http://elsewhere"\n'
 
 
@@ -749,12 +750,40 @@ def test_a_setup_without_options_keeps_what_the_last_one_was_told(home, monkeypa
     assert setup.main(["--home", str(home), "--projects", code, "--exports", code, "--documents", code, "--search-port", "8813",
                        "--image", "site/search:1", "--ghidra", "--ghidra-image", "site/reader:1"]) == 0
     first, token = (home / ".env").read_text(), (home / "token").read_text()
-    assert setup.image_before(setup.IMAGE.replace("latest", "1.0.0")) is None   # A newer SPT brings a newer image.
+    for tag, own in (("latest", False), ("1.0.0", False), ("1.0.0-rc.1", False), ("mine", True)):   # A newer SPT brings a newer image.
+        image = setup.IMAGE.replace("latest", tag)
+        assert setup.image_before(image) == (image if own else None)
     assert "SPT_MCP_IMAGE='site/search:1'" in first and "SPT_SEARCH_PORT='8813'" in first and "SPT_GHIDRA_IMAGE='site/reader:1'" in first
     assert setup.main(["--home", str(home)]) == 0
     assert (home / ".env").read_text() == first and (home / "token").read_text() == token
     assert setup.main(["--home", str(home), "--no-ghidra"]) == 0 and "COMPOSE_PROFILES=''" in (home / ".env").read_text()
     assert setup.main(["--home", str(home)]) == 0 and "COMPOSE_PROFILES=''" in (home / ".env").read_text()
+
+
+def test_the_clients_are_set_up_also_when_the_servers_do_not_start(home, tmp_path, monkeypatch, capsys):
+    (tmp_path / ".codex").mkdir()
+    config = tmp_path / ".codex/config.toml"
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+
+    def start(*_):
+        raise setup.Failure("Docker cannot open a folder.")
+
+    monkeypatch.setattr(setup, "start", start)
+    code = str(home.parent / "code")
+    assert setup.main(["--home", str(home), "--projects", code, "--exports", code, "--documents", code]) == 1
+    errors = capsys.readouterr().err
+    assert "Docker cannot open a folder." in errors and "The clients are set up already." in errors
+    assert set(tomllib.loads(config.read_text())["mcp_servers"]) == {"spt-source", "spt-search"}
+    # Only the clients, without Docker and without a change of the servers.
+    config.unlink()
+    monkeypatch.setattr(setup.shutil, "which", lambda name: None)
+    before = {path.name: path.read_text() for path in (home / ".env", home / "token")}
+    assert setup.main(["--home", str(home), "--clients-only"]) == 0 and config.is_file()
+    assert {name: (home / name).read_text() for name in before} == before
+    assert setup.main(["--home", str(tmp_path / "none"), "--clients-only"]) == 1 and not (tmp_path / "none").exists()
+    assert "There is no setup in" in capsys.readouterr().err
 
 
 def test_servers_of_a_setup_with_another_home_are_used_and_get_no_second_token(home, tmp_path, monkeypatch, capsys):
@@ -764,9 +793,12 @@ def test_servers_of_a_setup_with_another_home_are_used_and_get_no_second_token(h
     setup.configure(other, options(home))
     token = (other / "token").read_text()
     monkeypatch.setattr(setup.live, "folders", lambda: [other])
+    monkeypatch.setattr(setup.live, "used", lambda folder: folder.is_symlink())
     usual = tmp_path / ".config/spt-mcp"
     usual.mkdir(parents=True)
     (usual / "token").write_text("of a setup that failed")
+    assert setup.main(["--projects", "/nowhere"]) == 1 and not usual.is_symlink()   # Nothing moves for a setup that cannot work.
+    capsys.readouterr()
     assert setup.main([]) == 0
     said = capsys.readouterr().out
     assert f"Your servers run from {other}" in said

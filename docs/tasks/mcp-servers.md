@@ -38,10 +38,16 @@ The setup:
 
 1. makes a token and keeps it with the settings in `~/.config/spt-mcp`, which
    only you can read. The search index is there too, in `index`;
-2. starts the servers as your own user, with both folders read-only;
-3. adds the servers to Claude Code and Codex, if they are installed, and tries each
-   entry. [How a client connects](#how-a-client-connects) says what the entries do.
-   No client holds the token.
+2. adds the servers to Claude Code and Codex, if they are installed.
+   [How a client connects](#how-a-client-connects) says what the entries do.
+   No client holds the token;
+3. starts the servers as your own user, with both folders read-only;
+4. asks each server a real question through each entry, as the client will. For
+   `spt-ghidra` this needs the Ghidra Server too. The setup names every server that
+   answered, and says what is wrong with the others.
+
+The clients come before the servers, so that they are right even if Docker cannot
+start a server.
 
 The setup says which Claude Code and Codex it set up, and in which settings
 folder. [Several of them, or a wrapper](#several-claude-codes-or-codexes-or-a-wrapper)
@@ -49,9 +55,9 @@ says how to choose others.
 
 Start a new Codex or Claude Code session and ask it to list the repositories and the Ghidra programs.
 With `--no-clients` the setup leaves both clients alone. If a client already
-has an entry of your own with the name of one of these servers, the setup does not change it and
-says so. The servers and the other client are still set up, but the exit status
-is 3. It is 1 when the servers are not set up. What you add to the entries of the setup, such as a timeout, stays, unless
+has an entry of your own with the name of one of these servers that leads elsewhere, such as to an old port, the setup does not
+change it. It says where the entry leads and how to remove it. The servers and the other client are still set up, but the exit status
+is 3. It is also 3 when a server does not answer through an entry, and 1 when the servers are not set up. What you add to the entries of the setup, such as a timeout, stays, unless
 Claude Code refuses it. Then the setup says so and writes the entry without
 your additions.
 
@@ -72,8 +78,17 @@ keeps running, and reads the token and the port from its folder for each one. So
   show up, start a new session.
 
 `python3.12 mcp-servers/status.py` tries the entry of every client that a setup wrote
-to, and of the ones that your shell finds. To repair any of it, run the setup again
-without options. It keeps your settings and the token.
+to, and of the ones that your shell finds. It also names entries that lead an agent
+to a wrong place, such as an old port, or an entry of one project that hides SPT's.
+
+To repair any of it, run the setup again without options. It keeps your settings and
+the token. If the servers run from a setup with another `HOME`, it uses that one, so
+that there is one token. To repair only the clients, without Docker and without a
+restart of the servers:
+
+```bash
+python3.12 mcp-servers/setup.py --clients-only
+```
 
 Docker must start at boot, or nothing comes back after a reboot. Check with
 `systemctl is-enabled docker`. Docker Desktop has its own setting for this and

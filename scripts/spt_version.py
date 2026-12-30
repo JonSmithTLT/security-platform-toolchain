@@ -428,9 +428,8 @@ def setup_command(now):
                          ("--search-port", "SPT_SEARCH_PORT"), ("--ghidra-port", "SPT_GHIDRA_PORT")):
         if now.get(name):
             command += [option, now[name]]
-    image, own = image_of(now, "SPT_MCP_IMAGE", "search")
-    if own:
-        command += ["--image", image]
+    image = image_of(now, "SPT_MCP_IMAGE", "search")[0]
+    command += ["--image", image]   # The setup would keep a second name of the old version's image.
     if now.get("COMPOSE_PROFILES") == "ghidra":
         command += ["--ghidra", "--ghidra-image", image_of(now, "SPT_GHIDRA_IMAGE", "ghidra-reader")[0]]
     # In WSL the clients can be on the Windows side, and the setup prints steps for them.
