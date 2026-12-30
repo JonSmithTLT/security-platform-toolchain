@@ -87,7 +87,7 @@ def unreadable(kit):
 
     try:
         ask("unreadable", "secrets", {"closed", "locked.zip"}, 10)
-        ask("unreadable", "sbom", {"closed"}, 30)
+        ask("unreadable", "sbom", {"closed", "locked.zip"}, 30)
         # The same without the token, and with a list of what to leave out. Then nothing is wrong, and the result still says what is missing.
         (folder / "token.txt").unlink()
         (folder / ".spt-scan-exclude").write_text("# known\nclosed/\nlocked.zip\n")
