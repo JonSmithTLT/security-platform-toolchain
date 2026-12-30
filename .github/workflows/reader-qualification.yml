@@ -132,13 +132,15 @@ jobs:
           DOCKER_CONTEXT: spt-reader-receiver
           PART: ${{ matrix.part == 'server' && 'load' || matrix.part }}
         run: bash .github/ci/qualify-reader.sh receive "$PART"
+      - name: Give the image the name that people use
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: docker tag "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")" registry.internal/security-platform/spt-ghidra-reader:latest
       - name: Run the first run of the image page as it is written
         if: matrix.part == 'tools'
         env:
           DOCKER_CONTEXT: spt-reader-receiver
-        run: |
-          docker tag "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")" registry.internal/security-platform/spt-ghidra-reader:latest
-          python3.12 scripts/check_docs.py --run ghidra-reader
+        run: python3.12 scripts/check_docs.py --run ghidra-reader
       - name: Install the pinned libraries of the checks
         if: matrix.part == 'tools'
         run: |

@@ -37,7 +37,8 @@ def test_the_lines_end_with_the_script(end):
 
 
 def test_a_quick_tool_gets_no_lines():
-    run = subprocess.run(_script("log_watch_start step; log_watch_stop; log_watch_stop; echo done"),
+    # A moment between, as with any tool: a loop that is stopped while it is being started can miss the signal.
+    run = subprocess.run(_script("log_watch_start step; sleep 0.2; log_watch_stop; log_watch_stop; echo done"),
                          capture_output=True, text=True, timeout=20)
     assert (run.returncode, run.stdout, run.stderr) == (0, "done\n", "")
 

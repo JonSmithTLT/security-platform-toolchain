@@ -10,6 +10,7 @@ files are dealt out first. Within a part, a process that is done takes the next 
 import argparse
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,12 +30,26 @@ def share(files, part, parts):
     return [name for number, name in enumerate(ordered) if turn[number % len(turn)] == part - 1]
 
 
-def run(name, scratch):
+def run(name, scratch, end=None, python=sys.executable, **options):
+    """Run one file. After `end` it does not start, and what still runs then is stopped: its code is None."""
     begin = time.monotonic()
-    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--durations=3", "--durations-min=5",
-                           f"--basetemp={scratch}/{re.sub('[^a-z0-9]', '_', name)}", name],
-                          cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    return name, done.returncode, done.stdout, time.monotonic() - begin
+    if end and begin >= end:
+        return name, None, "", 0
+    child = subprocess.Popen([python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--durations=3", "--durations-min=5",
+                              f"--basetemp={scratch}/{re.sub('[^a-z0-9]', '_', name)}", name],
+                             cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **options)
+    try:
+        said, _ = child.communicate(timeout=end and end - begin)
+    except subprocess.TimeoutExpired:
+        # As Ctrl+C, so that the fixtures of the tests end what they started.
+        child.send_signal(signal.SIGINT)
+        try:
+            child.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+        return name, None, "", time.monotonic() - begin
+    return name, child.returncode, said, time.monotonic() - begin
 
 
 def part_of(value):

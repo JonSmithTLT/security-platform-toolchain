@@ -447,6 +447,16 @@ To see nightly results and timings:
 
 ## Reproduce locally
 
+Before each push, commit and run:
+
+```bash
+make check
+```
+
+It takes about two minutes and finds most of what would otherwise turn a check red after 5 to 20. It runs the quick checks of SPT CI and as many tests as fit, first those that name a file you changed. At the end it lists the test files that it left to GitHub, so a pass here is not a full pass. It needs Linux x86-64, CPython 3.12 with venv support and the tools named below. The first run also downloads the pinned packages into `~/.cache/spt-checks`. `python3.12 .github/ci/before_push.py --minutes 5` gives the tests more time.
+
+The rest of this section runs each check by itself.
+
 Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools into a temporary directory and verify each archive before use. The first two commands work independently of Python.
 
 ```bash
