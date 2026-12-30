@@ -8,10 +8,12 @@ import os
 import pty
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import termios
+import threading
 import zipfile
 from pathlib import Path
 
@@ -468,6 +470,8 @@ def maker(tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "argv", ["testing_pack.py", "--output", str(tmp_path / "out"), "--data", *given, *more])
         return testing_pack.main()
 
+    # One at a time, so that a failure stops at a known place. Side by side has tests of its own.
+    monkeypatch.setattr(testing_pack, "AT_ONCE", 1)
     make.calls, make.images, make.broken, make.out = calls, images, broken, tmp_path / "out"
     return make
 
@@ -497,24 +501,107 @@ def test_a_pack_goes_on_after_a_failure_at_any_step(maker, capsys):
         assert {line.split("  ", 1)[1] for line in listed} == files - {"SHA256SUMS"}
 
 
+def test_steps_run_beside_each_other_and_make_the_same_pack(maker, monkeypatch):
+    assert maker() == 0
+    steps, files = set(maker.calls), whole(maker.out / "spt-one")
+    listed = (maker.out / "spt-one/images.tsv").read_text()
+    shutil.rmtree(maker.out)
+    monkeypatch.setattr(testing_pack, "AT_ONCE", 3)
+    assert maker() == 0 and set(maker.calls) == steps and len(maker.calls) == len(steps)
+    assert whole(maker.out / "spt-one") == files
+    assert [line.split("\t")[0] for line in (maker.out / "spt-one/images.tsv").read_text().splitlines()] == \
+        [line.split("\t")[0] for line in listed.splitlines()]
+
+
+@pytest.mark.parametrize("step", ["qa-native", "save-search", "reports", "rebuild"])
+def test_a_failure_beside_other_steps_does_none_of_the_finished_ones_again(maker, monkeypatch, step):
+    monkeypatch.setattr(testing_pack, "AT_ONCE", 3)
+    assert maker() == 0
+    steps = set(maker.calls)
+    shutil.rmtree(maker.out)
+    maker.images.clear()
+    maker.broken.add(step)
+    assert maker() == 1
+    before = set(maker.calls)
+    maker.broken.clear()
+    assert maker() == 0 and [path.name for path in maker.out.iterdir()] == ["spt-one"]
+    assert step in maker.calls and before & set(maker.calls) <= {step} and before | set(maker.calls) == steps
+
+
+def test_after_a_failure_the_others_end_and_no_new_one_starts(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(testing_pack, "AT_ONCE", 2)
+    both, told, ended, say = threading.Barrier(2, timeout=10), threading.Event(), [], testing_pack.say
+    monkeypatch.setattr(testing_pack, "say", lambda text: say(text) or told.set())
+    steps = testing_pack.Steps(tmp_path / "done")
+
+    def fails():
+        both.wait()
+        testing_pack.run("sh", "-c", "echo out; echo err >&2; exit 3")
+
+    def runs():
+        def first():
+            both.wait()
+            assert told.wait(10)
+            testing_pack.run("echo", "still here")
+
+        steps.run("first", first)
+        ended.append("first")
+        steps.run("second", lambda: ended.append("second"))
+
+    with pytest.raises(testing_pack.Problem, match="failed with 3"):
+        testing_pack.side_by_side({"fails": fails, "runs": runs, **{f"later-{number}": lambda: ended.append("later") for number in range(3)}})
+    said = capsys.readouterr().out.splitlines()
+    assert {"fails: out", "fails: err", "runs: still here"} <= set(said) and any("failed with 3" in line for line in said)
+    # What the running step finished is noted, and its next part did not start.
+    assert ended == ["first"] and [path.name for path in (tmp_path / "done").iterdir()] == ["first.json"]
+
+
+def test_ctrl_c_starts_no_other_part(tmp_path):
+    (tmp_path / "it.py").write_text(f"""import sys, time
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+from scripts import testing_pack
+steps = testing_pack.Steps(Path({str(tmp_path)!r}) / "done")
+def parts():
+    for number in range(4):
+        steps.run(f"part-{{number}}", lambda: print("began", flush=True) or time.sleep(1))
+testing_pack.side_by_side({{"parts": parts}})
+""")
+    process = subprocess.Popen([sys.executable, tmp_path / "it.py"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
+    assert process.stdout.readline() == "began\n"
+    process.send_signal(signal.SIGINT)
+    said, _ = process.communicate(timeout=30)
+    assert process.returncode and "began" not in said and "Stopping" in said
+    # The part that ran is kept for the next run.
+    assert [path.name for path in (tmp_path / "done").iterdir()] == ["part-0.json"]
+
+
+def test_what_a_command_answers_stays_apart_from_what_it_says(capfd):
+    line = "import sys; sys.stdout.write('x' * 300_000); sys.stderr.write('log\\n' * 50_000)"
+    assert testing_pack.side_by_side({"one": lambda: testing_pack.output(sys.executable, "-c", line)}) == {"one": "x" * 300_000}
+    said = capfd.readouterr()
+    assert said.out == "one: log\n" * 50_000 and said.err == ""
+
+
 def test_an_image_that_is_gone_is_built_again_with_all_that_is_made_from_it(maker):
-    maker.broken.add("reports")
+    maker.broken.add("save-tools")
     assert maker() == 1
     maker.broken.clear()
     del maker.images["qa-native"]
     assert maker() == 0
-    assert maker.calls == ["qa-native", "tools", "save-tools", "rebuild", "save-rebuild", "host-setup", "save-host-setup",
-                           *(f"save-{name}" for name in testing_pack.IMAGES), "reports"]
+    assert maker.calls == ["qa-native", *(f"save-{name}" for name in testing_pack.IMAGES), "reports",
+                           "rebuild", "save-rebuild", "host-setup", "save-host-setup", "tools", "save-tools"]
 
 
 def test_another_base_builds_every_image_again(maker):
     """Images on two builds of the base would share no layer."""
-    maker.broken.add("reports")
+    maker.broken.add("save-tools")
     assert maker() == 1
     maker.broken.clear()
     del maker.images["compilers"]
     assert maker() == 0
-    built = maker.calls[:maker.calls.index("tools")]
+    built = maker.calls[:maker.calls.index("save-native-rocky8")]
     assert built == ["bases", *(name for name in testing_pack.IMAGES if name not in testing_pack.BASES)]
 
 
@@ -544,9 +631,10 @@ def test_data_that_was_forgotten_can_be_fetched_and_the_run_repeated(maker, tmp_
     data.mkdir(parents=True)
     (data / "grype-db-manifest.json").write_text(json.dumps({"built": testing_pack.datetime.now(testing_pack.timezone.utc).isoformat()}))
     maker.broken.add("reports")
-    assert maker("--data", "grype-db", given=given) == 1 and maker.calls[0] == "save-vulnerability-data"
+    assert maker("--data", "grype-db", given=given) == 1 and "save-vulnerability-data" in maker.calls
+    before = set(maker.calls)
     maker.broken.clear()
-    assert maker("--data", "grype-db", given=given) == 0 and maker.calls == ["reports"]
+    assert maker("--data", "grype-db", given=given) == 0 and before & set(maker.calls) == {"reports"}
     # Newer data does not join the finished parts.
     shutil.rmtree(maker.out)
     maker.broken.add("reports")

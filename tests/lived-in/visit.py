@@ -519,8 +519,9 @@ def later(version, since):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--release", type=Path, required=True)
-    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--build-only", action="store_true", help="only build the images of the machine, before there is a release")
+    parser.add_argument("--release", type=Path)
+    parser.add_argument("--source", type=Path)
     parser.add_argument("--version", help="default: from the name of the release files")
     parser.add_argument("--vm", action="store_true", help="a virtual machine with SELinux and systemd, and the home folder on NFS")
     parser.add_argument("--home", choices=("share", "nfs", "disk"), help="share, the default: a home folder that lets only its user in. nfs needs --vm")
@@ -534,6 +535,11 @@ def main():
     args.home = args.home or ("nfs" if args.vm else "share")
     if (args.home == "nfs") != args.vm and args.home != "disk":
         parser.error("--home nfs and --vm go together")
+    if args.build_only:
+        Machine(args).build()
+        return 0
+    if not (args.release and args.source):
+        parser.error("give --release and --source")
     if not args.version:
         names = [re.match(r"spt-(\d+\.\d+\.\d+(?:-rc\.\d+)?)[.-]", path.name) for path in args.release.iterdir()]
         args.version = next((found[1] for found in names if found), None) or parser.error("give --version")
