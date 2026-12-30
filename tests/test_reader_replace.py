@@ -326,7 +326,7 @@ def test_the_command_makes_an_image_and_keeps_the_old_one(lab):
     code, answer = lab.run()
     assert code == 0 and answer["status"] == "ok" and answer["data"]["image"] == f"{READER}:ghidra-12.1.4"
     assert lab.images == {f"{READER}:latest": "0" * 64, f"{READER}:ghidra-12.1.4": "a" * 64}
-    assert f"docker tag {READER}:latest {READER}:before-{'0' * 12}" in lab.said
+    assert f"replace-ghidra --use {READER}:ghidra-12.1.4" in lab.said and "replace-ghidra --back" in lab.said
 
 
 def test_a_ghidra_that_is_too_old_is_not_offered(lab):
@@ -337,12 +337,30 @@ def test_a_ghidra_that_is_too_old_is_not_offered(lab):
     assert f"{READER}:ghidra-11.4.3" in lab.images
 
 
+@pytest.mark.parametrize(("name", "top", "version"), [("mine.zip", "ghidra_x/", "11.4"), ("mine.zip", "", "9.2.4"), ("mine.tar.gz", "g/", "11.4")])
+def test_a_ghidra_that_says_it_is_too_old_is_refused_before_anything_is_made(lab, name, top, version):
+    whole = package(lab.home / "whole.zip", files(version=version), top)
+    lab.package = lab.home / name
+    if name.endswith("zip"):
+        whole.rename(lab.package)
+    else:
+        with tarfile.open(lab.package, "w:gz") as archive:
+            entry = tarfile.TarInfo(f"{top}Ghidra/application.properties")
+            data = application(version).encode()
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+    before = json.loads((lab.home / "images").read_text())
+    code, answer = lab.run()
+    assert code == 1 and f"Ghidra {version} is too old" in answer["error"]["message"] and "Ghidra 12.0.4" in answer["error"]["message"]
+    assert lab.images == before and not [words for words in map(json.loads, (lab.home / "calls").read_text().splitlines()) if words[0] == "build"]
+
+
 def test_a_second_run_never_reuses_the_name_that_keeps_the_first_image(lab):
     lab.run()
     images = lab.images | {f"{READER}:before-{'0' * 12}": "0" * 64, f"{READER}:latest": "a" * 64}
     (lab.home / "images").write_text(json.dumps(images))
     code, _ = lab.run("--without-plugins")
-    assert code == 0 and f"{READER}:latest {READER}:before-{'a' * 12}" in lab.said
+    assert code == 0
     assert f"It is still there as {'a' * 12}" in lab.said
 
 

@@ -209,7 +209,7 @@ def test_no_overwrite_and_no_root(project, monkeypatch):
     args = runner.parse_args(["debug"])
     prior = project / "job-report.json"
     prior.write_text("previous")
-    with pytest.raises(ValueError, match="fresh empty"):
+    with pytest.raises(ValueError, match="no SPT job made"):
         runner.run(args, project)
     assert prior.read_text() == "previous"
     monkeypatch.setattr(runner.os, "geteuid", lambda: 0)
@@ -226,9 +226,7 @@ def test_wrong_platform(project, monkeypatch):
 
 def test_reject_invalid_options_before_running(monkeypatch):
     monkeypatch.delenv("JOB_ID", raising=False)
-    with pytest.raises(SystemExit, match="2"):
-        runner.parse_args(["debug"])
-    monkeypatch.setenv("JOB_ID", "native")
+    assert runner.parse_args(["debug"]).job_id.startswith("job-")
     for argv in (["debug", "--expect-tests", "0"], ["--", "--list-presets"], [""]):
         with pytest.raises(SystemExit, match="2"):
             runner.parse_args(argv)
@@ -325,12 +323,20 @@ def test_only_two_dashes_select_build_mode(monkeypatch, capsys):
     assert "build -- ./build.sh" in capsys.readouterr().err and len(commands) == 2
 
 
-@pytest.mark.parametrize("argv", [["invoke"], ["cmake", "--build", "out"], ["./build.sh", "release"], []])
+@pytest.mark.parametrize("argv", [["cmake", "--build", "out"], ["./build.sh", "release"], []])
 def test_a_command_without_build_shows_build_mode(monkeypatch, capsys, argv):
     monkeypatch.delenv("JOB_ID", raising=False)
     with pytest.raises(SystemExit, match="2"):
         runner.main(argv)
     assert "build -- COMMAND" in capsys.readouterr().err
+
+
+def test_a_command_that_looks_like_a_preset_says_what_to_put_in_front(project, monkeypatch, tmp_path):
+    monkeypatch.setattr(runner, "_check_rocky8", lambda *_: None)
+    monkeypatch.setattr(runner, "WORKSPACE", tmp_path / "none")
+    assert runner.run(runner.parse_args(["invoke"]), project) == 1
+    report = job_files.report(project / "job-report.json")
+    assert report["error_code"] == "PRESETS_MISSING" and "build -- in front to run 'invoke' as a command" in report["message"]
 
 
 def run_build_mode(project, *command, **kwargs):

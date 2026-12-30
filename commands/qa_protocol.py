@@ -36,6 +36,7 @@ if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
 import job_answers  # noqa: E402
+import job_folder  # noqa: E402
 import qa_protocol_findings  # noqa: E402
 import qa_protocol_hangs  # noqa: E402
 import qa_protocol_memory  # noqa: E402
@@ -1428,9 +1429,7 @@ def _workspace(args: argparse.Namespace) -> Path:
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser, sections = parser_and_settings()
     args = spt_settings.parse(parser, argv, {"run": sections["run"]}, folder=_workspace)
-    args.job_id = os.environ.get("JOB_ID", "").strip()
-    if args.command in ("run", "replay") and not args.job_id:
-        parser.error("set JOB_ID to a unique job identifier")
+    args.job_id = job_folder.job_id()
     return args
 
 
@@ -1727,9 +1726,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
     workspace = (
         args.workspace if args.workspace is not None else Path(os.environ.get("WORKSPACE", "/workspace"))
     ).resolve()
-    if not artifacts_dir.is_dir() or any(artifacts_dir.iterdir()):
-        raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
-
+    job_folder.take(artifacts_dir, qa_tools.say, own=(args.heartbeat_file, args.state_dir), reads=job_folder.read_by(args))
     qa_tools.need_writable(artifacts_dir, args.state_dir)
     logs_dir = artifacts_dir / "logs"
     logs_dir.mkdir(parents=True)

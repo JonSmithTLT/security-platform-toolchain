@@ -54,6 +54,19 @@ Pass an argument to the target with `--target-arg`, once for each: `--target bin
 
 For a real project, compile the target on the build side and pass it with `--package`: see [Compile a fuzz build in your project image](fuzz-build.md). `qa-native` checks the package against its manifest and runs the target with the packaged libraries. In `fuzz-campaign.json`, `package` holds the manifest's SHA-256, and `compiler`, `instrumentation` and `sanitizers` then describe the package's build.
 
+### Run a job again
+
+Give the same command again, with the same output folder. SPT moves the results of the job before to `earlier/1` in
+that folder, the next to `earlier/2` and so on, unchanged, so the newest are always in the same place. This is so for
+`fuzz`, `replay`, `minimize`, `triage-log`, protocol fuzzing and its replays, and for `native-ci` too. SPT refuses the folder, and changes nothing in it,
+when another job still writes there, when it has a file that no SPT job made, or when the new job reads
+from it. The crashes of an older job stay with it, such as in `earlier/1/results/fuzzing/evidence/crashes`, and you can
+replay them from there. On a network drive that cannot lock a
+folder, SPT looks at the job's heartbeat and files instead. That can miss a job on another machine whose last sign is
+more than a minute old, or 10 minutes for a build. Nothing is ever deleted, so remove what you don't need from `earlier/` yourself.
+
+`JOB_ID` is for a program that has to know the run by name. Without it, SPT makes a name with the date and time.
+
 ### Several CPU cores
 
 `fuzz` runs one engine process on each core, and gives one result. `--cores`, or `cores` in [`spt.toml`](settings.md), says how many:
@@ -232,7 +245,7 @@ For a protocol, the columns are the test cases, the cases per second, the failin
 
 | Code in `error` | Meaning |
 | --- | --- |
-| `INVALID_ARGUMENTS`, `JOB_NOT_STARTED` | The options are wrong, or the job could not begin, for example because the output folder is not empty |
+| `INVALID_ARGUMENTS`, `JOB_NOT_STARTED` | The options are wrong, or the job could not begin, for example because another job still writes to the output folder |
 | `NO_INPUTS`, `NO_INPUT_RAN` | A replay had no input, or none of them ran to its end |
 | `LOG_MALFORMED`, `CRASH_NOT_REPRODUCED` | `triage-log` could not use the log, or the input does not crash the program that it was given |
 | `FUZZER_FAILED`, `CRASH_NOT_SAVED` | The engine did not end as it should, or it found a crash and could not save its input |
@@ -253,6 +266,7 @@ While the job runs, `status` is `running`. After that it is `ok`, or `error` wit
 | `progress` | The step in words, and `done`, `total` and `percent` of it. They are null if the job has no end or does not know. Null in the last heartbeat |
 | `timestamp` | When it was written. A running job writes every few seconds. If `state` is `running` and this is over a minute old, the job was probably killed. A larger `--heartbeat-interval` makes this slower |
 | `state` | `starting`, `checking_seeds` or `running`, and at the end the stop reason, `completed`, `cancelled` or `error` |
+| `interval_seconds` | How many seconds can be between two heartbeats while the job runs |
 | `elapsed_seconds`, `planned_seconds` | How far the job is. `planned_seconds` is 0 for a campaign that runs until it is stopped. `planned_runs` or `planned_cases` are there if the job has such a limit. With `--resume`, AFL++ counts the runs of the earlier jobs in `exec_count`. `job_exec_count` has those of this job, which count for `planned_runs` |
 | `exec_count`, `crash_count`, `hang_count` | The counts of `fuzz`. In a resumed AFL++ job, `exec_count` goes on from the earlier jobs |
 | `execs_per_second`, `edges_found`, `corpus_count`, `seconds_since_new_input` | The other columns of its table |
@@ -521,7 +535,7 @@ JOB_ID=app-0007 python3.12 commands/qa_protocol_target.py run \
 With Compose, only the last part changes: `-- docker compose -f compose.yaml up -d app`.
 
 - **What it needs.** Python 3.11 or 3.12, the Docker CLI with an engine on the same host, and this repository at the version of the image. Another version is refused (`TARGET_HANDSHAKE_VERSION`). An image from before this command existed ends the job with `FUZZER_DIED` and exit code 2. Both images must be on the host already. The directory that holds `--artifacts-dir` must exist and be writable, because SPT makes the private directory `ARTIFACTS_DIR.target` beside it. The target must listen at `--port`, on `127.0.0.1` or on all addresses of its container.
-- **Options.** `--artifacts-dir` (an empty directory; SPT makes it with mode `0700` if it does not exist), `--state-dir` (made in the same way for a new campaign; `--resume` needs an existing one), `--workspace` and `--heartbeat-file` are paths of the host. All other options go to `qa_protocol.py run`. Options that name another target are refused (`TARGET_OPTION_CONFLICT`): `--host`, `--port 0`, `--target-script`, `--builtin-benign`, `--allow-non-loopback`. So are `--pcap` and `--require-pcap`, because the fuzzer's container cannot capture packets. The options for the target have defaults that suit a server that starts within seconds:
+- **Options.** `--artifacts-dir` (an empty directory or [one with older results](#run-a-job-again); SPT makes it with mode `0700` if it does not exist), `--state-dir` (made in the same way for a new campaign; `--resume` needs an existing one), `--workspace` and `--heartbeat-file` are paths of the host. All other options go to `qa_protocol.py run`. Options that name another target are refused (`TARGET_OPTION_CONFLICT`): `--host`, `--port 0`, `--target-script`, `--builtin-benign`, `--allow-non-loopback`. So are `--pcap` and `--require-pcap`, because the fuzzer's container cannot capture packets. The options for the target have defaults that suit a server that starts within seconds:
 
   | Option | Default | Meaning |
   |---|---|---|

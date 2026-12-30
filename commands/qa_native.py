@@ -31,6 +31,7 @@ import engine_options  # noqa: E402
 import fuzz_cores  # noqa: E402
 import fuzz_package  # noqa: E402
 import job_answers  # noqa: E402
+import job_folder  # noqa: E402
 import qa_tools  # noqa: E402
 import replay_command  # noqa: E402
 import spt_settings  # noqa: E402
@@ -212,9 +213,7 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser, sections = _parser()
     args = spt_settings.parse(parser, argv, sections, folder=_workspace)
-    args.job_id = os.environ.get("JOB_ID", "").strip()
-    if args.command != "doctor" and not args.job_id:
-        parser.error("set JOB_ID to a unique job identifier")
+    args.job_id = job_folder.job_id()
     return args
 
 
@@ -334,9 +333,8 @@ def _run_job(args: argparse.Namespace) -> int:
     ).resolve()
     workspace = _workspace(args).resolve()
 
-    if not artifacts_dir.is_dir() or any(artifacts_dir.iterdir()):
-        raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
-
+    job_folder.take(artifacts_dir, qa_tools.say, own=(getattr(args, "heartbeat_file", None), getattr(args, "state_dir", None)),
+                    reads=[_resolve_input_path(path, workspace) for path in job_folder.read_by(args)])
     qa_tools.need_writable(artifacts_dir, getattr(args, "state_dir", None))
     logs_dir = artifacts_dir / "logs"
     logs_dir.mkdir(parents=True)

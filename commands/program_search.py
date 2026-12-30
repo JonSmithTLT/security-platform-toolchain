@@ -215,11 +215,15 @@ def opened(result, asked):
         gaps.append(answer.gap("FUNCTION_NOT_EXPORTED", "Nothing of this function was exported but its name. trust says why and what to do."))
     elif doubt and doubt["grade"] == "good" and shows_code:
         gaps.append(answer.gap("C_IN_DOUBT", "The C of this function seems whole, but something speaks against it. trust says what to look out for."))
-    elif doubt and shows_code and doubt["reasons"] != [trust.NO_USES]:
+    elif doubt and shows_code and not set(doubt["reasons"]) <= trust.ALL_CODE:
         code = {"none": "C_MISSING", "unusable": "C_UNUSABLE"}.get(doubt["grade"], "C_PARTIAL")
         gaps.append(answer.gap(code, "The C of this function is missing or can't be relied on in full. trust says why and what to do."))
     elif doubt and CUT & set(doubt["reasons"]):
         gaps.append(answer.gap("RECORD_CUT", "The instructions, calls and strings of this record can stop before the function does. trust says why."))
+    if doubt and trust.NO_TYPES in doubt["reasons"] and (shows_code or asked["field"].startswith("memory")):
+        gaps.append(answer.gap("TYPES_LEFT_OUT", "Ghidra gave C for this function only without its types. Names of fields and types are missing in it. "
+                               "Its reads and writes of memory don't say which struct they belong to, and some can be missing. trust says how to "
+                               "find the names."))
     if doubt and trust.NO_USES in doubt["reasons"] and (shows_code or asked["field"].startswith("memory")):
         gaps.append(answer.gap("MEMORY_USES_MISSING", "The reads and writes of memory of this function could not be found, so none or few are here. "
                                "That does not mean that it has none. trust says what to do."))

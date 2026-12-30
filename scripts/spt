@@ -825,6 +825,10 @@ def main():
     own = program(sys.argv[1]) if sys.argv[1:] else None
     if own:
         os.execv(sys.executable, [sys.executable, "-I", "-B", str(own), *sys.argv[2:]])
+    menu = Path(__file__).resolve().with_name("menu.py")
+    # A script or a pipe gets what `status` says, as before.
+    if not sys.argv[1:] and menu.is_file() and sys.stdin.isatty() and sys.stdout.isatty():
+        os.execv(sys.executable, [sys.executable, "-I", "-B", str(menu)])
     setup = first_run(sys.argv[1:])
     if setup:
         os.execv(setup[0], setup)

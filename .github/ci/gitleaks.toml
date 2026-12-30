@@ -1,5 +1,5 @@
 # The first path is where the test was until December 2026: old commits are scanned too.
-# Only exact values: the intentionally invalid three-line control in the scanner smoke test, one version label, and one made-up argument.
+# Only exact values: the intentionally invalid three-line control in the scanner smoke test, one version label, one made-up argument, and the keys of a menu.
 [extend]
 useDefault = true
 
@@ -24,3 +24,11 @@ condition = "AND"
 paths = ['''^tests/containers/(?:every_tool|qualify_mcp_servers)\.py$''']
 regexTarget = "secret"
 regexes = ['''^s3cret-argument$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "The keys that choose an item in the menu, not a credential"
+condition = "AND"
+paths = ['''^scripts/menu\.py$''']
+regexTarget = "secret"
+regexes = ['''^123456789abcdefg$''']

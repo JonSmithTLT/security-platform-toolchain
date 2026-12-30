@@ -27,7 +27,7 @@ different success conditions. State which one the image provides.
 | Purpose | Convention |
 |---|---|
 | Input | Mount read-only. Check the intended file exists before counting a run as successful. |
-| Job output | Supply a unique, non-sensitive `JOB_ID` and a fresh writable `ARTIFACTS_DIR` (default `/artifacts`). See the [artifact layout](../../common/artifact-layout.md). |
+| Job output | A writable `ARTIFACTS_DIR` (default `/artifacts`), and a non-sensitive `JOB_ID` if a program needs to know the run by name. Ask a person for neither a new name nor a new folder: `commands/job_folder.py` makes the name and moves older results aside. See the [artifact layout](../../common/artifact-layout.md). |
 | Scratch | Use a per-run temporary directory. A restart may discard it. |
 | Persistent state | Declare a dedicated writable mount, its owner, format version, recovery procedure and upgrade path. Keep a working copy until its replacement has been verified. |
 | Logs | Send diagnostics to stderr via [the log helpers](../../common/logging.sh). Choose `LOG_LEVEL` from `debug`, `info`, `warn` and `error`. Keep protocol stdout free of banners and progress. |

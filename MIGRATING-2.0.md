@@ -54,7 +54,12 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `status` there | `success`, `failure` or `error` | `ok` or `partial`, or `error`. A replay whose inputs still crash has `error` null and exit code 1. Failed tests are the error `TESTS_FAILED` |
 | `error_code` there | At the top, and missing for builds | `error.code`, for every job that failed |
 | What such a job could not do | Only in words, or in its other files | Also in `gaps`, each with a code |
-| Wrong options, or an output folder that is not empty | Only a text | Also an answer on standard output, if that is no terminal |
+| `JOB_ID` of fuzzing, replays, builds and tests | Needed | Optional. Without it, the report has a name that SPT made |
+| An output folder with the results of an older one of these jobs | Refused | The older results move to `earlier/1`, the next to `earlier/2`, unchanged. A folder in use, or with other files, is refused as before |
+| `revision` of `open_program`, `read` and `export-verbose` of the reader | Needed | Optional. Without it, the newest one is read, and the answer names it. With an older one the refusal is as before |
+| `spt` without anything after it, in a terminal | The status of the file job components | [The menu](docs/tasks/menu.md). `spt status` shows the status, and a script or a pipe gets it as before |
+| `spt replace-ghidra` with a Ghidra before 12.0 | A new image that doesn't work, exit code 3 | Refused before anything is made, exit code 1 |
+| Wrong options, or an output folder that is refused | Only a text | Also an answer on standard output, if that is no terminal |
 | `heartbeat.json` and `--heartbeat-file` of these jobs | The numbers at the top, and `finished` | The numbers in `data`. `finished` is gone: `status` is `running` until the end. `data.progress` has the step and how far it is |
 | `doctor` of `qa-native` and `qa-protocol` | The facts at the top | In `data` |
 | `qa_protocol_target.py` if the report of the fuzzer cannot be read | Exit code 0 | Exit code 1 and the error `REPORT_UNREADABLE` |
@@ -72,8 +77,8 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `run-secrets`, `run-sbom`, `run-osv-scanner` and `run-image-scanner` with a word after them, such as a mistyped option | It was ignored | Exit code 20 with `INVALID_ARGUMENTS`, and nothing is scanned |
 | The next page of `program_search search` and `evidence` | The question as a word | The question as a word, or as `--query` or `--evidence`, so that `next` can be sent as options |
 | `check_runtime_mounts.py`, `qualify_frontend.py`, `examples/frontend-browser-smoke/run.cjs` and `common/spt_export.py` | `status`, `result`, `error` | The seven keys, and codes in capitals, such as `MISSING_BROWSER` |
-| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 23, `job-output` 10 and `reporting` 7 |
-| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 14, `report-directory` 23, `reporting` 7, and the others 10. `spt update` offers them |
+| `file_jobs.py validate` of a job of 2.0 | | Needs `report-directory` 24, `job-output` 11 and `reporting` 7 |
+| File job components | `report-convert` 4, `report-directory` 11 | `report-convert` 15, `report-directory` 24, `reporting` 7, and the others 11. `spt update` offers them |
 | What a target prints for one input of a `qa-native replay` | Kept whole | The start and the end, up to 20 MB of each output. The gap `OUTPUT_SHORTENED` says so. `--max-output-mb 0` keeps everything |
 | What `spt-source` and `search` read without `commit` | The commit that is checked out | The files as they are now, with uncommitted edits. Give `HEAD` for the commit |
 | `commit` of `search_source`, `trace_source` and `source_history` | A full commit ID | Also a branch, a tag or a short ID. `search` has it too |
@@ -88,6 +93,7 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | Where SPT keeps your files | `~/spt-exports`, `~/spt-documents`, `~/spt-try`, `~/grype-db`, `~/spt-pack/vulnerability-data` and `~/.config/spt-mcp` | One folder, `spt-data`, in the place that you name. Folders that you have stay where they are. It gets links to those in the same place, and to the exports and documents that the servers read. [What is in it](docs/images/README.md#where-your-files-go) |
 | Ghidra export: a function that uses a pointer to a bit field of a union | `memory` is `complete` without any use, which is wrong | All of its uses, and `decompiled.way` is [`whole_union_fields`](docs/tasks/ghidra-verbose-export.md#functions-without-usable-c). Export the program again. For an older export, `check-export`, search and the agent tools say `no_memory_uses` for such a function |
 | Ghidra export: a function whose C came only without Ghidra's syntax tree, for example a very large one | `memory.status` is `complete` | `no_syntax_tree` |
+| Ghidra export: a function whose C Ghidra gave only without its types | The check calls the C whole. Only `decompiled.way` says `no_types` | `check-export`, search and the agent tools say `no_types`: names of fields and types are missing in the C, its memory uses don't name their struct, and some can be missing. [Also for an older export](docs/tasks/ghidra-verbose-export.md#functions-without-usable-c) |
 | Temporary files of a Ghidra export in a container without a `/tmp` of its own | In Docker's storage | Beside `--output` if there is room, and deleted at the end |
 | Files of an export | JSON | The same, and also `export.sqlite` with its checksum. `--no-sqlite` leaves them out |
 

@@ -72,7 +72,8 @@ class Server(Lab):
     def list_project_files(self, folder):
         return {"project_name": self.project, "current_folder": folder, "files": [
             {"path": f"{folder.rstrip('/')}/{name}", "content_type": "Program", "is_versioned": True, "is_checked_out": False,
-             "is_checked_out_exclusive": False, "version": 4, "latest_version": self.newer.get(f"{folder}/{name}", 4)}
+             "is_checked_out_exclusive": False, "version": self.newer.get(f"{folder}/{name}", 4),
+             "latest_version": self.newer.get(f"{folder}/{name}", 4)}
             for name in "abcdefghijkl" if f"{folder}/{name}" not in self.deleted]}
 
     def open_program(self, path, auto_analyze):
@@ -499,6 +500,23 @@ def test_a_wrong_revision_disturbs_nobody():
             wrong = await room.ask("b", "open_program", repository="Weather", program_path=path, revision=3)
             assert wrong["error"]["code"] == "REVISION_MISMATCH" and wrong["error"]["session"] == "open"
         assert (await room.ask("a", "find_sample", **following))["status"] == "ok" and len(room.labs) == 1
+    running(work)
+
+
+def test_a_program_opens_without_a_revision_as_the_newest():
+    async def work(room):
+        first = await room.ask("a", "open_program", repository="Weather", program_path="/v1/a")
+        assert first["records"][0]["revision"] == first["source"]["revision"] == 4
+        # The same program for everybody, with a revision or without.
+        assert await room.open("b", "/v1/a") == first["records"][0]["program_id"]
+        room.labs[0].newer["/v1/a"] = 5
+        assert code(await room.find("a", first["records"][0]["program_id"])) == "REVISION_MISMATCH"
+        # With a revision it stays as it was: this client closes its program first. Without one, the newest takes its place.
+        assert code(await room.ask("a", "open_program", repository="Weather", program_path="/v1/a", revision=5)) == "DUPLICATE_NAME"
+        again = await room.ask("a", "open_program", repository="Weather", program_path="/v1/a")
+        assert again["error"] is None, again
+        assert again["records"][0]["revision"] == 5 and (await room.find("a", again["records"][0]["program_id"]))["status"] == "ok"
+        assert [row["revision"] for row in (await room.ask("a", "programs"))["records"]] == [5]
     running(work)
 
 

@@ -11,6 +11,7 @@ on:
       - commands/answer.py
       - commands/cores.py
       - commands/job_answers.py
+      - commands/job_folder.py
       - commands/native_ci.py
       - commands/native_tools.py
       - commands/spt_settings.py

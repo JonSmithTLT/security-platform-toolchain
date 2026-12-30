@@ -21,6 +21,7 @@ if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
 import job_answers  # noqa: E402
+import job_folder  # noqa: E402
 import native_screen  # noqa: E402
 import native_tools  # noqa: E402
 import spt_settings  # noqa: E402
@@ -168,7 +169,7 @@ def parse_args(argv):
     else:
         parser = job_answers.Parser(
             description="Build and test a clean, read-only /workspace with Ninja on Rocky 8.",
-            epilog="Set JOB_ID and mount a fresh writable /artifacts. Example: debug --expect-tests 2. "
+            epilog="Mount a writable /artifacts for the results. Example: debug --expect-tests 2. "
                    "To run your own build script in a mounted project instead: build -- ./build.sh",
             allow_abbrev=False,
         )
@@ -194,10 +195,7 @@ def parse_args(argv):
 
     if getattr(args, "analysis_timeout", 0) < 0:
         parser.error("--analysis-timeout must be 0 (no limit) or more")
-    args.job_id = os.environ.get("JOB_ID", "").strip()
-    if not args.job_id:
-        hint = f", or put build -- in front to run {tokens[0]!r} as a command" if args.mode == "preset" else ""
-        parser.error(f"set JOB_ID to a unique job identifier{hint}")
+    args.job_id = job_folder.job_id()
     return args
 
 
@@ -276,7 +274,7 @@ def execute_preset(args, raw, log, report, result, says):
     _check_rocky8(report, raw)
     meta = report["metadata"]
     if not (WORKSPACE / "CMakePresets.json").is_file():
-        raise JobError("PRESETS_MISSING", "mount a project with CMakePresets.json at /workspace")
+        raise JobError("PRESETS_MISSING", f"mount a project with CMakePresets.json at /workspace, or put build -- in front to run {args.preset!r} as a command")
     xml = raw / "ctest.xml"
     with tempfile.TemporaryDirectory(prefix="native-") as scratch:
         source = Path(scratch) / "src"
@@ -326,6 +324,9 @@ def execute_preset(args, raw, log, report, result, says):
                     raise JobError("TEST_COUNT_WRONG", f"expected {args.expect_tests} tests, ran {counts['executed']}")
             if code:
                 report.update(status="failure", error_code=ERRORS[stage], message=f"{stage} failed, see logs/native-ci.log")
+                if stage == "configure" and "No such preset" in Path(log.name).read_text(encoding="utf-8", errors="replace"):
+                    report["message"] = (f"the project has no preset {args.preset!r}. To run a command, put build -- in front of it. "
+                                         "The log has CMake's own message: logs/native-ci.log")
                 return
             if stage == "configure":
                 build_dir = find_ninja_build_dir(source)
@@ -479,8 +480,7 @@ def write_json(path, data):
 def run(args, output):
     if os.geteuid() == 0:
         raise ValueError("use a non-root identity")
-    if not output.is_dir() or any(output.iterdir()):
-        raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
+    job_folder.take(output, reads=job_folder.read_by(args))
     logs = output / "logs"
     args.began = True
     logs.mkdir()

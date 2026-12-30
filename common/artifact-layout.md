@@ -26,10 +26,14 @@ $ARTIFACTS_DIR/                         # e.g. /artifacts  (Docker volume)
 ├── logs/
 │   └── <tool-name>.log                # Human-readable run log
 │
-└── sbom/
-    └── sbom.<format>                   # e.g. sbom.cyclonedx.json, sbom.spdx.json
+├── sbom/
+│   └── sbom.<format>                   # e.g. sbom.cyclonedx.json, sbom.spdx.json
+│
+└── earlier/
+    └── <number>/                       # The results of an older job in the same folder, unchanged. 1 is the oldest
 ```
 
+Fuzzing, protocol fuzzing, replays, builds and tests move older results to `earlier/`. It is not in the new `manifest.json`.
 A job writes only the files that it has something for. The scans write no `manifest.json`, and the secret scan no
 `tool-result.json`.
 

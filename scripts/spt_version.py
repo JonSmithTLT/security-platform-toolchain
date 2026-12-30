@@ -764,6 +764,9 @@ def commit(now, active, previous):
     save(now)
     reached("saved")
     (DATA / "pending.json").unlink(missing_ok=True)
+    if (ITEMS["spt"] / "scripts/menu.py").is_file():
+        with contextlib.suppress(OSError):   # Only a shorter way to type it.
+            launcher(ITEMS["spt"])
 
 
 def as_it_is(version, found, now):
@@ -899,6 +902,21 @@ def install():
 
 
 # The commands
+
+def launcher(folder):
+    """Put `spt` into ~/.local/bin, so that it works from any folder. Return its path, or None when another program has the name."""
+    path, mark = COMMAND.with_name("spt"), "# Starts SPT from any folder. The setup of SPT wrote this."
+    if os.path.lexists(path) and mark not in (path.read_text(errors="replace") if path.is_file() else ""):
+        return None
+    program = shlex.quote(str(folder / "scripts/spt"))
+    write(path, f"""#!/bin/sh
+{mark}
+[ -f {program} ] || {{ echo "SPT is not in" {shlex.quote(str(folder))} "any more. Run scripts/spt init in its new folder." >&2; exit 1; }}
+exec python3.12 -I -B {program} "$@"
+""")
+    path.chmod(0o755)
+    return path
+
 
 def unfinished():
     if left := pending():

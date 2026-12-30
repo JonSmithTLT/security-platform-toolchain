@@ -68,7 +68,7 @@ PORT = 8000
 SHARED = (" This server keeps running and is shared, but only you use and close your programs. After STARTING or BUSY, "
           "wait some seconds and make the same call again. After STILL_WORKING, make the same call again at once: it goes on "
           "and answers when it is done, but it can be ended if you do not ask again for 10 minutes. server_status says what the server is doing. After REVISION_MISMATCH or PATH_NOT_FOUND, somebody saved a newer "
-          "revision or moved the program, or the path is wrong: close it, and open what browse shows. After UNKNOWN_PROGRAM or CURSOR_STALE, open the program "
+          "revision or moved the program, or the path is wrong: close it, and open it without a revision. After UNKNOWN_PROGRAM or CURSOR_STALE, open the program "
           "again or ask again without the cursor.")
 
 
@@ -538,8 +538,14 @@ class Shared:
             return self._failed(tool, "INCONSISTENT_RESULT", reason="validation_failed")
 
     async def _open(self, reader, client, selection):
+        known = "revision" in selection
+        if not known:
+            selection = {**selection, "revision": (await self._done(reader.available(selection)))["revision"]}
         handle, path = self._handle(selection), selection["program_path"]
-        others, oldest = [other for known, other in client.programs.items() if known != handle], None
+        # The revision that this client had is not the newest any more, so no question about it can be answered.
+        old = [had for had, other in client.programs.items() if had != handle and not known
+               and (other["repository"], other["program_path"]) == (selection["repository"], path)]
+        others, oldest = [other for had, other in client.programs.items() if had != handle and had not in old], None
         if handle not in client.programs:
             if CLIENT.get() is None and len(others) >= research.PROGRAMS:
                 # Nobody can say whose programs these are, so the oldest one makes room.
@@ -549,10 +555,12 @@ class Shared:
                     "DUPLICATE_NAME")
             require(len(others) < research.PROGRAMS, "PROGRAM_LIMIT")
         # Also when Ghidra still has it open for somebody.
-        await self._done(reader.available(selection))
+        if known:
+            await self._done(reader.available(selection))
         self.answered = time.monotonic()
         await self._bring(reader, {handle: selection}, [handle])
-        client.programs.pop(oldest, None)
+        for gone in (oldest, *old):
+            client.programs.pop(gone, None)
         program = client.programs[handle] = reader.opened[handle]
         return response("open_program", [program], source=reader.place.source(program))
 
@@ -607,6 +615,7 @@ class Shared:
         result = await work
         if result["status"] == "error":
             raise _Refused(result["error"])
+        return result
 
 
 @asynccontextmanager

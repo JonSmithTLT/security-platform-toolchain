@@ -192,6 +192,18 @@ def test_page_offset_echo_is_distinct_from_the_next_request():
     asyncio.run(exercise())
 
 
+def test_a_program_opens_without_a_revision_as_the_newest():
+    async def exercise():
+        async with Reader(Station(), server="example") as reader:
+            await reader.dispatch("close_program", {"program_id": await open_saved(reader, FIRST)})
+            asked = {key: value for key, value in selector(FIRST).items() if key != "revision"}
+            newest = await reader.dispatch("open_program", asked)
+            assert newest["status"] == "ok" and newest["source"] == {"server": "example", **selector(FIRST)}
+            assert newest["records"][0]["revision"] == selector(FIRST)["revision"]
+
+    asyncio.run(exercise())
+
+
 def test_revision_change_still_closes_both_without_saving():
     class Changed(Station):
         closed = []

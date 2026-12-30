@@ -12,17 +12,19 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import tarfile
 import threading
 import uuid
+import zipfile
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands"), str(ROOT / "mcp-servers")]
+sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands"), str(ROOT / "mcp-servers"), str(ROOT / "scripts")]
 import answer  # noqa: E402
 import ghidra_login  # noqa: E402
 import terminal_ui as ui  # noqa: E402
@@ -32,6 +34,8 @@ USED = f"{READER}:latest"      # what all SPT commands start
 RECIPE = ROOT / "images/ghidra-reader/Dockerfile.replace"
 PYTHON = "/opt/reader/bin/python"
 SCHEMA = "spt.ghidra-replacement/1"
+BEFORE = Path.home() / ".config/spt/ghidra-before.json"
+COMMAND = f"{'spt' if shutil.which('spt') else ROOT / 'scripts/spt'} replace-ghidra"
 SAID = re.compile(r"SPT: (.*)")
 
 
@@ -48,14 +52,18 @@ def docker(*command, **options):
     return subprocess.run(["docker", *command], capture_output=True, text=True, **options)
 
 
-def stop(*_):
-    raise KeyboardInterrupt
-
-
 def deaf():
     """From here on only clean up. A second Ctrl-C must not leave an image of 4 GB behind."""
-    for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+    signal.signal(signal.SIGHUP, ui.closed)
+    for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, signal.SIG_IGN)
+
+
+def stop(number, _):
+    deaf()   # Another one can come at once: the terminal and the menu can both send it.
+    if number == signal.SIGHUP:
+        ui.closed()
+    raise KeyboardInterrupt
 
 
 def containers(image):
@@ -91,6 +99,25 @@ def check(image, package):
         raise Problem(f"{image} is from before this command. Load the image of this SPT version.")
     if done.returncode:
         raise Problem(f"Docker cannot run {image}:\n{last(done.stderr)}")
+
+
+def version_in(package):
+    """The version that a package says it has, or None when it does not say. This needs no image."""
+    name = re.compile(r"(?:.*[/\\])?Ghidra[/\\]application\.properties")
+    try:
+        if package.is_dir():
+            text = next(path for path in (package / "Ghidra/application.properties", *package.glob("*/Ghidra/application.properties"))
+                        if path.is_file()).read_bytes()
+        elif zipfile.is_zipfile(package):
+            with zipfile.ZipFile(package) as archive:
+                text = archive.read(next(entry for entry in archive.namelist() if name.fullmatch(entry)))
+        else:
+            with tarfile.open(package) as archive:
+                text = archive.extractfile(next(entry for entry in archive if name.fullmatch(entry.name))).read()
+    except (StopIteration, OSError, ValueError, tarfile.TarError, zipfile.BadZipFile, NotImplementedError, RuntimeError, AttributeError):
+        return None   # The build says what is wrong with it.
+    found = re.search(rb"^application\.version=(\d+[\w.-]*)", text, re.MULTILINE)
+    return found and found[1].decode()
 
 
 class Counted:
@@ -315,6 +342,14 @@ def number(image):
     return done.stdout.strip().rpartition(":")[2][:12] if done.returncode == 0 else None
 
 
+def check_age(package):
+    """Refuse a Ghidra that cannot work before anything is made."""
+    ghidra = version_in(package)
+    if ghidra and too_old(ghidra):
+        raise Problem(f"Don't use this one. Ghidra {ghidra} is too old for this SPT, which can't analyze or export with it. Nothing has "
+                      "changed.\nTake the zip of Ghidra 12.0.4 instead. It also connects to a Ghidra Server from 9.0 on.")
+
+
 def advise(name, ghidra):
     if too_old(ghidra):
         print()
@@ -322,28 +357,164 @@ def advise(name, ghidra):
                        "Take the zip of Ghidra 12.0.4 instead. It also connects to a Ghidra Server from 9.0 on.\n"
                        f"To remove the new image:\n    docker image rm {name}")
         return
-    # Named after its content, so that a second replacement cannot take the name of the first image away.
-    now = number(USED)
-    before = f"{READER}:before-{now}"
     print()
-    ui.note("dim", "Nothing uses the new image yet. To make it the one that all SPT commands use:\n"
-                   + (f"    docker tag {USED} {before}\n" if now else "") + f"    docker tag {name} {USED}\n"
-                   + (f"To go back:\n    docker tag {before} {USED}\n" if now else "")
-                   + "If you gave the images a second name, spt images brings it along.\n"
-                   + "Then the always-running servers take it when you run your mcp-servers/setup.py command again.")
+    ui.note("dim", f"Nothing uses the new image yet. To make it the one that all SPT commands and servers use:\n    {COMMAND} --use {name}\n"
+                   f"To go back after that:\n    {COMMAND} --back")
+
+
+# Taking a new image into use, and going back
+
+def before():
+    """The image that was in use before this one, as {"image": ..., "ghidra": ...}, or None."""
+    try:
+        found = json.loads(BEFORE.read_text(encoding="utf-8"))
+        return found if number(found["image"]) and number(found["image"]) != number(USED) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def ghidra_in(image):
+    """The version of the Ghidra in an image."""
+    done = docker("run", "--rm", "--pull=never", "--network=none", "--entrypoint", "sed", image, "-n", "s/^application.version=//p",
+                  "/opt/ghidra/Ghidra/application.properties")
+    return done.stdout.strip() or "of an unknown version"
+
+
+def served():
+    """The image that spt-ghidra is set up with, or None without that server."""
+    import check_up
+    home = check_up.first_run.servers_home()
+    values = check_up.settings(home) if (home / ".env").is_file() else {}
+    return values.get("SPT_GHIDRA_IMAGE") if "ghidra" in values.get("COMPOSE_PROFILES", "") else None
+
+
+def lead(image, server=USED):
+    """Let all SPT commands use an image, and then the always-running server. Return what is wrong with its answer, or None."""
+    import check_up  # It needs the whole repository, which building an image does not.
+    if docker("tag", image, USED).returncode:
+        raise Problem(f"Docker could not name the image {USED}")
+    check_up.spt_version.follow_quietly()
+    home = check_up.first_run.servers_home()
+    if not (home / ".env").is_file() or "ghidra" not in check_up.settings(home).get("COMPOSE_PROFILES", ""):
+        return None
+    try:
+        said = check_up.run_setup(home, "--no-clients", "--ghidra-image", server, name="Restart spt-ghidra")
+        check_up.settled(home)
+    except check_up.Failed as exc:
+        raise Problem(f"spt-ghidra did not start with it.\n{exc}") from None
+    # The setup leaves a container that it cannot replace, and that one would answer below.
+    runs = check_up.containers(home).get("spt-ghidra")
+    if runs and runs[1] != check_up.first_run.image_id(server):
+        raise Problem(f"spt-ghidra still runs with the image of before.\n{said or ''}".rstrip())
+    with ui.Progress("Ask spt-ghidra") as work:
+        problem = check_up.question(home, "spt-ghidra")
+    work.result(not problem or problem[0] == "STARTING", problem[0] if problem else "")
+    return None if not problem or problem[0] == "STARTING" else f"{problem[1]} ({problem[0]})"
+
+
+def works_now():
+    """Whether spt-ghidra gives right answers with the image of now."""
+    import check_up
+    home = check_up.first_run.servers_home()
+    return (home / ".env").is_file() and "ghidra" in check_up.settings(home).get("COMPOSE_PROFILES", "") and not check_up.question(home, "spt-ghidra")
+
+
+def use(image, former=None):
+    """Take an image into use. The one of before keeps a name, and comes back when this does not work or is stopped.
+    `former` is what before() says, on the way back."""
+    now = number(USED)
+    if not number(image):
+        raise Problem(f"There is no image {image} on this machine.")
+    ghidra = ghidra_in(image)
+    found = re.match(r"(\d+)", ghidra)
+    if not former and (not found or int(found[1]) < 12):
+        raise Problem(f"{image} has Ghidra {ghidra}, so SPT cannot use it." if found else f"{image} has no Ghidra that SPT knows, so it stays unused.")
+    if now == number(image):
+        ui.note("good", f"SPT uses Ghidra {ghidra} already")
+        return
+    was, kept, noted = None, None, BEFORE.read_bytes() if BEFORE.is_file() else None
+    if now:
+        # Named after its content, so that a second replacement cannot take the name of the first image away.
+        was, kept = ghidra_in(USED), f"{READER}:before-{now}"
+        if docker("tag", USED, kept).returncode:
+            raise Problem(f"Docker could not name the image {kept}")
+    # A person can have chosen an image of their own for the server.
+    worked, own = works_now(), served()
+    try:
+        problem = lead(image, (former or {}).get("server") or USED)
+        if problem and worked:
+            raise Problem(f"spt-ghidra answered before, and does not with Ghidra {ghidra}: {problem}")
+        if kept:
+            BEFORE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            BEFORE.write_text(json.dumps({"image": kept, "ghidra": was} | ({"server": own} if own not in (None, "none", USED) else {})) + "\n", encoding="utf-8")
+    except BaseException as exc:
+        deaf()
+        ended = ""
+        if kept:
+            print()
+            ui.note("warn", f"Going back to Ghidra {was}")
+            try:
+                wrong = lead(kept, own or USED)
+            except Problem as problem:
+                wrong = str(problem)
+            ended = f"SPT uses Ghidra {was} as before."
+            if number(USED) != now:
+                ended = f"Ghidra {was} is NOT back: {wrong}\nTo try again:\n    {COMMAND} --use {kept}"
+            elif wrong and worked:
+                ended += f" But spt-ghidra does not answer: {wrong}\nTo repair it, use \"Is everything OK?\" in the menu of spt."
+        if noted is not None:
+            BEFORE.write_bytes(noted)
+        elif BEFORE.is_file():
+            BEFORE.unlink()
+        if isinstance(exc, KeyboardInterrupt):
+            if ended:
+                ui.note("warn" if "NOT back" in ended or "But" in ended else "good", ended)
+            raise
+        raise Problem(f"{exc}\n{ended}".rstrip()) from None
+    print()
+    ui.note("good", f"SPT uses Ghidra {ghidra} now: new exports, and the always-running server if you have it")
+    if problem:
+        ui.note("warn", f"spt-ghidra still gives no answer, as before: {problem}")
+    if was:
+        ui.note("dim", f"Ghidra {was} stays here. An unfinished export goes on only with the Ghidra that began it.\n"
+                       f"To go back, use the menu of spt, or:\n    {COMMAND} --back")
+
+
+def offer(name, ghidra, good):
+    """The last step, for a person: use it or not."""
+    print()
+    ui.forget_typed()
+    try:
+        typed = input(f"  {ui.paint(ui.sign('point'), 'accent', 'bold')} " + (
+            f"Use Ghidra {ghidra} from now on? Nothing has changed yet. [Y/n]: " if good else
+            f"Not everything works with it. Use Ghidra {ghidra} anyway? [y/N]: ")).strip().lower()
+    except EOFError:
+        typed = "n"
+    if typed in ("y", "yes") or good and not typed:
+        use(name)
+    else:
+        ui.note("dim", f"Nothing has changed. The new image stays here as {name}. To use it later:\n    {COMMAND} --use {name}\n"
+                       f"To remove it:\n    docker image rm {name}")
 
 
 def main():
     parser = answer.parser(prog="spt replace-ghidra", description=__doc__.split("\n\n")[0],
                            epilog="Exit code 0: everything works. 3: the image is there, but a part of it does not "
                                   "work or it cannot sign in to your Ghidra Server. 1: there is no new image. 130: you stopped it.")
-    parser.add_argument("package", type=Path, help="zip or tar of Ghidra, or its unpacked folder")
+    parser.add_argument("package", type=Path, nargs="?", help="zip or tar of Ghidra, or its unpacked folder")
     parser.add_argument("--image", default=USED, help="SPT image to start from (default: %(default)s)")
     parser.add_argument("--without-plugins", action="store_true", help="leave out plugins that were added to the package")
     parser.add_argument("--without-server", action="store_true",
                         help="do not sign in to your Ghidra Server with the login that SPT keeps")
     parser.add_argument("--json", action="store_true", help="print the result as JSON, and the progress on stderr")
+    parser.add_argument("--use", metavar="IMAGE", help="let all SPT commands and servers use an image that this command made. In a "
+                        "terminal, the command asks for that itself")
+    parser.add_argument("--back", action="store_true", help="use the image from before the last change again")
     args = parser.parse_args()
+    if sum((args.package is not None, args.use is not None, args.back)) != 1:
+        parser.error("give a package, or --use IMAGE, or --back")
+    if args.json and not args.package:
+        parser.error("--json goes only with a package")
     out = sys.stdout
     if args.json:
         sys.stdout = sys.stderr
@@ -353,8 +524,14 @@ def main():
         if signal.getsignal(signum) is not signal.SIG_IGN:
             signal.signal(signum, stop)
     try:
+        if args.use or args.back:
+            if args.back and not before():
+                raise Problem("There is no image from before, so there is nothing to go back to.")
+            use(args.use) if args.use else use(before()["image"], before())
+            return 0
         package = args.package.expanduser()
         check(args.image, package)
+        check_age(package)
         ui.heading(f"Putting {package.name} into the SPT image")
         built, result, tried = make(args.image, package, args.without_plugins, temporary)
         why_without = "as you asked"
@@ -380,7 +557,10 @@ def main():
         show(result, tried, why_without, server, args.without_server)
         if earlier and earlier != number(name):
             ui.note("dim", f"An earlier image had this name. It is still there as {earlier}.")
-        advise(name, result["ghidra"])
+        if args.image == USED and not args.json and sys.stdin.isatty() and sys.stdout.isatty() and not too_old(result["ghidra"]):
+            offer(name, result["ghidra"], good)
+        else:
+            advise(name, result["ghidra"])
         if args.json:
             gaps = [answer.gap("PART_DOES_NOT_WORK", f"{part['text']}: {part['problem']}", at=[part["part"]])
                     for part in tried["parts"] if not part["works"]]
@@ -396,8 +576,8 @@ def main():
             exc = ("Docker has no free disk space. This needs about 6 GB. Earlier builds, also ones that failed, can hold space. "
                    "See how much with\n    docker system df\nand free it with\n    docker builder prune")
         print()
-        ui.note("bad", f"{exc}\n" + (f"The new image is there: {name}" if name else "No new image was made.")
-                + " The one you have is as it was.")
+        ui.note("bad", str(exc) + ("" if not args.package or str(exc).startswith("Don't") else "\n" + (
+            f"The new image is there: {name}" if name else "No new image was made.") + " The one you have is as it was."))
         if args.json:
             print(json.dumps(answer.failed(SCHEMA, "NOT_REPLACED", str(exc))), file=out)
         return 1

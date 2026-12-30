@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import job_answers
+import job_folder
 
 MAX_ECHO_BYTES = 256 * 1024
 MAX_STDOUT_BYTES = 64 * 1024
@@ -529,9 +530,8 @@ def write_json(path: Path, data: Any, *, exclusive: bool = True) -> None:
 def need_writable(*folders: Path | None) -> None:
     """Refuse a job before it starts when its user cannot write where the results go."""
     for folder in folders:
-        if folder is not None and folder.is_dir() and not os.access(folder, os.W_OK | os.X_OK):
-            raise ValueError(f"user {os.getuid()} cannot write to {folder}. Run the container as the owner of that folder, with --user. "
-                             "If you may write there through a group, add --group-add with the number of the group")
+        if folder is not None and folder.is_dir():
+            job_folder.writable(folder)
 
 
 def write_json_atomic(path: Path, data: Any) -> None:
@@ -935,7 +935,7 @@ class HeartbeatWriter:
             if self.progress.live and state == self.written_state == "running" and now - self.written_at < self.interval and not fields.get("saving"):
                 return
             self.written_at, self.written_state = now, state
-        payload = job_answers.beat({"timestamp": utc_now(), **self.base, **fields})
+        payload = job_answers.beat({"timestamp": utc_now(), **self.base, "interval_seconds": self.interval or 5, **fields})
         # A job can have asked for its lines in a file of the same name. That file stays as it was asked for.
         if self.latest is not None and (self.path is None or os.path.realpath(self.path) != os.path.realpath(self.latest)):
             try:
