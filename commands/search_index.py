@@ -1380,10 +1380,14 @@ def _by_name(db, text, where, values):
                 (exact, exact, *values, MAX_NAMES + 1)):
             found.setdefault(number, "address")
     if len(text) >= 3 and _value(text) is None:
+        # Beside versions of a repository, what may be shown depends on the file, which the index of names does not have. The one of facts has it.
+        source, shown = "record r", ""
+        if db.execute("SELECT 1 FROM temp.sqlite_master WHERE name = 'facts'").fetchone():
+            source, shown = "main.record r INDEXED BY record_name", " AND EXISTS (SELECT 1 FROM facts f WHERE f.id = r.id)"
         _deadline(db, NAMES_SECONDS)
         try:
             for number, in db.execute(
-                    f"SELECT r.id FROM record r WHERE instr(r.folded, ?){beside} "
+                    f"SELECT r.id FROM {source} WHERE instr(r.folded, ?){beside}{shown} "
                     f"ORDER BY {order}, instr(r.folded, ?) > 1, length(r.folded), r.folded, r.id LIMIT ?",
                     (text.lower(), *values, text.lower(), MAX_NAMES + 1)).fetchall():
                 found.setdefault(number, "name")

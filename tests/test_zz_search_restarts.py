@@ -633,20 +633,25 @@ def test_a_program_that_became_whole_meanwhile_is_not_dropped(tmp_path, monkeypa
     assert len(search_index.collections(index)) == 1
 
 
-def test_a_name_in_one_program_is_looked_for_in_the_index_of_names(tmp_path, monkeypatch):
+@pytest.mark.parametrize("version", [False, True])
+def test_a_name_in_one_program_is_looked_for_in_the_index_of_names(tmp_path, monkeypatch, version):
     """An index of a program would have it read every record of that program."""
     index, asked = tmp_path / "index.sqlite", []
     search_index.add(index, export(tmp_path / "one", [pump(number) for number in range(20)]))
+    if version:
+        with sqlite3.connect(index) as db:
+            db.execute("INSERT INTO program (name, type, created, manifest, details) VALUES ('code@b', 'version', '', 'b', '{}')")
     real = search_index._by_name
 
     def traced(db, *rest):
-        db.set_trace_callback(lambda statement: asked.append(statement) if "FROM record r WHERE" in statement else None)
+        found = []
+        db.set_trace_callback(lambda statement: found.append(statement) if " ORDER BY " in statement else None)
         try:
             return real(db, *rest)
         finally:
             db.set_trace_callback(None)
+            asked.extend(" ".join(row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {statement}")) for statement in found)
     monkeypatch.setattr(search_index, "_by_name", traced)
-    assert search_index.search(index, "pump_0003", collection=PROGRAM, kind="function")["hits"]
-    with sqlite3.connect(index) as db:
-        plans = [" ".join(row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {statement}")) for statement in asked]
+    assert [hit["name"] for hit in search_index.search(index, "mp_0003", collection=PROGRAM, kind="function")["hits"]] == ["pump_0003"]
+    plans = asked
     assert len(plans) == 3 and "record_name" in plans[0] and "record_address" in plans[1] and "COVERING INDEX record_name" in plans[2], plans

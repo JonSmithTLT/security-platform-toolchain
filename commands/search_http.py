@@ -286,7 +286,9 @@ class Service:
         lost = search_jobs.missing(self._index)
         # The list of imports is made again by itself, but it says nothing until then.
         lost_jobs = {} if Path(self._index).with_name("jobs.sqlite").exists() else {"no_jobs": True}
-        return {**lost_jobs, "indexing": self._indexing(), "frozen": self._indexing() and self._frozen(), "looked": search_jobs.looked(self._index) is not None,
+        # During a check, this process waits for the drive. That has its own gap.
+        frozen = self._indexing() and self._frozen() and not search_index.doubted(self._index)
+        return {**lost_jobs, "indexing": self._indexing(), "frozen": frozen, "looked": search_jobs.looked(self._index) is not None,
                 "silent": silent, "missing_folders": lost + [name for name in gone if name not in lost and not silent]}
 
     def _status(self):

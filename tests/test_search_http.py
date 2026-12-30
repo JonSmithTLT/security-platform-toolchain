@@ -198,6 +198,9 @@ def test_what_health_knows_about_new_files_is_in_the_answers_too(service, tmp_pa
     assert codes() == set()
     service._frozen = lambda: True
     assert codes() == codes(collection=PROGRAM) == {"INDEXER_STUCK"}
+    with monkeypatch.context() as patch:        # It waits for the drive, and that has its own gap.
+        patch.setattr(search_index, "doubted", lambda _: "stopped")
+        assert codes() == {"INDEX_BEING_CHECKED"}
     service._frozen = lambda: False
     os.utime(tmp_path / "looked", (1, 1))
     assert codes() == {"LAST_LOOK_OLD"}
