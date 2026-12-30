@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import re
 import os
 import shlex
 import shutil
@@ -27,6 +28,8 @@ import httpx  # noqa: E402
 from mcp import ClientSession  # noqa: E402
 from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
 
+sys.path.append(str(ROOT / "mcp-servers"))
+import live  # noqa: E402
 from commands import ghidra_sqlite  # noqa: E402
 from containers import every_tool, export_sample  # noqa: E402
 from tests import answers  # noqa: E402
@@ -180,6 +183,13 @@ def main():
             ports = json.loads(run("docker", "inspect", "--format", "{{json .NetworkSettings.Ports}}", name))
             assert [entry["HostIp"] for entry in ports["8000/tcp"]] == ["127.0.0.1"], ports
             print("PASS address: published on 127.0.0.1 only")
+            # As Claude Code and Codex get there, with the same tools as by the address.
+            through, note = live.tools(sys.executable, [str(home / "connect.py"), f"spt-{service}"], f"spt-{service}")
+            assert "server_status" in through and len(through) >= 4 and not note, (through, note)
+            question = live.QUESTIONS[f"spt-{service}"]
+            told = answers.check(json.loads(run(sys.executable, str(home / "connect.py"), f"spt-{service}", question)))
+            assert told["status"] in ("ok", "partial") and told["data"], told
+            print(f"PASS connect.py: {len(through)} tools and an answered question without a token in the client")
             asyncio.run(check(name, f"http://127.0.0.1:{port}/mcp", token, ask, everything, args.restart_docker))
             # Without a token, and not even HTTP: one line, so that nobody can push the others out.
             for _ in range(100):
@@ -195,7 +205,7 @@ def main():
             assert 1 <= log.count("of a library since") < 10, log[-2000:]
             print("PASS log: a line for each call, without arguments, answers or the token")
         shown = run(sys.executable, "-I", str(ROOT / "scripts/spt"), "servers", "--home", str(home))
-        assert shown.count("ready") == 2 and token not in shown, shown
+        assert len(re.findall(r"^\S+ spt-\w+ +ready ", shown, re.MULTILINE)) == 2 and token not in shown, shown
         print("PASS spt servers: both are shown as ready")
         # A later export with only the strings must not take the functions away, and the status names it.
         smaller = export_sample.export(work / "strings", every_tool.RECORDS, created="2027-01-01T00:00:00Z")

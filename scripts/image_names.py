@@ -46,7 +46,7 @@ def rename(name):
                 servers = spt_version.settings() or {}
                 if any(value.startswith(f"{known['name']}/spt-") for value in servers.values()):
                     raise Problem(f"The always-running servers are set to {known['name']}. Run your mcp-servers/setup.py command again "
-                                  "without --image and with SPT's own name in --ghidra-image, then repeat this. Nothing was changed.")
+                                  "with SPT's own names in --image and --ghidra-image, then repeat this. Nothing was changed.")
                 drop(known)
             known = {"given": {}}
         # Asked for by name, an image whose SPT name was removed gets it back.
