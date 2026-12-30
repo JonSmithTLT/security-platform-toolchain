@@ -692,6 +692,16 @@ def test_a_field_that_stops_early_is_a_gap_too(trust, code):
     assert [gap["code"] for gap in reply["gaps"]] == ([code] if code else []) and reply["status"] == ("partial" if code else "ok")
 
 
+@pytest.mark.parametrize("field, reasons, codes", [
+    (None, ["no_memory_uses"], ["MEMORY_USES_MISSING"]), ("memory", ["no_memory_uses"], ["MEMORY_USES_MISSING"]),
+    ("memory", ["lost_calls", "no_memory_uses"], ["MEMORY_USES_MISSING"]), ("memory", ["lost_calls"], []), ("strings", ["no_memory_uses"], []),
+    ("decompiled.c", ["lost_calls", "no_memory_uses"], ["C_PARTIAL", "MEMORY_USES_MISSING"])])
+def test_memory_uses_that_were_lost_are_a_gap_of_their_own(field, reasons, codes):
+    reply = program_search.opened({"source": {}, "trust": {"grade": "partial", "reasons": reasons}, "record": {"memory": {"accesses": []}},
+                                   "omitted": {}, "offset": 0, "next_offset": None}, {"evidence": "x"} | ({"field": field} if field else {}))
+    assert [gap["code"] for gap in reply["gaps"]] == codes and reply["status"] == ("partial" if codes else "ok")
+
+
 def test_code_that_nobody_could_judge_is_not_called_good(service, tmp_path):
     record = function("odd", "00100000", "void odd(void)\n{\n  step();\n}")
     del record["is_external"]

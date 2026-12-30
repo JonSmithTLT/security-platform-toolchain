@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from commands import answer, search_files, search_index, search_jobs, source_http
+from commands.ghidra_reader import trust
 
 
 INDEX = Path.home() / ".local/share/spt-search/index.sqlite"
@@ -214,11 +215,14 @@ def opened(result, asked):
         gaps.append(answer.gap("FUNCTION_NOT_EXPORTED", "Nothing of this function was exported but its name. trust says why and what to do."))
     elif doubt and doubt["grade"] == "good" and shows_code:
         gaps.append(answer.gap("C_IN_DOUBT", "The C of this function seems whole, but something speaks against it. trust says what to look out for."))
-    elif doubt and shows_code:
+    elif doubt and shows_code and doubt["reasons"] != [trust.NO_USES]:
         code = {"none": "C_MISSING", "unusable": "C_UNUSABLE"}.get(doubt["grade"], "C_PARTIAL")
         gaps.append(answer.gap(code, "The C of this function is missing or can't be relied on in full. trust says why and what to do."))
     elif doubt and CUT & set(doubt["reasons"]):
         gaps.append(answer.gap("RECORD_CUT", "The instructions, calls and strings of this record can stop before the function does. trust says why."))
+    if doubt and trust.NO_USES in doubt["reasons"] and (shows_code or asked["field"].startswith("memory")):
+        gaps.append(answer.gap("MEMORY_USES_MISSING", "The reads and writes of memory of this function could not be found, so none or few are here. "
+                               "That does not mean that it has none. trust says what to do."))
     if "earlier.c" in result["record"]:
         gaps.append(answer.gap("C_FROM_EARLIER_EXPORT", f"The C in earlier.c is from the export of {result['earlier_c']['exported']}. The export that source "
                                "names has none that can be used. Give this date with whatever you say about this C."))

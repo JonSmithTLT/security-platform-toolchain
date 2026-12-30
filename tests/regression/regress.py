@@ -33,11 +33,13 @@ import job  # noqa: E402
 
 FORMAT = "spt.regression/2"
 EXPLAINED = HERE / "explained.json"
-AREAS = ("images", "build", "fuzz", "bugs", "protocol", "scan", "commands", "source", "search", "web", "ghidra")
+AREAS = ("images", "build", "fuzz", "bugs", "protocol", "scan", "commands", "source", "search", "reads", "web", "ghidra")
 REGISTRY = "registry.internal/security-platform"
 # A difference in time, memory or size counts from this share on, if it is also more than the least.
-SHARE = {"seconds": 0.25, "peak_mb": 0.2, "size": 0.1, "runs_per_second": 0.3}
-LEAST = {"seconds": 3, "peak_mb": 50, "size": 200_000, "runs_per_second": 100}
+SHARE = {"seconds": 0.25, "peak_mb": 0.2, "size": 0.1, "runs_per_second": 0.3, "pages": 0.25, "looks": 0.25, "read_for_each_byte": 0.25}
+LEAST = {"seconds": 3, "peak_mb": 50, "size": 200_000, "runs_per_second": 100, "pages": 100, "looks": 100, "read_for_each_byte": 0.5}
+# These do not depend on the machine.
+COUNTS = ("size", "pages", "looks", "read_for_each_byte")
 
 
 def number_of(version):
@@ -63,6 +65,11 @@ def all_right(score):
     return score[0] == score[1] > 0 if isinstance(score, list) else score == 0
 
 
+def above(limit):
+    """Is a count above its limit, and does the limit count?"""
+    return "waits_for" not in limit and limit["count"] > limit["most"]
+
+
 class Kit:
     """What a part of the test gets: the images, the inputs, a work folder, and where facts go."""
 
@@ -70,7 +77,7 @@ class Kit:
 
     def __init__(self, args, out, work, private):
         self.args, self.out, self.work, self.keep, self.private = args, out, work, args.keep, private
-        self.facts, self.measures, self.scores, self.about = {}, {}, {}, {}
+        self.facts, self.measures, self.scores, self.limits, self.about = {}, {}, {}, {}, {}
 
     def image(self, name):
         return f"{self.args.registry}/spt-{name}:{self.args.tag}"
@@ -135,8 +142,13 @@ class Kit:
     def measure(self, name, done, size=None, small=False):
         """Seconds and peak memory of a job, and the size of its result."""
         self._new(self.measures, name)
-        kept = {key: done[key] for key in ("seconds", "peak_mb", "runs_per_second") if done.get(key) is not None}
+        kept = {key: done[key] for key in (*SHARE.keys() - {"size"},) if done.get(key) is not None}
         self.measures[name] = {**kept, **({"size": size} if size is not None else {}), **({"small": True} if small else {})}
+
+    def limit(self, name, count, most, waits_for=None):
+        """The most that a question may read. It is judged by itself, not against an older version. A limit that waits for a repair does not count yet."""
+        self._new(self.limits, name)
+        self.limits[name] = {"count": count, "most": most, **({"waits_for": waits_for} if waits_for else {})}
 
     def keep_folder(self, name, folder):
         """Two versions in one folder would get mixed, so a folder that is there already stops the part."""
@@ -189,7 +201,7 @@ def run(args):
     commit = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     result = {"format": FORMAT, "name": args.name, "version": args.version or args.tag, "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
               "kit": {"commit": commit or None, "sha256": job.digest("".join(job.digest(path.read_text()) for path in sorted(HERE.rglob("*")) if path.suffix in (".py", ".json", ".sh", ".c")))},
-              "inputs": inputs, "machine": machine(), "complete": False, "left_out": left_out, "parts": {}, "facts": {}, "scores": {}, "measures": {}, "about": {}}
+              "inputs": inputs, "machine": machine(), "complete": False, "left_out": left_out, "parts": {}, "facts": {}, "scores": {}, "limits": {}, "measures": {}, "about": {}}
     (out / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
     if left_out:
         print(f"Left out: {', '.join(left_out)}", flush=True)
@@ -206,11 +218,12 @@ def run(args):
             problem = f"{type(error).__name__}: {error}"[:3000]
         finally:
             shutil.rmtree(folder, ignore_errors=True)
-        for key, new in (("facts", kit.facts), ("scores", kit.scores), ("measures", kit.measures), ("about", kit.about)):
+        for key, new in (("facts", kit.facts), ("scores", kit.scores), ("limits", kit.limits), ("measures", kit.measures), ("about", kit.about)):
             for name, value in new.items():
                 result[key][f"{part}: {name}"] = value
         result["parts"][part] = {"seconds": round(time.monotonic() - begin, 1), "failed": problem}
         short = "".join(f"\n  not all right: {name}, {told(score)}" for name, score in kit.scores.items() if not all_right(score))
+        short += "".join(f"\n  reads too much: {name}, {about['count']:,}, at most {about['most']:,}" for name, about in kit.limits.items() if above(about))
         print(f"{result['parts'][part]['seconds']} s, {len(kit.facts)} answers" + short + (f"\n  FAILED: {problem}" if problem else ""), flush=True)
         # Without its last part, a result says that it is not complete, and compare never passes it.
         result["complete"] = result["parts"].keys() == chosen.keys()
@@ -322,6 +335,11 @@ def compare(args):
             more_wrong = isinstance(a, int) and isinstance(b, int) and b > a
             worse += fewer_good or more_wrong
             scores.append((name, a, b, "WORSE" if fewer_good or more_wrong else ""))
+    limits, held = new.get("limits", {}), old.get("limits", {})
+    over = {name: limit for name, limit in limits.items() if above(limit)}
+    waiting = {name: limit for name, limit in limits.items() if "waits_for" in limit}
+    # Also one that waited must not go: a repair takes out what it waits for, and not the limit.
+    unwatched = [name for name, limit in held.items() if name not in limits or "waits_for" not in limit and name in waiting]
     unfinished = [result["name"] for result in (old, new) if not result["complete"]]
     left = sum(name in new["scores"] and new["scores"][name] == value for name, value in old["scores"].items())
     like = old["machine"] == new["machine"]
@@ -329,12 +347,13 @@ def compare(args):
     for name in sorted(old["measures"].keys() & new["measures"].keys()):
         a, b = old["measures"][name], new["measures"][name]
         for key in SHARE:
-            if key in a and key in b and (like or key == "size") and not (a.get("small") and key == "seconds") \
+            if key in a and key in b and (like or key in COUNTS) and not (a.get("small") and key == "seconds") \
                     and abs(b[key] - a[key]) > max(LEAST[key], SHARE[key] * a[key]):
                 slower.append((name, key, a[key], b[key]))
     print("| | |\n|---|---|")
     for label, count in (("Answers that are the same", same), ("Different, and nobody said why", len(open_ones)), ("Different, and explained", len(explained)),
                          ("Scores against known right answers that got worse", worse), ("Scores that are new, and not all right", short), ("Scores that only the old one has", gone), ("Scores that are the same", left),
+                         ("Counts above their limit", len(over)), ("Limits that are gone, or wait again", len(unwatched)), ("Limits that wait for a repair", len(waiting)),
                          ("Questions about features that the old one did not have yet", len(not_yet)), ("Other questions that only the new one has", len(only_new)), ("**Questions that only the old one has**", len(only_old)),
                          ("Questions that changed, so not compared", len(changed)), ("Parts that failed", len(failed)), ("Runs that did not get to their end", len(unfinished))):
         print(f"| {label} | {count} |")
@@ -358,9 +377,15 @@ def compare(args):
         print("\n## Scores against known right answers\n\n| Question | Old | New | |\n|---|---|---|---|")
         for name, a, b, word in scores:
             print(f"| {name} | {told(a)} | {told(b)} | {word} |")
+    if over or waiting or unwatched:
+        print("\n## Limits for what an answer reads\n\n| Question | Read | At most | |\n|---|---|---|---|")
+        for name, limit in {**over, **waiting}.items():
+            print(f"| {name} | {limit['count']:,} | {limit['most']:,} | {'waits for: ' + limit['waits_for'] if 'waits_for' in limit else 'ABOVE'} |")
+        for name in unwatched:
+            print(f"| {name} | | | GONE, OR WAITS AGAIN |")
     print("\n## Time, memory and size\n")
     if not like:
-        print("The machines differ, so only sizes are compared.\n")
+        print("The machines differ, so only sizes and counts are compared.\n")
     if slower:
         print("| Job | | Old | New | |\n|---|---|---|---|---|")
         for name, key, a, b in slower:
@@ -368,7 +393,7 @@ def compare(args):
     else:
         print("No clear difference.")
     # Only what nobody explained, is not right, got lost or did not run needs a person.
-    return 1 if open_ones or worse or short or gone or only_old or failed or unfinished else 0
+    return 1 if open_ones or worse or short or gone or over or unwatched or only_old or failed or unfinished else 0
 
 
 def check(args):
