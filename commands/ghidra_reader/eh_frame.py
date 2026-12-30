@@ -38,7 +38,8 @@ def functions(data: bytes, address: int, *, little: bool = True, wide: bool = Tr
         return int.from_bytes(data[place:place + size], order, signed=signed)
 
     while at + 4 <= len(data):
-        length, start, wide_entry = number(at, 4), at + 4, False
+        # Without a whole length, nobody can say where the next entry begins, so the walk ends there.
+        length, start, wide_entry, end = number(at, 4), at + 4, False, len(data)
         if length == 0:
             # The end of the table of one object file. Another can follow.
             at += 4

@@ -40,14 +40,16 @@ The exit code is 0 if nothing needs a person. It is 1 if one of these is not 0:
 | Scores … that got worse | Fewer right answers than before, or more wrong ones |
 | Scores that are new, and not all right | A new question, or one with a new `revision`, has no older score, so all its answers have to be right |
 | Questions, or scores, that only the old one has | Something is no longer answered |
+| Counts above their limit | An answer reads more than it may, see [Limits](#limits-for-what-an-answer-reads) |
+| Limits that are gone, or wait again | A limit that the older version had is no longer watched |
 | Parts that failed | A part did not get to its end |
 | Runs that did not get to their end | A run was cut off, so parts are missing. Run it again |
 
 Parts that `--only` or a missing `--private` left out are named. Compare only results that left out the same parts: questions that
 only one of the two was asked can change the exit code. A release needs a run with all parts.
 
-Time, memory and size are listed when they differ clearly. They don't change the exit code. Two different machines compare
-only sizes. `--show 50 --width 2000` shows more of each difference, and `list` shows what is stored. `check 2.0.0-rc.1` compares a version
+Time, memory, size and what was read are listed when they differ clearly. They don't change the exit code. Two different machines compare
+only sizes and counts. `--show 50 --width 2000` shows more of each difference, and `list` shows what is stored. `check 2.0.0-rc.1` compares a version
 with every other result, except those of later versions. `2.0.0-rc.2` is later than `2.0.0-rc.1`, and `2.0.0` later than both.
 
 **For each difference, look at the code or the input itself**, not only at the two answers: the older one can be the wrong one.
@@ -87,6 +89,7 @@ such lines. An entry with `varies`, a regular expression, then leaves them out f
 | `commands` | One command for each question, for features that need no part of their own | what each question says |
 | `source` | Text search, and traces in Mosquitto and Redis | the source |
 | `search`, `search-own-export` | An index over programs, source and documents: once with exports that 1.0 made, once with the version's own | the source |
+| `reads` | How much one search reads from a small store and from one 8 times larger, and how many files one source search looks at | limits |
 | `web` | A React app is built without a network and opened in both browsers | its own tests |
 | `ghidra-export`, `ghidra-export-large` | Exports of Mosquitto, with and without names, and of Redis, and questions in SQL to the file of an export | the program's symbols, debug data and instructions |
 | `ghidra-live` | The tools of the Ghidra server | the source and the symbols |
@@ -126,6 +129,23 @@ answers something else is no proof.
 Old results stay useful: a question that only the new one has is counted, and is no fault. If you change what a question asks, raise its
 `revision`. The old answer and its score are then not compared with the new ones. To compare a new question with an old version too, run that
 version again under a new name.
+
+## Limits for what an answer reads
+
+A program that reads a whole store for one record is right, and quick on a fast disk. On a network drive it stands still. So the part `reads`
+counts, and does not measure time. A count does not depend on the speed of the machine.
+
+- **Pages** are 4 KB that the server read for one question. The kernel counts them, also when they come from memory, but not what a program reads through
+  `mmap`. So SQLite in SPT must not use `mmap_size`, and a test checks that.
+- **Looks** are how often a program asked about a file of the project. A small library counts them, which is built in the image `native-rocky8`.
+- **Bytes for each byte** are what an export read, against its size. The parts `ghidra-export` and `ghidra-export-large` count them.
+
+[`questions/reads.json`](questions/reads.json) has the limits. `most` is the most that a question may read. `growth` is how many times as much it may read
+from the larger store. `most_looks` is how many times each file of the project may be looked at. Once is needed to see
+what nobody committed, and the folders come on top. A count above its limit changes the exit code, whatever the older version read.
+
+`waits_for` says which repair a limit waits for. Until then the comparison lists the limit and the count, and passes. Take `waits_for` out in the
+pull request with the repair. Never raise a limit only because a version is above it.
 
 ## The inputs
 

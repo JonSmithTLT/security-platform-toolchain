@@ -40,6 +40,7 @@ REASONS = {
 }
 # The C can have everything, but the record lacks what it reads and writes.
 NO_USES = "no_memory_uses"
+_USES = ("accesses", "addresses", "open_arguments", "open_result", "tables", "unknown_bases")
 # Reasons that alone don't make the C worse: a tail call through a pointer looks the same as a lost jump.
 NOTES = frozenset({"lost_jump", "stack_unclear", "overlapping_code", "system_call", "removed_little", "unproved_switch"})
 
@@ -181,7 +182,7 @@ def check(record: dict) -> Trust | None:
             reasons.add("removed_little")
     if "lost_jump" in reasons and any(_is_switch(lines, set(_numbers(warning))) for warning in warnings):
         reasons.add("lost_switch")
-    if record.get("memory", {}).get("status") in ("error", "no_syntax_tree"):
+    if record.get("memory", {}).get("status") in ("error", "no_syntax_tree") or _uses_lost(record):
         reasons.add(NO_USES)
     if "syscall" in names and any(line["text"] == "SYSCALL" for line in lines):
         reasons.add("system_call")
@@ -215,6 +216,16 @@ def returns(record: dict) -> bool | None:
     """Whether the C has a way back to the caller. None without C."""
     text = record["decompiled"]["c"]
     return None if text is None else bool(re.search(r"\breturn\b", _split(text, record["comments"]["listing"])[0]))
+
+
+def _uses_lost(record: dict) -> bool:
+    """Whether the record calls its uses of memory complete and has none, although the C goes through a pointer to a struct.
+
+    SPT before 2.0 wrote that for functions that use a pointer to a bit field of a union.
+    """
+    uses, text = record.get("memory", {}), record["decompiled"]["c"]
+    return bool(uses.get("status") == "complete" and not any(uses.get(name) for name in _USES)
+                and text and "->" in _TOKENS.sub("", text))
 
 
 def _split(text: str, comments: list[dict]) -> tuple[str, list[str]]:
@@ -410,6 +421,9 @@ def told(record: dict, found: dict | None = None, *, notes: bool = False) -> dic
         if judged is None or judged.ok and not (notes and judged.reasons):
             return None
         found = {"grade": judged.grade, "reasons": list(judged.reasons), "lost": judged.lost}
+    elif NO_USES not in found["reasons"] and _uses_lost(record):
+        # An SPT that did not see this yet made that check.
+        found = {**found, "reasons": [*found["reasons"], NO_USES], "grade": PARTIAL if found["grade"] == GOOD else found["grade"]}
     reasons = sorted(found["reasons"], key=NOTES.__contains__)
     said = "; ".join({**REASONS, **WHOLE}.get(reason, reason) for reason in reasons)
     share = f" About {found['lost']:.0%} of its instructions are not in the C." if 0.01 <= (found.get("lost") or 0) < 1 else ""
@@ -438,6 +452,9 @@ def _again(found: dict, reasons: list[str], record: dict) -> str:
     # --fill-gaps goes by the record alone, so what only a check of the whole export finds does not count here.
     own, decompiled = check(record), record["decompiled"]
     poor = own is not None and (own.grade in (NONE, UNUSABLE) or NO_USES in own.reasons)
+    if own is not None and own.grade == PARTIAL and NO_USES in own.reasons and record["memory"]["status"] == "complete":
+        return ("An SPT before 2.0 lost the reads and writes of memory of some functions. If one made this export, export the "
+                "program again.")
     if poor and ("limit_seconds" in decompiled or "out_of_memory" in decompiled) or decompiled["c"] is None and "tried" not in decompiled:
         return _AGAIN
     if found.get("after_call_of"):
