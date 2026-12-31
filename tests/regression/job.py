@@ -105,7 +105,8 @@ def answer(value):
         value = json.loads(value)
     if value.get("schema") == "spt.answer/1":
         return {"status": value["status"], "data": value["data"] or {}, "gaps": [gap["code"] for gap in value["gaps"]],
-                "next": value["next"], "error": (value["error"] or {}).get("code"), "codes": True}
+                "next": value["next"], "error": (value["error"] or {}).get("code"), "codes": True,
+                "said": [gap["message"] for gap in value["gaps"]]}
     if value.get("schema") == "spt.tool-result/2" or "records" in value:
         form = ("records", "page", "unknown", "more", "error", "status")
         page = value.get("page") or {}
