@@ -29,6 +29,10 @@ built yet is in [Future Work](FUTURE_WORK.md).
   with the same name elsewhere counts too. A trace of a branch or of uncommitted work reads the whole project again.
 - Each checkout of a project takes the full space in the search index, also if another one has the same files. That is
   so for each `git worktree` in the projects folder too. Branches that you only name with `commit` share the files.
+- If your projects are on a slow network drive, about 2 ms or more for each request, a search or trace can answer
+  without your uncommitted edits. The answer says so with `EDITS_NOT_READ`. A copy on a local disk has them.
+- On a branch that is far from the checked-out one, `search` can give the hits in a slightly different order than an index
+  of that branch alone, so one can fall just behind the first 20. It is on the next page.
 - There is no tracing for other languages, C++ included. Search names with the `search_source` agent tool, follow a
   function with `git log -L`, and compare two commits with the `diff` command
   of the [`source-diff`](docs/tasks/file-diff.md) file job.
@@ -39,6 +43,11 @@ built yet is in [Future Work](FUTURE_WORK.md).
   source of other languages.
 - No image has Semgrep, YARA, CodeQL or angr. v0.1.2 did, and
   [nothing replaces them](MIGRATING-1.0.md#semgrep-yara-codeql-and-angr).
+
+## Scans
+
+- A new scan removes the results of the last one from its result folder, and doesn't say so first. Give each scan a
+  folder of its own.
 
 ## Test coverage
 
