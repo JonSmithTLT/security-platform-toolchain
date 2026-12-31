@@ -281,7 +281,7 @@ class Facts:
         self.null_deref = bool(what.get("null_deref"))
         self.function = what.get("function")
         self.file = (what.get("location") or {}).get("file")
-        # The whole crash stack when the caller has the frames; else just the fix site, so a one-frame
+        # The whole crash stack when the caller has the frames; else just the crash site, so a one-frame
         # record still matches a function or file rule on its crash site.
         self.stack_functions = list(stack_functions) if stack_functions else ([self.function] if self.function else [])
         self.stack_files = list(stack_files) if stack_files else ([self.file] if self.file else [])

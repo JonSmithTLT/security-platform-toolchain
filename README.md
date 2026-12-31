@@ -22,11 +22,10 @@ has one command that you can paste and the output that you should see.
 
 ## Get it
 
-Version 1.0 starts with the release candidate
-[v1.0.0-rc.1](docs/releases/v1.0.0-rc.1.md). When it is out, its files are on the
-[releases page](https://github.com/JonSmithTLT/security-platform-toolchain/releases).
-If you see only 0.1 versions there, it is not out yet: those hold
-[other, older images](MIGRATING-1.0.md). Set SPT up from this repository, as below.
+The newest finished version is [v1.0.0](docs/releases/v1.0.0.md). [v2.1.1-rc.1](docs/releases/v2.1.1-rc.1.md) is the
+newest candidate. Each page has the known faults or limits. The files are on the
+[releases page](https://github.com/JonSmithTLT/security-platform-toolchain/releases). Do not take a
+0.1 version: those hold [other, older images](MIGRATING-1.0.md).
 
 You need Docker on Linux x86-64, or in WSL on Windows
 ([what was tested](docs/images/README.md)).
@@ -60,6 +59,7 @@ release from 1.0 on, or [make an SPT pack](docs/tasks/testing-pack.md#make-a-pac
 
 ## Before you rely on it
 
+- [Changelog](CHANGELOG.md)
 - [Known limitations](KNOWN_LIMITATIONS.md)
 - [Security notes](SECURITY_NOTES.md), also on antivirus programs and the
   vulnerability data

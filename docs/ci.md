@@ -343,6 +343,7 @@ Write a short plan before the work starts. A release with only fixes needs no pl
 
 **Write it down**
 
+- [The changelog](../CHANGELOG.md) has a short entry for the version.
 - The release notes name the new features, the known limitations and what was not tried.
 - The migration guide has every change that a user must act on.
 - [Future work](../FUTURE_WORK.md) no longer lists what is done.
@@ -385,11 +386,12 @@ Write a short plan before the work starts. A release with only fixes needs no pl
 
 This is the build itself. [Plan and check a release](#plan-and-check-a-release) says what comes before and after it.
 
-1. Write its notes in `docs/releases/vVERSION.md`, and merge them. In
-   [the latest ones](releases/v2.0.0-rc.1.md), the first block of commands checks and unpacks the
+1. Write its entry in [the changelog](../CHANGELOG.md) and its notes in `docs/releases/vVERSION.md`, as
+   [the standard](contributing/documentation.md#when-a-version-is-released) says, and merge them. In
+   [the latest ones](releases/v2.1.1-rc.1.md), the first block of commands checks and unpacks the
    files, because the check below runs it.
 2. Run all [qualification workflows](#nightly-qualification) on `main`. They must be green.
-3. Run the Testing pack workflow on `main` with `version`, such as `2.0.0-rc.1`. It
+3. Run the Testing pack workflow on `main` with `version`, such as `2.1.1-rc.1`. It
    packs without the vulnerability data and makes each archive of the pack a file of its own, below
    GitHub's limit of 2 GiB, with `scripts/release_files.py`, and adds `spt-init.sh`, which people can
    run next to the files in place of the commands of the notes. Then it unpacks and installs those files, as

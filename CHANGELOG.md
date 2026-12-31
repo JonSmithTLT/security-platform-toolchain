@@ -1,0 +1,29 @@
+# Changelog
+
+**Bottom line:** the main point of each version, newest first. The title of a version links to all that changed in it.
+
+## [2.1.1-rc.1](docs/releases/v2.1.1-rc.1.md)
+
+**One command tests a web project in Chromium and Firefox, without an install and without internet.** The frontend image also
+has packages for graphs, C code and notes, and `npm install NAME` works offline. It holds 2.1 and 2.1.1.
+
+**You need to:** run [one command to upgrade](docs/tasks/testing-pack.md#move-to-a-newer-pack). From 2.0.0-rc.1, that is all.
+
+## [2.0.0-rc.1](docs/releases/v2.0.0-rc.1.md)
+
+**Everything in SPT answers in one form, so one program can read it all.** Fuzzing names the bugs behind its AFL++ crashes,
+a replay says whether your fix helped, and a stopped Ghidra analysis can go on.
+
+**You need to:** run [one command to upgrade](docs/tasks/testing-pack.md#move-to-a-newer-pack), and change
+[your own programs that read SPT's answers](MIGRATING-2.0.md#one-form-for-all-answers).
+
+## [1.0.0](docs/releases/v1.0.0.md)
+
+**New, fewer images, all on Rocky Linux 8, and one guided setup that works without internet.** It is 1.0.0-rc.1 with one
+repair of that setup.
+
+**You need to:** change [the names of images and commands](MIGRATING-1.0.md) if you come from 0.1. From 1.0.0-rc.1, nothing.
+
+## Older versions
+
+The 0.1 versions are on the [releases page](https://github.com/JonSmithTLT/security-platform-toolchain/releases).

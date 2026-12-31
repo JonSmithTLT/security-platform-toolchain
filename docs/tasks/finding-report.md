@@ -32,7 +32,8 @@ Two 0–3 scales, kept apart:
   only the first error, a replay must rule out a later write; a read of memory
   that the program itself had [marked as not to be used](crash-key.md#memory-that-the-program-guards) is 2, and a write 3.
 
-  What stays **certain (computed)** rests on a measurement, not on reading a crash:
+  What stays **certain (computed)** rests on a measurement, not on reading a crash.
+  The level that SPT gives to what was measured is still a fixed rule:
   a buffer overflow the sanitizer names as a **write** is 3, and a huge allocation
   whose memory was really committed is 2 (over 512 MB measured) or 1 (below). The
   high **guesses** are a use-after-free or bad free (3), a wild write (3), an
@@ -68,10 +69,10 @@ and the line says how easy it is is not known yet. Feed a reachability answer
 
 Every value carries its basis. `[guess]` in the report marks an estimate;
 `[you set this]` marks a value a person supplied. The report also carries a plain
-**How sure** line that says, in words, whether the severity was measured from the
-sanitizer's report or is a cautious estimate that assumes the worse case where
-SPT could not be sure. Guesses and missing pieces also travel as the answer's
-`gaps`, so no reader mistakes a gap for safety.
+**How sure** line. It says what was measured, such as a write past a buffer, and
+that what can come of it is a rule of SPT. If nothing was measured, it says that the
+severity is a cautious estimate that assumes the worse case. Guesses and missing
+pieces also travel as the answer's `gaps`, so no reader mistakes a gap for safety.
 
 ## Build a record
 
@@ -97,8 +98,8 @@ python3 commands/finding_report.py build FINDING.json \
 `scan`. `--committed-bytes` is the memory a replay really committed (peak RSS),
 and without it an allocation bug stays low with a gap saying the memory was never
 measured. `--frames` is a file of the crash stack (one frame per line, as
-`crash_report` writes them); with it the fix site is named with its own file and
-line.
+`crash_report` writes them); with it the place of the crash and its callers are
+named with file and line.
 
 `--reachability` takes a `spt.reachability` answer (schema `/1` or `/2`, from
 `spt reachability`) and `--find-fix` a `spt.find-fix/1` answer (from
@@ -177,18 +178,20 @@ A crafted input makes the program really take 600 MiB of memory, so it can be ki
 ## How bad and how easy
 - How bad: 2/3 — 600 MiB really committed per file, a real memory bite
 - How easy: not yet known — reachability not yet checked [guess]
-- How sure: The severity is measured from the sanitizer's report, not guessed. How easy it is to abuse has not been checked yet.
+- How sure: The memory that the program really took was measured. What can come of it, and so how bad it is, comes from a fixed rule of SPT and was not measured. How easy it is to abuse has not been checked yet.
 ```
 
 (Feed `--reachability` to replace "not yet known" with a computed "how easy" and
 a firmer verdict.)
 
 So what leads with the plain consequence, then the two scores and the verdict. The
-title names the place so two reports can be told apart. Where names the caller to
-fix (with the allocator noted one level in) when the crash stack is given as
-`--frames`, and shows a few source lines around that place when a source tree is
-given as `--source-root` (and says plainly when none is attached). Memory is shown
-in one unit (MiB).
+title names the place so two reports can be told apart. Where names the function in
+which the program crashes, or in which it asked for a huge allocation. That is not
+always the place to fix: the mistake can be in a caller. So the callers follow, up to
+`main` and with file and line if the crash stack is given as `--frames`. Without it the report has only
+the first names, and says so. With a source tree
+as `--source-root`, a few lines around the crash are shown too (and it says plainly when
+none is attached). Memory is shown in one unit (MiB).
 
 So what comes first, then the triage of what it is and how it was found, then the
 two scales, what, where, versions, your own fix, known-as (CVE), not-known, and proof. Each

@@ -13,6 +13,7 @@ the parts that a machine can check.
 | Task guide | `docs/tasks/` | How do I do this one job, from start to result? | None. Aim for 1,500 words |
 | Contributor page | `docs/contributing/`, `docs/architecture/`, `docs/ci.md` | How do I change or check SPT? | None |
 | Recipe note | `images/FOLDER/README.md` | What is in this recipe, and how do I update it? | None. Link to the image page for use |
+| Changelog | `CHANGELOG.md` | What is the main point of each version, and what do I have to do? | 80 words for each version |
 | Release file | `docs/releases/`, `MIGRATING-*`, `KNOWN_LIMITATIONS.md`, `SECURITY_NOTES.md` | What changed, and what must I know before I move? | None |
 
 A reader goes from the front page to an image page to a task guide, and never
@@ -87,6 +88,13 @@ Images differ, so these may change:
   command output and code comments too.
 - A limit of a tool goes in its page, not in the summary that a run prints.
 
+## When a version is released
+
+- **Its entry in the [changelog](../../CHANGELOG.md)** has the main point in one to three sentences, and what a user has to do.
+- **Its notes in `docs/releases/`** say in detail what changed since the version before.
+- **The setup is in neither.** Both link to [the pack's guide](../tasks/testing-pack.md) and the migration guide. The notes only have
+  the commands that check and unpack their own files.
+
 ## When a package changes
 
 The guides for the packages of the [frontend image](../tasks/frontend-choose-packages.md) and the
@@ -117,6 +125,7 @@ CI runs this for every pull request. It fails when:
 - the [list of image pages](../images/README.md) misses a page;
 - the front page has no bottom line, or doesn't link to every image page;
 - a first run removes files with `rm`;
+- release notes have no entry in the changelog, or an entry there has more than 80 words;
 - the front page or an image page is longer than its limit.
 
 With the image loaded, this runs the first run of a page as it stands, three times, and
