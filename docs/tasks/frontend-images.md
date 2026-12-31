@@ -87,7 +87,7 @@ In CI, pin a version of both images. Take the two from the same version of SPT.
 | The report | `playwright-report/index.html`. `spt browser-tests` always writes it, Playwright alone only with the `html` reporter |
 
 **What must be writable:** the folder of your project, and `HOME`, for which `/tmp` is enough. The images run as any user.
-With `--read-only`, add `--tmpfs /tmp`. `npm ci` and the browsers work then, and only `npm install NAME` does not.
+With `--read-only`, add `--tmpfs /tmp`: everything on this page works then.
 
 **Shared memory:** `--shm-size 1g` is a reserve. In the tests with large pictures neither browser used `/dev/shm`, and they
 passed with the 64 MB that Docker gives. `--ipc host` is not needed.
@@ -141,4 +141,4 @@ project names, npm asks that one, as it does everywhere.
 | `Executable doesn't exist at /ms-playwright/...` | The same, started with `npx` | `playwright test` says what to run |
 | `No tests found` | No file fits `testDir` and `testMatch` | Name the tests as [above](#one-command), or say in your settings where they are |
 | `ERR_CONNECTION_REFUSED` with an address | Nothing answers there. In a container, `localhost` is the container itself | Use `--address`, or `--network host` |
-| `npm can't write into /opt/spt-frontend/npm-cache` | The container is read-only | Leave out `--read-only` for this command |
+| `npm can't write into /tmp` | The container is read-only | Add `--tmpfs /tmp` |

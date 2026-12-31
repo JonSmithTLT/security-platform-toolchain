@@ -25,8 +25,7 @@ ENV SPT_FRONTEND_NPM_CACHE=/opt/spt-frontend/npm-cache \
     npm_config_cache=/opt/spt-frontend/npm-cache \
     npm_config_audit=false \
     npm_config_fund=false \
-    npm_config_update_notifier=false \
-    npm_config_prefer_offline=true
+    npm_config_update_notifier=false
 
 COPY data-bundles/sources/frontend-npm/node22/npm-cache/ /opt/spt-frontend/npm-cache/
 # Check the reviewed inputs against the fetcher's checksums, even for a direct build.
@@ -48,8 +47,6 @@ RUN --network=none node --version \
 # Above every project, so that one without an install finds them. They belong to root: npm and Vite would write there.
 COPY --from=tools /tools/ /node_modules/
 COPY --chmod=0755 common/frontend/ /opt/spt-frontend/programs/
-# npm-fill.cjs puts lists into the cache, and npm rewrites one when it reads it. So every user may write into the
-# folders of the cache. It stays in the container. Only the folders: a new mode on a file would store the file again.
 ARG SPT_VERSION=unknown
 RUN --network=none cd /opt/spt-frontend \
     && for name in vite vitest playwright; do ln -s /opt/spt-frontend/programs/launch.sh "/usr/local/bin/$name"; done \
@@ -57,9 +54,7 @@ RUN --network=none cd /opt/spt-frontend \
     && ln -s /opt/spt-frontend/programs/version.cjs /usr/local/bin/spt-frontend-version \
     && node programs/npm-lists.cjs lists.json package/package-lock.json package/package-lock-1.0.json \
     && spt-frontend-version --write frontend-node-toolchain "$SPT_VERSION" \
-    && chmod -R a+rX,go-w /node_modules lists.json version.json \
-    && chmod -R a+rX npm-cache \
-    && find npm-cache -type d -exec chmod 0777 {} +
+    && chmod -R a+rX,go-w /node_modules lists.json version.json
 
 WORKDIR /workspace
 

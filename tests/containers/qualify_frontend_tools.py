@@ -289,6 +289,17 @@ def into_other_folders(case):
     case.browser_tests(folder, "npx")
 
 
+def a_container_that_is_read_only(case):
+    folder = case.project("readonly")
+    only = ("--read-only", "--cap-drop=ALL", "--tmpfs", "/tmp")
+    case.good("node", "npm install --ignore-scripts elkjs && npm install -D --ignore-scripts vite && npm ci --offline --ignore-scripts && npm view react version", folder, *only)
+    need((folder / "node_modules/elkjs").is_dir(), "elkjs was not installed")
+    case.good("node", "vite build", folder, *only)
+    need("6 passed" in case.good("browser", "playwright test", folder, *only).stdout, "the browser tests in a read-only container")
+    done = case.run("node", "npm install --ignore-scripts react", folder, "--read-only")
+    need(done.returncode and "--tmpfs /tmp" in done.stderr, f"without a writable /tmp the message does not help: {done.said}")
+
+
 def absent_is_refused(case):
     folder = case.project("absent")
     for asked in ("left-pad", "@invented/thing", "vite@1.0.0", "react@99"):
@@ -483,7 +494,7 @@ cd app && echo 'registry=http://127.0.0.1:4873/' > .npmrc && npm view vite versi
 
 CASES = {name.__name__: name for name in (
     nothing_installed, a_wrong_expectation_fails, own_complete_runner, only_playwright, imports_from_playwright, own_older_runner, another_version_named,
-    lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, absent_is_refused, versions, quiet_start, one_command, a_failed_test_leaves_its_picture, pages_that_run_already, a_large_canvas,
+    lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, a_container_that_is_read_only, absent_is_refused, versions, quiet_start, one_command, a_failed_test_leaves_its_picture, pages_that_run_already, a_large_canvas,
     page_is_true, a_registry_that_answers)}
 
 

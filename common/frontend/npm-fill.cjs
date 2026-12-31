@@ -24,15 +24,10 @@ async function put(list) {
   }
 }
 
-exports.fill = async () => {
+async function fill() {
   if (!cache || !fs.existsSync(LISTS) || fs.existsSync(done)) return;
   const lists = JSON.parse(fs.readFileSync(LISTS, "utf8"));
-  try {
-    await Promise.all(lists.map(put));
-    fs.writeFileSync(done, "");
-  } catch (error) {
-    // A cache that can't be written, such as in a container with --read-only. `npm ci` works without the lists.
-    console.error(`SPT: npm can't write into ${cache} (${error.code}), so it can't install a package by its name here. Start the container without --read-only.`);
-  }
-};
-if (require.main === module) exports.fill();
+  await Promise.all(lists.map(put));
+  fs.writeFileSync(done, "");
+}
+fill().catch((error) => console.error(`SPT: npm can't write into ${cache} (${error.code}), so it can't install a package by its name here.`));
