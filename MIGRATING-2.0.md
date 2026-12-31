@@ -149,6 +149,7 @@ With 2.0 the script could copy `package.json`, which now names packages that 1.0
 **Since 2.1.1, Vite, Vitest and the Playwright runner are in the images.** Both images have them in `/node_modules`, for a project
 that has none of its own. Until 2.1, each project brought its own runner, `@playwright/test`. Such a project works as before,
 because its own version goes first. `npm install NAME` works without internet now, for the packages of the image.
+Started without a command, an image still prints the version of Node, and now says on stderr what else it has.
 [What is where](docs/tasks/frontend-images.md#what-is-where).
 
 | Package | 1.0 | 2.0 | Change in your app |
