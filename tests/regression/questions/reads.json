@@ -1,0 +1,19 @@
+[
+ {"id": "open-one-record", "part": "store", "tool": "evidence", "of": "packet__cleanup_all_no_locks", "right": "packet__cleanup_all_no_locks", "most": 200, "growth": 2},
+ {"id": "exact-name", "part": "store", "arguments": {"query": "packet__cleanup_all_no_locks"}, "right": "packet__cleanup_all_no_locks", "most": 700, "growth": 5},
+ {"id": "exact-name-in-one-program", "part": "store", "in_program": true, "arguments": {"query": "packet__cleanup_all_no_locks"}, "right": "packet__cleanup_all_no_locks",
+  "most": 700, "growth": 5},
+ {"id": "no-such-word", "part": "store", "arguments": {"query": "zzqqyy"}, "most": 600, "growth": 4},
+ {"id": "name-of-a-kind", "part": "store", "arguments": {"query": "retain", "kind": "function"}, "right": "retain__init", "most": 1000, "growth": 7},
+ {"id": "address-in-a-function", "part": "store", "arguments": {"query": "0x00416975"}, "right": "packet__cleanup_all_no_locks", "most": 500, "growth": 2},
+ {"id": "three-words", "part": "store", "arguments": {"query": "persistence error message"}, "right": "config__read", "most": 500, "growth": 2},
+
+ {"id": "one-file", "part": "source", "tool": "search_source", "arguments": {"repository": "redis", "query": "dictAdd", "path": "src/dict.c"}, "right": "src/dict.c:424:", "most_looks": 1.2, "most_pages": 500},
+ {"id": "whole-project", "part": "source", "tool": "search_source", "arguments": {"repository": "redis", "query": "dictAdd"}, "right": "src/dict.c:424:"},
+ {"id": "history-of-a-line", "since": "2.0", "part": "source", "tool": "source_history", "arguments": {"repository": "redis", "at": "src/dict.c:424"}, "right": "src/dict.c",
+  "most_looks": 1.2},
+ {"id": "what-changed", "since": "2.0", "part": "source", "tool": "list_changes", "arguments": {"repository": "redis"}, "right": "\"status\": \"empty\"",
+  "most_looks": 1.2},
+
+ {"id": "export", "part": "ghidra-export", "most": 14}
+]

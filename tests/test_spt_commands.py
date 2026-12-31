@@ -9,13 +9,25 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-OWN = {"settings", "replace-ghidra", "servers"}
+OWN = {"images", "project-image", "settings", "replace-ghidra", "find-fix", "reachability", "servers"}
 COMPONENTS = {"pack", "init", "update", "tasks", "status", "rollback"}
 
 
 def run(*arguments, launcher=ROOT / "scripts/spt"):
     return subprocess.run([sys.executable, "-I", "-B", launcher, *arguments], capture_output=True, text=True,
                           stdin=subprocess.DEVNULL, timeout=30)
+
+
+def test_status_without_components_says_what_it_does_not_cover(tmp_path):
+    done = run("status", "--root", tmp_path / "root")
+    assert done.returncode == 0 and "No active components from a delivery." in done.stdout
+    named = set(re.findall(r"^  spt ([a-z]+) ", done.stdout, re.MULTILINE))
+    assert named == {"images", "servers", "init"} and named <= listed()
+    # The launcher of a delivery came without those commands.
+    alone = tmp_path / "spt"
+    alone.write_bytes((ROOT / "scripts/spt").read_bytes())
+    said = run("status", "--root", tmp_path / "root", launcher=alone).stdout
+    assert "spt init DELIVERY" in said and "spt servers" not in said
 
 
 def listed(launcher=ROOT / "scripts/spt"):
@@ -29,11 +41,9 @@ def test_help_lists_every_command():
 
 
 @pytest.mark.parametrize("command", sorted(OWN | COMPONENTS))
-def test_each_command_has_help(command):
+def test_each_command_has_help_under_its_own_name(command):
     done = run(command, "--help")
-    # `servers` is also a program that people start as status.py.
-    name = "status.py" if command == "servers" else f"spt {command}"
-    assert done.returncode == 0 and done.stdout.startswith(f"usage: {name}"), done
+    assert done.returncode == 0 and done.stdout.startswith(f"usage: spt {command}"), done
 
 
 def test_the_pages_name_only_commands_that_exist():
@@ -47,7 +57,7 @@ def test_the_pages_name_only_commands_that_exist():
 
 def test_a_command_in_another_place_is_refused():
     refused = run("--", "settings")
-    assert refused.returncode == 1 and refused.stderr.startswith("USAGE") and "Traceback" not in refused.stderr
+    assert refused.returncode == 1 and refused.stderr.startswith("INVALID_ARGUMENTS") and "Traceback" not in refused.stderr
 
 
 def test_a_launcher_that_travels_alone_lists_only_what_it_can_do(tmp_path):
@@ -55,5 +65,12 @@ def test_a_launcher_that_travels_alone_lists_only_what_it_can_do(tmp_path):
     alone.parent.mkdir()
     shutil.copyfile(ROOT / "scripts/spt", alone)
     assert listed(alone) == COMPONENTS
-    refused = run("servers", "--help", launcher=alone)
-    assert refused.returncode == 1 and refused.stderr.startswith("USAGE")
+    refused = run("reachability", "--help", launcher=alone)
+    assert refused.returncode == 1 and refused.stderr.startswith("INVALID_ARGUMENTS")
+
+
+def test_reachability_answers_through_the_launcher(tmp_path):
+    crash = tmp_path / "crash.bin"
+    crash.write_bytes(b"x")
+    done = run("reachability", "--json", "--cases", str(crash), "--run", "true {input}", "--output", str(tmp_path / "out"))
+    assert done.returncode == 0 and '"spt.reachability/2"' in done.stdout and '"no_path_found"' in done.stdout, done

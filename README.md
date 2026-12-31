@@ -17,37 +17,34 @@ has one command that you can paste and the output that you should see.
 | Build and test a web app | [frontend-node-toolchain](docs/images/frontend-node-toolchain.md) |
 | Test a web page in Chromium and Firefox | [frontend-browser](docs/images/frontend-browser.md) |
 | Make a tool image of my own | [tools-base](docs/images/tools-base.md) |
+| Repair SPT, or see what I have | [The menu, `spt`](docs/tasks/menu.md) |
 | Check reports, compare folders or make a list of files, without an image | [File jobs](docs/tasks/file-jobs.md) |
 
 ## Get it
 
-The newest version is [v1.0.0](docs/releases/v1.0.0.md). Its page has the
-[known issues](docs/releases/v1.0.0.md#known-issues) and ways around them. Its files are on the
-[releases page](https://github.com/JonSmithTLT/security-platform-toolchain/releases). If it is not there yet, take
-v1.0.0-rc.1. Do not take a 0.1 version: those hold [other, older images](MIGRATING-1.0.md).
+The newest finished version is [v1.0.0](docs/releases/v1.0.0.md). [v2.0.0-rc.1](docs/releases/v2.0.0-rc.1.md) is the
+first candidate for 2.0. Each page has the known faults or limits. The files are on the
+[releases page](https://github.com/JonSmithTLT/security-platform-toolchain/releases). Do not take a
+0.1 version: those hold [other, older images](MIGRATING-1.0.md).
 
 You need Docker on Linux x86-64, or in WSL on Windows
 ([what was tested](docs/images/README.md)).
 
-**You downloaded a release.** Put all its files next to the unpacked source, and run
-`scripts/spt init` in the source. It checks and unpacks them, then starts the setup, without internet.
-No Python 3.12? Run `bash scripts/spt-init.sh`.
+**You downloaded a release.** Put its files next to the unpacked source, and run `scripts/spt init` there
+(without Python 3.12, `bash scripts/spt-init.sh`). It checks and unpacks them, and starts the setup.
 
 **You got an SPT pack.** Run `bash spt-pack.sh init` in its folder. It asks what
-you want to do, sets up only that and shows you how to start, all without
-internet. [Its guide](docs/tasks/testing-pack.md#start-here) has the details.
+you want to do and sets up only that, all without internet. [Its guide](docs/tasks/testing-pack.md#start-here) has the details.
 
 **You have internet.** You also need Python 3.12. Clone this repository and run
-`scripts/spt init` in it. It asks the same and builds only the images that you need. Each page also has the
-command to build its image. `registry.internal` in the names is only a local
-name: there is nothing to pull from.
+`scripts/spt init` in it. It asks the same and builds only the images that you need. `registry.internal` in the names is only a local
+name: there is nothing to pull from. The images can have
+[the name of your own registry](docs/tasks/image-names.md) too.
 
 **You need to move SPT to a machine without internet.** Download the files of a
-release from 1.0 on, or [make an SPT pack](docs/tasks/testing-pack.md#make-a-pack) yourself. Both have all the
-images.
+release from 1.0 on, or [make an SPT pack](docs/tasks/testing-pack.md#make-a-pack) yourself.
 
-**You got something else.**
-[Find its guide](docs/tasks/README.md).
+**Something else:** [find its guide](docs/tasks/README.md).
 
 ## How the images behave
 
@@ -62,10 +59,12 @@ images.
 
 ## Before you rely on it
 
+- [Changelog](CHANGELOG.md)
 - [Known limitations](KNOWN_LIMITATIONS.md)
 - [Security notes](SECURITY_NOTES.md), also on antivirus programs and the
   vulnerability data
 - [Moving from version 0.1](MIGRATING-1.0.md): what replaces each old image and command
+- [Moving from 1.0 to 2.0](MIGRATING-2.0.md): what a program that reads SPT's answers has to change
 
 ## Change SPT
 

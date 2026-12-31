@@ -458,7 +458,7 @@ async def _frame(call, handle, number, frame, found, ground):
 
 
 async def _at_address(call, *, frames, modules, detail="standard", cursor=None):
-    require(len({basename(module["name"]) for module in modules}) == len(modules), "INVALID_ARGUMENT")
+    require(len({basename(module["name"]) for module in modules}) == len(modules), "INVALID_ARGUMENTS")
     names, grounds, placed = {}, {}, defaultdict(list)
     for module in modules:
         handle, load_base = module["program_id"], module.get("load_base")
@@ -545,7 +545,7 @@ TOOLS = {
             matches=_NUMBER, left_out=_COUNTS), {}, _find_function),
     "at_address": Tool(
         "Find the functions of a crash or stack trace. Copy each frame from the trace, innermost first: module, "
-        "offset and address, as far as it has them. Frames count from 0. One that cannot be placed is in unknown "
+        "offset and address, as far as it has them. Frames count from 0. One that cannot be placed is in gaps "
         "with its reason. brief gives function and offset, standard adds signature and the call before each return "
         "address.",
         "frame", {

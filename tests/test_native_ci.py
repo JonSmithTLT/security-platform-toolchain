@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 
+import jobs as job_files
 import pytest
 from jsonschema import Draft7Validator
 
@@ -62,22 +63,22 @@ def test_read_only_sources_stay_read_only(project, tmp_path):
             path.chmod(0o700)
 
 
-@pytest.mark.parametrize("control,expected_status,expected_stage,expected_code", [
-    ("pass", "success", "test", 0),
-    ("configure", "failure", "configure", 3),
-    ("build", "failure", "build", 4),
-    ("generator", "error", "configure", 1),
-    ("child_failed", "failure", "test", 8),
-    ("failed_xml", "failure", "test", 1),
-    ("skip", "error", "test", 1),
-    ("empty", "error", "test", 1),
-    ("absent", "error", "test", 1),
-    ("malformed", "error", "test", 1),
-    ("mismatch", "error", "test", 1),
-    ("stale", "error", "prepare", 1),
+@pytest.mark.parametrize("control,expected_error,expected_stage,expected_code", [
+    ("pass", None, "test", 0),
+    ("configure", "CONFIGURE_FAILED", "configure", 3),
+    ("build", "BUILD_FAILED", "build", 4),
+    ("generator", "CONFIGURE_FAILED", "configure", 1),
+    ("child_failed", "TEST_RUN_FAILED", "test", 8),
+    ("failed_xml", "TESTS_FAILED", "test", 1),
+    ("skip", "NO_TESTS_RAN", "test", 1),
+    ("empty", "NO_TESTS_RAN", "test", 1),
+    ("absent", "TEST_RUN_FAILED", "test", 1),
+    ("malformed", "TEST_RUN_FAILED", "test", 1),
+    ("mismatch", "TEST_COUNT_WRONG", "test", 1),
+    ("stale", "PREPARATION_FAILED", "prepare", 1),
 ])
 def test_job_preserves_actual_outcome(project, monkeypatch, capfd, control,
-                                      expected_status, expected_stage, expected_code):
+                                      expected_error, expected_stage, expected_code):
     if control == "stale":
         (runner.WORKSPACE / "CMakeCache.txt").touch()
     before = sorted(runner.WORKSPACE.iterdir())
@@ -121,19 +122,20 @@ def test_job_preserves_actual_outcome(project, monkeypatch, capfd, control,
         "--expect-tests", "2" if control == "mismatch" else "1", "--revision", "sample-42",
     ])
     assert runner.run(args, project) == expected_code
-    report = json.loads(capfd.readouterr().out)
+    report = job_files.report(capfd.readouterr().out)
     for name, filename in [
         ("job-report", "job-report.json"),
         ("tool-result", "results/native-ci/tool-result.json"),
         ("artifact-manifest", "manifest.json"),
     ]:
+        if name == "job-report":
+            assert job_files.report(project / filename) == report
+            continue
         data = json.loads((project / filename).read_bytes())
         schema = json.loads((runner.ROOT / "schemas" / f"{name}.schema.json").read_bytes())
         Draft7Validator(schema).validate(data)
-        if name == "job-report":
-            assert data == report
-    assert (report["status"], report["stage"], report["exit_code"]) == (
-        expected_status, expected_stage, expected_code,
+    assert (report.get("error_code"), report["stage"], report["exit_code"]) == (
+        expected_error, expected_stage, expected_code,
     )
     assert (stages or ["prepare"])[-1] == expected_stage
     assert report["metadata"]["declared_revision"] == "sample-42"
@@ -192,7 +194,7 @@ def test_the_build_uses_the_cores_unless_the_preset_says_otherwise(project, monk
     monkeypatch.setattr(native_tools, "run_step", step)
     runner.run(runner.parse_args(["debug", *options]), project)
     assert seen == [expected]
-    assert json.loads((project / "job-report.json").read_text())["build_jobs"] == jobs
+    assert job_files.report(project / "job-report.json")["build_jobs"] == jobs
 
 
 @pytest.mark.parametrize("cores", ["0", "-1", "many", "1.5", ""])
@@ -207,7 +209,7 @@ def test_no_overwrite_and_no_root(project, monkeypatch):
     args = runner.parse_args(["debug"])
     prior = project / "job-report.json"
     prior.write_text("previous")
-    with pytest.raises(ValueError, match="fresh empty"):
+    with pytest.raises(ValueError, match="no SPT job made"):
         runner.run(args, project)
     assert prior.read_text() == "previous"
     monkeypatch.setattr(runner.os, "geteuid", lambda: 0)
@@ -218,15 +220,13 @@ def test_no_overwrite_and_no_root(project, monkeypatch):
 def test_wrong_platform(project, monkeypatch):
     monkeypatch.setattr(runner.platform, "freedesktop_os_release", lambda: {"ID": "ubuntu"})
     assert runner.run(runner.parse_args(["debug"]), project) == 1
-    report = json.loads((project / "job-report.json").read_bytes())
+    report = job_files.report(project / "job-report.json")
     assert report["stage"] == "prepare" and report["status"] == "error"
 
 
 def test_reject_invalid_options_before_running(monkeypatch):
     monkeypatch.delenv("JOB_ID", raising=False)
-    with pytest.raises(SystemExit, match="2"):
-        runner.parse_args(["debug"])
-    monkeypatch.setenv("JOB_ID", "native")
+    assert runner.parse_args(["debug"]).job_id.startswith("job-")
     for argv in (["debug", "--expect-tests", "0"], ["--", "--list-presets"], [""]):
         with pytest.raises(SystemExit, match="2"):
             runner.parse_args(argv)
@@ -323,12 +323,20 @@ def test_only_two_dashes_select_build_mode(monkeypatch, capsys):
     assert "build -- ./build.sh" in capsys.readouterr().err and len(commands) == 2
 
 
-@pytest.mark.parametrize("argv", [["invoke"], ["cmake", "--build", "out"], ["./build.sh", "release"], []])
+@pytest.mark.parametrize("argv", [["cmake", "--build", "out"], ["./build.sh", "release"], []])
 def test_a_command_without_build_shows_build_mode(monkeypatch, capsys, argv):
     monkeypatch.delenv("JOB_ID", raising=False)
     with pytest.raises(SystemExit, match="2"):
         runner.main(argv)
     assert "build -- COMMAND" in capsys.readouterr().err
+
+
+def test_a_command_that_looks_like_a_preset_says_what_to_put_in_front(project, monkeypatch, tmp_path):
+    monkeypatch.setattr(runner, "_check_rocky8", lambda *_: None)
+    monkeypatch.setattr(runner, "WORKSPACE", tmp_path / "none")
+    assert runner.run(runner.parse_args(["invoke"]), project) == 1
+    report = job_files.report(project / "job-report.json")
+    assert report["error_code"] == "PRESETS_MISSING" and "build -- in front to run 'invoke' as a command" in report["message"]
 
 
 def run_build_mode(project, *command, **kwargs):
@@ -394,7 +402,7 @@ def test_a_person_gets_the_result_in_words_and_a_program_the_report(project, mon
         tests={"passed": 1203, "failed": 2, "skipped": 0, "executed": 1205}))
     assert runner.run(runner.parse_args(["debug"]), project) == 8
     said = capfd.readouterr()
-    assert json.loads(said.out)["exit_code"] == 8 and len(said.out.splitlines()) == 1
+    assert job_files.report(said.out)["exit_code"] == 8 and len(said.out.splitlines()) == 1
     assert "\nFailure after 0:00: CTest reported failed tests\n  Tests: 1,203 passed, 2 failed, 0 skipped\n" in said.err
 
 
@@ -418,7 +426,7 @@ def test_a_failed_analysis_keeps_its_findings_in_the_reports(project, monkeypatc
 
     monkeypatch.setattr(native_tools, "run_source_analysis", late)
     assert runner.run(runner.parse_args(["analyze-source", "--analysis-timeout", "90"]), project) == 1
-    report = json.loads((project / "job-report.json").read_text())
+    report = job_files.report(project / "job-report.json")
     result = json.loads((project / "results/native-ci/tool-result.json").read_text())
     assert (report["status"], report["message"], report["completeness"]) == ("error", "too late", "partial")
     assert report["analysis"] == result["analysis"] == summary
@@ -457,7 +465,7 @@ print(sys.argv[-1] + ":1:1: warning: w [x]")
     began = time.monotonic()
     assert runner.run(runner.parse_args(["analyze-source", "--cores", "1"]), project) == code
     assert time.monotonic() - began < 30 and signal.getsignal(number) is before
-    report = json.loads((project / "job-report.json").read_text())
+    report = job_files.report(project / "job-report.json")
     result = json.loads((project / "results/native-ci/tool-result.json").read_text())
     assert (report["status"], report["exit_code"], report["completeness"]) == ("error", code, "partial")
     assert "asked to end, which stopped clang-tidy after 1 of 2 files" in report["message"]
@@ -473,5 +481,5 @@ def test_a_stopped_build_says_in_which_step(project, monkeypatch):
 
     monkeypatch.setattr(runner, "execute", stopped)
     assert runner.run(runner.parse_args(["debug"]), project) == 143
-    report = json.loads((project / "job-report.json").read_text())
+    report = job_files.report(project / "job-report.json")
     assert (report["status"], report["message"]) == ("error", "the job was asked to end in the step build")

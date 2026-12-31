@@ -13,13 +13,16 @@ project](ghidra-local.md#read-a-local-project-with-an-agent).
 
 This works on Linux x86-64, with a read-only username and password, and a
 server certificate that is checked. The image has Ghidra 12.2, which
-connects only to a Ghidra Server of version 12.1 or newer. For one from before that,
+connects only to a Ghidra Server of version 12.1 or newer. For an older one,
 see [an older server](#an-older-server). It was tested
 with a server of version 12.2. It reads
-the **current saved revision** of one exact path. If revision 4 has been
-replaced by revision 5, asking for 4 fails. A different product version
+the **current saved revision** of one exact path. You don't need to know its number: every
+answer names the one that it read. If you ask for revision 4 and it has been
+replaced by revision 5, that fails. A different product version
 stored under a different folder has its own path and Ghidra revision.
-The reader starts no automatic analysis and saves nothing. If an older Ghidra
+The reader starts no automatic analysis and saves nothing. It also changes
+nothing about the account: the server's log shows the sign-in, and that is all.
+If an older Ghidra
 saved the program, Ghidra 12.2 converts it in memory each time the reader
 opens it, and disassembles it again. In a test with 53,000 functions that
 took 83 seconds, and 6 once Ghidra 12.2 had saved the program. An update of
@@ -62,7 +65,7 @@ Keep the group `60999` in `--user`. Only that group may read the login.
 Your own user still owns what an export writes. With rootless Docker, use
 `--user 0:60999`.
 
-Expect `status` equal to `ok` with repository names under `records`,
+Expect `status` equal to `ok` with repository names under `data.rows`,
 or `empty` for an empty listing. The image starts a private Java backend,
 discovers and checks the pinned MCP bridge and authenticates once per
 invocation. The bridge receives a local session token. The remote
@@ -124,6 +127,20 @@ read it too, or can change the settings, the reader stops with
 `PASSWORD_EXPOSED`. `chmod 700` on the folder is enough. Docker Desktop can
 show a folder of Windows as open to everyone, so use the stored login there.
 
+### A name that only your machine knows
+
+A container asks the network for names, and does not see the `/etc/hosts` of the machine. If the sign-in
+does not find the server but your machine does, `ghidra_login.py` stores the server's IPv4 address
+with the login, and says so. The certificate is still checked for the name. SPT
+uses the address only while the container cannot find the name itself. If the server moves, run
+`ghidra_login.py` again.
+
+- In a folder, add the address to `server.json` yourself: `"address":"192.0.2.10"`.
+- It does not help if the server sends its clients on to another name (`-ip` in its `server.conf`), because Java then
+  knows only the name that you gave. Give that other name as the name of the server, or put both into your DNS.
+- Java accepts no certificate for a name with an underscore. Use another name of the server, or its
+  address, and its certificate must have that one.
+
 ## Server certificates
 
 With the Ghidra of the image, the reader always checks the certificate of
@@ -132,8 +149,8 @@ Without it, it trusts the public authorities that the image and its Java
 trust. Most Ghidra Servers have a certificate of their own or of the
 site, and then the reader stops with `CERTIFICATE_NOT_TRUSTED`.
 
-If you [put in a Ghidra before 12.2](ghidra-replace.md), nothing is checked
-without `ca.crt`, so always give the certificate there.
+If you [put in a Ghidra before 12.2](ghidra-replace.md), it does not check who
+issued the certificate without `ca.crt`, so always give the certificate there.
 
 If nobody can send you the certificate, answer `server` when
 `ghidra_login.py` asks for it. It shows the fingerprint of the certificate
@@ -208,7 +225,7 @@ are the one thing that an [export](ghidra-verbose-export.md) leaves out.
 
 ## Find and check the exact file
 
-Replace the example repository, folders and revision with the values
+Replace the example repository and folders with the values
 reported by your server. Quote paths that include spaces.
 
 ```bash
@@ -216,16 +233,16 @@ reported by your server. Quote paths that include spaces.
 "${reader[@]}" "$image" browse --repository Weather --path /products
 "${reader[@]}" "$image" browse --repository Weather --path /products/v1
 "${reader[@]}" "$image" read --repository Weather \
-  --path /products/v1/temperature --revision 4 --offset 0 --limit 10
+  --path /products/v1/temperature --offset 0 --limit 10
 ```
 
 Choose an entry with `kind` equal to `program` and use its `path`.
 Upstream 7.1.0 returns `//name` for a file at the repository root, and
-the reader rewrites it to `/name`. Check `source.server`,
-`repository`, `program_path` and `revision` on the returned function
-page. Compare a known saved `plate_comment`, name and address. If the
-annotation is later in the listing, repeat the read using `page.next_offset`.
-Stop at JSON null. Confirm `page.total` rows in strictly increasing numeric
+the reader rewrites it to `/name`. Check `server`,
+`repository`, `program_path` and `revision` in `data.source` of the
+function page. Compare a known saved `plate_comment`, name and address. If the
+annotation is later in the listing, repeat the read with the `offset` in `next`.
+Stop when `next` is null. Confirm `data.total` rows in strictly increasing numeric
 address order before using a whole listing. Reopen in a fresh session
 and compare again. A CLI read starts and closes a fresh client each time.
 
@@ -244,8 +261,8 @@ For a client that takes a command and an argument list, use the engine
 in `${reader[0]}` (`docker` or `podman`) as the command. Expand shell
 variables and pass each argument from `run` through `mcp` individually,
 including the same `--user` and the mount of the login. Each tool advertises
-its input schema and one short output schema that all replies satisfy. The
-reader checks every reply against a full schema before it sends it.
+its input schema. Every answer has [the same seven keys](answers.md), and the
+reader checks what it found against a full schema before it sends it.
 
 These six tools open programs and list functions. The server also has
 tools that [find functions](ghidra-research.md), also from a crash trace,
@@ -254,10 +271,10 @@ and that read [saved data and structure layouts](ghidra-data.md).
 | Tool | Example arguments | Result and next step |
 |---|---|---|
 | `repositories` | `{}` | Choose a visible repository by exact name. |
-| `browse` | `{"repository":"Weather","path":"/products/v1"}` | Folders, programs and other files. Start at `/`. Use the full path and revision from the program row. |
-| `open_program` | `{"repository":"Weather","program_path":"/products/v1/temperature","revision":4}` | Returns one opaque `program_id` after checking the working copy, read-only state, name, metadata and saved revision. |
+| `browse` | `{"repository":"Weather","path":"/products/v1"}` | Folders, programs and other files. Start at `/`. Use the full path from the program row. |
+| `open_program` | `{"repository":"Weather","program_path":"/products/v1/temperature"}` | Opens the newest saved revision, or the one in `revision`. Returns one opaque `program_id` after checking the working copy, read-only state, name, metadata and saved revision. |
 | `programs` | `{}` | Inspect open handles and counts. Keep a separate handle for each program. |
-| `functions` | `{"program_id":"HANDLE","offset":0,"limit":10}` | Substitute the returned handle. Use limits 1–20. Follow `page.next_offset` while holding the source and totals fixed. |
+| `functions` | `{"program_id":"HANDLE","offset":0,"limit":10}` | Substitute the returned handle. Use limits 1–20. Go on with `next` until it is null. |
 | `close_program` | `{"program_id":"HANDLE"}` | Discard without saving. A closed handle cannot be reused. |
 
 For linked programs, open up to four in **one repository** with distinct
@@ -276,42 +293,68 @@ It sends `save=false` on every close and `auto_analyze=false` on every
 open. It also requires the opened program to report read-only, with no
 automatic analysis run during the open.
 
+## Ask from a program
+
+The [always-running server](mcp-servers.md#add-your-ghidra-server) has each tool also as an address without MCP. Send a
+`POST` with the arguments of the tool as JSON and the token of the setup, from the same machine:
+
+```bash
+header="Authorization: $(jq -r .Authorization ~/.config/spt-mcp/headers.json)"
+client=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
+curl --noproxy '*' -H "$header" -H "Mcp-Session-Id: $client" -H 'Content-Type: application/json' \
+    -d '{"repository": "Weather", "path": "/products/v1"}' http://127.0.0.1:8802/v1/browse
+```
+
+The answer is the same as that of the tool, in [the one form of all answers](answers.md). Its `data` has `rows`, and `source` or
+`programs` say which saved programs they are from.
+
+- **Open programs belong to a client.** Choose one name of 32 hexadecimal digits for `Mcp-Session-Id` and send it with every
+  call. A site with several users takes one name for each. All who send no name share four programs.
+- **A `program_id` stays the same** for the same program and revision until the server starts again. `UNKNOWN_PROGRAM` has
+  `retry` `restart`: call `open_program` again.
+- **After 100 seconds a call that is not done answers `STILL_WORKING`,** with `retry` `same`. The work goes on. Send the same call
+  again to wait for it.
+
+| HTTP status | When |
+|---|---|
+| 200 | An answer |
+| 400 | The question is wrong, such as an argument or a revision that is not the current one |
+| 404 | No such repository, path, revision or open program |
+| 500 | Ghidra reported a failure, or its answer failed a check |
+| 503 | Ghidra starts, is busy or cannot sign in. `error.code` says which |
+| 504 | Ghidra did not answer in time |
+
 ## Follow a function listing without repeating a page
 
 Use [the export command](ghidra-export.md) for a whole saved listing.
 For interactive reads, start SPT `functions` at offset zero. Keep one
 position per open program. The limit is **1–20**. A request for 5,000
-rows returns `INVALID_ARGUMENT` and no page.
+rows returns `INVALID_ARGUMENTS` and no page.
 
-| Request for 41 listed functions | Rows received | `page.offset` | `page.next_offset` |
-|---|---:|---:|---:|
-| First, limit 20 | 20 | 0 | 20 |
-| Second, limit 20 | 20 | 20 | 40 |
-| Last, limit 20 | 1 | 40 | `null` |
+| Request for 41 listed functions | Rows received | `next` |
+|---|---:|---|
+| `offset` 0, `limit` 20 | 20 | The same arguments with `offset` 20 |
+| `offset` 20, `limit` 20 | 20 | The same arguments with `offset` 40 |
+| `offset` 40, `limit` 20 | 1 | `null` |
 
-`page.offset` echoes the current request. Sending that value again
-replays the same page on an unchanged program. Use `page.next_offset`
-to advance. An exact multiple can end on a full page with a null continuation.
-A client once read the echoed offset as a row count. It requested the
-same page again and again until the backend failed. This is why SPT adds
-`next_offset` and checks every continuation.
+An exact multiple can end on a full page with `next` null.
 
-1. Check the [result status](../contributing/ghidra-results.md), selected
-   source and revision. Require the requested offset and limit, a stable
-   listing total and the expected number of records.
+1. Check the [status](answers.md), the selected
+   source and revision. Require a stable
+   `data.total` and the expected number of rows.
 2. Stage a page once. A retry for the same source and offset must agree
    with the first result. Never append a replay. Check strictly increasing
    numeric addresses across the entire listing.
-3. If a continuation exists, require it to equal the requested offset plus
-   the number of returned records and to move forward. Stop on a mismatch.
-   At JSON null, require exactly `page.total` unique records. Keep the prior
+3. If there is a `next`, require its `offset` to equal the requested offset plus
+   the number of returned rows. Stop on a mismatch.
+   When it is null, require exactly `data.total` unique rows. Keep the prior
    complete result if any check fails.
 
 ### Use an existing Python MCP session
 
 For an application that already controls an initialized SPT MCP session, the
 [listing client](../../commands/listing_client.py) can take over the walk.
-Use Python 3.11 with the reader dependencies, the matching source tree on
+Use Python 3.12 with the reader dependencies, the matching source tree on
 the Python path and a dedicated session. The caller owns that session and
 must close its transport even on failure.
 
@@ -338,7 +381,7 @@ With 41 rows, expect requests at 0, 20 and 40. A lost response to the
 second call can produce 0, 20, 20, 40 with exactly 41 rows exposed. The
 client retries only unanswered `functions` calls that raise `TimeoutError`,
 at most twice across the whole walk. A tool error, conflicting content,
-missing `next_offset`, repeated address or unexpected total aborts the walk.
+missing `next`, repeated address or unexpected total aborts the walk.
 Opening and closing are never retried. Discard the session on failure.
 
 Catch `commands.listing_client.ListingError` for a failed walk. Its
@@ -359,7 +402,7 @@ result available while handling a failed attempt.
 ### For clients migrating from Bethington 7.1.0
 
 The underlying `find_functions` returns the requested `offset`, `limit`,
-`count` and `total`. SPT adds the continuation. For example, the first
+`count` and `total`. SPT adds `next`. For example, the first
 5,000 inventory rows from an upstream request at zero still say
 `offset=0`. After validating the count against the actual rows and
 checking that more remain, the next request starts at 5,000. An
@@ -388,13 +431,10 @@ page through a program.
 
 ## Interpret failures and coverage
 
-Check the [structured result contract](../contributing/ghidra-results.md)
-before storing anything. One object is available in `structuredContent`
-and as equivalent JSON text. `partial` and `error` set MCP `isError`
-and withhold all rows. CLI reads exit 1 on those results. A `truncated`
-list keeps its rows without `isError`, and the CLI exits 1 on it too.
-Older readers failed such a list with an error, so a caller that checks
-only `isError` must now also check `status`. Invalid CLI
+Read `status`, `gaps` and `error` as [the guide to all answers](answers.md) says,
+before you store anything. One object is available in `structuredContent`
+and as equivalent JSON text. `error` sets MCP `isError`, and then there are no
+rows. The commands exit 1 on it, and also when a list is `partial`. Invalid CLI
 syntax is handled by the argument parser. A failed MCP startup returns a
 short diagnostic on stderr and exits before exposing tools.
 
@@ -403,15 +443,15 @@ short diagnostic on stderr and exits before exposing tools.
 | `CONFIG_INVALID` | The login is missing or not valid, or the container does not run with the group `60999`. Run `ghidra_login.py` again. For a folder, check the filenames, settings keys, file permissions and format. |
 | `PASSWORD_EXPOSED` | Other users can read the password in the mounted folder, or change the settings. Run `chmod 700` on the folder, and change the password if somebody may have read it. Better, let SPT [keep the login](#where-the-login-is-kept). |
 | `BACKEND_FAILED`, `BRIDGE_INCOMPATIBLE`, `UNEXPECTED_SESSION` | Check `doctor` and the selected versions. Rebuild only from a reviewed profile. |
-| `LOGIN_REFUSED` | The server refused the account or the password. Ghidra does not say which. The first password of a new account, or one that an administrator reset, works for a day only, unless the reader [signed in with it](../releases/v1.0.0.md#known-issues) before. Change it in the Ghidra desktop application, because the reader cannot. Then run `ghidra_login.py` again. |
-| `CERTIFICATE_NOT_TRUSTED` | See [server certificates](#server-certificates). |
-| `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. |
+| `LOGIN_REFUSED` | The server refused the account or the password. Ghidra does not say which. The first password of a new account, or one that an administrator reset, works for a day only, however often the reader signs in with it. Change it in the Ghidra desktop application, because the reader never sets a password. Then run `ghidra_login.py` again. |
+| `CERTIFICATE_NOT_TRUSTED` | See [server certificates](#server-certificates), and [an older server](#an-older-server) if yours is from before 12.0.3. |
+| `SERVER_NOT_FOUND` | The host name cannot be resolved inside the container. A container does not know the names of the machine's own `/etc/hosts`. Run `ghidra_login.py` again: it [keeps the address](#a-name-that-only-your-machine-knows) with the login. |
 | `SERVER_VERSION_UNSUPPORTED` | The Ghidra in the image cannot connect to a Ghidra Server of this version. Ghidra 12.2 needs a server of 12.1 or newer. For [an older server](#an-older-server), put Ghidra 12.0.4 into the image. Or copy the programs in Ghidra into a project that is not shared, and [read it as a local project](ghidra-local.md#read-a-local-project-with-an-agent). |
 | `CONNECTION_FAILED`, `TIMEOUT` | Check the host, the three ports and the network, and that `ca.crt` holds a PEM certificate. `--backend-log` keeps Ghidra's own message. |
-| `INVALID_ARGUMENT`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. A research tool names the wrong `argument`, or lists the `arguments` that it takes. With neither, two arguments do not go together, or the tool needs one of two. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
-| `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is four programs per reader. Open programs need different file names, because upstream names a program in its replies by the file name only. |
+| `INVALID_ARGUMENTS`, `REPOSITORY_NOT_FOUND`, `UNKNOWN_PROGRAM` | Correct the input. A research tool names the wrong `argument`, or lists the `arguments` that it takes. With neither, two arguments do not go together, or the tool needs one of two. Use canonical paths with no repeated separators, dot segments or trailing slash. List current handles. |
+| `DUPLICATE_NAME`, `PROGRAM_LIMIT`, `OTHER_REPOSITORY` | Close a handle or start a separate session. The limit is four programs per reader. Open programs need different file names, because upstream names a program in its replies by the file name only. A newer revision of the same program takes the place of the older one by itself, if you open it without `revision`. |
 | `PATH_NOT_FOUND`, `NOT_A_PROGRAM` | The repository has no such program. Use a path from `browse`. If it worked before, somebody moved or deleted the program. |
-| `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | Recheck the saved revision and checkout state with the owner. Never silently substitute the latest revision. |
+| `REVISION_MISMATCH`, `PROGRAM_MISMATCH`, `UNSAFE_WORKING_COPY` | `REVISION_MISMATCH` of a program that was open: somebody saved a newer one. Open it again without `revision`. If you gave a `revision`, the message names the newest. For the others, recheck the checkout state with the owner. |
 | `BUSY` | Only for research tools. Another call was still running after 5 seconds. Nothing was read. Ask again. |
 | `TIMEOUT` during a call | Ghidra, its decompiler and the network did nothing for 180 seconds, so the session has ended. Restart the client. As long as they work, a call has no time limit. |
 | `UNSUPPORTED_ADDRESS_SPACE` | The program uses more than one address space, which this reader does not read. The reader closed it without saving. Other handles stay open. |
@@ -444,11 +484,11 @@ in any other answered reply, the reader checks every open program
 against its pinned saved revision. If they all match, the session stays
 open (`error.session` is `open`).
 `repositories` and `browse` cannot page. When upstream cuts their list
-short, they return the rows with status `truncated` and an unknown
-total. Never treat such a list as complete.
+short, they return the rows with status `partial` and the gap
+`UPSTREAM_CAP`. Never treat such a list as complete.
 
-A `functions` page covers the address-sorted function listing only. `page.total` can
-differ from `page.function_count`. `page.import_count` is measured
+A `functions` page covers the address-sorted function listing only. `data.total` can
+differ from `data.function_count`. `data.import_count` is measured
 separately. Comparing counts cannot establish which imports are functions.
 This interface does not describe all globals, structures, call edges,
 overlays, external locations or dynamic binding. No desktop, local copy

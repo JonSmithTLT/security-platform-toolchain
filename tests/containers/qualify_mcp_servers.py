@@ -8,7 +8,9 @@ first. No step after setup.py starts or restarts a server: that is what this che
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import json
+import re
 import os
 import shlex
 import shutil
@@ -26,7 +28,11 @@ import httpx  # noqa: E402
 from mcp import ClientSession  # noqa: E402
 from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
 
+sys.path.append(str(ROOT / "mcp-servers"))
+import live  # noqa: E402
+from commands import ghidra_sqlite  # noqa: E402
 from containers import every_tool, export_sample  # noqa: E402
+from tests import answers  # noqa: E402
 
 CLIENTS, CALLS = 6, 5
 
@@ -53,7 +59,7 @@ def signal(pid, name):
 async def search(client, commit, query="meter_report"):
     reply = await client.call_tool("search_source", {"repository": "meter", "query": query})
     found, note = every_tool.lines(reply)
-    assert not reply.isError and note.startswith(f"meter at {commit}. "), note
+    assert not reply.isError and note.startswith(f"meter at {commit} (main, nothing uncommitted). "), note
     assert [row[:2] for row in found] == [("src/decoy.c", 2), ("src/meter.c", 10)], found
     reply = await client.call_tool("trace_source", {"repository": "meter", "function": "meter_report@src/meter.c"})
     assert reply.structuredContent["status"] == "ok", reply.structuredContent
@@ -62,11 +68,11 @@ async def search(client, commit, query="meter_report"):
 async def look_up(client):
     """Ask spt-search for the function that the sample export holds, and open it."""
     reply = (await client.call_tool("search", {"query": "readSensorValue"})).structuredContent
-    assert reply["status"] == "ok" and reply["result"]["hits"], reply
-    hit = reply["result"]["hits"][0]
+    assert reply["status"] in ("ok", "partial") and reply["data"]["hits"], reply
+    hit = reply["data"]["hits"][0]
     assert (hit["name"], hit["address"]) == ("readSensorValue", "00101000"), hit
     record = (await client.call_tool("get_evidence", {"evidence": hit["evidence"]})).structuredContent
-    assert record["result"]["record"]["address"] == "00101000", record
+    assert record["data"]["record"]["address"] == "00101000", record
 
 
 async def recovered(client, work, name, url, before, limit):
@@ -129,6 +135,33 @@ async def check(name, url, token, work, everything, restart):
         print("SKIP Docker restart: give --restart-docker to check it")
 
 
+def one_fails(home, documents, port):
+    """A server that cannot start leaves the other one alone, which goes on without a restart."""
+    def started(server):
+        return live.container(home, server)["State"]["StartedAt"]
+
+    def away():
+        subprocess.run(["docker", "compose", "--project-directory", str(home), "rm", "--stop", "--force", "search"], check=True, capture_output=True)
+
+    def again():
+        return subprocess.run([sys.executable, str(ROOT / "mcp-servers/setup.py"), "--home", str(home), "--no-clients"], capture_output=True, text=True)
+
+    before = started("spt-source")
+    away()
+    with socket.create_server(("127.0.0.1", port + 2), reuse_port=False) as other:
+        done = again()
+        assert done.returncode == 0 and f"http://127.0.0.1:{port + 12}/mcp" in done.stdout and other.getsockname()[1] == port + 2, done
+    print("PASS taken port: another program keeps its port, and the server has the next free one")
+    away()
+    documents.rename(documents.with_name("away"))
+    done = again()
+    assert done.returncode == 3 and f"spt-search: NOT working: There is no folder {documents}" in done.stderr and f":{port}/mcp" in done.stdout, done
+    documents.with_name("away").rename(documents)
+    done = again()
+    assert done.returncode == 0 and started("spt-source") == before, done
+    print("PASS one server fails: it is named with the reason, the other one goes on, and the next setup repairs it")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
@@ -158,24 +191,32 @@ def main():
         address = f"http://127.0.0.1:{args.port + 2}"
         end = time.monotonic() + 60
 
-        async def http(path, body):
-            reply = httpx.post(address + path, json=body, headers={"Authorization": f"Bearer {token}"}, trust_env=False).json()
-            assert reply["status"] == "ok", (path, reply)
-            return reply["result"]
+        async def http(path, body, address=address):
+            reply = answers.check(httpx.post(address + path, json=body, headers={"Authorization": f"Bearer {token}"}, trust_env=False).json())
+            assert reply["status"] != "error", (path, reply)
+            return reply["data"] if path != "/v1/status" else {**reply["data"], "gaps": [gap["code"] for gap in reply["gaps"]]}
 
-        while len((found := asyncio.run(http("/v1/status", {})))["collections"]) < 4 or found["jobs"]:
+        # Until then the server says itself that something is missing.
+        while len((found := asyncio.run(http("/v1/status", {})))["collections"]) < 4 or set(found["gaps"]) - {"COLLECTION_NOT_WHOLE", "COLLECTION_IN_DOUBT"}:
             assert time.monotonic() < end, f"the export, a repository or the document was not indexed: {found}"
             time.sleep(1)
         print("PASS index: a new export, a repository and a document are searchable without a command")
         for service, port, ask, everything in (
                 ("source", args.port, lambda client: search(client, commits[1]), lambda client: every_tool.source(
-                    client, commits, f"http://127.0.0.1:{args.port}/v1/health", token)),
+                    client, lambda path, body: http(path, body, f"http://127.0.0.1:{args.port}"), commits, f"http://127.0.0.1:{args.port}/v1/health", token)),
                 ("search", args.port + 2, look_up, lambda client: every_tool.search(client, http, address + "/v1/health", token))):
             print(f"{service}:")
             name = run(*compose, "ps", "--quiet", service)
             ports = json.loads(run("docker", "inspect", "--format", "{{json .NetworkSettings.Ports}}", name))
             assert [entry["HostIp"] for entry in ports["8000/tcp"]] == ["127.0.0.1"], ports
             print("PASS address: published on 127.0.0.1 only")
+            # As Claude Code and Codex get there, with the same tools as by the address.
+            through, note = live.tools(sys.executable, [str(home / "connect.py"), f"spt-{service}"], f"spt-{service}")
+            assert "server_status" in through and len(through) >= 4 and not note, (through, note)
+            question = live.QUESTIONS[f"spt-{service}"]
+            told = answers.check(json.loads(run(sys.executable, str(home / "connect.py"), f"spt-{service}", question)))
+            assert told["status"] in ("ok", "partial") and told["data"], told
+            print(f"PASS connect.py: {len(through)} tools and an answered question without a token in the client")
             asyncio.run(check(name, f"http://127.0.0.1:{port}/mcp", token, ask, everything, args.restart_docker))
             # Without a token, and not even HTTP: one line, so that nobody can push the others out.
             for _ in range(100):
@@ -191,7 +232,7 @@ def main():
             assert 1 <= log.count("of a library since") < 10, log[-2000:]
             print("PASS log: a line for each call, without arguments, answers or the token")
         shown = run(sys.executable, "-I", str(ROOT / "scripts/spt"), "servers", "--home", str(home))
-        assert shown.count("ready") == 2 and token not in shown, shown
+        assert len(re.findall(r"^\S+ spt-\w+ +ready ", shown, re.MULTILINE)) == 2 and token not in shown, shown
         print("PASS spt servers: both are shown as ready")
         # A later export with only the strings must not take the functions away, and the status names it.
         smaller = export_sample.export(work / "strings", every_tool.RECORDS, created="2027-01-01T00:00:00Z")
@@ -222,6 +263,23 @@ def main():
         hits = asyncio.run(http("/v1/search", {"query": "readSensorValue", "kind": "function"}))["hits"]
         assert (codes["cut"], hits[0]["name"]) == ("EXPORT_LESS_ANALYZED", "readSensorValue"), (codes, hits)
         print("PASS export cut short: refused by name, and the functions are still found")
+        # A later export that is only its SQLite file takes the place of the first one.
+        whole = export_sample.export(work / "file", [{**row, "decompiled": {**row["decompiled"], "c": row["decompiled"]["c"] + "/* later */"}}
+                                                     if row["name"] == "readSensorValue" else row for row in every_tool.RECORDS],
+                                     created="2027-01-03T00:00:00Z")
+        ghidra_sqlite.save(work / "export.sqlite", whole)
+        (exports / "file").mkdir()
+        (work / "export.sqlite").rename(exports / "file/export.sqlite")
+        snapshot = hashlib.sha256((whole / "manifest.json").read_bytes()).hexdigest()
+        end = time.monotonic() + 60
+        while snapshot not in (held := [entry.get("snapshot") for entry in asyncio.run(http("/v1/status", {}))["collections"]]):
+            assert time.monotonic() < end, f"the export in a SQLite file was not indexed: {held}"
+            time.sleep(1)
+        hit = asyncio.run(http("/v1/search", {"query": "readSensorValue", "kind": "function"}))["hits"][0]
+        found = asyncio.run(http("/v1/evidence", {"evidence": hit["evidence"]}))
+        assert found["source"]["snapshot"] == snapshot and "/* later */" in json.dumps(found), found
+        print("PASS SQLite file alone: indexed, and the evidence names its export")
+        one_fails(home, documents, args.port)
     except BaseException:
         subprocess.run([*compose, "logs", "--tail", "40"], check=False)
         raise

@@ -9,15 +9,22 @@ files with the right arguments. The checks of `scanners`, and most of those of
 
 | File | What it checks |
 |---|---|
+| `qualify_answers.py` | [One reader](../one_reader.py) reads good, partial, empty, unknown, running and failed answers of every image that it is given, and each is compared with what is really so. Also the exit codes that the guides give |
 | `qualify_native.py`, `qualify_native_build.py` | `native-rocky8`: presets, reports, a project's own build, a rebuild without a network |
+| `qualify_project_image.py` | [`spt project-image`](../../docs/tasks/project-image.md) takes changed libraries out of another image, and a program built with it uses exactly those. Wrong input is named |
 | `qualify_qa.py` | `qa-native` and `qa-protocol`: every planted bug is found, sorted and replayed |
 | `qualify_chain.py` | A build goes through `native-rocky8`, `qa-native` and the file jobs, and so does a job of `qa-protocol` |
+| `qualify_find_fix.py` | [`spt find-fix`](../../docs/tasks/find-fix.md) names the right commit, line and releases in a small project, which it builds at each version |
 | `qualify_research_chain.py` | One program goes through build, crash, Ghidra, search and source |
+| `qualify_results_site.py` | [A web site](../../examples/results-site/README.md) shows the bugs, the export and the search of one program with planted bugs, and shows them right |
 | `qualify_mcp_servers.py` | The always-running search servers: each tool, several clients, a restart |
 | `check_ghidra_login.py` | The hidden password of a Ghidra Server, and that a program of the same user cannot read it without Docker |
+| `qualify_menu.py` | [The menu](../../docs/tasks/menu.md) repairs a stopped server, old entries, a wrong token, a taken port and a missing or refused Ghidra login, each with one key. A repair that fails or is stopped leaves what worked |
+| `check_newest_revision.py` | A program opens without its revision, before and after somebody saves a newer one |
 | `check_shared_reader.py`, `check_stdio_reader.py` | The Ghidra tools, on the always-running server and started by one agent |
 | `qualify_file_jobs.py` | The file jobs, in `spt-search` |
 | `qualify_frontend.py` | A React app is built and opened in a browser, without a network |
+| `qualify_reachability.py` | `spt reachability`: programs that use a small library give each verdict against a known answer: the same crash as the harness, another one, can't tell, none, and code that is not built in. Needs Clang, not an image. By hand |
 | `functional-smoke/` | [The scanners and file jobs together](functional-smoke/README.md): `make functional-smoke`, by hand |
 | `frontend-npm-smoke.sh` | The packages in the frontend image install and load: `make frontend-npm-smoke`, by hand |
 | `trace_bench.py` | Builds and scores the [trace questions](../fixtures/trace-bench/README.md). By hand |
@@ -26,6 +33,8 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `CheckTypeFinder.java` | The Ghidra server's search for the functions that use a type gives one result at a time |
 | `misread.c` | A program with five functions that Ghidra misreads, for the check of [`check-export`](../../docs/tasks/ghidra-verbose-export.md#see-what-an-export-really-contains) |
 | `caught.cc` | A C++ program with code that runs after an exception, which Ghidra does not read, for the same check |
+| `read_twice.c` | A program with switches whose number GCC reads twice, so that Ghidra can't follow them, for the check of every case in the C of an export |
+| `check_read_twice.py` | Compares each case in the C of that export with the source of `read_twice.c` |
 | `switches.c` | A program with five functions that Ghidra ends at a switch, for the check of the [repair](../../docs/tasks/ghidra-verbose-export.md#functions-that-end-at-a-switch) |
 | `export_sample.py`, `source_sample.py` | Make the small exports and the Git history that the checks and tests read |
 | `__init__.py` | Lets these files and the tests import each other |

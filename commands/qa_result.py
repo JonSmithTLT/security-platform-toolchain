@@ -30,7 +30,7 @@ FACTS = {
     "Seeds in/out": "Inputs", "Edges reached": "Edges", "Full rounds through the inputs": "Rounds", "Stability": "Stable",
     "Last new input": "New find", "Runtime errors that did not stop the campaign": "Errors",
     "Inputs": None, "Crashed again": None, "Did not crash this time": None, "Did not finish in": None, "Could not be run": None,
-    "Compared with the baseline": "Baseline",
+    "Output shortened": "Output", "Compared with the baseline": "Baseline",
     "Parse status": None, "Sanitizer": "Tool", "Crash type": None, "Signal": "Signal", "Top frame": "Place", "Stack hash": None,
     "Dedup hash": None, "Crash key": "Key", "Reports in the log": "Reports", "Reproduction": "Rerun", "Debugger": "gdb",
     "Debugger top frame": None, "Confidence": "Trust",
@@ -369,7 +369,7 @@ def show_section(name: str, lines: list[str]) -> None:
     title(name)
     rows = [[cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", line)[1:-1]] for line in lines if line.startswith("|")]
     for row in rows[2:2 + ROWS]:
-        role = {"reproduced": "bad", "not reproduced": "good"}.get(row[0], "warn")
+        role = {"reproduced": "bad", "still crashes": "bad", "not reproduced": "good", "no longer crashes": "good"}.get(row[0], "warn")
         out(f"  {paint(sign('point'), role)} {paint(row[0], 'bold')}  " + cut("  ".join(filter(None, row[1:])), max(width() - len(row[0]) - 8, 1)))
     rest(len(rows) - 2 - ROWS, "rows, in the summary")
     for line in lines:

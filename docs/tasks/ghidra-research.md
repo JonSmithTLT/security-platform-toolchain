@@ -5,8 +5,8 @@ functions, data and types in saved programs, over stdio. Start with
 [the server guide](ghidra-server.md) for the settings and the launch
 command, or read [a local project](ghidra-local.md#read-a-local-project-with-an-agent)
 without a server. To have it running all the time for all your agents, see
-[the always-running servers](mcp-servers.md#add-your-ghidra-server). The research tools are experimental: their arguments and
-replies can still change.
+[the always-running servers](mcp-servers.md#add-your-ghidra-server). The research tools are experimental: their names and arguments
+can still change. Their replies keep [the promise for every answer](answers.md#what-stays-the-same).
 
 ## Which tool answers what
 
@@ -30,8 +30,8 @@ strings or data of a program once, for the first question that needs them.
 In a test with 52,863 functions and 606,000 pieces of data, the first text
 search took 26 seconds and the first `references` 62. Later calls use what
 was read. One call starts no new work after 20 seconds, or 60 on the
-always-running server. The answer then has `"unfinished": true`, also if it
-has no rows yet. `unknown` has `time_budget`, and `more.next` goes on.
+always-running server. The answer then has the gap `TIME_BUDGET`, also if it
+has no rows yet, and `next` goes on.
 
 ## What the server needs
 
@@ -44,7 +44,7 @@ has no rows yet. `unknown` has `time_budget`, and `more.next` goes on.
   That includes 0.5 GB for `/tmp`.
 - **Give `/tmp` 1 GB.** When it is full, Ghidra can leave out matches
   without a word, also after there is room again. If an answer says
-  `short_scan`, make room, then close the program and open it again.
+  `SHORT_SCAN`, make room, then close the program and open it again.
 - **Startup is strict.** The bridge must offer the 19 upstream reads that
   the reader pins for these tools. Each must be marked read-only and not
   destructive, and have the exact input schema this reader was written for.
@@ -68,21 +68,31 @@ returns.
 | Find a function when you know its name or a part of it | `find_function` | `{"program_ids":["HANDLE"],"query":"vault_o"}` |
 | Turn a crash or stack trace into functions | `at_address` | `{"frames":[{"module":"libvault.so","offset":"0x11e0"}],"modules":[{"name":"libvault.so","program_id":"HANDLE"}]}` |
 
-How to read each answer:
+Every answer has [the same seven keys](answers.md) as those of the other servers.
+What was found is in `data.rows`, and `data.programs` names the programs:
 
-- `answer` is `none` only when nothing matched and nothing was skipped.
-  `unknown` says what was skipped, and why.
-- `unfinished` means that work is left, mostly because the time of the
-  call ran out. Make the call in `more.next` before you conclude anything,
-  above all if there are no rows.
+- `status` is `empty` only when nothing matched and nothing was skipped.
+  `gaps` says what was skipped, and why. `unknown` means that nothing
+  matched, but something was skipped.
+- The gap `TIME_BUDGET` means that work is left. Call the tool with `next`
+  before you conclude anything, above all if there are no rows.
+  While `data.unfinished` is there, a `next` without a `cursor` gives all rows
+  again from the first one, so they replace those that you have.
+- The gap `NOT_FOUND` names what you asked for by name and none of the
+  programs has. So no rows then do not mean that nobody uses it.
+- A gap names 20 places at most, and `count` says how many there are. `data.unknown`
+  has the first 100 of each gap. If there are more, `data.unknown_total` counts them all.
+- The gap `LIST_SHORTENED` means that a list in a row stops before its end. It
+  names the list with its numbers, such as `ingest_one: 10 of 25`, and `message`
+  says how to get the rest.
 - `detail` is `brief`, `standard` or `full`. It changes how much you see,
-  not the facts or the ids. `searched.left_out` counts what is left out.
+  not the facts or the ids. `data.searched` has `left_out`, which counts what is left out.
   For `at_address`, `full` is the same as `standard`.
-- When there is more, `more.next` is the complete next call. Make it as it
-  is.
+- When there is more, `next` has all arguments of the next call of the same
+  tool. Send them as they are.
 - An `id` such as `function:001013e0` works only with its program. Keep
   the two together.
-- When one of several programs fails or takes too long, `unknown` names
+- When one of several programs fails or takes too long, `gaps` names
   it, and you still get the rows of the others.
 
 ### program_info
@@ -101,18 +111,18 @@ another open program defines:
 import comes from. It also lists a constructor of a library that no other
 file can use, and does not mark it.
 
-- **`newer_revision`** in `unknown` comes only from the always-running
+- **`NEWER_REVISION`** in `gaps` comes only from the always-running
   server. It names a program that you have open and that was left out,
-  because a newer revision was saved or the program was moved. Close it, and
-  open what `browse` shows.
-- **`library_not_open`** in `unknown` means that no open library defines
+  because a newer revision was saved or the program was moved. Open it
+  again without `revision` to get the newest.
+- **`LIBRARY_NOT_OPEN`** in `gaps` means that no open library defines
   some imports. `full` lists them, without `to_program`. Open their
-  library too. With `not_read`, an open program could not be read, and it
+  library too. With `NOT_READ`, an open program could not be read, and it
   may be the one.
 - **`is_candidate`** marks a program that is an executable. For it Ghidra
   lists every global function, also those that no library can use. So this
   import does not count as found.
-- **`ambiguous_name`** means that two open libraries define the name, and
+- **`AMBIGUOUS_NAME`** means that two open libraries define the name, and
   you get both. Or one library has two versions of it, and then
   `to_address` is missing.
 - **`linker_name`** is there for C++. It has the class and the types.
@@ -160,9 +170,9 @@ exported can still be missing.
 
 **A name has no class or namespace.** Search `run`, not `A::run`. For C++,
 `full` often shows the whole name in `plate_comment`. A linker name such as
-`_ZN5Arena3runEv` finds only exported and imported functions, so
-`unknown` then has `linker_name`. A function in an overlay has an
-`address` instead of an `id`, with `ambiguous_space` in `unknown`.
+`_ZN5Arena3runEv` finds only exported and imported functions, and
+`gaps` then says so. A function in an overlay has an
+`address` instead of an `id`, with `AMBIGUOUS_SPACE` in `gaps`.
 
 A signature is Ghidra's guess unless the file has debug data.
 `undefined f(void)` does not mean that the function takes no arguments.
@@ -183,7 +193,7 @@ program once in `modules`, with the name that the trace uses.
 **If the trace has both the offset and the address, give both.** For a
 program with a fixed address, some traces print the whole address as the
 offset. The address then decides. If the two do not fit together, the
-frame gets `needs_load_base`.
+frame gets `NEEDS_LOAD_BASE`.
 
 **`load_base` is the lowest address of the file in `/proc/PID/maps`.** For
 a core dump, `info proc mappings` in gdb shows the same. Do not take it
@@ -225,22 +235,22 @@ not from the file. Do not give it as `offset`.
   the named function, not in that function.
 - **`part_of`** names the whole function for a part with a name of its own,
   such as `parse.part.0`. It goes by the name only.
-- The call check works for x86 programs. For others `unknown` says
-  `not_searched`.
+- The call check works for x86 programs. For others `gaps` says
+  `NOT_SEARCHED`.
 
-A frame that cannot be placed is in `unknown` with its number, and the
+A frame that cannot be placed is in `gaps` with its number, and the
 other frames stay:
 
-| `reason` | What to do |
+| Gap | What to do |
 |---|---|
-| `needs_load_base` | Give `load_base` for that module, or an `offset`. If you gave them, check them: the base is not at the start of a page, or the offset and the address do not fit together. For a large program with a fixed address give the `address` |
-| `library_not_open` | The module is not in `modules`. Open it if you need it |
-| `outside_program` | The address is not in the program. Check the load base and that it is the same build |
-| `no_function_at_address` | The address is in the program, but Ghidra has no function there |
-| `ambiguous_name` | Two of the programs have this address, or the frame has only an `offset` and there are several modules. Give `module` |
-| `ambiguous_space` | Two overlays share this address |
-| `not_searched` | The frame has no `offset` and no `address`, or its text is not a hexadecimal number, such as `(nil)`. `unknown` shows the text |
-| `not_read`, `upstream_error` | The program could not be read. `unknown` also has a gap for the program |
+| `NEEDS_LOAD_BASE` | Give `load_base` for that module, or an `offset`. If you gave them, check them: the base is not at the start of a page, or the offset and the address do not fit together. For a large program with a fixed address give the `address` |
+| `LIBRARY_NOT_OPEN` | The module is not in `modules`. Open it if you need it |
+| `OUTSIDE_PROGRAM` | The address is not in the program. Check the load base and that it is the same build |
+| `NO_FUNCTION_AT_ADDRESS` | The address is in the program, but Ghidra has no function there |
+| `AMBIGUOUS_NAME` | Two of the programs have this address, or the frame has only an `offset` and there are several modules. Give `module` |
+| `AMBIGUOUS_SPACE` | Two overlays share this address |
+| `NOT_SEARCHED` | The frame has no `offset` and no `address`, or its text is not a hexadecimal number, such as `(nil)`. `gaps` shows the text |
+| `NOT_READ`, `UPSTREAM_ERROR` | The program could not be read. `gaps` also has a gap for the program |
 
 **The open program must be the file that crashed.** Another build has
 other addresses, and the answer can then be wrong without a word. Compare
@@ -262,7 +272,8 @@ nothing is read and `candidates` lists them. Ask again with an `id`.
 ### read_function
 
 You get the C, the callers and the callees. `sections` picks other parts:
-`disassembly`, `comments` and `variables`.
+`disassembly`, `comments` and `variables`. The answer names the first 10 callers
+and callees, and with `detail` `full` all of them.
 
 - **For a long function give `match`.** You get only the lines with that
   text and `context` lines around them. `c_matches` counts them.
@@ -270,6 +281,8 @@ You get the C, the callers and the callees. `sections` picks other parts:
   crash.
 - **C is Ghidra's reconstruction.** Names such as `uVar1` are made up, and
   a wrong type changes a line. Check a surprising line in the disassembly.
+- **In C++ with debug data, parameters can be shifted by one**, so that `this` can really be the result.
+  [How to recognise it](ghidra-verbose-export.md#parameters-that-are-shifted-by-one). No gap says so.
 - `full` adds `body_sha256`, the hash of the code. Two builds with the
   same hash have the same bytes there.
 
@@ -285,12 +298,15 @@ Without `max_depth`, `callers` goes 5 steps and `callees` 1 step. With
  "sites": ["00401789"]}
 ```
 
+`sites` has the first 5 places of the call, or 100 with `detail` `full`.
+`site_count` counts them.
+
 The walk goes through linker stubs and into the other open programs, so
 open the libraries too. **To see how one function reaches another, give
 `reach`.** Only the ways to that function stay. It can also be an import,
 such as `recv`, or a function of another open program. If the name does
 not exist, `searched` has it in `not_found`. If the walk stopped before it
-saw everything, `unknown` has `not_searched` and tells you the number of
+saw everything, `gaps` has `NOT_SEARCHED` and tells you the number of
 steps. No row then does not mean that there is no way.
 
 | `kind` | Meaning |
@@ -301,7 +317,7 @@ steps. No row then does not mean that there is no way.
 | `indirect` | The target is chosen at run time. If there is a `callee`, it is one of the possible ones |
 
 **A walk up ends where a function is called only through a pointer.**
-`unknown` then has `indirect_target`. If a table holds the function, ask
+`gaps` then has `INDIRECT_TARGET`. If a table holds the function, ask
 `references` who uses the table, and go on from there. Or walk down from
 `main` with `reach`.
 
@@ -323,8 +339,8 @@ which follows pointers.
 
 Of an item larger than 1 MiB only the first 1 MiB is searched. If the
 address that you gave lies after that, the 8,000 bytes around it are
-searched too. `unknown` then has
-`match_limit` with the address where the first part ends. Go on from there
+searched too. `gaps` then has
+`MATCH_LIMIT` with the address where the first part ends. Go on from there
 with that address and `length`.
 
 ### find_string
@@ -343,15 +359,23 @@ names. You get the format string behind it:
 If no format fits, you get strings that share a long word with the line,
 and the row has `method` `words`. Those are only hints.
 
-`users` are the functions that use the string. `data_references` are
+`users` are the functions that use the string: the first 5, or 100 with
+`detail` `full`. `data_references` are
 places in data, such as a table of messages. Ask `references` about such a
 place. A string inside a structure is not in Ghidra's list. The tool also
 searches the bytes for it, and the row has `method` `raw_bytes`. That
 needs at least 6 characters and does not work with `ignore_case` or
-`line`. `unknown` has `raw_bytes` if it was not done. With `exact`, a
-place where a longer text ends with yours is only counted, as
-`longer_strings`. Compilers share such ends, so look at them with
-`contains`.
+`line`. `gaps` says if it was not done.
+
+**With `exact`, your text must be the whole string**, with the line break at
+its end. If only longer strings have it, `gaps` counts them as
+`longer_strings`: look at them with `contains`. A place where a longer text
+ends with yours is counted too, because compilers share such ends.
+
+Give line breaks, tabs and quotes as they are, not as C source has them. In
+the JSON of a call, `\n` is a line break and `\\n` is a backslash with an
+`n`. If your text only fits when it is read as C source, `gaps` has
+`escapes`.
 
 ## Questions about every function
 

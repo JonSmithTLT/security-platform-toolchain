@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import argparse
 import array
+import concurrent.futures
 import contextlib
+import errno
 import fcntl
 import hashlib
 import math
@@ -17,10 +19,11 @@ import os
 import random
 import shutil
 import signal
+import stat
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,10 +40,13 @@ ENGINE_BYTES = 100 * MIB
 # AddressSanitizer keeps freed memory back, up to this much, in a target that runs many inputs in one process.
 QUARANTINE_BYTES = 256 * MIB
 SAMPLES = 5  # inputs that the target runs on to see how much memory it takes
+THIN_LOG_BYTES = 4 * 1024 * 1024  # how much a log grows until its repeated lines are left out
 SYNC_MINUTES = "1"  # how often AFL++ looks at what the others found. Its default of 20 is for campaigns of days
 DISTINCT_SECONDS = 20.0  # how long the end of a job may take to compare crashes
 SHOWMAP_MS = {"crash": 5000, "hang": 1000}
 CORE_PATTERN = Path("/proc/sys/kernel/core_pattern")
+CAUSE_SECONDS = 300.0  # how long the end of a job may take to find out why inputs crash
+CAUSE_SECONDS_STOPPED = 5.0  # the same for a job that was told to stop
 
 
 # --- How many cores ---
@@ -139,7 +145,9 @@ def plan(asked: str, each_bytes: int, others_bytes: int | None = None) -> Plan:
         short = f"{wanted} cores were wanted, and this job may use {usable}."
     if short:
         lines.append(short)
-    elif cores < usable:
+    if not limited and cores > max(1, machine // 2):
+        lines.append("If you also use this machine, --cores half keeps it usable.")
+    elif not short and cores < usable:
         lines.append("--cores all uses them all, and --cores NUMBER as many as you say.")
     lines.append(f"Of memory, {needs}, and {size(free)} is free." if free and not by_memory else "")
     return Plan(cores, asked, usable, machine, each_bytes, free, " ".join(filter(None, lines)), short)
@@ -233,6 +241,7 @@ class Worker:
     whole_command: list[str] = field(default_factory=list)  # libFuzzer: the command without what Corpus changes
     unready: int = 0  # libFuzzer: starts in a row that ended before it had run the inputs it began with
     failure: str = ""  # why it could not start
+    log_size: int = 0  # after its log was last made shorter
     earlier_runs: int = 0  # of libFuzzer, which counts from 0 again after a new start
     cpu_seconds: float = 0.0
     cpu_read: float = 0.0  # when
@@ -350,6 +359,13 @@ def _stop(workers: Sequence[Worker], grace_seconds: float, stop_signal: int) -> 
     kill_left_over(worker.mark for worker in workers if worker.proc is not None)
 
 
+def _log_size(worker: Worker) -> int:
+    try:
+        return worker.log.stat().st_size
+    except OSError:
+        return 0  # not started yet
+
+
 def run(
     workers: Sequence[Worker],
     *,
@@ -363,11 +379,12 @@ def run(
     end_all: Callable[[Worker], bool] = lambda worker: False,
     start_again: Callable[[Worker], bool] = lambda worker: False,
     enough: Callable[[], bool] = lambda: False,
+    thin_log: Callable[[Path], None] | None = None,
 ) -> tuple[bool, bool]:
     """Run the processes until the time is over, somebody asks them to end, or none is left. If one ends by itself, the
     others go on, unless end_all says otherwise, and it is started again if start_again says so. With goes_on, which
-    end_all can set, it starts again at once. All end when enough() is true, which is asked once a second. Of very long logs only
-    the end is kept.
+    end_all can set, it starts again at once. All end when enough() is true, which is asked once a second. thin_log
+    leaves out what a log repeats, each time that it has grown by THIN_LOG_BYTES and has doubled. Of very long logs only the end is kept.
 
     The first starts alone, and the others when main_ready() is true. The time is measured on the monotonic clock.
     Returns (timed_out, cancelled).
@@ -432,7 +449,13 @@ def run(
                 next_trim = now + 1
                 found = found or enough()
                 for worker in workers:
+                    # A log with little to leave out is read again only after it has doubled, but always before it is cut.
+                    if thin_log is not None and _log_size(worker) >= min(
+                            log_bytes, worker.log_size + max(worker.log_size, THIN_LOG_BYTES)):
+                        thin_log(worker.log)
+                        worker.log_size = _log_size(worker)
                     qa_tools.trim_log(worker.log, log_bytes)
+                    worker.log_size = min(worker.log_size, _log_size(worker))
             time.sleep(0.02 if waiting else 0.2)
     finally:
         _stop(workers, grace_seconds, stop_signal)
@@ -456,15 +479,19 @@ class Crashes:
         self.repeats: dict[tuple[str, str], int] = {}
         self.duplicate_count = 0
         self.unkeyed = 0  # left out only because there were so many
+        self.most_requested = 0  # bytes of the largest huge memory request, also of a crash that is left out as a repeat
 
     def take(self, worker: Worker, saved: Sequence[tuple[Path, str]]) -> None:
         """Note the crash that ended this process, with its log, and leave its folder and its log ready for the next one."""
+        import crash_report
+
         log = self.logs / f"libfuzzer-crash-{len(self.found) + 1}.log"
         worker.log.rename(log)
         report = self.read(log)
         if self.found and report["log"] != log.name:  # of a very long log, a copy of the parts that were read. It is enough
             log.with_name(report["log"]).replace(log)
             report["log"] = log.name
+        self.most_requested = max(self.most_requested, (crash_report.huge_request(report) or {}).get("requested_bytes") or 0)
         key = report["crash_key"] if any(event["fatal"] for event in report["events"]) else None
         value = key["value"] if key is not None else None
         item, kind = saved[0] if saved else (None, "crash")
@@ -651,6 +678,18 @@ class Meter:
     def __init__(self, usable: int) -> None:
         self.usable = usable
         self.tick = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+        self.machine = self._machine()
+
+    def _machine(self) -> tuple[int, int, int]:
+        """The busy time and all the time of the machine's CPUs so far, in ticks, and how many there are. With a virtual
+        machine, such as WSL, it is that of the virtual one."""
+        try:
+            lines = (PROC / "stat").read_text(encoding="utf-8", errors="replace").splitlines()
+            ticks = [int(word) for word in lines[0].split()[1:9]]
+        except (OSError, ValueError, IndexError):
+            return 0, 0, 0
+        # user, nice, system, idle, waiting for a disk, two kinds of interrupts, and what another virtual machine took
+        return sum(ticks) - sum(ticks[3:5]) - sum(ticks[7:]), sum(ticks), sum(line[:3] == "cpu" and line[3:4].isdigit() for line in lines)
 
     def read(self, workers: Sequence[Worker]) -> dict[str, Any]:
         """The CPU and memory fields of a heartbeat, for the time since the last one."""
@@ -682,6 +721,10 @@ class Meter:
         fields: dict[str, Any] = {}
         if any(worker.cpu_percent is not None for worker in workers):
             fields["cpu_percent"] = round(min(100.0, whole / self.usable), 1)
+        before, self.machine = self.machine, self._machine()
+        if before[1] and (passed := self.machine[1] - before[1]) > 0 and self.machine[2]:
+            busy = 100 * (self.machine[0] - before[0]) / passed
+            fields |= {"machine_cpu_percent": round(min(100.0, max(0.0, busy)), 1), "machine_cores": self.machine[2]}
         state = memory()
         if "used" in state:
             fields["memory_bytes"] = state["used"]
@@ -933,6 +976,100 @@ def clear_main_mark(folder: Path) -> None:
 REPORTED = "reported"  # in the name of a folder with findings that an earlier job reported
 
 
+SPARE = ".spt-spare"  # an input on its way to its name in the queue
+
+
+def _queue_files(folder: Path) -> Iterable[tuple[Path, os.stat_result]]:
+    """The inputs in the queue of one process."""
+    queue = folder / "queue"
+    if queue.is_symlink() or not queue.is_dir():
+        return
+    for name in sorted(os.listdir(queue)):
+        if name.startswith("id:"):
+            info = os.lstat(queue / name)
+            if stat.S_ISREG(info.st_mode) and info.st_size:
+                yield queue / name, info
+
+
+def share_inputs(out: Path, stop: Callable[[], bool] = lambda: False) -> int:
+    """Store inputs once that several processes have, as one file with several names. Returns the bytes that this freed.
+
+    Only between two jobs, so it holds the locks of all processes. AFL++ keeps the links when it goes on, and replaces a
+    file that it shortens instead of writing into it (own_inputs is for the exceptions). It can be killed at any moment.
+    Where a file system has no locks or no links, the copies stay."""
+    freed = 0
+    locks: list[int] = []
+    spare: Path | None = None
+    try:
+        same: dict[tuple[int, ...], list[tuple[Path, int]]] = {}  # the names and the file of each, by what must be equal
+        names: dict[tuple[int, int], int] = {}  # how many each file has
+        for folder in folders(out):
+            locks.append(os.open(folder, os.O_RDONLY))
+            fcntl.flock(locks[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)  # as AFL++ does
+            for item, info in _queue_files(folder):
+                if stop():
+                    return freed
+                same.setdefault((info.st_dev, info.st_size, info.st_mode, info.st_uid, info.st_gid), []).append((item, info.st_ino))
+                names[info.st_dev, info.st_ino] = info.st_nlink
+        for (device, size, *_), items in same.items():
+            if len({file for _, file in items}) < 2:
+                continue
+            digests: dict[int, bytes] = {}  # by file, so that one with several names is read once
+            kept: dict[bytes, tuple[Path, int]] = {}
+            for item, file in items:
+                if stop():
+                    return freed
+                if file not in digests:
+                    digests[file] = hashlib.sha256(item.read_bytes()).digest()
+                source, first = kept.setdefault(digests[file], (item, file))
+                if first == file:
+                    continue
+                spare = item.parent.parent / SPARE  # not in the queue, where AFL++ would read it after a kill
+                spare.unlink(missing_ok=True)
+                try:
+                    os.link(source, spare)
+                except OSError as exc:
+                    if exc.errno != errno.EMLINK:
+                        raise
+                    kept[digests[file]] = item, file  # the first one has all the names it can have
+                    continue
+                spare.replace(item)
+                names[device, file] -= 1
+                if not names[device, file]:
+                    freed += size
+    except OSError:
+        pass  # another job uses the campaign, or the file system can't do it: nothing is lost
+    finally:
+        if spare is not None:
+            with contextlib.suppress(OSError):
+                spare.unlink(missing_ok=True)
+        for lock in locks:
+            os.close(lock)
+    return freed
+
+
+def own_inputs(folder: Path) -> None:
+    """Give a process its own copy of each input that it shares, for a job that can write into the files that are there."""
+    lock = os.open(folder, os.O_RDONLY)
+    spare = folder / SPARE
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise qa_tools.QAToolError("STATE_BUSY", f"Another job uses {folder}. Start this one when that has ended") from exc
+        except OSError:
+            pass  # AFL++ goes on too where files can't be locked
+        for item, info in _queue_files(folder):
+            if info.st_nlink > 1:
+                spare.unlink(missing_ok=True)
+                shutil.copy2(item, spare)
+                spare.replace(item)
+    finally:
+        with contextlib.suppress(OSError):
+            spare.unlink(missing_ok=True)
+        os.close(lock)
+
+
 def set_reported_aside(out: Path, *, current: bool) -> None:
     """Rename the folders with crashes and hangs whose findings were reported, so that no later job reports them again.
 
@@ -952,6 +1089,114 @@ def set_reported_aside(out: Path, *, current: bool) -> None:
 def count_kinds(found: Iterable[tuple[Any, str]]) -> dict[str, int]:
     kinds = [kind for _, kind in found]
     return {"crash_count": kinds.count("crash"), "hang_count": kinds.count("hang")}
+
+
+class Causes:
+    """Why the inputs crash that AFL++ saved, which it does not say itself: each one runs once more on the target.
+
+    That is also a check of the inputs that are left out. AFL++'s rule compares the code that they reach with that of
+    all kept ones together, so one that crashes in a place of its own can be among them."""
+
+    def __init__(self, run: Callable[[Path, str, Callable[[], None]], dict[str, Any] | None], forget: Callable[[str], None]) -> None:
+        """run gives the report of an input with this hash, or None if it has none, and calls its last argument while it
+        waits. forget removes the log of a report that is not needed."""
+        self.run, self.forget = run, forget
+        self.places: dict[str, str] = {}  # the crash key of each input that ran, by its hash. "" if it has none
+        self.reports: dict[str, dict[str, Any]] = {}  # of the kept inputs, and of the first one at each place
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    def _go_on(self) -> None:
+        if self.stop.is_set():
+            raise qa_tools.RunStopped
+
+    def known(self, digest: str, kept: bool) -> bool:
+        return digest in self.places and (not kept or not self.places[digest] or digest in self.reports)
+
+    def look_at(self, item: Path, *, kept: bool) -> None:
+        digest = qa_tools.hash_regular_file(item)
+        if self.stop.is_set() or self.known(digest, kept):
+            return
+        try:
+            report = self.run(item, digest, self._go_on)
+        except (OSError, qa_tools.RunStopped):  # a full disk must not cost the finding
+            self.forget(digest)
+            return
+        place = report["crash_key"]["value"] or "" if report is not None else ""
+        with self.lock:
+            needed = report is not None and (kept or place != "" and place not in self.places.values())
+            self.places[digest] = place
+            if needed:
+                self.reports[digest] = report
+        if not needed:
+            self.forget(digest)
+
+    def watch(self, found: Callable[[], Iterable[tuple[Path, str]]], kept: Callable[[str], bool | None]) -> None:
+        """Do this while the campaign runs. kept says whether an input with this hash is kept, or None if that is not known
+        yet. This has a thread of its own, so that a slow target holds up no comparison: that would make the counts wrong."""
+        done: set[Path] = set()
+        ran: set[str] = set()  # one that took too long waits for the end, also if other processes saved the same bytes
+
+        def look() -> None:
+            while not self.stop.wait(2):
+                new = []
+                with contextlib.suppress(OSError, qa_tools.QAToolError):  # AFL++ can still be writing one
+                    for item, kind in found():
+                        if kind == "crash" and item not in done:
+                            digest = qa_tools.hash_regular_file(item)
+                            if (keep := kept(digest)) is not None:
+                                new.append((not keep, digest, item))
+                for left_out, digest, item in sorted(new):  # the kept ones go first, because they matter most if a stop comes
+                    if self.stop.is_set():
+                        break
+                    if digest not in ran:
+                        with contextlib.suppress(OSError, qa_tools.QAToolError):
+                            self.look_at(item, kept=not left_out)
+                        ran.add(digest)
+                    done.add(item)
+
+        self.thread = threading.Thread(target=look, daemon=True)
+        self.thread.start()
+
+    def end_watch(self) -> None:
+        """What runs now is stopped, and can run again at the end."""
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join()
+        self.stop.clear()
+
+    def look_at_rest(self, items: Sequence[tuple[Path, bool]], cores: int, stopped: Callable[[], bool], tick: Callable[[], None]) -> int:
+        """Run what did not run yet, on all cores that the campaign had. Each input comes with whether it is kept. How
+        many of those that are left out there was no time for."""
+        rest = {}
+        for item, kept in sorted(items, key=lambda entry: not entry[1]):  # the kept ones first
+            digest = qa_tools.hash_regular_file(item)
+            if not self.known(digest, kept):
+                rest.setdefault(digest, (item, kept))
+        deadline = time.monotonic() + (CAUSE_SECONDS_STOPPED if stopped() else CAUSE_SECONDS)
+        with concurrent.futures.ThreadPoolExecutor(max(cores, 1)) as pool:
+            waiting = {pool.submit(self.look_at, item, kept=kept) for item, kept in rest.values()}
+            while waiting:
+                waiting = concurrent.futures.wait(waiting, timeout=0.2).not_done
+                if stopped():
+                    deadline = min(deadline, time.monotonic() + CAUSE_SECONDS_STOPPED)
+                if waiting and time.monotonic() > deadline:
+                    self.stop.set()
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    break
+                tick()
+        return sum(not kept and digest not in self.places for digest, (_, kept) in rest.items())
+
+    def new_places(self, kept: Collection[str], places: Collection[str]) -> list[str]:
+        """The hashes of the inputs that are left out although they crash in none of these places, nor where a kept input does."""
+        taken = {*places, *(self.places.get(digest, "") for digest in kept), ""}
+        found = []
+        for digest in list(self.reports):
+            if digest not in kept and self.places[digest] not in taken:
+                taken.add(self.places[digest])
+                found.append(digest)
+        return found
 
 
 def collects_core_dumps() -> bool:

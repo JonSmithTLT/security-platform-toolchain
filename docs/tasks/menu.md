@@ -1,0 +1,73 @@
+# Use SPT from its menu
+
+**Bottom line:** type `spt` in a terminal, in any folder. It shows what you can do here, checks whether SPT
+works, and repairs it with one key. It works out folders, ports, tokens and names itself.
+
+## Open it
+
+```bash
+spt
+```
+
+```text
+  SPT   ~/code/weather   ✓ the servers and their clients work
+
+  What do you want to do?
+  › 1 Build and test C or C++
+    2 Fuzz a function, or a program that reads files
+...
+  SPT itself
+    8 Is everything OK?                  checks, and repairs what is not
+    9 Connect your Ghidra Server         for agents, or change its login
+    a Replace Ghidra                     with a zip that you have, or back
+    b Add a job, or set up again         7 of 7 jobs are here
+```
+
+Press the key in front of a line, or use the arrow keys and Enter. `q` or Escape goes back. The menu shows only the
+jobs whose images are here.
+
+`spt init` puts the command into `~/.local/bin`, and asks before it adds that folder to your `PATH`. Open a new
+terminal after that. If another program there is called `spt`, the setup leaves it alone. Then start
+`scripts/spt` in the folder of SPT, which is the same.
+
+A script or a pipe never gets the menu: there, `spt` without anything after it answers as `spt status` does.
+
+A job opens its guide, with commands that have your folders filled in.
+
+## Repair SPT
+
+Choose `Is everything OK?`. It looks at Docker, your folder for results, the images, the
+servers for agents, the Ghidra Server, and Claude Code and Codex. It asks each server a real question, through the
+entry of each client. A line with `✗` has its repair as the first key:
+
+| What is wrong | What the repair does |
+|---|---|
+| A server is stopped, hangs or is older than its image | Starts the servers again with your settings |
+| A server does not accept the token | Gives the servers and the clients one token |
+| Another program has the port | Gives the server a free port. The other program goes on |
+| Another setup of yours has the ports | Uses that one, or stops it. You choose |
+| Claude Code or Codex has an old entry, a wrong one or none | Writes the entries `spt-source`, `spt-search` and `spt-ghidra` again. All others stay |
+| The login of the Ghidra Server is gone or refused | Asks for the username and the password, and tries them. If no login is left, it also asks for the server |
+| The Ghidra in the image does not fit the version of the server | Opens `Replace Ghidra` |
+| SPT's folder, or one that the servers read, is not there, such as a network drive after a restart | Nothing, and it makes no empty folder. Connect the drive and look again: then a key starts the servers |
+| `spt-search` sees an empty exports folder although yours has files, such as when its drive came after the server started | Restarts the servers |
+| Docker does not run, or your user may not use it | Nothing. It shows the line that you or your administrator can run |
+
+After a repair SPT looks again. If it is no better, or if you press Ctrl+C, it puts back what was
+there before and says so, also when you close the terminal. A new Ghidra login that worked stays. Programs that you did not start with SPT are never stopped.
+
+- **Show how it is connected** lists each server, its port and what it reads, and the file where each client has its entry.
+- **Write a report** makes one text file for the person who helps you. What looks like a token or a password is taken out. It has names of
+  your folders and programs, so read it before you send it.
+
+## Replace Ghidra
+
+Choose `Replace Ghidra`. It lists the Ghidra packages in this folder, in your home folder and in `Downloads`. After you
+chose one, it builds an image with it, tries that, and asks whether SPT shall use it from now on. The
+same screen then has a key to go back to the Ghidra before. [What works with which version](ghidra-replace.md#what-stays-the-same).
+
+## Limits
+
+- The menu does not start jobs. Its guides have the commands.
+- In a small window, or in a terminal that cannot move its cursor, you type the key and press Enter.
+- It repairs only the setup of the user who starts it.

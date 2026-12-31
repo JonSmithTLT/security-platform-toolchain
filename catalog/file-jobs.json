@@ -2,12 +2,14 @@
   "format": "spt.file-jobs/1",
   "roles": {
     "reporting": {
-      "version": 3,
+      "version": 7,
       "title": "Validate a job report with six pinned wheels",
       "requires": {},
       "guide": "docs/tasks/reporting-component.md",
       "files": [
         "commands/file_jobs/workers/schema-validator.py",
+        "schemas/answers/spt.answer.1.json",
+        "schemas/answers/spt.job.1.json",
         "schemas/job-report.schema.json",
         "schemas/tool-result.schema.json",
         "schemas/artifact-manifest.schema.json",
@@ -16,23 +18,25 @@
       ]
     },
     "job-output": {
-      "version": 4,
+      "version": 11,
       "title": "Shared file job support only (select a task to run)",
       "requires": {
-        "reporting": 3
+        "reporting": 7
       },
       "guide": "docs/tasks/file-runner.md",
       "files": [
+        "commands/answer.py",
+        "commands/job_answers.py",
         "common/emit-job-report.py",
         "common/emit-artifact-manifest.py",
         "scripts/file_jobs.py"
       ]
     },
     "report-convert": {
-      "version": 4,
+      "version": 15,
       "title": "Convert saved tool reports to JSON and SARIF",
       "requires": {
-        "job-output": 4
+        "job-output": 11
       },
       "guide": "docs/tasks/file-conversion.md",
       "module": "commands/file_jobs/convert.py",
@@ -45,10 +49,10 @@
       ]
     },
     "source-diff": {
-      "version": 4,
+      "version": 11,
       "title": "Compare local commits, a worktree or a source-only folder",
       "requires": {
-        "job-output": 4
+        "job-output": 11
       },
       "guide": "docs/tasks/file-diff.md",
       "module": "commands/file_jobs/diff.py",
@@ -60,10 +64,10 @@
       ]
     },
     "report-directory": {
-      "version": 11,
+      "version": 24,
       "title": "Check a report, a complete job or a smoke fixture",
       "requires": {
-        "job-output": 4
+        "job-output": 11
       },
       "guide": "docs/tasks/file-validation.md",
       "module": "commands/file_jobs/validate.py",
@@ -71,7 +75,21 @@
         "validate": "schema-validator"
       },
       "files": [
-        "scripts/check_smoke_job.py",
+        "schemas/answers/spt.corpus-files.1.json",
+        "schemas/answers/spt.coverage.1.json",
+        "schemas/answers/spt.crash-replay.1.json",
+        "schemas/answers/spt.crash-triage.1.json",
+        "schemas/answers/spt.file-job.1.json",
+        "schemas/answers/spt.fuzz-fixture.1.json",
+        "schemas/answers/spt.fuzzing.1.json",
+        "schemas/answers/spt.lockfile-scan.1.json",
+        "schemas/answers/spt.native-build.1.json",
+        "schemas/answers/spt.package-list.1.json",
+        "schemas/answers/spt.protocol-fuzzing.1.json",
+        "schemas/answers/spt.protocol-replay.1.json",
+        "schemas/answers/spt.secret-scan.1.json",
+        "schemas/answers/spt.source-analysis.1.json",
+        "schemas/answers/spt.vulnerability-scan.1.json",
         "schemas/corpus-summary.schema.json",
         "schemas/crash-triage.schema.json",
         "schemas/crashes.schema.json",
@@ -84,14 +102,15 @@
         "schemas/protocol-campaign.schema.json",
         "schemas/protocol-replay.schema.json",
         "schemas/replay-result.schema.json",
-        "schemas/spt-export.schema.json"
+        "schemas/spt-export.schema.json",
+        "scripts/check_smoke_job.py"
       ]
     },
     "file-inventory": {
-      "version": 4,
+      "version": 11,
       "title": "Record and verify file sets, sizes and hashes",
       "requires": {
-        "job-output": 4
+        "job-output": 11
       },
       "guide": "docs/tasks/file-inventory.md",
       "module": "commands/file_jobs/inventory.py",

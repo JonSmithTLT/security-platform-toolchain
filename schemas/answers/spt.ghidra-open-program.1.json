@@ -1,0 +1,218 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of open_program, from a Ghidra Server or a local project",
+  "anyOf": [
+    {
+      "type": "object",
+      "required": [
+        "source",
+        "rows"
+      ],
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "server": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "repository": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "program_path": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "server",
+                "repository",
+                "program_path",
+                "revision"
+              ]
+            }
+          ]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "program_id": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "repository": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "program_path": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "function_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "listed_function_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "import_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "read_only": {
+                "type": "boolean",
+                "const": true
+              },
+              "converted": {
+                "const": true
+              }
+            },
+            "required": [
+              "program_id",
+              "repository",
+              "program_path",
+              "revision",
+              "function_count",
+              "listed_function_count",
+              "import_count",
+              "read_only"
+            ]
+          },
+          "maxItems": 1
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "source",
+        "rows"
+      ],
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "project": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "program_path": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "project_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+                },
+                "binary_sha256": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "project",
+                "program_path",
+                "project_sha256",
+                "binary_sha256"
+              ]
+            }
+          ]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "program_id": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "project": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "program_path": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "project_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+              },
+              "binary_sha256": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+                  }
+                ]
+              },
+              "analyzed": {
+                "type": "boolean"
+              },
+              "function_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "listed_function_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "import_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "converted": {
+                "const": true
+              }
+            },
+            "required": [
+              "program_id",
+              "project",
+              "program_path",
+              "project_sha256",
+              "binary_sha256",
+              "analyzed",
+              "function_count",
+              "listed_function_count",
+              "import_count"
+            ]
+          },
+          "maxItems": 1
+        }
+      }
+    }
+  ]
+}

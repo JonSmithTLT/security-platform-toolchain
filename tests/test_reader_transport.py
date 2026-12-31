@@ -3,12 +3,14 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from commands.ghidra_reader import config, local_project, service, transport
+import answers
+from commands.ghidra_reader import config, local_project, responses, service, transport
 
 
 def settings(path, **overrides):
@@ -110,6 +112,42 @@ def test_a_login_is_stored_only_when_it_is_valid(tmp_path, monkeypatch):
     assert config.load(tmp_path).password == "second" and config.load(tmp_path).ca is None
 
 
+def test_an_address_is_used_only_while_nothing_else_knows_the_name(tmp_path, monkeypatch):
+    settings(tmp_path)
+    file = tmp_path / "server.json"
+    data = dict(id="example", host="example.invalid", port=13100, username="viewer")
+    for address, fine in (("192.0.2.7", True), ("192.0.2.300", False), ("other.invalid", False), (None, False), ("::1", False)):
+        file.write_text(json.dumps(data | {"address": address}))
+        if fine:
+            assert config.load(tmp_path).address == address
+        else:
+            with pytest.raises(config.ReaderError, match="CONFIG_INVALID"):
+                config.load(tmp_path)
+    for host, fine in (("example.invalid.", True), ("build_server.invalid", False), (".", False), ("example.invalid..", False)):
+        file.write_text(json.dumps(data | {"host": host}))
+        if fine:
+            assert config.load(tmp_path).host == host
+        else:
+            with pytest.raises(config.ReaderError, match="CONFIG_INVALID"):
+                config.load(tmp_path)
+    file.write_text(json.dumps(data | {"address": "192.0.2.7"}))
+    monkeypatch.setattr(config.tempfile, "gettempdir", lambda: str(tmp_path))
+    known = []
+
+    def lookup(host, *_):
+        assert host == "example.invalid"
+        if not known:
+            raise OSError
+        return known
+
+    monkeypatch.setattr(config.socket, "getaddrinfo", lookup)
+    (_, names, _) = config.load(tmp_path).java()
+    written = Path(names.removeprefix("-Djdk.net.hosts.file=")).read_text(encoding="ascii").splitlines()
+    assert written[0].startswith("127.0.0.1 localhost ") and written[1:] == ["192.0.2.7 example.invalid"]
+    known.append("found")
+    assert len(config.load(tmp_path).java()) == 2
+
+
 def test_the_certificate_is_optional_but_never_ignored(tmp_path):
     settings(tmp_path)
     ca = tmp_path / "ca.crt"
@@ -130,6 +168,9 @@ def test_the_certificate_is_optional_but_never_ignored(tmp_path):
     ([b"ERROR Server access denied (example.invalid:13100). (RepositoryServerAdapter)\n"], "LOGIN_REFUSED"),
     ([b"INFO  x\n(certificate_unknown) Server authentic", b"ation failed: unable to find\n"],
      "CERTIFICATE_NOT_TRUSTED"),
+    # Ghidra 12.0.4, which somebody put into the image, with a server that made its own certificate.
+    ([b"ERROR An error occurred while connecting to the server (example.invalid:13100).\n(certificate_unk",
+      b"nown) No name matching example.invalid found (RepositoryServerAdapter)\n"], "CERTIFICATE_NOT_TRUSTED"),
     ([b"x" * 70000, b"ERROR Server Not Found (example.invalid).\n", b"Server access denied (\n"],
      "SERVER_NOT_FOUND"),
     ([b"ERROR An error occurred while connecting to the server (example.invalid:13100).\n",
@@ -238,7 +279,7 @@ def test_cli_checks_page_before_starting(monkeypatch):
     for start, count in ((-1, 1), (0, 0), (0, 21)):
         args = SimpleNamespace(task="read", repository="Weather", path="/v1/gauge", revision=1,
                                offset=start, limit=count)
-        with pytest.raises(config.ReaderError, match="INVALID_ARGUMENT"):
+        with pytest.raises(config.ReaderError, match="INVALID_ARGUMENTS"):
             asyncio.run(service.run(None, args))
 
 
@@ -247,9 +288,11 @@ def test_a_program_too_large_for_the_listing_is_sent_to_the_full_export(capsys):
     assert json.loads(capsys.readouterr().out)["error"] == {
         "code": "EXPORT_LIMIT",
         "message": "This export takes fewer than 50,000 functions and 256 MiB. "
-                   "export-verbose exports the same saved program in full, without these limits."}
+                   "export-verbose exports the same saved program in full, without these limits.", "retry": "no"}
     service.report_failure("export", "CONFIG_INVALID")
-    assert json.loads(capsys.readouterr().out)["error"] == {"code": "CONFIG_INVALID"}
+    failure = answers.check(json.loads(capsys.readouterr().out))
+    assert failure["data_schema"] == "spt.function-export/1" and failure["error"] == {
+        "code": "CONFIG_INVALID", "message": responses.MESSAGES["CONFIG_INVALID"], "retry": "no"}
 
 
 def test_diagnostic_output(capsys):
@@ -260,7 +303,8 @@ def test_diagnostic_output(capsys):
     assert not log.out and json.loads(log.err)["error"]["code"] == "CONFIG_INVALID"
     assert service.report_failure("read", "SESSION_FAILED") == 1
     failure = json.loads(capsys.readouterr().out)
-    assert failure["tool"] == "functions" and failure["records"] == [] and failure["page"] is None
+    assert answers.check(failure)["data_schema"] == "spt.ghidra-functions/1" and failure["data"] is None
+    assert failure["error"] == {"code": "SESSION_FAILED", "message": responses.MESSAGES["SESSION_FAILED"], "retry": "same"}
 
 
 def test_a_killed_upstream_asks_nothing_more():

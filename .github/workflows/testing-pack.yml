@@ -27,6 +27,7 @@ on:
       - common/terminal_ui.py
       - scripts/spt
       - scripts/spt-init.sh
+      - scripts/spt_version.py
       - scripts/testing-pack-receive.sh
       - scripts/testing_pack.py
       - scripts/wheel_profile.py
@@ -52,10 +53,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          # The Ghidra reader needs 3.11, for the wheels in the image.
-          python-version: |
-            3.11
-            3.12
+          python-version: '3.12'
       - name: Check the version
         if: inputs.version != ''
         env:
@@ -73,8 +71,7 @@ jobs:
           df -h /
       - name: Fetch the vulnerability data
         run: |
-          make data-fetch-grype-db
-          make data-fetch-osv OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm,OSS-Fuzz"
+          make -j2 --output-sync data-fetch-grype-db data-fetch-osv OSV_ECOSYSTEMS="Rocky Linux,PyPI,npm,OSS-Fuzz"
       - name: Build and pack
         id: pack
         env:

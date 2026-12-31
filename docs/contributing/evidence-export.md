@@ -29,7 +29,7 @@ snapshot="${work:?}/reading"
 ```
 
 The writer and verifier should both return `status: "ok"` in one JSON object,
-with the same `result.manifest_sha256`, `record_count` of 2, `part_count` of 2
+with the same `data.manifest_sha256`, `record_count` of 2, `part_count` of 2
 and `error` set to `null`. Look for `Water temperature 8 °C` in the first
 record. The next record interprets `direction=N` as wind from the north. To
 inspect the second citation directly, read the original bytes.
@@ -50,11 +50,11 @@ PY
 ```
 
 Try the writer again with the same destination. It should exit 1 with
-`status` set to `error`, `result` set to `null` and `error.code` equal to
-`target_exists`. Keep the original and use a new path for the next snapshot.
-The verifier rejects a bad package with `invalid_export`. Check read access
-and the selected directory for `operation_failed`. CLI usage errors use the
-standard argument parser and exit 2.
+`status` set to `error`, `data` set to `null` and `error.code` equal to
+`TARGET_EXISTS`. Keep the original and use a new path for the next snapshot.
+The verifier rejects a bad package with `INVALID_EXPORT`. Check read access
+and the selected directory for `OPERATION_FAILED`. Wrong options have the code
+`INVALID_ARGUMENTS` and exit 2.
 
 For a real transfer, get the approved digest independently and pass
 `--manifest-sha256 "$approved_digest"` to the verifier. A local checksum

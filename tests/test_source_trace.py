@@ -1,19 +1,22 @@
 """Trace C fields without a build: the fixture's answer key, small projects with one trap each, and the call itself."""
 
+import gc
 import json
 import os
 import shutil
 import subprocess
 import sys
 import time
+import weakref
 from collections import Counter
 from pathlib import Path
 
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import source_c, source_index, source_mcp, source_read, source_trace
+from commands import source_answer, source_c, source_index, source_mcp, source_read, source_trace
 from containers import source_sample as sample
+from tests import answers
 from tests.test_source_graph_fixture import KEY, builder, compile_db, evaluate
 
 
@@ -430,6 +433,24 @@ def test_an_address_kept_in_a_table_is_a_gap_and_a_symbolic_link_elsewhere_is_no
     reply = trace(where, name="g.hits")
     assert reply["status"] == "unknown" and reply["result"]["gaps"][-1]["at"] == ["a.c:3"]
     assert trace(where, name="g.idle")["status"] == "empty"
+    # A link whose file was read hides nothing. One that leads out of the project can.
+    (where[0] / "here").symlink_to(".")
+    for name, target, status, complete in (("o.c", "a.c", "empty", True), ("o.c", "here/a.c", "empty", True), ("o.c", "../../out/o.c", "unknown", False),
+                                           ("notes.txt", "../notes.txt", "empty", True), ("text", "gone", "empty", True),
+                                           ("lib-1.1", "../../out", "unknown", False)):
+        for old in ("o.c", "notes.txt"):
+            (where[0] / old).unlink(missing_ok=True)
+        (where[0] / name).symlink_to(target)
+        sample.git(where[0], "add", "-A")
+        sample.git(where[0], "commit", "-qm", "another link")
+        where = where[0], sample.git(where[0], "rev-parse", "HEAD")
+        assert trace(where, name="g.idle")["status"] == status
+        assert trace(where, function="zero")["result"]["paths"][0]["complete"] is complete
+    # Nor does a folder that nobody could look at count as harmless.
+    blob = sample.git(where[0], "rev-parse", "HEAD:lib-1.1")
+    (where[0] / ".git/objects" / blob[:2] / blob[2:]).unlink()
+    source_trace._projects.clear()
+    assert trace(where, name="g.idle")["status"] == "unknown"
 
 
 def test_a_failed_read_is_an_error_and_does_not_stick(port, monkeypatch):
@@ -561,6 +582,122 @@ def test_a_path_starts_at_the_main_of_the_right_program(tmp_path):
     assert chains("handle@lib/handle.c") == [[("main", "client/client.c", None), ("loop", "lib/loop.c", None),
                                               ("read_one", "lib/read.c", None), ("handle", "lib/handle.c", None)]]
     assert {chain[0][1] for chain in chains("read_one")} == {"client/client.c", "src/server.c"}
+
+
+def test_a_path_says_its_program_and_one_program_can_be_chosen(tmp_path):
+    # Both clients are nearer and come first in the alphabet. The server is the largest.
+    nearer = {f"{name}/{name}.c": "#include \"../lib/all.h\"\nint main(void) { return read_one(); }\n" for name in ("app", "bench", "tests")}
+    where = project(tmp_path / "app", {**PROGRAMS, **nearer})
+
+    def starts(**request):
+        answer = result(where, **request)
+        return [chain[0]["file"] for path in answer["paths"] for chain in path["chains"]], answer
+
+    shown, answer = starts(function="read_one")
+    assert shown[0] == "src/server.c" and len(set(shown)) == 3
+    assert answer["paths"][0]["programs"] == ["src/server.c", "client/client.c", "app/app.c", "bench/bench.c"] and "program" not in answer
+    for program in ("src/server.c", "bench/bench.c"):
+        shown, answer = starts(function="read_one", program=program)
+        assert set(shown) == {program} and answer["program"] == program
+    # The client has no login(), so there is no path in it, and the answer says which program has one.
+    shown, answer = starts(function="login", program="client/client.c")
+    assert shown == [] and answer["paths"][0]["programs"] == ["src/server.c"]
+    assert set(starts(name="clients", program="src/server.c")[0]) <= {"src/server.c", "src/web.c"}
+    # A test is no product, but it can be asked for.
+    assert set(starts(function="read_one", program="tests/tests.c")[0]) == {"tests/tests.c"}
+
+
+def test_the_largest_program_comes_first_also_if_all_paths_fit(tmp_path):
+    where = project(tmp_path / "app", {
+        "a/viewer.c": "int go(void);\nint main(void) { return go(); }\n", "go.c": GO,
+        "src/station.c": "int run(void);\nint main(void) { return run(); }\n", "src/run.c": "int go(void);\nint run(void) { return go(); }\n"})
+    path, = result(where, function="go")["paths"]
+    assert path["complete"] and [chain[0]["file"] for chain in path["chains"]] == path["programs"] == ["src/station.c", "a/viewer.c"]
+
+
+@pytest.mark.parametrize("folder, count", [("tests", 4), ("part", 60)], ids=["tests", "more programs than are worked out"])
+def test_a_chosen_program_never_shows_a_path_of_another_one(tmp_path, folder, count):
+    names = [f"{folder}/p{number:02}.c" for number in range(count)]
+    where = project(tmp_path / "app", {"go.c": GO, **{name: CALL_GO for name in names}})
+    before = {}
+    for name in (names[2], names[-1], names[0], names[2]):
+        path, = result(where, function="go", program=name)["paths"]
+        assert [chain[0]["file"] for chain in path["chains"]] == [name] and name in path["programs"]
+        # What was asked before changes nothing.
+        assert before.setdefault(name, path) == path
+
+
+def test_a_program_that_is_not_there_or_not_asked_for_is_refused(tmp_path):
+    where = project(tmp_path / "app", PROGRAMS)
+    for program in ("src/none.c", "lib/read.c"):
+        assert trace(where, function="login", program=program)["error"]["code"] == "PROGRAM_NOT_FOUND"
+    for wrong in ({"function": "login", "program": ""}, {"function": "login", "program": 3}, {"at": "src/login.c:2", "program": "src/server.c"}):
+        assert trace(where, **wrong)["error"]["code"] == "INVALID_ARGUMENTS"
+
+
+def test_the_next_page_stays_in_the_program(tmp_path):
+    where = project(tmp_path / "app", PROGRAMS)
+    first = result(where, name="clients", kinds="all", limit=1, program="src/server.c")
+    cursor = first["page"]["next_cursor"]
+    assert result(where, name="clients", kinds="all", limit=1, program="src/server.c", cursor=cursor)["program"] == "src/server.c"
+    assert trace(where, name="clients", kinds="all", limit=1, cursor=cursor)["error"]["code"] == "INVALID_CURSOR"
+
+
+def begins(where, name):
+    path, = result(where, function=name)["paths"]
+    return sorted({chain[0]["file"] for chain in path["chains"]}), path
+
+
+def test_a_static_function_of_another_file_is_never_the_one_that_is_called(tmp_path):
+    # fence() that the board calls is in assembly. The only one in C belongs to one file of the tool.
+    files = {
+        "io.h": "void put(void);\nvoid work(void);\nvoid fence(void);\nstatic inline void sync(void) { fence(); }\n",
+        "board/start.S": "fence:\n  ret\n", "board/main.c": "#include \"../io.h\"\nint main(void) { sync(); return 0; }\n",
+        "tool/tool.c": "void work(void);\nint main(void) { work(); return 0; }\n",
+        "tool/put.c": "int written;\nvoid put(void) { written++; }\n"}
+    fence = "static void fence(void) { put(); }\nvoid work(void) { fence(); }\n"
+    where = project(tmp_path / "app", {**files, "tool/work.c": "void put(void);\n" + fence})
+    for name in ("put", "fence"):
+        found, path = begins(where, name)
+        assert found == path["programs"] == ["tool/tool.c"]
+    # A header can call what the file that includes it brings along.
+    where = project(tmp_path / "two", {"io.h": files["io.h"], "tool/tool.c": files["tool/tool.c"], "tool/work.c": (
+        "#include \"../io.h\"\nstatic void fence(void) { }\nvoid work(void) { sync(); }\n")})
+    path, = result(where, function="fence")["paths"]
+    assert [hop["function"] for hop in path["chains"][0]] == ["main", "work", "sync", "fence"]
+
+
+def test_a_product_is_not_linked_with_the_stand_in_of_a_test(tmp_path):
+    # The product gets note() from a library outside this repository.
+    where = project(tmp_path / "app", {
+        "src/main.c": "#include <note.h>\nint main(void) { note(1); return 0; }\n",
+        "tests/note.c": "void deep(void);\nvoid note(int x) { deep(); }\n", "lib/deep.c": "int g;\nvoid deep(void) { g++; }\n",
+        "tests/t.c": "void note(int);\nint main(void) { note(2); return 0; }\n"})
+    found, path = begins(where, "deep")
+    assert found == ["tests/t.c"] and path["only_from_tests"] and "programs" not in path
+    # A folder with such a name can also have the program's own code. Then the program declares what it uses.
+    where = project(tmp_path / "two", {
+        "src/main.c": "void run(void);\nint main(void) { run(); return 0; }\n", "src/test/run.c": "void deep(void);\nvoid run(void) { deep(); }\n",
+        "src/deep.c": "int g;\nvoid deep(void) { g++; }\n"})
+    assert begins(where, "deep")[1]["programs"] == ["src/main.c"]
+
+
+@pytest.mark.parametrize("before, word", [
+    ("#ifdef ONE_FILE\n#define API static\n#else\n#define API\n#endif\n", "API "), ("", "#ifdef ONE_FILE\nstatic\n#endif\n"),
+    ("#define API static\n", "API ")])
+def test_a_function_that_is_static_in_some_builds_keeps_its_callers(tmp_path, before, word):
+    where = project(tmp_path / "app", {"src/main.c": "int low(int);\nint main(void) { return low(3); }\n",
+                                       "lib/u.c": f"{before}{word}int low(int x) {{ return x; }}\n"})
+    found, path = begins(where, "low")
+    assert found == path["programs"] == ["src/main.c"]
+
+
+@pytest.mark.parametrize("include", ["#define IMPL \"../core/impl.c\"\n#include IMPL\n", "#define IMPL <core/impl.c>\n#include IMPL\n",
+                                     "#include \"made/impl.c\"\n", "#include <made/impl.c>\n"])
+def test_a_file_included_in_a_way_that_is_not_followed_shares_its_static_functions(tmp_path, include):
+    where = project(tmp_path / "app", {"src/main.c": f"{include}int main(void) {{ return low(3); }}\n",
+                                       "core/impl.c": "static int low(int x) { return x; }\n"})
+    assert begins(where, "low")[0] == ["src/main.c"]
 
 
 def test_a_path_starts_at_main_and_not_at_what_calls_it(tmp_path):
@@ -995,7 +1132,7 @@ def test_bad_requests_and_limits_have_stable_codes(port, tmp_path, monkeypatch):
                     dict(function="f", kinds="all"), dict(name="a", kinds="writes"), dict(name="a", limit=0),
                     dict(name="a", limit=21), dict(name="a", limit=True), dict(name="a", path="../x"),
                     dict(name="a", compile_commands=str(tmp_path / "none.json"))):
-        assert trace(port, **request) == source_trace._error("INVALID_REQUEST"), request
+        assert trace(port, **request) == source_trace._error("INVALID_ARGUMENTS"), request
     root, commit = port
     assert trace((root, "0" * 40), name="g")["error"]["code"] == "COMMIT_UNAVAILABLE"
     assert trace((tmp_path / "no", commit), name="g")["error"]["code"] == "REPOSITORY_UNAVAILABLE"
@@ -1404,8 +1541,39 @@ def test_a_helper_that_is_killed_costs_one_answer(port, helpers, monkeypatch):
         patch.setattr(source_trace, "SECONDS", 0)
         assert trace(port, name="dropped")["error"]["code"] == "TRACE_NOT_READY"
     helpers[0].process.kill()
-    assert trace(port, name="dropped")["error"]["code"] == "TRACE_LIMIT"
+    assert trace(port, name="dropped")["error"]["code"] == "TRACE_STOPPED"
     assert trace(port, name="dropped")["status"] == "ok" and len(helpers) == 2
+
+
+@pytest.mark.parametrize("steps", [1, 4, 6, 10, 14])
+def test_a_project_that_is_dropped_half_read_frees_its_memory_at_once(port, monkeypatch, steps):
+    """While the next one is read, nothing collects what still hangs together."""
+    left = iter(range(steps))
+
+    class Clock:
+        """The time of the call is up after so many steps of reading."""
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def monotonic(self):
+            reading = sys._getframe(1).f_code.co_name == "ready" and not gc.isenabled()
+            return time.monotonic() + (1e6 if reading and next(left, None) is None else 0)
+
+    gc.collect()
+    monkeypatch.setattr(source_trace, "time", Clock())
+    assert trace(port, name="dropped")["error"]["code"] == "TRACE_NOT_READY"
+    monkeypatch.undo()
+    gc.collect()            # as after every call. What the project itself holds stays.
+    gc.disable()
+    try:
+        (key, known), = source_trace._projects.items()
+        index = weakref.ref(known.index)
+        assert known.names is None and index() is not None
+        source_trace._forget(key, known)
+        del known
+        assert index() is None
+    finally:
+        gc.enable()
 
 
 def test_a_project_that_is_dropped_while_it_is_read_ends_its_helper_after_that(port, helpers, monkeypatch):
@@ -1546,9 +1714,10 @@ def test_the_command_line_prints_one_answer(port):
                "--repository", "app", "--commit", commit]
     done = subprocess.run([*command, "--name", "drops"], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and done.stderr == ""
-    assert json.loads(done.stdout) == source_trace.trace_source(root, commit, repository="app", name="drops")
+    asked = {"repository": "app", "commit": commit, "name": "drops"}
+    assert answers.check(json.loads(done.stdout)) == source_answer.traced(source_trace.trace_source(root, **asked), asked)
     done = subprocess.run([*command, "--name", "a", "--name", "b"], cwd=ROOT, capture_output=True, text=True, timeout=60)
-    assert done.returncode == 1 and json.loads(done.stdout) == source_trace._error("INVALID_REQUEST")
+    assert done.returncode == 1 and json.loads(done.stdout) == source_answer.traced(source_trace._error("INVALID_ARGUMENTS"), {})
 
 
 # ---------------------------------------------------------------- what a build says about #if

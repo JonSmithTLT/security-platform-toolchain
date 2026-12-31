@@ -2,11 +2,14 @@
 # images/scanners/osv-scanner/run-osv-scanner.sh
 # Scans a folder's lockfiles with OSV Scanner, offline only, against the OSV
 # database mounted at OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY.
-# Exit codes: 0 clean, 10 vulnerabilities found, 20 did not scan or error.
+# Exit codes: 0 clean, 10 vulnerabilities found, 20 did not scan or error, 30
+# nothing found, but not everything could be read.
 
 set -euo pipefail
 # shellcheck source=/usr/local/lib/spt/logging.sh
 source /usr/local/lib/spt/logging.sh
+# shellcheck source=images/scanners/not-scanned.sh
+source /usr/local/lib/spt/not-scanned.sh
 spt_screen "$@"
 spt_stoppable "$@"
 
@@ -22,7 +25,7 @@ spt_stoppable "$@"
 
 readonly EXIT_CLEAN=0 EXIT_FINDINGS=10 EXIT_NOT_SCANNED=20
 # osv-scanner's own codes: 0 clean, 1 vulnerabilities, 128 no package sources.
-readonly OSV_CLEAN=0 OSV_FOUND=1 OSV_NO_SOURCES=128
+readonly OSV_CLEAN=0 OSV_FOUND=1 OSV_ERROR=127 OSV_NO_SOURCES=128
 
 # The wrapper works from /, so make relative paths absolute first.
 [[ "${TARGET_REPO}" == /* ]] || TARGET_REPO="${PWD}/${TARGET_REPO}"
@@ -38,9 +41,9 @@ LOG_FILE="${ARTIFACTS_DIR}/logs/osv-scanner.log"
 START_TIME=$(date +%s)
 WORK=""
 LOG_READY=0
-REPORTED=0
 
 REASONS=()
+ERROR_CODE=NOT_SCANNED
 CACHE_DIR=""
 DB_LAYOUT=""
 DB_ECOSYSTEMS=""
@@ -48,6 +51,7 @@ DB_ECOSYSTEM_COUNT=""
 DB_FETCHED_AT=""
 TARGET=""
 LOCK_ARGS=()
+LOCKS=()
 LOCK_COUNT=""
 EXCLUDE_ARGS=()
 EXCLUDES=""
@@ -109,13 +113,18 @@ write_job_report() {
     [[ -n "${AFFECTED}" ]] && args+=(--extra "affected_package_count=${AFFECTED}")
     [[ -n "${VULNS}" ]] && args+=(--extra "vulnerability_count=${VULNS}")
     [[ -f "${TOOL_RESULT}" ]] && args+=(--results-file "${TOOL_RESULT}")
-    (( ${#REASONS[@]} )) && args+=(--extra-string "reason=$(join_reasons)")
-    REPORTED=1
-    emit-job-report "${args[@]}"
+    (( NOT_COMPARED )) && args+=(--gap PACKAGES_NOT_COMPARED
+        "Packages that were found but not compared: without a version or a package manager that the database knows, local, or the Go version in a go.mod" "${NOT_COMPARED}")
+    [[ -n "${EXCLUDES}" ]] && args+=(--gap FOLDERS_LEFT_OUT "Not scanned, because OSV_EXCLUDE left it out: ${EXCLUDES}" "")
+    args+=("${GAP_ARGS[@]}")
+    if (( ${#REASONS[@]} )); then args+=(--error "${ERROR_CODE}" "$(join_reasons)"); fi
+    emit-job-report "${args[@]}" || return
+    SPT_REPORT=written
 }
 
 finish() {
     local status code
+    collect_gaps "${RESULTS_DIR}" || not_scanned "cannot name what was not scanned"
     if (( ${#REASONS[@]} )); then
         status=error
         code=${EXIT_NOT_SCANNED}
@@ -124,6 +133,9 @@ finish() {
     elif (( VULNS > 0 )); then
         status=failure
         code=${EXIT_FINDINGS}
+    elif (( INCOMPLETE )); then
+        status=failure
+        code=${EXIT_INCOMPLETE}
     else
         status=success
         code=${EXIT_CLEAN}
@@ -139,20 +151,22 @@ finish() {
 # An unexpected stop means the scan cannot be trusted: exit 20, never 0 or 10.
 on_exit() {
     local rc=$?
+    # First: a signal here must not start this again. A reader of standard error that went away must not end it.
+    trap "" HUP INT TERM PIPE
     trap - EXIT
-    trap "" HUP INT TERM
     set +e
     [[ -n "${WORK}" ]] && rm -rf -- "${WORK}"
-    if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED )); then
+    if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED && rc != EXIT_INCOMPLETE )); then
         rc=${EXIT_NOT_SCANNED}
-        # A signal can come while the report of a finished scan is being written.
-        if (( ! REPORTED )) || [[ "${SPT_ENDED}" == "was stopped" ]]; then
-            REASONS+=("the wrapper ${SPT_ENDED}")
-            log_error "Did not scan: the wrapper ${SPT_ENDED}"
-            rm -f -- "${TOOL_RESULT}"
-            write_job_report error "${rc}" >/dev/null 2>&1
-        fi
+        # Also if a finished scan has written its report: something went wrong after that.
+        REASONS+=("the wrapper ${SPT_ENDED}")
+        [[ "${SPT_ENDED}" != "was stopped" ]] || ERROR_CODE=STOPPED
+        log_error "Did not scan: the wrapper ${SPT_ENDED}"
+        rm -f -- "${TOOL_RESULT}"
+        SPT_REPORT=""
+        write_job_report error "${rc}" 2>/dev/null
     fi
+    spt_answer osv-scanner "${rc}"
     exit "${rc}"
 }
 trap on_exit EXIT
@@ -162,17 +176,24 @@ cd /
 if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
     || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${RESULTS_DIR}" "${RAW_DIR}"; then
     log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
-    REPORTED=1
     exit "${EXIT_NOT_SCANNED}"
 fi
 : > "${LOG_FILE}"
 LOG_READY=1
 log_about "OSV-Scanner, offline"
 # Never leave results from an earlier run in place.
-rm -f -- "${RAW_OUT}" "${TOOL_RESULT}" "${ARTIFACTS_DIR}/job-report.json"
+rm -f -- "${RAW_OUT}" "${TOOL_RESULT}" "${RESULTS_DIR}/not-scanned.jsonl" "${ARTIFACTS_DIR}/job-report.json"
 if ! WORK=$(mktemp -d 2>/dev/null); then
     WORK=""
     not_scanned "cannot create a temporary folder in ${TMPDIR:-/tmp} (with --read-only, mount a tmpfs at /tmp)"
+    finish
+fi
+NOT_SCANNED_ROWS="${WORK}/rows.jsonl"
+: > "${NOT_SCANNED_ROWS}"
+# A mistyped option must not look like a clean scan.
+if (( $# )); then
+    ERROR_CODE=INVALID_ARGUMENTS
+    not_scanned "unknown word after the command: $(printf '%s' "${1//[^A-Za-z0-9_.=-]/?}" | cut -c 1-40) (it takes settings with -e, such as -e NAME=value)"
     finish
 fi
 
@@ -197,16 +218,11 @@ elif [[ -z "$(find "${TARGET_REPO}" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/
     fi
 else
     TARGET=$(cd "${TARGET_REPO}" && pwd -P)
-    # OSV Scanner skips a folder it cannot list without failing, so check first.
+    # OSV Scanner skips a folder it cannot list and says nothing, so name them here.
     # This includes folders that OSV_EXCLUDE would skip.
-    LISTED=1
-    UNLISTED=$(find "${TARGET}" -mindepth 1 -type d \( ! -readable -o ! -executable \) -print -quit 2>/dev/null) \
-        || LISTED=0
-    if [[ -n "${UNLISTED}" ]]; then
-        not_scanned "a folder in the target cannot be listed: $(clean_text "${UNLISTED#"${TARGET}/"}" 200)"
-    elif (( ! LISTED )); then
-        not_scanned "could not list every folder in ${TARGET_REPO}"
-    fi
+    leave_out "${TARGET}" osv
+    unread paths "${TARGET}" "${NOT_SCANNED_ROWS}" folders || not_scanned "could not list every folder in ${TARGET_REPO}"
+    ! nothing_readable "${TARGET}" || not_scanned "nothing in ${TARGET_REPO} can be read (run with --user as its owner)"
 fi
 
 # ── Extra lockfiles and exclusions ─────────────────────────────────────────
@@ -238,10 +254,13 @@ if [[ -n "${TARGET}" && -n "${OSV_LOCKFILES//[[:space:],]/}" ]]; then
             not_scanned "OSV_LOCKFILES entry is outside ${TARGET_REPO}: ${SHOWN}"
         elif [[ ! -f "${REAL}" ]]; then
             not_scanned "OSV_LOCKFILES entry is not a file: ${SHOWN}"
+        elif [[ -n "${SPT_EXCLUDES}" ]] && unread names "${REAL#"${TARGET}/"}"; then
+            not_scanned "${SPT_EXCLUDES} leaves out an entry of OSV_LOCKFILES: ${SHOWN}"
         elif [[ ! -r "${REAL}" ]]; then
             not_scanned "OSV_LOCKFILES entry is not readable: ${SHOWN}"
         else
             LOCK_ARGS+=(--lockfile "${PARSER:+${PARSER}:}${REAL}")
+            LOCKS+=("${REAL}")
             LOCK_COUNT=$(( LOCK_COUNT + 1 ))
             [[ "${PARSER}" != go.mod ]] || GO_MODS+=("${REAL}")
         fi
@@ -340,45 +359,56 @@ if (( ${#REASONS[@]} == 0 )); then
     osv_step() {
         [[ -n "${SPT_STEPS:-}" ]] || printf 'reading the lockfiles and comparing their packages with the database, '
         printf '%s files read' \
-            "$(grep -c '^Scanned .* file and found ' "${WORK}/osv.log")"
+            "$(grep -ac '^Scanned .* file and found ' "${WORK}/osv.log")"
+    }
+    osv_scan() {  # REPORT [option]
+        # A failed cd gives 126, which is not one of OSV Scanner's codes.
+        cd -- "${TARGET}" || exit 126
+        OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="${CACHE_DIR}" exec osv-scanner scan source \
+            --recursive \
+            --offline \
+            --no-ignore \
+            --config "${WORK}/osv-scanner.toml" \
+            --format json \
+            --output-file "$1" \
+            "${@:2}" \
+            "${LOCK_ARGS[@]}" \
+            "${EXCLUDE_ARGS[@]}" \
+            "${TARGET}"
     }
     log_step "Read and compare the lockfiles"
     set +e
     log_watch_start osv_step
-    # A failed cd gives 126, which is not one of OSV Scanner's codes.
-    (cd -- "${TARGET}" || exit 126
-     OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="${CACHE_DIR}" exec osv-scanner scan source \
-        --recursive \
-        --offline \
-        --no-ignore \
-        --config "${WORK}/osv-scanner.toml" \
-        --format json \
-        --output-file "${RAW_OUT}" \
-        "${LOCK_ARGS[@]}" \
-        "${EXCLUDE_ARGS[@]}" \
-        "${TARGET}") 2>&1 | tee -a "${LOG_FILE}" "${WORK}/osv.log" >&2
+    (osv_scan "${RAW_OUT}") 2>&1 | tee -a "${LOG_FILE}" "${WORK}/osv.log" >&2
     OSV_RC=${PIPESTATUS[0]}
     log_watch_stop
     set -e
 
     if (( OSV_RC == OSV_NO_SOURCES )); then
+        unread osv "${WORK}/osv.log" "${TARGET}" "${NOT_SCANNED_ROWS}" || true  # They can be why.
         not_scanned "osv-scanner found no package sources in ${TARGET_REPO} (it reads lockfiles and some manifests; for C/C++ only conan.lock)"
     else
-        if (( OSV_RC != OSV_CLEAN && OSV_RC != OSV_FOUND )); then
+        # Also a lockfile that it can't read, if it finds nothing in the others. That is a gap, see below.
+        if (( OSV_RC != OSV_CLEAN && OSV_RC != OSV_FOUND )) \
+            && { (( OSV_RC != OSV_ERROR )) || ! grep -aqE '^Error running [^ ]+ extractor: ' "${WORK}/osv.log"; }; then
             not_scanned "osv-scanner failed with exit code ${OSV_RC}"
         fi
+        # It reports the rest if it does not know what an entry of OSV_LOCKFILES is. So each needs a line: read, or not readable.
+        for LOCK in "${LOCKS[@]}"; do
+            if ! grep -aqF -e "Scanned ${LOCK} file and found " -e " extractor: ${LOCK#/}: " -e $'\t'"${LOCK#/}: " "${WORK}/osv.log"; then
+                not_scanned "osv-scanner did not read an entry of OSV_LOCKFILES: $(clean_text "${LOCK#"${TARGET}/"}" 200) (if it does not know the name, put the parser before it, as in requirements.txt:app.lock)"
+            fi
+        done
         # osv-scanner can exit 0 or 1 although an ecosystem's database did not load.
         MISSING=$(sed -nE 's/^could not load db for (.+) ecosystem:.*/\1/p' "${WORK}/osv.log" | sort -u | paste -sd, -)
         if [[ -n "${MISSING}" ]]; then
             not_scanned "the OSV database has no usable data for: $(clean_text "${MISSING}" 200); those packages were not checked"
         fi
-        # It skips a folder that it cannot open, such as one whose name is not UTF-8, and exits 0 or 1.
-        SKIPPED=$(sed -nE 's/^fserr \([^)]*\): //p' "${WORK}/osv.log" | head -n 1 || true)
-        if [[ -n "${SKIPPED}" ]]; then
-            not_scanned "osv-scanner skipped a folder that it could not open: $(clean_text "${SKIPPED}" 200)"
-        fi
-        OTHER=$(grep -E '^Error running ' "${WORK}/osv.log" \
-            | grep -v '^Error running vulnmatch/osvlocal enricher: could not load db for ' | head -n 1 || true)
+        # It skips a folder that it cannot open, such as one whose name is not UTF-8, and a lockfile that it cannot
+        # read, and exits 0 or 1.
+        unread osv "${WORK}/osv.log" "${TARGET}" "${NOT_SCANNED_ROWS}" || not_scanned "cannot tell what osv-scanner did not read"
+        OTHER=$(grep -aE '^Error running ' "${WORK}/osv.log" \
+            | grep -avE '^Error running (vulnmatch/osvlocal enricher: could not load db for |[^ ]+ extractor: )' | head -n 1 || true)
         if [[ -n "${OTHER}" ]]; then
             not_scanned "osv-scanner reported an error: $(clean_text "${OTHER}" 200)"
         fi
@@ -393,21 +423,34 @@ if (( ${#REASONS[@]} == 0 )); then
             not_scanned "osv-scanner wrote an unreadable report"
         else
             read -r AFFECTED VULNS <<< "${COUNTS}"
+            ALL_VULNS=${VULNS}
+            # It names each database that it compares with, so without one it compared nothing.
+            COMPARED=1
+            grep -aq '^Loaded .* local db from ' "${WORK}/osv.log" || COMPARED=0
+            if [[ -n "${SPT_EXCLUDES}" ]]; then
+                KEPT=$(unread lockfiles "${TARGET}" "${RAW_OUT}" "${WORK}/osv.log") || not_scanned "cannot leave out the lockfiles that ${SPT_EXCLUDES} names"
+                read -r AFFECTED VULNS <<< "${KEPT:-0 0}"
+            fi
             # The report lists affected packages only; the log says how many were read,
             # and how many of those were left out of the comparison.
             PACKAGES=$(sed -nE 's/^Scanned .* file and found ([0-9]+) packages?$/\1/p' "${WORK}/osv.log" \
                 | awk '{ total += $1; seen = 1 } END { if (seen) print total }')
             READ=${PACKAGES:-0}
             if (( READ > 0 )); then
+                GO=$(go_versions)
                 NOT_COMPARED=$(( $(sed -nE 's/^Filtered ([0-9]+) .*package\/s from the scan\.$/\1/p' "${WORK}/osv.log" \
-                    | awk '{ total += $1 } END { print total + 0 }') + $(go_versions) ))
-                # It names each database that it compares with, so without one it compared nothing.
-                if (( NOT_COMPARED > READ )) || ! grep -q '^Loaded .* local db from ' "${WORK}/osv.log"; then
-                    NOT_COMPARED=${READ}
+                    | awk '{ total += $1 } END { print total + 0 }') + GO ))
+                # That number does not say which file they are from, and it can be one that the list leaves out. If it matters,
+                # ask for each package.
+                if [[ -n "${SPT_EXCLUDES}" ]] && (( NOT_COMPARED >= READ && GO < READ )); then
+                    (osv_scan "${WORK}/all.json" --all-packages) > /dev/null 2>&1 || true
+                    KEPT=$(unread compared "${TARGET}" "${WORK}/all.json") || { KEPT=0; not_scanned "cannot tell which packages osv-scanner compared"; }
+                    NOT_COMPARED=$(( READ - KEPT ))
                 fi
+                if (( NOT_COMPARED > READ || ! COMPARED )); then NOT_COMPARED=${READ}; fi
                 PACKAGES=$(( READ - NOT_COMPARED ))
             fi
-            log_step_note "$(grep -c '^Scanned .* file and found ' "${WORK}/osv.log") files, ${PACKAGES:-0} packages"
+            log_step_note "$(grep -ac '^Scanned .* file and found ' "${WORK}/osv.log") files, ${PACKAGES:-0} packages"
             say info "Packages checked: ${PACKAGES:-unknown}, not compared: ${NOT_COMPARED}, affected: ${AFFECTED}, vulnerabilities: ${VULNS}"
             if (( ${#REASONS[@]} == 0 )); then
                 if [[ -z "${PACKAGES}" ]]; then
@@ -416,8 +459,9 @@ if (( ${#REASONS[@]} == 0 )); then
                     not_scanned "none of the packages that osv-scanner found in ${TARGET_REPO} can be compared with the database (${READ} found): they have no version, no package manager that it knows, are local, or are the Go version in a go.mod"
                 elif (( PACKAGES == 0 )); then
                     not_scanned "osv-scanner found no packages to check in ${TARGET_REPO}"
-                elif (( (OSV_RC == OSV_FOUND) != (VULNS > 0) )); then
-                    not_scanned "osv-scanner exit code ${OSV_RC} disagrees with its report of ${VULNS} vulnerabilities"
+                # OSV_ERROR is a lockfile that it can't read, see above. With one from OSV_LOCKFILES it can have found something too.
+                elif (( OSV_RC != OSV_ERROR && (OSV_RC == OSV_FOUND) != (ALL_VULNS > 0) )); then
+                    not_scanned "osv-scanner exit code ${OSV_RC} disagrees with its report of ${ALL_VULNS} vulnerabilities"
                 fi
             fi
         fi

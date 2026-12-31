@@ -170,7 +170,7 @@ def test_lockfiles(screen):
     files = {"results/osv-scanner/raw/osv-scanner.json": {"results": [{"packages": [{"package": package, "vulnerabilities": [advisory]}]}]},
              "results/osv-scanner/tool-result.json": {"findings": [
                  {"rule_id": "GHSA-1", "cve": "CVE-1", "severity": "high", "severity_known": False, "raw": {"package": package, "group": {"ids": ["GHSA-1"]}}}]},
-             "job-report.json": {"package_count": 4}}
+             "job-report.json": {"data": {"package_count": 4}}}
     lines, _, code = screen("run-osv-scanner", files, EXIT="10")
     assert code == 10
     has(lines, "LOCKFILE SCANNER", "1 KNOWN VULNERABILITY a fix exists for all", "Update requests 2.31.0 to 2.32.0 fixes the only one",
@@ -178,7 +178,7 @@ def test_lockfiles(screen):
     files["results/osv-scanner/raw/osv-scanner.json"] = {"results": None}
     files["results/osv-scanner/tool-result.json"] = {"findings": []}
     has(screen("run-osv-scanner", files)[0], "NO KNOWN VULNERABILITIES 4 packages checked")
-    files["job-report.json"]["not_compared_count"] = 1
+    files["job-report.json"]["data"]["not_compared_count"] = 1
     has(screen("run-osv-scanner", files)[0], "NO KNOWN VULNERABILITIES 4 packages checked", "1 more package was found but not compared")
 
 
@@ -188,6 +188,43 @@ def test_package_list(screen):
     has(lines, "3 PACKAGES LISTED", "2 1", "npm RPM", "sbom/sbom.cyclonedx.json")
     lines, _, _ = screen("run-sbom", {"sbom/sbom.cyclonedx.json": {}})
     has(lines, "NO PACKAGES FOUND")
+
+
+@pytest.mark.parametrize("name,files,text", [
+    ("run-secrets", secrets(), "NO SECRETS FOUND IN WHAT WAS SCANNED but not everything could be scanned"),
+    ("run-image-scanner", grype(), "NO KNOWN VULNERABILITIES IN WHAT WAS SCANNED but not everything could be scanned"),
+    ("run-sbom", {"sbom/sbom.cyclonedx.json": {"components": [{"purl": "pkg:npm/a@1"}]}}, "1 PACKAGE LISTED but not everything could be scanned"),
+])
+def test_a_scan_with_gaps_is_not_green(screen, name, files, text):
+    where = screen.out / "results" / name.replace("run-", "")
+    where.mkdir(parents=True)
+    rows = [{"code": "NOT_READABLE", "path": f"dir{n}\x1b[2J", "why": "a folder that this user cannot open"} for n in range(9)]
+    rows[1]["commit"] = "0123abc"
+    (where / "not-scanned.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    lines, shown, code = screen(name, files, EXIT="30")
+    assert code == 30
+    has(lines, text, "Not scanned 9 things", "a folder that this user cannot open", "in commit 0123abc", "more in results/", "Results")
+    assert "\x1b[32;1;7m" not in shown and not controls(shown)
+
+
+def test_what_the_list_leaves_out_is_shown_and_the_result_is_green(screen):
+    where = screen.out / "results/secrets"
+    where.mkdir(parents=True)
+    (where / "not-scanned.jsonl").write_text('{"code": "LEFT_OUT", "path": "lib/a.zip", "why": "Line 1 of the list"}\n', encoding="utf-8")
+    lines, shown, code = screen("run-secrets", secrets())
+    assert code == 0
+    has(lines, "NO SECRETS FOUND without the 1 thing that your list leaves out", "Left out by your list 1 thing", "lib/a.zip Line 1 of the list")
+    assert "\x1b[32;1;7m" in shown and "Not scanned" not in shown
+
+
+def test_an_archive_that_no_scan_opens_is_shown_beside_a_good_result(screen):
+    where = screen.out / "results/secrets"
+    where.mkdir(parents=True)
+    (where / "not-scanned.jsonl").write_text('{"code": "NOT_OPENED", "path": "lib/a.whl", "why": "Not this ending"}\n', encoding="utf-8")
+    lines, shown, code = screen("run-secrets", secrets())
+    assert code == 0
+    has(lines, "NO SECRETS FOUND IN WHAT WAS SCANNED 1 archive not opened", "Not opened, unpack to scan 1 thing", "lib/a.whl Not this ending")
+    assert "\x1b[32;1;7m" in shown and "Not scanned" not in shown
 
 
 def test_a_failure_says_why_and_never_looks_clean(screen):
@@ -284,7 +321,7 @@ def lockfiles(*found):
     packages = [{"package": package, "vulnerabilities": records} for package, _, records in found]
     return {"results/osv-scanner/raw/osv-scanner.json": {"results": [{"packages": packages}]},
             "results/osv-scanner/tool-result.json": {"findings": [finding for _, finding, _ in found]},
-            "job-report.json": {"package_count": 1}}
+            "job-report.json": {"data": {"package_count": 1}}}
 
 
 def affected(name, *spans, ecosystem="npm"):

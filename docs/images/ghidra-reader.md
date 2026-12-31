@@ -9,7 +9,7 @@ the programs on your Ghidra Server without being able to change them.
 | **Image** | `registry.internal/security-platform/spt-ghidra-reader:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. About 2 GB of free memory, more for a large program |
 | **Network** | None for a program on disk. A Ghidra Server only if you use one |
-| **Size** | 1.8 GB, or 890 MB to transfer |
+| **Size** | 1.7 GB, or 850 MB to transfer |
 
 ## Use it for
 
@@ -31,7 +31,7 @@ From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load ghidra-reader
 ```
 
-Or build it from the repository, with internet and Python 3.11:
+Or build it from the repository, with internet and Python 3.12:
 
 ```bash
 make ghidra-reader
@@ -46,7 +46,7 @@ which of its functions has the text "write error". It takes about 20 seconds, sh
 every few seconds, and needs `jq` for the question.
 
 ```bash
-try=~/spt-try/ghidra-reader
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/ghidra-reader
 # Keep an earlier export under another name.
 if [ -e $try/export ]; then mv $try/export $try/export.$(date +%s); fi
 mkdir -p $try/export
@@ -60,10 +60,11 @@ jq -r 'select(any(.strings[]?; tostring | contains("write error"))) | .decompile
     $try/export/rev/records/function-*.jsonl
 ```
 
-A good run ends the export with `ok`, and then prints that function in C:
+A good run ends the export with `ok`, or with `partial` and what is missing. Here that is the members
+of one struct, which `rev` doesn't tell. Then it prints that function in C:
 
 ```text
-{"status": "ok", "result": {"state": "complete"
+{"schema": "spt.answer/1", "data_schema": "spt.program-export/1", "status": "partial", "gaps": [{"code": "TYPES_EMPTY"
 ...
 "write error"
 ```
@@ -78,9 +79,10 @@ progress and a summary to read:
 
 ```bash
 cd MY_FOLDER
-mkdir -p ~/spt-exports
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+mkdir -p $spt/exports
 docker run -t --rm --network none --user "$(id -u):$(id -g)" \
-    -v "$PWD:/sample:ro" -v ~/spt-exports:/artifacts \
+    -v "$PWD:/sample:ro" -v $spt/exports:/artifacts \
     registry.internal/security-platform/spt-ghidra-reader:latest \
     export-verbose /sample/MY_PROGRAM --output /artifacts/MY_PROGRAM
 ```
@@ -93,15 +95,15 @@ docker run -t --rm --network none --user "$(id -u):$(id -g)" \
   it. [Set up the connection](../tasks/ghidra-server.md#configure-a-source), then
   [export it from there](../tasks/ghidra-verbose-export.md#export-a-saved-program-from-a-ghidra-server).
 - **Agents can search it** as soon as it is complete: the
-  [search server](../tasks/program-search.md#add-a-program) looks in `~/spt-exports`.
+  [search server](../tasks/program-search.md#add-a-program) reads that folder.
 - **Your own script** must be Java: see
   [`run-script`](../tasks/ghidra-local.md#allowlisted-post-script-run-script).
 
 ## Read the result
 
 With `-t`, the end shows what was exported and what is missing. Without it, the last line
-is the outcome as JSON. Exit code 0 comes with `"status": "ok"`, and any
-other with `"status": "error"` and a `code` and `message`.
+is [the answer](../tasks/answers.md) as JSON. Exit code 0 comes with `"status": "ok"`, or with
+`"partial"` and the `gaps` of the export. Any other comes with `"status": "error"` and a `code` and `message`.
 
 | In the export's folder | What it has |
 |---|---|
@@ -122,13 +124,15 @@ Before you rely on it, run `check-export /artifacts/MY_PROGRAM`: it says which f
 | `expected a readable regular file` | The program isn't in the mounted folder, or you may not read it | Check the first `-v` and the name after `/sample/` |
 | `--output already exists` | There is an export with this name | Use a new name. If that export stopped early, add `--resume` to go on with it |
 | `SERVER_WRITE_FORBIDDEN` | A `GHIDRA_SERVER_` setting is passed to a command for local programs | Leave it out |
-| `the export failed` | Often, it can't write to the result folder | Make the folder yourself, and add `--user "$(id -u):$(id -g)"` |
+| `may not write to or read` | Docker made the result folder, or it isn't yours | Make the folder yourself, and add `--user "$(id -u):$(id -g)"` |
 | `LOGIN_REFUSED` | The Ghidra Server doesn't accept the account | Run `python3.12 mcp-servers/ghidra_login.py` again. [More reasons](../tasks/ghidra-server.md#interpret-failures-and-coverage) |
+| `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 
 - Decompiled C is Ghidra's reading of a program and can be wrong.
-- It reads a Ghidra Server and never writes to it. The image has Ghidra 12.2. For a server of another version, [put that Ghidra into the image](../tasks/ghidra-replace.md).
+- **C++ with debug data:** [parameters can be shifted by one](../tasks/ghidra-verbose-export.md#parameters-that-are-shifted-by-one), without a warning.
+- It reads a Ghidra Server and never writes to it, neither its programs nor its accounts. The image has Ghidra 12.2. For a server before 12.1, [put Ghidra 12.0.4 into the image](../tasks/ghidra-server.md#an-older-server).
 - Python scripts don't run, only Java.
 - The format of the export is experimental and can still change.
 

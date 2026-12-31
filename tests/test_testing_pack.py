@@ -1,14 +1,19 @@
 import contextlib
 import gzip
 import hashlib
+import io
+import itertools
 import json
 import os
 import pty
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tarfile
 import termios
+import threading
 import zipfile
 from pathlib import Path
 
@@ -74,7 +79,7 @@ def shown(pack, *arguments):
             said += part
     os.close(main)
     text = said.decode().replace("\r\n", "\n")
-    return process.wait(timeout=30), text, [re.sub(r"\x1b\[\d*m", "", line.split("\x1b[K")[-1]) for line in text.rstrip("\n").split("\n")]
+    return process.wait(timeout=30), text, [re.sub(r"\x1b\[\d*m", "", re.split(r"\x1b\[[JK]", line)[-1]) for line in text.rstrip("\n").split("\n")]
 
 
 def test_a_person_sees_how_far_a_check_is_and_only_the_files_with_a_problem(pack):
@@ -169,6 +174,97 @@ def test_a_failed_command_leaves_no_archive_that_looks_whole(tmp_path):
         testing_pack.save(["false"], tmp_path / "images/one.tar.gz", 1000)
 
 
+def saved_image(path, layers, prefix="blobs/sha256/"):
+    """A small file as `docker image save` writes it. A layer is named after its content."""
+    with tarfile.open(path, "w") as archive:
+        def add(name, content):
+            member = tarfile.TarInfo(name)
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+
+        folder = tarfile.TarInfo("blobs")
+        folder.type = tarfile.DIRTYPE
+        archive.addfile(folder)
+        paths = [prefix + hashlib.sha256(layer).hexdigest() for layer in layers]
+        for name, layer in dict(zip(paths, layers)).items():
+            add(name, layer)
+        add("manifest.json", json.dumps([{"Layers": paths}]).encode())
+
+
+def test_a_layer_that_images_share_is_there_once_and_docker_gets_every_image_whole(tmp_path, monkeypatch):
+    monkeypatch.setattr(testing_pack, "SHARED_BYTES", 1000)
+    base, compilers, tiny = os.urandom(5000), os.urandom(3001), b"tiny"
+    images = {"one": [base, tiny, compilers, b"1" * 2000], "two": [base, tiny, compilers], "three": [base, tiny, b"3" * 2000]}
+    users = {}
+    for name, layers in images.items():
+        for layer in layers:
+            users.setdefault(hashlib.sha256(layer).hexdigest(), []).append(name)
+    known, needs = {}, {}
+    folder = tmp_path / "pack/images"
+    for name, layers in images.items():
+        saved_image(tmp_path / f"{name}.tar", layers)
+        needs[name], wrote = testing_pack.split_image(
+            tmp_path / f"{name}.tar", [hashlib.sha256(layer).hexdigest() for layer in layers], users, known, folder, 4000)
+        known.update(wrote)
+    assert needs == {"one": ["shared-1", "shared-2"], "two": ["shared-1", "shared-2"], "three": ["shared-1"]}
+    assert len(list(folder.glob("shared-1.tar.gz.part-*"))) == 2 and (folder / "shared-2.tar.gz").is_file()
+    assert sum(path.stat().st_size for path in folder.iterdir()) < 10000
+    # What the receiver gives to Docker for each image has exactly the files that Docker saved.
+    (tmp_path / "pack/spt-pack.sh").write_bytes((ROOT / testing_pack.RECEIVER).read_bytes())
+    (tmp_path / "pack/images.tsv").write_text("".join(
+        f"{name}\t{name}:1\t{hashlib.sha256(b'layer' + bytes([10])).hexdigest()}\t{' '.join(needs[name])}\n" for name in images))
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    (programs / "docker").write_text(f"""#!/bin/sh
+case "$2" in load) cat > {tmp_path}/loaded.tar.gz ;; inspect) echo layer ;; esac
+""")
+    (programs / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}:{os.environ['PATH']}")
+    for name in images:
+        done = receive(tmp_path / "pack", "load", name)
+        assert done.returncode == 0, done.stderr
+        with tarfile.open(tmp_path / "loaded.tar.gz") as loaded, tarfile.open(tmp_path / f"{name}.tar") as saved:
+            contents = [{member.name: member.isfile() and archive.extractfile(member).read() for member in archive}
+                        for archive in (loaded, saved)]
+            assert contents[0] == contents[1]
+    # Docker can take an image without a layer, so a file that can't be read must be an error by itself.
+    (programs / "cat").write_text(f'#!/bin/sh\ncase "$*" in *shared-1*) echo read error >&2; exit 1 ;; esac\nexec {shutil.which("cat")} "$@"\n')
+    (programs / "cat").chmod(0o755)
+    broken = receive(tmp_path / "pack", "load", "one")
+    assert broken.returncode == 1 and "Docker did not load images/one. " in broken.stderr and "read error" in broken.stderr
+    (programs / "cat").unlink()
+    (folder / "shared-2.tar.gz").unlink()
+    refused = receive(tmp_path / "pack", "load", "two")
+    assert refused.returncode == 1 and "Not here: images/shared-2, for two." in refused.stderr
+    rest = receive(tmp_path / "pack", "load")
+    assert rest.returncode == 0 and "Not here: images/shared-2, for one" in rest.stdout and "three:1" in rest.stdout
+
+
+def test_an_image_keeps_a_layer_that_was_saved_as_another_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(testing_pack, "SHARED_BYTES", 1)
+    users, known, folder = {"base": ["one", "two", "old"]}, {}, tmp_path / "images"
+    for name, content, prefix in (("one", b"gzip 1", "blobs/sha256/"), ("two", b"gzip 2", "blobs/sha256/"), ("old", b"gzip 1", "id/")):
+        saved_image(tmp_path / f"{name}.tar", [content], prefix)
+        needs, wrote = testing_pack.split_image(tmp_path / f"{name}.tar", ["base"], users, known, folder, 1 << 30)
+        known.update(wrote)
+        assert needs == (["shared-1"] if name == "one" else [])
+        with tarfile.open(folder / f"{name}.tar.gz") as own:
+            kept = [member.name for member in own if member.name.startswith(f"{prefix}{hashlib.sha256(content).hexdigest()}")]
+        assert bool(kept) is (name != "one")
+
+
+def test_a_writer_that_dies_is_a_problem_with_a_message(tmp_path, monkeypatch):
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    (programs / "split").write_text("#!/bin/sh\nexit 1\n")
+    (programs / "split").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}:{os.environ['PATH']}")
+    with pytest.raises(testing_pack.Problem, match="one.tar.gz failed"):
+        with testing_pack.packed(tmp_path / "one.tar.gz", 1000) as stream:
+            for _ in range(200):
+                stream.write(os.urandom(100_000))
+
+
 def test_an_osv_folder_with_a_failed_download_is_refused(tmp_path):
     (tmp_path / "ecosystems.selected.txt").write_text("PyPI\nRocky Linux\n")
     for name in ("PyPI", "Rocky Linux"):
@@ -189,11 +285,7 @@ def test_every_image_has_a_recipe_and_a_test():
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     receiver = (ROOT / testing_pack.RECEIVER).read_text(encoding="utf-8")
     for name, (how, _) in testing_pack.IMAGES.items():
-        if how.startswith("make "):
-            assert f"\n{how.removeprefix('make ')}: " in makefile
-            assert f"$(REGISTRY)/spt-{name}:$(TAG)" in makefile or f"$({'FRONTEND_NODE_IMAGE'})" in makefile
-        elif how.startswith("images/"):
-            assert (ROOT / how).is_file()
+        assert how == "reader" or f"\n{how.removeprefix('make ')}: " in makefile
         assert f" {name})" in receiver or f" {name} |" in receiver or f"| {name})" in receiver
 
 
@@ -292,7 +384,7 @@ def test_a_severity_that_is_not_known_comes_last():
 @pytest.fixture
 def maker(tmp_path, monkeypatch):
     """The whole of make(), with small stand-ins for what needs Docker or the internet. `calls` has the slow steps."""
-    calls, images, broken = [], {}, set()
+    calls, images, broken, serial = [], {}, set(), itertools.count()
 
     def slow(name):
         calls.append(name)
@@ -302,14 +394,16 @@ def maker(tmp_path, monkeypatch):
     def fake_run(*command, **_):
         words = [str(word) for word in command]
         if words[0] == "make":
-            slow("make")
-            images.update({name: f"id-{name}-{len(calls)}" for name, (how, _) in testing_pack.IMAGES.items() if how.startswith("make ")})
-        elif words[:2] == ["docker", "build"]:
-            name = words[words.index("-t") + 1].split("/spt-")[1].split(":")[0]
-            slow(name)
-            images[name] = f"id-{name}-{len(calls)}"
-        elif words[:2] == ["docker", "tag"] and words[2] == testing_pack.argument(testing_pack.IMAGES["native-rocky8"][0], "ROCKY_IMAGE"):
-            images["rockylinux"] = "id-rockylinux"
+            kept = {after for before, after in zip(words, words[1:]) if before == "-o"}
+            targets = [word for word in words[2:] if "=" not in word and word != "-o" and word not in kept]
+            if targets == ["frontend-npm-cache"]:
+                assert "bases" not in calls, "it can name other bases"
+                return
+            assert "NO_CACHE=1" in words and kept == (set() if targets == list(testing_pack.BASES) else set(testing_pack.BASES))
+            slow("bases" if len(targets) > 1 else targets[0])
+            images.update({name: f"id-{name}-{next(serial)}" for name in targets})
+        elif words[:3] == ["docker", "image", "save"]:
+            Path(words[4]).write_text("saved")
 
     def fake_output(*command):
         if command[:2] == ("git", "status"):
@@ -324,7 +418,7 @@ def maker(tmp_path, monkeypatch):
     def reader(version, work, *_):
         (work / "reader-assets").mkdir()
         slow("ghidra-reader")
-        images["ghidra-reader"] = f"id-reader-{len(calls)}"
+        images["ghidra-reader"] = f"id-reader-{next(serial)}"
         shutil.rmtree(work / "reader-assets")
 
     def prepared(name, scratch=None):
@@ -343,6 +437,16 @@ def maker(tmp_path, monkeypatch):
         assert not list(target.parent.glob(f"{target.name}*")), "an old part would get into the pack"
         (target.parent / f"{target.name}.part-000").write_text(" ".join(map(str, command)))
 
+    def split_image(saved, layers, users, known, folder, split):
+        """The first image writes the archive that all of them share."""
+        folder.mkdir(exist_ok=True)
+        wrote = {} if known else {"shared-1": {"users": ["all"], "layers": {}}}
+        for title in [*wrote, saved.stem]:
+            assert not list(folder.glob(f"{title}.*")), "an old part would get into the pack"
+            (folder / f"{title}.tar.gz").write_text(" ".join(layers))
+        slow(f"save-{saved.stem}")
+        return ["shared-1"], wrote
+
     def reports(version, pack, work, database):
         (pack / "reports").mkdir()
         slow("reports")
@@ -357,6 +461,7 @@ def maker(tmp_path, monkeypatch):
     monkeypatch.setattr(testing_pack, "rebuild_inputs", prepared("rebuild", "rebuild-in"))
     monkeypatch.setattr(testing_pack, "fetch_rpms", lambda kind, folder, work, names: prepared("host-setup", "host-in")(folder))
     monkeypatch.setattr(testing_pack, "save", save)
+    monkeypatch.setattr(testing_pack, "split_image", split_image)
     monkeypatch.setattr(testing_pack, "reports", reports)
     monkeypatch.setattr(testing_pack.shutil, "which", lambda name: name)
 
@@ -365,6 +470,8 @@ def maker(tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "argv", ["testing_pack.py", "--output", str(tmp_path / "out"), "--data", *given, *more])
         return testing_pack.main()
 
+    # One at a time, so that a failure stops at a known place. Side by side has tests of its own.
+    monkeypatch.setattr(testing_pack, "AT_ONCE", 1)
     make.calls, make.images, make.broken, make.out = calls, images, broken, tmp_path / "out"
     return make
 
@@ -376,7 +483,7 @@ def whole(folder):
 def test_a_pack_goes_on_after_a_failure_at_any_step(maker, capsys):
     assert maker() == 0
     steps, files = list(maker.calls), whole(maker.out / "spt-one")
-    assert len(steps) == len(set(steps)) and {"make", "ghidra-reader", "save-search", "reports"} <= set(steps)
+    assert len(steps) == len(set(steps)) and {"bases", "search", "ghidra-reader", "save-search", "reports"} <= set(steps)
     assert [path.name for path in maker.out.iterdir()] == ["spt-one"]
     for position, step in enumerate(steps):
         shutil.rmtree(maker.out)
@@ -394,13 +501,108 @@ def test_a_pack_goes_on_after_a_failure_at_any_step(maker, capsys):
         assert {line.split("  ", 1)[1] for line in listed} == files - {"SHA256SUMS"}
 
 
+def test_steps_run_beside_each_other_and_make_the_same_pack(maker, monkeypatch):
+    assert maker() == 0
+    steps, files = set(maker.calls), whole(maker.out / "spt-one")
+    listed = (maker.out / "spt-one/images.tsv").read_text()
+    shutil.rmtree(maker.out)
+    monkeypatch.setattr(testing_pack, "AT_ONCE", 3)
+    assert maker() == 0 and set(maker.calls) == steps and len(maker.calls) == len(steps)
+    assert whole(maker.out / "spt-one") == files
+    assert [line.split("\t")[0] for line in (maker.out / "spt-one/images.tsv").read_text().splitlines()] == \
+        [line.split("\t")[0] for line in listed.splitlines()]
+
+
+@pytest.mark.parametrize("step", ["qa-native", "save-search", "reports", "rebuild"])
+def test_a_failure_beside_other_steps_does_none_of_the_finished_ones_again(maker, monkeypatch, step):
+    monkeypatch.setattr(testing_pack, "AT_ONCE", 3)
+    assert maker() == 0
+    steps = set(maker.calls)
+    shutil.rmtree(maker.out)
+    maker.images.clear()
+    maker.broken.add(step)
+    assert maker() == 1
+    before = set(maker.calls)
+    maker.broken.clear()
+    assert maker() == 0 and [path.name for path in maker.out.iterdir()] == ["spt-one"]
+    assert step in maker.calls and before & set(maker.calls) <= {step} and before | set(maker.calls) == steps
+
+
+def test_after_a_failure_the_others_end_and_no_new_one_starts(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(testing_pack, "AT_ONCE", 2)
+    both, told, ended, say = threading.Barrier(2, timeout=10), threading.Event(), [], testing_pack.say
+    monkeypatch.setattr(testing_pack, "say", lambda text: say(text) or told.set())
+    steps = testing_pack.Steps(tmp_path / "done")
+
+    def fails():
+        both.wait()
+        testing_pack.run("sh", "-c", "echo out; echo err >&2; exit 3")
+
+    def runs():
+        def first():
+            both.wait()
+            assert told.wait(10)
+            testing_pack.run("echo", "still here")
+
+        steps.run("first", first)
+        ended.append("first")
+        steps.run("second", lambda: ended.append("second"))
+
+    with pytest.raises(testing_pack.Problem, match="failed with 3"):
+        testing_pack.side_by_side({"fails": fails, "runs": runs, **{f"later-{number}": lambda: ended.append("later") for number in range(3)}})
+    said = capsys.readouterr().out.splitlines()
+    assert {"fails: out", "fails: err", "runs: still here"} <= set(said) and any("failed with 3" in line for line in said)
+    # What the running step finished is noted, and its next part did not start.
+    assert ended == ["first"] and [path.name for path in (tmp_path / "done").iterdir()] == ["first.json"]
+
+
+def test_ctrl_c_starts_no_other_part(tmp_path):
+    (tmp_path / "it.py").write_text(f"""import sys, time
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+from scripts import testing_pack
+steps = testing_pack.Steps(Path({str(tmp_path)!r}) / "done")
+def parts():
+    for number in range(4):
+        steps.run(f"part-{{number}}", lambda: print("began", flush=True) or time.sleep(1))
+testing_pack.side_by_side({{"parts": parts}})
+""")
+    process = subprocess.Popen([sys.executable, tmp_path / "it.py"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
+    assert process.stdout.readline() == "began\n"
+    process.send_signal(signal.SIGINT)
+    said, _ = process.communicate(timeout=30)
+    assert process.returncode and "began" not in said and "Stopping" in said
+    # The part that ran is kept for the next run.
+    assert [path.name for path in (tmp_path / "done").iterdir()] == ["part-0.json"]
+
+
+def test_what_a_command_answers_stays_apart_from_what_it_says(capfd):
+    line = "import sys; sys.stdout.write('x' * 300_000); sys.stderr.write('log\\n' * 50_000)"
+    assert testing_pack.side_by_side({"one": lambda: testing_pack.output(sys.executable, "-c", line)}) == {"one": "x" * 300_000}
+    said = capfd.readouterr()
+    assert said.out == "one: log\n" * 50_000 and said.err == ""
+
+
 def test_an_image_that_is_gone_is_built_again_with_all_that_is_made_from_it(maker):
-    maker.broken.add("reports")
+    maker.broken.add("save-tools")
     assert maker() == 1
     maker.broken.clear()
     del maker.images["qa-native"]
     assert maker() == 0
-    assert maker.calls == ["qa-native", "tools", "save-tools", "rebuild", "save-rebuild", "host-setup", "save-host-setup", "save-qa-native", "reports"]
+    assert maker.calls == ["qa-native", *(f"save-{name}" for name in testing_pack.IMAGES), "reports",
+                           "rebuild", "save-rebuild", "host-setup", "save-host-setup", "tools", "save-tools"]
+
+
+def test_another_base_builds_every_image_again(maker):
+    """Images on two builds of the base would share no layer."""
+    maker.broken.add("save-tools")
+    assert maker() == 1
+    maker.broken.clear()
+    del maker.images["compilers"]
+    assert maker() == 0
+    built = maker.calls[:maker.calls.index("save-native-rocky8")]
+    assert built == ["bases", *(name for name in testing_pack.IMAGES if name not in testing_pack.BASES)]
 
 
 def test_a_stop_while_the_pack_gets_its_name_never_gives_an_empty_one(maker, monkeypatch):
@@ -429,9 +631,10 @@ def test_data_that_was_forgotten_can_be_fetched_and_the_run_repeated(maker, tmp_
     data.mkdir(parents=True)
     (data / "grype-db-manifest.json").write_text(json.dumps({"built": testing_pack.datetime.now(testing_pack.timezone.utc).isoformat()}))
     maker.broken.add("reports")
-    assert maker("--data", "grype-db", given=given) == 1 and maker.calls[0] == "save-vulnerability-data"
+    assert maker("--data", "grype-db", given=given) == 1 and "save-vulnerability-data" in maker.calls
+    before = set(maker.calls)
     maker.broken.clear()
-    assert maker("--data", "grype-db", given=given) == 0 and maker.calls == ["reports"]
+    assert maker("--data", "grype-db", given=given) == 0 and before & set(maker.calls) == {"reports"}
     # Newer data does not join the finished parts.
     shutil.rmtree(maker.out)
     maker.broken.add("reports")
@@ -496,38 +699,56 @@ def test_a_pack_says_whether_it_is_a_release(version, text):
 
 @pytest.fixture
 def release(tmp_path):
-    pack = tmp_path / "spt-1.0.0-rc.1"
+    pack = tmp_path / "spt-2.0.0-rc.1"
     for name, text in (("CONTENTS.md", "# Contents\n\nRelease candidate.\n\n## Images\n"), ("spt-pack.sh", "echo started\n"),
-                       ("reports/README.md", "# What is in\n\n| one | 1 |\n"), ("images/one.tar.gz", "x" * 30000)):
+                       ("reports/README.md", "# What is in\n\n| one | 1 |\n"), ("images/shared-1.tar.gz", "s" * 3000), ("images/native-rocky8.tar.gz", "x" * 9000),
+                       ("images/qa-native.tar.gz.part-000", "y"), ("images/qa-native.tar.gz.part-001", "z"),
+                       ("other/tools.tar.gz", "t"), ("other/rebuild.tar.gz", "r"),
+                       ("images.tsv", "".join(f"{name}\ttag\tlayers\tshared-1\n" for name in testing_pack.IMAGES))):
         (pack / name).parent.mkdir(parents=True, exist_ok=True)
         (pack / name).write_text(text)
     return pack
 
 
 def release_files(pack, output):
-    return subprocess.run([sys.executable, "-I", ROOT / "scripts/release_files.py", pack, output, "--split", "20000"],
+    return subprocess.run([sys.executable, "-I", ROOT / "scripts/release_files.py", pack, output],
                           capture_output=True, text=True)
 
 
 def test_the_files_of_a_release_unpack_with_the_commands_of_its_notes(release, tmp_path):
+    for name in ("qa-protocol", "ghidra-reader", "search", "scanners", "frontend-node-toolchain", "frontend-browser"):
+        (release / f"images/{name}.tar.gz").write_text(name)
     made = release_files(release, tmp_path / "out")
     assert made.returncode == 0, made.stderr
-    output = tmp_path / "out"
-    names = sorted(path.name for path in output.iterdir())
-    assert names[0] == "RELEASE-NOTES.md" and names[1] == "spt-1.0.0-rc.1.sha256" and len(names) >= 5
-    assert names[-1] == "spt-init.sh"
-    assert all((output / name).stat().st_size <= 20000 for name in names[1:])
+    output, title = tmp_path / "out", release.name
+    names = {path.name for path in output.iterdir()} - {"RELEASE-NOTES.md"}
+    assert {f"{title}.sha256", "spt-init.sh", f"{title}-start.tar", f"{title}-shared-1.tar", f"{title}-native-rocky8.tar", f"{title}-rebuild.tar",
+            f"{title}-qa-native.part-000.tar", f"{title}-qa-native.part-001.tar"} <= names and len(names) == 14
     notes = (output / "RELEASE-NOTES.md").read_text()
-    for name in names[1:]:
+    for name in names:
         assert f"`{name}`" in notes and testing_pack.digest(output / name) in notes
-    assert "](.." not in notes and "blob/v1.0.0-rc.1/KNOWN_LIMITATIONS.md" in notes and "### Images" in notes
+    assert "](.." not in notes and "blob/v2.0.0-rc.1/KNOWN_LIMITATIONS.md" in notes and "### Images" in notes
     assert "docs/tasks/testing-pack.md#add-the-data-later" in notes
+    assert "(`fuzz`) | `start`, `shared-1`, `native-rocky8`, `qa-native` |" in notes
     block = notes.split("```bash\n", 1)[1].split("```", 1)[0]
-    unpacked = subprocess.run(["bash", "-c", block + "bash spt-pack.sh"], cwd=output, capture_output=True, text=True)
+
+    def unpack(folder):
+        return subprocess.run(["bash", "-c", block + "bash spt-pack.sh"], cwd=folder, capture_output=True, text=True)
+
+    unpacked = unpack(output)
     assert unpacked.stdout.endswith("started\n"), unpacked.stderr
-    assert whole(output / release.name) == whole(release)
-    (output / "spt-1.0.0-rc.1.tar.part-001").write_text("cut")
-    assert subprocess.run(["bash", "-c", block], cwd=output, capture_output=True).returncode != 0
+    assert whole(output / title) == whole(release)
+    # Only the files of one job.
+    few = tmp_path / "few"
+    few.mkdir()
+    for name in (f"{title}.sha256", *(f"{title}-{part}.tar" for part in ("start", "shared-1", "native-rocky8"))):
+        shutil.copy(output / name, few)
+    unpacked = unpack(few)
+    assert unpacked.stdout.endswith("started\n"), unpacked.stderr
+    assert {name for name in whole(few / title) if name.startswith(("images/", "other/"))} == {
+        "images/shared-1.tar.gz", "images/native-rocky8.tar.gz", "other/tools.tar.gz"}
+    (few / f"{title}-shared-1.tar").write_text("cut")
+    assert unpack(few).returncode != 0
 
 
 def test_a_release_has_no_vulnerability_data_and_needs_notes(release, tmp_path):
@@ -538,3 +759,24 @@ def test_a_release_has_no_vulnerability_data_and_needs_notes(release, tmp_path):
     assert "Write the notes" in release_files(other, tmp_path / "out").stderr
     assert "not the folder of a release" in release_files(other.rename(tmp_path / "spt-testing-1"), tmp_path / "out").stderr
     assert not (tmp_path / "out").exists()
+
+
+def test_init_names_upgrade_if_the_spt_in_use_was_set_up_with_another_home(pack, tmp_path, monkeypatch):
+    """Upgrade keeps a way back to it, and init does not."""
+    other = tmp_path / "other"
+    (other / "spt/mcp-servers").mkdir(parents=True)
+    (other / "spt/mcp-servers/setup.py").touch()
+    (other / ".config/spt-mcp").mkdir(parents=True)
+    (other / ".config/spt-mcp/.env").touch()
+    (tmp_path / "bin").mkdir()
+    for name, text in (("docker", f"echo /somebody/else\necho {other}/.config/spt-mcp"), ("python3.12", "true"), ("git", "exit 1")):
+        (tmp_path / "bin" / name).write_text(f"#!/bin/sh\n{text}\n")
+        (tmp_path / "bin" / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}/bin:{os.environ['PATH']}")
+    (pack / "CONTENTS.md").write_text("SPT commit `abc123`, packed now.\n")
+    testing_pack.checksums(pack)
+    done = receive(pack, "init", "--for", "search")
+    assert done.returncode and f"HOME={other}" in done.stderr and "spt-pack.sh upgrade" in done.stderr
+    assert not (tmp_path / "home/spt").exists()
+    # Whoever names the folder wants it without a way back.
+    assert "HOME=" not in receive(pack, "init", "--for", "search", "--work", other).stderr

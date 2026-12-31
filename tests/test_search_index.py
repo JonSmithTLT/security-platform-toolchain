@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 from commands import program_search, search_http, search_index, search_jobs  # noqa: E402
 from containers import source_sample  # noqa: E402
 from containers.export_sample import STATION, export, function, text  # noqa: E402
+from tests import answers  # noqa: E402
 
 @pytest.fixture
 def index(tmp_path):
@@ -72,6 +73,23 @@ def test_kind_field_and_program_narrow_a_search(index, tmp_path):
         search_index.search(index, "sensor", collection="other")
 
 
+@pytest.mark.parametrize("query, start, end", [
+    ("0x5a31", 1, 1), ("QUIETLIM", 1, 1), ("about", 0, 1), ("QUIETLIM 0x5a31", 1, 1), ("about QUIETLIM 0x5a31", 1, 1), ("quietl*", 1, 1),
+    ("sensor", 1, 1), ('"last one"', 1, 0), ("nothing", 0, 1)])
+def test_an_excerpt_of_a_long_line_shows_the_words_that_were_found(query, start, end):
+    line = f"| About {'this register ' * 20}| QUIETLIM | 0x5a31 | readSensorValue {'and more ' * 30}| last one"
+    text = search_index._part(line, search_index._terms(query))
+    assert (text[0] == "…", text[-1] == "…") == (start, end) and len(text) <= search_index.LINE_CHARS + 2 and text.strip("…") in line
+    if query not in ("nothing", "about QUIETLIM 0x5a31"):
+        assert all(word.strip('"*').lower() in text.lower() for word in (query.split() if '"' not in query else [query]))
+
+
+def test_an_excerpt_of_a_very_long_match_shows_its_beginning():
+    word, far = "w" * 180, "alpha" + " " * 180 + "beta"
+    for query, line in ((word, "x " * 200 + word), ('"alpha beta"', "x " * 200 + far)):
+        assert word[:100] in (text := search_index._part(line, search_index._terms(query))) or "alpha" in text
+
+
 def test_an_excerpt_shows_the_line_and_its_number(index):
     hit, = search_index.search(index, "printf")["hits"]
     assert hit["excerpts"] == [{"field": "code", "text": 'printf("sensor lost");', "line": 4}]
@@ -85,8 +103,13 @@ def test_evidence_is_the_whole_record_with_its_source(index):
     reply = search_index.evidence(index, hit["evidence"])
     assert reply["source"]["sha256"] == "a" * 64 and reply["omitted"] == {}
     assert reply["record"]["strings"] == STATION[1]["strings"] and "  int v = readSensorValue(3);" in reply["record"]["decompiled.c"]
-    with pytest.raises(search_index.Problem, match="FIELD_UNKNOWN"):
+    with pytest.raises(search_index.Problem, match="FIELD_UNKNOWN") as wrong:
         search_index.evidence(index, hit["evidence"], field="nothing")
+    # Each name that the error gives can be read, and none that the whole record has is missing.
+    choices = wrong.value.details["choices"]
+    for field in choices:
+        assert search_index.evidence(index, hit["evidence"], field=field)["record"][field], field
+    assert {key for key, value in reply["record"].items() if value} <= set(choices) and "code" not in choices
     with pytest.raises(search_index.Problem, match="EVIDENCE_UNKNOWN"):
         search_index.evidence(index, hit["evidence"][:-16] + "0" * 16)
 
@@ -281,7 +304,7 @@ def test_jobs_run_once_and_take_the_latest_revision(tmp_path):
     damage(export(root / "bad"), "json")
     damage(export(root / "changed", name="other"), "part")
     search_jobs.scan(index, root)
-    assert search_jobs.pending(index) == 3 and len(search_jobs.work(index, root)) == 3
+    assert len(search_jobs.pending(index)["waiting"]) == 3 and len(search_jobs.work(index, root)) == 3
     states = {job["source"]: (job["state"], (job["error"] or {}).get("code")) for job in search_jobs.jobs(index)}
     assert states == {"old": ("skipped", "EXPORT_OLDER"), "team/new": ("done", None), "changed": ("failed", "EXPORT_INVALID")}
     assert search_jobs.problems(root) == (["running"], ["bad"])
@@ -315,7 +338,7 @@ def test_an_export_that_lies_too_deep_is_named(tmp_path):
     export(root / "a/b/c/d/e/deep")
     search_jobs.scan(index, root)
     assert [job["source"] for job in search_jobs.jobs(index)] == ["a/b/c/reachable"]
-    assert search_jobs.too_deep(root) == ["a/b/c/d/e/deep"] == program_search.status(index, root)["too_deep"]
+    assert list(search_jobs.too_deep(root)) == ["a/b/c/d/e/deep"] == program_search.status(index, root)["too_deep"]
 
 
 def test_a_missing_folder_is_told_and_its_old_records_stay(tmp_path):
@@ -465,10 +488,10 @@ def test_an_export_that_ends_the_process_does_not_keep_the_others_waiting(tmp_pa
     search_jobs.scan(index, root)
     add = search_index.add
 
-    def killed(path, folder, progress):
+    def killed(path, folder, progress, check=True):
         if folder.name == "big":
             raise KeyboardInterrupt
-        return add(path, folder, progress)
+        return add(path, folder, progress, check)
 
     monkeypatch.setattr(search_index, "add", killed)
     # A normal stop, such as a reboot, does not count.
@@ -476,7 +499,7 @@ def test_an_export_that_ends_the_process_does_not_keep_the_others_waiting(tmp_pa
         with pytest.raises(KeyboardInterrupt):
             search_jobs.work(index, root)
         if number >= search_jobs.ATTEMPTS:
-            search_jobs.crashed(index)
+            search_jobs.cut_off(index, crashed=True)
     search_jobs.work(index, root)
     assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {"big": "failed", "station": "done"}
 
@@ -491,16 +514,16 @@ def test_only_the_import_that_ran_is_blamed_for_a_crash(tmp_path, monkeypatch):
     export(root / "poison", name="poison", created="2026-05-05T00:00:00Z")
     add = search_index.add
 
-    def killed(path, folder, progress):
+    def killed(path, folder, progress, check=True):
         if folder.name == "poison":
             raise KeyboardInterrupt
-        return add(path, folder, progress)
+        return add(path, folder, progress, check)
 
     monkeypatch.setattr(search_index, "add", killed)
     for _ in range(search_jobs.ATTEMPTS):
         with pytest.raises(KeyboardInterrupt):
             search_jobs.watch(index, root)
-        search_jobs.crashed(index)
+        search_jobs.cut_off(index, crashed=True)
     search_jobs.work(index, root)
     assert {job["source"]: job["state"] for job in search_jobs.jobs(index)} == {"innocent": "done", "poison": "failed"}
     # The process can end after the import and before the note about it.
@@ -621,7 +644,7 @@ def test_with_no_room_at_all_an_unreadable_index_is_not_called_damaged(tmp_path,
     index = tmp_path / "index.sqlite"
     index.write_bytes(b"no database" * 1000)
     (tmp_path / "jobs.sqlite").write_bytes(b"no database" * 1000)
-    for free, codes in ((1 << 30, ("INDEX_UNAVAILABLE", "JOBS_UNAVAILABLE")), (16 << 10, ("INDEX_FULL", "INDEX_FULL"))):
+    for free, codes in ((1 << 30, ("INDEX_DAMAGED", "JOBS_UNAVAILABLE")), (16 << 10, ("INDEX_FULL", "INDEX_FULL"))):
         monkeypatch.setattr(shutil, "disk_usage", lambda _, free=free: types.SimpleNamespace(free=free))
         for ask, code in zip((lambda: search_index.search(index, "motor"), lambda: search_jobs.jobs(index)), codes):
             with pytest.raises(search_index.Problem, match=code):
@@ -642,7 +665,7 @@ def test_a_damaged_list_of_imports_is_made_again_and_the_index_stays(tmp_path):
     for path in tmp_path.glob("jobs.sqlite*"):
         path.unlink()
     search_jobs.settle(index)
-    assert search_jobs.pending(index) == 0 and names(index, "station_report") == ["station_report"]
+    assert not any(found for key, found in search_jobs.pending(index).items() if key != "imported") and names(index, "station_report") == ["station_report"]
 
 
 def test_an_export_made_again_or_closed_takes_its_failure_away(tmp_path):
@@ -759,7 +782,8 @@ def test_a_later_revision_with_fewer_kinds_waits_until_you_ask_for_it(tmp_path):
     search_jobs.scan(index, root)
     search_jobs.work(index, root)
     refused = [job for job in search_jobs.jobs(index) if (job["error"] or {}).get("code") in search_jobs.REFUSED]
-    assert [job["source"] for job in refused] == ["r4"]
+    assert [job["source"] for job in refused] == search_jobs.pending(index)["refused"] == ["r4"]
+    assert search_jobs.pending(index, types={"repository"})["refused"] == []
     # It is named until the export is gone.
     shutil.rmtree(root / "r4")
     search_jobs.scan(index, root)
@@ -804,6 +828,8 @@ def test_an_analysis_that_was_cut_short_does_not_take_functions_away(tmp_path, l
     else:
         code = "EXPORT_OLDER" if created < "2026" else "EXPORT_LESS_ANALYZED"
         assert (jobs["less"]["state"], jobs["less"]["error"]["code"]) == ("skipped", code)
+        # The index has more of this very revision, so it lacks nothing.
+        assert search_jobs.pending(index)["refused"] == []
 
 
 def test_an_export_that_was_cut_short_is_used_where_it_is_the_best(tmp_path):
@@ -894,7 +920,7 @@ def test_an_update_leaves_the_jobs_of_repositories(tmp_path):
     search_jobs.jobs(index)
     with sqlite3.connect(tmp_path / "jobs.sqlite") as db:
         for type_ in ("program", "repository", "documents"):
-            db.execute(f"INSERT INTO job VALUES ({', '.join('?' * len(search_jobs.COLUMNS))})",
+            db.execute(f"INSERT INTO job ({', '.join(search_jobs.COLUMNS[:13])}) VALUES ({', '.join('?' * 13)})",
                        (type_, type_, type_, type_, None, "", "done", 0, 0, None, None, "", 0))
         db.execute("PRAGMA user_version = 2")
     assert {job["type"] for job in search_jobs.jobs(index)} == {"repository", "documents"}
@@ -931,10 +957,10 @@ def test_what_arrives_during_a_long_import_is_listed(tmp_path, monkeypatch):
     seen = []
     add = search_index.add
 
-    def slow(path, folder, progress):
+    def slow(path, folder, progress, check=True):
         progress(0)
-        seen.append(search_jobs.pending(index))
-        return add(path, folder, progress)
+        seen.append(len(search_jobs.pending(index)["waiting"]))
+        return add(path, folder, progress, check)
 
     monkeypatch.setattr(search_index, "add", slow)
     search_jobs.work(index, root)
@@ -957,15 +983,29 @@ def test_a_job_that_was_cut_off_runs_again(tmp_path, monkeypatch):
 def test_the_command_covers_the_whole_way(tmp_path, capsys):
     def run(*arguments):
         code = program_search.main(["--index", str(tmp_path / "new/index.sqlite"), *map(str, arguments)])
-        return code, json.loads(capsys.readouterr().out)
+        return code, answers.check(json.loads(capsys.readouterr().out))
 
-    assert run("status")[1]["result"]["collections"] == []
+    code, reply = run("status")
+    assert (code, reply["status"], reply["data"]["collections"]) == (0, "empty", [])
     assert run("search", "sensor")[1]["error"]["code"] == "INDEX_UNAVAILABLE"
-    assert run("import", export(tmp_path / "e"))[0] == 0
+    code, reply = run("import", export(tmp_path / "e"))
+    # This sample is not a whole export, and the import says so.
+    assert (code, reply["data"]["collections"][0]["added"], [gap["code"] for gap in reply["gaps"]]) == (0, 5, ["COLLECTION_NOT_WHOLE"])
     code, reply = run("search", "readSensorValue", "--limit", 1)
-    assert code == 0 and run("evidence", reply["result"]["hits"][0]["evidence"])[1]["result"]["record"]["address"] == "00101000"
+    assert code == 0 and run("evidence", reply["data"]["hits"][0]["evidence"])[1]["data"]["record"]["address"] == "00101000"
+    after = run("search", "readSensorValue", "--limit", 1, "--cursor", reply["next"]["cursor"])[1]
+    assert (after["data"]["hits"][0]["name"], after["next"], reply["next"]["limit"]) == ("station_report", None, 1)
     assert run("remove", "station")[1]["error"]["code"] == "COLLECTION_UNKNOWN"
-    assert run("remove", "station@" + "a" * 12)[0] == 0 and run("status")[1]["result"]["collections"] == []
+    assert run("remove", "station@" + "a" * 12)[0] == 0 and run("status")[1]["status"] == "empty"
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes/a.md").write_text("# Sensor\n\nIt is old.\n")
+    code, reply = run("import-files", "--documents", tmp_path / "notes", "--projects", tmp_path / "none")
+    assert (code, reply["status"], reply["gaps"][0]["code"]) == (0, "partial", "PROJECTS_UNAVAILABLE")
+    code, reply = run("import-files", "--documents", tmp_path / "typo")
+    assert (reply["status"], reply["gaps"][0]["code"], reply["gaps"][0]["at"]) == ("unknown", "FOLDER_MISSING", ["documents"])
+    with pytest.raises(SystemExit, match="2"):
+        program_search.main(["search"])
+    assert answers.check(json.loads(capsys.readouterr().out))["error"]["code"] == "INVALID_ARGUMENTS"
 
 
 def test_the_indexing_process_ends_when_its_server_is_already_gone(tmp_path):
@@ -990,7 +1030,7 @@ def test_the_short_answer_for_agents_names_what_it_leaves_out(tmp_path):
     assert short["omitted"]["constants"] and "constants" not in record
     # Nothing that says something goes missing without a name, and each name can be read.
     gone = whole["record"].keys() - record.keys() - short["omitted"].keys()
-    assert gone == {"id", "status", "entry", "qualified_name", "namespace", "external", "is_inline", "locals", "strings", "tags",
+    assert gone == {"id", "status", "is_external", "thunk_target", "data_references", "entry", "qualified_name", "namespace", "external", "is_inline", "locals", "strings", "tags",
                     "decompiled.error", "decompiled.signature"}
     assert short["omitted"]["body_size"] == 1 and short["omitted"]["memory"] > 1_000
     for key in short["omitted"]:

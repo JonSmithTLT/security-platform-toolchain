@@ -57,7 +57,12 @@ docker run --rm --pull=never --network=none --read-only \
   "$image" analyze /sample/program --output /artifacts
 ```
 
-Options: `--max-file-mib` (default `128`, max `1024`), `--timeout`
+The program can also be a `.gzf` file, a saved program that Ghidra packed. `analyze` and `run-script`
+analyze it again on top of its names, types and comments, so give `--no-analysis` if it has
+its analysis already. `sha256` in the result is then the one of the binary that Ghidra noted at its import, or null, and
+`packed` has the name and the `sha256` of the `.gzf`.
+
+Options: `--max-file-mib` (default `0`, no limit), `--timeout`
 (up to `14d`, default `0`: no limit), `--heap-mb`,
 [`--cores`](ghidra-verbose-export.md#cpu-cores) (default `half`),
 `--no-analysis`, `--project-dir` (without it, the project is deleted at the end),
@@ -72,7 +77,10 @@ found so far, and at the end the outcome with what to do about it. `run-script` 
 the last lines that your script printed, or why it failed.
 Without `-t`, stderr has the same as JSON lines, in the form of the
 [heartbeat](ghidra-verbose-export.md#heartbeat) of an export, and stdout has
-only the result.
+only [the answer](answers.md). Its `status` is `partial`, with a gap such as `ANALYSIS_CUT`, if the
+analysis left something out, also because of `--no-analysis`.
+`SWITCHES_STILL_OPEN` counts functions with a jump that Ghidra could not follow. That can be a switch
+without its cases, or a call through a table, which is fine.
 
 With a `--timeout`, the scripts and saving get an hour more, and then the job
 stops with an error. A wait for room on a full disk does not count.
@@ -94,7 +102,7 @@ Outputs under `--output`:
 - `normalized/ghidra-export.json`
 - `reports/ghidra-export-summary.md`
 - `tool-result.json` (validated against `schemas/tool-result.schema.json`)
-- `job-report.json` (validated against `schemas/job-report.schema.json`)
+- `job-report.json`, in the [form of every SPT answer](answers.md)
 - `artifact-manifest.json`
 
 ## Allowlisted post-script (`run-script`)
@@ -116,7 +124,7 @@ accepted. The script SHA-256 is recorded in `normalized/ghidra-export.json`.
 Pass each argument of the script with `--script-arg`.
 
 - **A script that fails ends the command with exit status 1** and
-  `batch_failed`: one that throws, does not compile or cannot be loaded.
+  `BATCH_FAILED`: one that throws, does not compile or cannot be loaded.
   The reason is in `raw/analyzeHeadless.log`.
   If the message says that the analyzed program is kept in `kept-project` of
   the output folder, you don't have to
@@ -175,6 +183,18 @@ docker run --rm -i --pull=never --network=container:spt-headless \
   -v "$PWD/project/.spt-headless-token:/run/token:ro,Z" \
   "$image" bridge --url http://127.0.0.1:8089 --auth-token-file /run/token
 ```
+
+These two commands give an agent the tools of GhidraMCP, also those that change
+a program. Give them a copy of your project. Tools that run scripts need
+`headless --allow-scripts`.
+
+- **Open the project first.** `headless` does not do it. Tell the agent to call
+  `open_project` once with `{"path":"/project/NAME.gpr"}`. Until then other
+  tools can answer `No program loaded`.
+- **Use one agent at a time.** `open_project` closes the project and opens it
+  again. If another agent is asking at that moment, all calls can keep failing,
+  with `Project locked by another Ghidra instance` or `Program not found`. Then
+  stop both containers, start them again, and call `open_project` once.
 
 ## Read a local project with an agent
 
@@ -246,8 +266,8 @@ mkdir -m 700 scratch
 # In place of --tmpfs: -v "$PWD/scratch:/tmp:rw,Z"
 ```
 
-When `/tmp` fills up during a session, the research tools answer `unknown`
-with the reason `upstream_error`, and `functions` fails with
+When `/tmp` fills up during a session, the research tools say so with the gap
+`UPSTREAM_ERROR`, and `functions` fails with
 `UPSTREAM_FAILED`. Start the session again with a larger `/tmp`.
 
 The copy is deleted when the client ends the session, and also when you

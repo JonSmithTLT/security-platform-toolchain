@@ -52,16 +52,10 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
 
-  # One PR for the Rocky base of every image. It does not reach the other places that name the digest:
+  # The Rocky base of every image. The PR does not reach the other places that name the digest:
   # see "Update the Rocky base" in docs/dependencies.md.
   - package-ecosystem: docker
     directories:
-      - /images/frontend-browser
-      - /images/frontend-node-toolchain
-      - /images/ghidra-reader
-      - /images/native-rocky8
-      - /images/qa-native
-      - /images/qa-protocol
       - /images/tools-base
     schedule:
       interval: weekly

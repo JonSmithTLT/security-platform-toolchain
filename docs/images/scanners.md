@@ -9,7 +9,7 @@ without internet and tells you by its exit code what it found.
 | **Image** | `registry.internal/security-platform/spt-scanners:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. Two of the checks also need [vulnerability data](#get-it) |
 | **Network** | None to run it. Building the image needs internet |
-| **Size** | 0.8 GB, or 270 MB to transfer |
+| **Size** | 0.6 GB, or 210 MB to transfer |
 
 ## Use it for
 
@@ -30,7 +30,7 @@ From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load scanners
 ```
 
-Or build it, which takes a few minutes and needs internet:
+Or build it, in minutes, with internet:
 
 ```bash
 make scanners
@@ -40,27 +40,25 @@ make scanners
 
 **The vulnerability data is separate**, because it changes, and because it quotes
 exploit code that can set off antivirus programs. The pack has it
-[in a folder of its own](../tasks/testing-pack.md#the-vulnerability-data) and unpacks it to the folder
-below. With internet, run the
+[apart](../tasks/testing-pack.md#the-vulnerability-data). With internet, run the
 [two fetch commands](../tasks/testing-pack.md#make-a-pack) in the repository and
-use `data=$PWD/data-bundles/sources` instead. Import the Grype part once, which
-takes a minute and 4.3 GB:
+use `data=$PWD/data-bundles/sources` instead. Import the Grype part once (a minute, 4.3 GB):
 
 ```bash
-data=~/spt-pack/vulnerability-data
-ls $data/grype-db/grype-db-manifest.json && mkdir -p ~/grype-db &&
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+data=$spt/vulnerability-data
+ls $data/grype-db/grype-db-manifest.json && mkdir -p $spt/grype-db &&
 docker run -t --rm --network none --user "$(id -u):$(id -g)" \
-    -v $data/grype-db:/in:ro -v ~/grype-db:/grype-db \
+    -v $data/grype-db:/in:ro -v $spt/grype-db:/grype-db \
     registry.internal/security-platform/spt-scanners:latest import-grype-db /in
 ```
 
 ## First run
 
-This finds a false GitHub token in a file. It takes a few seconds
-and needs no data.
+This finds a false GitHub token, in seconds and without data.
 
 ```bash
-try=~/spt-try/scanners
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/scanners
 mkdir -p $try/source $try/result
 echo "token = 'ghp_$(echo spt | sha256sum | head -c 36)'" > $try/source/settings.py
 docker run -t --rm --network none --user "$(id -u):$(id -g)" \
@@ -86,9 +84,10 @@ Mount your project at `/workspace`, and make a new result folder for each check.
 
 ```bash
 cd MY_PROJECT
-mkdir -p ~/scan-results/secrets
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+mkdir -p $spt/results/secrets
 docker run -t --rm --network none --user "$(id -u):$(id -g)" \
-    -v "$PWD:/workspace:ro" -v ~/scan-results/secrets:/artifacts \
+    -v "$PWD:/workspace:ro" -v $spt/results/secrets:/artifacts \
     registry.internal/security-platform/spt-scanners:latest run-secrets
 ```
 
@@ -97,8 +96,8 @@ For the other checks, change the last word, the result folder and add this:
 | Check | Add before the image's name |
 |---|---|
 | `run-sbom` | Nothing |
-| `run-osv-scanner` | `-v ~/spt-pack/vulnerability-data/osv:/osv-db:ro`, or your `osv` folder |
-| `run-image-scanner` | `-v ~/grype-db:/grype-db:ro` |
+| `run-osv-scanner` | `-v $spt/vulnerability-data/osv:/osv-db:ro`, or your `osv` folder |
+| `run-image-scanner` | `-v $spt/grype-db:/grype-db:ro` |
 
 To check an image, save it with `docker save -o my-image.tar MY_IMAGE`, mount
 its folder with `-v "$PWD:/target:ro"`, and add
@@ -109,12 +108,14 @@ its folder with `-v "$PWD:/target:ro"`, and add
 
 | Exit code | Meaning |
 |---|---|
-| 0 | It scanned and found nothing. For `run-sbom`: the list is written |
-| 10 | It scanned and found something. The job report calls this `failure` |
-| 20 | It did not scan, or was stopped. The last lines and `reason` in `job-report.json` say why |
-| Any other | It did not scan |
+| 0 | Nothing found. For `run-sbom`: the list is written |
+| 10 | Something found. The job report is still `ok` or `partial`: findings are no error |
+| 30 | Nothing found, but [not all scanned](../../images/scanners/README.md#what-a-scan-could-not-read) |
+| 20 | Not scanned. `error.message` in `job-report.json` says why |
+| Any other | Not scanned |
 
-In CI, treat 20 as an error and never as clean. The result folder has:
+In CI, never treat 20 or 30 as clean. Known files go in a
+[list](../../images/scanners/README.md#leave-files-out-on-purpose). The result folder has:
 
 | File | What it has |
 |---|---|
@@ -122,6 +123,7 @@ In CI, treat 20 as an error and never as clean. The result folder has:
 | `logs/` | What was printed, with the place of each secret |
 | `results/` | The full report of the tool |
 | `sbom/` | The package list, from `run-sbom` |
+| `results/CHECK/not-scanned.jsonl` | What was not scanned |
 
 `run-image-scanner` gives 10 for almost every image, because it also counts
 vulnerabilities without a fix. Look at `fixable` in the job report first.
@@ -136,6 +138,7 @@ vulnerabilities without a fix. Look at `fixable` in the job report first.
 | `no OSV database at /osv-db` | The OSV data isn't mounted | [Get it](#get-it) and add its `-v` line |
 | `the vulnerability database is missing` | The Grype data isn't imported or mounted | The same |
 | `more than 90 days ago, which is over the limit` | The Grype data is old | [Fetch a new one](../tasks/vulnerability-check.md#the-monthly-routine) |
+| `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from commands import mcp_http
+from commands import mcp_http, server_state
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "t" * 43
@@ -92,19 +92,60 @@ def test_queue_reports_a_failed_call_and_frees_its_slot():
     asyncio.run(main())
 
 
-def test_queue_is_unhealthy_only_while_a_call_is_overdue():
-    release = threading.Event()
+def test_a_call_that_hangs_ends_alone_and_too_many_end_the_server(monkeypatch):
+    """One call that hangs must not cost the others anything. When the server has to end, everybody who waits hears it."""
+    monkeypatch.setattr(mcp_http, "QUIET_SECONDS", 0.01)
+    release, ends = threading.Event(), []
+
+    async def ask(queue, question, function=None):
+        try:
+            return await queue.run(function or (lambda: release.wait(20)), question=question)
+        except mcp_http.Busy as exc:
+            return mcp_http.why(exc), getattr(exc, "again", None)
 
     async def main():
-        queue = mcp_http.Queue(1, 5, 0.05)
-        assert queue.healthy()
-        call = asyncio.create_task(queue.run(release.wait, 10))
-        await asyncio.sleep(0.01)
-        assert queue.healthy()
-        await asyncio.sleep(0.06)
-        assert not queue.healthy()
+        queue = mcp_http.Queue(1, 5, 0.1, spare=1)
+        queue.on_end = ends.extend
+        hanging = asyncio.create_task(ask(queue, "a"))
+        await asyncio.sleep(0.02)
+        # It waits behind the one that hangs, and gets its turn when that is given up.
+        assert await ask(queue, "b", lambda: 5) == 5
+        assert await hanging == ("QUESTION_GIVEN_UP", False)
+        assert queue.healthy() and not ends
+        assert await ask(queue, "a") == ("QUESTION_GIVEN_UP", True)       # It is not started a second time.
+        second = asyncio.create_task(ask(queue, "c"))
+        await asyncio.sleep(0.02)
+        waiting = asyncio.create_task(ask(queue, "d", lambda: time.sleep(0.05)))
+        assert await second == ("QUESTION_GIVEN_UP", False)
+        assert (await waiting) == ("SERVER_RESTARTING", None) and not queue.healthy()
+        assert [question for _, _, question in ends] == ["a", "c"]
+        assert await ask(queue, "e", lambda: 1) == ("SERVER_RESTARTING", None)
         release.set()
-        await call
+        await asyncio.sleep(0.1)
+        assert queue.healthy() and await ask(queue, "a", lambda: 1) == 1
+
+    asyncio.run(main())
+
+
+def test_a_slow_call_that_still_moves_goes_on_and_ends_no_server(monkeypatch):
+    monkeypatch.setattr(mcp_http, "QUIET_SECONDS", 0.2)
+    ended = threading.Event()
+
+    def slow():
+        for _ in range(20):
+            server_state.alive()
+            time.sleep(0.02)
+        ended.set()
+
+    async def main():
+        queue = mcp_http.Queue(1, 5, 0.1)
+        server_state.CURRENT.set(server_state.Work("slow"))
+        with pytest.raises(mcp_http.GivenUp) as told:
+            await queue.run(slow, question="a")
+        assert mcp_http.why(told.value) == "STILL_WORKING"
+        assert queue.healthy() and not ended.is_set()
+        assert await queue.run(lambda: 1) == 1
+        await asyncio.to_thread(ended.wait, 5)
         assert queue.healthy()
 
     asyncio.run(main())
@@ -225,7 +266,8 @@ def test_only_the_token_opens_the_server():
 
 
 
-def test_a_waiting_call_of_a_client_that_left_never_runs(port):
+@pytest.mark.parametrize("path, stays", [("/mcp", False), ("/v1/work", False), ("/v1/work", True)])
+def test_a_waiting_call_of_a_client_that_left_runs_only_if_it_is_wanted_for_itself(port, path, stays):
     pytest.importorskip("mcp")
     import httpx
     import uvicorn
@@ -245,12 +287,16 @@ def test_a_waiting_call_of_a_client_that_left_never_runs(port):
         await queue.run(work, arguments["number"])
         return [types.TextContent(type="text", text="done")]
 
+    async def asked(arguments):
+        await queue.run(work, arguments["number"])
+        return {"error": None, "data": {}}
+
     @server.list_tools()
     async def tools():
         return [types.Tool(name="work", inputSchema={"type": "object"})]
 
     async def main():
-        app = mcp_http.application(server, TOKEN, queue.healthy, ("127.0.0.1",))
+        app = mcp_http.application(server, TOKEN, queue.healthy, ("127.0.0.1",), {"/v1/work": mcp_http.route(asked, {}, stays)})
         web = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
         serving = asyncio.create_task(web.serve())
         while not web.started:
@@ -258,8 +304,8 @@ def test_a_waiting_call_of_a_client_that_left_never_runs(port):
 
         async def send(number, timeout):
             async with httpx.AsyncClient(timeout=timeout) as client:
-                return await client.post(f"http://127.0.0.1:{port}/mcp", headers={
-                    "Authorization": f"Bearer {TOKEN}", "Accept": "application/json, text/event-stream"}, json={
+                return await client.post(f"http://127.0.0.1:{port}{path}", headers={
+                    "Authorization": f"Bearer {TOKEN}", "Accept": "application/json, text/event-stream"}, json={"number": number} if path != "/mcp" else {
                     "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                     "params": {"name": "work", "arguments": {"number": number}}})
 
@@ -277,7 +323,7 @@ def test_a_waiting_call_of_a_client_that_left_never_runs(port):
         await serving
 
     asyncio.run(asyncio.wait_for(main(), 15))
-    assert ran == [1, 3]
+    assert ran == ([1, 2, 3] if stays else [1, 3])
 
 
 def test_a_client_keeps_the_name_that_it_got():

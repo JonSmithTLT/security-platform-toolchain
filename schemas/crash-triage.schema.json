@@ -38,7 +38,32 @@
         "frame_start": { "type": "integer", "minimum": 0, "description": "The index in frames of the first frame of this report." },
         "frame_count": { "type": "integer", "minimum": 0 },
         "crash_key": { "$ref": "#/definitions/crash_key" },
-        "same_place_as": { "type": ["integer", "null"], "description": "The index of the fatal report, if this UBSan report is about the same source line." }
+        "same_place_as": { "type": ["integer", "null"], "description": "The index of the fatal report, if this UBSan report is about the same source line." },
+        "seen": {
+          "type": "array", "minItems": 1, "maxItems": 20,
+          "description": "Where the log reports this error, in order, at most the first 20 times.",
+          "items": {
+            "type": "object",
+            "required": ["line", "test", "process", "access"],
+            "properties": {
+              "line": { "type": "integer", "minimum": 1 },
+              "test": { "type": "string", "description": "The test that ran then, as Google Test, CTest or pytest names it, or the container of docker compose. Empty if the log does not say it." },
+              "process": { "type": ["integer", "null"], "description": "The number of the process, or null: UBSan does not print it." },
+              "access": { "type": ["string", "null"], "enum": ["read", "write", null] }
+            }
+          }
+        },
+        "after_another_error": { "type": "boolean", "description": "Each time, another error of the same process came before it." },
+        "probably_follows": {
+          "type": ["object", "null"],
+          "description": "The error that this one probably follows from, or null. An error that also came without the other one follows from nothing.",
+          "required": ["line", "why"],
+          "properties": {
+            "line": { "type": "integer", "minimum": 1, "description": "The line where the report of that error starts, in the same log." },
+            "why": { "type": "string", "enum": ["same_block", "same_line", "after_bad_write"] }
+          }
+        },
+        "also_writes": { "type": "boolean", "description": "access is not write, but a later report of this error, or of one that probably follows from it, is a write." }
       }
     }
   },

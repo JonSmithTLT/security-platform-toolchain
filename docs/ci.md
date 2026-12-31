@@ -1,13 +1,13 @@
 # Pull request checks
 
-[SPT CI](../.github/workflows/ci.yml) runs on pull requests, pushes to `main`, merge groups and manual dispatches. The proposed merge is checked on a GitHub-hosted Ubuntu runner. The jobs have read-only access to the repository. They do not use registry credentials, build images, publish artifacts or contact a running SPT service.
+[SPT CI](../.github/workflows/ci.yml) runs on pull requests, pushes to `main` and to branches named after a version, such as `2.0`, merge groups and manual dispatches. The proposed merge is checked on a GitHub-hosted Ubuntu runner. The jobs have read-only access to the repository. They do not use registry credentials, build images, publish artifacts or contact a running SPT service.
 
 | Check | What makes it fail |
 |---|---|
 | Gitleaks | A match in the history reachable from the checked-out commit or in the working tree, a shallow checkout, a scanner failure, or a control that fails to detect a second synthetic match. |
-| Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, ShellCheck or Hadolint errors, or selected Ruff correctness checks. ShellCheck warnings and Ruff defaults also apply to the CI scripts. |
+| Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, ShellCheck or Hadolint errors, or selected Ruff correctness checks. ShellCheck warnings and Ruff defaults also apply to the CI scripts. Also a file job component whose files changed under [the same version](#versions-of-the-file-job-components). |
 | Hidden text | A bidi control, a zero-width, invisible or tag character, or a control character other than tab, LF or a line-ending CR in a tracked file or file name, in a commit message of the pull request (or, on a push, of the pushed commits), or in the pull request title and description as they were when the run started. In messages and PR text, U+200B directly after `@` is allowed. Also a tracked file that is not UTF-8, unless its `text` attribute is unset. Every step runs, so one run reports every problem. See [hidden text](architecture/repository.md#hidden-text). |
-| Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, a page breaks the [documentation standard](contributing/documentation.md#what-is-checked), or a report or normalizer fixture fails. Runs all tests that need no image, in three parts at the same time. |
+| Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, a page breaks the [documentation standard](contributing/documentation.md#what-is-checked), or a report or normalizer fixture fails. Runs all tests that need no image, on three machines, with [several files at once](#reproduce-locally) on each. |
 | SPT CI gate | Any of the jobs above failed, was skipped or was cancelled. Use this stable check name when configuring a branch rule after a successful trial. |
 
 This workflow checks source and small fixtures. A green gate makes no claim about image builds, offline transfer, registry access, or application compatibility. Repository-managed CodeQL and Dependabot run independently.
@@ -20,8 +20,9 @@ The qualification of each image below also runs the first run of
 The separate [Reader qualification workflow](../.github/workflows/reader-qualification.yml)
 runs on manual dispatch, [nightly](#nightly-qualification) and on pull
 requests matching its reader, profile, guide and test paths.
-Review **Linux Docker reader** alongside the required SPT CI gate
-when it runs.
+Review the three **Linux Docker reader** jobs alongside the required SPT CI gate
+when they run. Each builds the image and checks a part: whole exports, the other commands and tools, or a Ghidra Server and
+another Ghidra in the image. They run at the same time, and none uses an image that another one built.
 
 The [script](../.github/ci/qualify-reader.sh) checks pinned inputs, builds
 with networking disabled for build steps and saves the image.
@@ -33,7 +34,7 @@ Then a [second script](../.github/ci/qualify-reader-server.sh) starts a
 real Ghidra Server from the same image, with its default options. It
 saves two programs there, reads and exports one as a read-only account,
 stops an export, finishes it with the server down, and checks that the
-server still holds the same bytes. It also calls each research tool against
+server still holds the same bytes, its accounts too. It also calls each research tool against
 that server, through the always-running reader and through a reader that an
 agent starts itself, and compares the answers with the compiled programs.
 The research tools run on a
@@ -42,9 +43,9 @@ made from that example, and their answers are compared with `nm`,
 `objdump` and the verbose export.
 The job publishes no images or artifacts.
 
-On a disposable Linux x86-64 Docker host with CPython 3.11 and 3.12, pip, jq,
+On a disposable Linux x86-64 Docker host with CPython 3.12, pip, jq,
 a C compiler with binutils and internet access, run `bash .github/ci/qualify-reader.sh`
-as a non-root user. This one-daemon variant rechecks the existing image
+as a non-root user. Without a part, as here, it does the first two parts one after the other. This one-daemon variant rechecks the existing image
 and leaves local images on the builder. Use the hosted workflow to prove
 a fresh load. Compatibility with another server version and site-specific UID mappings require
 [separate acceptance](contributing/ghidra-reader.md#acceptance-before-switching).
@@ -67,6 +68,25 @@ from a local repository that holds the image's packages.
 This tests the archive round trip on one host. Qualify the receiving engine, actual project presets and mounts
 separately. No image or archive is published.
 
+## One reader for every answer
+
+SPT promises [one form for every answer](tasks/answers.md). [One reader](../tests/one_reader.py), written from that
+page alone, reads the answers in the tests and in the checks of the images. It knows no product. So a server or a job
+that would need a special case fails.
+
+[qualify_answers.py](../tests/containers/qualify_answers.py) adds what the other checks don't ask for: good, partial,
+empty, unknown, running and failed answers of the jobs and commands of each image, the pages of a long answer, and the
+exit codes of the guides. Each answer is compared with what is right by the sample, `nm` or Git, not by SPT. The chain,
+MCP server, reader and scanners workflows each run the part of their images, which takes about a minute. The checks of
+the servers read each tool's answer with the same reader.
+
+To run it yourself as a normal user who may use Docker, name the images that you have. In the
+[CI environment](#reproduce-locally) it also compares `data` with its schema:
+
+```bash
+python3.12 -B tests/containers/qualify_answers.py --search registry.internal/security-platform/spt-search:latest
+```
+
 ## Research chain qualification
 
 The [research chain workflow](../.github/workflows/research-chain-qualification.yml) takes one small program
@@ -80,6 +100,22 @@ taken afterwards.
 
 To run it, build the four images and call `tests/containers/qualify_research_chain.py` as a normal user who may use Docker.
 It takes about a minute. It does not cover a Ghidra Server, which the reader qualification has, or protocol fuzzing.
+
+## Results site qualification
+
+The [results site workflow](../.github/workflows/results-site-qualification.yml) checks that a web site can show what SPT
+found, and that it shows the right thing. It takes a [program with five planted bugs](../tests/fixtures/results-site/Makefile)
+through a build, a replay, the bug store, a Ghidra export and the search. Then the frontend image builds the
+[sample site](../examples/results-site/README.md), and Chromium writes down what a person sees there.
+
+What is right comes from `nm`, `objdump`, the source text and the table of planted bugs. The check compares four things
+with it: the export's SQLite file, the bug store, the answers of the site, and the page. A bug's title, its sentence and
+how easy it is are only compared between the store and the page. Then the check measures one bug, merges two and gives one
+another verdict, and the site has to get those changes and nothing else. Last, it stops the search
+server, and the page has to say so instead of showing nothing.
+
+The inputs are written by hand and replayed, so fuzzing itself is not part of it, and neither is a Ghidra Server.
+[Run it yourself](../examples/results-site/README.md#see-it) takes about two minutes once the six images are there.
 
 ## Sample project comparison
 
@@ -178,7 +214,7 @@ It first fetches the current Grype database and imports it with
   the matches with a fix. The database changes every day, so the check counts
   at least one match, not an exact number;
 - the same target with `IMAGE_SCAN_DB_WARN_DAYS=0` still gives 10, with
-  `grype_db_freshness` set to `warn` and a `warning` in the job report;
+  `grype_db_freshness` set to `warn` and the gap `DATA_OLD` in the job report;
 - an image that `docker save` wrote, with `requests` 2.31.0 in its layer, gives
   10, and the matches come from an image. A cut-off copy of it gives 20 and a
   reason;
@@ -188,7 +224,7 @@ It first fetches the current Grype database and imports it with
 
 The clean and findings cases also check `grype_db_built`,
 `grype_db_freshness`, `grype_db_schema`, `grype_db_archive_sha256`,
-`finding_count`, `fixable_count` and `results.fixable` in the job report. The
+`finding_count`, `fixable_count` and `results.fixable` in `data` of the job report. The
 cases that do not scan check the reason, and that the database fields are
 absent when no database was read.
 
@@ -234,14 +270,23 @@ must start. It publishes no images or archives.
 
 The sender also takes a [TypeScript and Tailwind app](../examples/react-app/) through both
 images: types, lint, unit tests, build, and browser tests in Chromium and Firefox. One of its
-tests loads every package that an app can import, so a package without types fails here. The
-app is then built without the Tailwind plugin, and the browser tests must notice.
+tests loads every package that an app can import, so a package without types fails here. The browser tests also sort and
+filter a table, compare the bars of a chart, and drag a node of a graph. A small app with the lockfile of SPT 1.0 must
+still build. The first app is then built without the Tailwind plugin, and the browser tests must notice.
 
 To repeat, select **Actions → Frontend qualification → Run workflow**.
 The CI helper needs `RUNNER_TEMP` shared between its `send` and `receive`
 steps and a fresh `spt-frontend-receiver` Docker context. For your own
 Linux Docker or rootless Podman host, follow the [frontend guide](tasks/frontend-build.md).
 Check the actual application and target user separately.
+
+## Lived-in workplace
+
+The [lived-in workplace workflow](../.github/workflows/lived-in.yml) packs the commit as a release and takes its files through
+an invented workplace: a virtual machine with its home folder on NFS and SELinux, wrappers around Claude Code and Codex, no internet, and a large,
+untidy repository. It types what a new user types, for every image. A step passes if it works, or if SPT says what is wrong
+and its advice helps. [Its guide](../tests/lived-in/README.md) says what is there, how to run it and what it can't show.
+Everything in the workplace is invented.
 
 ## Testing pack
 
@@ -262,14 +307,86 @@ Run the same check on a pack of your own with
 Docker, on a machine that allows privileged containers.
 A pack without the vulnerability data also needs the folder with the fetched data, as a second argument.
 
+### Plan and check a release
+
+Write a short plan before the work starts. A release with only fixes needs no plan, and starts at **Freeze**.
+
+**Plan**
+
+- One sentence says what a user can do when the release is done. One release has one such objective, and stays small.
+- One table holds the requirements, and it is the only place that says which new work is in:
+
+  | No. | It must | Asked by | Test, and when it passes | Pull requests | Result |
+  |---|---|---|---|---|---|
+  | 3.4-1 | Find a word in every file of a project | Issue 12 | Ten words in the sample project: every line that `grep` finds, and no other | | Open |
+
+- The test is written before the code. It fails before the change, or shows today's result. A requirement without a test is
+  not ready to be built.
+- Work without a requirement does not go in. A pull request names the number that it serves, and the table names the pull
+  request. A fault in what is already released needs a test, but no number.
+- What does not serve the objective goes to a later release, also a new idea.
+- The [version number](architecture/repository.md#version-numbers) fits the change that asks the most of a user.
+
+**Freeze**
+
+- The pull requests of every requirement are merged, or the requirement is moved to a later release in writing.
+- The branch has all fixes from `main`, and its last checks are green.
+- From now on only fixes go in. After a fix, repeat the checks of the parts that it touches.
+- The next release can start now, on [its own branch](architecture/repository.md#which-branch-a-change-goes-to) from
+  this commit. Only one release is built at a time. If a test finds something serious, the new one waits.
+
+**Write it down**
+
+- [The changelog](../CHANGELOG.md) has a short entry for the version.
+- The release notes name the new features, the known limitations and what was not tried.
+- The migration guide has every change that a user must act on.
+- [Future work](../FUTURE_WORK.md) no longer lists what is done.
+
+**Prove it on the frozen commit**
+
+- The test of every requirement passes, and the table has the result.
+- All [qualification workflows](#nightly-qualification) are green on the same commit. Start them by hand.
+- A new user can install the pack on an empty machine without a network, with only its own guide.
+- The move from the last release works, and so does the way back. Compare results and settings before and after.
+- Fuzzing runs for a whole night, and a large project for hours.
+- Every command, option and exit code in the guides matches the program.
+- One reader understands the answers of every server and job, as [the one form](tasks/answers.md) promises.
+- [The regression test](../tests/regression/README.md) ran on the frozen commit and was compared with every stored version, not only the last.
+  Each difference is a fault to repair, or meant, with the reason or the requirement of the plan behind it. No score got worse.
+- [The lived-in workplace](#lived-in-workplace) passes with the files of this commit, without `FAILED` or `BROKEN`. Every
+  fault of this kind that somebody reports becomes a check there.
+- Each new requirement has its question in the regression test. What the test calls right changes only with proof that it was wrong.
+- What the merged pull requests call "not tested" is tested now, or stands in the [known limitations](../KNOWN_LIMITATIONS.md).
+
+**Build, try and publish**
+
+- [Make the release](#make-a-release). If a merge into `main` made a new commit, run the workflows again on that one first. The commit is the same in the workflow runs, in the contents of the pack and in the draft.
+- The draft is the newest one and no rehearsal. Its title, files, checksums and limitations match the pack.
+- Run [the regression test](../tests/regression/README.md) once more on the images of the draft, and store the result. The next versions are compared with it.
+- [Visit the lived-in workplace](../tests/lived-in/README.md) once more, with the files of the draft.
+- Keep `file-jobs-receipt.json` of the pack, to compare the versions of the file jobs with the next release.
+- Before a person gets a test to do by hand, someone else follows its steps in order on an empty machine.
+- Install the draft and pass that test before you publish it.
+- Use a candidate for real work, and check that it does what the objective says. The final version differs from the last candidate only in its version and notes.
+
+**Afterwards**
+
+- The tag points to the tested commit, and the published checksums match.
+- Old drafts and rehearsals are deleted.
+- Fixes on `main` are merged into the branch of the next version.
+- What went wrong has changed this list.
+
 ### Make a release
 
-1. Write its notes in `docs/releases/vVERSION.md`, and merge them. In
-   [the first ones](releases/v1.0.0-rc.1.md), the first block of commands checks and unpacks the
+This is the build itself. [Plan and check a release](#plan-and-check-a-release) says what comes before and after it.
+
+1. Write its entry in [the changelog](../CHANGELOG.md) and its notes in `docs/releases/vVERSION.md`, as
+   [the standard](contributing/documentation.md#when-a-version-is-released) says, and merge them. In
+   [the latest ones](releases/v2.0.0-rc.1.md), the first block of commands checks and unpacks the
    files, because the check below runs it.
 2. Run all [qualification workflows](#nightly-qualification) on `main`. They must be green.
-3. Run the Testing pack workflow on `main` with `version`, such as `1.0.0-rc.1`. It
-   packs without the vulnerability data and splits the pack into files below
+3. Run the Testing pack workflow on `main` with `version`, such as `2.0.0-rc.1`. It
+   packs without the vulnerability data and makes each archive of the pack a file of its own, below
    GitHub's limit of 2 GiB, with `scripts/release_files.py`, and adds `spt-init.sh`, which people can
    run next to the files in place of the commands of the notes. Then it unpacks and installs those files, as
    the notes say. Last, it makes a draft of the release with the notes, the checksums and
@@ -277,13 +394,15 @@ A pack without the vulnerability data also needs the folder with the fetched dat
 4. Read the draft on the releases page. Only people who can write to the repository see it.
    **Publish release** makes the tag and shows it to everyone. A version that people downloaded never
    changes: a fix gets the next number.
+5. If work for a later version waits on a branch, such as `2.0`, see
+   [which branch a change goes to](architecture/repository.md#which-branch-a-change-goes-to).
 
 On another branch the draft is called a rehearsal. Delete it when you are done. As with
 `keep`, anyone with a GitHub account can download the files of the run for 5 days.
 
 ## Nightly qualification
 
-The nine qualification workflows also run every night on `main`. This catches
+The ten qualification workflows also run every night on `main`. This catches
 changes outside the repository, such as new Rocky packages, base images or
 tool downloads, when no pull request touches the workflow paths. The start
 times are UTC and spread out, so only one or two jobs normally run at once:
@@ -298,7 +417,10 @@ times are UTC and spread out, so only one or two jobs normally run at once:
 | [Image qualification](../.github/workflows/image-qualification.yml) | 03:26 |
 | [Frontend qualification](../.github/workflows/frontend-qualification.yml) | 03:39 |
 | [Research chain qualification](../.github/workflows/research-chain-qualification.yml) | 03:54 |
+| [Results site qualification](../.github/workflows/results-site-qualification.yml) | 04:08 |
 | [MCP server qualification](../.github/workflows/mcp-server-qualification.yml) | 04:21 |
+
+The [lived-in workplace](#lived-in-workplace) runs every night too, at 04:36.
 
 The nightly image run covers **Offline parents and file jobs**. A failed QA or chain run keeps its evidence
 as on pull requests.
@@ -327,6 +449,16 @@ To see nightly results and timings:
 
 ## Reproduce locally
 
+Before each push, commit and run:
+
+```bash
+make check
+```
+
+It takes about two minutes and finds most of what would otherwise turn a check red after 5 to 20. It runs the source analysis, the checks of the documentation, hidden text and file job versions, and as many tests as fit, first those that name a file you changed. At the end it lists the test files that it left to GitHub, and the checks that it never runs, so a pass here is not a full pass. It needs Linux x86-64, CPython 3.12 with venv support and the tools named below. The first run also downloads the pinned packages into `~/.cache/spt-checks`, or `/var/cache/spt-checks` for root. `python3.12 .github/ci/before_push.py --minutes 5` gives the tests more time.
+
+The rest of this section runs each check by itself.
+
 Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools into a temporary directory and verify each archive before use. The first two commands work independently of Python.
 
 ```bash
@@ -348,12 +480,31 @@ venv=$(mktemp -d)
 python3.12 -m venv "$venv"
 "$venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
 "$venv/bin/python" -m pip check
-tests=(.github/ci/test_contracts.py)
-if [[ -d tests ]]; then tests+=(tests); fi
-"$venv/bin/python" -m pytest -q "${tests[@]}"
+"$venv/bin/python" .github/ci/run_tests.py
 ```
 
+[run_tests.py](../.github/ci/run_tests.py) gives each test file a process of its own, and runs as many at once as the machine has
+CPUs. `--part 1/3` takes a third of the files, as the workflow does. The files are divided by their size, so a new one needs no
+entry anywhere. A test must not depend on another file having run, or on a fixed port or name in `/tmp`.
+
 To investigate a failure, rerun the affected command privately. The hosted workflow withholds raw Gitleaks and zizmor output. Keep sensitive details out of PR comments, logs and artifacts.
+
+## Versions of the file job components
+
+A machine that has the file jobs refuses an update that brings other files under the same version, with `VERSION_CONFLICT`. So a
+change to a file of a component needs a higher `version` in [`catalog/file-jobs.json`](../catalog/file-jobs.json), once for each
+pull request. The check compares the commit with the branch that it goes into and with `main`, like two deliveries that are
+installed one after the other. It names each component and file. With your work committed, run it yourself:
+
+```bash
+python3 .github/ci/check_component_versions.py origin/main
+```
+
+For a pull request into another branch, name that branch too. `requires` in the catalog names exact versions, so a new version of
+`job-output` or `reporting` needs new versions of the components that use it. `reporting` carries the checksum of
+`requirements/py312/core-python.lock`, so each update of that lock changes it. Change the numbers in `tests/test_file_delivery.py` too,
+and in [file jobs](tasks/file-jobs.md), [the reporting component](tasks/reporting-component.md) and `MIGRATING-2.0.md`. No test finds an
+old number in every line of those pages.
 
 ## Maintaining the checks
 

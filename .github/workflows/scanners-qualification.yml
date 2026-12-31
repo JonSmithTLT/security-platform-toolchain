@@ -14,8 +14,11 @@ on:
       - .github/ci/qualify-scanners.sh
       - .github/ci/qualify-secrets.sh
       - .github/ci/see.sh
+      - .github/ci/requirements.txt
       - .github/workflows/scanners-qualification.yml
       - commands/replay_command.py
+      - commands/answer.py
+      - commands/job_answers.py
       - common/**
       - data-bundles/fetch/fetch-grype-db.sh
       - data-bundles/fetch/fetch-lib.sh
@@ -25,6 +28,13 @@ on:
       - images/tools-base/**
       - schemas/**
       - scripts/check_docs.py
+      - tests/containers/export_sample.py
+      - tests/containers/qualify_answers.py
+      - tests/containers/source_sample.py
+      - examples/ghidra-reader/temperature.c
+      - tests/answers.py
+      - tests/containers/__init__.py
+      - tests/one_reader.py
 
 permissions: {}
 
@@ -43,5 +53,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install the pinned libraries of the checks
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/ci"
+          "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
+            --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
       - name: Build the image and check clean, findings and did-not-scan results
-        run: bash .github/ci/qualify-scanners.sh
+        run: PYTHON="$RUNNER_TEMP/ci/bin/python" bash .github/ci/qualify-scanners.sh

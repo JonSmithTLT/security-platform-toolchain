@@ -17,6 +17,10 @@ Usage: ./spt-pack.sh COMMAND
                        unless they are there
   load [NAME...]       Load all images that are here, or only these, and compare them with the sender's
   test [NAME...]       Run a small job in each loaded image, without a network
+  upgrade [--yes]      Move SPT on this machine to the version of this pack, and check that it works. The old
+                       version stays until you remove it, and `spt-version back` brings it back
+  remove [VERSION]     Remove an older version, except what is still needed. Without a version, only show which
+                       versions are here
 TEXT
 }
 
@@ -68,10 +72,14 @@ files_of() {
     done
 }
 
+# The bytes of these archives, one after the other. For an image, the shared ones come first: together they are one file.
 stream() {
-    local files
-    mapfile -t files < <(files_of "$1")
-    cat -- "${files[@]}"
+    local files archive
+    for archive in "$@"; do
+        mapfile -t files < <(files_of "$archive")
+        # Docker can call an image loaded that lacks a layer, so an archive that can't be read must stop this.
+        cat -- "${files[@]}" || return
+    done
 }
 
 # What a check was about: the checksums, and the files that were here. An archive can be added later.
@@ -170,7 +178,6 @@ host() {
     [[ $(files_of other/host-setup) ]] || fail "other/host-setup is not here."
     local work wanted=()
     command -v python3.12 > /dev/null || wanted+=(python3.12 python3.12-pip)
-    command -v python3.11 > /dev/null || wanted+=(python3.11)
     command -v make > /dev/null || wanted+=(make)
     command -v git > /dev/null || wanted+=(git-core)
     command -v jq > /dev/null || wanted+=(jq)
@@ -211,6 +218,8 @@ unpack() {
             echo "Already there, not changed: $folder/$name"
         elif [[ $(files_of "$archive") ]]; then
             stream "$archive" | tar -xz --no-same-owner -C "$work"
+            # Without this, a power cut can leave empty files under a name that says complete.
+            sync -f "$work/$name"
             mv -- "$work/$name" "$folder/$name"
             echo "Unpacked $folder/$name"
         else
@@ -219,9 +228,26 @@ unpack() {
     done
 }
 
+# get_repository BUNDLE FOLDER: the repository, whole or not at all.
+get_repository() {
+    local work
+    work=$(mktemp -d "$2.XXXXXX")
+    git clone --quiet --branch spt-testing-pack "$1" "$work/spt"
+    sync -f "$work/spt"
+    mv -- "$work/spt" "$2"
+    rmdir -- "$work"
+}
+
+commit_of_pack() {
+    # shellcheck disable=SC2016  # The backticks are part of the text.
+    sed -n 's/^SPT commit `\([0-9a-f]*\)`.*/\1/p' "$pack/CONTENTS.md"
+}
+
 # Check, get the repository, and let its setup do the rest. Until the repository is here, only Bash is needed.
 init() {
     local name commit heads absent=() repository=$HOME/spt tools=$HOME/spt-pack
+    local moving place
+    moving="Or move to this version, which keeps the old one: bash $(printf %q "$pack/spt-pack.sh") upgrade"
     [[ $(id -u) != 0 ]] || fail "Run this as yourself and not as root."
     for name in docker git python3.12; do
         command -v "$name" > /dev/null || absent+=("$name")
@@ -243,26 +269,35 @@ init() {
         fi
         fail "Install what is missing, then run this again."
     fi
-    # shellcheck disable=SC2016  # The backticks are part of the text.
-    commit=$(sed -n 's/^SPT commit `\([0-9a-f]*\)`.*/\1/p' "$pack/CONTENTS.md")
+    commit=$(commit_of_pack)
     [[ $commit ]] || fail "CONTENTS.md does not name the SPT commit."
     check_once
     if ! git -C "$repository" merge-base --is-ancestor "$commit" HEAD 2> /dev/null; then
-        [[ ! -e $repository ]] || fail "$repository is not from this version of SPT. Move it away, then run this again."
+        place=$(docker ps --filter label=com.docker.compose.service=source \
+            --format '{{.Label "com.docker.compose.project.working_dir"}}' 2> /dev/null | sed -n '/\/\.config\/spt-mcp$/p' || true)
+        place=${place%%$'\n'*}
+        # With a HOME for a trial, the SPT of the real one is not to be touched.
+        [[ $place != "$(realpath -m "$(getent passwd "$(id -un)" | cut -d: -f6)/.config/spt-mcp")" ]] || place=
+        # Set up with another HOME. Only upgrade keeps a way back to it.
+        if [[ $place && -w $place/.env && ! -e $HOME/.config/spt-mcp && ! -e $repository && " $* " != *" --work"* &&
+            -f ${place%/.config/spt-mcp}/spt/mcp-servers/setup.py ]]; then
+            fail "The SPT in use was set up with HOME=${place%/.config/spt-mcp}. ${moving/#Or move/Move}. To set up this version without a way back, add --work FOLDER."
+        fi
+        [[ ! -e $repository ]] || fail "$repository is not from this version of SPT. Move it away, then run this again. $moving"
         heads=$(git bundle list-heads "$tools/tools/spt.bundle" 2> /dev/null || true)
         if [[ -e $tools/tools && $heads != "$commit "* ]]; then
-            fail "$tools is from another version of SPT. Move it away, then run this again."
+            fail "$tools is from another version of SPT. Move it away, then run this again. $moving"
         fi
         unpack "$tools" other/tools
         [[ -f $tools/tools/spt.bundle ]] || fail "other/tools is not here."
-        git clone --quiet --branch spt-testing-pack "$tools/tools/spt.bundle" "$repository"
+        get_repository "$tools/tools/spt.bundle" "$repository"
         echo "The repository with the guides is in $repository"
     fi
     exec python3.12 -I "$repository/scripts/spt" init --pack "$pack" "$@"
 }
 
 row() {
-    awk -F'\t' -v name="$1" '$1 == name { print $2, $3; found = 1 } END { exit !found }' "$pack/images.tsv" ||
+    awk -F'\t' -v name="$1" '$1 == name { print $2, $3, $4; found = 1 } END { exit !found }' "$pack/images.tsv" ||
         fail "There is no image $1. CONTENTS.md lists them."
 }
 
@@ -271,7 +306,10 @@ need_docker() {
 }
 
 load() {
-    local names=("$@") all=0 name tag layers actual problem loaded=0 number=0
+    local names all=0 only=0 name tag layers shared actual problem loaded=0 number=0 archive archives absent
+    # spt-version loads the images under their version alone, because the old version still uses `latest`.
+    if [[ ${1:-} == --version-only ]]; then only=1; shift; fi
+    names=("$@")
     need_docker
     if [[ $# == 0 ]]; then
         all=1
@@ -279,11 +317,18 @@ load() {
     fi
     for name in "${names[@]}"; do
         number=$((number + 1))
-        read -r tag layers <<< "$(row "$name")"
+        read -r tag layers shared <<< "$(row "$name")"
         [[ $tag ]] || exit 1
-        if [[ ! $(files_of "images/$name") ]]; then
-            [[ $all == 1 ]] || fail "images/$name is not here."
-            say "Not here:" " images/$name"
+        archives=() absent=
+        for archive in $shared "$name"; do
+            archives+=("images/$archive")
+            [[ $(files_of "images/$archive") ]] || absent+=" images/$archive"
+        done
+        if [[ $absent ]]; then
+            absent=${absent# }
+            absent="${absent// /, }$([[ $absent == "images/$name" ]] || echo ", for $name")"
+            [[ $all == 1 ]] || fail "Not here: $absent. Copy it into the pack."
+            say "Not here:" " $absent"
             continue
         fi
         if [[ $live ]]; then
@@ -291,17 +336,22 @@ load() {
         else
             echo "Loading $name"
         fi
-        if ! problem=$({ stream "images/$name" | docker image load --quiet > /dev/null; } 2>&1); then
+        if ! problem=$({ stream "${archives[@]}" | docker image load --quiet > /dev/null; } 2>&1); then
             fail "Docker did not load images/$name. ${problem:-It gave no reason.}"
         fi
         if [[ $problem ]]; then now ""; printf '%s\n' "$problem" >&2; fi
         actual=$(docker image inspect --format '{{range .RootFS.Layers}}{{println .}}{{end}}' "$tag" |
             sed '/^$/d' | sha256sum | cut -d' ' -f1)
         [[ $actual == "$layers" ]] || fail "$tag is not the image that the sender packed."
+        [[ $only == 1 ]] || docker image tag "$tag" "${tag%:*}:latest"
         say ok "       $tag"
         loaded=$((loaded + 1))
     done
     [[ $loaded -gt 0 ]] || fail "No image is here."
+    # The second name that `spt images --name` gave the images follows them.
+    if [[ $only == 0 && -f $HOME/.config/spt/image-name.json ]] && command -v python3.12 > /dev/null; then
+        python3.12 -I -B "$pack/spt-version" follow || true
+    fi
 }
 
 # Each test runs as you, without a network, and in a read-only container.
@@ -348,20 +398,20 @@ test_image() {
                 "$1" --headless --no-sandbox --disable-gpu --dump-dom "data:text/html,<p>drawn</p>" | grep drawn &&
                 /ms-playwright/firefox-*/firefox/firefox --version'
             ;;
-        tools-base | rockylinux) try "$tag" bash -c '. /etc/os-release && echo "$PRETTY_NAME"' ;;
+        tools-base | compilers) try "$tag" bash -c '. /etc/os-release && echo "$PRETTY_NAME"' ;;
         *) echo "There is no test for $name." >&2; return 1 ;;
     esac
 }
 
 run_tests() {
-    local names=("$@") name tag layers work tested=0 failed=() number=0
+    local names=("$@") name tag work tested=0 failed=() number=0
     need_docker
     [[ $(id -u) != 0 ]] || fail "Run the tests as yourself, not as root."
     if [[ $# == 0 ]]; then mapfile -t names < <(cut -f1 "$pack/images.tsv"); fi
     work=$(mktemp -d "$HOME/spt-pack-test.XXXXXX")
     for name in "${names[@]}"; do
         number=$((number + 1))
-        read -r tag layers <<< "$(row "$name")"
+        read -r tag _ <<< "$(row "$name")"
         [[ $tag ]] || exit 1
         if ! docker image inspect "$tag" > /dev/null 2>&1; then
             [[ $# == 0 ]] || fail "$tag is not loaded."
@@ -382,6 +432,23 @@ run_tests() {
     [[ $tested -gt 0 ]] || fail "No image is loaded. Run load first."
 }
 
+# What spt-version needs before it changes anything: a folder with the repository and the tools of this pack.
+prepare() {
+    local folder=$1
+    shift
+    unpack "$folder/spt-pack" "$@"
+    if [[ ! -e $folder/spt ]]; then get_repository "$folder/spt-pack/tools/spt.bundle" "$folder/spt"; fi
+    # Where the bundle will be after the move.
+    git -C "$folder/spt" remote set-url origin "$HOME/spt-pack/tools/spt.bundle"
+}
+
+# The other versions on this machine are the work of one program, which later lives outside all of them.
+versions() {
+    need_docker
+    command -v python3.12 > /dev/null || fail "python3.12 is not here. This installs it, as root: bash $(printf %q "$pack/spt-pack.sh") host"
+    exec python3.12 -I "$pack/spt-version" "$1" --pack "$pack" "${@:2}"
+}
+
 command=${1:-}
 [[ $# == 0 ]] || shift
 case $command in
@@ -391,5 +458,8 @@ case $command in
     unpack) unpack "$@" ;;
     load) load "$@" ;;
     test) run_tests "$@" ;;
+    prepare) prepare "$@" ;;
+    upgrade) check_once; versions upgrade "$@" ;;
+    remove) versions remove "$@" ;;
     *) usage; [[ $command == -h || $command == --help || $command == help ]] || exit 2 ;;
 esac

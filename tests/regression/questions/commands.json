@@ -1,0 +1,3 @@
+[
+ {"id": "history-of-a-line", "since": "2.0", "image": "search", "command": ["python3.12", "-B", "-E", "-s", "-m", "commands.source_history", "--repo", "/in/projects/redis", "--commit", "5646c3f16e274bfc4d268a45e7203310ddb8fbd0", "--at", "src/server.c:5750"], "right": ["\"title\": \"redis-7.2.5.tar.gz\""]}
+]

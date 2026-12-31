@@ -127,7 +127,7 @@ def session(monkeypatch, work, **programs):
         async def go(tool, **arguments):
             many = tool in ("find_global", "find_field", "find_type")
             return await ask(reader, tool, **{**({"program_ids": [first]} if many else {"program_id": first}), **arguments})
-        go.reader, go.first = reader, first
+        go.reader, go.first, go.handles = reader, first, handles
         await work(go, lab)
     running(run, lab)
 
@@ -191,6 +191,52 @@ def test_the_kinds_can_be_filtered_and_the_rest_is_counted(monkeypatch):
     session(monkeypatch, work)
 
 
+def test_no_function_whose_c_names_the_field_is_left_out(monkeypatch):
+    async def work(go, lab):
+        (program,), unknown = lab.programs.values(), 0
+        for key, places in program.users.items():
+            name, field = key.split("|")
+            if not field or not places or name not in program.layouts:
+                continue
+            for place in (f"{name}.{field}", *(path for path in paths() if path.endswith(f".{field}"))):
+                record = await go("field_accesses", field=place)
+                if place.startswith(name) and ":" not in record["searched"][0].get("type", ":"):
+                    assert {f"function:{int(one, 16):08x}" for one in places} <= {row["function_id"] for row in record["rows"]}, place
+                writes = await go("field_accesses", field=place, kind="write")
+                for row in record["rows"]:
+                    if row["kind"] == "unknown":
+                        # It can be a write too.
+                        assert row in writes["rows"]
+                        unknown += 1
+                        assert row["sites"] == [] and row["possible"] and row["method"] == "type"
+                        assert not [one for one in record["rows"] if one is not row and one["function"] == row["function"]]
+        assert unknown
+    session(monkeypatch, work)
+
+
+def test_a_bit_field_says_that_users_can_be_missing(monkeypatch):
+    async def work(go, lab):
+        (program,) = lab.programs.values()
+        width, fields = program.layouts["gs_endpoint"]
+        program.layouts = {**program.layouts, "gs_endpoint": (width, [
+            (at, size, "uint:3" if name == "port" else kind, name) for at, size, kind, name in fields])}
+        record = await go("field_accesses", field="gs_endpoint.port")
+        assert "unknown" not in record["searched"][0]["kinds"]
+        assert [gap for gap in record["unknown"] if "which of them use a bit field" in gap.get("subject", "")]
+    session(monkeypatch, work)
+
+
+def test_a_stopped_search_says_that_any_function_can_be_missing(monkeypatch):
+    async def work(go, lab):
+        whole = lab.answer_find_type_users
+        monkeypatch.setattr(lab, "answer_find_type_users", lambda *args, **more: {**whole(*args, **more), "timed_out": True})
+        for _ in range(2):
+            record = await go("field_accesses", field="gs_endpoint.port")
+            gap, = (gap for gap in record["unknown"] if gap["reason"] == "timed_out")
+            assert "gs_endpoint.port stopped after 20 seconds, and each function that has no row" in gap["subject"]
+    session(monkeypatch, work)
+
+
 def test_what_one_function_touches(monkeypatch):
     async def work(go, lab):
         record = await go("field_accesses", function="gs_apply")
@@ -210,7 +256,7 @@ def test_what_one_function_touches(monkeypatch):
 def test_field_accesses_refuses_what_it_cannot_mean(given, named, monkeypatch):
     async def work(go, lab):
         result = await go.reader.dispatch("field_accesses", {"program_id": go.first, **given})
-        assert result["error"]["code"] == "INVALID_ARGUMENT"
+        assert result["error"]["code"] == "INVALID_ARGUMENTS"
         assert result["error"].get("argument") == named
     session(monkeypatch, work)
 
@@ -337,7 +383,7 @@ def test_a_number_is_named_by_an_enum_and_back(monkeypatch):
         row, = (await go("find_type", query="gs_big_config"))["rows"]
         assert (row["kind"], row["size"], row["globals"]) == ("struct", 67712, ["g_cfg"])
         result = await go.reader.dispatch("find_type", {"program_ids": [go.first]})
-        assert result["error"]["code"] == "INVALID_ARGUMENT"
+        assert result["error"]["code"] == "INVALID_ARGUMENTS"
     session(monkeypatch, work)
 
 

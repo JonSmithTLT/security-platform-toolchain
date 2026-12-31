@@ -13,7 +13,7 @@ stops one server. People set them up with the
 | `/projects` | Folder with the Git checkouts, mounted read-only. Change it with `--root` |
 | `/exports`, `/index` | For program search: finished Ghidra exports, mounted read-only, and a writable folder for the index |
 | `/tmp` | Writable scratch space |
-| `/opt/spt/python` | Python 3.12 environment with the [core-python packages](../../requirements/py312/core-python.lock), the MCP SDK included |
+| `/opt/spt/python` | Python 3.12 environment with the [core-python packages](../../docs/tasks/python-packages.md), the MCP SDK included |
 
 The server needs no network of its own, no writable root and no capabilities.
 A small process starts the server and asks for its health every 5 seconds.

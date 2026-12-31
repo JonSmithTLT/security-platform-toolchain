@@ -3,7 +3,7 @@ name: SPT CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, '[0-9]+.[0-9]+']
   merge_group:
   workflow_dispatch:
 
@@ -37,9 +37,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Check workflows, shell scripts, Dockerfiles and Python
         run: bash .github/ci/check.sh analyze
+      - name: Check the versions of the file job components
+        env:
+          # Except by hand, the checked commit is a merge, and its first parent is the branch before it.
+          BEFORE: ${{ github.event_name == 'workflow_dispatch' && 'origin/main' || 'HEAD^1' }}
+        run: python3 .github/ci/check_component_versions.py "$BEFORE" origin/main
 
   hidden-text:
     name: Hidden text
@@ -124,11 +130,7 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: |
-          # All test files in turn, so that each part gets about a third of them.
-          mapfile -t files < <(find .github/ci tests -name 'test_*.py' | LC_ALL=C sort | awk -v part="$PART" 'NR % 3 == part % 3')
-          echo "${#files[@]} test files"
-          [[ ${#files[@]} -gt 0 ]]
-          "$RUNNER_TEMP/ci/bin/python" -m pytest -q "${files[@]}"
+          "$RUNNER_TEMP/ci/bin/python" .github/ci/run_tests.py --part "$PART/3"
 
   gate:
     name: SPT CI gate

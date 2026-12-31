@@ -12,8 +12,9 @@ from types import SimpleNamespace
 import pytest
 from jsonschema import Draft7Validator
 
-from commands import source_git, source_mcp, source_search, source_trace
+from commands import source_answer, source_git, source_history, source_mcp, source_search, source_trace
 from containers import source_sample as sample
+from tests import answers
 
 
 class Registry:
@@ -60,9 +61,9 @@ def call(server, arguments, name):
 
 def test_discovery_and_paged_citations(session):
     server, target, second, _ = session
-    tool, trace = asyncio.run(server.tools())
-    assert (tool.name, trace.name) == ("search_source", "trace_source")
-    for listed in (tool, trace):
+    tool, trace, history = asyncio.run(server.tools())
+    assert (tool.name, trace.name, history.name) == ("search_source", "trace_source", "source_history")
+    for listed in (tool, trace, history):
         assert listed.annotations.readOnlyHint and not listed.annotations.destructiveHint
         assert not listed.annotations.openWorldHint
         Draft7Validator.check_schema(listed.inputSchema)
@@ -82,7 +83,7 @@ def test_discovery_and_paged_citations(session):
 
 def test_modes_and_query_lists_through_the_handler(session):
     server, _, _, _ = session
-    tool, _ = asyncio.run(server.tools())
+    tool, *_ = asyncio.run(server.tools())
     inputs = Draft7Validator(tool.inputSchema)
 
     def places(**request):
@@ -134,23 +135,39 @@ def test_a_repository_cannot_forge_a_line_or_hide_a_file(tmp_path):
 
 def test_trace_through_the_handler(session):
     server, target, second, _ = session
-    _, tool = asyncio.run(server.tools())
+    _, tool, _ = asyncio.run(server.tools())
     inputs, output = Draft7Validator(tool.inputSchema), Draft7Validator(tool.outputSchema)
     for request in (dict(function="meter_report@src/meter.c"), dict(at="src/meter.c:11"), dict(name="nothing"),
                     dict(function="meter_report")):
         assert inputs.is_valid(request)
         reply = call(server, request, "trace_source")
         output.validate(reply)
-        assert reply == source_trace.trace_source(target.repo, target.commit, repository=target.repository, **request)
-    assert reply["status"] == "ambiguous"
-    called, = call(server, dict(function="meter_report@src/meter.c"), "trace_source")["result"]["calls"]
+        assert answers.check(reply) == source_answer.traced(
+            source_trace.trace_source(target.repo, target.commit, repository=target.repository, **request), request)
+    assert reply["error"]["code"] == "NAME_AMBIGUOUS"
+    called, = call(server, dict(function="meter_report@src/meter.c"), "trace_source")["data"]["calls"]
     assert called["function"] == "scale_reading" and called["line"] == 11
     for bad in ({}, None, [], dict(name="a", at="b.c:1"), dict(name="a", kinds="none"), dict(name="a", limit=21),
                 dict(name="a", cursor=None), dict(name="a", commit=second), dict(name="a", repo="/tmp"),
                 dict(name="a", compile_commands="/etc/passwd"), dict(at="a.c"), dict(name="a", path="../b")):
-        assert not inputs.is_valid(bad)
-        assert call(server, bad, "trace_source") == source_trace._error("INVALID_REQUEST")
-    assert not output.is_valid(dict(reply, status="error"))
+        # Whether it is exactly one of three, only the server checks.
+        assert inputs.is_valid(bad) is (bad in ({}, dict(name="a", at="b.c:1")))
+        assert call(server, bad, "trace_source") == source_answer.traced(source_trace._error("INVALID_ARGUMENTS"), {})
+    assert not output.is_valid(dict(reply, status="ambiguous"))
+
+
+def test_history_through_the_handler(session):
+    server, target, second, _ = session
+    *_, tool = asyncio.run(server.tools())
+    inputs = Draft7Validator(tool.inputSchema)
+    for request in (dict(at="src/meter.c:11"), dict(change=target.commit[:8]), dict(text="scale_reading(x)", path="src", limit=1)):
+        assert inputs.is_valid(request)
+        reply = answers.check(call(server, request, "source_history"))
+        assert [change["commit"] for change in reply["data"]["changes"]] == [target.commit], reply
+    for bad in ({}, None, [], dict(at="a.c:1", text="x"), dict(at="a.c"), dict(change="HEAD"), dict(text="x", limit=21), dict(text="x", path=None),
+                dict(text="x", commit=second), dict(text="x", repo="/tmp")):
+        assert inputs.is_valid(bad) is (bad in ({}, dict(at="a.c:1", text="x")))
+        assert call(server, bad, "source_history") == source_answer.history(source_history._error("INVALID_ARGUMENTS"), {})
 
 
 def test_pinned_fields_and_bad_arguments_cannot_read_git(session, monkeypatch):
@@ -158,7 +175,7 @@ def test_pinned_fields_and_bad_arguments_cannot_read_git(session, monkeypatch):
     for name in ("blobs", "listing"):
         monkeypatch.setattr(source_git, name, lambda *args: pytest.fail("unexpected read"))
     monkeypatch.setattr(source_git, "grep", lambda *args, **kw: pytest.fail("unexpected read"))
-    tool, _ = asyncio.run(server.tools())
+    tool, *_ = asyncio.run(server.tools())
     inputs = Draft7Validator(tool.inputSchema)
     for overrides in (dict(repo=str(target.repo)), dict(repository="other"), dict(commit=second),
                       dict(offset=-1), dict(offset=True), dict(cursor="1.a"), dict(limit=True), dict(limit=201), dict(query=""),
@@ -169,10 +186,10 @@ def test_pinned_fields_and_bad_arguments_cannot_read_git(session, monkeypatch):
                       dict(ignore_case=1), dict(ignore_case=None), dict(mode="regex", word=0)):
         args = dict({"query": "meter_report"}, **overrides)
         assert not inputs.is_valid(args)
-        assert search(server, args) == problem("INVALID_REQUEST")
+        assert search(server, args) == problem("INVALID_ARGUMENTS")
     for args in ({}, None, [], {"query": "β" * 129}, {"query": "x", "limit": 1.0}):
-        assert search(server, args) == problem("INVALID_REQUEST")
-    assert search(server, {"query": "x"}, "other") == problem("INVALID_REQUEST")
+        assert search(server, args) == problem("INVALID_ARGUMENTS")
+    assert search(server, {"query": "x"}, "other") == problem("INVALID_ARGUMENTS")
     assert inputs.is_valid({"query": "\t-β", "path": "src/:\t\n*"})
 
 
@@ -185,7 +202,7 @@ def test_startup_rejects_ambiguous_or_missing_selection(session, capsys):
             assert source_mcp.main(bad) == 1
             captured = capsys.readouterr()
             assert captured.out == ""
-            assert json.loads(captured.err) == {"status": "error", "error": {"code": "INVALID_REQUEST"}}
+            assert json.loads(captured.err) == {"status": "error", "error": {"code": "INVALID_ARGUMENTS"}}
     finally:
         logging.disable(logging_level)
 
@@ -198,7 +215,7 @@ def test_unexpected_reader_failures_withhold_private_data(session, monkeypatch):
 
     for worker in (fail, lambda *args: {"status": "ok", "result": str(target.repo), "error": None}):
         monkeypatch.setattr(source_mcp, "dispatch", worker)
-        assert call(server, {"name": "x"}, "trace_source") == source_trace._error("SOURCE_READ_FAILED")
+        assert call(server, {"name": "x"}, "trace_source") == source_answer.traced(source_trace._error("SOURCE_READ_FAILED"), {})
     monkeypatch.setattr(source_mcp, "dispatch", fail)
     assert search(server, {"query": "x"}) == problem("SOURCE_READ_FAILED")
 

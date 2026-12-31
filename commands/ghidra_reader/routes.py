@@ -14,12 +14,13 @@ TOOLS = {
     "repositories": ("List repositories visible to this session.", {}),
     "browse": ("List one repository folder by canonical absolute path, starting at /.",
                {"repository": TEXT, "path": TEXT}),
-    "open_program": ("Open a saved program read-only if its latest Ghidra revision matches. "
+    "open_program": ("Open the newest saved revision of a program read-only. The answer says which one that is. "
+                     "With revision, open it only if that is still the newest. "
                      "Use the returned program_id in this session.",
                      {"repository": TEXT, "program_path": TEXT, "revision": {**COUNT, "minimum": 1}}),
     "programs": ("List the open programs and their session handles.", {}),
     "functions": ("Read 1–20 functions per page in address order. Start at offset 0. "
-                  "page.offset echoes the start. Follow page.next_offset until null.",
+                  "Go on with next until it is null.",
                   {"program_id": HANDLE, "offset": COUNT,
                    "limit": {"type": "integer", "minimum": 1, "maximum": 20}}),
     "close_program": ("Release one handle without saving. The other open programs remain available.",
@@ -29,13 +30,13 @@ TOOLS = {
 
 DATA_TOOLS = {
     "defined_data": ("Read 1–20 saved data definitions in listing order, including generated labels. "
-                     "Cite source, block and address together. Start at 0 and follow page.next_offset until null.",
+                     "Cite source, block and address together. Start at 0 and go on with next until it is null.",
                      {"program_id": HANDLE, "offset": COUNT,
                       "limit": {"type": "integer", "minimum": 1, "maximum": 20}}),
     "struct_layout": ("Look up one exact C structure or union name on this handle. Check the type path and "
                       "byte offsets. Missing names return empty. Ambiguous names are refused. The fields are the "
-                      "whole layout only when fields_complete is true. Over 256 fields, an ok reply is one page "
-                      "of field_total: pass page.next_cursor back as cursor until it is null. Members "
+                      "whole layout only when fields_complete is true. Over 256 fields, a reply is one page "
+                      "of field_total: go on with next until it is null. Members "
                       "marked view share bytes. Set nested to true to see the member count of nested structures "
                       "and the call that opens each one. Repeat the call while a member is marked lookup_budget.",
                       {"program_id": HANDLE, "name": {"type": "string", "maxLength": 128,
@@ -50,7 +51,7 @@ LOCAL_TOOLS = {
                      "Use the returned program_id in this session.", {"program_path": TEXT}),
 }
 # Omitting these keeps the original request and reply.
-OPTIONAL = {"cursor", "nested"}
+OPTIONAL = {"cursor", "nested", "revision"}
 
 
 def available(research=False, local=False):
@@ -78,13 +79,13 @@ def file_path(value):
 
 def validate(tool, arguments, local=False):
     require(tool in available(True, local=local)
-            and Draft7Validator(input_schema(tool, local)).is_valid(arguments), "INVALID_ARGUMENT")
+            and Draft7Validator(input_schema(tool, local)).is_valid(arguments), "INVALID_ARGUMENTS")
     for key, value in arguments.items():
         if key in ("revision", "limit", "offset"):
-            require(type(value) is int, "INVALID_ARGUMENT")
+            require(type(value) is int, "INVALID_ARGUMENTS")
         elif key == "repository":
-            require(leaf(value), "INVALID_ARGUMENT")
+            require(leaf(value), "INVALID_ARGUMENTS")
         elif key in ("path", "program_path"):
             if key == "path" and value == "/":
                 continue
-            require(file_path(value), "INVALID_ARGUMENT")
+            require(file_path(value), "INVALID_ARGUMENTS")

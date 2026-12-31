@@ -28,7 +28,7 @@ FACTS = ["Image", "Needs", "Network", "Size"]
 IMAGES = dict.fromkeys(("native-rocky8", "scanners", "frontend-node-toolchain", "frontend-browser", "search",
                         "qa-native", "qa-protocol", "ghidra-reader"), PARTS)
 BASES = {"tools-base": BASE_PARTS}
-WORDS = {"front page": 600, "image page": 1000}
+WORDS = {"front page": 600, "image page": 1000, "version": 80}
 
 FENCE = re.compile(r"^ *(```+|~~~+).*?^ *\1 *$", re.MULTILINE | re.DOTALL)
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -107,6 +107,18 @@ def check_front_page(root):
     for name in (*IMAGES, *BASES):
         if f"]({PAGES}/{name}.md)" not in prose(text):
             yield f"README.md: does not link to {PAGES}/{name}.md"
+
+
+def check_changelog(root):
+    text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    for notes in sorted((root / "docs/releases").glob("v*.md")):
+        version = notes.stem[1:]
+        if not re.search(rf"(?<![\w.-]){re.escape(version)}(?![\w-]|\.\w)", LINK.sub("]", text)):
+            yield f"CHANGELOG.md: does not mention {version}, which has release notes"
+    for entry in re.split(r"^## ", text, flags=re.MULTILINE)[1:]:
+        words = len(LINK.sub("]", entry).split())
+        if words > WORDS["version"]:
+            yield f"CHANGELOG.md: '{entry.splitlines()[0]}' has {words} words, over the limit of {WORDS['version']}"
 
 
 def first_run(text):
@@ -202,6 +214,7 @@ def main():
         return 2
     problems = [problem for name in pages for problem in check_links(name, ROOT)]
     problems += check_front_page(ROOT)
+    problems += check_changelog(ROOT)
     problems += check_images(ROOT)
     print("\n".join(problems) or f"{len(pages)} pages follow the standard")
     return 1 if problems else 0

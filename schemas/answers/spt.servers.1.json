@@ -1,0 +1,126 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of spt servers --json",
+  "type": "object",
+  "required": [
+    "servers",
+    "clients",
+    "other_setups"
+  ],
+  "properties": {
+    "servers": {
+      "type": "object",
+      "description": "The health of each server as in spt.server-health.2.json, or only state down and problem",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "state",
+          "problem"
+        ],
+        "properties": {
+          "state": {
+            "enum": [
+              "ready",
+              "starting",
+              "failing",
+              "stuck",
+              "down"
+            ]
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "pattern": "^[A-Z][A-Z0-9_]*$"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "clients": {
+      "type": "array",
+      "description": "Each settings file of Claude Code or Codex that was looked at. servers has, for each server, what is wrong with the entry of this client, or null: an entry that starts connect.py was asked a question and got an answer, and one with the address has the right token",
+      "items": {
+        "type": "object",
+        "required": [
+          "client",
+          "file",
+          "servers"
+        ],
+        "properties": {
+          "client": {
+            "enum": [
+              "claude",
+              "codex"
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "servers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "other_setups": {
+      "type": "array",
+      "description": "Other setups of the same user whose servers run too, each with its own token",
+      "items": {
+        "type": "object",
+        "required": [
+          "folder",
+          "ports",
+          "made",
+          "clients"
+        ],
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "ports": {
+            "type": "object",
+            "description": "The port of each server",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "made": {
+            "type": "string",
+            "description": "When its containers were made"
+          },
+          "clients": {
+            "type": "array",
+            "description": "The settings files of clients whose entries lead to it",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

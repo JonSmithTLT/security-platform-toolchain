@@ -19,7 +19,7 @@ its longer guides are in `docs/tasks/`.
 | [`catalog/`](../../catalog/) | The file jobs with their versions, and the versions in the Ghidra reader |
 | [`scripts/`](../../scripts/README.md) | Tools that people start: make an SPT pack, install file jobs, pin packages, check the documentation |
 | [`examples/`](../../examples/README.md) | Small samples that the guides use, to try or to copy |
-| [`tests/`](../../tests/README.md) | Tests that need no image, their inputs in `fixtures/`, and the checks in the real images in `containers/` |
+| [`tests/`](../../tests/README.md) | Tests that need no image, their inputs in `fixtures/`, the checks in the real images in `containers/`, and an invented workplace that a release has to get through in `lived-in/` |
 | [`docs/`](../) | A page for each image in `images/`, guides in `tasks/`, rules for contributors in `contributing/` |
 | [`.github/`](../../.github/) | What [CI checks](../ci.md) |
 
@@ -45,6 +45,47 @@ A change to a command, version, default, file format or persistent directory
 needs its associated check and guide in the same review. For a breaking
 change include the old and new invocation, data compatibility, migration
 and rollback steps. Record a rename separately from retiring an image.
+
+## Version numbers
+
+A version has three numbers, such as 1.0.0. The change that asks the most of a user decides which one goes up:
+
+| Next after 1.0.0 | What it holds | What a user has to do |
+|---|---|---|
+| 1.0.**1** | Only fixes | Nothing |
+| 1.**1**.0 | New features. Everything that worked still works | Nothing |
+| **2**.0.0 | Something that users rely on changed or went away | Follow the guide for the move, such as [MIGRATING-2.0.md](../../MIGRATING-2.0.md) |
+
+- **What users rely on** is commands and their options, exit codes, the form of answers and results, settings, and
+  the names of images. [What stays the same](../tasks/answers.md#what-stays-the-same) has the list.
+- **A release candidate**, such as 2.0.0-rc.1, is a version to try before the real one. After the first one, the next
+  ones hold only fixes. A new feature waits for a later version, and something changes its form only to fix a fault.
+- **A version that people downloaded never changes.** A fix gets the next number.
+- File job components and the Ghidra reader have numbers of their own.
+
+## Which branch a change goes to
+
+`main` holds the next release, and releases are made only from `main`. Until that
+release is out, `main` takes only fixes, and work for a later version goes to a
+branch named after that version, such as `2.0`:
+
+| Change | Pull request into |
+|---|---|
+| A fix that the release on `main` needs | `main` |
+| A feature, or anything else for a later version | the branch of that version, such as `2.0` |
+
+- After fixes land on `main`, merge `main` into the branch with a pull request,
+  so that the branch has them too. Don't repeat a fix by hand on both.
+- If the release on a branch is frozen, the one after it can start on a branch from that commit, such as `2.1` from
+  `2.0`. A fix that only `2.0` needs then goes into `2.0`, and from there into `2.1` in the same way. `2.1` comes
+  out only after `2.0`.
+- The branch is merged into `main` and deleted when two things are true: the release on `main` is published, also
+  if it is a candidate, and the later version is ready for its first release candidate. After the merge, the older
+  version gets no more releases, because they are made only from `main`. So a candidate that a later one follows never
+  becomes a final version. The later one does.
+- If no such branch exists, and no release candidate is being finished, everything goes to `main`.
+- The nightly runs cover only `main`. Before the branch is merged, start the
+  [qualification workflows](../ci.md#nightly-qualification) on it by hand.
 
 ## Reasons live in the pull request
 
@@ -92,7 +133,7 @@ does `@` followed by U+200B in a tracked file.
 
 Editing the title or description does not start a new run, and a re-run
 sees the old text. After fixing them, push again or close and reopen the
-pull request. The push run on `main` checks the merge commit as well.
+pull request. The push run on `main` or a branch named after a version checks the merge commit as well.
 
 Run `python3 scripts/check_agent_text.py` from the repository root. Run
 `python3 scripts/check_agent_text.py --commits origin/main..HEAD` for your
@@ -108,7 +149,8 @@ The scanners, the fuzzing images and the file jobs write their results in
 
 | Schema | Purpose |
 |--------|---------|
-| `job-report.schema.json` | Top-level run report |
+| `answers/` | [Every answer to a program](../tasks/answers.md), also the run report of fuzzing, builds and tests |
+| `job-report.schema.json` | The facts of a scan, a file job or `analyze` of the Ghidra reader, before `emit-job-report` makes them an [answer](../tasks/answers.md) |
 | `artifact-manifest.schema.json` | File manifest with checksums |
 | `tool-result.schema.json` | Normalised findings |
 | `spt-export.schema.json` | Draft evidence snapshot header and records |

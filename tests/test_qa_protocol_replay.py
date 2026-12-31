@@ -13,6 +13,7 @@ import threading
 import time
 from pathlib import Path
 
+import jobs
 import pytest
 from jsonschema import Draft7Validator
 
@@ -272,6 +273,7 @@ def test_another_end_is_a_change_and_no_reproduction(world):
     world.job.part((b"ABORT\n", None)).finding("target-died-sigabrt", 1)
     (said,) = world.replay(lambda server, line: server.die(139))
     assert said["verdict"] == "changed" and said["attempts"][0]["ended"] == "target-died-sigsegv" and said["reproduced"] == 0
+    assert said["reason"] == "in 3 of 3 attempts the target died: SIGSEGV"
 
 
 def test_a_crash_that_comes_only_sometimes_is_flaky(world):
@@ -365,6 +367,7 @@ def test_a_failed_check_is_judged_by_its_answers(world, tmp_path):
     assert (said["verdict"], said["attempts"][0]["answers"]) == ("reproduced", "same") and not (tmp_path / "raw/answers.jsonl").exists()
     (said,) = world.replay(lambda server, line: b"ERR secret-2\r\n")
     assert (said["verdict"], said["attempts"][0]["answers"]) == ("changed", "different")
+    assert said["reason"] == "in 3 of 3 attempts the target gave another answer than in the campaign"
     # The answers are in raw/, and nowhere else.
     kept = json.loads((tmp_path / "raw/answers.jsonl").read_text().splitlines()[0])
     assert [bytes.fromhex(kept[side][0]["hex"]) for side in ("campaign", "replay")] == [b"ERR secret-1\r\n", b"ERR secret-2\r\n"]
@@ -829,10 +832,17 @@ def test_a_long_control_says_nothing_of_a_quick_crash(world, order):
     assert [item["verdict"] for item in said][::order] == ["not_replayable", "reproduced"]
 
 
+def test_a_check_that_now_gets_no_answer_is_not_said_to_get_another_one(world):
+    world.job.part((b"GET\n", b"ERR\r\n")).finding("check-x", 1)
+    (said,) = world.replay(lambda server, line: b"", attempts=1)
+    assert (said["verdict"], said["reason"]) == ("changed", "in 1 of 1 attempts the target did not answer as it did in the campaign")
+
+
 def test_a_flaky_check_claims_no_control(world):
     world.job.part((b"GET\n", b"ERR\r\n")).finding("check-x", 1)
     (said,) = world.replay(lambda server, line: b"ERR\r\n" if world.client.starts != 2 else None)
-    assert (said["verdict"], said["reason"], world.client.starts) == ("flaky", "", 3)
+    assert (said["verdict"], said["reason"], world.client.starts) == (
+        "flaky", "in 1 of 3 attempts the target gave another answer than in the campaign", 3)
 
 
 def test_one_control_with_an_unreadable_log_is_made_again(world):
@@ -915,6 +925,8 @@ def test_a_check_needs_its_case_to_be_played_to_the_end(world):
     (said,) = world.replay(_crash)
     # The case alone has another answer, and in the sequence the target is gone before it.
     assert said["verdict"] == "changed" and [item["answers"] for item in said["attempts"]] == ["different"] + ["not_compared"] * 3
+    assert "in 3 of 3 attempts the target died: SIGSEGV" in said["reason"]
+    assert said["reason"].endswith("; with the failing case alone, the target gave another answer than in the campaign")
 
 
 def test_a_check_against_a_closed_port_is_no_reproduction(world):
@@ -1157,7 +1169,7 @@ def run_job(world, tmp_path, monkeypatch, act, *words):
     finally:
         server.down = True
         server.sock.close()
-    return code, out, [json.loads(line) for line in (tmp_path / "beats").read_text().splitlines()]
+    return code, out, jobs.beats(tmp_path / "beats")
 
 
 def test_the_summary_needs_no_title_of_a_finding():
@@ -1165,6 +1177,20 @@ def test_the_summary_needs_no_title_of_a_finding():
     result = {"source_job_id": "found", "same_image": True, "same_options": True, "stop_reason": "completed", "budget_reached": False,
               "duration_seconds": 1.0, "results": [item]}
     assert "| reproduced | 3 of 3    |         | case  | a       |" in qprp._markdown(result, [{"id": "a"}, {}])
+
+
+def test_a_replay_whose_target_cannot_be_read_at_its_end_leaves_a_report_and_no_sarif_file(world, tmp_path, monkeypatch, capfd):
+    def fault(*_words):
+        raise KeyError("a fault")
+
+    world.job.part((b"PING\n", b"OK\r\n"), (b"ABORT\n", None), (b"BYE\n", b"OK\r\n"))
+    world.job.finding("target-died-sigabrt", 2, first_case={"id": "case-0002", "index": 2, "name": "m", "evidence": {}})
+    monkeypatch.setattr(Client, "copy_evidence", fault)
+    code, out, beats = run_job(world, tmp_path, monkeypatch, crash_on("ABORT"))
+    told, base = jobs.told(capfd.readouterr().out), out / "results/protocol-fuzzing"
+    assert code == 1 and told == jobs.told(out / "job-report.json") and told["error"]["code"] == beats[-1]["error_code"] == "INTERNAL_ERROR"
+    assert told["data"]["replay"]["verdicts"]["reproduced"] == 1 and not list((base / "normalized").glob("*.sarif"))
+    assert json.loads((base / "tool-result.json").read_bytes())["status"] == "error"
 
 
 def test_a_job_reports_what_came_back(world, tmp_path, monkeypatch, capsys):
@@ -1178,7 +1204,7 @@ def test_a_job_reports_what_came_back(world, tmp_path, monkeypatch, capsys):
     said = capsys.readouterr()
     assert said.err.startswith("Replaying 2 findings of job found, up to 3 times each. Ctrl+C ends it early")
     assert said.err.endswith("\n" + (base / "reports/protocol-summary.md").read_text(encoding="utf-8") + "\n")
-    assert json.loads(said.out)["status"] == "success"
+    assert jobs.report(said.out)["status"] == "success"
     rows = [[cell.strip() for cell in line.split("|")[1:3]] for line in said.err.splitlines() if line.startswith("| ")]
     assert rows[2] == ["reproduced", "3 of 3"] and rows[3][0] == "changed"
     # The sequence of the second has the crash of the first, so its target ended in another way.
@@ -1190,8 +1216,7 @@ def test_a_job_reports_what_came_back(world, tmp_path, monkeypatch, capsys):
     assert finding["partial_fingerprints"] == world.job.findings[0]["partial_fingerprints"] and finding["first_case"]["index"] == 2
     sarif = json.loads((base / "normalized/protocol-fuzzing.sarif").read_bytes())
     assert [item["ruleId"] for item in sarif["runs"][0]["results"]] == ["target-died-sigabrt"]
-    report = json.loads((out / "job-report.json").read_bytes())
-    Draft7Validator(json.loads((ROOT / "schemas/job-report.schema.json").read_bytes())).validate(report)
+    report = jobs.report(out / "job-report.json")
     assert report["status"] == "success" and "1 reproduced, 1 changed" in report["message"] and (out / "manifest.json").is_file()
     assert beats[-1]["state"] == "completed" and beats[-1]["replay_reproduced"] == 1 and sum(beat["state"] != "running" for beat in beats) == 1
 
@@ -1200,7 +1225,7 @@ def test_a_job_reports_what_came_back(world, tmp_path, monkeypatch, capsys):
 def test_a_wrong_option_ends_the_job_with_an_error(world, tmp_path, monkeypatch, words, code):
     world.job.part((b"ABORT\n", None)).finding("target-died-sigabrt", 1)
     status, out, beats = run_job(world, tmp_path, monkeypatch, crash_on("ABORT"), *words)
-    report = json.loads((out / "job-report.json").read_bytes())
+    report = jobs.report(out / "job-report.json")
     assert (status, report["status"], report["error_code"], beats[-1]["state"]) == (1, "error", code, "error")
     assert not (out / "results/protocol-fuzzing/normalized/protocol-fuzzing.sarif").exists()
 
@@ -1232,7 +1257,7 @@ def test_a_target_that_starts_no_more_keeps_the_verdicts_until_then(world, tmp_p
     monkeypatch.setattr(Client, "start", _start)
     code, out, beats = run_job(world, tmp_path, monkeypatch, crash_on("ABORT"))
     base = out / "results/protocol-fuzzing"
-    result, report = (json.loads(path.read_bytes()) for path in (base / "normalized/protocol-replay.json", out / "job-report.json"))
+    result, report = json.loads((base / "normalized/protocol-replay.json").read_bytes()), jobs.report(out / "job-report.json")
     assert (code, report["error_code"], beats[-1]["state"]) == (1, "TARGET_START_FAILED", "error")
     assert [(item["verdict"], item["of"]) for item in result["results"]] == [("reproduced", 3), ("not_run", 1)]
     assert "may do this by itself" in result["results"][1]["reason"]
@@ -1245,7 +1270,7 @@ def test_a_malformed_finding_is_an_error_with_a_report(world, tmp_path, monkeypa
     world.job.part((b"A\n", None)).finding("target-exited", 1)
     world.job.findings[0].update(change)
     code, out, _ = run_job(world, tmp_path, monkeypatch, lambda server, line: None)
-    assert code == 1 and json.loads((out / "job-report.json").read_bytes())["error_code"] == "REPLAY_SOURCE_INVALID"
+    assert code == 1 and jobs.report(out / "job-report.json")["error_code"] == "REPLAY_SOURCE_INVALID"
 
 
 def test_a_report_that_is_nested_too_deeply_is_refused(world, tmp_path, monkeypatch):
@@ -1259,7 +1284,7 @@ def test_a_report_that_is_nested_too_deeply_is_refused(world, tmp_path, monkeypa
         return self
     monkeypatch.setattr(Job, "write", _write)
     code, out, _ = run_job(world, tmp_path, monkeypatch, lambda server, line: None)
-    assert code == 1 and json.loads((out / "job-report.json").read_bytes())["error_code"] == "REPLAY_SOURCE_INVALID"
+    assert code == 1 and jobs.report(out / "job-report.json")["error_code"] == "REPLAY_SOURCE_INVALID"
     with pytest.raises(qa_tools.QAToolError, match="nested too deeply"):
         qpt._replay_words(host_args(world.job), [])
 

@@ -6,19 +6,14 @@ which packages it has, how to build the cache, and how to change it.
 
 ## What is in it
 
-`requirements/frontend/package.json` names the packages:
-
-- React, Vite, TypeScript, React Router
-- OpenAPI-generated types and typed fetch
-- React Query and Zod
-- Tailwind, CVA, Radix primitives, lucide
-- command palette, toasts, resizable panes, virtualized lists
-- TanStack Table, React Flow, dagre, Recharts
-- forms, markdown/JSON/code artifact viewers, CSV/YAML helpers
-- Vitest, Testing Library, MSW, ESLint, Prettier
-- Playwright. Its browsers are in the [browser image](../images/frontend-browser.md)
+[Which package to use for what](frontend-choose-packages.md) lists every package with its version, its use and an
+example. `requirements/frontend/package.json` names them, and `package-lock.json` has the exact versions.
 
 The checks install with npm. `pnpm` is in the cache too, but nothing here tests it.
+
+The cache has two sets of versions: those of `package-lock.json`, and those of `package-lock-1.0.json`, the lockfile of
+SPT 1.0. The second set lets an app from 1.0 install without a change. It costs about 5 MB, because most
+packages are the same. It is never updated. It goes when SPT 3 may break things.
 
 ## Build
 
@@ -31,7 +26,9 @@ make frontend-npm-smoke
 
 These four targets default to Docker. For native rootless Podman on Linux,
 run `export FRONTEND_ENGINE=podman` before the commands above. Use the
-default `REGISTRY_CACHE=0` with Podman. The fetcher also recognizes a Docker
+default `REGISTRY_CACHE=0` with Podman. The variable is only for the frontend
+targets and `make frontend-browser`. Every other image is built with Docker, and
+`make build-all` refuses another engine. The fetcher also recognizes a Docker
 compatibility command that reports `Podman Engine` in `docker version`.
 It uses `--userns=keep-id` for Podman and runs the fetch with the caller's
 UID and GID. SELinux relabeling is limited to disposable copies of the
@@ -44,6 +41,7 @@ data-bundles/sources/frontend-npm/node22/
   npm-cache/
   package/package.json
   package/package-lock.json
+  package/package-lock-1.0.json
   frontend-npm-manifest.json
   SHA256SUMS
 ```
@@ -51,13 +49,12 @@ data-bundles/sources/frontend-npm/node22/
 ### Updating the cache
 
 `make frontend-npm-fetch` uses `npm ci` with lifecycle scripts disabled. It
-requires both files in `requirements/frontend/` and mounts copies read-only.
-The fetch and build use the Node 22 stage of
-`images/frontend-node-toolchain/Dockerfile`: Rocky Linux 8.10 with Rocky's
+requires the three files in `requirements/frontend/` and mounts copies read-only.
+The fetch and both frontend images use the image `spt-node`, which Make builds from
+[`Dockerfile.node`](../../images/tools-base/Dockerfile.node): Rocky Linux 8.10 with Rocky's
 own `nodejs` and `npm` packages. To take those packages from your site's
 repository, set `SITE_REPOS` to the folder with the `.repo` files for the
-fetch and for `make frontend-node-toolchain`. A direct build needs
-`--build-context site-repos=DIR`. See
+fetch and for `make frontend-node-toolchain`. See
 [Maintain the images offline](offline-image-maintenance.md).
 It stages a fresh cache and replaces the generated `node22/` directory only
 after the fetch succeeds. Keep personal files outside that directory.
@@ -84,11 +81,16 @@ Review the entire diff, including transitive and major version changes.
 A wildcard permits a major update. Return to the repository root and run the
 build and offline checks before submitting the lockfile.
 
+Then run `python3.12 scripts/package_guides.py --write`. It writes the new versions into the
+[package guide](frontend-choose-packages.md) and names each package that has no line there yet. A new package also goes into one group of `x-spt-package-groups` in
+`package.json`.
+
 Read the actual Node version, lockfile SHA-256 and package count from
-`frontend-npm-manifest.json`. The count includes optional packages for
+`frontend-npm-manifest.json`. It describes the current lockfile only. The count includes optional packages for
 other platforms. Measure the generated directory with `du -sh` on the build host.
 
 `eslint` and `@eslint/js` stay at version 9, because `eslint-plugin-jsx-a11y` needs it.
+`typescript` stays at version 5, because `openapi-typescript` needs it and `typescript-eslint` does not run with 7.
 
 ## Use it without internet
 

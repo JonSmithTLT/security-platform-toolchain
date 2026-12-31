@@ -118,6 +118,7 @@ import java.util.TreeSet;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -245,8 +246,13 @@ public class SptVerboseExport extends HeadlessScript {
     volatile long runWritten;
     // Ghidra 12.2 has this option, and 12.0 does not.
     static final Method MAX_BAD_DATA = maxBadData();
+    // How long each step of the analysis took.
+    Object ranMs;
     // A second copy of the program, in which types can go away. Nobody saves it.
     Program copy;
+    // One more, in which unions have no bit fields. Nothing changes it after that, so all lanes read it at the same time.
+    Program wholeUnions;
+    boolean noWholeUnions;
     final ReentrantLock copyLock = new ReentrantLock();
     // The functions for which Ghidra's own size limits were too low in an earlier run.
     final Set<String> large = new HashSet<>();
@@ -294,7 +300,11 @@ public class SptVerboseExport extends HeadlessScript {
             if (next.equals("save")) {
                 waitForRoom();
             }
-            step(next, new TreeMap<>());
+            Map<String, Object> last = new TreeMap<>();
+            if (ranMs != null) {
+                last.put("ran_ms", ranMs);
+            }
+            step(next, last);
             Files.writeString(status, "analyzed " + cut + "\n", StandardCharsets.UTF_8);
             return;
         }
@@ -312,7 +322,7 @@ public class SptVerboseExport extends HeadlessScript {
     /**
      * What Ghidra's own launcher does without -noanalysis, but with a monitor that can say how far it is, and with a
      * time limit that can be longer than 24 days. Returns "true" if the analysis was cut at that limit, "memory" if it was
-     * cut because Java had almost no memory left, and otherwise "false".
+     * cut because Java had almost no memory left, "stop" if a person stopped it, and otherwise "false".
      */
     String analyzeProgram(Consumer<AutoAnalysisManager> start) throws Exception {
         AutoAnalysisManager manager = AutoAnalysisManager.getAnalysisManager(currentProgram);
@@ -334,6 +344,17 @@ public class SptVerboseExport extends HeadlessScript {
             }, limit, TimeUnit.MILLISECONDS);
         }
         clock.scheduleAtFixedRate(() -> step("analyze", watched.look(functions.get())), 0, every, TimeUnit.MILLISECONDS);
+        // A person who stops the run. A signal would end Java at once, and with it hours of work. So the reader deletes this file,
+        // which works on a full disk too.
+        String going = config.getProperty("going", "");
+        if (!going.isEmpty()) {
+            memory.scheduleWithFixedDelay(() -> {
+                if (!watched.isCancelled() && Files.notExists(Path.of(going))) {
+                    cut.compareAndSet("false", "stop");
+                    watched.cancel();
+                }
+            }, 200, 200, TimeUnit.MILLISECONDS);
+        }
         counter.scheduleWithFixedDelay(() -> functions.set(currentProgram.getFunctionManager().getFunctionCount()),
                 every, every, TimeUnit.MILLISECONDS);
         memory.scheduleWithFixedDelay(() -> {
@@ -354,12 +375,14 @@ public class SptVerboseExport extends HeadlessScript {
             clock.awaitTermination(30, TimeUnit.SECONDS);
             counter.awaitTermination(30, TimeUnit.SECONDS);
         }
+        ranMs = watched.look(0).get("ran_ms");
         // In this order, since a cut is noted before it cancels. One can still arrive now.
         boolean cancelled = watched.isCancelled();
         String why = cut.get();
         switch (why) {
             case "memory" -> println("Analysis cut because Java had almost no memory left");
             case "true" -> println("Analysis cut at its time limit");
+            case "stop" -> println("Analysis cut because the run was stopped");
             default -> {
                 if (cancelled) {
                     throw new IllegalStateException("Ghidra ended its analysis early");
@@ -487,8 +510,40 @@ public class SptVerboseExport extends HeadlessScript {
             seen.put("done", known ? done : null);
             seen.put("total", known ? total : null);
             seen.put("functions", functions > 0 ? functions : null);
+            overall(seen, name);
             return seen;
         }
+
+        /** What Ghidra knows of the whole analysis: the steps that have run, with their time, and the ones that wait. More can
+         * still be added, so this is no share of the whole. Another thread works on both lists, so a look can fail. */
+        void overall(Map<String, Object> seen, String name) {
+            try {
+                Map<String, Object> ran = new TreeMap<>();
+                for (Map.Entry<?, ?> entry : new ArrayList<>(((Map<?, ?>) TIMES.get(manager)).entrySet())) {
+                    ran.put((String) entry.getKey(), entry.getValue());
+                }
+                Set<String> waits = new java.util.TreeSet<>();
+                Object queue = QUEUE.get(manager);
+                synchronized (queue) {
+                    for (Object list : ((Map<?, ?>) TREE.get(queue)).values()) {
+                        for (Object item : (Iterable<?>) list) {
+                            waits.add(((Command<?>) item).getName());
+                        }
+                    }
+                }
+                if (name != null) {
+                    waits.remove(name);
+                }
+                seen.put("ran_ms", ran);
+                seen.put("waiting", new ArrayList<>(waits));
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                // Only for people. The analysis goes on without it.
+            }
+        }
+
+        static final Field TIMES = field(AutoAnalysisManager.class, "cumulativeTasks");
+        static final Field QUEUE = field(AutoAnalysisManager.class, "queue");
+        static final Field TREE = QUEUE == null ? null : field(QUEUE.getType(), "tree");
 
         static final Field ACTIVE = field(AutoAnalysisManager.class, "activeTask");
         static final Field TASK = ACTIVE == null ? null : field(ACTIVE.getType(), "task");
@@ -705,6 +760,9 @@ public class SptVerboseExport extends HeadlessScript {
                 if (copy != null) {
                     copy.release(this);
                 }
+                if (wholeUnions != null) {
+                    wholeUnions.release(this);
+                }
                 copyLock.unlock();
             }
         }
@@ -823,10 +881,18 @@ public class SptVerboseExport extends HeadlessScript {
             return open;
         }
 
+        // For functions that use bit fields of unions. Starting one takes a quarter of a second, and a program can have thousands.
+        DecompInterface ofWholeUnions;
+
         /** The next item gets a new decompiler. The process of this one may hang or be gone. */
         void closeDecompiler() {
-            DecompInterface old = decompiler;
+            close(decompiler);
             decompiler = null;
+            close(ofWholeUnions);
+            ofWholeUnions = null;
+        }
+
+        static void close(DecompInterface old) {
             if (old != null) {
                 try {
                     old.dispose();
@@ -1168,6 +1234,7 @@ public class SptVerboseExport extends HeadlessScript {
         r.put("cyclomatic_complexity", f.isExternal() ? null : complexity(f, monitor));
         r.put("signature", f.getPrototypeString(false, false));
         r.put("signature_source", String.valueOf(f.getSignatureSource()));
+        r.put("name_source", String.valueOf(f.getSymbol().getSource()));
         r.put("calling_convention", f.getCallingConventionName());
         r.put("return_type", type(f.getReturnType()));
         List<Object> ranges = new ArrayList<>();
@@ -1378,19 +1445,32 @@ public class SptVerboseExport extends HeadlessScript {
                         () -> second("larger_limits", stage.lane.decompiler(true), f, stage, monitor));
                 keep(stage, r, best, tried, result.getErrorMessage(), LOST);
             }
+            if (best.c == null && result.getErrorMessage() != null && result.getErrorMessage().contains("may not be a bitfield")) {
+                best = better(best, "whole_union_fields", stage, monitor, tried, () -> withWholeUnionFields(f, stage, monitor));
+                keep(stage, r, best, tried, result.getErrorMessage(), LOST);
+            }
             if (best.c == null && best.high == null) {
                 // The syntax tree makes the reply larger. Without it, a very large function may still have its C.
                 best = better(best, null, stage, monitor, tried, () -> {
                     DecompInterface plain = stage.lane.decompiler(stage.lane.forLarge);
                     plain.toggleSyntaxTree(false);
                     try {
-                        return second(tried.isEmpty() ? null : "larger_limits", plain, f, stage, monitor);
+                        return second(tried.contains("larger_limits") ? "larger_limits" : null, plain, f, stage, monitor);
                     } finally {
                         plain.toggleSyntaxTree(true);
                     }
                 });
                 keep(stage, r, best, tried, result.getErrorMessage(), LOST);
             }
+            Map<Address, SptSwitchDecompiler.Known> known = SptSwitchDecompiler.known(f);
+            List<String> unproved = SptSwitchDecompiler.unproved(f, known);
+            if (!unproved.isEmpty()) {
+                r.put(UNPROVED, unproved);
+            }
+            sayWrong(r, f, known, best);
+            keep(stage, r, best, tried, result.getErrorMessage(), LOST);
+            best = switches(f, known, best, stage, monitor, tried);
+            sayWrong(r, f, known, best);
             if (best.c == null) {
                 best = better(best, "no_types", stage, monitor, tried, () -> withoutTypes(f, stage, monitor));
             } else if (best.high != null) {
@@ -1403,6 +1483,7 @@ public class SptVerboseExport extends HeadlessScript {
                     uses = best == whole ? uses : null;
                 }
             }
+            sayWrong(r, f, known, best);
             stage.name = "memory";
             if (uses == null) {
                 keep(stage, r, best, tried, result.getErrorMessage(), LOST);
@@ -1414,6 +1495,48 @@ public class SptVerboseExport extends HeadlessScript {
             return;
         }
         r.put("decompiled", decompiled);
+    }
+
+    // What the decompilers are told about the switches of a function, by its start.
+    final Map<String, Map<Address, List<Address>>> told = new ConcurrentHashMap<>();
+
+    /** The C of a function with all of its proved switches, for which the decompiler is told about them if it has to be. */
+    Second switches(Function f, Map<Address, SptSwitchDecompiler.Known> known, Second first, Stage stage, TaskMonitor monitor, List<Object> tried)
+            throws CancelledException, InterruptedException {
+        List<String> wrong = SptSwitchDecompiler.wrong(f, known, first.c, first.high);
+        if (wrong.isEmpty()) {
+            return first;
+        }
+        String key = SptSwitchDecompiler.key(f);
+        told.put(key, SptSwitchDecompiler.tables(f, known, first.high));
+        Second next = better(first, null, stage, monitor, tried, () -> second(first.way, stage.lane.decompiler(stage.lane.forLarge), f, stage, monitor),
+                other -> {
+                    if (SptSwitchDecompiler.spoiled(first.c, other.c)) {
+                        return false;
+                    }
+                    // A case with a wrong number shows its code at least.
+                    int less = SptSwitchDecompiler.amiss(known, first.high) - SptSwitchDecompiler.amiss(known, other.high);
+                    return first.c == null || less > 0
+                            || less == 0 && SptSwitchDecompiler.wrong(f, known, other.c, other.high).size() < wrong.size();
+                });
+        if (next == first) {
+            told.remove(key);
+        }
+        return next;
+    }
+
+    // Move to "decompiled" with the rest of what is said about the C.
+    static final String WRONG = "wrong_switches", UNPROVED = "unproved_switches";
+
+    /** Say in the record which switches the C does not have right. */
+    static void sayWrong(Map<String, Object> r, Function f, Map<Address, SptSwitchDecompiler.Known> known, Second best)
+            throws CancelledException {
+        List<String> wrong = best.c == null ? List.of() : SptSwitchDecompiler.wrong(f, known, best.c, best.high);
+        if (wrong.isEmpty()) {
+            r.remove(WRONG);
+        } else {
+            r.put(WRONG, wrong);
+        }
     }
 
     /** Keep the record as it is now, for when the time of the item ends during what follows. */
@@ -1446,6 +1569,12 @@ public class SptVerboseExport extends HeadlessScript {
     void finish(Map<String, Object> r, Second best, List<Object> tried, String message, boolean late, boolean outOfMemory,
             Map<String, Object> uses) {
         Map<String, Object> decompiled = new TreeMap<>();
+        for (String about : List.of(WRONG, UNPROVED)) {
+            Object switches = r.remove(about);
+            if (switches != null) {
+                decompiled.put(about, switches);
+            }
+        }
         if (!tried.isEmpty()) {
             decompiled.put("tried", new ArrayList<>(tried));
             decompiled.put("way", best.way);
@@ -1479,6 +1608,16 @@ public class SptVerboseExport extends HeadlessScript {
      */
     Second better(Second first, String way, Stage stage, TaskMonitor monitor, List<Object> tried, Callable<Second> next)
             throws CancelledException, InterruptedException {
+        return better(first, way, stage, monitor, tried, next,
+                other -> first.c == null || other.high != null && said(other.high) > said(first.high));
+    }
+
+    interface Better {
+        boolean test(Second other) throws CancelledException;
+    }
+
+    Second better(Second first, String way, Stage stage, TaskMonitor monitor, List<Object> tried, Callable<Second> next, Better more)
+            throws CancelledException, InterruptedException {
         if (secondsLeft(stage) < 1) {
             stage.late = true;
             return first;
@@ -1489,9 +1628,7 @@ public class SptVerboseExport extends HeadlessScript {
         try {
             Second other = next.call();
             check(monitor);
-            boolean more = other != null && other.c != null
-                    && (first.c == null || other.high != null && said(other.high) > said(first.high));
-            return more ? other : first;
+            return other != null && other.c != null && more.test(other) ? other : first;
         } catch (CancelledException | InterruptedException stopped) {
             throw stopped;
         } catch (Exception | OutOfMemoryError fault) {
@@ -1634,7 +1771,7 @@ public class SptVerboseExport extends HeadlessScript {
                 stage.late = true;
                 return null;
             }
-            Function same = copy.getFunctionManager().getFunctionAt(inCopy(f.getEntryPoint()));
+            Function same = copy.getFunctionManager().getFunctionAt(in(copy, f.getEntryPoint()));
             if (same == null) {
                 return null;
             }
@@ -1663,8 +1800,105 @@ public class SptVerboseExport extends HeadlessScript {
         }
     }
 
-    Address inCopy(Address address) {
-        return copy.getAddressFactory().getAddress(address.toString(true));
+    /**
+     * Ghidra tells its decompiler that a bit field of a union is a type of its own, and then can't read a pointer to one. So
+     * no function that takes the address of such a field, or reads it by a pointer, gets a result. Whole numbers of the same
+     * size and sign give the same C, but it can name another field of the union that has the same place.
+     */
+    Second withWholeUnionFields(Function f, Stage stage, TaskMonitor monitor) throws Exception {
+        if (!copyLock.tryLock(secondsLeft(stage), TimeUnit.SECONDS)) {
+            stage.late = true;
+            return null;
+        }
+        try {
+            if (wholeUnions == null && !noWholeUnions) {
+                try {
+                    wholeUnions = openWholeUnions();
+                } catch (IllegalStateException fault) {
+                    // It would be the same for the next function. Too little memory for a moment would not.
+                    noWholeUnions = true;
+                    throw fault;
+                }
+            }
+        } finally {
+            copyLock.unlock();
+        }
+        if (wholeUnions == null) {
+            return null;
+        }
+        if (secondsLeft(stage) < 1) {
+            stage.late = true;
+            return null;
+        }
+        Function same = wholeUnions.getFunctionManager().getFunctionAt(in(wholeUnions, f.getEntryPoint()));
+        if (same == null) {
+            return null;
+        }
+        if (!stage.lane.forLarge && f.getBody().getNumAddresses() * Ahead.MB_PER_KIB / 1024 <= Ahead.KEPT_MB / 2) {
+            // What it keeps after a function of this size is little, so it can stay open beside the lane's own one.
+            if (stage.lane.ofWholeUnions == null) {
+                stage.lane.ofWholeUnions = openDecompiler(wholeUnions, false, false);
+            }
+            return second("whole_union_fields", stage.lane.ofWholeUnions, same, stage, monitor);
+        }
+        DecompInterface decompiler = another(stage, wholeUnions, false);
+        try {
+            return second("whole_union_fields", decompiler, same, stage, monitor);
+        } finally {
+            decompiler.dispose();
+        }
+    }
+
+    Program openWholeUnions() throws Exception {
+        // Not with the monitor of the item, as for the other copy.
+        Program opened = openCopy(TaskMonitor.DUMMY);
+        int change = opened.startTransaction("unions");
+        boolean done = false;
+        try {
+            List<Union> unions = new ArrayList<>();
+            for (Iterator<DataType> all = opened.getDataTypeManager().getAllDataTypes(); all.hasNext();) {
+                if (all.next() instanceof Union union && Arrays.stream(union.getDefinedComponents()).anyMatch(DataTypeComponent::isBitFieldComponent)) {
+                    unions.add(union);
+                }
+            }
+            unions.forEach(SptVerboseExport::wholeFields);
+            done = true;
+            return opened;
+        } finally {
+            opened.endTransaction(change, done);
+            if (!done) {
+                opened.release(this);
+            }
+        }
+    }
+
+    static void wholeFields(Union union) {
+        int size = union.getLength();
+        int alignment = union.getAlignment();
+        // A smaller union, or one with another alignment, would move the fields of the structs around it.
+        union.setExplicitMinimumAlignment(alignment);
+        for (DataTypeComponent c : union.getDefinedComponents()) {
+            if (c.isBitFieldComponent()) {
+                int at = c.getOrdinal();
+                DataType whole = c.getDataType() instanceof BitFieldDataType field
+                        && field.getPrimitiveBaseDataType() instanceof AbstractIntegerDataType number && number.isSigned()
+                        ? AbstractIntegerDataType.getSignedDataType(c.getLength(), union.getDataTypeManager())
+                        : AbstractIntegerDataType.getUnsignedDataType(c.getLength(), union.getDataTypeManager());
+                String name = c.getFieldName();
+                union.delete(at);
+                union.insert(at, whole, -1, name, null);
+            }
+        }
+        if (union.getLength() < size) {
+            union.add(Undefined.getUndefinedDataType(size));
+        }
+        if (union.getLength() != size || union.getAlignment() != alignment) {
+            throw new IllegalStateException("the union " + union.getPathName() + " would get another size");
+        }
+    }
+
+    static Address in(Program program, Address address) {
+        return program.getAddressFactory().getAddress(address.toString(true));
     }
 
     /** The saved program once more, with the functions that SptFindFunctions.java added to the first one. */
@@ -2790,6 +3024,10 @@ public class SptVerboseExport extends HeadlessScript {
 
     /** Return what a function does with memory. A fault in this part does not lose the rest of the record. */
     Map<String, Object> memory(HighFunction high, TaskMonitor monitor) throws CancelledException {
+        if (!high.getPcodeOps().hasNext()) {
+            // The try without the syntax tree still has an object for it, with nothing inside.
+            return Map.of("status", "no_syntax_tree", "accesses", List.of(), "addresses", List.of());
+        }
         try {
             return new Memory(high, monitor).record();
         } catch (RuntimeException fault) {
@@ -2797,6 +3035,11 @@ public class SptVerboseExport extends HeadlessScript {
             return Map.of("status", "error", "accesses", List.of(), "addresses", List.of());
         }
     }
+
+    // As in elf_symbols.py, without the sections that only the loader reads.
+    private static final String CONSTANTS = "\\.(rodata1?(\\..+)?|eh_frame(_hdr)?|gcc_except_table(\\..+)?)";
+    /** The blocks that can be executed, by their start, and whether they are sections of constants without code. */
+    private final Map<Address, Boolean> noCode = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Every read and write through a base that is not the function's own frame, and every address handed on. */
     final class Memory {
@@ -2996,7 +3239,12 @@ public class SptVerboseExport extends HeadlessScript {
                     local(op, in, "read");
                 } else {
                     Place place = Place.at("global", null, in.getOffset());
-                    access(op, place, in.getSize(), "read", true, null, used(op, in, new Spot(List.of(place), null, op, in), 0));
+                    // The decompiler adds reads whose value only goes back to where it is, as it adds such writes.
+                    Boolean certain = returns(op, in) ? instructed(in, false) : Boolean.TRUE;
+                    if (certain != null) {
+                        access(op, place, in.getSize(), "read", certain, null,
+                                used(op, in, new Spot(List.of(place), null, op, in), 0));
+                    }
                 }
             }
             if (!joins && out != null && out.getAddress().isStackAddress() && out.getSize() == pointerSize
@@ -3049,10 +3297,10 @@ public class SptVerboseExport extends HeadlessScript {
         }
 
         /**
-         * Whether an instruction of this function writes to this part of a global: true, false if the function only
-         * has an address in the global, through which it can write, and null if it has neither.
+         * Whether an instruction of this function writes to this part of a global, or reads it: true, false if the
+         * function only has an address in the global, through which it can do that, and null if it has neither.
          */
-        Boolean stored(Varnode to) {
+        Boolean instructed(Varnode to, boolean write) {
             Address first = to.getAddress(), last = first.add(to.getSize() - 1);
             Data around = currentProgram.getListing().getDefinedDataContaining(first);
             boolean held = false, typed = around != null && !Undefined.isUndefined(around.getDataType());
@@ -3062,12 +3310,12 @@ public class SptVerboseExport extends HeadlessScript {
                         && (around == null || !around.contains(place))) {
                     continue;
                 }
-                if (ref.getReferenceType().isWrite()) {
+                if (write ? ref.getReferenceType().isWrite() : ref.getReferenceType().isRead()) {
                     if (place.compareTo(last) <= 0 && (place.compareTo(first) >= 0
-                            || first.subtract(place) < WIDEST && reaches(ref.getFromAddress(), first))) {
+                            || first.subtract(place) < WIDEST && reaches(ref.getFromAddress(), first, write))) {
                         return true;
                     }
-                } else if (!ref.getReferenceType().isRead()) {
+                } else if (!ref.getReferenceType().isRead() && !ref.getReferenceType().isWrite()) {
                     // Without a type, an address a little below can be the start of the struct.
                     held |= around != null && around.contains(place) || place.compareTo(last) <= 0
                             && (place.compareTo(first) >= 0 || !typed && first.subtract(place) < NEAR);
@@ -3092,10 +3340,24 @@ public class SptVerboseExport extends HeadlessScript {
             return referred;
         }
 
-        /** True if a wide store that starts before this address reaches it. */
-        boolean reaches(Address from, Address to) {
+        /** True if a wide store, or a wide load, that starts before this address reaches it. */
+        boolean reaches(Address from, Address to, boolean write) {
             Instruction one = currentProgram.getListing().getInstructionContaining(from);
             for (PcodeOp op : one == null ? new PcodeOp[0] : one.getPcode()) {
+                if (!write) {
+                    for (Varnode in : op.getInputs()) {
+                        if (in.getAddress().getAddressSpace().equals(to.getAddressSpace()) && in.contains(to)) {
+                            return true;
+                        }
+                    }
+                    if (op.getOpcode() == PcodeOp.LOAD && op.getInput(1).isConstant()) {
+                        long at = to.getOffset() - op.getInput(1).getOffset();
+                        if (at >= 0 && at < op.getOutput().getSize()) {
+                            return true;
+                        }
+                    }
+                    continue;
+                }
                 Varnode out = op.getOutput();
                 if (out != null && out.getAddress().getAddressSpace().equals(to.getAddressSpace()) && out.contains(to)) {
                     return true;
@@ -3141,6 +3403,35 @@ public class SptVerboseExport extends HeadlessScript {
             return false;
         }
 
+        /** True if all that this operation does with the value of a global is to give it back to the global, the other side of changes(). */
+        boolean returns(PcodeOp by, Varnode from) throws CancelledException {
+            Set<Varnode> seen = new HashSet<>();
+            java.util.ArrayDeque<PcodeOp> queue = new java.util.ArrayDeque<>(List.of(by));
+            boolean back = false;
+            while (!queue.isEmpty()) {
+                PcodeOp op = queue.remove();
+                if (++steps % 256 == 0) {
+                    check(monitor);
+                }
+                int code = op.getOpcode();
+                Varnode out = op.getOutput();
+                boolean kept = code == PcodeOp.INDIRECT && !out.getAddress().isStackAddress();
+                if (code != PcodeOp.COPY && code != PcodeOp.CAST && code != PcodeOp.MULTIEQUAL && !kept) {
+                    return false;
+                }
+                if (global(out)) {
+                    if (!out.getAddress().equals(from.getAddress()) || out.getSize() != from.getSize()) {
+                        return false;
+                    }
+                    // What is done with the global from here on is a read of its own.
+                    back = true;
+                } else if (seen.add(out)) {
+                    out.getDescendants().forEachRemaining(queue::add);
+                }
+            }
+            return back;
+        }
+
         /** True if one part of the program's memory, or of the function's frame, is inside of another. */
         boolean within(Varnode part, Varnode whole) {
             return (global(part) && global(whole) || part != null && whole != null
@@ -3155,7 +3446,7 @@ public class SptVerboseExport extends HeadlessScript {
 
         void write(PcodeOp op, Varnode to, Varnode value) throws CancelledException {
             // A copy that comes back is no write, unless the program does it, as in old = g; f(); g = old;
-            Boolean certain = value == to || changes(value, to) ? Boolean.TRUE : stored(to);
+            Boolean certain = value == to || changes(value, to) ? Boolean.TRUE : instructed(to, true);
             if (certain == null) {
                 return;
             }
@@ -3729,10 +4020,29 @@ public class SptVerboseExport extends HeadlessScript {
             try {
                 MemoryBlock block = currentProgram.getMemory().getBlock(
                         currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(number));
-                return number != 0 && block != null && block.isLoaded() && !block.isExecute();
+                return number != 0 && block != null && block.isLoaded() && (!block.isExecute()
+                        // The first addresses are also plain numbers, and those of a kernel are below 0 here.
+                        || (number < 0 || number >= LEAST_ADDRESS)
+                                && (noCode(block) || amongCode(block.getStart().getNewAddress(number))));
             } catch (ghidra.program.model.address.AddressOutOfBoundsException outside) {
                 return false;
             }
+        }
+
+        /** True for a section of constants in which Ghidra found no code. The linker of Rocky 8 puts constants into the
+         * segment of the code, so the block of .rodata says that it can be executed. */
+        boolean noCode(MemoryBlock block) {
+            return noCode.computeIfAbsent(block.getStart(), start -> block.getName().matches(CONSTANTS)
+                    && !currentProgram.getListing().getInstructions(
+                            new ghidra.program.model.address.AddressSet(start, block.getEnd()), true).hasNext());
+        }
+
+        /** True if a block with code has data here, as in firmware. A plain number can fall into some data too, so a place
+         * inside of it only counts if Ghidra knows a use of it. */
+        boolean amongCode(Address place) {
+            Data data = currentProgram.getListing().getDefinedDataContaining(place);
+            return data != null
+                    && (data.getMinAddress().equals(place) || currentProgram.getReferenceManager().hasReferencesTo(place));
         }
 
         /** True if the program's data starts soon after this address. */
@@ -4465,7 +4775,8 @@ public class SptVerboseExport extends HeadlessScript {
     }
 
     DecompInterface openDecompiler(Program program, boolean forLarge, boolean keepUnreachable) {
-        DecompInterface decompiler = new DecompInterface();
+        // Most programs of other processors, and those of a server, have no proved switches.
+        DecompInterface decompiler = SptSwitchProof.tables(program) == null ? new DecompInterface() : new SptSwitchDecompiler(told);
         DecompileOptions options = new DecompileOptions();
         options.grabFromProgram(program);
         if (MAX_BAD_DATA != null) {

@@ -1,0 +1,314 @@
+[
+ {
+  "id": "counter-name",
+  "arguments": {
+   "query": "g_msgs_dropped"
+  },
+  "right": [
+   "g_msgs_dropped"
+  ],
+  "links": [
+   "src/sys_tree.c:44",
+   "broker-notes.md:5"
+  ],
+  "open": true
+ },
+ {
+  "id": "function-name",
+  "arguments": {
+   "query": "db__message_insert"
+  },
+  "right": [
+   "db__message_insert"
+  ],
+  "links": [
+   "src/database.c:",
+   "broker-notes.md:6"
+  ],
+  "open": true
+ },
+ {
+  "id": "function-name-in-program",
+  "fields": ["decompiled.c", "callers", "disassembly"],
+  "fields_of_others": ["members"],
+  "arguments": {
+   "query": "db__message_insert",
+   "collection": "mosquitto@379f749c5380"
+  },
+  "right": [
+   "function db__message_insert 0040e830"
+  ],
+  "links": [
+   "src/database.c:"
+  ],
+  "open": true
+ },
+ {
+  "id": "function-name-part",
+  "arguments": {
+   "query": "message_insert"
+  },
+  "right": [
+   "db__message_insert"
+  ]
+ },
+ {
+  "id": "words-of-a-name",
+  "arguments": {
+   "query": "retain store"
+  },
+  "limit": 20
+ },
+ {
+  "id": "prefix",
+  "arguments": {
+   "query": "persist__chunk*"
+  },
+  "limit": 20
+ },
+ {
+  "id": "message-in-program",
+  "arguments": {
+   "query": "\"denied: max_connections exceeded\"",
+   "collection": "mosquitto@379f749c5380"
+  },
+  "open": true
+ },
+ {
+  "id": "message-in-stripped",
+  "arguments": {
+   "query": "\"denied: max_connections exceeded\"",
+   "collection": "mosquitto-stripped@4f988a87e23b"
+  },
+  "open": true
+ },
+ {
+  "id": "message-everywhere",
+  "arguments": {
+   "query": "\"denied: max_connections exceeded\""
+  },
+  "limit": 20
+ },
+ {
+  "id": "no-such-message",
+  "arguments": {
+   "query": "\"the reactor has melted\""
+  }
+ },
+ {
+  "id": "number",
+  "arguments": {
+   "query": "0x10000000"
+  },
+  "limit": 20
+ },
+ {
+  "id": "address",
+  "arguments": {
+   "query": "0x0040e840",
+   "collection": "mosquitto@379f749c5380"
+  },
+  "right": [
+   "db__message_insert 0040e830"
+  ],
+  "open": true
+ },
+ {
+  "id": "address-stripped",
+  "arguments": {
+   "query": "0x0040e840",
+   "collection": "mosquitto-stripped@4f988a87e23b"
+  },
+  "right": [
+   "0040e830"
+  ],
+  "open": true
+ },
+ {
+  "id": "struct",
+  "arguments": {
+   "query": "mosquitto_msg_store"
+  },
+  "limit": 20
+ },
+ {
+  "id": "struct-in-program",
+  "fields": ["members", "size"],
+  "fields_of_others": ["callers"],
+  "arguments": {
+   "query": "mosquitto_msg_store",
+   "kind": "data_type",
+   "collection": "mosquitto@379f749c5380"
+  },
+  "right": [
+   "mosquitto_msg_store"
+  ],
+  "open": true
+ },
+ {
+  "id": "macro",
+  "arguments": {
+   "query": "G_MSGS_DROPPED_INC",
+   "kind": "source_macro"
+  },
+  "right": [
+   "G_MSGS_DROPPED_INC"
+  ]
+ },
+ {
+  "id": "document",
+  "arguments": {
+   "query": "dropped messages",
+   "collection": "documents/"
+  },
+  "right": [
+   "broker-notes.md"
+  ],
+  "open": true
+ },
+ {
+  "id": "document-error",
+  "arguments": {
+   "query": "packet too large",
+   "collection": "documents/"
+  },
+  "right": [
+   "errors.csv"
+  ]
+ },
+ {
+  "id": "counter-in-dump",
+  "arguments": {
+   "query": "publish/messages/dropped"
+  },
+  "limit": 20
+ },
+ {
+  "id": "large-project-function",
+  "arguments": {
+   "query": "evictionTimeProc",
+   "collection": "redis"
+  },
+  "right": [
+   "evictionTimeProc"
+  ],
+  "open": true
+ },
+ {
+  "id": "large-project-words",
+  "arguments": {
+   "query": "active expire cycle",
+   "collection": "redis"
+  },
+  "limit": 20
+ },
+ {
+  "id": "some-words",
+  "arguments": {
+   "query": "retain gibberishword"
+  },
+  "limit": 10
+ },
+ {
+  "id": "word-in-files-that-are-not-read",
+  "since": "2.0",
+  "arguments": {
+   "query": "QuietUninstallString"
+  },
+  "beside": [
+   "mosquitto/installer/mosquitto.nsi",
+   "mosquitto/installer/mosquitto64.nsi"
+  ]
+ },
+ {
+  "id": "records-that-lack-one-word",
+  "since": "2.0",
+  "arguments": {
+   "query": "refused denied max_connections"
+  },
+  "right": [
+   "broker-notes.md:12"
+  ],
+  "beside": [
+   "\"word\":\"refused\""
+  ]
+ },
+ {
+  "id": "edits-are-found",
+  "since": "2.0",
+  "small": true,
+  "arguments": {
+   "query": "report",
+   "collection": "branch-and-edits",
+   "kind": "source_function"
+  },
+  "among": 10,
+  "right": [
+   "draft_report - draft.c:2",
+   "part_report - part.c:2",
+   " report - app.c:2"
+  ],
+  "wrong": [
+   "louder_report"
+  ]
+ },
+ {
+  "id": "branch-is-found",
+  "since": "2.0",
+  "small": true,
+  "arguments": {
+   "query": "report",
+   "collection": "branch-and-edits",
+   "kind": "source_function",
+   "commit": "topic/louder"
+  },
+  "among": 10,
+  "right": [
+   "louder_report - app.c:4",
+   " report - app.c:2"
+  ],
+  "wrong": [
+   "draft_report",
+   "part_report"
+  ]
+ },
+ {
+  "id": "head-without-edits",
+  "since": "2.0",
+  "small": true,
+  "arguments": {
+   "query": "report",
+   "collection": "branch-and-edits",
+   "kind": "source_function",
+   "commit": "HEAD"
+  },
+  "among": 10,
+  "right": [
+   " report - app.c:2"
+  ],
+  "wrong": [
+   "draft_report",
+   "louder_report",
+   "part_report"
+  ]
+ },
+ {
+  "id": "secrets-are-not-found",
+  "since": "2.0",
+  "small": true,
+  "arguments": {
+   "query": "open_word",
+   "collection": "branch-and-edits"
+  },
+  "among": 10,
+  "wrong": [
+   ".env"
+  ],
+  "right": [
+   "draft.c:2"
+  ],
+  "gaps": [
+   "SECRETS_LEFT_OUT"
+  ]
+ }
+]

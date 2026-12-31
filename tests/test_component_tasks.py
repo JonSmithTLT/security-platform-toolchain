@@ -122,8 +122,8 @@ def test_layout_check_is_passive_and_hash_verification_still_gates_selection(tmp
     (parts / "wrong").symlink_to(tmp_path / "other")
     invoke("tasks", media, "--root", state, error="TRUST_REQUIRED")
     invoke("tasks", media, "--root", state, "--sha256", "0" * 64, error="WRONG_CATALOG")
-    invoke("tasks", "--sha256", digest, "--root", state, error="USAGE")
-    invoke("tasks", *incoming, "--root", state, "--apply", digest, error="USAGE")
+    invoke("tasks", "--sha256", digest, "--root", state, error="INVALID_ARGUMENTS")
+    invoke("tasks", *incoming, "--root", state, "--apply", digest, error="INVALID_ARGUMENTS")
     items = invoke("tasks", *incoming, "--root", state)["available"]
     assert {k: i["issue"]["code"] for k, i in items.items() if i["action"] == "blocked"} == {
         "extra": "EXTRA_PART", "link": "UNSAFE_PATH", "missing": "MISSING_PART", "pipe": "UNSAFE_PATH",

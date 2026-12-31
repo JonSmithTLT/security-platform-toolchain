@@ -1,39 +1,22 @@
 # images/tools-base/Dockerfile
-# Rocky Linux 8.10 base for the tool images: Python 3.12, git, jq, curl, tini, the shared scripts and schemas, and
-# the non-root user.
+# The one Rocky Linux 8.10 base of every image here: Python 3.12, git, jq, curl, tini, the shared scripts and schemas,
+# and the non-root user.
 # Build with the repository root as context. Needs BuildKit (Docker 23 or later) or podman build.
 
 # The site's dnf repository files, given with --build-context site-repos=DIR. Empty by default: dnf then uses the
 # repository files of the base. They are mounted only while dnf runs, so they never become part of the image.
 FROM scratch AS site-repos
 
-FROM docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732
+FROM docker.io/library/rockylinux:8.10@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732 AS updated
 
-LABEL org.opencontainers.image.source="https://github.com/JonSmithTLT/security-platform-toolchain" \
-      org.opencontainers.image.description="SPT Rocky Linux 8.10 base for tool images" \
-      org.opencontainers.image.licenses="MIT"
-
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
-
-# The pinned base carries the packages of its release. Upgrade them first, in this layer, so that the image gets
-# Rocky's current fixes and tools-base-rpms.txt lists what is really installed.
-# With site repository files, dnf reads only those, keeps its cache and logs in memory, and checks every signature.
-# An error in listing them stops the build. tools-base-repos.txt names the repositories enabled for dnf, with their
-# URLs but without user names, passwords, queries or fragments. The URL paths stay.
+# The pinned base carries the packages of its release, and spt-packages upgrades them.
 # git-core is git without its Perl commands.
 # alternatives --set keeps python3 on 3.12 when a child image installs a package that needs Rocky's python36.
-RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
-    --mount=type=tmpfs,target=/run/site-dnf \
-    set -- \
-    && found=$(ls -A /run/site-repos) \
-    && if [ -n "$found" ]; then \
-        ls /run/site-repos/*.repo > /dev/null \
-        && set -- --setopt=reposdir=/run/site-repos '--setopt=*.gpgcheck=1' \
-            --setopt=cachedir=/run/site-dnf/cache --setopt=logdir=/run/site-dnf/log; \
-    fi \
-    && dnf -y "$@" --setopt=install_weak_deps=False upgrade \
-    && dnf -y "$@" --setopt=install_weak_deps=False install \
+COPY common/spt-packages.sh /usr/local/bin/spt-packages
+RUN --mount=type=bind,from=site-repos,target=/run/site-repos --mount=type=tmpfs,target=/run/site-dnf \
+    sed -i 's/\r$//' /usr/local/bin/spt-packages \
+    && chmod 0755 /usr/local/bin/spt-packages \
+    && spt-packages install tools-base \
         ca-certificates \
         curl \
         findutils \
@@ -45,22 +28,34 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos \
         shadow-utils \
         tar \
         util-linux \
-    && mkdir -p /opt/spt \
-    && dnf -q "$@" repolist --enabled -v \
-        | awk '$1 == "Repo-id" { id = $3 } $1 ~ /^Repo-(metalink|mirrors|baseurl)$/ && !(id in url) { url[id] = $3 } \
-            END { for (id in url) { u = url[id]; sub(/,$/, "", u); sub(/[?#].*/, "", u); i = index(u, "://"); \
-                if (i) { rest = substr(u, i + 3); sub(/^[^\/]*@/, "", rest); u = substr(u, 1, i + 2) rest } \
-                print id, u } }' \
-        | LC_ALL=C sort > /opt/spt/tools-base-repos.txt \
-    && test -s /opt/spt/tools-base-repos.txt \
-    && dnf clean all \
     && alternatives --set python3 /usr/bin/python3.12 \
     && groupadd --gid 1001 spt \
     && useradd --uid 1001 --gid spt --shell /bin/bash --create-home spt \
-    && rpm -qa > /opt/spt/tools-base-rpms.txt \
-    && LC_ALL=C sort -o /opt/spt/tools-base-rpms.txt /opt/spt/tools-base-rpms.txt \
-    && chmod 0755 /opt/spt \
-    && chmod 0644 /opt/spt/tools-base-rpms.txt /opt/spt/tools-base-repos.txt
+    && sed -i -E 's/^(passwd|group):.*/& spt/' /etc/nsswitch.conf \
+    && test "$(grep -cE '^(passwd|group):.* files.* spt$' /etc/nsswitch.conf)" = 2
+
+# What the last word above names: a name for the user that people run the image with. Only this stage has a compiler.
+FROM updated AS own-name
+COPY images/tools-base/own-name.c /tmp/own-name.c
+RUN --mount=type=bind,from=site-repos,target=/run/site-repos --mount=type=tmpfs,target=/run/site-dnf \
+    spt-packages install own-name gcc \
+    && gcc -O2 -Wall -Wextra -Werror -shared -fPIC -fvisibility=hidden -Wl,-soname,libnss_spt.so.2,-z,relro,-z,now \
+        -o /tmp/libnss_spt.so.2 /tmp/own-name.c \
+    && chmod 0755 /tmp/libnss_spt.so.2
+
+# One layer with the upgraded system. On top of the pinned base, the old copy of each upgraded file would stay in every
+# image, about 150 MB. A layer that all images start with is stored and downloaded once.
+FROM scratch
+COPY --from=updated / /
+COPY --from=own-name /tmp/libnss_spt.so.2 /usr/lib64/libnss_spt.so.2
+
+LABEL org.opencontainers.image.source="https://github.com/JonSmithTLT/security-platform-toolchain" \
+      org.opencontainers.image.description="SPT Rocky Linux 8.10 base image" \
+      org.opencontainers.image.licenses="MIT"
+
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
 # tini is not in Rocky's own repositories. Change the version and its checksum together: the checksum is the
 # tini-static-amd64.sha256sum file of the release. A mismatch stops the build.
@@ -86,6 +81,8 @@ COPY common/logging.sh    /usr/local/lib/spt/logging.sh
 COPY common/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY common/emit-job-report.py /usr/local/bin/emit-job-report
 COPY common/emit-artifact-manifest.py /usr/local/bin/emit-artifact-manifest
+# The form of every SPT answer, which emit-job-report gives to its report.
+COPY --chmod=0644 commands/answer.py commands/job_answers.py /usr/local/lib/spt/
 COPY schemas/             /usr/local/share/spt/schemas/
 
 RUN sed -i 's/\r$//' \
@@ -97,7 +94,7 @@ RUN sed -i 's/\r$//' \
         /usr/local/share/spt/schemas \
     && chmod 0644 /usr/local/lib/spt/logging.sh /usr/local/share/spt/schemas/*.schema.json
 
-VOLUME ["/artifacts"]
+# No VOLUME here: every image that starts from this one would have it too, and cannot take it away.
 WORKDIR /workspace
 
 USER spt

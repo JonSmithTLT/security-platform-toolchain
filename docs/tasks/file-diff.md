@@ -42,7 +42,7 @@ for request in pair local; do
 done
 ```
 
-Check exit zero, the job ID, `status=success`, `mode` and a numeric
+Check exit zero, `status` `ok`, and in `data` the `job.id`, `mode` and a numeric
 `changed_file_count` on each job. The `commits` result should name
 only `release notes.txt` and record both full commit IDs. The
 `working-tree` result should name only `local only.txt`. The text
@@ -78,8 +78,8 @@ cat "$trial/missing/job-report.json" "$trial/missing/logs/diff-impact.log"
 test ! -e "$trial/missing/results/diff-impact/raw/changed-files.txt"
 ```
 
-Expect a nonzero exit, `status=failure`, an error in the tool result
-and no count or raw list. Check local history, file permissions and path
+Expect a nonzero exit, the error `JOB_FAILED` in the job report, `status` `failure` and an error
+in the tool result, and no count or raw list. Check local history, file permissions and path
 encoding. Paths containing a line break cannot fit the text format.
 Select a fresh destination before retrying. A missing job report or a
 report from an earlier run cannot prove a clean tree. This job replaces

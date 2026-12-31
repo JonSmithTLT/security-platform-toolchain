@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of examples/frontend-browser-smoke/run.cjs",
+  "type": "object",
+  "required": [
+    "playwright",
+    "chromium",
+    "releases"
+  ],
+  "properties": {
+    "playwright": {
+      "type": "string",
+      "description": "Its version"
+    },
+    "chromium": {
+      "type": "string",
+      "description": "Its version"
+    },
+    "releases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

@@ -13,8 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from commands import source_git, source_search
+from commands import answer, source_answer, source_git, source_search
 from containers import source_sample as sample
+from tests import answers
 
 
 @pytest.fixture
@@ -31,6 +32,11 @@ def lookup(repo, commit, **changes):
 def error(reply, code):
     assert reply == {"status": "error", "result": None,
                      "error": {"code": code, "message": source_search.MESSAGES[code]}}
+
+
+def told(reply, code):
+    """The same error as the command line gives it."""
+    assert reply == source_answer.searched(source_search._error(code), {})
 
 
 def test_exact_citations_ignore_worktree_index_replace_refs_and_local_config(meter, monkeypatch):
@@ -117,7 +123,7 @@ def test_omissions_are_visible_and_never_followed(meter):
         assert answer["status"] == "empty" and result["records"] == []
         assert result["page"] == dict(offset=0, returned=0, limit=5, total=0, next_offset=None, next_cursor=None)
         assert result["coverage"] == dict(
-            entries=6, searched=1, complete=False, graph="not_used", bytes=24,
+            entries=6, searched=1, complete=False, graph="not_used", bytes=24, links_elsewhere=1,
             skipped=dict(binary=1, non_utf8=1, path_encoding=1, symlink=1, gitlink=1),
             submodules=[dict(path="other/submodule", commit=first, searched=False, reason="unavailable")])
     assert lookup(root, commit, query="one line")["result"]["coverage"]["complete"] is False
@@ -169,7 +175,7 @@ def test_bad_requests_never_launch_git(monkeypatch):
     monkeypatch.setattr(source_git, "grep", lambda *args, **kw: pytest.fail("should reject before reading"))
     for key, values in {
         "commit": ("HEAD", "a" * 7, "A" * 40, "--help", None),
-        "repository": ("", "a/b", "x" * 65),
+        "repository": ("", "a//b", "a/../b", "/a", "a/", "a/.b", "a/b/c/d/e", "x" * 65, "a/" + "x" * 65),
         "limit": (0, 21, True, 1.0, "2"),
         "path": ("", "../src", "a/./b", "a//b", "/src", "src/", "a\0", "a" * 1025),
         "query": ("", "a\nb", "a\rb", "x\0", "β" * 129, "\udcff", [], ("a",), ["a", "a"], ["a", ""],
@@ -182,7 +188,7 @@ def test_bad_requests_never_launch_git(monkeypatch):
         for value, mode in itertools.product(values, source_search.MODES):
             request = dict(repo="unused", repository="test", commit="0" * 40, query="word", mode=mode)
             request[key] = value
-            error(source_search.search_source(**request), "INVALID_CURSOR" if key == "cursor" else "INVALID_REQUEST")
+            error(source_search.search_source(**request), "INVALID_CURSOR" if key == "cursor" else "INVALID_ARGUMENTS")
 
 
 def limit(monkeypatch, **changes):
@@ -281,7 +287,7 @@ def test_a_search_that_runs_out_of_time_gives_what_it_has_and_names_the_rest(wid
     assert coverage["bytes"] == sum(path.stat().st_size for path in root.glob("[abc]/*.txt") if path.stem >= "30")
     assert "Only from b/30.txt on." in source_search.plain_search(root, commit, "x", repository="wide", start="b/30.txt")[1]
     error(lookup(root, commit, query="needle", mode=mode, start="b/99.txt"), "PATH_NOT_FOUND")
-    error(lookup(root, commit, query="needle", mode=mode, start="../b"), "INVALID_REQUEST")
+    error(lookup(root, commit, query="needle", mode=mode, start="../b"), "INVALID_ARGUMENTS")
     monkeypatch.setattr(source_git, "read", lambda part, deadline: source_git.check(False, "SEARCH_TIMEOUT"))
     error(lookup(root, commit, query="needle", mode=mode), "SEARCH_TIMEOUT")
     monkeypatch.setattr(source_git, "read", lambda part, deadline: source_git.check(False))
@@ -311,7 +317,7 @@ def test_transferred_cli_matches_python_and_rejects_invalid_selection(meter, tmp
     root, first, _ = meter
     folder = tmp_path / "delivery"
     (folder / "commands").mkdir(parents=True)
-    for module in (source_search, source_git):
+    for module in (source_search, source_git, source_answer, answer):
         shutil.copyfile(module.__file__, folder / "commands" / Path(module.__file__).name)
 
     def call(*args, expected=0):
@@ -321,26 +327,29 @@ def test_transferred_cli_matches_python_and_rejects_invalid_selection(meter, tmp
             cwd=folder, check=False, env=dict(PATH=os.defpath), capture_output=True, timeout=25,
         )
         assert result.returncode == expected and not result.stderr
-        return json.loads(result.stdout)
+        return answers.check(json.loads(result.stdout))
+
+    def same(reply, **asked):
+        return reply == source_answer.searched(lookup(root, first, **asked), {"repository": "spt-meter", "commit": first, "query": "meter_report", **asked})
 
     args = ("--query", "meter_report", "--limit", "1")
     first_page = call(*args)
-    assert first_page == lookup(root, first, limit=1)
-    cursor = first_page["result"]["page"]["next_cursor"]
-    assert call(*args, "--cursor", cursor) == lookup(root, first, limit=1, cursor=cursor)
+    assert same(first_page, limit=1)
+    cursor = first_page["next"]["cursor"]
+    assert same(call(*args, "--cursor", cursor), limit=1, cursor=cursor)
     assert call("--query=--absent")["status"] == "empty"
-    error(call("--query", expected=1), "INVALID_REQUEST")
-    error(call(*args, "--commit", first, expected=1), "INVALID_REQUEST")
-    error(call(*args, "--cursor", "malformed", expected=1), "INVALID_CURSOR")
+    told(call("--query", expected=1), "INVALID_ARGUMENTS")
+    told(call(*args, "--commit", first, expected=1), "INVALID_ARGUMENTS")
+    told(call(*args, "--cursor", "malformed", expected=1), "INVALID_CURSOR")
     # A repeated --query sends a list. Flags and mode map to the same Python options.
     many = ("--query", "METER_REPORT", "--query=-x", "--mode", "regex", "--ignore-case", "--word")
-    assert call(*many) == lookup(root, first, query=["METER_REPORT", "-x"], mode="regex", ignore_case=True, word=True)
-    assert call(*many)["result"]["page"]["total"] == 2
+    assert same(call(*many), query=["METER_REPORT", "-x"], mode="regex", ignore_case=True, word=True)
+    assert call(*many)["data"]["total"] == 2
     for repeated in ("--word", "--ignore-case", "--mode=regex"):
-        error(call(*many, repeated, expected=1), "INVALID_REQUEST")
-    error(call("--query", "(", "--mode", "regex", expected=1), "INVALID_PATTERN")
-    error(call(*[f"--query=q{n}" for n in range(9)], expected=1), "INVALID_REQUEST")
-    error(call("--query", "x", "--word=yes", expected=1), "INVALID_REQUEST")
+        told(call(*many, repeated, expected=1), "INVALID_ARGUMENTS")
+    told(call("--query", "(", "--mode", "regex", expected=1), "INVALID_PATTERN")
+    told(call(*[f"--query=q{n}" for n in range(9)], expected=1), "INVALID_ARGUMENTS")
+    told(call("--query", "x", "--word=yes", expected=1), "INVALID_ARGUMENTS")
 
 
 # Digests of today's exact literal answers, taken before the other modes were added.
@@ -770,7 +779,7 @@ def test_a_pattern_that_exhausts_memory_is_stopped_with_a_stable_code(meter):
         _, status, usage = os.wait4(process.pid, 0)
         process.returncode = os.waitstatus_to_exitcode(status)
         assert process.returncode == 1, pattern
-        error(json.loads(out), "PATTERN_TOO_COMPLEX")
+        told(json.loads(out), "PATTERN_TOO_COMPLEX")
         # Without the limit Git used most of the host's memory. Here it stays under the cap.
         assert usage.ru_maxrss * 1024 < source_git.MAX_MEMORY + 256 * 1024 * 1024, pattern
 

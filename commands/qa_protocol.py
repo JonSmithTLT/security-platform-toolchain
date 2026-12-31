@@ -35,6 +35,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import job_answers  # noqa: E402
+import job_folder  # noqa: E402
 import qa_protocol_findings  # noqa: E402
 import qa_protocol_hangs  # noqa: E402
 import qa_protocol_memory  # noqa: E402
@@ -1307,7 +1309,7 @@ def _session_child_command(
 
 def parser_and_settings() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]:
     """The parser, and the settings of run and of replay, which spt.toml can have too."""
-    parser = argparse.ArgumentParser(
+    parser = job_answers.Parser(
         prog="qa_protocol.py",
         description="SPT Rocky Linux 8 protocol QA runtime (Boofuzz + Scapy).",
         allow_abbrev=False,
@@ -1427,9 +1429,7 @@ def _workspace(args: argparse.Namespace) -> Path:
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser, sections = parser_and_settings()
     args = spt_settings.parse(parser, argv, {"run": sections["run"]}, folder=_workspace)
-    args.job_id = os.environ.get("JOB_ID", "").strip()
-    if args.command in ("run", "replay") and not args.job_id:
-        parser.error("set JOB_ID to a unique job identifier")
+    args.job_id = job_folder.job_id()
     return args
 
 
@@ -1667,12 +1667,13 @@ def _report_after_an_error(
     state_ended: bool, last_end: dict[str, Any] | None = None,
 ) -> None:
     """Report and save what the session of a job found before the error: from its summary, else its records or DB."""
-    counts, reasons = None, []
+    counts, reasons, fault = None, [], False
     try:
         if not summary_data:
             raise ValueError("not written")
         counts = _summary_counts(summary_data, index_start)
-    except (AttributeError, TypeError, ValueError) as exc:
+    except Exception as exc:  # noqa: BLE001 - whatever it is, there can be another way to the counts
+        fault = not isinstance(exc, (AttributeError, TypeError, ValueError))
         reasons.append(f"{SUMMARY_NAME}: {exc}")
         try:
             counts = _counts_without_summary(state, db_path=db_path, index_start=index_start, protocol=args.protocol,
@@ -1681,11 +1682,15 @@ def _report_after_an_error(
                 # There is a summary, so the session did run: finding no case elsewhere proves nothing.
                 counts = None
                 raise ValueError(f"no case in the records or {DB_NAME}")
-        except (ValueError, OSError) as error:
+        except Exception as error:  # noqa: BLE001
+            fault = fault or not isinstance(error, (ValueError, OSError))
             reasons.append(str(error))
     if counts is not None:
         qa_protocol_watch.count_last_end(counts, state, args.protocol, summary_data.get("target_seen"), last_end)
-    _close_state_after_an_error(report, state, counts, known, state_ended)
+    # After a fault in this code nobody knows what the session found. The state stays open, so the next job says that and
+    # reports it. Closed without counts, a new campaign would be thrown away as one in which nothing happened.
+    if counts is not None or not fault or state_ended:
+        _close_state_after_an_error(report, state, counts, known, state_ended)
     if counts is None:
         report["message"] += f"; failures found before this error could not be read ({'; '.join(reasons)})"
         return
@@ -1721,9 +1726,8 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
     workspace = (
         args.workspace if args.workspace is not None else Path(os.environ.get("WORKSPACE", "/workspace"))
     ).resolve()
-    if not artifacts_dir.is_dir() or any(artifacts_dir.iterdir()):
-        raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
-
+    job_folder.take(artifacts_dir, qa_tools.say, own=(args.heartbeat_file, args.state_dir), reads=job_folder.read_by(args))
+    qa_tools.need_writable(artifacts_dir, args.state_dir)
     logs_dir = artifacts_dir / "logs"
     logs_dir.mkdir(parents=True)
     hb.writer.latest = artifacts_dir / qa_tools.HEARTBEAT_NAME
@@ -1732,6 +1736,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
     boofuzz_out = raw_dir / "boofuzz-results"
     normalized_dir = results_dir / "normalized"
     report_dir = results_dir / "reports"
+    args.began = True
     boofuzz_out.mkdir(parents=True)
     normalized_dir.mkdir(parents=True)
     report_dir.mkdir(parents=True)
@@ -2259,6 +2264,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             # Last, and whole or not at all: a job that ends in an error leaves no SARIF file.
             qa_tools.write_json_atomic(normalized_dir / SARIF_NAME, writer["tool_result_to_sarif"](tool_result))
             report["campaign"] = campaign_record
+            report["gaps"] = job_answers.protocol_gaps(campaign_record, pcap_wanted=args.pcap)
             report["cancelled"] = cancelled
             report["stop_reason"] = stop_reason
             report["target_unreachable"] = target_unreachable
@@ -2299,6 +2305,9 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
             report.update(status="error", exit_code=1, error_code=exc.code, message=str(exc))
         except (ValueError, OSError, sqlite3.Error, json.JSONDecodeError) as exc:
             report.update(status="error", exit_code=1, message=str(exc))
+        except Exception as exc:  # noqa: BLE001 - a fault in this code must not cost the job its report
+            traceback.print_exc(file=log_stream)
+            report.update(status="error", exit_code=1, error_code="INTERNAL_ERROR", message=f"{type(exc).__name__}: {exc}")
         finally:
             if pcap_proc is not None and pcap_proc.poll() is None:
                 pcap_proc.terminate()
@@ -2314,14 +2323,18 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 except subprocess.TimeoutExpired:
                     target_proc.kill()
                     target_proc.wait(timeout=3)
-        if container is not None:
+
+        def _end_target() -> None:
+            nonlocal last_end
             if not container.stopped and container.asked:
                 last_end = container.stop()
             problem = container.copy_evidence(raw_dir / "target")
             report["target_container"] = container.summary()
+            report["gaps"] = [*report.get("gaps", ()), *job_answers.container_gaps(report["target_container"], problem)]
             if problem:
                 report["message"] = f"{report.get('message', '')}; raw/target/ is not complete ({problem})"
-        if report["status"] != "success" and state is not None:
+
+        def _found_before() -> None:
             # The job ends in an error, but its session may have found failures first: report them too.
             if session_started:
                 _report_after_an_error(
@@ -2332,6 +2345,13 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
                 _close_state_after_an_error(report, state, None, known_failures, state_ended)
             note = state.waiting_note()
             report["message"] += f"; {note}" if note else ""
+
+        if container is not None:
+            job_answers.still(report, "the end of the target could not be read", _end_target, log_stream)
+        if report["status"] != "success":
+            (normalized_dir / SARIF_NAME).unlink(missing_ok=True)  # the next job reports these findings
+        if report["status"] != "success" and state is not None:
+            job_answers.still(report, "failures found before this error could not be reported", _found_before, log_stream)
         if report["status"] != "success":
             final_hb = {
                 **final_hb,
@@ -2352,7 +2372,7 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
       tool_result["status"] = report["status"]
       tool_result["stage"] = report["stage"]
       qa_tools.write_json(results_dir / "tool-result.json", tool_result)
-      qa_tools.write_json(artifacts_dir / "job-report.json", report)
+      qa_tools.write_json(artifacts_dir / "job-report.json", job_answers.of(report))
       qa_tools.emit_manifest(artifacts_dir, args.job_id)
       if state is not None and state_ended and report["status"] == "success":
           state.reported()
@@ -2373,7 +2393,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     os.umask(0o077)
     if args.command == "doctor":
-        print(json.dumps(_doctor_info(), indent=2))
+        print(json.dumps(job_answers.answer.found(job_answers.DOCTOR, _doctor_info()), indent=2))
         return 0
     if args.command == "session-child":
         return run_session_child(args)
@@ -2394,6 +2414,7 @@ def main(argv: list[str] | None = None) -> int:
         return qa_protocol_replay.run(args, _JobHeartbeat(args), _sarif_writer) if args.command == "replay" else _run_campaign(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         qa_tools.say(f"qa-protocol: {exc}")
+        job_answers.say_refused(exc, began=getattr(args, "began", False))
         return 1
     finally:
         qa_tools.give_screen()

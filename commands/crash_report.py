@@ -8,7 +8,8 @@ failure and the first functions of the program on the crash stack. It holds no a
 number, so it stays the same when the program is loaded elsewhere, built in another folder or edited above
 the bug. Equal keys are a hint that two crashes may be the same bug. They are never proof.
 
-Any change to a rule or a list below changes keys. It needs a new KEY_VERSION.
+Any change to a rule or a list below changes keys. It needs a new KEY_VERSION. The one exception is POISONED, a kind split
+off from use-after-free: all other keys stayed, and compare_runs() knows its earlier name.
 
     python3 crash_report.py LOG [--binary FILE] [--job-id ID] [--copy FILE] [--exit-code N]    the report as JSON
     python3 crash_report.py --hash JSON                                        the old hashes of such a report
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import re
 import struct
@@ -50,6 +52,9 @@ FIRST_CUT_RE = re.compile(rb"\n\.\.\. \[\d+ bytes left out\] \.\.\.\n")
 MAX_LINE = 64 * 1024
 MAX_EVENTS = 200
 MAX_FRAMES = 256
+# A stack is read as runaway recursion only when this many program frames of a repeating cycle precede
+# any entry frame: a saturated stack, not a few nested calls above main.
+RECURSION_DEPTH = 100
 MAX_STACKS = 512
 KEY_FUNCTIONS = 3
 KEY_CYCLE_FUNCTIONS = 8
@@ -94,6 +99,9 @@ CRASH_SIGNALS = {"SIGSEGV", "SIGABRT", "SIGILL", "SIGFPE", "SIGBUS", "SIGTRAP", 
 # Headings of the stacks inside a report. A stack under any other heading, such as "allocated by thread T0
 # here:" or "Thread T1 created by main thread at:", does not say where the program failed.
 ACCESS_RE = re.compile(r"\s+(?:Previous )?(?:[Aa]tomic )?(?:[Rr]ead|[Ww]rite) of size ")
+# Captures the direction too, and matches the sanitizer's all-caps "WRITE of size"/"READ of size" line
+# (which has no leading indent), without changing what ACCESS_RE labels as an access stack.
+_ACCESS_DIR_RE = re.compile(r"\s*(?:Previous )?(?:atomic )?(write|read) of size ", re.IGNORECASE)
 LOCK_RE = re.compile(r"\s+Mutex \S+ acquired here while holding mutex ")
 LEAK_RE = re.compile(r"Direct leak of ")
 OTHER_RE = re.compile(r"allocated by|freed by|created by|was created|was stored|is located in stack|Indirect leak of")
@@ -112,6 +120,17 @@ SANITIZERS = set(TOOLS.values()) - {"libfuzzer"}
 # A program that asks for a huge amount of memory at once, for example because an input holds a huge length.
 HUGE_ALLOCATION = "huge-allocation"
 
+# Memory that the program itself, or the driver of a fuzz harness, told AddressSanitizer to guard: often the end of the
+# input, and sometimes freed memory of the program's own pool. SPT 1.0 called it use-after-free.
+POISONED = "use-after-poison"
+POISONED_HINT = ("Something in the program marked this memory as not to be used. AFL++'s driver for harnesses does so right behind each "
+                 "input, so this is often an access past the end of the input, in the harness or in the code that it calls. A memory "
+                 "pool can mark its freed memory in the same way")
+PAST_INPUT_HINT = ("The memory is the input that AFL++'s driver for harnesses gave to the harness, so this is an access past the end of the "
+                   "input. The harness may have given the code a wrong size, or the code that it calls goes too far")
+# The function of AFL++'s driver that keeps the input of a replay. (Its name has this spelling.)
+_DRIVER_INPUT = "ExecuteFilesOnyByOne"
+
 # A program that has used up its memory in small pieces also ends at a request, but not because of the size of that one.
 OUT_OF_MEMORY, SMALL_REQUEST = "out-of-memory", 16 << 20
 OUT_OF_MEMORY_RE = re.compile(r"^(?:out of memory: allocator is trying|allocator is terminating the process)")
@@ -123,6 +142,7 @@ KINDS = tuple(
         (r"^call to function ", "function-type"),  # first: the function's name follows
         (r"(?:heap|stack|global)-buffer-(?:over|under)flow|container-overflow|intra-object-overflow", "out-of-bounds"),
         (r"with insufficient space for an object", "out-of-bounds"),
+        (r"use-after-poison", POISONED),
         (r"use-after-", "use-after-free"),
         (r"double-free|attempting free|bad-free|alloc-dealloc-mismatch|new-delete-type-mismatch", "bad-free"),
         (r"Invalid free|Mismatched (?:new/delete|free)", "bad-free"),
@@ -561,6 +581,14 @@ def _program_frames(stack: list[str], kind: str) -> Iterator[Frame]:
             yield frame
 
 
+def program_stack(report: dict[str, Any], event: dict[str, Any]) -> list[Frame]:
+    """The program's own frames of one event of a report, for a reader that wants their files and lines."""
+    stack = report["frames"][event["frame_start"]: event["frame_start"] + event["frame_count"]]
+    # A report can go on with other stacks, such as the one that allocated the memory. Each starts with #0 again.
+    first = next((number for number, line in enumerate(stack) if number and FRAME_ZERO_RE.match(line)), len(stack))
+    return list(_program_frames(stack[:first], event["kind"]))
+
+
 # ---------------------------------------------------------------------------
 # The key
 # ---------------------------------------------------------------------------
@@ -660,11 +688,124 @@ def _stack_key(kind: str, stacks: list[list[str]], wanted: int, binary: dict[str
 
 
 # ---------------------------------------------------------------------------
+# Logs of several tests and processes
+# ---------------------------------------------------------------------------
+
+# What other programs put in front of each line: a CI system or a logger the time, `ctest -V` the number of the test,
+# `docker compose` the name of the container, `docker build` the number of the step, and `gh run view --log` the job and
+# the step. All but the time tell the lines of programs that ran side by side apart.
+_TIME = (r"(?:\[?\d{4}-\d\d-\d\d[T ]\d\d:[\d:.,]{2,18}(?:Z| ?[+-]\d\d:?\d\d)?\]? "
+         r"(?:(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL) )?)")
+_LANE = r"(?:(?P<test>\d{1,6}): |(?P<name>[\w.-]{1,64}) *\| |(?P<step>\#\d{1,6}) \d{1,7}\.\d{1,3} |(?P<job>[^\t\n]{1,100}\t[^\t\n]{1,100})\t(?=\[?\d{4}-))"
+_ANY_LANE = re.sub(r"\?P<\w+>", "?:", _LANE)
+_PREFIX_RE = re.compile(rf"{_TIME}?(?:{_LANE}{_TIME}?)?")
+_REPORT_LINE = r"(?:\s*#0 |==\d+==(?:ERROR: |WARNING: | \S)|\S+:\d+(?::\d+)?: runtime error: )"
+# Such a line in front of a report's own. Without one, nothing is taken off: a program can print "3: text" too.
+_PREFIXED_RE = re.compile(rf"^(?=(?:{_TIME}|{_ANY_LANE}))(?:{_TIME})?(?:{_ANY_LANE}(?:{_TIME})?)?{_REPORT_LINE}", re.MULTILINE)
+# What a sanitizer itself puts in front of its heading.
+_OWN_PREFIX_RE = re.compile(r"\s*(?:==\d+==\s*)?")
+# A heading of Valgrind with something else in front.
+_VALGRIND_INSIDE_RE = re.compile(r"(?<=.)==\d+== ((?:Invalid (?:read|write|free)|Conditional jump|Use of uninitialised|Process terminating|Mismatched free|Jump to the invalid|"
+                                 r"Syscall param|Source and destination|Possible data race|Argument ).*)")
+_BEGINS_RE = re.compile(r"(?:ERROR|WARNING): ?(?:\w*Sanitizer|libFuzzer)\b|: runtime error: |^==\d+== [A-Z]")
+_ENDS_RE = re.compile(r"^SUMMARY: |^==\d+==(?:ABORTING| *$)|^\[[ =\w-]{10}\] ")
+_PID_RE = re.compile(r"==(\d{1,10})==")
+# How a test runner says which test the next lines are of. A line of Google Test's first pattern starts a new process.
+_GTEST_RE = re.compile(r"\[(==========|----------| RUN      |       OK |  FAILED  |  SKIPPED )\] (\S+)")
+_CTEST_RE = re.compile(r"(?:\s+Start|\s*\d+/\d+ Test)\s+#?(\d+): (\S+)")
+_PYTEST_RE = re.compile(r"_{3,} (\S+) _{3,}$")
+_BLOCK_RE = re.compile(r"-byte region \[0x([0-9a-f]+),0x([0-9a-f]+)\)")
+_GLOBAL_RE = re.compile(r" global variable '([^']*)' defined in '[^']*' \(0x([0-9a-f]+)\)")
+_VALGRIND_BLOCK_RE = re.compile(r"\s*Address 0x([0-9a-fA-F]+) is ([\d,]+) bytes (before|inside|after) a block of size ([\d,]+) ")
+# The C library found its own heap damaged.
+_HEAP_CHECK_RE = re.compile(r"\b(?:malloc_printerr|__libc_message)\b")
+MAX_SEEN = 20
+MAX_EARLIER = 200
+# What UBSan calls a value that is wrong before anything is accessed with it.
+WRONG_VALUES = ("integer-overflow", "bad-shift", "pointer-overflow", "float-cast")
+# Why one error probably follows from another.
+FOLLOWS = {
+    "same_block": "it is in the same block of memory",
+    "same_line": "it is in the same line of the program",
+    "after_bad_write": "that one wrote outside its memory, which can break any pointer after it",
+}
+
+
+def _untangled(lines: Iterable[tuple[int, str]]) -> list[tuple[int, str, str]]:
+    """(number, line, lane) without what a test runner put in front, and the lines of each report next to each other.
+
+    A lane is the test or the container that printed the line, if the line says it."""
+    begin: dict[str, int] = {}
+    inside: set[str] = set()
+    found = []
+    for position, (number, line) in enumerate(lines):
+        match = _PREFIX_RE.match(line)
+        lane, line = (match["test"] or match["name"] or match["step"] or match["job"] or "", line[match.end():]) if match else ("", line)
+        begins = _BEGINS_RE.search(line) is not None
+        if begins or lane not in inside:
+            begin[lane] = position
+        if begins:
+            inside.add(lane)
+        found.append((begin[lane], number, line, lane))
+        if lane in inside and _ENDS_RE.match(line):
+            inside.discard(lane)
+    found.sort(key=lambda item: item[0])  # stable, so the lines of a report keep their order
+    return [item[1:] for item in found]
+
+
+class _Runs:
+    """Which test and which process the lines of a log are from, as far as the log says it."""
+
+    def __init__(self) -> None:
+        self.lane = ""
+        self.pid: int | None = None
+        self.names: dict[str, str] = {}  # of CTest's tests, by number
+        self.now: dict[str, tuple[str, str]] = {}  # by lane: CTest's test, and the one inside the program
+        self.started: Counter[str] = Counter()  # by lane: another program started, which can get a used number again
+
+    def read(self, line: str, lane: str) -> None:
+        self.lane, self.pid = lane, None
+        if line.startswith("=="):
+            match = _PID_RE.match(line)
+            if match:
+                self.pid = int(match[1])
+        elif line.startswith("["):
+            match = _GTEST_RE.match(line)
+            if match:
+                self._set(lane, case=match[2] if match[1] == " RUN      " else "")
+                self.started[lane] += match[1] == "==========" and match[2] == "Running"
+        elif line.startswith("___"):
+            match = _PYTEST_RE.match(line)
+            if match:
+                self._set(lane, case=match[1])
+        elif line[:1].isspace() or line[:1].isdigit():
+            match = _CTEST_RE.match(line)
+            if match:
+                self.names[match[1]] = match[2]
+                self.now[lane] = (match[2], "")
+                self.started[lane] += 1
+
+    def _set(self, lane: str, *, case: str) -> None:
+        self.now[lane] = (self.now.get(lane, ("", ""))[0], case)
+
+    def ended(self) -> None:
+        """The process of this line ended."""
+        self.started[self.lane] += 1
+
+    def test(self) -> str:
+        suite, case = self.now.get(self.lane, ("", ""))
+        return " / ".join(filter(None, (suite or self.names.get(self.lane, self.lane), case)))
+
+    def run(self) -> tuple[str, int]:
+        return self.lane, self.started[self.lane]
+
+
+# ---------------------------------------------------------------------------
 # Reports of a log
 # ---------------------------------------------------------------------------
 
 
-@dataclass
+@dataclass(eq=False)
 class Event:
     line: int
     tool: str
@@ -680,6 +821,21 @@ class Event:
     frame_count: int = 0
     thread: str = ""  # gdb: the thread that got the signal
     asked: int | None = None  # of a huge allocation: how many bytes
+    access: str | None = None  # "write" or "read": the memory access the sanitizer named
+    null: bool = False  # ASan's hint that the address is in the zero page
+    pid: int | None = None
+    test: str = ""  # the test that ran, if the log names it
+    run: tuple[str, int] = ("", 0)  # what _Runs.run() said
+    block: tuple[int, int] | None = None  # the block of memory that the address is in or next to
+    site: str = ""  # the line of the program that failed
+    seen: list[dict[str, Any]] = field(default_factory=list)  # each report of this error, the first MAX_SEEN
+    after: bool = True  # whether each report came after one of another error of the same process
+    follows: tuple[Event, str] | None = None  # the error that this one probably follows from, and why
+    alone: bool = False  # whether a report of it follows from no other error
+    also_writes: bool = False  # a report of the same error, or of one that follows from it, was a write
+    unread: bool = False  # something unknown stands in front of its lines
+    abort_cause: str | None = None  # for an abort: "assert" (the program's own) vs a stopped
+    # corruption ("fortify", "stack-protector", "heap-corruption"), told apart by the libc frames
     stacks: list[tuple[str, list[str]]] = field(default_factory=list)
 
     def crash_stacks(self) -> list[list[str]]:
@@ -707,6 +863,8 @@ class Event:
         for stack in self.crash_stacks():
             starts = ((line, _FRAME_START.match(line)) for line in stack)
             stacks.append(tuple(line[start.end():] if start else line for line, start in starts))
+        if self.unread:  # its stack is there, behind something that SPT does not know
+            return hash((self.tool, self.text, self.line))
         return hash((self.tool, kind, *sorted(stacks)) if stacks else (self.tool, self.text))
 
     def report_kind(self) -> str:
@@ -780,15 +938,27 @@ class _Reader:
         self._heading: tuple[int, str] | None = None
         self._settled = True
         self._skip = False
+        self.runs = _Runs()
+        self.writes_left_out = 0  # different errors that are writes, and not kept
+        self.unread = 0  # reports with something unknown in front of their lines
+        self.mixed = False  # whether a report started inside the report of another process
+        self.earlier: dict[tuple[str, int], list[Event]] = {}  # the reports of each run, each error once
+        self.placed: set[tuple[Any, ...]] = set()
         self._asked: int | None = None  # the size in the last line that says that memory could not be allocated
+        self._pending_cause: str | None = None  # an abort cause seen before its ERROR heading opened the event
+        self._pending_cause_line = 0  # the line it was seen on, for an abort event with no report of its own
 
     def _start(self, event: Event, label: str = "crash") -> None:
         self.settle()
         event.index = self.total
+        event.pid, event.test, event.run = event.pid or self.runs.pid, self.runs.test(), self.runs.run()
         event.frame_start = len(self.valgrind_frames if event.tool == "valgrind" else self.frames)
         self.total += 1
         self.kept.append(event)
         self._open, self._label, self._stack, self._settled = event, label, None, False
+        if self._pending_cause and event.abort_cause is None:
+            event.abort_cause = self._pending_cause
+        self._pending_cause = None
 
     def settle(self) -> None:
         """End the last report: join it to the one before it, count it on the first one of its error, or keep it."""
@@ -813,8 +983,12 @@ class _Reader:
                 before.frame_start, before.frame_count = event.frame_start + own, event.frame_count - own
             event = before
         else:
+            event.unread = event.unread and not event.stacks
+            self.unread += event.unread
             event.error = event.same_error()
             first = self.errors.setdefault(event.error, event)
+            if first is not None:
+                self._place_in_run(event, first)
             if first is not event:
                 self.kept.pop()
             if first is not None and first is not event:
@@ -825,7 +999,39 @@ class _Reader:
         if event.fatal and self.fatal is None:
             self.fatal = event
         if len(self.kept) > MAX_EVENTS + 1 and self.kept[-2] is not self.fatal:
-            self.errors[self.kept.pop(-2).error] = None
+            left_out = self.kept.pop(-2)
+            self.errors[left_out.error] = None
+            self.writes_left_out += (left_out.access or _access(left_out.text)) == "write"
+
+    def _place_in_run(self, event: Event, first: Event) -> None:
+        """Note where a report was seen, and which earlier error of its process it probably follows from. first is the
+        first report of the same error."""
+        access = event.access or _access(event.text)
+        if first is event:
+            event.site = _site(event)
+        event.site = first.site
+        if len(first.seen) < MAX_SEEN:
+            first.seen.append({"line": event.line, "test": event.test, "process": event.pid, "access": access})
+        first.also_writes = first.also_writes or access == "write"
+        here = (event.run, event.pid, event.block, event.error)
+        if here in self.placed:  # the same error again, in the same process
+            return
+        self.placed.add(here)
+        earlier = self.earlier.setdefault(event.run, [])
+        others = [old for old in earlier if old.error != event.error and (old.pid == event.pid or None in (old.pid, event.pid))
+                  and not _same_access(old, event) and not old.unread and not event.unread]
+        first.after = first.after and bool(others)
+        cause = next(((old, why) for old in others for why in (_why_after(old, event),) if why), None)
+        if cause is None:
+            first.alone, first.follows = True, None
+        else:
+            old = self.errors.get(cause[0].error)
+            if old is not None:
+                old.also_writes = old.also_writes or access == "write"
+                if not first.alone and first.follows is None:
+                    first.follows = old, cause[1]
+        if len(earlier) < MAX_EARLIER:
+            earlier.append(event)
 
     @staticmethod
     def _ends(before: Event, event: Event) -> bool:
@@ -862,8 +1068,16 @@ class _Reader:
         if len(self._stack) < MAX_FRAMES:
             self._stack.append(line)
 
-    def read(self, lines: Iterable[tuple[int, str]]) -> None:
-        for number, line in lines:
+    def read(self, lines: Iterable[tuple[int, str, str]]) -> None:
+        for number, line, lane in lines:
+            cause = _abort_cause_in(line)
+            if cause:
+                if self._open is not None:
+                    if _stronger_cause(cause, self._open.abort_cause):
+                        self._open.abort_cause = cause  # a libc frame or message inside the open report
+                elif _stronger_cause(cause, self._pending_cause):
+                    self._pending_cause = cause  # a message line before the ERROR heading opens the event
+                    self._pending_cause_line = number
             frame = FRAME_RE.match(line)
             if frame:
                 if not STATUS_RE.match(line):
@@ -879,6 +1093,9 @@ class _Reader:
                     continue
             if not line or line.isspace():
                 continue
+            self.runs.read(line, lane)
+            if self.runs.pid is not None and line.endswith("==ABORTING"):
+                self.runs.ended()
             if self._report(number, line) or self._valgrind(number, line):
                 continue
             if self._open is not None:
@@ -915,7 +1132,10 @@ class _Reader:
                     self._skip = True
                     return True
                 asked = ASKED_RE.search(text)
-                self._start(Event(number, tool, crash_type, text, fatal, asked=_asked_bytes(asked)))
+                if self._open is not None and None not in (self._open.pid, self.runs.pid) and self._open.pid != self.runs.pid:
+                    self.mixed = True
+                self._start(Event(number, tool, crash_type, text, fatal, asked=_asked_bytes(asked),
+                                  unread=_OWN_PREFIX_RE.fullmatch(line, 0, match.start()) is None))
                 return True
             match = REFUSED_RE.search(line.rstrip())
             if match:
@@ -955,7 +1175,13 @@ class _Reader:
             self.valgrind_frames.append(frame[1].strip())
         match = VALGRIND_RE.match(line)
         if match is None:
-            return False
+            inside = _VALGRIND_INSIDE_RE.search(line) if "== " in line and not line.startswith("==") else None
+            if inside:
+                before = self.total
+                self._valgrind_report(number, inside[1])
+                if self.total > before and self._open is not None:
+                    self._open.unread = True
+            return inside is not None
         text = match[1]
         if not text.strip():
             self._heading = None
@@ -970,6 +1196,11 @@ class _Reader:
                 self._heading = (number, text)
         elif self._open is not None and self._open.tool == "valgrind" and self._open.stacks and self._heading is None:
             self._label = "other"
+            block = _VALGRIND_BLOCK_RE.match(text)
+            if block and self._open.block is None:
+                address, away, size = int(block[1], 16), int(block[2].replace(",", "")), int(block[4].replace(",", ""))
+                start = address + away if block[3] == "before" else address - away - (size if block[3] == "after" else 0)
+                self._open.block = start, start + size
         # A sanitizer's lines can start with "==123==" too.
         return self._open is None or self._open.tool == "valgrind"
 
@@ -990,6 +1221,20 @@ class _Reader:
         """A heading inside a report: what the next stack is."""
         event = self._open
         assert event is not None
+        direction = _ACCESS_DIR_RE.match(line)
+        if direction and event.access is None:  # keep the primary access (the crash's own, before any "Previous")
+            event.access = direction.group(1).lower()
+        signal = _ACCESS_SIGNAL_RE.search(line)
+        if signal and event.access is None:  # a SEGV says it on a line of its own, below the heading
+            event.access = signal.group(1).lower()
+        if _NULL_ADDR_RE.search(line):
+            event.null = True
+        if event.block is None and " is located " in line:
+            block, variable = _BLOCK_RE.search(line), _GLOBAL_RE.search(line)
+            if block:
+                event.block = int(block[1], 16), int(block[2], 16)
+            elif variable:
+                event.block = int(variable[2], 16), 0
         if ACCESS_RE.match(line):
             self._label = "access"
         elif LOCK_RE.match(line):
@@ -1009,6 +1254,36 @@ class _Reader:
             pass
         elif line.rstrip().endswith(":") or OTHER_RE.search(line):
             self._label = "other"
+
+
+def _site(event: Event) -> str:
+    """The line of the program that a report is about, or ""."""
+    if event.place:
+        return ":".join(_source_line(event.place))
+    kind = kind_of(event.text)
+    frame = next((frame for stack in event.crash_stacks()[:1] for frame in _program_frames(stack, kind)), None)
+    return ":".join(_source_line(frame.place)) if frame is not None and frame.place else ""
+
+
+def _same_access(old: Event, event: Event) -> bool:
+    """Whether two sanitizers reported one access, so that neither report follows from the other.
+
+    A wrong value, such as an overflowed index, is an error of its own, and an access in its line can follow from it."""
+    return bool(event.site) and old.site == event.site and old.tool != event.tool and kind_of(old.text) not in WRONG_VALUES
+
+
+def _why_after(old: Event, event: Event) -> str:
+    """Why an error probably follows from an earlier one of the same process: a key of FOLLOWS, or ""."""
+    if event.block is not None and event.block == old.block:
+        return "same_block"
+    if event.site and event.site == old.site:
+        return "same_line"
+    wrote = old.access == "write" and kind_of(old.text) in ("out-of-bounds", "use-after-free", POISONED)
+    kind = kind_of(event.text)
+    # ASan calls some broken pointers null too. Nothing tells them from a real null, so they are left alone.
+    broken = (kind == "bad-access" and not event.null) or kind == "bad-free" or (
+        kind == "abort" and any(_HEAP_CHECK_RE.search(line) for stack in event.crash_stacks()[:1] for line in stack))
+    return "after_bad_write" if wrote and broken else ""
 
 
 # ---------------------------------------------------------------------------
@@ -1186,7 +1461,7 @@ def read_log(path: Path) -> tuple[bytes, str]:
 
 
 def read_report(path: Path, *, binary: dict[str, str] | None = None, stopped: bool = False,
-                cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+                ended_signal: str = "", cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
     """parse_log() for the output of a run, where the program can print null bytes too. It never fails: a log that
     cannot be read must not cost a job its other results.
 
@@ -1197,7 +1472,7 @@ def read_report(path: Path, *, binary: dict[str, str] | None = None, stopped: bo
     try:
         raw, limitation, searched = _read_parts(path, cancelled)
         raw = raw.replace(b"\x00", b"?")
-        report = parse_log(raw, binary=binary, stopped=stopped)
+        report = parse_log(raw, binary=binary, stopped=stopped, ended_signal=ended_signal)
         log = path
         if limitation:
             report["limitations"].append(limitation)
@@ -1355,12 +1630,15 @@ def _text(raw: bytes) -> str:
     return COLOR_RE.sub("", raw.decode("utf-8", errors="replace"))
 
 
-def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool = False) -> dict[str, Any]:
+def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool = False,
+              ended_signal: str = "") -> dict[str, Any]:
     """Everything triage reads from a log. The same bytes always give the same result.
 
     binary is what binary_identity() says about the program, for frames without a function name. stopped says
     that a sanitizer ended the program, for a caller that knows how it ended: the last report is then the
-    fatal one, if no other is.
+    fatal one, if no other is. ended_signal is the signal the process really ended with, when the caller
+    knows it (e.g. "SIGABRT"): it lets a bare glibc corruption message with no report become an abort event
+    only when the process truly aborted, so a program that merely prints the message and exits is not scored.
     """
     head = raw[:HEAD_BYTES]
     if not head.strip():
@@ -1372,10 +1650,14 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
     split = cut.start() + 1 if cut else head.rfind(b"\n") + 1 if len(raw) > HEAD_BYTES else len(raw)
     text = _text(raw[:split])
     reader = _Reader()
-    reader.read(_lines(text, 1))
-    first_frames, first_valgrind_frames = len(reader.frames), len(reader.valgrind_frames)
-    if split < len(raw):
-        reader.read(_lines(_text(raw[split:]), text.count("\n") + 1))
+    rest = _lines(_text(raw[split:]), text.count("\n") + 1) if split < len(raw) else iter(())
+    if _PREFIXED_RE.search(text):
+        reader.read(_untangled(itertools.chain(_lines(text, 1), rest)))
+        first_frames, first_valgrind_frames = len(reader.frames), len(reader.valgrind_frames)
+    else:
+        reader.read((number, line, "") for number, line in _lines(text, 1))
+        first_frames, first_valgrind_frames = len(reader.frames), len(reader.valgrind_frames)
+        reader.read((number, line, "") for number, line in rest)
     reader.settle()
 
     signal_match = SIGNAL_RE.search(text)
@@ -1395,6 +1677,17 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
         tool = TOOLS.get(name, name.lower())
         known = crash_type if sanitizer == tool else _crash_type(tool, message)
         events = [Event(number, tool, known, message, tool != "ubsan")]
+        reader.total = 1
+    if not events and reader._pending_cause in _CORRUPTION_CAUSES and ended_signal == "SIGABRT":
+        # A program built WITHOUT a sanitizer that hits a FORTIFY_SOURCE check, the stack protector or the
+        # allocator's own check prints glibc's "*** ... detected ***" (or "free(): ...") line and aborts
+        # with SIGABRT, with no sanitizer report and no stack. That message is a stopped memory corruption;
+        # record it as an abort so triage does not read it as an unclassified crash. A program can print
+        # the text itself, so this needs the process to have really ended with SIGABRT, not the line alone;
+        # the cause stays a guess, which finding_report scores as a stopped overflow, never a certain low.
+        synthetic = Event(reader._pending_cause_line or 1, "signal", "signal-sigabrt", "SIGABRT", True)
+        synthetic.abort_cause = reader._pending_cause
+        events = [synthetic]
         reader.total = 1
     if main is None and events:
         main = events[0]
@@ -1422,14 +1715,36 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
             f'{reader.not_counted} lines with "runtime error:" are not counted: they have other words than UBSan\'s and no stack'
         )
 
+    if reader.unread:
+        limitations.append(
+            f"{reader.unread} reports have something in front of each line that SPT does not know, so their stacks are not read, and they are not "
+            "compared with each other. Take it off, for example with sed, and try again"
+        )
+    if reader.mixed:
+        limitations.append(
+            "Processes that ran side by side wrote into each other's reports, so stacks can be cut or missing. "
+            "Run the tests one at a time, or give each process its own file with log_path= in the options of the sanitizer"
+        )
+
     listed = events[:MAX_EVENTS]
     if main is not None and main not in listed:
         listed = [*events[: MAX_EVENTS - 1], main]
+    writes = reader.writes_left_out + sum((event.access or _access(event.text)) == "write" for event in events if not any(event is one for one in listed))
+    if writes:
+        limitations.append(f"{writes} errors that are writes are not listed, because the log has more than {MAX_EVENTS} different errors")
     program = binary or {}
     crashed = None
     if main is not None and main.fatal and any(event.tool == "ubsan" and event.place for event in listed):
         crashed = next((frame for stack in main.crash_stacks()[:1] for frame in _program_frames(stack, "")), None)
     records = [_record(event, program, use_valgrind, main, crashed) for event in listed]
+    for event, record in zip(listed, records):
+        old, why = event.follows or (None, "")
+        record.update(
+            seen=event.seen or [{"line": event.line, "test": event.test, "process": event.pid, "access": record["access"]}],
+            after_another_error=event.after and bool(event.seen),
+            probably_follows={"line": old.line, "why": why} if any(old is one for one in listed) else None,
+            also_writes=event.also_writes and record["access"] != "write",
+        )
     return {
         "parse_status": "parsed" if sanitizer != "unknown" else "unrecognized",
         "sanitizer": sanitizer,
@@ -1452,6 +1767,73 @@ def parse_log(raw: bytes, *, binary: dict[str, str] | None = None, stopped: bool
     }
 
 
+# Whether a memory fault was a write or a read, and whether it hit a null or near-null (zero page) address.
+# A write past a buffer is worse than a read; a null dereference is a reliable crash, not a wild access.
+_ACCESS_SIZE_RE = re.compile(r"\b(WRITE|READ) of size \d", re.IGNORECASE)
+_ACCESS_SIGNAL_RE = re.compile(r"caused by a (WRITE|READ) memory access", re.IGNORECASE)
+_NULL_ADDR_RE = re.compile(r"(?:unknown )?address 0x0{6,}\b|points to the zero page|\bzero page\b", re.IGNORECASE)
+# The faulting address and the program counter, from a sanitizer heading such as
+# "SEGV on unknown address 0xADDR (pc 0xPC bp ...)". The address tells a null dereference from a wild
+# access; pc == the address means the program jumped to that address (a corrupted code pointer).
+_FAULT_ADDR_RE = re.compile(r"\bon (?:unknown )?address 0x([0-9a-fA-F]+)")
+_PC_RE = re.compile(r"\(pc 0x([0-9a-fA-F]+)")
+_BP_RE = re.compile(r"\bbp 0x([0-9a-fA-F]+)")
+_SP_RE = re.compile(r"\bsp 0x([0-9a-fA-F]+)")
+
+# An abort (SIGABRT) is the program stopping itself. Why it stopped decides whether it is a clean crash
+# or a caught memory corruption. The libc helper in the stack, or the message line, tells them apart:
+# the program's own assert vs a FORTIFY_SOURCE check, the stack protector, or the allocator's own
+# consistency check. A caught corruption is a stopped overflow, not a clean crash.
+_ABORT_CAUSES = (
+    ("heap-corruption", re.compile(r"malloc_printerr|double free or corruption|\bfree\(\): |\bmalloc\(\): ")),
+    ("stack-protector", re.compile(r"__stack_chk_fail|stack smashing detected|__stack_smash")),
+    ("fortify", re.compile(r"__fortify_fail|__chk_fail|buffer overflow detected")),
+    # "assert" is read ONLY from the real libc frame, never from a printed "Assertion ... failed" line:
+    # a program can print that text from attacker input without any assertion firing.
+    ("assert", re.compile(r"__assert_fail|__assert_perror")),
+)
+# A corruption message is firmer proof than a program's assertion, so it overrides an "assert" already set
+# (e.g. a forged-looking message followed by the allocator's own "free(): invalid pointer").
+_CORRUPTION_CAUSES = frozenset({"heap-corruption", "stack-protector", "fortify"})
+
+# When several abort helpers show up in one stack, the most specific cause wins. glibc routes the
+# stack-protector abort (and some heap-corruption aborts) through __fortify_fail / __fortify_fail_abort
+# and __libc_message as well, so on a real Rocky 8 (glibc 2.28) stack smash the frames read
+# __fortify_fail_abort ABOVE __stack_chk_fail. A bare "fortify" match is therefore the least specific
+# corruption signal: __stack_chk_fail (stack-protector) and malloc_printerr (heap-corruption) name the
+# real check and override it. Any caught corruption still overrides the program's own "assert".
+_CAUSE_RANK = {"assert": 0, "fortify": 1, "heap-corruption": 2, "stack-protector": 2}
+
+
+def _stronger_cause(new: str, current: str | None) -> bool:
+    """True when abort cause `new` is firmer than the one already set (None means nothing is set)."""
+    if current is None:
+        return True
+    return _CAUSE_RANK.get(new, 0) > _CAUSE_RANK.get(current, 0)
+
+
+def _abort_cause_in(line: str) -> str | None:
+    for cause, pattern in _ABORT_CAUSES:
+        if pattern.search(line):
+            return cause
+    return None
+
+
+def _access(text: str) -> str | None:
+    """`write` or `read` when the sanitizer or signal report names the memory access, else None."""
+    m = _ACCESS_SIZE_RE.search(text) or _ACCESS_SIGNAL_RE.search(text)
+    return m.group(1).lower() if m else None
+
+
+def _null_deref(text: str) -> bool:
+    return bool(_NULL_ADDR_RE.search(text))
+
+
+def _hex_group(pattern: "re.Pattern[str]", text: str) -> int | None:
+    m = pattern.search(text)
+    return int(m.group(1), 16) if m else None
+
+
 def _record(
     event: Event, binary: dict[str, str], use_valgrind: bool, main: Event | None, crashed: Frame | None
 ) -> dict[str, Any]:
@@ -1459,6 +1841,17 @@ def _record(
     stacks = event.crash_stacks()
     top_frame = stacks[0][0] if stacks else ""
     key = event.key(binary)
+    # For a stack overflow: genuine runaway recursion fills the stack until the guard page stops it, so
+    # the sanitizer prints a very deep stack of the repeating cycle and never reaches an entry frame
+    # (_program_frames stops at main/_start). A few repeated frames above main are NOT proof: a shallow
+    # stack means the exhaustion came from one big frame (an input-sized local array) that can jump the
+    # guard page. The depth is read from the frames, so it does not depend on bp/sp, which a build without
+    # frame pointers reuses for other values.
+    stack_recursion = None
+    if key["kind"] == "stack-exhaustion" and stacks:
+        names = [frame.name for frame in _program_frames(stacks[0], key["kind"]) if frame.name]
+        repeats = any(count > 1 for count in Counter(names).values())
+        stack_recursion = repeats and len(names) >= RECURSION_DEPTH
     in_frames = event.tool != "valgrind" or use_valgrind
     same_place = None
     if main is not None and main is not event and crashed is not None and event.tool == "ubsan" and event.place:
@@ -1480,6 +1873,14 @@ def _record(
         "crash_key": key,
         "same_place_as": same_place,
         "requested_bytes": event.asked if key["kind"] == HUGE_ALLOCATION else None,
+        "access": event.access or _access(event.text),
+        "null_deref": event.null or _null_deref(event.text),
+        "fault_address": _hex_group(_FAULT_ADDR_RE, event.text),
+        "pc": _hex_group(_PC_RE, event.text),
+        "bp": _hex_group(_BP_RE, event.text),
+        "sp": _hex_group(_SP_RE, event.text),
+        "abort_cause": event.abort_cause,
+        "stack_recursion": stack_recursion,
     }
 
 
@@ -1494,8 +1895,26 @@ BEYOND_LIMIT_RULE = "crashes-beyond-finding-limit"
 def listed_report(event: dict[str, Any]) -> dict[str, Any]:
     """What a campaign or a replay keeps of an entry of `events`."""
     names = ("line", "tool", "crash_type", "kind", "fatal", "occurrences", "top_frame", "source_location", "crash_key",
-             "requested_bytes")
+             "requested_bytes", "access", "null_deref", "fault_address", "pc", "bp", "sp", "abort_cause",
+             "stack_recursion", "after_another_error", "probably_follows", "also_writes")
     return {name: event[name] for name in (*names, "log") if name in event}
+
+
+def _with_new_name(earlier: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
+    """An earlier run, with the keys that this run has under the name POISONED.
+
+    SPT 1.0 wrote use-after-free for them. A result does not say which SPT wrote it. For one input that fails in the same
+    functions, the old name is far more likely than another bug, and "same" never makes a bug look fixed."""
+    poisoned = [key for run in (now, *(now.get("reports") or [])) if (key := run.get("crash_key")) and key["kind"] == POISONED and key["value"]]
+
+    def renamed(key: dict[str, Any] | None) -> dict[str, Any] | None:
+        old = key and key.get("value") and key.get("kind") == "use-after-free"
+        return next((new for new in poisoned if all(new[name] == key.get(name) for name in ("version", "basis", "build", "stacks"))), key) if old else key
+
+    if not poisoned:
+        return earlier
+    return {**earlier, "crash_key": renamed(earlier["crash_key"]),
+            "reports": [{**report, "crash_key": renamed(report["crash_key"])} for report in earlier.get("reports") or []]}
 
 
 def compare_runs(earlier: dict[str, Any], now: dict[str, Any]) -> tuple[str, str]:
@@ -1505,6 +1924,7 @@ def compare_runs(earlier: dict[str, Any], now: dict[str, Any]) -> tuple[str, str
     known. If no report ended a run, crash_key is the one of its first report. That can be a harmless error which every
     run prints, so all reports are compared then.
     """
+    earlier = _with_new_name(earlier, now)
     found = compare_crashes(earlier["crash_key"], now["crash_key"])
     if any(not (run["crash_key"] or {}).get("value") for run in (earlier, now)):
         return found
@@ -1567,7 +1987,7 @@ def _plain(text: str, limit: int) -> str:
 
 def size_text(count: int) -> str:
     """A number of bytes for a person: "4.0 GiB", or "300 bytes"."""
-    for unit, size in (("GiB", 1 << 30), ("MiB", 1 << 20)):
+    for unit, size in (("EiB", 1 << 60), ("PiB", 1 << 50), ("TiB", 1 << 40), ("GiB", 1 << 30), ("MiB", 1 << 20)):
         if count >= size:
             return f"{count / size:,.1f} {unit}"
     return f"{count} bytes"
@@ -1609,6 +2029,26 @@ def _place(report: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
     return location
 
 
+def huge_request(report: dict[str, Any]) -> dict[str, Any] | None:
+    """The huge memory request that ended the program: how much, and where. None if the report is about something else."""
+    event = next((event for event in report["events"] if event["index"] == report["main_event"]), None)
+    if event is None or event["kind"] != HUGE_ALLOCATION:
+        return None
+    place = _place(report, event)
+    return {
+        "requested_bytes": event["requested_bytes"],
+        "place": _plain(f"{place['file'].rsplit('/', 1)[-1]}:{place.get('line_start', '?')}", 200) if place else "",
+        "functions": [_plain(name, 200) for stack in event["crash_key"]["stacks"][:1] for name in stack],
+    }
+
+
+def _is_driver_input(report: dict[str, Any], event: dict[str, Any]) -> bool:
+    """Whether the log says that AFL++'s driver allocated the memory of this report."""
+    stack = report["frames"][event["frame_start"]: event["frame_start"] + event["frame_count"]]
+    starts = [number for number, line in enumerate(stack) if FRAME_ZERO_RE.match(line)]
+    return len(starts) == 2 and any(read_frame(line).name == _DRIVER_INPUT for line in stack[starts[1]:][1:2])
+
+
 def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_input: str = "") -> list[dict[str, Any]]:
     """A finding for each report of a log. A UBSan report about the line of the fatal one is part of that crash.
 
@@ -1633,12 +2073,20 @@ def log_findings(report: dict[str, Any], source: str, *, log: str = "", saved_in
         if place:
             text += f" at {place['file']}:{place.get('line_start', '?')}"
         text += "." if event["fatal"] else ". The log does not show that this ended the program."
+        if event["kind"] == POISONED:
+            text += f" {PAST_INPUT_HINT if _is_driver_input(report, event) else POISONED_HINT}."
         if key["value"] is None:
             text += f" It has no crash key: {key['reason']}."
             if key["suggestion"] and not key["stacks"]:
                 text += f" Suggestion: {key['suggestion']}."
         if log:
             text += f" See line {event['line']} of {its_log}."
+        if event["seen"][0]["test"]:
+            text += f" The test was {_plain(event['seen'][0]['test'], 200)}."
+        if event["probably_follows"]:
+            follows = event["probably_follows"]
+            text += (f" It probably follows from the error at line {follows['line']}, because {FOLLOWS[follows['why']]}. "
+                     "Look at it again when that one is fixed.")
         if saved_input and event["index"] == report["main_event"]:
             text += f" The input is {saved_input}."
         words = "|".join((source, str(event["index"]), event["kind"], event["source_location"], event["crash_type"]))
@@ -1690,6 +2138,14 @@ def join_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
         first["occurrences"] = first.get("occurrences", 1) + finding.get("occurrences", 1)
         if finding["severity"] == "high":
             first["severity"] = "high"
+        raw, other = first.get("raw"), finding.get("raw") or {}
+        if raw and raw.get("access") != "write" and (other.get("access") == "write" or other.get("also_writes")):
+            raw = first["raw"] = {**raw, "also_writes": True}
+        if raw and raw.get("after_another_error") and not other.get("after_another_error"):
+            first["raw"] = {**raw, "after_another_error": False, "probably_follows": None}
+            first["message"] += f" In {_plain(str(source), 200)} it came first."
+        elif raw and raw.get("probably_follows") and not other.get("probably_follows"):
+            first["raw"] = {**raw, "probably_follows": None}
         sources[source] = None
         if len(sources) > 1:
             first["raw_sources"] = list(sources)
@@ -1733,14 +2189,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.copy is not None:
             args.copy.write_bytes(raw)
         binary = binary_identity(args.binary)
-        result = parse_log(raw, binary=binary)
-        if limitation:
-            result["limitations"].append(limitation)
+        ended_signal = ""
         if args.exit_code > 128:
             try:
-                check_signal(result, Signals(args.exit_code - 128).name)
+                ended_signal = Signals(args.exit_code - 128).name
             except ValueError:  # not a signal
-                pass
+                ended_signal = ""
+        result = parse_log(raw, binary=binary, ended_signal=ended_signal)
+        if limitation:
+            result["limitations"].append(limitation)
+        if ended_signal:
+            check_signal(result, ended_signal)
         if args.job_id is not None:
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
             result["identity"] = identity(result, binary, job_id=args.job_id, triaged_at=now)

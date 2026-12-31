@@ -1,17 +1,18 @@
-# Export everything about a program (experimental)
+# Export everything about a program
 
 `export-verbose` writes one JSON Lines record per function, data type,
 string and global of a program. It also lists which functions read and
 write [each field of a global struct](#fields-of-global-structs). The program is a local binary, or one
-saved on a Ghidra Server. Each function record holds what
+that is saved in a Ghidra project on your disk or on a Ghidra Server. Each function record holds what
 Ghidra knows about it: decompiled C, disassembly, callers, callees,
 strings, constants, types and comments. Use it to keep a full copy of
 a program's analysis that other tools can read later without Ghidra.
 [Program search](program-search.md) makes such exports searchable for agents
 and dashboards.
 
-This is an **experimental** command of the Ghidra reader image.
-Its format is `spt.ghidra-verbose/1-draft`. It is separate from the
+The files of the export are **experimental**: their format is
+`spt.ghidra-verbose/1-draft`. The command itself, its answer and its heartbeat
+[stay the same](answers.md#what-stays-the-same). The format is separate from the
 saved-program listing export, which keeps `spt.export/1-draft`, its
 limits and its verifier unchanged. It connects to a server only when you
 name a repository, and then only reads. Like `analyze`, it refuses to
@@ -20,14 +21,17 @@ start when a Ghidra Server variable is set in its environment.
 ## Export a local binary
 
 Use the image and launch flags from the [reader guide](ghidra-reader.md).
-Mount the binary read-only and give the export a writable directory.
+Mount the binary read-only and give the export a writable directory. Take the one that the
+[search server](program-search.md#add-a-program) reads: `exports` in [SPT's folder](../images/README.md#where-your-files-go). Then agents can search the program as soon as the export is complete, and you copy nothing. An export can
+grow to many times the size of the program, so don't put it in `/tmp`. The small `z` lets other containers read the folder
+on a machine with SELinux.
 
 ```bash
 set -euo pipefail
-work=$(mktemp -d)
-mkdir "$work/sample" "$work/out"
-cp temperature "$work/sample/temperature"
-"${local_run[@]}" -t -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
+exports=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/exports
+mkdir -p "$exports" sample
+cp temperature sample/temperature
+"${local_run[@]}" -t -v "$PWD/sample:/sample:ro,Z" -v "$exports:/artifacts:rw,z" \
   "$image" export-verbose /sample/temperature --output /artifacts/temperature
 ```
 
@@ -39,8 +43,12 @@ would do now. During the analysis:
   temperature  ·  up to 8,043 MiB of memory
   ✓ Read the file                                                          12 s
   ⠹ Analyze the program      12,345 functions                              1:06
-    Decompiler Switch Analysis, 62 % of this part
-    No time limit. Ctrl+C loses this work
+    ├─ Decompiler Switch Analysis, 62 % of this part
+    ├─ 10 steps done, 20 to go. Ghidra can still add some
+    ├─ Slowest so far: Non-Returning Functions - Discovered 9 s, Disassemble 7 s
+    ├─ An earlier export of this name took 2:31 for this step. By that, about 1 minute left
+    ├─ No time limit
+    └─ Ctrl+C saves what is done, and --resume goes on with it
   · Save the analysis
   · Look for missed functions
   · Write the records
@@ -50,17 +58,31 @@ At the end you see how many records of each kind the export has, and what is
 missing. A terminal without control codes (`TERM=dumb`) gets plain lines and a table.
 
 The percentage of an analysis step is Ghidra's own. Ghidra decides on the
-way which steps follow, so nobody can say how far the whole analysis is. A
+way which steps follow, so there is no percentage of the whole analysis. A
 step can also run more than once, and not every step has a percentage.
 
+**The time left** comes from an earlier export in the same folder as this one:
+of a program with the same name, or else of about the same size. It compares step
+by step, so a slower machine counts too. Without such an export there is no estimate, because it
+would be a guess. An export made before 2.0 only has the time of the whole analysis.
+
+**Ctrl+C is safe in every part.** During the analysis Ghidra saves what it has, which takes from a
+second to minutes, and then the run ends. On a full disk it waits until you make room. A second
+Ctrl+C ends it at once and loses what is not saved. [What a resume does then](#stop-an-analysis-and-go-on).
+
 **A program, such as a dashboard, starts it without `-t`.** Then stdout has
-the result as one line of JSON and nothing else, and stderr has the
-[heartbeat](#heartbeat) as JSON lines. After the result, stderr also gets the
-table, or why the export failed, as text. On success `status` is `ok` and
-`result.state` is `complete`, with the manifest SHA-256 and the counts. That says only
-that the export ran to its end. What it got is in [`result.check`](#the-check-at-the-end-of-an-export). On an
-error `error.code` has one of the [codes](#errors) below. The exit code is 0
-only for a complete export, with or without `-t`.
+one line of JSON in [the form of all answers](answers.md) and nothing else, and stderr has the
+[heartbeat](#heartbeat) as JSON lines. After the answer, stderr also gets the
+table, or why the export failed, as text. The exit code is 0 only for a
+complete export, with or without `-t`.
+
+| `status` | Meaning |
+|---|---|
+| `ok` | The export is complete, and [its check](#the-check-at-the-end-of-an-export) found nothing that is missing |
+| `partial` | The export is complete, but the program is not all in it. `gaps` says what is missing or can't be trusted, the worst first. Or only [the SQLite file](#the-sqlite-file) is missing |
+| `error` | The command did not do what it was asked. `error.code` has one of the [codes](#errors) below. A complete export has a `manifest.json`, also if a later try to fill its gaps was stopped |
+
+`data.state` is `complete` for the first two, with the manifest SHA-256 and the counts.
 
 Analysis and decompilation of a
 large program need memory and disk space. The analyzed program is kept in
@@ -71,14 +93,18 @@ itself. When the disk becomes full later, the export stops and says so. Make
 room, then rerun with `--resume`. The analysis is kept.
 
 Ghidra also writes temporary files, which can take gigabytes for a large
-program. They go to `/tmp`. If less than 32 times the size of the program is
-free there, and the disk of `--output` has more room, they go to a folder
-`spt-scratch-…` beside `--output` instead. It is deleted at the end, or by the next
-run of the same export after a kill. `--scratch-dir` names another folder.
+program. If you gave the container a `/tmp`, with `--tmpfs` or `-v`, they go there. Without one, `/tmp` is in
+Docker's own storage, so they go beside `--output`, unless that is on a network drive or has too little room and less than Docker. If less than 32 times the size of the program is
+free in `/tmp`, and the disk of `--output` has more room, they go beside `--output` too. The folder there
+is `spt-scratch-…`. It is deleted at the end, or after a kill by the next
+export to the same place. On a network drive only the next run of the same export deletes it. `--scratch-dir` names another folder.
+Several exports can share that one, so after a kill, delete the `spt-verbose-…` folder in it yourself.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--repository`, `--path`, `--revision` | none | Export this saved program instead of a file. |
+| `--local-project` | none | Instead of a file, export a program of [the Ghidra project in this folder](#export-a-program-that-you-or-an-agent-marked-up). |
+| `--repository`, `--revision` | none | Instead of a file, export this program of [a Ghidra Server](#export-a-saved-program-from-a-ghidra-server). |
+| `--path` | none | The path of the program on the server or in the project. A project with one program needs none. |
 | `--kinds` | `all` | Comma list of `functions`, `data-types`, `strings`, `globals`, `memory`, or `all`. |
 | `--function-timeout` | 2m | Time limit for one item, 1s to 1d. |
 | `--timeout` | 0 | [Time limit](#time-limits) for the export step of one run, 1m to 365d, or 0 for no limit. Import and analysis are not counted. |
@@ -89,13 +115,65 @@ run of the same export after a kill. `--scratch-dir` names another folder.
 | `--no-analysis` | off | Export without auto-analysis. |
 | `--heap-mb` | half of the memory that the container can use, 2048 to 31744 | [Java memory](#memory) in MiB, 512 to 131072. |
 | `--cores` | `half` | [CPU cores](#cpu-cores) to use: a number, `half` or `all`. |
+| `--max-file-mib` | 0 | Refuse a larger program. 0 means no limit. |
 | `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. A resume that needs no copy makes no file. |
 | `--resume` | off | Continue the export in `--output`. |
+| `--export-now` | off | With `--resume`: [export a stopped analysis as it is](#stop-an-analysis-and-go-on). |
 | `--fill-gaps` | off | [Export only the missing items](#fill-the-gaps-of-an-export) of a finished export again. |
+| `--retry-slow` | off | At the end, [try the items that ran out of time once more](#try-slow-functions-again-by-itself), with five times the limit. |
+| `--no-sqlite` | off | Leave out [the SQLite file](#the-sqlite-file) at the end. |
 | `--stall-function NAME` | none | For tests only. Hold this function until its time limit. |
 
 There is no limit on the number of functions or records. Records go to
 part files of about `--part-mib` each, so no single file holds the export.
+
+## Export a program that you or an agent marked up
+
+Names, types and comments that were set in Ghidra are in the project, not in
+the binary. Save the program, close the project, and name its folder in place of the file:
+
+```bash
+exports=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/exports
+mkdir -p "$exports"
+"${local_run[@]}" -t -v "$PWD/project:/project:ro,Z" -v "$exports:/artifacts:rw,z" \
+  "$image" export-verbose --local-project /project --path /temperature --output /artifacts/temperature-marked
+```
+
+The folder must hold one project: the file `NAME.gpr` and the folder `NAME.rep`.
+[Another guide](ghidra-local.md#make-the-project) says how to make one. Without
+`--path`, the export takes the only program, or stops and lists what the project has.
+
+- **Your project is only read.** Ghidra opens a copy, which is deleted once the
+  program is out of it. The scratch folder needs room for twice the project.
+- The export has what was saved last, also in a program that is checked out.
+  Changes that nobody saved are not in it. Nothing is analyzed again.
+- `name_source` of a function says who set its name, by Ghidra's own mark:
+  `USER_DEFINED`, `AI`, `ANALYSIS`, `IMPORTED` or `DEFAULT`. `signature_source` says the same
+  of its signature. A script or an agent chooses the mark by itself, so
+  `USER_DEFINED` does not prove that it was a person. Ghidra has no mark for a comment.
+- Go on with your work in Ghidra while the export runs. `--resume` uses the copy
+  of the program from the start of the export, not what you saved since.
+- `project` in the manifest has the `name`, the `program_path` and the `sha256` of
+  the project, [the same hash](ghidra-local.md#open-a-program) as in a session with an agent.
+- [Program search](program-search.md) keeps one export for each binary, the newest. So the export of a
+  marked-up program replaces the one of the plain file, and two copies in one project replace each other.
+- A project that is connected to a Ghidra Server is refused, also with changes
+  that are not checked in yet. Check them in, and export that revision.
+
+**A `.gzf` file** is one saved program that Ghidra packed, for example with
+*File > Export Program > Ghidra Zip File*. Name it like a binary, and the export takes the program as it was
+saved, without a new analysis:
+
+```bash
+"${local_run[@]}" -t -v "$PWD/sample:/sample:ro,Z" -v "$exports:/artifacts:rw,z" \
+  "$image" export-verbose /sample/temperature.gzf --output /artifacts/temperature-packed
+```
+
+`project` in the manifest then has the name of the file and its `sha256`, and
+`program.sha256` is the digest of the binary that Ghidra noted at its import, or null.
+
+To see what a later export changes, and who had set the old values, keep the exports in
+[one SQLite file](ghidra-sqlite.md#see-what-changed).
 
 ## Export a saved program from a Ghidra Server
 
@@ -104,10 +182,11 @@ part files of about `--part-mib` each, so no single file holds the export.
 revision. Then name them in place of the file:
 
 ```bash
-out=$(mktemp -d)
-"${reader[@]}" -t -v "$out:/artifacts:rw,Z" "$image" export-verbose \
+exports=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/exports
+mkdir -p "$exports"
+"${reader[@]}" -t -v "$exports:/artifacts:rw,z" "$image" export-verbose \
   --repository Weather --path /products/v1/temperature --revision 4 \
-  --output /artifacts/temperature
+  --output /artifacts/temperature-r4
 ```
 
 The reader copies that one saved revision into `project/` in the export
@@ -146,6 +225,8 @@ temperature/
   checkpoint.json       position and part digests, rewritten at each checkpoint
   heartbeat.json        last heartbeat
   check.json            what the check at the end found
+  export.sqlite         all of the export in one file, experimental
+  export.sqlite.sha256  its checksum, for sha256sum -c
   records/memory-00001.jsonl           the bytes of the program
   records/data_type-00001.jsonl
   records/string-00001.jsonl
@@ -164,7 +245,7 @@ external functions last. Every record has `format`, `kind`, `id`,
 `name` and `status`. The [record schema](../../schemas/ghidra-verbose-record.schema.json)
 lists every field. A complete function record has:
 
-- name, qualified name, namespace, entry address and body ranges
+- name, who set it, qualified name, namespace, entry address and body ranges
 - signature, signature source, calling convention, return type,
   parameters and locals with types and storage, stack frame sizes
 - thunk, external, inline, no-return and varargs flags, thunk target,
@@ -219,9 +300,45 @@ gets them too, but only in the export: the server is only read.
 
 A `switch` often becomes a jump through a table. When Ghidra's analysis does not
 follow that jump, the function ends there, and its record lacks the instructions,
-calls and strings of all cases. The export asks the decompiler where such a jump
-goes, and adds the cases to the function, which gets the tag `switch-repaired`.
-In a build of SQLite without symbols, one function grew from 1,194 to 20,814 bytes that way.
+calls and strings of all cases. The export finds the cases and adds them
+to the function, which gets the tag `switch-repaired`.
+
+**How it finds them:** in programs for x86-64 it first works out from the
+instructions which values the number of the switch can have, and reads the place of
+each case from the table. It takes the result only if every way to the jump proves it.
+The proofs of one function can take half as long as one look of Ghidra at it (see below).
+Without an answer by then, only the decompiler is asked.
+That also corrects a switch of which Ghidra has only some cases. For what is still
+open, and for other processors, it asks Ghidra's decompiler.
+
+GCC often reads the number of a switch from memory twice, once to check it and once
+for the jump. The decompiler does not see that both are the same, so it can't tell how
+long the table is. In expat 2.5.0, built with GCC 8.5 like a package of Rocky Linux 8, Ghidra 12.2
+finds 11 of 470 switches by itself, and the export finds all 470. In ten other C programs it finds 429 of 430,
+and none of the cases was wrong.
+
+If every way to a jump leads to the same case, the function gets only that one. The
+rest of the table is never used there, and Ghidra can give it no numbers. It gets the whole table if the
+proof takes too long or if another jump of the function is still open.
+
+**The cases in the C:** the export compares the C with the proved cases. If one is missing or
+has another number, it gives the tables to the decompiler and takes that C if it is better. It is
+not if Ghidra writes `Bad switch case` in it, where it knows no number. Ghidra
+then writes `Could not find normalized switch variable to match jumptable` above such a switch.
+The code of the cases is there then, but their numbers can be positions in the table. So the
+export compares the numbers with the instructions. It lists the switch as wrong if they
+differ, or if nothing tells and the C only counts from 0. In the record of the
+function, `decompiled` says what is still open:
+
+| In `decompiled` | It has the address of each switch | Reason for the C |
+|---|---|---|
+| `wrong_switches` | that the C does not have right as far as the export can tell: a proved case is missing, has another number or one that can't be compared, or Ghidra shows only one case of a table and nothing proves that the others are never used. It can still be right, for example if Ghidra writes the last case as `default` | `wrong_switch`, and the C counts as `partial` |
+| `unproved_switches` | that Ghidra has, but whose cases nothing proves for sure, for example because another jump of the function is still open. They can be right | `unproved_switch`, a note that changes no grade |
+
+The case numbers can all differ by the same number from those in the source, if the C has
+the difference in the `switch`, as in `switch (x + -5)`. A later question to Ghidra
+itself, for example through its MCP server or in its window, does not know the proved
+tables. It can still show such a switch without its cases.
 
 It adds the cases only if all of them are code in the same section that no other
 function has. A call at the end of a function through a table of functions looks
@@ -266,7 +383,13 @@ begins at the start of the function, so it has none of that part. Where that par
 reached through other code, only missing calls tell, and `lost` does not count it. Only programs for x86 are checked for this.
 
 A function whose C is there, but not its reads and writes of memory, is
-`partial` with the reason `no_memory_uses`.
+`partial` with the reason `no_memory_uses`. So is a function of an older export
+that says it has none, although its C goes through a pointer to a struct. SPT
+before 2.0 [lost them](#functions-without-usable-c) without saying so.
+`check-export`, search and the agent tools see this in an old export too. Export
+the program again. A function whose C has no `->` can be missed, and one that only
+compares the address of a field is named although it has none. The `export.sqlite`
+of an older export stays as it was made, so it does not say this.
 
 The check finds what Ghidra's own warnings, missing calls and an empty body
 give away. It can't prove that the rest of the C is right. In doubt it lists
@@ -283,15 +406,117 @@ Before that, the export tries to get C by itself:
   once more for all of the code (`keep_unreachable`). The C then has
   conditions such as `if (true)` where Ghidra is wrong about a value, so
   the function stays listed as `partial`, with the reason `kept_code`.
+- If the function uses a pointer to a bit field of a union, Ghidra gives no
+  result, with the message `Pointer reference data-type may not be a bitfield`.
+  The export asks once more with whole numbers in place of these bit fields
+  (`whole_union_fields`). The C has the same masks, but it can name another
+  field of the union that has the same place.
 - If there is no C at all, it asks once more without the types of the
   function and of those it calls (`no_types`). It changes them only in a copy
-  that is not saved.
+  that is not saved. This C has no names of fields and types. The function's
+  reads and writes of memory don't say which struct they belong to, and some can
+  be missing. So the function is `partial` with the reason `no_types`, also when
+  `check-export` or search reads an older export. The parameters and variables in
+  the record keep their types, so [the names can be found](#names-for-c-without-types).
 
 `decompiled.tried` in the record lists what was tried, and `decompiled.way`
 says which one gave this C. Both are absent in all other functions. Such a
 try never costs what is already there. If the time ran out for it,
 `decompiled.limit_seconds` says so, and a function without usable C counts as
 a [gap](#fill-the-gaps-of-an-export): more time can help.
+
+### Parameters that are shifted by one
+
+In a program with debug data, Ghidra 12.2 can give the parameters of a function the
+names and types of their neighbours. The C looks whole, and **no grade or warning
+says so**. It is mostly C++:
+
+- **A function returns a small object** of up to 16 bytes that has its own copy, move or
+  destructor, such as a status or a smart pointer. The caller passes the place for the
+  result as a hidden first parameter, and Ghidra leaves it out. So `this` is
+  really the result, and the real `this` has the name and type of the first parameter.
+  A plain struct without these has no such hidden parameter if it has up to 16 bytes.
+- **A function in a namespace, or a static one of a class.** Ghidra can add a `this` that the function does not
+  have. It is really the first parameter or the place for the result. The names after it can be right or shifted.
+- A function takes such an object by value, or is a constructor or destructor of a class with virtual bases. Here the names can be off by more than one.
+- Less often, in C too: the compiler removed a parameter that nobody uses.
+
+This is `Own K::nameOf(int i, const char *z)`. It adds `i` to a counter of its object and returns an `Own`
+that holds a copy of `z`:
+
+```c
+Own __thiscall K::nameOf(K *this,int i,char *z)
+
+{
+  char *pcVar1;
+  char *in_RCX;
+  undefined4 in_register_00000034;
+  
+  *(int *)CONCAT44(in_register_00000034,i) = *(int *)CONCAT44(in_register_00000034,i) + (int)z;
+  pcVar1 = strdup(in_RCX);
+  *(char **)this = pcVar1;
+  return (Own)(char *)this;
+}
+```
+
+**Signs:** the C reads a register that is no parameter, such as `in_RCX`. It returns `this`
+as an object of another class. Or a member makes no sense for what the code does with it.
+None of them is proof: a function that returns a plain struct can also return its first parameter this way, and be right.
+
+**The registers decide.** In a program built with optimization, the record often has both: `comment` of a parameter is where
+the debug data has it, and `storage` is where Ghidra looks. In `export.sqlite`:
+
+```sql
+SELECT v.name, v.storage, v.comment FROM variable v JOIN function f ON f.id = v.function
+WHERE f.name = 'nameOf' AND v.role = 'parameter' ORDER BY v.n;
+```
+
+```text
+this|RDI:8 (auto)|
+i|ESI:4|DW_OP_reg1(RDX)
+z|RDX:8|DW_OP_reg2(RCX)
+```
+
+`ESI` against `RDX` means shifted. `ESI` against `RSI` is the same register with another width, and a
+value in two registers can list them in the other order. Without a `comment`, compare with how the instructions use the registers.
+
+**What to do until it is repaired:** go by the registers. Here `RDI` is the result, `RSI` is
+`this`, `RDX` is `i` and `RCX` is `z`. The instructions, calls and strings are right. The
+names of members behind such a parameter are wrong, also in the lists of who uses a field.
+A repair is planned for the [release that improves the Ghidra answers](../../FUTURE_WORK.md).
+
+### Calls through a table of functions
+
+A C++ call of a virtual function, and a C call through a pointer in a struct, have
+no target in the export: `calls` in `export.sqlite` says `unknown`. So a list of
+callers can lack them, and a function without callers can still be called. `held_functions` shows
+[which tables hold a function](ghidra-sqlite.md#ask-in-sql). Following these calls is planned too.
+
+### Names for C without types
+
+You don't need Ghidra for this. If you have the source, read the function there.
+If not, the export has both halves of each name:
+
+1. See which type a parameter or a variable has.
+2. Take the offset from the C, such as 4 in `*(short *)(param_1 + 4)`, or the
+   `offset` in `memory.accesses` of the record, which is always in bytes. In
+   `param_1[3]` it is 3 times the size of an element.
+3. Look for the member at that offset.
+
+```bash
+# The types of the parameters of by_parameter
+jq -c 'select(.name == "by_parameter") | .parameters[] | [.name, .type.name]' \
+  "$exports/temperature/records/"function-*.jsonl
+
+# The member of struct station at offset 4
+jq -r 'select(.name == "station" and .members) | .members[] | select(.offset <= 4 and .offset + .size > 4) | .name' \
+  "$exports/temperature/records/"data_type-*.jsonl
+```
+
+If the member is a struct, take its offset off and look in that one. A `typedef`
+has the struct in `base_type`. An offset outside of the struct belongs to a
+larger struct around it. A pointer that comes from another member has the type
+of that member. The callers show which struct a parameter without a type is.
 
 ## Fields of global structs
 
@@ -329,7 +554,7 @@ lists every field.
 
 ```bash
 jq -c 'select(.path == "net.backup.port") | [.function_name, .access_kind, .method, .possible]' \
-  "$work/out/temperature/derived/global_access-00001.jsonl"
+  "$exports/temperature/derived/global_access-00001.jsonl"
 ```
 
 | `method` | How the function reaches the field |
@@ -345,7 +570,8 @@ jq -c 'select(.path == "net.backup.port") | [.function_name, .access_kind, .meth
 `possible` is true when this is one of several places that the pointer
 can have, or when the code does not show which field it is. It is also
 true for a write that seems to put back the value that was there, when no
-instruction stores there but the function has an address in that global.
+instruction stores there but the function has an address in that global, and
+for a read whose value only goes back there, when no instruction loads it.
 `others` is true when the pointer can also have a place that is not known or not in a
 global, such as a local variable or new memory. In a path, `[*]` is an
 element that the code chooses. `offset` and `width` are the bytes of the
@@ -364,7 +590,7 @@ Some rows have no `path`. To find every use of a field, take these too:
 ```bash
 # Every use of the bytes at offset 104, with or without a name
 jq -c 'select(.global_name == "config" and .offset <= 104 and .offset + .width > 104)' \
-  "$work/out/temperature/derived/global_access-00001.jsonl"
+  "$exports/temperature/derived/global_access-00001.jsonl"
 ```
 
 A loop that copies or clears a struct in steps of one word has a row for
@@ -403,7 +629,13 @@ A `read` or `write` with the method `reference` can also be one that the
 decompiled code leaves out, for example a value that is saved over a
 call.
 
-A pointer with more than 64 known places keeps 64 and has `others` set.
+A pointer with more than 64 known places keeps the 64 with the lowest addresses
+and has `others` set, because the list is not complete. Constant texts often lie
+before the variables, so a variable can be missing in such a list. If a pointer
+can have several places, or others that are not known, it has no row for a write
+into memory that the program cannot write, such as a constant text. If all the
+places that it keeps are such memory, the write has no row at all, also if the
+pointer can have a variable too.
 
 ## Fields behind a global pointer
 
@@ -420,11 +652,11 @@ export. `derived/pointer_access-00001.jsonl` names it by the pointer:
 ```bash
 # Who writes station->port, with types
 jq -c 'select(.name == "station->port" and (.access_kind == "write" or .access_kind == "rmw")) | .function_name' \
-  "$work/out/temperature/derived/pointer_access-00001.jsonl"
+  "$exports/temperature/derived/pointer_access-00001.jsonl"
 
 # The same without types: the bytes at offset 4 behind the pointer at 00104128
 jq -c 'select(.pointer.address == "00104128" and .way == [] and .offset <= 4 and .offset + .width > 4)' \
-  "$work/out/temperature/derived/pointer_access-00001.jsonl"
+  "$exports/temperature/derived/pointer_access-00001.jsonl"
 ```
 
 - `pointer` is the global that holds the pointer, or the field in it.
@@ -479,12 +711,11 @@ set the first three of these:
 |---|---|---|
 | Analysis, `--analysis-timeout` | none | What Ghidra has found by then. The export goes on with it. |
 | Export step, `--timeout` | none | Every record. `--resume` goes on from there. |
-| One item, `--function-timeout` | 2 minutes | A record that says `timed_out`. The export goes on, and you can [fill the gap](#fill-the-gaps-of-an-export) later. |
+| One item, `--function-timeout` | 2 minutes | A record that says `timed_out`. The export goes on, and you can [fill the gap](#fill-the-gaps-of-an-export) later, or with `--retry-slow` [at the end of the same run](#try-slow-functions-again-by-itself). |
 | Copy from a server that sends nothing | 1 hour, fixed | Nothing. `--resume` copies again. |
 
 Write a time as `90m`, `12h`, `3d` or `1d12h`, or as a number of seconds.
-`0` means no limit. The analysis is the one part that cannot be continued:
-if you stop the reader during it, a resume analyzes again from the start.
+`0` means no limit.
 
 Each item has its own time limit. When it passes, the reader stops that
 item, writes a record with `status` set to `timed_out`, the `stage` it
@@ -571,38 +802,56 @@ depends on the part:
 If several exports run at once, each takes up to half of the memory. Then
 set `--heap-mb` for each.
 
+## Stop an analysis and go on
+
+Press Ctrl+C once, or use `docker stop -t 600`, since saving a large program can take longer than Docker's
+10 seconds. Then run the same command again with one of these:
+
+- **`--resume`** goes on with the analysis. Ghidra looks at the whole program once more, but
+  what it has found stays, so only the step that you stopped loses time. It works in a copy, so the stopped
+  analysis is still there if this run fails.
+- **`--resume --export-now`** exports what there is. Many functions, types and strings can be missing, and
+  the summary and `analysis.cut_by` with the value `stop` say so. After that, this export can't go on with its analysis.
+
+An analysis that was stopped and went on is almost the same as one without a stop, but not to the last
+function: in a test with `bash`, 6 to 8 of 3,018 functions differed. Two runs without a stop had no difference. For
+two exports that you want to compare, let the analysis run through.
+
 ## Heartbeat
 
 Every `--heartbeat-interval` the reader rewrites `heartbeat.json` and
-prints the same JSON line to stderr. On a terminal it rewrites the file every
+prints the same JSON line to stderr, in [the form of all answers](answers.md). On a terminal it rewrites the file every
 second and shows the steps instead of JSON. With `TERM=dumb` it is at least every 5 seconds,
-with a readable line now and then. `phase` is `analysis` during import
+with a readable line now and then. `status` is `running` until the end. The last
+one has the `status`, `gaps` and `error` of the whole export.
+
+`data.phase` is `analysis` during import
 and analysis, or `copy` during the copy from a server, then `export`, then `checking` while the reader checks
 every record, and finally `finished`, `stopped` or `failed`. During
-`export`, `progress` gives the items done and the totals per kind, and
+`export`, `data.records` gives the items done and the totals per kind, and
 the current item with `elapsed_ms`. A slow item shows a growing
 `elapsed_ms` that stays under the item limit. During `checking`,
-`progress.checked` counts the records checked so far. If
-`progress.updated` stops changing while `updated` moves on, Ghidra is
-stuck. If `updated` stops too, the reader itself has stopped.
+`records.checked` counts the records checked so far. If
+`records.updated` stops changing while `data.updated` moves on, Ghidra is
+stuck. If `data.updated` stops too, the reader itself has stopped.
 
-`step` says the same for every phase, so a dashboard needs only this field
-to show what happens:
+`data.progress` says the same for every phase, so a dashboard needs only this field
+to show what happens. This is `data`:
 
 ```json
-{"phase": "analysis", "elapsed_seconds": 66, "progress": null,
- "step": {"part": 1, "parts": 3, "name": "analyze", "detail": "Decompiler Switch Analysis",
-          "done": 620, "total": 1000, "percent": 62, "functions_found": 12345,
-          "step_seconds": 14, "part_seconds": 66, "part_limit_seconds": null,
-          "text": "analysis step Decompiler Switch Analysis (62%), 12,345 functions found so far"}}
+{"phase": "analysis", "elapsed_seconds": 66, "records": null,
+ "progress": {"part": 1, "parts": 3, "name": "analyze", "detail": "Decompiler Switch Analysis",
+              "done": 620, "total": 1000, "percent": 62, "functions_found": 12345,
+              "step_seconds": 14, "part_seconds": 66, "part_limit_seconds": null,
+              "text": "analysis step Decompiler Switch Analysis (62%), 12,345 functions found so far"}}
 ```
 
 - `text` says it in a line for a person. It can hold names
   from the program, with control characters escaped. A web page must still
   escape it.
-- `name` is `import`, `analyze`, `room`, `open`, `switches` or `save` in `analysis`; `connect`, `copy`
+- `name` is `import`, `again`, `analyze`, `room`, `open`, `switches` or `save` in `analysis`; `connect`, `copy`
   or `save` in `copy`; `open`, `list`, `records` or `close` in `export`; and
-  `check`, `global_access`, `pointer_access` or `verdict` in `checking`. New ones can
+  `check`, `global_access`, `pointer_access`, `verdict` or `sqlite` in `checking`. New ones can
   come.
 - `room` means that the disk is too full to save the analysis. The run waits
   until there is room, so a site should show `text` to someone.
@@ -613,9 +862,18 @@ to show what happens:
   Ghidra counts something else in each step, such as functions or bytes, so
   show only `percent`. It is null too when the count has not moved for 30
   seconds, because some steps go on after their count has ended.
+- `analysis` is there during `analyze`. `steps_ran` and `steps_waiting` count Ghidra's steps by name, and Ghidra
+  can add more, so don't make a percentage of them. `slowest` names up to three with their `seconds`. `estimate` is
+  null without an earlier export to compare with. Otherwise it names that `export` and its `program`, whether that has
+  the `same_name`, the `seconds` that its analysis took, and `seconds_left`, which is null when this one takes longer.
+- `stopping` is true after a first Ctrl+C in the analysis, while Ghidra saves what it has. With the `name` `room`
+  too, the disk is full, and it waits until you make room.
 - `part_seconds` and `part_limit_seconds` say about how much is left
   before a time limit. The limit is null where there is none.
-- `step` is null in `finished`, `stopped` and `failed`.
+- `part` and `parts` count the parts of the run. With `--retry-slow`, `parts` grows by two when the other
+  try begins, and `phase` is `export` and `checking` once more. `finished` comes only
+  after that.
+- `data.progress` is null in `finished`, `stopped` and `failed`.
 
 ## Stop and resume
 
@@ -629,7 +887,7 @@ with `--resume`. If the directory is still empty, `--resume` starts the
 export from the beginning.
 
 ```bash
-"${local_run[@]}" -t -v "$work/sample:/sample:ro,Z" -v "$work/out:/artifacts:rw,Z" \
+"${local_run[@]}" -t -v "$PWD/sample:/sample:ro,Z" -v "$exports:/artifacts:rw,z" \
   "$image" export-verbose /sample/temperature --output /artifacts/temperature --resume
 ```
 
@@ -642,7 +900,7 @@ the later run.
 Before it changes anything, the reader checks that the checkpoint has
 the same format version, program SHA-256 and size, kinds, analysis mode and
 Ghidra version. For a server program it checks the source instead of the
-SHA-256 and size. If the analysis was cut, its time limit must be the same too.
+SHA-256 and size. If the analysis was cut at a limit, its time limit must be the same too.
 Any difference gives `CHECKPOINT_MISMATCH`, so a resume
 never mixes two programs or two format versions. Only a run that ended before the
 analysis was saved is less strict: the program must be the same, and nothing else is kept.
@@ -658,9 +916,9 @@ records as an uninterrupted run.
 The first run imports and analyzes the binary and saves the result in
 `project/`. Every later run opens that saved program read-only and does
 not analyze again, so all records of one export come from one analysis,
-even a cut one. A stop during import and analysis leaves no records;
-the resume deletes the partial project and analyzes again. Once the analysis is
-saved, no resume repeats it. If Ghidra can never open it, start a new export.
+even a cut one. After a kill, a crash or a second Ctrl+C during import and analysis, nothing is saved:
+the resume deletes the partial project and analyzes again. Once the analysis has ended and is
+saved, no resume repeats it. [One that you stopped goes on](#stop-an-analysis-and-go-on). If Ghidra can never open it, start a new export.
 Once records exist, a resume without the saved project gives
 `INVALID_CHECKPOINT`.
 As a further check, the script compares the list of items, with each
@@ -676,7 +934,7 @@ lines have the command that exports only the missing items again and puts them
 into the export. It needs neither the program nor the server:
 
 ```bash
-"${local_run[@]}" -t -v "$work/out:/artifacts:rw,Z" \
+"${local_run[@]}" -t -v "$exports:/artifacts:rw,z" \
   "$image" export-verbose --output /artifacts/temperature --fill-gaps --function-timeout 10m
 ```
 
@@ -714,8 +972,37 @@ into the export. It needs neither the program nor the server:
 `project/` goes away when nothing is left to fill, the
 [check](#the-check-at-the-end-of-an-export) ran and no function is `unusable`. Otherwise
 delete it yourself when you don't need it. A program finds the arguments of the command in
-`result.fill_gaps`, which is null if there is nothing to fill or another try is of no use.
+`data.fill_gaps`, which is null if there is nothing to fill or another try is of no use.
 The image can be a newer one with the same Ghidra. After it, [index the export](program-search.md) again if you search it.
+
+### Try slow functions again by itself
+
+With `--retry-slow` an export does this for its slow items in the same run,
+so that nobody has to come back for them:
+
+```bash
+"${local_run[@]}" -t -v "$PWD/sample:/sample:ro,Z" -v "$exports:/artifacts:rw,z" \
+  "$image" export-verbose /sample/temperature --output /artifacts/slow --retry-slow
+```
+
+- When all else is done, the items that ran out of time get one more try, with five
+  times the longest limit that one of them had, up to a day. With the default of 2 minutes that is
+  10 minutes. If nothing ran out of time, the option does nothing.
+- **It can take long.** 100 functions that run out of time again need up to 1,000
+  minutes, divided by the [cores](#cpu-cores) that write the export. `--timeout` holds for both tries together. When it is
+  over, what is done goes into the export and the rest stays listed.
+  `data.retry_error` then has the code `TIME_LIMIT`.
+- The export is complete before the other try begins, with its manifest and its
+  [check](#the-check-at-the-end-of-an-export). The check comes again after the other try, and
+  `data.check` and `check.json` are from the last one. A stop
+  or a failure from there on loses no record. A stop during the first check or the first SQLite file also skips the other try. After a stop the message has the
+  `--fill-gaps` command that goes on, without the `docker run` part. If the other try fails, the run still succeeds, and
+  `data.retry_error` has a `code` and a `message`. Otherwise that is null.
+- The manifest's `runs` has an entry of its own for the other try. Its `gaps` has `retry` set to true.
+- Items that failed for another reason, or ran out of memory, are not tried. The command at the
+  end is for them, and for what ran out of time twice.
+- It works with `--resume` and `--fill-gaps` too, and as `retry-slow = true` in
+  [`spt.toml`](settings.md).
 
 ## See what an export really contains
 
@@ -726,40 +1013,63 @@ code that is, and which C can't be trusted. It takes a few seconds, changes
 nothing, and works on old and unfinished exports too:
 
 ```bash
-"${local_run[@]}" -t -v "$work/out:/artifacts:ro,Z" \
+"${local_run[@]}" -t -v "$exports:/artifacts:ro,z" \
   "$image" check-export /artifacts/temperature
 ```
 
 ### The check at the end of an export
 
 Every export runs this check when its files are complete, also after `--fill-gaps`. It
-took 2 seconds for an export of 84 MB and 8 for one of 265 MB. `result.check` has:
+took 2 seconds for an export of 84 MB and 8 for one of 265 MB. `data.check` has:
 
 | Field | Meaning |
 |---|---|
-| `state` | `done`, `failed` or `stopped`. Ctrl+C or SIGTERM skips the check and keeps the export. |
+| `state` | `done`, `failed` or `stopped`. Ctrl+C or SIGTERM skips the check and the SQLite file, and keeps the export. |
 | `verdict` | One of the table below. Null if the check is not `done`. |
-| `headline` | The answer in one or two sentences. If there was no check, it says so. |
+| `headline` | The answer in a few short sentences. If there was no check, it says so. |
 | `percent_of_code` | The share of the code whose C seems whole. Null if it is not known. |
 | `functions` | How many functions have each grade. |
-| `findings` | What the check found, each with `level`, `code`, `count` and `text`. |
 | `worst` | Up to 5 functions whose C has problems, the largest loss first, with the reasons. The ones that ran out of time or failed are in `manifest.json`. |
 | `report` | `check.json`, the file in the export with the whole report, or null. |
+
+What the check found is in the `gaps` of the answer, each with a `code`, a `message`, a `count` and
+a `level`, which is one of the verdicts below. If the check was stopped or failed, the first gap is
+`EXPORT_NOT_CHECKED`, and the others are only what the records show by themselves.
 
 If a run is killed during its check, the export is complete but has no `check.json`. The
 next `--resume` says so in its `ALREADY_COMPLETE` message, and `check-export` gives the
 answer. After a run with `--fill-gaps`, the same command again ends that run, with its check.
 
 A site or an agent should show `headline` and not only `status`. `unusable_c` and
-`partial_c` in the result count what a record shows by itself. The check also compares
+`partial_c` in `data` count what a record shows by itself. The check also compares
 the functions with the program's own table, so it can find more.
+
+### The SQLite file
+
+After the check, every export writes `export.sqlite`: all of its records in
+[one file that you can search and ask in SQL](ghidra-sqlite.md). It is experimental, and its tables can still change.
+`check-export`, `--fill-gaps` and program search read the JSON files or this file, and
+[say which export they are about](ghidra-sqlite.md#which-export-an-answer-is-about) if the two differ.
+
+- The file takes about half as much room as the JSON, and for libcrypto, with 11,256 functions, 38 seconds. `--no-sqlite`
+  leaves it out, also as `no-sqlite = true` in [`spt.toml`](settings.md).
+- An export never fails because of it. `data.sqlite` has a `state`: `done`, `failed`,
+  `stopped` or `off`. `file` is its name, or null if this run did not write it, and `message` says what went wrong.
+  After `failed` or `stopped`, or if `old_file` is true, the answer has the gap `SQLITE_NOT_WRITTEN`. It has no `level`, because
+  the export itself lacks nothing.
+- `--fill-gaps` and `--retry-slow` bring the file up to date. If that fails, `old_file` is true, because the file that is there
+  lacks what was filled.
+- A file that can't be brought up to date, such as a damaged one or one with older tables, becomes `export-old-1.sqlite`, and a new one is made. `moved` has its new name.
+- Close the file in other programs before `--fill-gaps`. Where the export can see that one has it open, the file stays as it is, and `message` says so.
+- If it is missing, such as after a kill during this step, [make it by hand](ghidra-sqlite.md#make-the-file) from the finished export.
 
 ### The report
 
 The same check runs without the image, from a checkout, with Python 3.11 or later:
-`python3 -m commands.ghidra_reader.check_page FOLDER`. Without a terminal, stdout has the
-report as one line of JSON, and stderr has the page as plain text. The command ends with 0
-whenever it could make a report, also about a damaged export, so a script must read `verdict`.
+`python3 -m commands.ghidra_reader.check_page FOLDER`. Without a terminal, stdout has
+[an answer](answers.md) as one line of JSON, and stderr has the page as plain text. `data` is the
+report, and `gaps` is what the check found. The command ends with 0
+whenever it could make a report, also about a damaged export, so a script must read `data.verdict`.
 
 | `verdict` | Meaning |
 |---|---|
@@ -776,7 +1086,8 @@ count, and `cannot_know` says how much that is. Nor does a section for constants
 `.rodata`, that the linker put among the code of an x86 ELF file, unless a function, a
 direct call or jump, or the program's own table of functions leads into it. Code there that is
 reached only through a pointer is therefore not counted as missing: the headline
-and `cannot_know` say how many bytes that can be. Look at them in a packed or hand-made program. The grades:
+and `cannot_know` say how many bytes that can be, and `cannot_know` names the longest piece.
+Look at it in a packed or hand-made program. The grades:
 
 | Grade | Meaning |
 |---|---|
@@ -831,7 +1142,7 @@ schema is replaced by an error with the stage `check` and the type `InvalidRecor
 is still complete, and `derived_errors` says so. The following checks the parts again offline.
 
 ```bash
-python3.12 - "$work/out/temperature" <<'PY'
+python3.12 - "$exports/temperature" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 
@@ -857,16 +1168,21 @@ refuses a checkpoint from another version.
 | Code | Meaning |
 |---|---|
 | `CONFIG_INVALID`, `PASSWORD_EXPOSED`, `LOGIN_REFUSED`, `CERTIFICATE_NOT_TRUSTED`, `SERVER_NOT_FOUND`, `SERVER_VERSION_UNSUPPORTED`, `CONNECTION_FAILED` | The server cannot be reached with these settings. See the [server guide](ghidra-server.md#interpret-failures-and-coverage), then resume. |
-| `REPOSITORY_NOT_FOUND`, `PATH_NOT_FOUND`, `NOT_A_PROGRAM`, `REVISION_NOT_FOUND` | The server has no such program for this account. `browse` shows the exact names. |
+| `REPOSITORY_NOT_FOUND`, `PATH_NOT_FOUND`, `NOT_A_PROGRAM`, `REVISION_NOT_FOUND` | The server has no such program for this account. `browse` shows the exact names. For a local project, the message lists its programs. |
+| `PROJECT_OPEN`, `PROJECT_CHANGED` | The project is open in Ghidra. Save the program and close the project. |
+| `PROJECT_NOT_FOUND`, `PROJECT_UNREADABLE`, `PROJECT_INVALID`, `PROJECT_HAS_LINKS` | The folder of `--local-project` can't be used as it is. The message says why. |
+| `PROJECT_ON_SERVER` | The project is connected to a Ghidra Server. Export a saved revision from there. |
+| `NO_ROOM_FOR_COPY`, `COPY_FAILED` | The scratch folder has no room for the copy of the project. Name another one with `--scratch-dir`. |
 | `TARGET_EXISTS` | `--output` exists: use `--resume` or a new name. Or `--backend-log` exists: use a new name. |
 | `ALREADY_COMPLETE` | The export has a manifest, so there is nothing to resume. Or it has no gaps to fill. |
 | `CHECKPOINT_MISMATCH` | Another program, Ghidra, format version or option. The message names it. Resume with the same one, or start a new export. |
 | `INVALID_CHECKPOINT` | Missing or changed checkpoint, part or saved analysis. Start a new export. |
 | `TIME_LIMIT` | The message says which [limit](#time-limits) it was, and whether to resume or to start again. |
-| `STOPPED` | The run got a stop signal. Resume. |
+| `STOPPED` | The run got a stop signal. Resume, or run the command that the message names: an export that is complete goes on with `--fill-gaps`. |
 | `EXPORT_FAILED` | Ghidra ended without finishing. If it ran out of memory, the message says so. Otherwise check `logs/analyzeHeadless.log`. Then resume. |
 | `INVALID_EXPORT` | A part failed the final check, or a line that is no record of any item. This is a reader fault: a resume repeats the same check. Keep the directory and report it. |
-| `EXPORT_BUSY` | Another run is using the directory. |
+| `EXPORT_BUSY` | Another run is using the directory, or `export.sqlite` could not be read, for example because another program locks it. Its `retry` is `same`. |
+| `EXPORT_UNREADABLE` | `export.sqlite` may not be read, or a program was ended while it wrote to it. The message says what to do. |
 
 ## Limits
 

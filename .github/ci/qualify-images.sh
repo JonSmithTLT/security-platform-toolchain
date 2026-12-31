@@ -11,8 +11,8 @@ search="spt-search:$tag"
 # COPY retains host modes. Prove the non-root runtime can read the shared
 # scripts and schemas even when the builder used owner-only input files.
 parent_context="$work/base"
-for file in common/{entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
-            schemas/*.schema.json images/tools-base/{Dockerfile,requirements.txt}; do
+for file in common/{spt-packages.sh,entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
+            commands/{answer,job_answers}.py schemas/*.schema.json images/tools-base/{Dockerfile,own-name.c,requirements.txt}; do
     install -D -m 0600 "$file" "$parent_context/$file"
 done
 # The report writer must refuse an invalid report. Without jsonschema it only warns.
@@ -25,6 +25,7 @@ check_base() {
         done
         for path in /usr/local/share/spt/schemas/*.schema.json; do test -r "$path"; done
         emit-job-report --tool sample --job-id base
+        jq -e ".schema == \"spt.answer/1\" and .status == \"ok\" and .data.job.id == \"base\"" /tmp/check/job-report.json
         rm /tmp/check/job-report.json
         if emit-job-report --tool sample --job-id base --extra status=finished; then exit 1; fi
         test ! -e /tmp/check/job-report.json
@@ -45,6 +46,20 @@ docker run --rm --pull=never --network=none "$tools" /bin/bash -ec '
     python3.12 -I -m pip --version
     for name in curl find git jq mountpoint sha256sum tar tini; do command -v "$name"; done
     for list in rpms repos; do test -s "/opt/spt/tools-base-$list.txt"; done
+    # The upgraded system was copied into one layer. That must keep the rights and capabilities of its files.
+    test "$(stat -c %a /usr/bin/su)" = 4755
+    getcap /usr/bin/newuidmap | grep -q cap_setuid
+'
+# A user ID and groups that the image doesn't know have a name, and a program with more rights doesn't take HOME from its caller.
+docker run --rm --pull=never --network=none --read-only --user 4242:4343 --group-add 4444 -e HOME=/work "$tools" /bin/bash -ec '
+    test "$(whoami) $(id -gn) $(id -Gn)" = "uid4242 gid4343 gid4343 gid4444"
+    test "$(getent passwd 4242)" = "uid4242:x:4242:4343::/work:/bin/bash"
+    test "$(getent passwd uid4242)" = "$(getent passwd 4242)"
+    python3 -c "import pwd, os; assert pwd.getpwuid(os.getuid()).pw_name == \"uid4242\""
+    for other in 4243 uid4243 uid04242 nobody2; do if getent passwd "$other"; then exit 1; fi; done
+    if getent group 4445; then exit 1; fi
+    test "$(id -un 0) $(id -un 1001)" = "root spt"
+    test ! -w /etc/passwd && test ! -w /etc/group
 '
 # A child image installs packages with dnf. One that needs Rocky's python36 must not take over python3.
 docker build -t "$tools-child" - <<EOF

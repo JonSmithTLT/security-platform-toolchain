@@ -25,7 +25,7 @@ from urllib.parse import quote, quote_plus
 
 from commands import mcp_http, server_state
 
-from . import config, cores, research, routes, runtime, service, transport
+from . import answers, config, cores, research, routes, runtime, service, transport
 from .config import ReaderError, require
 from .responses import MESSAGES, response
 from .session import Reader
@@ -68,7 +68,7 @@ PORT = 8000
 SHARED = (" This server keeps running and is shared, but only you use and close your programs. After STARTING or BUSY, "
           "wait some seconds and make the same call again. After STILL_WORKING, make the same call again at once: it goes on "
           "and answers when it is done, but it can be ended if you do not ask again for 10 minutes. server_status says what the server is doing. After REVISION_MISMATCH or PATH_NOT_FOUND, somebody saved a newer "
-          "revision or moved the program, or the path is wrong: close it, and open what browse shows. After UNKNOWN_PROGRAM or CURSOR_STALE, open the program "
+          "revision or moved the program, or the path is wrong: close it, and open it without a revision. After UNKNOWN_PROGRAM or CURSOR_STALE, open the program "
           "again or ask again without the cursor.")
 
 
@@ -538,8 +538,14 @@ class Shared:
             return self._failed(tool, "INCONSISTENT_RESULT", reason="validation_failed")
 
     async def _open(self, reader, client, selection):
+        known = "revision" in selection
+        if not known:
+            selection = {**selection, "revision": (await self._done(reader.available(selection)))["revision"]}
         handle, path = self._handle(selection), selection["program_path"]
-        others, oldest = [other for known, other in client.programs.items() if known != handle], None
+        # The revision that this client had is not the newest any more, so no question about it can be answered.
+        old = [had for had, other in client.programs.items() if had != handle and not known
+               and (other["repository"], other["program_path"]) == (selection["repository"], path)]
+        others, oldest = [other for had, other in client.programs.items() if had != handle and had not in old], None
         if handle not in client.programs:
             if CLIENT.get() is None and len(others) >= research.PROGRAMS:
                 # Nobody can say whose programs these are, so the oldest one makes room.
@@ -549,10 +555,12 @@ class Shared:
                     "DUPLICATE_NAME")
             require(len(others) < research.PROGRAMS, "PROGRAM_LIMIT")
         # Also when Ghidra still has it open for somebody.
-        await self._done(reader.available(selection))
+        if known:
+            await self._done(reader.available(selection))
         self.answered = time.monotonic()
         await self._bring(reader, {handle: selection}, [handle])
-        client.programs.pop(oldest, None)
+        for gone in (oldest, *old):
+            client.programs.pop(gone, None)
         program = client.programs[handle] = reader.opened[handle]
         return response("open_program", [program], source=reader.place.source(program))
 
@@ -607,6 +615,7 @@ class Shared:
         result = await work
         if result["status"] == "error":
             raise _Refused(result["error"])
+        return result
 
 
 @asynccontextmanager
@@ -619,6 +628,27 @@ async def _entered(session, reader):
             raise
     else:
         await session.__aexit__(None, None, None)
+
+
+# The HTTP status of the errors that are not a wrong question.
+HTTP = {**dict.fromkeys(("STARTING", "BUSY", "STILL_WORKING", "CONFIG_INVALID", "LOGIN_REFUSED", "CERTIFICATE_NOT_TRUSTED", "SERVER_NOT_FOUND",
+                         "SERVER_VERSION_UNSUPPORTED", "CONNECTION_FAILED", "BACKEND_FAILED", "BRIDGE_INCOMPATIBLE", "PASSWORD_EXPOSED",
+                         "SESSION_FAILED", "SESSION_ENDED", "UNEXPECTED_SESSION", "PROJECT_NOT_OPENED", "CLOSE_FAILED",
+                         "DISCONNECT_FAILED"), 503),
+        **dict.fromkeys(("UNKNOWN_PROGRAM", "REPOSITORY_NOT_FOUND", "PATH_NOT_FOUND", "REVISION_NOT_FOUND"), 404),
+        **dict.fromkeys(("UPSTREAM_FAILED", "INCONSISTENT_RESULT", "UNSAFE_WORKING_COPY"), 500),
+        **dict.fromkeys(("TIMEOUT", "BRIDGE_GAVE_UP"), 504)}
+
+
+def http_paths(shared):
+    """Every tool as an HTTP path too, for programs that do not speak MCP."""
+    def path(tool):
+        async def call(arguments):
+            if type(arguments) is not dict:
+                return answers.failed(tool, {"code": "INVALID_ARGUMENTS", "session": "open"})
+            return answers.told(tool, arguments, await shared.dispatch(tool, arguments))
+        return mcp_http.route(call, HTTP)
+    return {f"/v1/{tool}": path(tool) for tool in shared.tools}
 
 
 def _programs(arguments):
@@ -647,7 +677,7 @@ def arguments(commands):
 
 def execute(home, args, argv):
     """Serve until a stop signal, in a process that another one watches."""
-    require(512 <= args.heap_mb <= 32768 and 1 <= args.port <= 65535, "INVALID_ARGUMENT")
+    require(512 <= args.heap_mb <= 32768 and 1 <= args.port <= 65535, "INVALID_ARGUMENTS")
     if not args.here:
         return mcp_http.supervise([sys.executable, "-B", "-m", "commands.ghidra_reader", *argv, "--here"], args.port)
 
@@ -668,6 +698,6 @@ def execute(home, args, argv):
     state = server_state.State("spt-ghidra", f"{runtime.VERSION} {runtime.build_id()[:12]}")
     shared = Shared(connect, state)
     server = service.server(shared, service.INSTRUCTIONS + service.RESEARCH + SHARED, state)
-    mcp_http.run(server, token_file=args.token_file, healthy=shared.healthy, port=args.port,
+    mcp_http.run(server, token_file=args.token_file, healthy=shared.healthy, port=args.port, routes=http_paths(shared),
                  background=shared.keep, client=CLIENT, state=state)
     return 0

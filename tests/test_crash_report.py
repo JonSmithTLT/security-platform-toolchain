@@ -222,6 +222,167 @@ def test_the_old_hashes_keep_their_values():
     assert report["similarity_key"] == "unknown:unknown:"
 
 
+def test_access_and_null_deref_are_read_from_the_report():
+    # A write past a buffer (invented symbols only).
+    write = (b"==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1\n"
+             b"WRITE of size 4 at 0x1 thread T0\n    #0 0x1 in widget_fill /src/app/widget.c:12\n")
+    assert crash_report._access(write.decode()) == "write"
+    assert crash_report.parse_log(write)["events"][0]["access"] == "write"
+    # A read past a buffer.
+    read = write.replace(b"WRITE of size 4", b"READ of size 2")
+    assert crash_report.parse_log(read)["events"][0]["access"] == "read"
+    # A null-pointer dereference: a near-zero address, no read/write size line.
+    null = (b"==1==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+            b"    #0 0x1 in widget_step /src/app/widget.c:20\n")
+    ev = crash_report.parse_log(null)["events"][0]
+    assert ev["null_deref"] is True and ev["access"] is None
+
+
+def test_a_null_struct_member_read_is_read_from_the_hint_lines():
+    # The common null dereference: a member of a null struct, so the address is 0x4/0x8..., not all-zero.
+    # ASan names the READ and the zero page on their own lines, below the heading; the heading alone would
+    # miss both. (Invented symbols only.)
+    seg = (b"==1==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000004 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+           b"==1==The signal is caused by a READ memory access.\n"
+           b"==1==Hint: address points to the zero page.\n"
+           b"    #0 0x1 in widget_step /src/app/widget.c:20\n")
+    ev = crash_report.parse_log(seg)["events"][0]
+    assert ev["access"] == "read"      # the direction is taken from the separate signal line
+    assert ev["null_deref"] is True    # the zero-page hint line, not the heading address
+    assert ev["fault_address"] == 0x4  # the heading's address, as an int
+    assert ev["pc"] == 0x1             # the heading's pc
+
+
+def test_the_faulting_address_and_pc_are_read_from_the_heading():
+    # pc == the address means the program jumped to a wild address (a corrupted code pointer). (Invented.)
+    jump = (b"==1==ERROR: AddressSanitizer: SEGV on unknown address 0x414141410000 (pc 0x414141410000 bp 0x2 sp 0x3 T0)\n"
+            b"==1==The signal is caused by a READ memory access.\n"
+            b"    #0 0x414141410000 in ?? \n")
+    ev = crash_report.parse_log(jump)["events"][0]
+    assert ev["fault_address"] == 0x414141410000
+    assert ev["pc"] == 0x414141410000
+
+
+def test_a_fortify_abort_is_recorded_as_a_stopped_overflow():
+    # The "*** buffer overflow detected ***" line comes BEFORE the abort heading, and the libc frames
+    # (__fortify_fail) are filtered from the crash key, so the cause must be caught while parsing.
+    # (Invented symbols only.)
+    seg = (b"*** buffer overflow detected ***: terminated\n"
+           b"==1==ERROR: AddressSanitizer: ABRT on unknown address 0x000000000000 (pc 0x5 bp 0x6 sp 0x7 T0)\n"
+           b"    #0 0x5 in __fortify_fail /lib/fortify.c:1\n"
+           b"    #1 0x6 in widget_fill /src/app/widget.c:30\n")
+    ev = crash_report.parse_log(seg)["events"][0]
+    assert ev["abort_cause"] == "fortify"
+    assert ev["bp"] == 0x6 and ev["sp"] == 0x7
+
+
+def test_a_stack_protector_abort_in_a_gdb_backtrace_is_not_mislabeled_fortify():
+    # Real Rocky 8 (glibc 2.28) shape: a stack smash aborts through the SHARED helper
+    # __fortify_fail_abort, which stands ABOVE __stack_chk_fail in the backtrace. The generic helper
+    # must not win over the specific __stack_chk_fail frame. gdb log format, addresses blanked,
+    # invented program symbols only.
+    seg = (b"\nProgram received signal SIGABRT, Aborted.\n"
+           b"0x1 in raise () from /lib64/libc.so.6\n"
+           b"#0  0x1 in raise () from /lib64/libc.so.6\n"
+           b"#1  0x2 in abort () from /lib64/libc.so.6\n"
+           b"#2  0x3 in __libc_message () from /lib64/libc.so.6\n"
+           b"#3  0x4 in __fortify_fail_abort () from /lib64/libc.so.6\n"
+           b"#4  0x5 in __stack_chk_fail () from /lib64/libc.so.6\n"
+           b"#5  0x6 in fill_name (src=<optimized out>) at smash.c:7\n"
+           b"#6  0x7 in main (argc=<optimized out>, argv=<optimized out>) at smash.c:11\n")
+    ev = crash_report.parse_log(seg)["events"][0]
+    assert ev["abort_cause"] == "stack-protector"
+
+
+def test_a_fortify_abort_in_a_gdb_backtrace_is_read_from_its_frames():
+    # Same real shape for a FORTIFY_SOURCE catch: the gdb log carries no "*** buffer overflow ***"
+    # message (gdb keeps the target's output out of its log), so the cause comes from __chk_fail.
+    seg = (b"\nProgram received signal SIGABRT, Aborted.\n"
+           b"0x1 in raise () from /lib64/libc.so.6\n"
+           b"#0  0x1 in raise () from /lib64/libc.so.6\n"
+           b"#1  0x2 in abort () from /lib64/libc.so.6\n"
+           b"#2  0x3 in __libc_message () from /lib64/libc.so.6\n"
+           b"#3  0x4 in __fortify_fail_abort () from /lib64/libc.so.6\n"
+           b"#4  0x5 in __fortify_fail () from /lib64/libc.so.6\n"
+           b"#5  0x6 in __chk_fail () from /lib64/libc.so.6\n"
+           b"#6  0x7 in __strcpy_chk () from /lib64/libc.so.6\n"
+           b"#7  0x8 in copy_label (src=<optimized out>) at fortify.c:5\n"
+           b"#8  0x9 in main (argc=<optimized out>, argv=<optimized out>) at fortify.c:9\n")
+    ev = crash_report.parse_log(seg)["events"][0]
+    assert ev["abort_cause"] == "fortify"
+
+
+def test_a_bare_fortify_message_with_sigabrt_becomes_a_stopped_overflow_abort():
+    # A program built WITHOUT a sanitizer prints only glibc's message and aborts: no ASan report, no stack.
+    # When the process really ended with SIGABRT that has to be recorded as an abort with its cause, not
+    # left as an unclassified crash (which would score 2 instead of the guide's 3). (Invented name only.)
+    log = b"*** buffer overflow detected ***: ./sample_app terminated\n"
+    report = crash_report.parse_log(log, ended_signal="SIGABRT")
+    assert report["events_total"] == 1
+    ev = report["events"][0]
+    assert ev["kind"] == "abort" and ev["abort_cause"] == "fortify"
+
+
+def test_a_bare_stack_smash_message_with_sigabrt_becomes_an_abort():
+    log = b"*** stack smashing detected ***: <unknown> terminated\n"
+    report = crash_report.parse_log(log, ended_signal="SIGABRT")
+    assert report["events_total"] == 1
+    assert report["events"][0]["abort_cause"] == "stack-protector"
+
+
+def test_a_printed_corruption_line_without_a_sigabrt_makes_no_event():
+    # A program can print "*** stack smashing detected ***" itself, for example by echoing its input, and
+    # exit normally or die with another signal. The bare-message abort is synthesized ONLY when the process
+    # really ended with SIGABRT, so the line alone (no signal, or another signal) must make no event.
+    line = b"*** stack smashing detected ***: ./echo_app terminated\n"
+    assert crash_report.parse_log(line)["events_total"] == 0                       # exited normally
+    assert crash_report.parse_log(line, ended_signal="")["events_total"] == 0      # no known signal
+    assert crash_report.parse_log(line, ended_signal="SIGSEGV")["events_total"] == 0  # a different signal
+
+
+def test_a_bare_assertion_line_alone_makes_no_synthetic_event():
+    # "Assertion ... failed" can be printed from input, so a bare assertion line (no libc __assert_fail
+    # frame, no other report) must NOT be turned into an abort event even on SIGABRT; only a real
+    # corruption message is (assert is not in the corruption-cause set).
+    report = crash_report.parse_log(b"app: a.c:7: do_it: Assertion `safe' failed.\n", ended_signal="SIGABRT")
+    assert report["events_total"] == 0
+
+
+def test_a_programs_own_assertion_is_recorded_as_the_abort_cause():
+    seg = (b"app: lib/a.c:7: do_it: Assertion `n > 0' failed.\n"
+           b"==1==ERROR: AddressSanitizer: ABRT on unknown address 0x0 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+           b"    #0 0x1 in __assert_fail /lib/assert.c:1\n")
+    ev = crash_report.parse_log(seg)["events"][0]
+    assert ev["abort_cause"] == "assert"
+
+
+def test_a_printed_assertion_line_is_not_proof_a_corruption_message_wins():
+    # A program can print "Assertion ... failed" from its own input without any assertion firing. The
+    # cause "assert" must come only from the libc __assert_fail frame; when the real cause is a corruption
+    # message, that wins. (Invented symbols only.)
+    forged = (b"widget: lib/a.c:7: do_it: Assertion `safe' failed.\n"
+              b"free(): invalid pointer\n"
+              b"==1==ERROR: AddressSanitizer: ABRT on unknown address 0x0 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+              b"    #0 0x1 in __libc_message /lib/libc.c:1\n")
+    ev = crash_report.parse_log(forged)["events"][0]
+    assert ev["abort_cause"] == "heap-corruption"
+
+
+def test_runaway_recursion_is_read_only_from_a_deep_saturated_stack():
+    # Genuine runaway recursion fills the stack to the sanitizer's cap and never unwinds back to main, so
+    # the printed stack is very deep. A few repeated frames above main are NOT recursion: the exhaustion
+    # came from one big frame. (Invented symbols only.)
+    def log(frames):
+        head = b"==1==ERROR: AddressSanitizer: stack-overflow on address 0x7ffe00001000 (pc 0x1 bp 0x2 sp 0x3 T0)\n"
+        return head + b"".join(f"    #{i} 0x1 in {f} /src/app/a.c:10\n".encode() for i, f in enumerate(frames))
+
+    deep = crash_report.parse_log(log(["walk"] * 150))["events"][0]
+    assert deep["kind"] == "stack-exhaustion" and deep["stack_recursion"] is True
+
+    shallow = crash_report.parse_log(log(["item", "item", "item", "main"]))["events"][0]
+    assert shallow["kind"] == "stack-exhaustion" and shallow["stack_recursion"] is False
+
+
 def test_names_of_functions_hold_no_path_and_no_address():
     names = {name for report in REPORTS.values() for stack in report["crash_key"]["stacks"] for name in stack
              if report["crash_key"]["basis"] == "functions"}
@@ -798,7 +959,7 @@ def test_a_log_keeps_only_so_many_frames_stacks_and_reports(monkeypatch):
     reader = crash_report._Reader()
     text = "".join(_asan(*[f"load{letter} /a.c:1"] * 9).decode() for letter in "abcdefghi")
     text += "    #0 0x1 in load /a.c:1\n" * 9
-    reader.read(crash_report._lines(text, 1))
+    reader.read((number, line, "") for number, line in crash_report._lines(text, 1))
     reader.settle()
     assert reader.total == 9
     assert len(reader.kept) == 6  # one more than are listed, so that the last one can still be joined
@@ -1158,6 +1319,64 @@ def _named(kind: str, *stack: str, **fields) -> dict:
 def test_compare_crashes(earlier, now, expected, why):
     comparison, reason = crash_report.compare_crashes(earlier, now)
     assert comparison == expected and why in reason
+
+
+# From a harness that GCC 8 and AFL++'s driver built, with an invented program: it reads as many bytes as the input claims. Addresses changed.
+PAST_INPUT = """==15==ERROR: AddressSanitizer: use-after-poison on address 0x7fc1326ff806 at pc 0x000000403bf9 bp 0x7fff6bab0dd0 sp 0x7fff6bab0dc0
+READ of size 1 at 0x7fc1326ff806 thread T0
+    #0 0x400040 in sum_items /w/values.c:5
+    #1 0x400044 in read_record /w/values.c:9
+    #2 0x400400 in LLVMFuzzerTestOneInput /w/harness.c:4
+    #3 0x400404 in ExecuteFilesOnyByOne (/w/harness+0x400404)
+    #4 0x400440 in LLVMFuzzerRunDriver (/w/harness+0x400440)
+    #5 0x400444 in main (/w/harness+0x400444)
+
+0x7fc1326ff806 is located 6 bytes inside of 1048576-byte region [0x7fc1326ff800,0x7fc1327ff800)
+allocated by thread T0 here:
+    #0 0x700000000000 in __interceptor_malloc (/lib64/libasan.so.5+0xefbb8)
+    #1 0x404040 in ExecuteFilesOnyByOne (/w/harness+0x404040)
+
+SUMMARY: AddressSanitizer: use-after-poison /w/values.c:5 in sum_items
+"""
+
+
+def test_guarded_memory_is_not_freed_memory():
+    report = crash_report.parse_log(PAST_INPUT.encode())
+    event, = report["events"]
+    assert (event["kind"], event["crash_type"], event["access"]) == ("use-after-poison", "use-after-poison", "read")
+    finding, = crash_report.log_findings(report, "a.log")
+    assert finding["rule_id"] == "crash-use-after-poison"
+    assert "in sum_items, read_record at /w/values.c:5. The memory is the input" in finding["message"]
+    # Memory of the program itself: the log does not say why it was marked.
+    for own in (PAST_INPUT.replace("in ExecuteFilesOnyByOne (/w/harness+0x404040)", "in new_pool /w/pool.c:3"), PAST_INPUT.partition("\n0x7f")[0] + "\n"):
+        finding, = crash_report.log_findings(crash_report.parse_log(own.encode()), "a.log")
+        assert "A memory pool can mark its freed memory in the same way." in finding["message"] and "The memory is the input" not in finding["message"]
+    # Memory that really was freed, and the stack after a return or a block, keep their kind and their key.
+    for words in ("heap-use-after-free", "stack-use-after-return", "stack-use-after-scope"):
+        event, = crash_report.parse_log(PAST_INPUT.replace("use-after-poison", words).encode())["events"]
+        assert event["kind"] == "use-after-free"
+        assert event["crash_key"] == _named("use-after-free", "sum_items", "read_record")
+
+
+def test_a_baseline_from_before_that_kind_existed_still_fits():
+    now = _run(PAST_INPUT.encode())
+    stack = ("sum_items", "read_record")
+    assert now["crash_key"] == _named("use-after-poison", *stack)
+    old = _named("use-after-free", *stack)
+    assert crash_report.compare_runs({"crash_key": old}, now) == ("same", "")
+    assert crash_report.compare_runs({"crash_key": old, "reports": [{"fatal": True, "crash_key": old}]}, now) == ("same", "")
+    # A first error that every run prints does not matter.
+    start = _named("uninitialized", "start")
+
+    def run(*keys: dict) -> dict:
+        return {"crash_key": keys[0], "reports": [{"fatal": False, "crash_key": key} for key in keys]}
+
+    assert crash_report.compare_runs(run(start, old), run(start, now["crash_key"])) == ("same", "")
+    # Not in other functions, not for another kind, and not the other way round: freed memory never had that name.
+    assert crash_report.compare_runs({"crash_key": _named("use-after-free", "sum_items")}, now)[0] == "changed"
+    assert crash_report.compare_runs({"crash_key": _named("bad-free", *stack)}, now)[0] == "changed"
+    assert crash_report.compare_runs(now, {"crash_key": old})[0] == "changed"
+    assert crash_report.compare_runs({"crash_key": None}, now)[0] == "not_comparable"
 
 
 def test_the_output_of_a_run_is_read_whole(tmp_path, monkeypatch):
@@ -1581,3 +1800,256 @@ def test_triage_counts_reports_and_errors(tmp_path):
     triage = _triage(tmp_path, _overflow(5) * 3 + _overflow(7))
     assert [event["occurrences"] for event in triage["events"]] == [3, 1]
     assert (triage["events_total"], triage["events_distinct"], triage["events_omitted"]) == (4, 2, 0)
+
+
+def _error(pid: int, function: str, line: int, *, kind: str = "heap-buffer-overflow", access: str = "READ", block: int | None = 0x100,
+           summary: bool = True) -> str:
+    """A report of ASan as a program prints that keeps going."""
+    where = f"0x{block + 8:x} is located 0 bytes to the right of 8-byte region [0x{block:x},0x{block + 8:x})\n" if block else ""
+    return (f"==={'=' * 60}\n=={pid}==ERROR: AddressSanitizer: {kind} on address 0x1\n{access} of size 1 at 0x1 thread T0\n"
+            f"    #0 0x1 in {function} /src/shelf.c:{line}\n    #1 0x2 in main /src/shelf.c:90\n\n{where}"
+            + (f"SUMMARY: AddressSanitizer: {kind} /src/shelf.c:{line} in {function}\n" if summary else ""))
+
+
+def _segv(pid: int, function: str, line: int, address: str = "0x000012345678") -> str:
+    return (f"=={pid}==ERROR: AddressSanitizer: SEGV on unknown address {address} (pc 0x5 bp 0x6 sp 0x7 T0)\n"
+            f"=={pid}==The signal is caused by a READ memory access.\n    #0 0x5 in {function} /src/shelf.c:{line}\n"
+            f"SUMMARY: AddressSanitizer: SEGV /src/shelf.c:{line} in {function}\n=={pid}==ABORTING\n")
+
+
+def _by_function(log: str) -> dict[str, dict]:
+    report = crash_report.parse_log(log.encode())
+    schema = json.loads((ROOT / "schemas/crash-triage.schema.json").read_text(encoding="utf-8"))
+    for event in report["events"]:
+        Draft7Validator({**schema["definitions"]["event"], "definitions": schema["definitions"]}).validate(event)
+    return {event["crash_key"]["stacks"][0][0]: event for event in report["events"]}
+
+
+def _follows(events: dict[str, dict]) -> dict[str, tuple[str, str] | None]:
+    names = {event["line"]: name for name, event in events.items()}
+    return {name: (names[event["probably_follows"]["line"]], event["probably_follows"]["why"]) if event["probably_follows"] else None
+            for name, event in events.items()}
+
+
+def test_an_error_in_the_same_block_probably_follows():
+    events = _by_function(_error(7, "fill", 10, access="WRITE") + _error(7, "show", 20) + _error(7, "other", 30, block=0x900))
+    assert _follows(events) == {"fill": None, "show": ("fill", "same_block"), "other": None}
+    assert [event["after_another_error"] for event in events.values()] == [False, True, True]
+
+
+def test_an_error_in_the_same_line_probably_follows():
+    events = _by_function(_error(7, "scan", 10) + _segv(7, "scan_all", 10))
+    assert _follows(events) == {"scan": None, "scan_all": ("scan", "same_line")}
+
+
+@pytest.mark.parametrize("text, follows", [
+    # Both sanitizers report one access.
+    ("load of address 0x1 with insufficient space for an object of type 'char'", None),
+    ("index 9 out of bounds for type 'char [8]'", None),
+    # The index was wrong before the access.
+    ("signed integer overflow: 2147483647 + 1 cannot be represented in type 'int'", "same_line"),
+])
+def test_two_sanitizers_that_report_one_access(text, follows):
+    ubsan = f"/src/shelf.c:10:4: runtime error: {text}\n    #0 0x1 in scan /src/shelf.c:10\n    #1 0x2 in main /src/shelf.c:90\n\n"
+    report = crash_report.parse_log((ubsan + _error(7, "scan", 10)).encode())
+    first, second = report["events"]
+    assert (first["tool"], second["tool"], first["probably_follows"], first["after_another_error"]) == ("ubsan", "asan", None, False)
+    assert ((second["probably_follows"] or {}).get("why"), second["after_another_error"]) == (follows, follows is not None)
+
+
+def test_a_broken_pointer_after_a_bad_write_probably_follows():
+    write = _error(7, "fill", 10, access="WRITE")
+    assert _follows(_by_function(write + _segv(7, "walk", 40)))["walk"] == ("fill", "after_bad_write")
+    # Not after a read, and not a null pointer, which a program can have without any damage.
+    assert _follows(_by_function(_error(7, "fill", 10) + _segv(7, "walk", 40)))["walk"] is None
+    null = _segv(7, "walk", 40, "0x000000000000").replace("==7==The", "==7==Hint: address points to the zero page.\n==7==The")
+    assert _follows(_by_function(write + null))["walk"] is None
+
+
+def test_nothing_follows_from_the_error_of_another_process():
+    events = _by_function(_error(7, "fill", 10, access="WRITE") + _error(8, "show", 20) + _segv(8, "walk", 40))
+    assert _follows(events) == {"fill": None, "show": None, "walk": None}
+    # The number of a process that ended can come again, for example in one container for each test.
+    ended = _error(7, "fill", 10, access="WRITE") + "==7==ABORTING\n"
+    assert _follows(_by_function(ended + _error(7, "show", 20)))["show"] is None
+    tests = "[==========] Running 1 test from 1 test suite.\n"
+    assert _follows(_by_function(tests + _error(7, "fill", 10, access="WRITE") + tests + _error(7, "show", 20)))["show"] is None
+
+
+def test_an_error_that_also_comes_alone_follows_from_nothing():
+    both = _error(7, "fill", 10, access="WRITE") + _error(7, "show", 20)
+    for log in (both + _error(8, "show", 20), _error(8, "show", 20) + both):
+        event = _by_function(log)["show"]
+        assert (event["probably_follows"], event["after_another_error"], event["occurrences"]) == (None, False, 2)
+
+
+def test_a_write_after_a_read_is_not_lost():
+    # The same function, so one error for a key; and another one in the same block.
+    events = _by_function(_error(7, "copy", 10) + _error(7, "copy", 10, access="WRITE"))
+    assert (events["copy"]["access"], events["copy"]["also_writes"], events["copy"]["occurrences"]) == ("read", True, 2)
+    assert [one["access"] for one in events["copy"]["seen"]] == ["read", "write"]
+    events = _by_function(_error(7, "peek", 10) + _error(7, "poke", 20, access="WRITE") + _error(7, "far", 30, block=0x900))
+    assert {name: event["also_writes"] for name, event in events.items()} == {"peek": True, "poke": False, "far": False}
+
+
+def test_each_error_names_its_test_and_process():
+    log = ("[==========] Running 2 tests from 1 test suite.\n[ RUN      ] Shelf.Fills\n" + _error(7, "fill", 10, access="WRITE")
+           + "[       OK ] Shelf.Fills (0 ms)\n[ RUN      ] Shelf.Shows\n" + _error(7, "show", 20) + "[  FAILED  ] Shelf.Shows (0 ms)\n"
+           + _error(7, "clean", 60, block=0x900))
+    assert {name: [(one["test"], one["process"]) for one in event["seen"]] for name, event in _by_function(log).items()} == {
+        "fill": [("Shelf.Fills", 7)], "show": [("Shelf.Shows", 7)], "clean": [("", 7)]}
+
+
+TWO_ERRORS = ("==7==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000018 at pc 0x1 bp 0x2 sp 0x3\n"
+              "{} of size 1 at 0x602000000018 thread T0\n    #0 0x401233 in {} /src/shop.c:{}\n    #1 0x401300 in main /src/shop.c:99\n\n"
+              "0x602000000018 is located 0 bytes to the right of 8-byte region [0x602000000010,0x602000000018)\n\n")
+
+
+@pytest.mark.parametrize("before, lane", [
+    ("2026-12-26T22:24:14.123456789Z ", ""), ("2026-12-26T22:24:14+01:00 ", ""), ("2026-12-26 22:24:14 ", ""), ("2026-12-26 22:24:14,123 INFO ", ""),
+    ("shop-1  | ", "shop-1"), ("shop-1  | 2026-12-26T22:24:14.123456789Z ", "shop-1"), ("2026-12-26T22:24:14.1Z 4: ", "4"), ("#12 3.456 ", "#12"),
+    ("build\tRun tests\t2026-12-26T22:24:14.123Z ", "build\tRun tests"),
+])
+def test_what_other_programs_put_in_front_of_a_line(before, lane):
+    text = TWO_ERRORS.format("READ", "peek", 10) + TWO_ERRORS.format("WRITE", "poke", 20)
+    record = crash_report.parse_log("".join(f"{before}{line}\n" for line in text.splitlines()).encode())
+    assert [(event["access"], event["crash_key"]["stacks"], event["seen"][0]["test"]) for event in record["events"]] == [
+        ("read", [["peek"]], lane), ("write", [["poke"]], lane)]
+    assert record["events"][1]["probably_follows"]["why"] == "same_block"
+
+
+def test_reports_behind_something_unknown_stay_apart():
+    text = TWO_ERRORS.format("READ", "peek", 10) + TWO_ERRORS.format("WRITE", "poke", 20)
+    record = crash_report.parse_log("".join(f"shop ~ web {line}\n" for line in text.splitlines()).encode())
+    assert [(event["occurrences"], event["probably_follows"]) for event in record["events"]] == [(1, None), (1, None)]
+    assert any(line.startswith("2 reports have something in front of each line") for line in record["limitations"])
+
+
+@pytest.mark.parametrize("before", ["pod=shop1 ", 'time=now level=info msg="', "x" * 300 + " "])
+def test_no_prefix_hides_a_write(before):
+    text = TWO_ERRORS.format("READ", "peek", 10) + TWO_ERRORS.format("WRITE", "poke", 20)
+    record = crash_report.parse_log("".join(f"{before}{line}\n" for line in text.splitlines()).encode())
+    assert record["events_total"] == 2 and any(line.startswith("2 reports have something in front") for line in record["limitations"])
+
+
+@pytest.mark.parametrize("head", [
+    "WARNING: ThreadSanitizer: data race (pid={0})\n  Write of size 4 at 0x1 by thread T1:\n    #0 f{0} /src/shop.c:{0}\n\n",
+    "=={0}== ERROR: libFuzzer: deadly signal\n    #0 0x1 in f{0} /src/shop.c:{0}\n\n",
+    "=={0}== Invalid write of size 1\n=={0}==    at 0x401234: f{0} (shop.c:{0})\n=={0}==  Address 0x1 is not stack'd\n",
+])
+def test_other_tools_behind_something_unknown(head):
+    text = head.format(7) + head.format(8)
+    record = crash_report.parse_log("".join(f"pod-1 shop {line}\n" for line in text.splitlines()).encode())
+    assert [event["occurrences"] for event in record["events"]] == [1, 1]
+    assert any(line.startswith("2 reports have something in front") for line in record["limitations"])
+
+
+def test_a_write_after_a_read_counts_under_valgrind_too():
+    text = "".join(f"==7== Invalid {access} of size 1\n==7==    at 0x401234: {name} (shop.c:{line})\n==7==    by 0x401300: main (shop.c:99)\n"
+                   "==7==  Address 0x4a48048 is 0 bytes after a block of size 8 alloc'd\n==7==    at 0x4c2: malloc (vg.c:1)\n==7== \n"
+                   for access, name, line in (("read", "peek", 10), ("write", "poke", 20)))
+    first, second = crash_report.parse_log(text.encode())["events"]
+    assert first["also_writes"] and second["probably_follows"]["why"] == "same_block"
+
+
+def test_a_report_at_the_end_of_an_open_line_is_read():
+    record = crash_report.parse_log(("loading shop" + TWO_ERRORS.format("READ", "peek", 10)).encode())
+    assert record["events"][0]["crash_key"]["stacks"] == [["peek"]] and not any("in front of each line" in line for line in record["limitations"])
+
+
+def test_writes_beyond_the_limit_are_counted():
+    text = "".join(TWO_ERRORS.format("READ", f"peek{number}", number) for number in range(1, crash_report.MAX_EVENTS + 1))
+    assert not any("are writes" in line for line in crash_report.parse_log(text.encode())["limitations"])
+    record = crash_report.parse_log((text + TWO_ERRORS.format("WRITE", "poke", 500) + TWO_ERRORS.format("WRITE", "push", 501)).encode())
+    assert any(line.startswith("2 errors that are writes are not listed") for line in record["limitations"])
+
+
+def test_ctest_and_pytest_name_the_test_too():
+    ctest = "    Start 4: shelves\n4/9 Test #4: shelves ..........***Failed    0.01 sec\n" + _error(7, "fill", 10)
+    assert _by_function(ctest)["fill"]["seen"][0]["test"] == "shelves"
+    assert _by_function("________ test_fill[big] ________\n" + _error(7, "fill", 10))["fill"]["seen"][0]["test"] == "test_fill[big]"
+
+
+def _side_by_side(logs: dict[str, str]) -> str:
+    """The lines of several logs in turn, each with what stands in front of it."""
+    left = {front: log.splitlines() for front, log in logs.items()}
+    lines = []
+    while any(left.values()):
+        for front, rest in left.items():
+            if rest:
+                lines.append(front + rest.pop(0))
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("fronts", [
+    ("1: ", "2: "), ("shelf-1  | ", "jars-1   | "), ("2026-01-02T03:04:05.678Z 1: ", "2026-01-02T03:04:05.679Z 2: ")])
+def test_tests_that_ran_side_by_side_are_told_apart(fronts):
+    one = "[ RUN      ] Shelf.Fills\n" + _error(7, "fill", 10, access="WRITE") + _error(7, "show", 20)
+    two = _error(8, "drop", 30, kind="heap-use-after-free") + _error(8, "count", 40, block=0x900) + _error(8, "show", 20)
+    start = "    Start 1: shelf\n    Start 2: jars\n" if fronts[0] == "1: " else ""
+    log = start + _side_by_side(dict(zip(fronts, (one, two))))
+    events = _by_function(log)
+    assert {name: (event["occurrences"], event["access"]) for name, event in events.items()} == {
+        "fill": (1, "write"), "drop": (1, "read"), "show": (2, "read"), "count": (1, "read")}
+    # "show" follows from "fill" in one test and from "drop" in the other, whose blocks have the same address.
+    assert _follows(events) == {"fill": None, "drop": None, "show": ("fill", "same_block"), "count": None}
+    if start:
+        assert [one["test"] for one in events["show"]["seen"]] == ["shelf / Shelf.Fills", "jars"]
+    # The line numbers are those of the log as it is.
+    lines = log.splitlines()
+    assert all("ERROR: AddressSanitizer" in lines[event["line"] - 1] for event in events.values())
+
+
+def test_one_time_in_front_of_each_line_changes_no_key():
+    log = _error(7, "fill", 10, access="WRITE") + _error(7, "show", 20)
+    timed = "".join(f"2026-01-02T03:04:05.678Z {line}\n" for line in log.splitlines())
+    assert [event["crash_key"] for event in _by_function(timed).values()] == [event["crash_key"] for event in _by_function(log).values()]
+
+
+def test_a_number_in_front_of_other_lines_is_left_alone():
+    log = "3: the third line\n" + _error(7, "fill", 10)
+    assert _by_function(log)["fill"]["line"] == 3
+
+
+def test_processes_that_write_into_each_other_are_not_hidden():
+    one, two = _error(7, "fill", 10).splitlines(), _error(8, "show", 20)
+    report = crash_report.parse_log(("\n".join(one[:4]) + "\n" + two + "\n".join(one[4:]) + "\n").encode())
+    assert any("wrote into each other's reports" in text for text in report["limitations"])
+    report = crash_report.parse_log((_error(7, "fill", 10) + two).encode())
+    assert not any("wrote into" in text for text in report["limitations"])
+
+
+def test_valgrind_names_the_block_too():
+    def error(what: str, function: str, line: int, address: str) -> str:
+        return (f"==9== Invalid {what} of size 1\n==9==    at 0x1: {function} (shelf.c:{line})\n==9==    by 0x2: main (shelf.c:90)\n"
+                f"==9==  Address {address} a block of size 1,008 alloc'd\n==9==    at 0x3: malloc (vg_replace_malloc.c:3)\n==9== \n")
+    events = _by_function(error("write", "fill", 10, "0x4f0 is 0 bytes after") + error("read", "show", 20, "0x104 is 4 bytes inside")
+                     + error("read", "far", 30, "0x2104 is 4 bytes inside"))
+    assert _follows(events) == {"fill": None, "show": ("fill", "same_block"), "far": None}
+
+
+def test_the_finding_and_the_summary_say_what_follows(tmp_path):
+    log = "[ RUN      ] Shelf.Fills\n" + _error(7, "fill", 10, access="WRITE") + "[ RUN      ] Shelf.Shows\n" + _error(7, "show", 20)
+    first, second = crash_report.log_findings(crash_report.parse_log(log.encode()), "x")
+    assert "The test was Shelf.Fills." in first["message"] and "probably" not in first["message"]
+    assert "It probably follows from the error at line 3, because it is in the same block of memory." in second["message"]
+    assert first["severity"] == second["severity"] == "high"
+    _triage(tmp_path, log.encode())
+    (path,) = tmp_path.rglob("triage.md")
+    text = path.read_text(encoding="utf-8")
+    assert "line 3: it is in the same block of memory" in text and "Start with those that follow from no other: 1 of 2." in text
+
+
+def test_an_error_that_comes_first_with_another_input_follows_from_nothing():
+    after = crash_report.log_findings(crash_report.parse_log((_error(7, "fill", 10, access="WRITE") + _error(7, "show", 20)).encode()), "a")
+    alone = crash_report.log_findings(crash_report.parse_log(_error(7, "show", 20).encode()), "b")
+    for findings in (after + alone, alone + after):
+        show = next(item for item in crash_report.join_findings(findings) if "show" in item["message"])
+        assert (show["occurrences"], show["raw"]["probably_follows"], show["raw"]["after_another_error"]) == (2, None, False)
+
+
+def test_a_finding_needs_no_other_report_to_say_what_it_follows_from():
+    # A campaign on several cores lists only the last error of each process.
+    report = crash_report.parse_log((_error(7, "fill", 10, access="WRITE") + _error(7, "show", 20)).encode())
+    (finding,) = crash_report.log_findings({**report, "events": report["events"][1:]}, "x")
+    assert "It probably follows from the error at line 2," in finding["message"]

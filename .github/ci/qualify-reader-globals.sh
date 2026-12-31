@@ -33,6 +33,8 @@ gcc -g -O2 -fno-inline -fno-ipa-cp -fno-ipa-sra -fno-ipa-ra -fno-optimize-siblin
 # Functions that only read a field in a loop, and one that puts an old value back. Also as one compiler made them.
 gcc -g -O2 -fno-inline "$root/tests/fixtures/global-access/writes.c" -o "$work/programs/writes"
 gcc -no-pie "$root/tests/fixtures/global-access/writes.s" -o "$work/programs/writes-made"
+# Bit fields in unions, which Ghidra can't read a pointer to.
+gcc -g -O2 -fno-inline -fno-ipa-cp -fno-ipa-sra "$root/tests/fixtures/global-access/unions.c" -o "$work/programs/unions"
 # Uses that are easy to get wrong, in a 32-bit program.
 gcc -m32 -g -O2 -ffreestanding -nostdlib -no-pie -fno-pic -Wl,-e,start,--unresolved-symbols=ignore-all \
     "$root/tests/fixtures/global-access/traps.c" -o "$work/programs/traps-32"
@@ -51,13 +53,13 @@ declare -A running
 # Strings and arrays that have a symbol and no type.
 gcc -O1 -fno-inline -fno-builtin -ffreestanding -nostdlib -static -no-pie \
     "$root/tests/fixtures/global-access/compiled.c" -o "$work/programs/plain"
-for name in gsfix-o0 gsfix-o2 gsfix-o2.sym plain behind behind-stripped saved writes writes-made traps-32 calls; do
+for name in gsfix-o0 gsfix-o2 gsfix-o2.sym plain behind behind-stripped saved writes writes-made unions traps-32 calls; do
     export_one "$name" &
     running[$name]=$!
 done
 for name in "${!running[@]}"; do
     wait "${running[$name]}" || { echo "The export of $name failed" >&2; cat "$work/$name.json" "$work/$name.log" >&2; exit 1; }
-    jq -e '.status == "ok" and .result.errors == 0 and .result.derived_errors == 0' "$work/$name.json" > /dev/null
+    jq -e '.error == null and .data.errors == 0 and .data.derived_errors == 0' "$work/$name.json" > /dev/null
 done
 
 # main and gs_fill hand the address of a field to puts and memset. The answers list only what the source shows.
@@ -101,18 +103,30 @@ jq -es '[.[] | select(.access_kind == "write" and .possible) | "\(.function_name
     and (any(. == "one_of_two made->count") | not)' \
     "$work/out/saved/derived/pointer_access-00001.jsonl" > /dev/null
 echo "saved: new memory, an argument and a struct in main have the name of the pointer"
+# writes-made is from before unlinks.
 for name in writes writes-made; do
-    jq -es '[.[] | select(.global_name == "g" and (.access_kind | IN("write", "rmw")))
+    jq -es --arg name "$name" '(if $name == "writes" then [["unlinks", 16, false], ["unlinks", 24, false]] else [] end) as $more
+        | [.[] | select(.global_name == "g" and (.access_kind | IN("write", "rmw")))
         | [.function_name, (if .offset >= 32 then "name" else .offset end), .possible]] | unique
-        == [["names", "name", false], ["restores", 0, false], ["writes_back", 8, false], ["writes_in_a_loop", 0, false]]' \
+        == ([["names", "name", false], ["restores", 0, false], ["writes_back", 8, false], ["writes_in_a_loop", 0, false]] + $more | sort)' \
+        "$work/out/$name/derived/global_access-00001.jsonl" > /dev/null
+    jq -es --arg name "$name" '[.[] | select(.global_name == "g" and (.access_kind | IN("read", "rmw"))) | [.function_name, .offset, .possible]] | unique
+        == ([["only_reads", 8, false], ["only_reads", 16, false], ["restores", 0, false], ["restores", 16, false], ["writes_back", 8, false]]
+            + if $name == "writes" then [["unlinks", 16, false]] else [] end | sort)' \
         "$work/out/$name/derived/global_access-00001.jsonl" > /dev/null
 done
-echo "writes: only the functions that write a field are listed as writing it"
+echo "writes: only the functions that write or read a field are listed as doing it"
 jq -es '[.[] | select(.offset < 0 and (.others | not)) | [.function_name, .offset, .possible]] | sort
     == [["one_before", -4, false], ["set_flag", -4, false]]' \
     "$work/out/traps-32/derived/pointer_access-00001.jsonl" > /dev/null
 jq -es '[.[] | select(.name == "exits") | .cyclomatic_complexity] == [4]' \
     "$work/out/traps-32/records/"function-*.jsonl > /dev/null
+jq -es '[.[] | select(.decompiled.way == "whole_union_fields") | {(.name): [.memory.status, (.memory.accesses | map([.kind, .offset]) | unique)]}] | add
+    | .pick == ["complete", [["read", 0]]] and .set[0] == "complete" and (.set[1] | index([["write", 0]]) != null)
+    and .nested == ["complete", [["read", 0], ["read", 4], ["read", 12], ["read", 13], ["write", 8], ["write", 16]]]
+    and .by_global[0] == "complete" and (.by_global[1] | length) == 3 and .none == null' \
+    "$work/out/unions/records/"function-*.jsonl > /dev/null
+echo "unions: functions that use bit fields of a union have all of their reads and writes"
 nm "$work/calls" | awk '$3 ~ /^(call[0-9]+|main|through)$/ {print $1}' | while read -r at; do printf '%08x\n' $((0x$at + 0x100000)); done \
     | sort > "$work/wanted"
 [[ $(wc -l < "$work/wanted") == 22 ]]

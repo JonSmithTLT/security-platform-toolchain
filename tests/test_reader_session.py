@@ -177,7 +177,7 @@ def test_page_offset_echo_is_distinct_from_the_next_request():
             before = list(station.queries)
             invalid = await reader.dispatch("functions", args)
             rejected(invalid)
-            assert invalid["error"]["code"] == "INVALID_ARGUMENT" and station.queries == before
+            assert invalid["error"]["code"] == "INVALID_ARGUMENTS" and station.queries == before
 
             for start, following in ((4980, 5000), (5000, 5020), (9980, 10000),
                                      (10000, 10020), (10020, None), (10027, None)):
@@ -188,6 +188,18 @@ def test_page_offset_echo_is_distinct_from_the_next_request():
                 assert reply["page"]["limit"] == 20 and reply["page"]["total"] == len(addresses)
                 assert [row["address"] for row in reply["records"]] == addresses[start:start + 20]
                 assert await reader.dispatch("functions", args) == reply
+
+    asyncio.run(exercise())
+
+
+def test_a_program_opens_without_a_revision_as_the_newest():
+    async def exercise():
+        async with Reader(Station(), server="example") as reader:
+            await reader.dispatch("close_program", {"program_id": await open_saved(reader, FIRST)})
+            asked = {key: value for key, value in selector(FIRST).items() if key != "revision"}
+            newest = await reader.dispatch("open_program", asked)
+            assert newest["status"] == "ok" and newest["source"] == {"server": "example", **selector(FIRST)}
+            assert newest["records"][0]["revision"] == selector(FIRST)["revision"]
 
     asyncio.run(exercise())
 
@@ -323,7 +335,7 @@ def test_reject_repetition_across_pages_and_noncanonical_paths():
         async with Reader(Repeated(), server="example") as reader:
             for path in ("/", "compass", "//compass", "/v2/../compass", "/v2/./compass", "/v2/compass/"):
                 invalid = await reader.dispatch("open_program", selector(path))
-                assert invalid["error"]["code"] == "INVALID_ARGUMENT"
+                assert invalid["error"]["code"] == "INVALID_ARGUMENTS"
             handle = await open_saved(reader, FIRST)
             assert (await reader.dispatch("functions", page(handle)))["status"] == "ok"
             rejected(await reader.dispatch("functions", page(handle, 2)))

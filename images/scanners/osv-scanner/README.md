@@ -50,12 +50,14 @@ the top-level `examples/` only), `g:` globs (`g:**/fixtures` skips every
 
 ## Exit codes
 
-| Code | Job report `status` | Meaning |
+| Code | `status` in the job report | Meaning |
 |------|---------------------|---------|
-| `0` | `success` | Scanned; no known vulnerabilities |
-| `10` | `failure` | Scanned; vulnerabilities found |
-| `20` | `error` | Did not scan, or the scan is incomplete. `reason` says why. |
+| `0` | `ok` or `partial` | Scanned; no known vulnerabilities |
+| `10` | `ok` or `partial` | Scanned; vulnerabilities found |
+| `30` | `partial` | Scanned; nothing found, but [not everything could be scanned](../README.md#what-a-scan-could-not-read). `gaps` says what. |
+| `20` | `error` | Did not scan, or the scan is incomplete. `error.message` says why. |
 
+`partial` means that some packages or folders were not checked, and `gaps` names them.
 Gate on the exit code. Treat any other non-zero code, such as Docker's 125, as
 "did not scan".
 
@@ -65,8 +67,6 @@ image and checks these codes on each relevant pull request and every night.
 The image gives 20 when:
 
 - the folder is missing, empty, not readable, or nothing is mounted;
-- a folder inside the target cannot be listed, even one that `OSV_EXCLUDE`
-  skips. OSV Scanner would skip it without an error;
 - no database is mounted, or it has no `<ecosystem>/all.zip` in either layout;
 - the database has no usable data for an ecosystem that the folder uses, for
   example an npm lockfile with a PyPI-only database. The other ecosystems are
@@ -76,15 +76,18 @@ The image gives 20 when:
 - none of the packages that it finds can be compared, for example when the only
   one is a `pkg:generic` entry of an SBOM, or the Go version in a `go.mod`;
 - an `OSV_LOCKFILES` entry is missing, unreadable, not a file or outside the
-  folder;
-- OSV Scanner skips a folder that it cannot open, such as one whose name is not
-  valid UTF-8. Rename the folder, or skip the folder that holds it with
-  `OSV_EXCLUDE`;
-- OSV Scanner cannot read a file, fails, or writes no readable report;
+  folder, or has a name that OSV Scanner does not know and no parser before it;
+- OSV Scanner fails, or writes no readable report;
 - OSV Scanner's exit code disagrees with its report;
 - `OSV_OFFLINE` asks for online mode;
 - the job report cannot be written, or `/tmp` is not writable (with
   `--read-only`, mount a tmpfs at `/tmp`).
+
+It names these and scans the rest. It then gives 10 with findings and 30 without:
+
+- a folder that cannot be listed, even one that `OSV_EXCLUDE` skips;
+- a folder whose name is not valid UTF-8. Rename it;
+- a lockfile that cannot be read or understood.
 
 ## Database
 
@@ -112,7 +115,7 @@ example `ConanCenter` for a `conan.lock`.
 
 ```
 $ARTIFACTS_DIR/
-├── job-report.json            # status, exit_code, reason, counts, database
+├── job-report.json            # the answer: status, gaps, error, and data with the counts and the database
 ├── logs/osv-scanner.log       # OSV Scanner's log and the findings
 └── results/osv-scanner/
     ├── tool-result.json       # one finding per lockfile, package and vulnerability
@@ -120,22 +123,26 @@ $ARTIFACTS_DIR/
         └── osv-scanner.json   # OSV Scanner JSON report
 ```
 
-`tool-result.json` is written only when the scan completed (0 or 10). On 20,
+`not-scanned.jsonl` is there when something could not be scanned.
+`tool-result.json` is written only when the scan completed (0, 10 or 30). On 20,
 `raw/osv-scanner.json` may hold a partial report. Do not read it as a result.
 
-The job report records:
+The `data` of the job report records:
 
-- `exit_code` and, when the status is `error`, `reason`;
+- `job.exit_code`;
+- `not_scanned_count`, when something [was not scanned](../README.md#what-a-scan-could-not-read). `gaps` of the answer says what;
 - `osv_scanner_exit_code` and `osv_scanner_version`;
 - `package_count`: packages compared with the database;
-- `not_compared_count`: packages found but not compared. They have no version or
+- `not_compared_count`: packages found but not compared, also the gap `PACKAGES_NOT_COMPARED`. They have no version or
   no package manager that OSV Scanner knows, or are local Go modules. The Go
   version that a `go.mod` names counts here too. A package that a
   `package-lock.json` takes from a local file isn't compared either, but OSV
   Scanner doesn't say so: it counts in `package_count`, unless nothing else was
   compared. On 20, both counts can be wrong;
 - `extra_lockfile_count` and `excluded`, when `OSV_LOCKFILES` or `OSV_EXCLUDE`
-  is set;
+  is set. What `OSV_EXCLUDE` leaves out is also the gap `FOLDERS_LEFT_OUT`.
+  OSV Scanner still reads a single lockfile that [your list](../README.md#leave-files-out-on-purpose)
+  names, so the database must have its kind. If it doesn't, name the folder;
 - `affected_package_count` and `vulnerability_count`. A vulnerability and its
   aliases count once per package;
 - `offline_db_cache`, `db_layout`, `db_ecosystem_count`, `db_ecosystems` and
@@ -172,11 +179,11 @@ option that its wrapper passed.
 
 | | 0.1.2 | Now |
 |---|---|---|
-| OSV Scanner | 2.3.0, not verified | 2.8.0, checked against its sha256 |
+| OSV Scanner | 2.3.0, not verified | 2.8.1, checked against its sha256 |
 | Scan | Never ran | Runs offline with `--offline` |
 | Exit code | Always 0 | 0 clean, 10 findings, 20 did not scan |
-| Did not scan | `failure`, 0 vulnerabilities | `error`, a `reason`, exit 20 |
-| Database layout | `osv-scanner/` only, which 2.8.0 cannot read | `osv-scalibr/` or `osv-scanner/` |
+| Did not scan | `failure`, 0 vulnerabilities | `error` with a message, exit 20 |
+| Database layout | `osv-scanner/` only, which 2.8 cannot read | `osv-scalibr/` or `osv-scanner/` |
 | `vulnerability_count` | Each alias counted | Each vulnerability once per package |
 | `tool-result.json` | No findings; every count "high" | One finding per lockfile, package and vulnerability, severity from CVSS |
 | `raw/osv-scanner.json` | `{"results":[]}` when nothing ran | Only what OSV Scanner wrote |

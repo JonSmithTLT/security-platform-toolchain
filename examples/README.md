@@ -12,7 +12,8 @@ in the last column use them. What only the tests use is in
 | `qa/` | Targets with planted bugs and campaigns to copy | [qa-native](../docs/images/qa-native.md), [qa-protocol](../docs/images/qa-protocol.md) |
 | `ghidra-reader/` | Two small C programs | [Ghidra reader](../docs/tasks/ghidra-reader.md), [large global variables](../docs/tasks/ghidra-globals.md) |
 | `frontend-build/` | A small React app | [frontend-node-toolchain](../docs/images/frontend-node-toolchain.md) |
-| `react-app/` | A larger React app with TypeScript, Tailwind, tests and lint rules. The check of the frontend images builds it | [frontend-node-toolchain](../docs/images/frontend-node-toolchain.md) |
+| `react-app/` | A larger React app with TypeScript, Tailwind, a form, a table, a chart, a graph, tests and lint rules. The check of the frontend images builds it | [frontend-node-toolchain](../docs/images/frontend-node-toolchain.md) |
+| `results-site/` | A web site that shows what SPT found in one program: the bugs, why they matter, the code, the search | [Its own page](results-site/README.md) |
 | `browser-tests/` | A page, a test for it and the Playwright settings | [frontend-browser](../docs/images/frontend-browser.md) |
 | `frontend-browser-smoke/` | A page that can show old data, and the check that notices | [Detect old data](../docs/tasks/frontend-browser-smoke.md) |
 | `component-setup/` | How to read the ID of a saved image: the sample task of the `spt` launcher | [Component setup](../docs/tasks/component-setup.md) |

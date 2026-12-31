@@ -6,11 +6,13 @@ import logging
 import re
 import socket
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from commands import mcp_http, server_state
+from tests import answers
 
 TOKEN = "t" * 43
 
@@ -85,6 +87,17 @@ def test_a_waiting_call_says_what_it_waits_for():
     (SimpleNamespace(isError=True, structuredContent=reply("TRACE_LIMIT"), content=[]), "TRACE_LIMIT")])
 def test_the_log_gets_a_code_and_never_the_text_of_an_answer(result, code):
     assert server_state.outcome(result) == code
+
+
+@pytest.mark.parametrize("name, text", [("memory.events", "low 0\noom 3\noom_kill 2\noom_group_kill 0\n"),
+                                        ("memory/memory.oom_control", "oom_kill_disable 0\nunder_oom 0\noom_kill 2\n")])
+def test_the_health_counts_what_the_kernel_ended(tmp_path, monkeypatch, name, text):
+    whole, group = server_state.Path, Path("/sys/fs/cgroup")
+    monkeypatch.setattr(server_state, "Path", lambda path: tmp_path / Path(path).relative_to(group) if group in Path(path).parents else whole(path))
+    assert server_state.resources()["killed_for_memory"] is None
+    (tmp_path / name).parent.mkdir(exist_ok=True)
+    (tmp_path / name).write_text(text)
+    assert server_state.resources()["killed_for_memory"] == 2
 
 
 def lines(capsys):
@@ -235,7 +248,8 @@ def test_progress_and_health_over_http(monkeypatch):
     assert messages[0]["method"] == "notifications/progress" and messages[0]["params"]["progressToken"] == "p"
     assert messages[0]["params"]["message"] == "Reading: 1 of 2 (50%)" and messages[0]["params"]["progress"] > 0
     assert messages[-1]["id"] == 7 and messages[-1]["result"]["content"][0]["text"] == "done"
-    assert health.json()["calls"]["ok"] == 2 and health.json()["server"] == "spt-test"
+    health = answers.check(health.json())
+    assert (health["status"], health["data"]["calls"]["ok"], health["data"]["server"]) == ("ok", 2, "spt-test")
     assert closed == [401, 401] and long.status_code == 413
     assert counted == [0, 1]
     # Without the token nobody learns more than this.
@@ -291,6 +305,17 @@ def test_a_client_that_leaves_before_its_turn_is_gone_at_once(capsys):
     asyncio.run(main())
 
 
+def test_a_stuck_server_still_says_that_its_details_are_missing(monkeypatch):
+    monkeypatch.setattr(server_state, "DETAIL_SECONDS", 0.01)
+
+    async def main():
+        state = server_state.State("spt-test", "1", lambda: asyncio.sleep(0.1))
+        state.healthy = lambda: False
+        return server_state.shown(await state.health())
+    reply = answers.check(asyncio.run(main()))
+    assert (reply["data"]["state"], reply["status"], reply["gaps"][0]["code"]) == ("stuck", "partial", "DETAILS_LATE")
+
+
 def test_a_late_word_of_the_server_is_used_the_next_time(monkeypatch):
     monkeypatch.setattr(server_state, "DETAIL_SECONDS", 0.05)
     monkeypatch.setattr(server_state, "KEEP_SECONDS", 0)
@@ -303,9 +328,11 @@ def test_a_late_word_of_the_server_is_used_the_next_time(monkeypatch):
         state = server_state.State("spt-test", "1", slow)
         first = await state.health()
         await asyncio.sleep(0.1)
-        return first["problem"]["code"], (await state.health())
-    code, after = asyncio.run(main())
-    assert code == "DETAILS_LATE" and after["state"] == "ready" and "seconds_old" in after["details"]
+        return first, (await state.health())
+    first, after = asyncio.run(main())
+    assert first["problem"]["code"] == "DETAILS_LATE" and after["state"] == "ready" and "seconds_old" in after["details"]
+    told = [answers.check(server_state.shown(health)) for health in (first, after)]
+    assert [(reply["status"], reply["gaps"][0]["code"]) for reply in told] == [("partial", "DETAILS_LATE"), ("partial", "DETAILS_OLD")]
 
 
 def test_a_look_that_hangs_or_fails_does_not_stay(monkeypatch):

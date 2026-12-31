@@ -32,10 +32,11 @@ LIMITS = ["--rm", "--interactive", "--pull=never", "--log-driver=none", "--read-
 SECONDS = 180
 REASONS = {
     "LOGIN_REFUSED": "The server refused the username or the password.",
-    "CERTIFICATE_NOT_TRUSTED": "The certificate of the server does not match. It must also be for the name that you gave.",
-    "SERVER_NOT_FOUND": "The container cannot find a server with that name.",
+    "CERTIFICATE_NOT_TRUSTED": "The certificate of the server does not match. It must also be for the name that you gave. A server "
+                               "before 12.0.3 that made its own certificate names no host in it: docs/tasks/ghidra-server.md says what to do.",
+    "SERVER_NOT_FOUND": "The container cannot find a server with that name, or the name that the server sends its clients on to.",
     "SERVER_VERSION_UNSUPPORTED": "The Ghidra in the image cannot connect to a server of this version. Ghidra 12.2 needs "
-                                  "12.1 or newer. docs/tasks/ghidra-replace.md says how to put your Ghidra into the image.",
+                                  "12.1 or newer. For an older server, put Ghidra 12.0.4 into the image, as docs/tasks/ghidra-replace.md says.",
     "CONNECTION_FAILED": "The container cannot connect to the server. Check the name, the port and the network.",
     "TIMEOUT": "The server did not answer in time.",
 }
@@ -63,6 +64,9 @@ def storage():
 
 
 def docker(*arguments, **options):
+    if "input" not in options:
+        # `docker run --interactive` would take what is meant for this program, and stop it when it runs in the background.
+        options["stdin"] = subprocess.DEVNULL
     return subprocess.run(["docker", *map(str, arguments)], capture_output=True, text=True, **options)
 
 
@@ -164,8 +168,8 @@ def keep(image, volume, login, owner=None):
         if "store-login" in done.stderr:
             raise Failure(f"The image {image} is older than this checkout. Build it or load it again.")
         if '"CONFIG_INVALID"' in done.stdout:
-            raise Failure("The login is not valid. The name of the server must be a DNS name or an IPv4 address, "
-                          "and the username and the password must each be one line of text.")
+            raise Failure("The login is not valid. The name of the server must be a DNS name without an underscore or an IPv4 "
+                          "address, and the username and the password must each be one line of text.")
         raise Failure(f"The login could not be stored: {done.stderr.strip()[-400:]}")
 
 
@@ -181,10 +185,12 @@ def sign_in(image, volume, user, network):
         docker("rm", "--force", name)
     try:
         reply = json.loads(done.stdout)
-        if reply["status"] in ("ok", "empty", "truncated"):
-            return [row["repository"] for row in reply["records"]]
+        if reply["error"] is None:
+            return [row["repository"] for row in reply["data"]["rows"]]
         code = reply["error"]["code"]
     except (ValueError, KeyError, TypeError):
+        if done.stdout.startswith('{"schema": "spt.tool-result/'):   # How SPT 1.0 answered.
+            raise Failure(f"The image {image} is older than this checkout. Build it or load it again.") from None
         raise Failure(f"The reader did not start: {done.stderr.strip()[-400:]}") from None
     raise Refused(code)
 
@@ -203,7 +209,17 @@ def _check_and_keep(image, volume, login, user, network, unchecked):
     try:
         keep(image, trial, login, volume)
         print("Signing in to the Ghidra Server. This starts Ghidra and can take half a minute ...", flush=True)
-        found = sign_in(image, trial, user, network)
+        try:
+            found = sign_in(image, trial, user, network)
+        except Refused as exc:
+            known = with_address(login) if exc.code == "SERVER_NOT_FOUND" else None
+            if known is None:
+                raise
+            login = known
+            say("The container could not find the server. This machine knows its address, so SPT tries again with that.")
+            keep(image, trial, login, volume)
+            found = sign_in(image, trial, user, network)
+            say("That worked. SPT keeps the address with the login. If the server moves, run this again.", "good")
     except Refused as exc:
         if exc.code not in UNREACHABLE:
             raise
@@ -215,6 +231,20 @@ def _check_and_keep(image, volume, login, user, network, unchecked):
         clean(volume)
     keep(image, volume, login)
     return found
+
+
+def with_address(login):
+    """The login with the address of its server, if this machine knows that. Docker passes on DNS, but not /etc/hosts."""
+    settings = json.loads(login["server.json"])
+    try:
+        found = {entry[4][0] for entry in socket.getaddrinfo(settings["host"], None, socket.AF_INET)}
+    except (OSError, UnicodeError):
+        return None
+    # An address such as 127.0.1.1 is this machine itself, and inside a container the container.
+    found = sorted(address for address in found if not address.startswith("127."))
+    if not found or settings.get("address") == found[0]:
+        return None
+    return login | {"server.json": json.dumps(settings | {"address": found[0]})}
 
 
 def certificate(host, port):
@@ -232,29 +262,52 @@ def certificate(host, port):
     return text if input("Is it the right one? Type yes to trust it: ").strip().lower() == "yes" else None
 
 
-def ask(before=None):
-    """Ask for a login. Enter keeps the value of before. None when the person leaves it out."""
+def password_typed():
+    with warnings.catch_warnings():
+        # Where typing cannot be hidden, getpass only warns and shows it.
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            password = getpass.getpass("Password (it is not shown while you type): ")
+        except getpass.GetPassWarning:
+            raise Failure("This terminal cannot hide what you type, so the password was not asked.") from None
+    if not password:
+        raise Failure("The password is empty.")
+    return password
+
+
+def ask(before=None, same_server=False):
+    """Ask for a login. Enter keeps the value of before. None when the person leaves it out. With same_server, ask only who signs in."""
     old = json.loads(before["server.json"]) if before else {}
 
     def question(text, default=""):
         return input(f"{text}{f' [{default}]' if default else ''}: ").strip() or str(default)
 
+    if same_server and old and "ca.crt" in before:
+        print(f"Ghidra Server {old['host']}, port {old['port']}")
+        username = question("Username", old["username"])
+        return {"server.json": json.dumps(old | {"username": username}), "password": password_typed(), "ca.crt": before["ca.crt"]}
     host = question("Name or IPv4 address of your Ghidra Server" + ("" if old else ", or Enter to skip"), old.get("host", ""))
     if not host:
         return None
     if host.lower() == "localhost" or host.startswith("127."):
         raise Failure("Inside a container, that name is the container itself. Give the name that other machines use.")
+    if "_" in host:
+        raise Failure("Java accepts no certificate for a name with an underscore. Give another name of the server, or its IPv4 "
+                      "address, that is in its certificate.")
     port = question("Port", old.get("port", 13100))
     if not port.isdecimal() or not 1 <= int(port) <= 65533:
         raise Failure("The port is a number from 1 to 65533.")
     same = bool(old) and (host, int(port)) == (old["host"], old["port"])
     # Results and exports name their server by this id, so a password change must not change it.
-    ident = question("Name for it in results", old["id"] if same else re.sub(r"[^A-Za-z0-9_.-]", "-", host)[:64])
+    ident = question("Name for it in results and exports", old["id"] if same else re.sub(r"[^A-Za-z0-9_.-]", "-", host)[:64])
     username = question("Username, best of an account that may only read", old.get("username", ""))
     # Before the password: whoever has the wrong certificate must not get it.
-    print("The certificate of the server: a file from your administrator, or 'server' to take it from the server and compare "
-          "it,\nor 'public' if a public authority issued it.")
+    print("The certificate shows that it is the right server. Give the path of the file that you got from your administrator.\n"
+          "Or type 'server' to take the one that the server sends, and compare it. Or 'public' if a public authority issued it.")
     choice = question("Certificate", "keep" if same and "ca.crt" in before else "server")
+    while choice not in ("keep", "public", "server") and not Path(choice).expanduser().is_file():
+        say(f"There is no file {choice}.", "bad")
+        choice = question("Certificate", "server")
     if choice == "keep" and same and "ca.crt" in before:
         ca = before["ca.crt"]
     elif choice == "public":
@@ -268,17 +321,8 @@ def ask(before=None):
             ca = Path(choice).expanduser().read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             raise Failure(f"There is no PEM certificate {choice}.") from None
-    with warnings.catch_warnings():
-        # Where typing cannot be hidden, getpass only warns and shows it.
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        try:
-            password = getpass.getpass("Password (it is not shown while you type): ")
-        except getpass.GetPassWarning:
-            raise Failure("This terminal cannot hide what you type, so the password was not asked.") from None
-    if not password:
-        raise Failure("The password is empty.")
     return {"server.json": json.dumps({"id": ident, "host": host, "port": int(port), "username": username}),
-            "password": password, "ca.crt": ca}
+            "password": password_typed(), "ca.crt": ca}
 
 
 def before(image, volume):
@@ -293,13 +337,13 @@ def before(image, volume):
     return result if result["server.json"] else None
 
 
-def ask_until_it_works(image, volume, user, network="bridge"):
+def ask_until_it_works(image, volume, user, network="bridge", same_server=False):
     """Ask, sign in and store. Return whether there is a login now."""
     old = before(image, volume)
     while True:
         answers = None
         try:
-            login = ask(old)
+            login = ask(old, same_server)
             if login is None:
                 return False
             # After a mistake, Enter keeps what was right. A certificate that failed is asked for again.
@@ -309,6 +353,8 @@ def ask_until_it_works(image, volume, user, network="bridge"):
         except Failure as exc:
             print()
             say(str(exc), "bad")
+            # Without an answer about the account, the server is not known to be the right one.
+            same_server = same_server and getattr(exc, "code", None) in (None, "LOGIN_REFUSED")
             if answers:
                 old = answers
                 if getattr(exc, "code", None) == "CERTIFICATE_NOT_TRUSTED":
@@ -414,6 +460,7 @@ def main(argv=None):
     parser.add_argument("--from", dest="folder", metavar="FOLDER", type=Path,
                         help="take server.json, password and ca.crt from this folder and do not ask")
     parser.add_argument("--network", default="bridge", help="Docker network to sign in from, default: %(default)s")
+    parser.add_argument("--same-server", action="store_true", help="ask only for the name and the password, and keep the server of the stored login")
     parser.add_argument("--remove", action="store_true", help="delete the stored login")
     args = parser.parse_args(argv)
     protect()
@@ -443,7 +490,7 @@ def main(argv=None):
             offer_to_delete(folder, checked)
         elif not sys.stdin.isatty():
             raise Failure("Run this in a terminal, because it asks for the password. Without one, use --from.")
-        elif not ask_until_it_works(args.image, args.name, owner(), args.network):
+        elif not ask_until_it_works(args.image, args.name, owner(), args.network, args.same_server):
             say("Nothing was changed.")
             return 1
     except (Failure, OSError) as exc:

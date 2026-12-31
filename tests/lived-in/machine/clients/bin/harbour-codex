@@ -1,0 +1,4 @@
+#!/bin/sh
+# What people at the invented company start instead of codex. It keeps the settings in a folder of its own.
+export CODEX_HOME="$HOME/.harbour/codex"
+exec /opt/harbour/node_modules/.bin/codex "$@"

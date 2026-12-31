@@ -1,0 +1,324 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of a search",
+  "type": "object",
+  "required": [
+    "matched",
+    "hits"
+  ],
+  "properties": {
+    "matched": {
+      "enum": [
+        "all_words",
+        "any_word"
+      ]
+    },
+    "hits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "collection",
+          "kind",
+          "name",
+          "match",
+          "links",
+          "links_total",
+          "excerpts",
+          "evidence"
+        ],
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trust": {
+            "type": "object",
+            "required": [
+              "grade",
+              "text"
+            ],
+            "properties": {
+              "grade": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          },
+          "match": {
+            "type": "string",
+            "description": "name, address, or words if the text of the record matches"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "evidence",
+                "kind",
+                "name",
+                "where",
+                "certainty"
+              ],
+              "properties": {
+                "evidence": {
+                  "type": "string"
+                },
+                "collection": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "where": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "certainty": {
+                  "enum": [
+                    "strong",
+                    "likely",
+                    "possible"
+                  ]
+                },
+                "found_by": {
+                  "type": "object"
+                },
+                "because": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "through": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "links_total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "excerpts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "field",
+                "text"
+              ],
+              "properties": {
+                "field": {
+                  "enum": [
+                    "name",
+                    "signature",
+                    "comment",
+                    "string",
+                    "number",
+                    "code"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "evidence": {
+            "type": "string",
+            "description": "What get_evidence and /v1/evidence take"
+          },
+          "also_in": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Other checkouts that have the same text in the same place"
+          }
+        }
+      }
+    },
+    "not_found_by_ghidra": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "collection",
+          "address",
+          "bytes",
+          "text"
+        ],
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "files_not_read": {
+      "type": "object",
+      "description": "Files of kinds that search does not read, but that have the words, or one that no record has",
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "nearly": {
+      "type": "object",
+      "description": "Records with all words but one, which are not in the hits. A number stops at 1000",
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "without": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "word",
+              "records"
+            ],
+            "properties": {
+              "word": {
+                "type": "string"
+              },
+              "records": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "versions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "repository",
+          "commit"
+        ],
+        "properties": {
+          "repository": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string",
+            "description": "The branch or tag that was read"
+          },
+          "uncommitted": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many files differ from the commit that is checked out. commit is then a frozen copy of the files, and no commit of the project"
+          },
+          "on": {
+            "type": "string",
+            "description": "The commit that is checked out, for uncommitted files"
+          },
+          "left_out": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Files that are not in the frozen copy"
+          },
+          "left_out_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "edits_not_read": {
+            "type": "string",
+            "description": "Why uncommitted edits are not in the answer"
+          },
+          "secrets_left_out": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "New files that may hold a password or a key"
+          }
+        },
+        "description": "A repository of which another version than the indexed commit was searched, such as with uncommitted edits"
+      }
+    },
+    "server_restarted": {
+      "type": "string",
+      "description": "Only for some minutes after the server was restarted by itself: when, and why. Tell it whoever gave you the task"
+    }
+  }
+}

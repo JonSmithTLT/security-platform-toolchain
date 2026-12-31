@@ -8,6 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import answers
+import jobs
+import jsonschema
 import pytest
 
 from commands.ghidra_reader import batch, local_batch, verbose_export
@@ -116,8 +119,8 @@ def test_analyze_emits_schema_valid_artifacts(tmp_path, fake_headless):
     assert export["target_mode"] == "local_binary"
     assert export["program"]["sha256"] == SHA
     assert export["post_script"] is None
-    job_report = json.loads((args.output / "job-report.json").read_text(encoding="utf-8"))
-    assert job_report["job_id"] == "test-job-1"
+    job_report = jobs.report(args.output / "job-report.json")
+    assert job_report["job_id"] == "test-job-1" and isinstance(job_report["duration_seconds"], int)
     assert job_report["status"] == "success"
     manifest = json.loads((args.output / "artifact-manifest.json").read_text(encoding="utf-8"))
     manifest_paths = {entry["path"] for entry in manifest["artifacts"]}
@@ -136,8 +139,8 @@ def test_analyze_reports_analysis_cut_by_the_time_limit(tmp_path, fake_headless)
     assert export["program"]["analysis_timed_out"] is True
     summary = (args.output / "reports/ghidra-export-summary.md").read_text(encoding="utf-8")
     assert "- Analysis timed out: yes, partial analysis" in summary
-    job_report = json.loads((args.output / "job-report.json").read_text(encoding="utf-8"))
-    assert job_report["analysis_timed_out"] is True
+    job_report = jobs.report(args.output / "job-report.json")
+    assert job_report["analysis_timed_out"] is True and "ANALYSIS_CUT" in [gap["code"] for gap in job_report["gaps"]]
 
 
 def test_analyze_no_analysis_and_persistent_project(tmp_path, fake_headless):
@@ -279,12 +282,12 @@ def test_a_program_that_the_project_already_has_is_named(tmp_path, fake_headless
 
 
 @pytest.mark.parametrize("bad_script", [
-    "../escape.java", "sub/Probe.java", "bad.sh", "missing.java", ".java", "SptDescribe.java",
+    "../escape.java", "sub/Probe.java", "bad.sh", "missing.java", ".java", "SptDescribe.java", "SptSwitchProof.java",
 ])
 def test_run_script_rejects_disallowed_scripts(tmp_path, fake_headless, bad_script):
     script_dir = tmp_path / "scripts"
     script_dir.mkdir()
-    if bad_script in (".java", "SptDescribe.java"):
+    if bad_script in (".java", "SptDescribe.java", "SptSwitchProof.java"):
         (script_dir / bad_script).write_text("// bad\n", encoding="utf-8")
     args = _make_args(tmp_path, task="run-script", script_dir=script_dir, post_script=bad_script)
     with pytest.raises(batch.BatchError):
@@ -348,9 +351,26 @@ def test_analyze_rejects_bad_metadata_and_limits(tmp_path, fake_headless):
     with pytest.raises(batch.BatchError):
         local_batch.execute(_make_args(tmp_path))
     with pytest.raises(batch.BatchError, match="max-file-mib"):
-        local_batch.execute(_make_args(tmp_path, max_file_mib=0))
+        local_batch.execute(_make_args(tmp_path, max_file_mib=-1))
     with pytest.raises(batch.BatchError, match="--timeout"):
         local_batch.execute(_make_args(tmp_path, timeout_seconds=5))
+
+
+@pytest.mark.parametrize("digest,known", [("ab" * 32, "ab" * 32), ("unknown", None)])
+def test_a_program_that_ghidra_packed_keeps_the_digest_of_its_binary(tmp_path, fake_headless, digest, known):
+    file = tmp_path / "other.name.gzf"
+    file.write_bytes(DATA)
+    fake_headless.record = f"sample\n{digest}\nx86\n3\nfalse\n".encode()
+    args = _make_args(tmp_path, file=file)
+    program = local_batch.execute(args)["program"]
+    assert program["name"] == "sample" and program["sha256"] == known
+    assert program["packed"] == {"name": "other.name.gzf", "sha256": SHA}
+    assert json.loads((args.output / "normalized/ghidra-export.json").read_text(encoding="utf-8"))["program"] == program
+    schema = json.loads((Path(__file__).parents[1] / "schemas/answers/spt.program-analysis.1.json").read_text(encoding="utf-8"))
+    jsonschema.validate(program, schema["properties"]["program"])
+    fake_headless.record = b" \nunknown\nx86\n3\nfalse\n"
+    with pytest.raises(batch.BatchError, match="metadata"):
+        local_batch.execute(args)
 
 
 def test_an_analysis_cut_for_lack_of_memory_is_kept_and_told(tmp_path, fake_headless):
@@ -411,7 +431,7 @@ def test_analyze_says_what_it_does_while_it_works(tmp_path, fake_headless, monke
                             "take hours or days. There is no time limit. To stop, press Ctrl+C. That loses the work.")
         assert lines[1] == "  0:00  analysis step Stack (30%), 7 functions found so far"
     else:
-        steps = [json.loads(line)["step"] for line in lines]
+        steps = [answers.check(json.loads(line))["data"]["progress"] for line in lines]
         assert [step["percent"] for step in steps] == [None, 30, 60, 90]
         assert {(step["part"], step["parts"], step["part_limit_seconds"]) for step in steps} == {(1, 1, None)}
 
@@ -457,3 +477,11 @@ def test_a_failed_job_leaves_no_result_of_an_earlier_one(tmp_path, fake_headless
     with pytest.raises(batch.BatchError):
         local_batch.execute(args)
     assert [name for name in results if (args.output / name).exists()] == []
+
+
+@pytest.mark.parametrize(("name", "staged"), [("sample", "sample"), ("a:b", "a:b"), ("lib+c 1.GZF", "lib+c 1.gzf"),
+                                             ("a:b{1}.gzf", "a_b_1_.gzf"), ("caf\u00e9\u540d.gzf", "caf__.gzf"),
+                                             ("x" * 150 + ".gzf", "x" * 60 + ".gzf")])
+def test_a_packed_file_gets_a_name_that_ghidra_takes(name, staged):
+    assert batch.staged_name(name) == staged
+    assert batch.program_name(name) == staged.removesuffix(".gzf")

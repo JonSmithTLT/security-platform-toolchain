@@ -7,6 +7,10 @@ COPY app/catalog/ /app/catalog/
 COPY app/requirements/ /app/requirements/
 
 FROM ${READER_BASE}
+USER root
+# Java takes the name of the user from here, and Ghidra opens a project only for the name that made it. So this image doesn't get
+# the name that the base has for an unknown user: projects from before would no longer open.
+RUN sed -i -E 's/^((passwd|group):.*) spt$/\1/' /etc/nsswitch.conf
 
 ARG PROFILE_SHA256
 LABEL org.opencontainers.image.description="SPT headless reader candidate for saved Ghidra programs" \
@@ -22,14 +26,11 @@ ENV JAVA_HOME=/opt/jdk \
 # The archives and wheels are mounted for setup only. No package indexes at build time.
 RUN --mount=type=bind,from=inputs,source=/,target=/stage,ro \
     cd /stage/app \
-    && PY=$(command -v python3.11 || command -v python3) \
-    && "$PY" -B -m commands.ghidra_reader.install "$PROFILE_SHA256" \
-    && (getent group spt >/dev/null || groupadd --gid 1001 spt) \
-    && (id -u spt >/dev/null 2>&1 || useradd --uid 1001 --gid 1001 --no-create-home --home-dir /tmp/spt spt)
+    && python3.12 -B -m commands.ghidra_reader.install "$PROFILE_SHA256"
 
 WORKDIR /opt/spt
 COPY app/ /opt/spt/
-RUN /opt/reader/bin/python -B -c 'from commands.ghidra_reader import runtime; runtime.compile_finder()'
+RUN /opt/reader/bin/python -B -c 'from commands.ghidra_reader import runtime; runtime.make_classes()'
 ENV HOME=/tmp/spt
 USER 1001:1001
 ENTRYPOINT ["/opt/reader/bin/python", "-m", "commands.ghidra_reader"]

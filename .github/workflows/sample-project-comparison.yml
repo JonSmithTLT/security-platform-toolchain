@@ -8,13 +8,23 @@ on:
     paths:
       - .github/workflows/sample-project-comparison.yml
       - .dockerignore
+      - commands/answer.py
       - commands/cores.py
+      - commands/job_answers.py
+      - commands/job_folder.py
       - commands/native_ci.py
       - commands/native_tools.py
       - commands/spt_settings.py
       - common/emit-artifact-manifest.py
       - examples/sample-multimodule-project/**
       - images/native-rocky8/**
+      - images/tools-base/**
+      - Makefile
+      - common/spt-packages.sh
+      - common/entrypoint.sh
+      - common/logging.sh
+      - common/emit-job-report.py
+      - schemas/**
 
 permissions: {}
 
@@ -42,7 +52,8 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker build --pull --file images/native-rocky8/Dockerfile --tag "spt-sample-native:$tag" .
+          make native-rocky8 REGISTRY=spt-ci
+          docker tag spt-ci/spt-native-rocky8:latest "spt-sample-native:$tag"
           cd examples/sample-multimodule-project
           docker build --pull --file docker/old/Dockerfile --tag "spt-sample-old:$tag" docker
           docker build --target parts --build-arg NATIVE_IMAGE="spt-sample-native:$tag" \

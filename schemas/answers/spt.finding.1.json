@@ -1,0 +1,270 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "spt.finding/1 - one bug, with everything SPT knows joined into a verdict",
+  "description": "The data of one finding record. Served as `data` inside spt.answer/1 (data_schema spt.finding/1). The 'not known' items travel as the answer's gaps, so a reader never mistakes a gap for safety. One record per bug, not per crash; several crash inputs can share a key.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "key", "triage", "what", "scores", "so_what", "reachability", "versions", "known_as", "proof", "not_known"],
+  "properties": {
+    "schema": {"const": "spt.finding/1"},
+    "key": {
+      "type": "string",
+      "description": "Stable identity of the bug for merge/split. Seeded from the crash key (which is only a hint), but a person may merge two or split one."
+    },
+    "triage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["what", "found_by"],
+      "description": "The first thing the report shows. Keeps apart what it is from how it was found.",
+      "properties": {
+        "what": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["where", "kind"],
+          "properties": {
+            "where": {"enum": ["product", "library", "harness", "environment", "unknown"]},
+            "kind": {"type": "string", "description": "memory-safety, huge-allocation, hang, logic, ..."},
+            "component": {"type": ["string", "null"], "description": "the library or component the fault is in, named in free text"},
+            "basis": {"enum": ["computed", "guess", "asked"]}
+          }
+        },
+        "found_by": {"enum": ["fuzzing", "sanitizer-test", "valgrind", "protocol-fuzzing", "scan", "other"]}
+      }
+    },
+    "what": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["title", "kind", "message"],
+      "description": "The mechanical facts, mostly from the crash report.",
+      "properties": {
+        "title": {"type": "string"},
+        "kind": {"type": "string"},
+        "message": {"type": "string"},
+        "cwe": {"type": "array", "items": {"type": "string"}},
+        "location": {"type": ["object", "null"], "description": "file+line of the innermost program frame (where the crash fired, or where a huge allocation was requested), or null"},
+        "function": {"type": ["string", "null"], "description": "the function at `location`, from the crash key; null if it could not be named"},
+        "size_choosers": {
+          "type": "array",
+          "description": "For a huge allocation only: the callers above the request site, innermost first; one of these (or the request site) chose the size, but the stack cannot say which. Empty for other kinds.",
+          "items": {
+            "type": "object",
+            "required": ["function", "file", "line_start"],
+            "properties": {
+              "function": {"type": "string"},
+              "file": {"type": "string"},
+              "line_start": {"type": "integer"}
+            }
+          }
+        },
+        "callers": {
+          "type": "array",
+          "description": "For all other kinds: the program's functions that led to `function`, innermost first. The mistake can be in one of them; the stack does not say. Empty for a huge allocation. A record made before this field has none.",
+          "items": {
+            "type": "object",
+            "required": ["function", "file", "line_start"],
+            "properties": {
+              "function": {"type": "string"},
+              "file": {"type": ["string", "null"]},
+              "line_start": {"type": ["integer", "null"]}
+            }
+          }
+        },
+        "callers_from": {"enum": ["stack", "crash_key"], "description": "stack = `callers` goes up to main, as far as the stack does; crash_key = only the first ones, because no stack with this crash was given"},
+        "crash_key": {"type": ["object", "null"], "description": "{version, value} - a hint, never proof"},
+        "memory": {
+          "type": ["object", "null"],
+          "description": "For an allocation bug: the size asked for vs the memory really committed.",
+          "properties": {
+            "requested_bytes": {"type": ["integer", "null"]},
+            "committed_bytes": {"type": ["integer", "null"]},
+            "measured_on": {"type": ["string", "null"], "description": "the build/version the committed reading came from"}
+          }
+        },
+        "access": {"type": ["string", "null"], "enum": ["write", "read", null],
+                   "description": "from crash_report's sanitizer parse. Drives how-bad for a memory-safety fault: a wild write (3) is worse than a wild read (2)."},
+        "fatal": {"type": ["boolean", "null"], "description": "whether the error ended the program, from the log; null if that is not known"},
+        "also_writes": {"type": "boolean",
+                        "description": "access is not write, but another report of this error, or of one that probably follows from it, is a write. A wild read is then scored 3, as a guess."},
+        "null_deref": {"type": "boolean",
+                       "description": "a null/near-null dereference: a reliable crash, scored 1 (below a wild access). The upstream severity label is not used for how-bad; a clean-crash kind (arithmetic/abort/assertion) is also 1."}
+      }
+    },
+    "scores": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bad", "easy"],
+      "description": "Two independent 0-3 scales. Severity (bad) counts slightly more in the haste verdict. Each value says where it came from.",
+      "properties": {
+        "bad": {"$ref": "#/definitions/scale"},
+        "easy": {"$ref": "#/definitions/scale"}
+      }
+    },
+    "so_what": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["haste", "line"],
+      "properties": {
+        "haste": {"enum": ["emergency", "soon", "normal", "none"]},
+        "line": {"type": "string", "description": "one plain sentence a person reads first"},
+        "basis": {"enum": ["computed", "guess", "asked"]}
+      }
+    },
+    "reachability": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["verdict"],
+      "description": "Owned by the reachability-check thread; written into these fields. no_path_found is NOT safe. different_crash and crash_unconfirmed mean the product crashed but it was not confirmed to be this bug: not known whether reachable, never reassuring. A spt.reachability/1 'reached' is read as crash_unconfirmed.",
+      "properties": {
+        "verdict": {"enum": ["reached", "different_crash", "crash_unconfirmed", "no_path_found", "not_in_build", "unknown"]},
+        "consumer_stack": {"type": "array", "items": {"type": "object"}},
+        "library_function": {"type": ["string", "null"]},
+        "paths": {"type": "array", "items": {
+          "type": "object",
+          "properties": {"chain": {"type": "array"}, "proven": {"type": "boolean"}}
+        }},
+        "reader_coverage": {"type": ["object", "null"]},
+        "tried": {"type": "array", "items": {"type": "string"}},
+        "not_known": {
+          "type": "array",
+          "description": "The reachability check's own caveats, each {code, message}; carried onto the report envelope. A not_in_build verdict ALWAYS carries RUNTIME_LOAD_NOT_COVERED (run-time loading via a plugin/dlopen is not covered by a static or sanitizer check), so the report must not read not_in_build as a flat not_affected.",
+          "items": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}
+        }
+      }
+    },
+    "versions": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["verdict"],
+      "description": "Owned by the version-fix thread; this is a copy of its spt.find-fix/1 answer (field names from schemas/answers/spt.find-fix.1.json, PR 319), kept so the record can export VEX/OSV. The report reads verdict+newest together. Keep `source` as a pointer to the find-fix run.",
+      "properties": {
+        "verdict": {
+          "enum": ["fixed", "stopped", "changed", "between", "still_there", "gone", "not_found", "unknown"],
+          "description": "Only `fixed` means the commit is shown to be the fix. `stopped` = the crash is gone from there on but a check failed; do NOT read it as fixed or fill `commit` as a fix from it."
+        },
+        "newest": {
+          "enum": ["same", "unclear", "other", "gone", "unknown"],
+          "description": "The bug can be `fixed` on an old line and still crash in the newest version; the report needs verdict AND newest."
+        },
+        "commit": {"type": ["object", "null"], "description": "{commit, author, date, title}; also set for stopped/changed, so not always a fix"},
+        "affected": {"type": "array", "items": {
+          "type": "object",
+          "properties": {"release": {"type": "string"}, "replayed": {"type": "boolean", "description": "false = only the history says so"}}
+        }},
+        "releases": {"type": "array", "items": {
+          "type": "object",
+          "description": "Each copy of the fix: commit, first_release, before, seen (replay confirmed). This is the fixed-releases list, one per release line.",
+          "properties": {"commit": {"type": "string"}, "first_release": {"type": ["string", "null"]}, "before": {"type": ["string", "null"]}, "seen": {"type": ["boolean", "null"]}}
+        }},
+        "matched_by": {"enum": ["crash_key", "call_stack", "input", "asked", "id"], "description": "How this bug of the find-fix run was found: asked = a person named it"},
+        "input_tried": {"type": "boolean", "description": "Whether find-fix is seen to have tried an input of this crash, by its name. false: it did not, or that is not known, so the versions can be those of another bug with the same crash key and do not lower the haste"},
+        "candidates": {"type": "array", "items": {"type": "object", "required": ["id", "functions", "verdict"]}, "description": "The bugs of the find-fix run that this can be, if that could not be decided. The verdict is `unknown` then"},
+        "checks": {"type": "array", "items": {"type": "object"}, "description": "What find-fix checked about the commit, and with which result"},
+        "not_known": {"type": "array", "items": {"type": ["string", "object"]}, "description": "Releases about which nothing is known; keep it so no missing release reads as not affected. with_fix = fix is in history but not run; other_crash = crashes another way."},
+        "source": {"type": ["object", "null"], "description": "pointer to the find-fix run this was copied from (schema spt.find-fix/1)"}
+      }
+    },
+    "known_as": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cve"],
+      "description": "Weak and often empty. For first-party code there is no public CVE; the store is the registry.",
+      "properties": {
+        "cve": {"type": "array", "items": {"type": "string"}},
+        "note": {"type": ["string", "null"]}
+      }
+    },
+    "proof": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Everything a colleague needs to see it themselves.",
+      "properties": {
+        "inputs": {"type": "array", "items": {
+          "type": "object",
+          "properties": {"file": {"type": "string"}, "sha256": {"type": ["string", "null"]}, "bytes": {"type": ["integer", "null"]}}
+        }},
+        "logs": {"type": "array", "items": {
+          "type": "object",
+          "properties": {"tool": {"type": "string"}, "file": {"type": "string"}}
+        }},
+        "replay": {"type": ["object", "null"],
+          "description": "How someone else sees the crash. An `ask` says whom to ask without SPT.",
+          "properties": {
+            "spt_command": {"type": ["string", "null"], "description": "the whole command, as a person gave it"},
+            "program": {"type": ["string", "null"], "description": "where to get the program of the command"},
+            "expect": {"type": ["string", "null"], "description": "what a right replay shows"}
+          }}
+      }
+    },
+    "not_known": {
+      "type": "array",
+      "items": {"type": "object", "required": ["code", "message"]},
+      "description": "The honest gaps. These also travel as the answer's gaps."
+    },
+    "provenance": {
+      "type": ["object", "null"],
+      "description": "Who last changed the verdict and when. The store keeps old verdicts; this is the current head."
+    },
+    "own_fix": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Whether a change of your own stopped this bug, from `fix_check` of a replay with --baseline. Absent if no such replay was given. It never lowers the haste.",
+      "required": ["verdict", "why", "input_count", "no_longer_crash", "still_crash", "crash_elsewhere", "unclear", "not_run", "elsewhere", "changed_lines", "change", "control", "new_crash_count"],
+      "properties": {
+        "verdict": {"enum": ["stopped", "partly", "elsewhere", "still", "unclear", "not_run", "unknown"], "description": "unknown: the bug was not found in that replay, and `why` says why"},
+        "why": {"type": "string"},
+        "input_count": {"type": "integer"},
+        "no_longer_crash": {"type": "integer"},
+        "still_crash": {"type": "integer"},
+        "crash_elsewhere": {"type": "integer"},
+        "unclear": {"type": "integer"},
+        "not_run": {"type": "integer"},
+        "elsewhere": {"type": "array", "items": {"type": "object", "required": ["name", "input_count"]}},
+        "changed_lines": {"type": ["object", "null"], "description": "Whether the lines of the change ran: `answer` as in the replay, and `why`. null without --change"},
+        "change": {"type": ["object", "null"], "description": "The diff: its `file` and `sha256`"},
+        "control": {"type": ["string", "null"], "description": "The good file that ran beside the inputs"},
+        "new_crash_count": {"type": "integer", "description": "Inputs that crash now and did not in the baseline"}
+      }
+    },
+    "project": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "A project rule (finding-rules.toml) that matched this finding: a name, maybe a project rating, and maybe accepted-and-quiet. SPT's own rating in `so_what` always stands alongside it. Absent (or null) when no rule matched.",
+      "required": ["name", "reason", "reason_kind", "accepted"],
+      "properties": {
+        "name": {"type": "string", "description": "The project's name for this pattern (the primary matched rule)."},
+        "names": {"type": "array", "items": {"type": "string"}, "description": "All rule names that matched; several rules can share one name to group a cause's symptoms."},
+        "reason": {"type": "string"},
+        "reason_kind": {"enum": ["intentional", "environment", "test-stand-in"]},
+        "not_production": {"type": "boolean", "description": "True for environment or test-stand-in: the code is not exercised as it would be in production, so a quiet here is not a clean bill of health."},
+        "ticket": {"type": ["string", "null"]},
+        "who": {"type": "string"},
+        "since": {"type": "string"},
+        "until": {"type": ["string", "null"]},
+        "version": {"type": ["string", "null"]},
+        "rating": {"enum": ["none", "normal", "soon", "emergency", null], "description": "The project's own haste for this pattern, or null. SPT's own rating is always kept in so_what."},
+        "accepted": {"type": "boolean", "description": "True when a rule marked it accepted and quiet. The record and its first reproducer are always kept; accepted only collapses it out of the new list."},
+        "shown_despite_accept": {"type": "boolean", "description": "True when a type accept with no match.access matched but the finding is shown anyway because a read was not confirmed: it is a write (or a read that also writes), or the log does not say read or write for a kind where a write is worse. SPT's own rating stands."},
+        "shown_reason": {"type": ["string", "null"], "description": "When shown_despite_accept is true, a short phrase saying why the accept did not cover this crash."},
+        "accept_expired": {"type": "boolean", "description": "True when an accept lapsed (its `until` is past), so the finding is shown again."},
+        "continue_run": {"type": "boolean"},
+        "wide": {"type": "boolean", "description": "True for a type accept with no function/file/program narrowing: allowed, but always shown as wide."},
+        "leaned_on_log": {"type": "boolean", "description": "True when a match used log text, which an input can influence."},
+        "tainted": {"type": "boolean", "description": "True when the run was kept going past the crash, so its later output rests on bad data and cannot be trusted even if it passed."},
+        "matched_crash_keys": {"type": "array", "items": {"type": "string"}},
+        "crash_keys_in_rule": {"type": "integer", "minimum": 0}
+      }
+    }
+  },
+  "definitions": {
+    "scale": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["score", "why", "basis"],
+      "properties": {
+        "score": {"type": "integer", "minimum": 0, "maximum": 3},
+        "why": {"type": "string"},
+        "basis": {"enum": ["computed", "guess", "asked"], "description": "computed = from evidence; guess = estimated, marked; asked = a person set it"}
+      }
+    }
+  }
+}

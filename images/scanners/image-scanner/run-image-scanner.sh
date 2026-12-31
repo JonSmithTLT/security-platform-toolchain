@@ -2,7 +2,8 @@
 # images/scanners/image-scanner/run-image-scanner.sh
 # Runs Grype against a filesystem path, SBOM, or image reference.
 # Exit codes: 0 scanned with no matches, 10 scanned with matches, 20 did not
-# scan. Every match counts, whatever its severity and whether it has a fix.
+# scan, 30 scanned with no matches, but not everything could be read. Every
+# match counts, whatever its severity and whether it has a fix.
 #
 # Before the scan it reads the database's build date. It warns when the
 # database is older than IMAGE_SCAN_DB_WARN_DAYS (default 35) and does not scan
@@ -10,6 +11,8 @@
 
 set -euo pipefail
 source /usr/local/lib/spt/logging.sh
+# shellcheck source=images/scanners/not-scanned.sh
+source /usr/local/lib/spt/not-scanned.sh
 spt_screen "$@"
 spt_stoppable "$@"
 
@@ -36,8 +39,12 @@ START_TIME=$(date +%s)
 RAW_OUT="${RAW_DIR}/grype.json"
 DB_STATUS_OUT="${RAW_DIR}/grype-db-status.json"
 RESULT="${RESULTS_DIR}/tool-result.json"
+NOT_SCANNED_ROWS="${RESULTS_DIR}/.rows.jsonl"
+SYFT_WORK="${RESULTS_DIR}/.syft"
 FINDING_COUNT=""
 REASON=""
+ERROR_CODE=NOT_SCANNED
+ENDING=""
 WARNING=""
 # The database as the tool result shows it, and the same facts as job report fields.
 DATABASE='null'
@@ -54,27 +61,38 @@ not_scanned() {
         '{schema_version: "1.0.0", tool: "image-scanner", target: $target,
           status: "error", reason: $reason, findings: []}
          + (if $database == null then {} else {database: $database} end)' > "${RESULT}"
-    if ! emit-job-report \
+    collect_gaps "${RESULTS_DIR}"
+    rm -rf -- "${NOT_SCANNED_ROWS}" "${SYFT_WORK}"
+    SPT_REPORT=""
+    if emit-job-report \
         --tool image-scanner \
         --status error \
         --results-file "${RESULT}" \
         --extra "duration_seconds=$(( $(date +%s) - START_TIME ))" \
         --extra "exit_code=${EXIT_NOT_SCANNED}" \
-        --extra-string "reason=${REASON}" \
-        "${DB_FIELDS[@]}"; then
+        --error "${ERROR_CODE}" "${REASON}" \
+        "${DB_FIELDS[@]}" "${GAP_ARGS[@]}"; then
+        SPT_REPORT=written
+    else
         log_error "Could not write the job report"
     fi
+    [[ -z "${ENDING}" ]] || spt_answer image-scanner "${EXIT_NOT_SCANNED}"
     exit "${EXIT_NOT_SCANNED}"
 }
 
 # An unexpected stop means the scan cannot be trusted: exit 20, never 0 or 10.
 on_exit() {
     local rc=$?
+    # First: a signal here must not start this again. A reader of standard error that went away must not end it.
+    trap "" HUP INT TERM PIPE
     trap - EXIT
-    trap "" HUP INT TERM
-    if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED )); then
+    set +e
+    ENDING=1
+    if (( rc != EXIT_CLEAN && rc != EXIT_FINDINGS && rc != EXIT_NOT_SCANNED && rc != EXIT_INCOMPLETE )); then
+        [[ "${SPT_ENDED}" != "was stopped" ]] || ERROR_CODE=STOPPED
         not_scanned "the wrapper ${SPT_ENDED} with exit code ${rc} (see logs/image-scanner.log)"
     fi
+    spt_answer image-scanner "${rc}"
     exit "${rc}"
 }
 trap on_exit EXIT
@@ -83,11 +101,20 @@ if ! mkdir -p "${RAW_DIR}" "${ARTIFACTS_DIR}/logs" \
     || ! can_write "${ARTIFACTS_DIR}" "${ARTIFACTS_DIR}/logs" "${RESULTS_DIR}" "${RAW_DIR}"; then
     trap - EXIT
     log_error "Cannot write to ARTIFACTS_DIR=${ARTIFACTS_DIR}"
+    spt_answer image-scanner "${EXIT_NOT_SCANNED}"
     exit "${EXIT_NOT_SCANNED}"
 fi
 # Never leave results from an earlier run in place.
-rm -f -- "${RAW_OUT}" "${DB_STATUS_OUT}" "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json"
+rm -f -- "${RAW_OUT}" "${DB_STATUS_OUT}" "${RESULT}" "${LOG_FILE}" "${ARTIFACTS_DIR}/job-report.json" \
+    "${RESULTS_DIR}/not-scanned.jsonl" "${NOT_SCANNED_ROWS}"
+rm -rf -- "${SYFT_WORK}"
+: > "${NOT_SCANNED_ROWS}"
 : > "${LOG_FILE}"
+# A mistyped option must not look like a clean scan.
+if (( $# )); then
+    ERROR_CODE=INVALID_ARGUMENTS
+    not_scanned "unknown word after the command: $(printf '%s' "${1//[^A-Za-z0-9_.=-]/?}" | cut -c 1-40) (it takes settings with -e, such as -e NAME=value)"
+fi
 
 day_limit() {
     local name=$1 value=$2
@@ -106,8 +133,7 @@ log_plan "Check the vulnerability data" "Read and compare the packages"
 log_info "  Target : ${IMAGE_SCAN_TARGET}"
 log_info "  Offline: GRYPE_DB_AUTO_UPDATE=${GRYPE_DB_AUTO_UPDATE}, GRYPE_CHECK_FOR_APP_UPDATE=${GRYPE_CHECK_FOR_APP_UPDATE}"
 
-# A folder that is empty, or that this user cannot read in full, would look like a
-# clean result: Grype only warns about it.
+# An empty folder would look like a clean result. What this user cannot read is named: Grype goes on without it.
 FOLDER="${IMAGE_SCAN_TARGET#dir:}"
 if [[ -d "${FOLDER}" ]]; then
     # find does not follow a link given as its start, and reads a name like -x as an option.
@@ -117,11 +143,11 @@ if [[ -d "${FOLDER}" ]]; then
     elif [[ -z "$(find "${FOLDER}" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
         not_scanned "target folder is empty: ${FOLDER} (is anything mounted there?)"
     fi
-    UNREADABLE=$({ find "${FOLDER}" \( -type d \( ! -readable -o ! -executable \) -o -type f ! -readable \) \
-        -printf . 2> /dev/null || true; } | wc -c)
-    if (( UNREADABLE > 0 )); then
-        not_scanned "${UNREADABLE} files or folders in ${FOLDER} are not readable (run with --user as their owner)"
-    fi
+    leave_out "${FOLDER}" syft
+    unread paths "${FOLDER}" "${NOT_SCANNED_ROWS}" || not_scanned "cannot look for files that are not readable in ${FOLDER}"
+    ! nothing_readable "${FOLDER}" || not_scanned "nothing in ${FOLDER} can be read (run with --user as its owner)"
+elif [[ -n "${SCAN_EXCLUDE_FILE:-}" && "${SCAN_EXCLUDE_FILE}" != none ]]; then
+    not_scanned "SCAN_EXCLUDE_FILE works for a folder only, not for an image"
 fi
 
 # ── The database: identity and age ──────────────────────────────────────────
@@ -217,7 +243,7 @@ if [[ "${FRESHNESS}" == too_old ]]; then
 fi
 if [[ "${FRESHNESS}" == warn ]]; then
     WARNING="the vulnerability database was built ${DB_BUILT}, more than ${WARN_DAYS} days ago. Request a new database now. The scanner stops using it after ${MAX_DAYS} days"
-    DB_FIELDS+=(--extra-string "warning=${WARNING}")
+    DB_FIELDS+=(--gap DATA_OLD "${WARNING}" "")
     log_warn "${WARNING}"
 fi
 
@@ -247,8 +273,9 @@ log_watch_start grype_step
 grype "${IMAGE_SCAN_TARGET}" \
     -v \
     -o json \
+    "${EXCLUDE_ARGS[@]}" \
     --file "${RAW_OUT}" \
-    2>&1 | tee -a "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d'
+    2>&1 | tee -a "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d' >&2
 GRYPE_RC=${PIPESTATUS[0]}
 log_watch_stop
 set -e
@@ -302,8 +329,42 @@ if ! SEVERITIES=$(jq -e '
     not_scanned "grype wrote an unreadable report: its matches have no readable severity (see logs/image-scanner.log)"
 fi
 
+# Grype finds the packages with Syft, but does not say which files Syft could not read or understand, such as a damaged .jar.
+# So ask Syft. A .syft.yaml in the target must not hide a file here. An SBOM has no files.
+unread_packages() (
+    [[ ! "${IMAGE_SCAN_TARGET}" =~ ^(sbom|purl|cpe|pkg): ]] || exit 0
+    # Syft must read what Grype read, so it gets the settings of Grype that say what that is, and no others.
+    for name in "${!SYFT_@}"; do [[ "${name}" == SYFT_WORK ]] || unset -v "${name}"; done
+    for name in "${!GRYPE_REGISTRY_@}" "${!GRYPE_PLATFORM@}" "${!GRYPE_FROM@}" "${!GRYPE_EXCLUDE@}"; do
+        export "SYFT_${name#GRYPE_}=${!name}"
+    done
+    [[ -z "${GRYPE_SEARCH_SCOPE:-}" ]] || export SYFT_SCOPE="${GRYPE_SEARCH_SCOPE}"
+    [[ -z "${GRYPE_SEARCH_INDEXED_ARCHIVES:-}" ]] || export SYFT_PACKAGE_SEARCH_INDEXED_ARCHIVES="${GRYPE_SEARCH_INDEXED_ARCHIVES}"
+    [[ -z "${GRYPE_SEARCH_UNINDEXED_ARCHIVES:-}" ]] || export SYFT_PACKAGE_SEARCH_UNINDEXED_ARCHIVES="${GRYPE_SEARCH_UNINDEXED_ARCHIVES}"
+    [[ -z "${GRYPE_DEFAULT_IMAGE_PULL_SOURCE:-}" ]] || export SYFT_SOURCE_IMAGE_DEFAULT_PULL_SOURCE="${GRYPE_DEFAULT_IMAGE_PULL_SOURCE}"
+    # All files, to see which archives it did not open.
+    export SYFT_CHECK_FOR_APP_UPDATE=false SYFT_FILE_METADATA_SELECTION=all SYFT_FILE_METADATA_DIGESTS=""
+    mkdir "${SYFT_WORK}" && printf '{}\n' > "${SYFT_WORK}/config.yaml" || exit 1
+    syft "${IMAGE_SCAN_TARGET}" --config "${SYFT_WORK}/config.yaml" --output "syft-json=${SYFT_WORK}/files.json" "${EXCLUDE_ARGS[@]}" \
+        > "${SYFT_WORK}/log" 2>&1 || exit 1
+    unread syft "${SYFT_WORK}/log" "${SYFT_WORK}/files.json" "${FOLDER}" "${NOT_SCANNED_ROWS}" || exit 1
+    unread unopened "${SYFT_WORK}/files.json" "${SYFT_WORK}/files.json" "${FOLDER}" "${NOT_SCANNED_ROWS}"
+)
+syft_step() { printf 'looking for package files that could not be read'; }
+SYFT_FAILED=""
+log_watch_start syft_step
+if ! unread_packages; then
+    SYFT_FAILED=1
+    printf '{"code": "FILE_NOT_READ", "path": "", "why": "Syft could not say which package files it did not understand"}\n' >> "${NOT_SCANNED_ROWS}"
+fi
+log_watch_stop
+log_step_note "${PACKAGES:+${PACKAGES} packages}"
+
 log_step_end
 log_tool_said "${LOG_FILE}"
+mapfile -t TOLD < <(gaps_of grype "${LOG_FILE}")
+# After that, because these are no words of Grype.
+[[ -z "${SYFT_FAILED}" ]] || { echo 'Syft, asked which files it did not understand:'; tail -n 20 "${SYFT_WORK}/log" 2> /dev/null || true; } >> "${LOG_FILE}"
 jq -n --arg target "${IMAGE_SCAN_TARGET}" --argjson count "${FINDING_COUNT}" \
     --argjson severities "${SEVERITIES}" --argjson database "${DATABASE}" \
     '$severities.by_severity as $s
@@ -321,10 +382,15 @@ if [[ -n "${WARNING}" ]]; then
     log_warn "${WARNING}"
 fi
 
+collect_gaps "${RESULTS_DIR}" || not_scanned "cannot name what was not scanned"
+rm -rf -- "${NOT_SCANNED_ROWS}" "${SYFT_WORK}"
 # Every match counts, whatever its severity and whether it has a fix.
 if (( FINDING_COUNT > 0 )); then
     STATUS=failure
     CODE=${EXIT_FINDINGS}
+elif (( INCOMPLETE )); then
+    STATUS=failure
+    CODE=${EXIT_INCOMPLETE}
 else
     STATUS=success
     CODE=${EXIT_CLEAN}
@@ -337,9 +403,10 @@ if ! emit-job-report \
     --extra "exit_code=${CODE}" \
     --extra "finding_count=${FINDING_COUNT}" \
     --extra "fixable_count=${FIXABLE_COUNT}" \
-    "${DB_FIELDS[@]}"; then
+    "${TOLD[@]}" "${DB_FIELDS[@]}" "${GAP_ARGS[@]}"; then
     log_error "Could not write the job report"
     exit "${EXIT_NOT_SCANNED}"
 fi
+SPT_REPORT=written
 log_info "Image scanning finished: status ${STATUS}, exit code ${CODE}"
 exit "${CODE}"

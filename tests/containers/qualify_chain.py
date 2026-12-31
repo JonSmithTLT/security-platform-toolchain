@@ -116,7 +116,7 @@ class Chain:
         require(proc.returncode == expect_exit,
                 f"{name} exited {proc.returncode}, expected {expect_exit}; "
                 f"stderr={proc.stderr.decode('utf-8', 'replace')[-400:]}")
-        report = read_json(out / "job-report.json")
+        report = qa.job_files.report(out / "job-report.json")
         require(report["job_id"] == job_id and report["status"] == expect_status and report["exit_code"] == expect_exit,
                 f"{name}: job {report['job_id']} status {report['status']} exit {report['exit_code']}")
         qa.verify_artifacts(out, job_id)
@@ -136,7 +136,7 @@ class Chain:
             response = {"status": "unparsed", "stdout": proc.stdout[-400:], "stderr": proc.stderr[-400:]}
         response["exit_code"] = proc.returncode
         receipt = artifacts / "job-report.json"
-        response["report"] = read_json(receipt) if receipt.is_file() else {}
+        response["report"] = qa.job_files.report(receipt) if receipt.is_file() else {}
         return response
 
 
@@ -505,6 +505,12 @@ for kind in fuzz file plain; do
     "$compiler" "${flags[@]}" "${main[@]}" main.c "$version/$kind/libplanted.so.1" -o "$version/$kind/harness"
     LD_LIBRARY_PATH=$version/$kind spt-fuzz-package --target "$version/$kind/harness" --output "$version/package-$kind"
 done
+# The same again by a build script that calls its own compiler, so that only the link is for the fuzzer.
+if [[ $version == gcc8 ]]; then
+    gcc -g -O1 -fno-delete-null-pointer-checks -fsanitize=address -c campaign_libfuzzer.c main.c
+    /opt/spt/afl/gcc8/bin/afl-gcc-fast -fsanitize=address,fuzzer campaign_libfuzzer.o main.o -o blind
+    spt-fuzz-package --target blind --output "$version/package-blind" 2>&1 | grep "can see almost no code in the program"
+fi
 # The same harness for a campaign on several cores: without a sanitizer, and also with CMPLOG.
 compiler=/opt/spt/afl/$version/bin/afl-gcc-fast
 others=()
@@ -581,11 +587,14 @@ def huge_request(chain: Chain, native: str, image: str, project: Path, stage: Pa
     # Both views: the cause and its size from the target itself, and what AFL++ said.
     findings = [item for item in read_json(results / "tool-result.json")["findings"] if item["rule_id"] == "crash-huge-allocation"]
     listed = [item for item in read_json(results / "normalized/crashes.json")["crashes"] if item["engine_report"]["kind"] == "hang"]
-    # Mostly one of each. It can be more if another process saved the same input as a crash. One finding can be about several.
-    require(findings and sum(item["occurrences"] for item in findings) == len(listed) and all(
+    # It is one bug, also if the build with the sanitizer saved such inputs as crashes.
+    require(len(findings) == 1 and listed and findings[0]["occurrences"] == camp["crash_count"] and all(
                 item["raw"]["requested_bytes"] == 3 << 29 and "saved it as a hang" in item["message"]
                 and item["location"]["file"].endswith("huge.c") for item in findings)
             and all(item["run_again"] == "crash" and item["engine_report"]["build"] == "plain" for item in listed), f"the finding of a huge memory request: {findings} {listed}")
+    asked = qa.job_files.beat(fz / "heartbeat.json")["huge_requests"]
+    require([(item["requested_bytes"], item["place"].split(":")[0], item["saved_as"] in ("hang", "crash")) for item in asked] == [(3 << 29, "huge.c", True)],
+            f"the huge memory request in heartbeat.json: {asked}")
     crashes = [item.read_bytes()[:1] for item in (results / "evidence/crashes").iterdir()]
     require(camp["hang_count"] == 0 and crashes and set(crashes) == {b"H"} and len(crashes) == camp["crash_count"],
             f"a huge memory request is listed as a hang: {crashes} {sorted(item.name for item in were_hangs)}; " + qa._campaign_facts(fz, camp))
@@ -610,7 +619,7 @@ def stage_package(chain: Chain, native: str, image: str, work: Path, per_key: di
         # Hand over the package alone: the build tree, with its libraries, stays behind.
         stage = work / "stage" / f"package-{version}"
         stage.mkdir(mode=0o755)
-        for kind in ("fuzz", "file", "plain", "cores"):
+        for kind in ("fuzz", "file", "plain", "cores", *(["blind"] if version == "gcc8" else [])):
             (project / version / f"package-{kind}").rename(stage / kind)
         (stage / "seeds").mkdir(mode=0o755)
         (stage / "seeds/s1").write_bytes(b"AAAA\n")
@@ -644,8 +653,19 @@ def stage_package(chain: Chain, native: str, image: str, work: Path, per_key: di
         require(set(cores_found) <= set(ASAN_KEYS) and set(cores_found) & qa.SANITIZER_ONLY_KEYS
                 and len(set(cores_found)) >= qa.PLANTED_GCC_MIN_CRASH_KEYS and cores_camp["duplicate_count"] > 0,
                 f"AFL++ on the {version} package with three cores found {cores_found}; " + qa._campaign_facts(cores_fz, cores_camp))
+        # The summary names the bugs by itself, with the keys that a replay gives them.
+        for out, inputs in ((fz, found), (cores_fz, cores_found)):
+            crashes = [item for item in read_json(out / "results/fuzzing/tool-result.json")["findings"] if not item["rule_id"].endswith("-hang")]
+            named = {(item.get("partial_fingerprints") or {}).get("sptCrashKey/v1") for item in crashes}
+            require(named == {per_key[key]["crash_key"] for key in inputs}, f"{version}: the findings name the bugs {named}, and the inputs are {inputs}")
         if version == "gcc8":
             report["huge_request"] = huge_request(chain, native, image, project, stage, version)
+            blind_fz, _ = chain.run("fuzz-package-blind", image, mounts, ["fuzz", "--engine", "afl", "--package", "blind", "--corpus", "seeds",
+                                                                          "--timeout", "8"], tool="fuzzing", timeout=120)
+            blind = read_json(blind_fz / "results/fuzzing/normalized/fuzz-campaign.json")
+            require(blind["engine_details"]["edges_total"] == 0 and any("runs blind" in text for text in blind["limitations"]),
+                    "nobody says that the fuzzer sees no code: " + qa._campaign_facts(blind_fz, blind))
+        require(not any("runs blind" in text for text in camp["limitations"]), f"{version}: a good build is called blind")
         # afl-fuzz must start an ordinary program too: it takes some texts in a target for a driver like the one above.
         plain_fz, _ = chain.run(f"fuzz-package-{version}-file", image, mounts,
                                 ["fuzz", "--engine", "afl", "--package", "file", "--corpus", "seeds", "--timeout", "8"],

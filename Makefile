@@ -5,10 +5,16 @@
 
 REGISTRY   ?= registry.internal/security-platform
 TAG        ?= latest
+# The base of every image, and what two images share on top of it.
 TOOLS_BASE_IMAGE ?= $(REGISTRY)/spt-tools-base:$(TAG)
+COMPILERS_IMAGE  ?= $(REGISTRY)/spt-compilers:$(TAG)
+NODE_IMAGE       ?= $(REGISTRY)/spt-node:$(TAG)
 # A folder with the site's .repo files, for the images that install Rocky packages. Empty: the public mirrors.
 SITE_REPOS ?=
 SITE_REPOS_ARG = $(if $(SITE_REPOS),--build-context site-repos="$(SITE_REPOS)")
+# A folder with aflpp.tar.gz, for the two images with AFL++. Empty: the build downloads it.
+AFLPP_SOURCE ?=
+AFLPP_SOURCE_ARG = $(if $(AFLPP_SOURCE),--build-context aflpp-source="$(AFLPP_SOURCE)")
 # The core-python wheels for the search image, one folder for each version of their list. "make search" fetches them
 # when this folder does not exist.
 SEARCH_WHEELS ?= data-bundles/sources/python-wheels/search-$(shell sha256sum requirements/py312-wheels.sha256 | cut -c1-16)/core-python
@@ -38,9 +44,12 @@ DOCKER_BUILD = $(if $(filter 1,$(REGISTRY_CACHE)),docker buildx build --load $(O
 PACK_ARGS           ?=
 DATA_DIR            ?= data-bundles/sources
 READER_PROFILE      ?= catalog/versions/ghidra-reader.json
+# docker or podman, for the frontend images only.
+FRONTEND_ENGINE        ?= docker
+export FRONTEND_ENGINE
 FRONTEND_NODE_IMAGE    ?= $(REGISTRY)/spt-frontend-node-toolchain:$(TAG)
 
-.PHONY: help build-all tools-base search scanners native-rocky8 qa-native qa-protocol ghidra-reader lint test \
+.PHONY: help check build-all tools-base compilers node search scanners native-rocky8 qa-native qa-protocol ghidra-reader lint test \
     test-normalizers functional-smoke python-wheel-locks python-wheel-locks-check frontend-npm-fetch \
     frontend-node-toolchain frontend-browser frontend-npm-smoke frontend-npm-verify image-sizes \
     container-structure-test testing-pack data-fetch data-fetch-grype-db data-fetch-osv
@@ -58,10 +67,21 @@ help: ## Show available targets and key variables
 
 ## ── Build ───────────────────────────────────────────────────────────────────
 
-build-all: $(IMAGES) ## Build every image except the Ghidra reader, which needs Python 3.11 (parallel: make -j 4 build-all)
+build-all: $(IMAGES) ## Build every image except the Ghidra reader, which needs Python 3.12 (parallel: make -j 4 build-all)
 
-tools-base: ## Build spt-tools-base (Rocky Linux 8)
-	$(DOCKER_BUILD) $(SITE_REPOS_ARG) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
+ifneq ($(filter build-all,$(MAKECMDGOALS)),)
+ifneq ($(filter-out docker,$(FRONTEND_ENGINE)),)
+$(error build-all needs Docker. Build the two frontend images by themselves with FRONTEND_ENGINE=$(FRONTEND_ENGINE))
+endif
+endif
+
+# The second name that `spt images --name` gave the images goes to the new one too.
+FOLLOW = @[ "$(REGISTRY):$(TAG)" != registry.internal/security-platform:latest ] || [ ! -f "$$HOME/.config/spt/image-name.json" ] \
+    || python3.12 -I -B scripts/spt_version.py follow || true
+
+tools-base: ## Build spt-tools-base, the Rocky Linux 8 base of every image
+	$(BASE_BUILD) $(SITE_REPOS_ARG) -t $(REGISTRY)/spt-tools-base:$(TAG) -f images/tools-base/Dockerfile .
+	$(FOLLOW)
 
 search: tools-base ## Build spt-search (search servers for agents, Rocky Linux 8)
 	@if [ ! -d "$(SEARCH_WHEELS)" ]; then \
@@ -71,34 +91,53 @@ search: tools-base ## Build spt-search (search servers for agents, Rocky Linux 8
 	fi
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) --build-context wheels="$(SEARCH_WHEELS)" \
 	    -t $(REGISTRY)/spt-search:$(TAG) -f images/search/Dockerfile .
+	$(FOLLOW)
 
 scanners: tools-base ## Build spt-scanners (Gitleaks, OSV Scanner, Grype and Syft)
 	$(DOCKER_BUILD) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) -t $(REGISTRY)/spt-scanners:$(TAG) -f images/scanners/Dockerfile .
+	$(FOLLOW)
 
-native-rocky8: ## Build spt-native-rocky8, to build and check C and C++ (needs internet)
-qa-native: ## Build spt-qa-native, to fuzz programs (needs internet)
-qa-protocol: ## Build spt-qa-protocol, to fuzz network protocols (needs internet)
-native-rocky8 qa-native qa-protocol:
-	$(DOCKER_BUILD) $(SITE_REPOS_ARG) -t $(REGISTRY)/spt-$@:$(TAG) -f images/$@/Dockerfile .
+compilers: tools-base ## Build spt-compilers, which native-rocky8 and qa-native start from
+node: tools-base ## Build spt-node, which the frontend images start from
+compilers: SHARED = $(COMPILERS_IMAGE)
+node: SHARED = $(NODE_IMAGE)
+# Only the frontend images can be built with another engine. Their base then has to be there too.
+BASE_BUILD = $(DOCKER_BUILD)
+node: BASE_BUILD = $(FRONTEND_BUILD)
+compilers node:
+	$(BASE_BUILD) $(SITE_REPOS_ARG) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) \
+	    -t $(SHARED) -f images/tools-base/Dockerfile.$@ .
+	$(FOLLOW)
+
+native-rocky8: compilers ## Build spt-native-rocky8, to build and check C and C++ (needs internet)
+qa-native: compilers ## Build spt-qa-native, to fuzz programs (needs internet)
+native-rocky8 qa-native:
+	$(DOCKER_BUILD) $(SITE_REPOS_ARG) $(AFLPP_SOURCE_ARG) --build-arg COMPILERS_IMAGE=$(COMPILERS_IMAGE) \
+	    -t $(REGISTRY)/spt-$@:$(TAG) -f images/$@/Dockerfile .
+	$(FOLLOW)
+
+qa-protocol: tools-base ## Build spt-qa-protocol, to fuzz network protocols (needs internet)
+	$(DOCKER_BUILD) $(SITE_REPOS_ARG) --build-arg BASE_IMAGE=$(TOOLS_BASE_IMAGE) \
+	    -t $(REGISTRY)/spt-$@:$(TAG) -f images/$@/Dockerfile .
+	$(FOLLOW)
 
 # The downloads stay, one folder for each profile. A later build checks them again and needs no download.
-# The wheels are for Python 3.11, and pip picks them with the Python that runs it.
+# The wheels are for Python 3.12, and pip picks them with the Python that runs it.
 READER_FOLDER = $(DATA_DIR)/ghidra-reader
 READER_INPUTS = $(READER_FOLDER)/$(shell sha256sum "$(READER_PROFILE)" | cut -c1-16)
-READER_BASE = localhost/spt-base-rocky8:$(TAG)
 READER_BUILT = $(READER_INPUTS).$(TAG).json
-ghidra-reader: ## Build spt-ghidra-reader (needs internet and Python 3.11)
+ghidra-reader: tools-base ## Build spt-ghidra-reader (needs internet and Python 3.12)
 	@test -f "$(READER_PROFILE)" || { echo "No such profile: $(READER_PROFILE)" >&2; exit 1; }
-	@command -v python3.11 > /dev/null || { echo "This build needs python3.11" >&2; exit 1; }
-	$(DOCKER_BUILD) $(SITE_REPOS_ARG) -t $(READER_BASE) -f images/ghidra-reader/Dockerfile.base .
+	@command -v python3.12 > /dev/null || { echo "This build needs python3.12" >&2; exit 1; }
 	mkdir -p "$(READER_FOLDER)"
-	python3.11 -B -m commands.ghidra_reader.profile --profile "$(READER_PROFILE)" \
+	python3.12 -B -m commands.ghidra_reader.profile --profile "$(READER_PROFILE)" \
 	    $$(test -d "$(READER_INPUTS)" && echo check || echo fetch) "$(READER_INPUTS)" > /dev/null \
 	    || { echo "If a kept download is damaged, delete $(READER_INPUTS) and try again" >&2; exit 1; }
-	python3.11 -B -m commands.ghidra_reader.build --engine docker --profile "$(READER_PROFILE)" \
-	    --base-image $(READER_BASE) "$(READER_INPUTS)" > "$(READER_BUILT)"
-	docker tag "$$(python3.11 -c 'import json, sys; print(json.load(sys.stdin)["tag"])' < "$(READER_BUILT)")" \
+	python3.12 -B -m commands.ghidra_reader.build --engine docker --profile "$(READER_PROFILE)" \
+	    --base-image $(TOOLS_BASE_IMAGE) "$(READER_INPUTS)" > "$(READER_BUILT)"
+	docker tag "$$(python3.12 -c 'import json, sys; print(json.load(sys.stdin)["tag"])' < "$(READER_BUILT)")" \
 	    $(REGISTRY)/spt-ghidra-reader:$(TAG)
+	$(FOLLOW)
 
 ## ── Lint ────────────────────────────────────────────────────────────────────
 
@@ -114,8 +153,11 @@ lint: ## Lint Dockerfiles (hadolint), shell scripts (shellcheck) and schemas
 
 ## ── Test ────────────────────────────────────────────────────────────────────
 
+check: ## Find common mistakes before a push, in about two minutes
+	@python3.12 -B .github/ci/before_push.py
+
 test: ## Run the tests that need no image (first: pip install -r .github/ci/requirements.txt)
-	@python3.12 -m pytest -q tests .github/ci/test_contracts.py
+	@python3.12 -B .github/ci/run_tests.py
 
 test-normalizers: ## Run golden fixture contract tests for result normalizers
 	@python3 tests/normalizer_fixtures.py
@@ -134,8 +176,6 @@ python-wheel-locks-check: ## Check offline that the list of Python packages, its
 ## ── Frontend Node Toolchain (Node 22 / npm cache) ───────────────────────────
 
 FRONTEND_NPM_DIR = $(DATA_DIR)/frontend-npm/node22
-FRONTEND_ENGINE ?= docker
-export FRONTEND_ENGINE
 FRONTEND_BUILD = $(if $(filter docker,$(FRONTEND_ENGINE)),$(DOCKER_BUILD),$(FRONTEND_ENGINE) build $(OCI_LABEL_ARGS))
 
 # A cache can have valid checksums and still belong to an older lockfile.
@@ -144,35 +184,42 @@ test -d "$(FRONTEND_NPM_DIR)/npm-cache" && \
 test -s "$(FRONTEND_NPM_DIR)/frontend-npm-manifest.json" && \
 test -s "$(FRONTEND_NPM_DIR)/SHA256SUMS" && \
 cmp -s requirements/frontend/package.json "$(FRONTEND_NPM_DIR)/package/package.json" && \
-cmp -s requirements/frontend/package-lock.json "$(FRONTEND_NPM_DIR)/package/package-lock.json" || \
+cmp -s requirements/frontend/package-lock.json "$(FRONTEND_NPM_DIR)/package/package-lock.json" && \
+cmp -s requirements/frontend/package-lock-1.0.json "$(FRONTEND_NPM_DIR)/package/package-lock-1.0.json" || \
     { printf 'ERROR: stale or incomplete frontend cache. Run make frontend-npm-fetch DATA_DIR="%s"\n' "$(DATA_DIR)" >&2; exit 2; }
 endef
 
-frontend-npm-fetch: ## Populate an offline npm cache from the committed frontend lockfile
-	@bash data-bundles/fetch/fetch-frontend-npm-cache.sh "$(DATA_DIR)"
+frontend-npm-fetch: ## Populate an offline npm cache from the committed frontend lockfiles
+	@NODE_IMAGE="$(NODE_IMAGE)" bash data-bundles/fetch/fetch-frontend-npm-cache.sh "$(DATA_DIR)"
 
-frontend-node-toolchain: ## Build spt-frontend-node-toolchain carrier/toolchain image
+# A stale cache stops here, before a build.
+.PHONY: frontend-npm-cache
+frontend-npm-cache:
 	@test -d "$(FRONTEND_NPM_DIR)" || $(MAKE) frontend-npm-fetch DATA_DIR="$(DATA_DIR)"
 	@$(check_frontend_cache)
+
+frontend-node-toolchain: frontend-npm-cache node ## Build spt-frontend-node-toolchain carrier/toolchain image
 	@if [ "$(abspath $(DATA_DIR))" != "$(abspath data-bundles/sources)" ]; then \
 	    printf '==> Staging frontend npm cache from %s into Docker build context\n' "$(DATA_DIR)"; \
 	    mkdir -p data-bundles/sources/frontend-npm; \
 	    rm -rf data-bundles/sources/frontend-npm/node22; \
 	    cp -a "$(DATA_DIR)/frontend-npm/node22" data-bundles/sources/frontend-npm/; \
 	fi
-	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) \
+	$(FRONTEND_BUILD) --build-arg NODE_IMAGE=$(NODE_IMAGE) \
 	    -t $(FRONTEND_NODE_IMAGE) \
 	    -f images/frontend-node-toolchain/Dockerfile .
+	$(FOLLOW)
 
-frontend-browser: ## Build spt-frontend-browser, Chromium and Firefox for Playwright on Rocky 8 (needs internet)
-	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) \
+frontend-browser: node ## Build spt-frontend-browser, Chromium and Firefox for Playwright on Rocky 8 (needs internet)
+	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) --build-arg NODE_IMAGE=$(NODE_IMAGE) \
 	    -t $(REGISTRY)/spt-frontend-browser:$(TAG) \
 	    -f images/frontend-browser/Dockerfile .
+	$(FOLLOW)
 
 frontend-npm-smoke: ## Offline npm install/import smoke for frontend dependency cache
 	@bash tests/containers/frontend-npm-smoke.sh "$(REGISTRY)" "$(TAG)"
 
-frontend-npm-verify: ## Match both frontend inputs and verify cache checksums
+frontend-npm-verify: ## Match the frontend inputs and verify cache checksums
 	@$(check_frontend_cache)
 	@$(FRONTEND_ENGINE) run --rm --network none \
 	    -v "$(abspath $(DATA_DIR))/frontend-npm/node22:/frontend-npm:ro,z" \

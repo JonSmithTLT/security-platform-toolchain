@@ -19,7 +19,7 @@ resume from.
 2. Read the output of the `version` command, which step 3 runs. Every reader
    from `0.1.0-dev.1` on can resume. The versions of the reader do not depend on
    those of MCP or of an export. What changed in each one is in the
-   [migration guide](../../MIGRATING-1.0.md#ghidra-reader-results).
+   migration guides, [up to 1.0](../../MIGRATING-1.0.md#ghidra-reader-results) and [after it](../../MIGRATING-2.0.md#ghidra-reader-results).
 3. Check the declaration without a connection. If the image has no `version`
    command or the check below fails, it cannot resume a read. Use the
    [ordinary export](ghidra-export.md) or a newer image.
@@ -28,9 +28,9 @@ resume from.
 set -euo pipefail
 umask 077
 "${local_run[@]}" "$image" version |
-  jq -e '.status == "ok" and .result.recovery.default == false and
-         .result.recovery.store == "spt.reader-checkpoint/1" and
-         .result.contracts.functions.continue_with == "next_offset"'
+  jq -e '.status == "ok" and .data.recovery.default == false and
+         .data.recovery.store == "spt.reader-checkpoint/1" and
+         .data.contracts.functions.continue_with == "next"'
 ```
 
 Follow [configure a source](ghidra-server.md#configure-a-source)
@@ -57,7 +57,9 @@ the attempt, see [the optional flags](#diagnose-one-attempt) **before**
 running the capture.
 
 ```bash
-job=$(mktemp -d "$HOME/spt-capture.XXXXXXXX")
+results=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/results
+mkdir -p "$results"
+job=$(mktemp -d "$results/capture.XXXXXXXX")
 echo "$job"
 mkdir -m 700 "$job/files"
 selection=(--repository Weather --path /products/v1/temperature --revision 4)
@@ -80,7 +82,7 @@ result. An engine failure or hard kill can leave it empty.
 | Field or stage | How to interpret it |
 |---|---|
 | `schema`, `stage`, `elapsed_ms` | `spt.capture-progress/1` with elapsed time for this attempt. `connecting` includes startup. `closing` precedes confirmation of close and disconnect. |
-| `offset` | The start of a page. **Never use this as a returned count or an instruction to repeat a request.** For manual paging, [follow `next_offset` until null](ghidra-server.md#follow-a-function-listing-without-repeating-a-page). |
+| `offset` | The start of a page. **Never use this as a returned count or an instruction to repeat a request.** For manual paging, [follow `next` until null](ghidra-server.md#follow-a-function-listing-without-repeating-a-page). |
 | `verified`, `total` | Verified function count and opening count when known. The reader requests 20 at a time and validates every count, address and continuation. An empty listing gets one check. A short final page is valid. |
 | `checkpoint`, `resume_sha256` | A complete page is durable and its digest covers the earlier pages. Retain that receipt independently. Even `verified == total` still requires successful close, disconnect, publication and verification. |
 | `checking_boundary` | Re-reading the last accepted page from the server. Earlier pages stay provisional until this check passes. |
@@ -95,8 +97,8 @@ Omitting `--operation-id` generates a new one for each report.
 
 ```bash
 "${local_run[@]}" "$image" version |
-  jq -e '.result.diagnostics.report == "spt.capture-diagnostic/1" and
-         .result.diagnostics.default == false'
+  jq -e '.data.diagnostics.report == "spt.capture-diagnostic/1" and
+         .data.diagnostics.default == false'
 operation_id=$(python3.12 -I -c 'import secrets; print(secrets.token_hex(16))')
 ```
 
@@ -169,7 +171,7 @@ The report excludes raw traffic and error text.
 | `program_mismatch`, `revision_mismatch`, `unsafe_working_copy` | Verify the saved identity and working copy. Use a new capture if inputs changed. |
 | `repository_not_found` | List repositories using the same account. Check the exact name and access before choosing a saved program. |
 | `unsupported_address_space` | Stop the export. Check whether the program uses multiple address spaces. This reader requires a single address space. |
-| `invalid_argument` | Check the repository name, absolute saved path and positive revision against the browse result. |
+| `invalid_arguments` | Check the repository name, absolute saved path and positive revision against the browse result. |
 | `unexpected_session`, `session_ended`, `session_failed` | Verify the previous session has stopped and the reader starts disconnected in its own container. |
 | `other_repository`, `duplicate_name`, `program_limit`, `unknown_program`, `unknown_tool` | Check the selected reader and bridge. A checkpointed export expects one program in a fresh session. |
 | `invalid_destination`, `output_unwritable`, `target_exists` | Check the mapped UID, mount permissions and unused output names. |
@@ -240,7 +242,7 @@ Use the successful attempt only. Keep the approved digest independently.
 
 ```bash
 test "$rc" -eq 0
-digest=$(jq -er 'select(.status == "ok") | .result.manifest_sha256' "$attempt/result.json")
+digest=$(jq -er 'select(.status == "ok") | .data.manifest_sha256' "$attempt/result.json")
 "${local_run[@]}" -v "$job/files:/artifacts:ro,Z" "$image" verify-export \
   /artifacts/reading --manifest-sha256 "$digest" > "$attempt/verified.json"
 jq -es '.[0].status == "ok" and .[0] == .[1]' "$attempt/result.json" "$attempt/verified.json"

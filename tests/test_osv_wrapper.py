@@ -8,6 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
+import jobs
 import pytest
 
 from scripts import check_smoke_job as smoke
@@ -21,12 +22,13 @@ pytestmark = pytest.mark.skipif(
 
 # Records its arguments and the database it was given, then behaves as told.
 FAKE_OSV = r"""#!/bin/bash
-if [ "$1" = --version ]; then echo "osv-scanner version: 2.8.0"; exit 0; fi
+if [ "$1" = --version ]; then echo "osv-scanner version: 2.8.1"; exit 0; fi
 cache=$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY
 config=""; out=""; prev=""
 for arg in "$@"; do
     [ "$prev" = --config ] && config=$arg
     [ "$prev" = --output-file ] && out=$arg
+    [ "$prev" = --lockfile ] && [ -z "${FAKE_UNKNOWN:-}" ] && echo "Scanned ${arg#*:} file and found 0 packages"
     prev=$arg
 done
 target=$arg
@@ -79,14 +81,16 @@ def scan(tmp_path, installed):
     calls = tmp_path / "calls.log"
     path = os.pathsep.join((str(fake), str(tmp_path / "runtime"), str(Path(sys.executable).parent), os.defpath))
 
-    def run(**env):
+    def run(raw=False, **env):
         settings = {
             "PATH": path, "TARGET_REPO": str(target), "OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY": str(db),
             "FAKE_LOG": str(calls), "FAKE_RC": "0", "FAKE_REPORT": CLEAN,
         }
         settings.update(env)
         proc = installed("run-osv-scanner", out, "osv-test", check=False, **settings)
-        job = smoke.read(out / "job-report.json")
+        if raw:
+            return proc
+        job = jobs.scanned(proc, out / "job-report.json")
         assert job["exit_code"] == proc.returncode, proc.stderr
         lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
         calls.unlink(missing_ok=True)
@@ -111,7 +115,7 @@ def test_clean_scan_is_offline_with_the_image_policy(scan):
     assert proc.returncode == 0
     smoke.expect(job, status="success", tool="osv-scanner", osv_scanner_exit_code=0, package_count=1, not_compared_count=0,
                  affected_package_count=0, vulnerability_count=0, offline=True, db_layout="osv-scalibr",
-                 db_ecosystem_count=1, db_ecosystems="PyPI", osv_scanner_version="2.8.0",
+                 db_ecosystem_count=1, db_ecosystems="PyPI", osv_scanner_version="2.8.1",
                  offline_db_cache=str(scan.db))
     assert "reason" not in job and "db_fetched_at" not in job
     assert "extra_lockfile_count" not in job and "excluded" not in job
@@ -124,7 +128,7 @@ def test_clean_scan_is_offline_with_the_image_policy(scan):
     # The database is read in place; the target's osv-scanner.toml is replaced by an empty one.
     assert cache == str(scan.db) and zips == "PyPI/all.zip " and config_size == "0"
     result = tool_result(scan)
-    smoke.expect(result, tool="osv-scanner", tool_version="2.8.0", findings=[])
+    smoke.expect(result, tool="osv-scanner", tool_version="2.8.1", findings=[])
     assert result["summary"]["total"] == 0 and job["results"] == result
 
 
@@ -154,6 +158,7 @@ def test_extra_lockfiles_and_exclusions_are_passed_to_the_scanner(scan):
                             OSV_EXCLUDE="examples, g:**/fixtures")
     assert proc.returncode == 0, proc.stderr
     smoke.expect(job, status="success", extra_lockfile_count=2, excluded="examples,g:**/fixtures")
+    assert jobs.lacks(job) == [("FOLDERS_LEFT_OUT", None)] and "examples,g:**/fixtures" in job["gaps"][0]["message"]
     (call,) = calls
     target = str(scan.target.resolve())
     assert call.split("|")[0].endswith(
@@ -174,6 +179,21 @@ def test_bad_extra_lockfiles_stop_before_scanning(scan, entry, reason):
     assert proc.returncode == 20 and calls == []
     smoke.expect(job, status="error")
     assert reason in job["reason"]
+
+
+@pytest.mark.parametrize("env", [{}, {"FAKE_RC": "1", "FAKE_REPORT": VULN}])
+def test_an_extra_lockfile_that_was_not_read_is_not_passed_over(scan, env):
+    """OSV Scanner reads the rest if it does not know the name of one, and a file of the tree can explain its 127."""
+    (scan.target / "app.lock").write_text("requests==2.19.0\n", encoding="utf-8")
+    (scan.target / "app.lock.old").write_text("requests==2.19.0\n", encoding="utf-8")
+    where = str(scan.target.resolve())
+    log = (f"Scanned {where}/app.lock.old file and found 0 packages\n"
+           f"Error running javascript/packagelockjson extractor: {where[1:]}/package-lock.json: could not extract: bad\n"
+           f'could not determine extractor suitable to this file: "{where}/app.lock"')
+    for code in {env.get("FAKE_RC", "0"), "127"}:
+        proc, job, _ = scan(**{**env, "FAKE_RC": code}, OSV_LOCKFILES="app.lock", FAKE_UNKNOWN="1", FAKE_STDERR=log)
+        assert proc.returncode == 20, proc.stderr
+        assert "did not read an entry of OSV_LOCKFILES: app.lock (" in job["reason"]
 
 
 TWO_FILES = json.dumps({"results": [{
@@ -233,8 +253,7 @@ NPM_MISSING = ("could not load db for npm ecosystem: unable to fetch OSV databas
     ({"FAKE_RC": "127"}, "failed with exit code 127"),
     ({"FAKE_RC": "1", "FAKE_REPORT": VULN, "FAKE_STDERR": NPM_MISSING}, "no usable data for: npm"),
     ({"FAKE_RC": "127", "FAKE_STDERR": NPM_MISSING}, "no usable data for: npm"),
-    ({"FAKE_STDERR": "Error running python/requirements extractor: a/requirements.txt: permission denied"},
-     "reported an error: Error running python/requirements extractor"),
+    ({"FAKE_STDERR": "Error running some/other enricher: bad"}, "reported an error: Error running some/other enricher"),
     ({"FAKE_REPORT": "none"}, "wrote no report"),
     ({"FAKE_REPORT": "{}"}, "unreadable report"),
     ({"FAKE_REPORT": "not json"}, "unreadable report"),
@@ -243,9 +262,6 @@ NPM_MISSING = ("could not load db for npm ecosystem: unable to fetch OSV databas
     ({"FAKE_PACKAGES": "none"}, "did not report how many packages"),
     ({"FAKE_PACKAGES": "0"}, "no packages to check"),
     ({"FAKE_FILTERED": "1", "FAKE_NOT_LOADED": "1"}, "can be compared with the database (1 found)"),
-    ({"FAKE_STDERR": "fserr (non-permission error): open target/x: invalid argument"}, "skipped a folder that it could not open"),
-    ({"FAKE_STDERR": "Error running javascript/packagelockjson extractor: could not load db for/package-lock.json: bad"},
-     "osv-scanner reported an error: Error running javascript"),
     ({"FAKE_FILTERED": "3"}, "can be compared with the database (1 found)"),
     ({"FAKE_FILTERED": "1"}, "can be compared with the database (1 found)"),
     ({"FAKE_PACKAGES": "3", "FAKE_NOT_LOADED": "1"}, "can be compared with the database (3 found)"),
@@ -256,6 +272,38 @@ def test_scanner_problems_are_not_a_clean_result(scan, env, reason):
     smoke.expect(job, status="error")
     assert reason in job["reason"]
     assert "results" not in job and not (scan.out / "results/osv-scanner/tool-result.json").exists()
+
+
+def missing(scan):
+    lines = (scan.out / "results/osv-scanner/not-scanned.jsonl").read_text(encoding="utf-8").splitlines()
+    return [(row["code"], row["path"], row["why"]) for row in map(json.loads, lines)]
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("Error running python/requirements extractor: {}/a/requirements.txt: Open({}/a/requirements.txt): open {}/a/requirements.txt: permission denied",
+     ("NOT_READABLE", "a/requirements.txt", "this user cannot read")),
+    ("Error running go/gomod extractor: {}/go.mod: could not extract: {}/go.mod:1: unknown directive: mod",
+     ("PACKAGES_NOT_READ", "go.mod", "could not read or understand it")),
+    # A name can look like another message.
+    ("Error running javascript/packagelockjson extractor: {}/could not load db for/package-lock.json: bad",
+     ("PACKAGES_NOT_READ", "could not load db for/package-lock.json", "could not read or understand it")),
+    ("fserr (non-permission error): open {}/x\ufffd: invalid argument", ("FILE_NOT_READ", "x\ufffd", "invalid argument")),
+])
+def test_a_file_that_cannot_be_read_is_named_and_does_not_stop_the_scan(scan, line, expected):
+    line = line.replace("{}", str(scan.target).lstrip("/"))
+    proc, job, _ = scan(FAKE_STDERR=line)
+    assert proc.returncode == 30, proc.stderr
+    smoke.expect(job, status="failure", exit_code=30, vulnerability_count=0)
+    ((code, path, why),) = missing(scan)
+    assert (code, path) == expected[:2] and why.endswith(expected[2])
+    assert [(gap["code"], gap["count"], gap["at"]) for gap in job["gaps"]] == [(code, 1, [path])]
+    # With a vulnerability in the rest, that is what the exit code says.
+    proc, job, _ = scan(FAKE_STDERR=line, FAKE_RC="1", FAKE_REPORT=VULN)
+    assert proc.returncode == 10 and len(job["gaps"]) == 1 and "reason" not in job
+    # If OSV_LOCKFILES names the file, OSV Scanner ends with 127 whatever it finds in the rest.
+    proc, job, _ = scan(FAKE_STDERR=line + "\nextraction failed on specified lockfile", FAKE_RC="127", FAKE_REPORT=VULN)
+    assert proc.returncode == (10 if "extractor" in line else 20), proc.stderr
+    assert len(job["gaps"]) == 1 and ("reason" in job) == (proc.returncode == 20)
 
 
 @pytest.mark.parametrize("change,reason", [
@@ -310,6 +358,7 @@ def test_packages_that_were_not_compared_are_not_counted_as_checked(scan):
     proc, job, _ = scan(FAKE_PACKAGES="5", FAKE_FILTERED="2")
     assert proc.returncode == 0
     smoke.expect(job, status="success", package_count=3, not_compared_count=2)
+    assert jobs.lacks(job) == [("PACKAGES_NOT_COMPARED", 2)]
     assert "Packages checked: 3, not compared: 2" in proc.stderr
 
 
@@ -322,7 +371,7 @@ def test_the_go_version_of_a_go_mod_is_not_a_checked_package(scan):
     (scan.target / "cargo.mod").write_text("go 1.22\n", encoding="utf-8")
     log = "".join(f"Scanned {scan.target.resolve()}/{name} file and found 2 packages\\n"
                   for name in ("go.mod", "old/go.mod", "app.mod", "cargo.mod"))
-    proc, job, _ = scan(FAKE_STDERR=log, OSV_LOCKFILES="go.mod:app.mod,requirements.txt:cargo.mod")
+    proc, job, _ = scan(FAKE_STDERR=log, FAKE_UNKNOWN="1", OSV_LOCKFILES="go.mod:app.mod,requirements.txt:cargo.mod")
     assert proc.returncode == 0
     smoke.expect(job, package_count=7, not_compared_count=2)
 
@@ -373,8 +422,8 @@ def test_a_folder_that_cannot_be_listed_is_not_a_clean_result(scan, mode):
         proc, job, calls = scan(OSV_EXCLUDE="examples")
     finally:
         sub.chmod(0o700)
-    assert proc.returncode == 20 and calls == []
-    assert "a folder in the target cannot be listed: examples/sub" in job["reason"]
+    assert proc.returncode == 30 and len(calls) == 1
+    assert [(gap["code"], gap.get("at")) for gap in job["gaps"]] == [("NOT_READABLE", ["examples/sub"]), ("FOLDERS_LEFT_OUT", None)]
 
 
 def test_image_pins_a_checked_release():
@@ -383,6 +432,11 @@ def test_image_pins_a_checked_release():
     assert re.search(r"^ARG OSV_SCANNER_SHA256=[0-9a-f]{64}$", dockerfile, re.M)
     assert "sha256sum --check --strict" in dockerfile and not re.search(r"\| *(ba)?sh\b", dockerfile)
     assert tuple(int(part) for part in version.split(".")) >= (2, 8, 0)
+
+
+def test_a_report_that_cannot_be_written_is_told_to_the_program(scan, tmp_path):
+    jobs.unwritable_report(tmp_path)
+    jobs.not_written(scan(raw=True), scan.out, "osv-scanner")
 
 
 def test_a_stop_while_the_report_is_written_leaves_no_clean_report(scan, tmp_path):

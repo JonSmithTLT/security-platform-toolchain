@@ -28,7 +28,10 @@ if str(ROOT / "commands") not in sys.path:
 
 import crash_report  # noqa: E402
 import engine_options  # noqa: E402
+import fuzz_cores  # noqa: E402
 import fuzz_package  # noqa: E402
+import job_answers  # noqa: E402
+import job_folder  # noqa: E402
 import qa_tools  # noqa: E402
 import replay_command  # noqa: E402
 import spt_settings  # noqa: E402
@@ -46,6 +49,8 @@ PACKAGE_HELP = (
     "A fuzz package made by spt-fuzz-package on the build side, instead of a target path. Its files are checked "
     "against its manifest before the target runs, with the shared libraries of the package"
 )
+# How long a job looks for equal inputs at its end. The next job does the rest. docker stop kills a job after a while.
+SHARE_SECONDS, SHARE_SECONDS_STOPPED = 60, 5
 # The file that a job ends with.
 SUMMARIES = {"fuzz": "fuzz-summary.md", "triage-log": "triage.md", "replay": "replay-summary.md", "fixtures": "corpus-summary.md"}
 
@@ -64,7 +69,7 @@ def _os_release() -> str:
 
 def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]:
     """The parser, and the settings of each command that spt.toml can have too."""
-    parser = argparse.ArgumentParser(
+    parser = job_answers.Parser(
         prog="qa_native.py",
         description="SPT Rocky Linux 8 QA native runtime (libFuzzer, AFL++, triage, replay, fixtures).",
         allow_abbrev=False,
@@ -150,10 +155,26 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
     replay.add_argument("--cases", type=Path, required=True, help="Directory of regression input files")
     replay.add_argument("--timeout", type=spt_settings.seconds, default=15, metavar="TIME",
                         help="How long each input may take, such as 90s or 5m (default 15s)")
+    replay.add_argument("--max-output-mb", type=int, default=qa_tools.DEFAULT_MAX_OUTPUT_MB, metavar="MB",
+                        help="How much of what the target prints for one input is kept, for each of its two outputs: the start and the end "
+                             f"(default: %(default)s, at least {qa_tools.LEAST_OUTPUT_MB}). 0 keeps everything")
     replay.add_argument("--valgrind", action="store_true", help="Run each case under Valgrind")
     replay.add_argument(
+        "--keep-going", action="store_true",
+        help="Go on after an error of AddressSanitizer, to see what comes after it. Needs a target built with -fsanitize-recover=address",
+    )
+    replay.add_argument(
         "--baseline", type=Path, default=None,
-        help="crashes.json, crash-triage.json or replay-result.json of an earlier job, to compare each crash with",
+        help="crashes.json, crash-triage.json or replay-result.json of an earlier job, to compare each crash with. "
+             "Says which bugs of it no longer crash, for example after a fix",
+    )
+    replay.add_argument(
+        "--control", type=Path, default=None, metavar="FILE",
+        help="A good input, on which the target must end with exit code 0. Shows that a fix does not only refuse every file",
+    )
+    replay.add_argument(
+        "--change", type=Path, default=None, metavar="DIFF",
+        help="The change as a diff, such as from git diff. Says whether the changed lines ran with inputs of each bug of the baseline",
     )
     replay.add_argument("--workspace", type=Path, default=None)
     replay.add_argument("--artifacts-dir", type=Path, default=None)
@@ -183,7 +204,7 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
     return parser, {
         "fuzz": spt_settings.Section("fuzz", fuzz, ("timeout", "cores", "max-runs", "input-timeout", "stop-at-crash", "max-allocation-mb", "heartbeat-interval"),
                                      {"max-runs": "1000000"}),
-        "replay": spt_settings.Section("replay", replay, ("timeout", "max-allocation-mb")),
+        "replay": spt_settings.Section("replay", replay, ("timeout", "max-allocation-mb", "max-output-mb")),
         "triage-log": spt_settings.Section("triage-log", triage, ("repro-timeout", "max-allocation-mb")),
         "fixtures": spt_settings.Section("fixtures", fix, ("timeout",)),
     }
@@ -192,9 +213,7 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser, sections = _parser()
     args = spt_settings.parse(parser, argv, sections, folder=_workspace)
-    args.job_id = os.environ.get("JOB_ID", "").strip()
-    if args.command != "doctor" and not args.job_id:
-        parser.error("set JOB_ID to a unique job identifier")
+    args.job_id = job_folder.job_id()
     return args
 
 
@@ -293,15 +312,30 @@ def _workspace(args: argparse.Namespace) -> Path:
     return args.workspace if args.workspace is not None else Path(os.environ.get("WORKSPACE", "/workspace"))
 
 
+def _share_inputs(out: Path, cancelled: threading.Event) -> None:
+    """The job has written its results by now. Nothing here may cost it its summary or its exit code."""
+    try:
+        if len(fuzz_cores.folders(out)) < 2:
+            return
+        qa_tools.say("Looking for inputs that several processes have, to store them once in the state directory.")
+        stopped = cancelled.is_set()
+        end = time.monotonic() + (SHARE_SECONDS_STOPPED if stopped else SHARE_SECONDS)
+        freed = fuzz_cores.share_inputs(out, lambda: time.monotonic() > end or cancelled.is_set() != stopped)
+        if freed >= 1_000_000:
+            qa_tools.say(f"The inputs in the state directory are {freed / 1e6:,.0f} MB smaller now.")
+    except Exception as exc:  # noqa: BLE001 - the copies stay, and that is all
+        qa_tools.say(f"The state directory keeps its copies: {type(exc).__name__}: {exc}")
+
+
 def _run_job(args: argparse.Namespace) -> int:
     artifacts_dir = (
         args.artifacts_dir if args.artifacts_dir is not None else Path(os.environ.get("ARTIFACTS_DIR", "/artifacts"))
     ).resolve()
     workspace = _workspace(args).resolve()
 
-    if not artifacts_dir.is_dir() or any(artifacts_dir.iterdir()):
-        raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
-
+    job_folder.take(artifacts_dir, qa_tools.say, own=(getattr(args, "heartbeat_file", None), getattr(args, "state_dir", None)),
+                    reads=[_resolve_input_path(path, workspace) for path in job_folder.read_by(args)])
+    qa_tools.need_writable(artifacts_dir, getattr(args, "state_dir", None))
     logs_dir = artifacts_dir / "logs"
     logs_dir.mkdir(parents=True)
     tool_name = {
@@ -315,6 +349,7 @@ def _run_job(args: argparse.Namespace) -> int:
     evidence_dir = results_dir / "evidence"
     normalized_dir = results_dir / "normalized"
     report_dir = results_dir / "reports"
+    args.began = True
     raw_dir.mkdir(parents=True)
     normalized_dir.mkdir(parents=True)
     report_dir.mkdir(parents=True)
@@ -432,6 +467,9 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["status"] = status
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"fuzzing {campaign['engine']} {campaign['stop_reason']}"
+                    report["gaps"] = job_answers.fuzzing_gaps(campaign)
+                    if status == "error":
+                        report["error_code"] = job_answers.fuzzer_failed(campaign["stop_reason"])
                     if campaign["runtime_error_count"]:
                         at_least = "at least " if campaign["runtime_error_count_is_minimum"] else ""
                         report["message"] += f"; runtime errors that did not stop it: {at_least}{campaign['runtime_error_count']}"
@@ -468,6 +506,9 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["status"] = status
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"triage {triage['parse_status']} ({triage['reproduction']['status']})"
+                    report["gaps"] = job_answers.triage_gaps(triage)
+                    if status != "success":
+                        report["error_code"] = "LOG_MALFORMED" if triage["parse_status"] == "malformed" else "CRASH_NOT_REPRODUCED"
                 elif args.command == "replay":
                     target = package.target if package is not None else _resolve_input_path(args.target, workspace)
                     cases = _resolve_input_path(args.cases, workspace)
@@ -477,7 +518,10 @@ def _run_job(args: argparse.Namespace) -> int:
                         cases,
                         timeout_seconds=args.timeout,
                         use_valgrind=args.valgrind,
+                        keep_going=args.keep_going,
                         baseline_path=_resolve_input_path(args.baseline, workspace),
+                        control_path=_resolve_input_path(args.control, workspace),
+                        change_path=_resolve_input_path(args.change, workspace),
                         target_args=args.target_args,
                         library_dir=library_dir,
                         raw_dir=raw_dir,
@@ -487,6 +531,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         log_stream=log_stream,
                         findings=findings,
                         max_allocation_mb=args.max_allocation_mb,
+                        max_output_mb=args.max_output_mb,
                         cancel_event=cancel_event,
                         progress=progress,
                         heartbeat=heartbeat,
@@ -494,8 +539,10 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["replay"] = {
                         k: replay_res.get(k)
                         for k in ("status", "case_count", "not_reproduced_count", "reproduced_count", "timeout_count",
-                                  "environment_error_count", "baseline", "comparison_counts")
+                                  "environment_error_count", "not_run_count", "output_cut_count", "baseline", "comparison_counts",
+                                  "fix_check", "past_first_error")
                     }
+                    report["gaps"] = job_answers.replay_gaps(replay_res)
                     tool_result["target"] = target.name
                     report["status"] = status
                     if status == "success":
@@ -504,15 +551,23 @@ def _run_job(args: argparse.Namespace) -> int:
                         report["exit_code"] = 1
                         report["failure_means"] = (
                             "an input still crashes the target" if replay_res["reproduced_count"]
+                            else "the job was stopped before it was known whether the changed lines ran"
+                            if replay_res.get("cancelled") and not replay_res["not_run_count"] and not replay_res["environment_error_count"]
                             else "not every input ran to its end"
                         )
                     else:
                         report["exit_code"] = 2
+                        report["error_code"] = ("STOPPED" if replay_res["not_run_count"] and replay_res.get("cancelled")
+                                                else "NO_INPUT_RAN" if replay_res["case_count"] else "NO_INPUTS")
                     report["cancelled"] = replay_res.get("cancelled", False)
-                    report["message"] = f"replay {replay_res['status']}"
+                    report["message"] = {
+                        "STOPPED": "The replay was asked to end before an input had run to its end",
+                        "NO_INPUTS": "There is no input to replay in --cases",
+                        "NO_INPUT_RAN": "None of the inputs ran to its end",
+                    }.get(report.get("error_code"), f"replay {replay_res['status']}")
                     if replay_res.get("baseline"):
                         compared = ", ".join(f"{n} {name}" for name, n in replay_res["comparison_counts"].items() if n)
-                        report["message"] += f"; against the baseline: {compared}"
+                        report["message"] += f"; against the baseline: {compared}. {qa_tools.fix_answer(replay_res['fix_check'])}"
                 elif args.command == "fixtures":
                     inputs = [_resolve_input_path(p, workspace) for p in args.inputs]
                     input_dirs = [p for p in inputs if p is not None]
@@ -579,8 +634,14 @@ def _run_job(args: argparse.Namespace) -> int:
 
         # Keep the cancellation handlers installed until the report and manifest
         # are written, so a late SIGTERM cannot interrupt the final flush.
-        if "campaign" not in report:  # a campaign has written its own last heartbeat
-            failed = report["status"] == "error"
+        failed = report["status"] == "error" or bool(report.get("error_code"))  # as job_answers.of() decides it
+        # A campaign has written its own last heartbeat. Its results can have failed after that.
+        late = failed and "campaign" in report and report["campaign"]["stop_reason"] in job_answers.GOOD_ENDS
+        if late:
+            counts = {name: report["campaign"][name] for name in ("engine", "exec_count", "crash_count", "hang_count", "planned_seconds")
+                      if name in report["campaign"]}
+            heartbeat = qa_tools.HeartbeatWriter(args.heartbeat_file, {**heartbeat.base, **counts}, latest=latest_file)
+        if "campaign" not in report or late:
             heartbeat.emit(
                 state="error" if failed else "cancelled" if report.get("cancelled") else "completed",
                 elapsed_seconds=round(time.monotonic() - started, 2),
@@ -590,8 +651,10 @@ def _run_job(args: argparse.Namespace) -> int:
         tool_result["status"] = report["status"]
         tool_result["stage"] = report["stage"]
         qa_tools.write_json(results_dir / "tool-result.json", tool_result)
-        qa_tools.write_json(artifacts_dir / "job-report.json", report)
+        qa_tools.write_json(artifacts_dir / "job-report.json", job_answers.of(report))
         qa_tools.emit_manifest(artifacts_dir, args.job_id)
+        if report.get("campaign", {}).get("engine") == "afl" and args.state_dir is not None:
+            _share_inputs(args.state_dir / "afl-state", cancel_event)
     finally:
         progress.close()
         signal.signal(signal.SIGTERM, prev_sigterm)
@@ -607,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     os.umask(0o077)
     if args.command == "doctor":
-        print(json.dumps(_doctor_info(), indent=2))
+        print(json.dumps(job_answers.answer.found(job_answers.DOCTOR, _doctor_info()), indent=2))
         return 0
     qa_tools.take_screen()
     if args.settings_note:
@@ -616,6 +679,7 @@ def main(argv: list[str] | None = None) -> int:
         return _run_job(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         qa_tools.say(f"qa-native: {exc}")
+        job_answers.say_refused(exc, began=getattr(args, "began", False))
         return 1
     finally:
         qa_tools.give_screen()

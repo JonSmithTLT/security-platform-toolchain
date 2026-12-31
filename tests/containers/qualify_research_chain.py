@@ -33,6 +33,7 @@ from mcp.client.streamable_http import streamablehttp_client  # noqa: E402
 
 from containers import every_tool  # noqa: E402
 from containers.source_sample import git  # noqa: E402
+from tests import answers  # noqa: E402
 
 FIXTURE = ROOT / "tests/fixtures/research-chain"
 LABEL = f"spt-research-chain={os.getpid()}"
@@ -48,7 +49,7 @@ CASES = {"long": bytes.fromhex("5bad6e01000728") + b"A" * 40, "good": bytes.from
 
 def require(condition, reason):
     if not condition:
-        raise SystemExit(f"Research chain failed: {reason}")
+        raise SystemExit(f"Check failed: {reason}")
 
 
 def same(label, seen, wanted):
@@ -90,7 +91,7 @@ def build(image, project):
     """The project's own make, in the project's folder. Return the commit of the source that was built."""
     shutil.copytree(FIXTURE, project)
     (project / ".gitignore").write_text("build/\n", encoding="utf-8")
-    git(project, "init", "-q")
+    git(project, "init", "-q", "-b", "main")
     git(project, "add", "--all")
     git(project, "commit", "-qm", "badge")
     run("docker", "run", *LIMITS, "-v", f"{project}:{project}", "-w", project, image, "build", "--", "make")
@@ -141,13 +142,14 @@ def find_crash(image, project, work, frames):
         "analyze", "/sample/badge-asan.stripped", "--output", "/artifacts", "--project-dir", "/project", "--project-name", "badge")
     asked = [["open_program", {"program_path": "/badge-asan.stripped"}],
              ["at_address", {"frames": frames, "modules": [{"name": "badge-asan.stripped", "program_id": "HANDLE"}]}]]
-    replies = json.loads(run(*reader(
+    said = json.loads(run(*reader(
         image, f"{work}/project:/project:ro", f"{ROOT}/tests/containers/local_session.py:/run/ask.py:ro",
         options=("--entrypoint", "/opt/reader/bin/python")), "/run/ask.py", json.dumps(asked)))
+    replies = [answers.check(reply["answer"]) for reply in said]
     same("the reader's answers", [reply["status"] for reply in replies], ["ok", "ok"])
     program = project / "build/badge-asan"
     names, sites = symbols(program), calls(program)
-    answer = replies[1]["records"][0]
+    answer = replies[1]["data"]
     same("the functions of the crash", [(row["frame"], row["id"]) for row in answer["rows"]],
          [(number, f"function:{BASE + names[name]:08x}") for number, name in enumerate(STACK)])
     same("the places in those functions", [(row["address"], row["function_offset"]) for row in answer["rows"]],
@@ -167,7 +169,7 @@ def export(image, project, exports):
     with ThreadPoolExecutor() as pool:
         replies = list(pool.map(one, names))
     for name, reply in zip(names, replies):
-        same(f"the export of {name}", [reply["status"], reply["result"]["state"], reply["result"]["errors"]], ["ok", "complete", 0])
+        same(f"the export of {name}", [reply["error"], reply["data"]["state"], reply["data"]["errors"]], [None, "complete", 0])
     print("PASS export: the reader exported the program with and without symbols")
 
 
@@ -180,7 +182,8 @@ class Dashboard:
     def __call__(self, path, http=200, **body):
         reply = self.client.post(f"/v1/{path}", json=body)
         require(reply.status_code == http, f"/v1/{path} {body}: HTTP {reply.status_code} {reply.text[:600]}")
-        return reply.json()["result"] if http == 200 else reply.json()["error"]["code"]
+        self.gaps = {gap["code"] for gap in answers.check(reply.json())["gaps"]}
+        return reply.json()["data"] if http == 200 else reply.json()["error"]["code"]
 
     def load(self, name, state="done"):
         """Import one export, and wait for how it ends."""
@@ -272,7 +275,7 @@ def check_links(ask, project):
     end = time.monotonic() + 120
     while True:
         names = [row["collection"] for row in ask("status")["collections"]]
-        if {"badge", "documents/"} <= set(names) and not ask("search", query="badge")["not_indexed_yet"]:
+        if {"badge", "documents/"} <= set(names) and ask("search", query="badge") and not ask.gaps & {"NOT_INDEXED_YET", "FIRST_LOOK_RUNNING"}:
             break
         require(time.monotonic() < end, f"the source and the document are not indexed: {names}")
         time.sleep(0.5)
@@ -318,11 +321,12 @@ async def check_source(url, token, commit):
         async def ask(tool, **arguments):
             reply = (await client.call_tool(tool, dict(arguments, repository="badge"))).structuredContent
             require(reply["status"] == "ok", f"{tool} {arguments}: {json.dumps(reply)[:800]}")
-            same(f"the source of {tool}", reply["result"]["source"], {"repository": "badge", "commit": commit})
-            return reply["result"]
+            same(f"the source of {tool}", reply["data"]["source"],
+                 {"repository": "badge", "commit": commit, "ref": "refs/heads/main", "uncommitted": 0, "on": commit})
+            return reply["data"]
 
         found, note = every_tool.lines(await client.call_tool("search_source", {"repository": "badge", "query": "copy_owner("}))
-        same("the source of search_source", note, f"badge at {commit}. 2 lines.")
+        same("the source of search_source", note, f"badge at {commit} (main, nothing uncommitted). 2 lines.")
         same("the source of the crashed function", [row[:2] for row in found],
              [("src/badge.c", line_of("badge.c", "static void copy_owner(")),
               ("src/badge.c", line_of("badge.c", "    copy_owner(badge->owner"))])

@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jobs
 import pytest
 from jsonschema import Draft7Validator
 
@@ -57,6 +58,14 @@ def report(count, severity="Low", fixed=False):
                 "artifact": {"name": "zlib", "version": "1.2.11"}} for n in range(count)]
     return json.dumps({"matches": matches, "source": {"type": "directory"}})
 
+# syft TARGET --config FILE --output syft-json=FILE [--exclude PATTERN]
+FAKE_SYFT = r"""#!/bin/sh
+printf 'syft|%s|%s|%s\n' "$(cat "$3")" "$(env | sed -n 's/^SYFT_//p' | grep -v '^WORK=' | sort | tr '\n' ' ')" "$*" >> "$FAKE_LOG"
+[ -z "${FAKE_SYFT_RC:-}" ] || echo "syft fell over"
+printf '%s' "${FAKE_FILES:-{\}}" > "${5#*=}"
+exit "${FAKE_SYFT_RC:-0}"
+"""
+
 
 @pytest.fixture
 def scan(tmp_path, installed):
@@ -64,6 +73,8 @@ def scan(tmp_path, installed):
     fake.mkdir()
     (fake / "grype").write_text(FAKE_GRYPE, encoding="utf-8")
     (fake / "grype").chmod(0o700)
+    (fake / "syft").write_text(FAKE_SYFT, encoding="utf-8")
+    (fake / "syft").chmod(0o700)
     target = tmp_path / "target"
     target.mkdir()
     (target / "requirements.txt").write_text("requests==2.31.0\n", encoding="utf-8")
@@ -81,36 +92,67 @@ def scan(tmp_path, installed):
         value.update(fields)
         return json.dumps({k: v for k, v in value.items() if v is not None})
 
-    def run(**env):
+    def run(raw=False, cwd=tmp_path, **env):
         settings = {"PATH": path, "IMAGE_SCAN_TARGET": str(target), "FAKE_LOG": str(calls),
                     "GRYPE_DB_CACHE_DIR": str(db), "FAKE_RC": "0", "FAKE_REPORT": report(0),
                     "FAKE_DB_STATUS": status()}
         settings.update(env)
-        proc = installed("run-image-scanner", out, "image-scanner-test", check=False, **settings)
+        proc = installed("run-image-scanner", out, "image-scanner-test", cwd=cwd, check=False, **settings)
+        if raw:
+            return proc
         # Every report file must be valid JSON, whatever happened.
         for path_ in out.rglob("*.json"):
             json.loads(path_.read_text(encoding="utf-8"))
-        job = smoke.read(out / "job-report.json")
+        job = jobs.scanned(proc, out / "job-report.json")
         result = smoke.read(out / "results/image-scanner/tool-result.json")
         tool_schema.validate(result)
         assert job["results"] == result
         lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
         calls.unlink(missing_ok=True)
+        run.syft = [line for line in lines if line.startswith("syft|")]
+        lines = [line for line in lines if line not in run.syft]
+        assert not (out / "results/image-scanner/.syft").exists()
         return proc, job, result, lines
 
     run.target, run.out, run.db, run.status, run.path = target, out, db, status, path
     return run
 
 
+def old_data(job):
+    """What the gap about an old database says."""
+    return next(gap["message"] for gap in job["gaps"] if gap["code"] == "DATA_OLD")
+
+
 def log(scan):
     return (scan.out / "logs/image-scanner.log").read_text(encoding="utf-8")
+
+
+def test_what_grype_leaves_out_is_a_gap(scan):
+    """Grype says so of a distribution without support, and takes .grype.yaml from the folder that it runs in."""
+    said = '1 packages from EOL distro "sample 8" - vulnerability data may be incomplete or outdated'
+    _, job, _, _ = scan(FAKE_STDERR=said)
+    assert jobs.lacks(job) == [("TOOL_WARNED", 1)] and said in job["gaps"][0]["message"]
+    assert scan(cwd=scan.target)[1]["gaps"] == []
+    (scan.target / ".grype.yaml").write_text("ignore: [{package: {name: requests}}]\n", encoding="utf-8")
+    (scan.target / ".grype").mkdir()
+    (scan.target / ".grype/config.yaml").write_text("", encoding="utf-8")
+    proc, job, _, _ = scan(cwd=scan.target)
+    assert proc.returncode == 0 and jobs.lacks(job) == [("SETTINGS_IN_TARGET", None)]
+    assert f"from .grype.yaml .grype/config.yaml in {scan.target}." in job["gaps"][0]["message"]
+
+
+def test_a_threshold_of_grype_leaves_nothing_out(scan):
+    said = "[0001] ERROR discovered vulnerabilities at or above the severity threshold"
+    proc, job, _, _ = scan(FAKE_RC="2", FAKE_REPORT=report(2, "High"), FAKE_STDERR=said)
+    assert proc.returncode == 10 and job["gaps"] == []
 
 
 def test_the_steps_of_grype_go_to_the_log_and_its_warnings_to_the_screen(scan):
     said = ("[0003]  INFO loaded DB status=valid\n[0017]  INFO gathered packages packages=445\n"
             "[0018]  WARN something odd")
-    proc, _, _, _ = scan(FAKE_STDERR=said)
-    assert proc.returncode == 0 and "WARN something odd" in proc.stdout and "INFO loaded DB" not in proc.stdout + proc.stderr
+    proc, job, _, _ = scan(FAKE_STDERR=said)
+    assert jobs.lacks(job) == [("TOOL_WARNED", 1)] and "WARN something odd" in job["gaps"][0]["message"]
+    assert proc.returncode == 0 and "WARN something odd" in proc.stderr and "INFO loaded DB" not in proc.stdout + proc.stderr
     assert said in log(scan)
     # A step is no reason for a failure.
     _, job, _, _ = scan(FAKE_RC="1", FAKE_REPORT="", FAKE_STDERR="killed\n[0018]  INFO gathered packages packages=445")
@@ -229,10 +271,10 @@ def test_a_database_over_35_days_warns_and_still_scans(scan):
     assert proc.returncode == 10, proc.stderr
     smoke.expect(job, status="failure", exit_code=10, finding_count=1, grype_db_age_days=36,
                  grype_db_freshness="warn")
-    assert "more than 35 days ago. Request a new database now" in job["warning"]
-    assert "after 90 days" in job["warning"]
+    assert "more than 35 days ago. Request a new database now" in old_data(job)
+    assert "after 90 days" in old_data(job)
     assert result["database"]["freshness"] == "warn"
-    assert job["warning"] in proc.stderr and job["warning"] in log(scan)
+    assert old_data(job) in proc.stderr and old_data(job) in log(scan)
 
 
 def test_a_database_over_90_days_is_not_used(scan):
@@ -256,7 +298,7 @@ def test_limits_are_whole_days(scan):
     smoke.expect(job, status="success", grype_db_age_days=35, grype_db_freshness="warn")
     _, job, _, _ = scan(FAKE_DB_STATUS=scan.status(built=built(89, hours=23)))
     smoke.expect(job, status="success", grype_db_age_days=89, grype_db_freshness="warn")
-    assert "more than 35 days ago" in job["warning"]
+    assert "more than 35 days ago" in old_data(job)
     _, job, _, _ = scan(FAKE_DB_STATUS=scan.status(built=built(34, hours=23)))
     smoke.expect(job, status="success", grype_db_freshness="ok")
 
@@ -394,7 +436,7 @@ def test_without_an_error_line_the_last_output_line_is_the_detail(scan):
     _, job, _, _ = scan(FAKE_RC="1", FAKE_REPORT="", FAKE_STDERR="first\nsegmentation fault\n\n",
                         FAKE_DB_STATUS=scan.status(40))
     assert job["reason"] == "grype failed with exit code 1: segmentation fault (see logs/image-scanner.log)"
-    assert "Request a new database now" in job["warning"]
+    assert "Request a new database now" in old_data(job)
 
 
 def test_the_log_starts_fresh(scan):
@@ -481,8 +523,11 @@ def test_an_unreadable_folder_is_not_a_clean_scan(scan, prefix):
     private.mkdir(mode=0)
     proc, job, _, calls = scan(IMAGE_SCAN_TARGET=f"{prefix}{scan.target}")
     private.chmod(0o700)
-    assert proc.returncode == 20 and "1 files or folders" in job["reason"] and "not readable" in job["reason"]
-    assert calls == []
+    assert proc.returncode == 30 and "reason" not in job and calls
+    assert (job["status"], job["finding_count"]) == ("failure", 0)
+    assert [(gap["code"], gap["count"], gap["at"]) for gap in job["gaps"]] == [("NOT_READABLE", 1, ["private"])]
+    assert (scan.out / "results/image-scanner/not-scanned.jsonl").is_file()
+    assert not list((scan.out / "results/image-scanner").glob(".*"))
 
 
 def test_an_unexpected_stop_is_did_not_scan(scan, installed, tmp_path):
@@ -495,3 +540,46 @@ def test_an_unexpected_stop_is_did_not_scan(scan, installed, tmp_path):
     assert proc.returncode == 20, proc.stderr
     assert f"Cannot write to ARTIFACTS_DIR={blocked / 'out'}" in proc.stderr
     assert not (tmp_path / "calls.log").exists(), "Grype must not run"
+
+
+def test_a_report_that_cannot_be_written_is_told_to_the_program(scan, tmp_path):
+    jobs.unwritable_report(tmp_path)
+    jobs.not_written(scan(raw=True), scan.out, "image-scanner")
+
+
+def test_a_package_file_that_nobody_understood_is_not_clean(scan):
+    files = json.dumps({"files": [
+        {"location": {"path": "/lib/cut.jar"}, "unknowns": ["java-archive-cataloger: unable to read files from java archive: zip: not a valid zip file"]},
+        {"location": {"path": "/prog"}, "unknowns": ["unknowns-labeler: no package identified in executable file"]},
+        {"location": {"path": "/good.jar"}}]})
+    for count, code in ((0, 30), (1, 10)):
+        proc, job, _, _ = scan(FAKE_FILES=files, FAKE_REPORT=report(count), GRYPE_PLATFORM="linux/arm64", GRYPE_SEARCH_SCOPE="all-layers",
+                               GRYPE_FROM="docker", GRYPE_DEFAULT_IMAGE_PULL_SOURCE="podman", SYFT_EXCLUDE="**/*.jar")
+        assert proc.returncode == code and jobs.lacks(job) == [("PACKAGES_NOT_READ", 1)]
+        rows = (scan.out / "results/image-scanner/not-scanned.jsonl").read_text(encoding="utf-8").splitlines()
+        assert [json.loads(row)["path"] for row in rows] == ["lib/cut.jar"]
+        # What Grype reads, and no settings of the target or for Syft alone.
+        settings = "CHECK_FOR_APP_UPDATE=false FILE_METADATA_DIGESTS= FILE_METADATA_SELECTION=all FROM=docker PLATFORM=linux/arm64 SCOPE=all-layers SOURCE_IMAGE_DEFAULT_PULL_SOURCE=podman "
+        assert len(scan.syft) == 1 and scan.syft[0].startswith(f"syft|{{}}|{settings}|{scan.target} --config ")
+
+
+def test_an_archive_that_grype_does_not_open_is_named(scan):
+    files = [{"location": {"path": "/lib/tool.whl"}, "metadata": {"type": "RegularFile"}}]
+    proc, job, _, _ = scan(FAKE_FILES=json.dumps({"files": files}))
+    assert proc.returncode == 0 and [(gap["code"], gap["at"]) for gap in job["gaps"]] == [("NOT_OPENED", ["lib/tool.whl"])]
+    # It does not hide a damaged file, which still counts.
+    files.append({"location": {"path": "/lib/cut.jar"}, "unknowns": ["java-archive-cataloger: unable to read files from java archive: zip: not a valid zip file"]})
+    proc, job, _, _ = scan(FAKE_FILES=json.dumps({"files": files}))
+    assert proc.returncode == 30 and jobs.lacks(job) == [("PACKAGES_NOT_READ", 1), ("NOT_OPENED", 1)]
+
+
+@pytest.mark.parametrize("env", [{"FAKE_SYFT_RC": "1"}, {"FAKE_FILES": "not JSON"}])
+def test_a_scan_that_cannot_tell_what_was_not_understood_is_not_clean(scan, env):
+    proc, job, _, _ = scan(**env)
+    assert proc.returncode == 30 and jobs.lacks(job) == [("FILE_NOT_READ", 1)]
+    assert ("syft fell over" in log(scan)) == ("FAKE_SYFT_RC" in env)
+
+
+def test_an_sbom_has_no_files_to_ask_about(scan):
+    proc, job, _, _ = scan(IMAGE_SCAN_TARGET="sbom:/some/sbom.json")
+    assert proc.returncode == 0 and jobs.lacks(job) == [] and scan.syft == []

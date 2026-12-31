@@ -22,7 +22,7 @@ from jsonschema import Draft7Validator, FormatChecker
 
 from commands import spt_settings
 
-from . import batch, cores, local_mcp, profile, runtime
+from . import batch, cores, job_answers, local_mcp, profile, runtime
 
 
 PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -30,6 +30,8 @@ PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 FIND_SCRIPT = Path(__file__).with_name("SptFindFunctions.java")
 # Gives functions the code of the switches that the analysis did not follow. The script before can have found such ones.
 REPAIR_SCRIPT = Path(__file__).with_name("SptRepairSwitches.java")
+# Classes that the scripts for the switches and the export use. Ghidra compiles all files of the folder of a script.
+HELPERS = tuple(Path(__file__).with_name(f"{name}.java") for name in ("SptSwitchProof", "SptSwitchDecompiler"))
 SCRIPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:java|py)$")
 SCHEMAS_DIR = profile.ROOT / "schemas"
 EMIT_JOB_REPORT = profile.ROOT / "common/emit-job-report.py"
@@ -38,6 +40,7 @@ ANALYZE_HEADLESS = "/opt/ghidra/support/analyzeHeadless"
 CHUNK_SIZE = 1024 * 1024
 # 14 days. Ghidra counts in milliseconds and cannot count further than 24 days.
 MAX_SECONDS = 14 * 24 * 3600
+MAX_FILE_MIB = 1 << 20
 MIN_HEAP_MB, MAX_HEAP_MB = 512, 131072
 # Java memory: half of what this container can use, because a large program needs far more than Ghidra's own 2 GiB.
 # The decompiler runs outside Java and needs some of the rest. Past 31 GiB Java's pointers double in size.
@@ -51,7 +54,7 @@ GRACE_SECONDS = 3600
 def _add_common_args(parser) -> None:
     parser.add_argument("file", type=Path, help="local binary file to analyze")
     parser.add_argument("--output", type=Path, required=True, help="output directory for reports and logs")
-    parser.add_argument("--max-file-mib", type=int, default=128, help="maximum binary size in MiB (1-1024)")
+    parser.add_argument("--max-file-mib", type=int, default=0, help="maximum binary size in MiB, or 0 for no limit (default 0)")
     parser.add_argument("--timeout", "--timeout-seconds", dest="timeout_seconds", metavar="TIME",
                         type=spt_settings.seconds, default=0,
                         help="time limit for the analysis, such as 90m or 12h, 10s to 14d, or 0 for no limit (default 0)")
@@ -91,7 +94,7 @@ def _stage_binary(source_path: Path, target_path: Path, max_file_mib: int) -> st
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > limit:
+                if limit and total > limit:
                     raise batch.BatchError(f"expected a nonempty program of at most {max_file_mib} MiB (--max-file-mib)")
                 digest.update(chunk)
                 target.write(chunk)
@@ -106,7 +109,7 @@ def _stage_binary(source_path: Path, target_path: Path, max_file_mib: int) -> st
     if total == 0:
         with suppress(OSError):
             target_path.unlink(missing_ok=True)
-        raise batch.BatchError(f"expected a nonempty program of at most {max_file_mib} MiB (--max-file-mib)")
+        raise batch.BatchError("expected a nonempty program")
     return digest.hexdigest()
 
 
@@ -122,7 +125,7 @@ def _read_and_hash_script(script_dir: Path, post_script: str) -> tuple[bytes, st
         raise batch.BatchError("script directory path must not contain path separator")
     if not SCRIPT_NAME_RE.fullmatch(post_script) or post_script in (".", ".."):
         raise batch.BatchError("post-script must be a leaf .java or .py filename")
-    if post_script in (batch.SCRIPT.name, FIND_SCRIPT.name, REPAIR_SCRIPT.name, "SptVerboseExport.java"):
+    if post_script in (batch.SCRIPT.name, FIND_SCRIPT.name, REPAIR_SCRIPT.name, *(file.name for file in HELPERS), "SptVerboseExport.java"):
         raise batch.BatchError("post-script name conflicts with internal metadata script")
     candidate = root / post_script
     try:
@@ -231,6 +234,8 @@ def _write_outputs(
     timeout_seconds: int,
     max_cpu: int,
     job_id: str,
+    gaps: list[dict],
+    began: float,
 ) -> dict[str, str]:
     norm_dir = output_dir / "normalized"
     report_dir = output_dir / "reports"
@@ -321,6 +326,9 @@ def _write_outputs(
             f"project_state={project_state}",
             "--extra",
             f"analysis_timed_out={'true' if program['analysis_timed_out'] else 'false'}",
+            "--extra",
+            f"duration_seconds={int(time.monotonic() - began)}",
+            *(word for item in gaps for word in ("--gap", item["code"], item["message"], str(item.get("count", "")))),
         ],
         check=True,
         capture_output=True,
@@ -398,8 +406,8 @@ def _run_headless(
     from . import verbose_export
 
     local_mcp.ensure_no_server_env()
-    if not (1 <= max_file_mib <= 1024):
-        raise batch.BatchError("--max-file-mib must be between 1 and 1024")
+    if not (0 <= max_file_mib <= MAX_FILE_MIB):
+        raise batch.BatchError(f"--max-file-mib must be between 1 and {MAX_FILE_MIB}, or 0 for no limit")
     if timeout_seconds != 0 and not (10 <= timeout_seconds <= MAX_SECONDS):
         raise batch.BatchError("--timeout must be 0 for no limit, or between 10s and 14d")
     if heap_mb is not None and not (MIN_HEAP_MB <= heap_mb <= MAX_HEAP_MB):
@@ -433,6 +441,8 @@ def _run_headless(
     project_state = "persistent_local_project" if persistent_project else "fresh_headless_analysis"
     effective_job_id = job_id.strip() if job_id is not None else f"ghidra-{export_mode}-{int(time.time())}"
 
+    started = time.monotonic()
+
     raw_dir = output_dir / "raw"
     _check_not_symlink(raw_dir, "raw output directory")
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -444,7 +454,7 @@ def _run_headless(
         os.chmod(root, 0o700)
         target_dir = root / "input"
         target_dir.mkdir()
-        target = target_dir / file.name
+        target = target_dir / batch.staged_name(file.name)
         expected_sha256 = _stage_binary(file, target, max_file_mib)
         # The results of an earlier job in the same output folder. If this one fails, they would look like its results.
         for name in RESULTS:
@@ -456,7 +466,7 @@ def _run_headless(
         scripts_dir.mkdir()
         if os.pathsep in str(scripts_dir):
             raise batch.BatchError("scratch directory path must not contain path separator")
-        for script in (batch.SCRIPT, FIND_SCRIPT, REPAIR_SCRIPT, verbose_export.SCRIPT):
+        for script in (batch.SCRIPT, FIND_SCRIPT, REPAIR_SCRIPT, *HELPERS, verbose_export.SCRIPT):
             (scripts_dir / script.name).write_bytes(script.read_bytes())
         if is_run_script and script_bytes is not None and post_script is not None:
             staged_script = scripts_dir / post_script
@@ -508,7 +518,7 @@ def _run_headless(
                                       # With a user's script, another thread tells the progress.
                                       "-" if is_run_script else str(root / verbose_export.ANALYSIS_STEP),
                                       # Where the job has a limit, this must leave time to save.
-                                      str(GRACE_SECONDS // 2 if timeout_seconds else 0)]),
+                                      str(GRACE_SECONDS // 2 if timeout_seconds else 0), str(root / verbose_export.REPAIRED)]),
             "-postScript",
             batch.SCRIPT.name,
             str(report_file),
@@ -534,7 +544,9 @@ def _run_headless(
                 hard_deadline=began + timeout_seconds + GRACE_SECONDS if timeout_seconds else None,
                 late=verbose_export.ExportError("TIME_LIMIT", "Ghidra analysis timed out"))
         except verbose_export.ExportError as exc:
-            raise batch.BatchError("Ghidra analysis interrupted" if exc.code == "STOPPED" else exc.message) from None
+            if exc.code == "STOPPED":
+                raise verbose_export.ExportError("STOPPED", "Ghidra analysis interrupted") from None
+            raise batch.BatchError(exc.message) from None
         folders = (active_project_dir, raw_dir, root)
         if status != 0:
             raise batch.BatchError(verbose_export.why_failed(
@@ -563,7 +575,7 @@ def _run_headless(
                 raise batch.BatchError(message)
         if persistent_project and verbose_export._logged(log_path, 0, CONFLICT):
             raise batch.BatchError(
-                f"the project {project_name} in --project-dir already has a program {file.name}, and Ghidra did not touch it; "
+                f"the project {project_name} in --project-dir already has a program {batch.program_name(file.name)}, and Ghidra did not touch it; "
                 "use another --project-name, or run a script on the saved program as the guide says")
 
         program, timed_out = batch._metadata(report_file, file.name, expected_sha256)
@@ -576,6 +588,11 @@ def _run_headless(
         # As in an export, `analysis_timed_out` means cut short, for whatever reason.
         program["analysis_timed_out"] = cut != "no" and not no_analysis
         program["analysis_cut_by"] = cut if program["analysis_timed_out"] else None
+        # The script writes its counts at its end. Whatever stopped it before, Ghidra goes on without a word.
+        repaired = verbose_export._outcome(root / verbose_export.REPAIRED)
+        counts = map(int, repaired) if len(repaired) == 4 else (None,) * 4
+        repair = None if no_analysis else {"state": "done" if len(repaired) == 4 else "failed",
+                                           **dict(zip(("open_jumps", "repaired", "not_looked_at", "still_open"), counts))}
 
     output_files = _write_outputs(
         output_dir,
@@ -588,6 +605,8 @@ def _run_headless(
         timeout_seconds=timeout_seconds,
         max_cpu=max_cpu,
         job_id=effective_job_id,
+        gaps=job_answers.unanalyzed({"program": program, "repair": repair}),
+        began=started,
     )
     return {
         "program": program,
@@ -595,6 +614,7 @@ def _run_headless(
         "project_state": project_state,
         "post_script": post_script,
         "script_sha256": script_sha256,
+        "repair": repair,
         "output_files": output_files,
     }
 

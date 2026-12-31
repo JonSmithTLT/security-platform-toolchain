@@ -8,9 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from commands import source_mcp, source_search
+from commands import answer as formats, source_mcp, source_search
 from containers import source_sample as sample
 from containers.every_tool import lines
+from tests import answers
 
 try:
     from mcp import ClientSession, StdioServerParameters
@@ -58,22 +59,23 @@ def test_stdio_round_trip_lists_the_tool_and_cites_a_committed_line(tmp_path):
     # A passing exchange must not hide a traceback or warning from the server.
     assert (tmp_path / "server.err").read_text(encoding="utf-8") == ""
 
-    tool, tracer = tools
+    tool, tracer, history = tools
+    assert history.name == "source_history"
     assert tool.name == "search_source" and tool.description == source_mcp.DESCRIPTION
     assert tool.annotations.readOnlyHint and not tool.annotations.destructiveHint
     assert tool.inputSchema == source_mcp.INPUT
     assert tool.outputSchema is None
 
     assert tracer.name == "trace_source" and tracer.description == source_mcp.TRACE_DESCRIPTION
-    assert tracer.annotations.readOnlyHint and tracer.outputSchema == source_mcp.TRACE_OUTPUT
+    assert tracer.annotations.readOnlyHint and tracer.outputSchema == formats.OUTPUT
 
     rows, note = lines(hit)
     assert rows == [("src/meter.c", 11, "    return scale_reading(x);")] and note == f"spt-meter at {first}. 1 line."
     blob = sample.git(repo, "rev-parse", f"{first}:src/meter.c")
     assert sample.git(repo, "cat-file", "blob", blob).splitlines()[10] == rows[0][2]
     assert [row[1] for row in lines(guesses)[0]] == [2, 6, 10, 11]
-    for reply, code in ((bad, "INVALID_REQUEST"), (pattern, "INVALID_PATTERN")):
+    for reply, code in ((bad, "INVALID_ARGUMENTS"), (pattern, "INVALID_PATTERN")):
         assert reply.isError and reply.content[0].text == f"{code}: {source_search.PLAIN_MESSAGES[code]}"
 
-    point, = answer(trace)["result"]["points"]
+    point, = answers.check(answer(trace))["data"]["points"]
     assert (point["kind"], point["function"], point["arguments"]) == ("call", "scale_reading", ["x"])

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 
+import jobs
 import pytest
 
 from commands.file_jobs.validate import SMOKE
@@ -38,15 +39,9 @@ def validate(source, out, *options, job_id="review", code=0, cwd=None):
         env={**os.environ, "JOB_ID": job_id},
     )
     assert proc.returncode == code, (proc.stdout, proc.stderr)
-    receipt = json.loads(proc.stdout)
-    assert receipt["status"] == ("error" if code else "ok")
-    info = receipt["error" if code else "result"]
-    if code:
-        assert info["code"] == "JOB_FAILED" and "validation-summary.json" in info["message"]
-    assert info["report"] == str(out / "job-report.json")
-    assert info["manifest_sha256"] == digest(out / "manifest.json")
+    report = jobs.file_job(proc.stdout, out, code)
+    assert not code or "validation-summary.json" in report["message"]
     smoke.check_manifest(out, job_id)
-    report = smoke.read(out / "job-report.json")
     smoke.expect(report, job_id=job_id, tool="schema-validator", exit_code=code,
                  status="failure" if code else "success")
     assert report["results"] == smoke.read(out / RESULTS / "tool-result.json")
@@ -59,6 +54,9 @@ def validate(source, out, *options, job_id="review", code=0, cwd=None):
         for key, value in summary["expectations"].items():
             assert report[f"producer_{key}"] == summary[f"producer_{key}"] == value
     assert bool(summary["error_count"]) == bool(code)
+    # In a whole job the manifest covers what no schema does.
+    skipped = [("FILES_NOT_CHECKED", summary["skipped_count"])] if summary["skipped"] and summary["mode"] == "schemas" else []
+    assert jobs.lacks(report) == skipped
     return summary
 
 
@@ -300,3 +298,80 @@ def test_image_scanner_smoke_needs_the_findings_exit_code(tmp_path, installed, c
     installed("emit-artifact-manifest", root, "functional-image-scanner")
     summary = validate(root, tmp_path / "out", "--smoke", "image-scanner", code=0 if valid else 1)
     assert bool(summary["contract_errors"]) is not valid
+
+
+def answered(root, status="success", code=0, result_status=None, **fields):
+    """A finished build with its report as the one form of every SPT answer."""
+    from commands import job_answers
+
+    producer(root, tool="native-ci")
+    result = root / "results/native-ci/tool-result.json"
+    write(result, {**smoke.read(result), "status": result_status or status})
+    write(root / "job-report.json", job_answers.of(dict(
+        job_id="job-03", tool="native-ci", stage="test", timestamp="2026-01-01T00:00:00Z", status=status, exit_code=code,
+        metadata={"mode": "preset"}, **fields)))
+    subprocess.run([sys.executable, ROOT / "common/emit-artifact-manifest.py", "--artifacts-dir", root, "--job-id", "job-03"],
+                   check=True, capture_output=True, timeout=20)
+
+
+@pytest.mark.parametrize("status, code, more", [
+    ("success", 0, {}), ("failure", 8, {"error_code": "TESTS_FAILED"}), ("error", 1, {"error_code": "NO_TESTS_RAN"})])
+def test_a_job_with_the_one_form_of_answer(tmp_path, status, code, more):
+    root = tmp_path / "job"
+    answered(root, status, code, **more)
+    expect = ("--expect-job-id", "job-03", "--expect-tool", "native-ci", "--expect-status")
+    summary = validate(root, tmp_path / "right", *expect, status)
+    assert {row["path"]: row["schema"] for row in summary["validations"]}["job-report.json"] == "answers/spt.answer.1.json"
+    for number, other in enumerate({"success", "failure", "error"} - {status}):
+        assert validate(root, tmp_path / f"wrong-{number}", *expect, other, code=1)["contract_errors"]
+
+
+def test_an_error_of_another_tool_without_a_code_stays_an_error(tmp_path, installed):
+    """emit-job-report --status error writes JOB_FAILED, and the tool-result.json of such a tool need not say more."""
+    root = tmp_path / "job"
+    producer(root)
+    subprocess.run([sys.executable, ROOT / "common/emit-job-report.py", "--schema", ROOT / "schemas/job-report.schema.json",
+                    "--output", root / "job-report.json", "--job-id", "job-03", "--tool", "sample", "--status", "error"],
+                   check=True, capture_output=True, timeout=20)
+    installed("emit-artifact-manifest", root, "job-03")
+    validate(root, tmp_path / "right", *EXPECTED, "--expect-status", "error")
+    validate(root, tmp_path / "wrong", *EXPECTED, "--expect-status", "failure", code=1)
+
+
+@pytest.mark.parametrize("change", [
+    lambda told: told["data"].pop("job"), lambda told: told["data"]["job"].update(exit_code="0"), lambda told: told.pop("gaps"),
+    lambda told: told.update(data_schema="spt.no-such-job/1"), lambda told: told.update(data_schema="../job-report")])
+def test_an_answer_that_is_not_right_is_refused(tmp_path, change):
+    root = tmp_path / "job"
+    answered(root)
+    told = smoke.read(root / "job-report.json")
+    change(told)
+    write(root / "job-report.json", told)
+    summary = validate(root, tmp_path / "out", "--expect-job-id", "job-03", "--expect-tool", "native-ci", code=1)
+    assert [row["valid"] for row in summary["validations"] if row["path"] == "job-report.json"] == [False]
+
+
+@pytest.mark.parametrize("change, reason", [
+    (lambda told: told.update(status="running"), "Invalid field"), (lambda told: told.update(status="empty"), "ended"),
+    (lambda told: told.update(status="unknown"), "Invalid field"), (lambda told: told.update(next="more"), "Invalid field"),
+    (lambda told: told.update(data_schema="spt.fuzzing/1"), "Invalid field"),
+    (lambda told: told.update(data_schema="spt.coverage/1"), "Invalid field"),
+    (lambda told: told["data"].update(results={"tool": "native-ci"}), "Inline results"),
+    (lambda told: told["data"].update(artifact_manifest={}), "Inline manifest")])
+def test_an_answer_that_contradicts_the_job_is_refused(tmp_path, change, reason):
+    root = tmp_path / "job"
+    answered(root)
+    told = smoke.read(root / "job-report.json")
+    change(told)
+    write(root / "job-report.json", told)
+    subprocess.run([sys.executable, ROOT / "common/emit-artifact-manifest.py", "--artifacts-dir", root, "--job-id", "job-03"],
+                   check=True, capture_output=True, timeout=20)
+    summary = validate(root, tmp_path / "out", "--expect-job-id", "job-03", "--expect-tool", "native-ci", code=1)
+    assert reason in json.dumps(summary)
+
+
+def test_only_an_error_of_a_job_that_worked_is_its_failure(tmp_path):
+    root = tmp_path / "job"
+    answered(root, "error", 1, "failure", error_code="PREPARATION_FAILED")
+    summary = validate(root, tmp_path / "out", "--expect-job-id", "job-03", "--expect-tool", "native-ci", "--expect-status", "failure", code=1)
+    assert summary["contract_errors"]

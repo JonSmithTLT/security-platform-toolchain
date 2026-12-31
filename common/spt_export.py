@@ -177,25 +177,40 @@ def verify(root, expected_digest=None):
     }
 
 
+def answer(data=None, error=None):
+    """The one form of every SPT answer, as in commands/answer.py."""
+    return {"schema": "spt.answer/1", "data_schema": "spt.snapshot/1" if data else None, "status": "error" if error else "ok",
+            "gaps": [], "next": None, "data": data, "error": error}
+
+
 def run_cli(operation, *args, **kwargs):
     """Keep the writer example and verifier on the same output contract."""
     try:
         result = operation(*args, **kwargs)
     except InvalidExport as exc:
-        error = {"code": "invalid_export", "message": str(exc)}
+        error = {"code": "INVALID_EXPORT", "message": str(exc)}
     except FileExistsError:
-        error = {"code": "target_exists", "message": "select a new output directory"}
+        error = {"code": "TARGET_EXISTS", "message": "select a new output directory"}
     except (OSError, RecursionError, subprocess.SubprocessError):
-        error = {"code": "operation_failed", "message": "could not process snapshot"}
+        error = {"code": "OPERATION_FAILED", "message": "could not process snapshot"}
     else:
-        print(json.dumps({"status": "ok", "result": result, "error": None}))
+        print(json.dumps(answer(result)))
         return 0
-    print(json.dumps({"status": "error", "result": None, "error": error}))
+    print(json.dumps(answer(error={**error, "retry": "no"})))
     return 1
 
 
+class Parser(argparse.ArgumentParser):
+    """Wrong options give a program an answer too, as in commands/answer.py."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(json.dumps(answer(error={"code": "INVALID_ARGUMENTS", "message": f"{self.prog}: {message}", "retry": "no"})))
+        self.exit(2)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--manifest-sha256", help="Expected digest supplied independently")
     args = parser.parse_args()

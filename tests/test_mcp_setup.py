@@ -18,12 +18,27 @@ SPEC.loader.exec_module(setup)
 URLS = {"spt-source": "http://127.0.0.1:8801/mcp"}
 
 
+RUNS = {"Id": "1", "RestartCount": 0, "State": {"Status": "running", "Health": {"Status": "healthy"}}, "HostConfig": {}, "Config": {"Labels": {"spt.token-id": "t"}}}
+
+
+def runs_on(port, token="t"):
+    return RUNS | {"HostConfig": {"PortBindings": {"8000/tcp": [{"HostPort": str(port)}]}}, "Config": {"Labels": {"spt.token-id": token}}, "Name": "/x"}
+
+
 @pytest.fixture(autouse=True)
 def installed(tmp_path, monkeypatch):
     """The clients that got the skills. No test here writes into the real home folder."""
     clients = []
     monkeypatch.setattr(setup.Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(setup.skills, "install", lambda client: clients.append(client) or ([], []))
+    monkeypatch.setattr(setup.spt_folder, "NOTE", tmp_path / ".config/spt/folder")
+    monkeypatch.setattr(setup.spt_folder, "SAVED", tmp_path / ".config/spt/setup.json")
+    monkeypatch.setattr(setup.skills, "install", lambda client, folder=None: clients.append(client) or ([], []))
+    # No test here asks the Docker of this machine or starts a connection.
+    monkeypatch.setattr(setup.live, "folders", lambda: [])
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: RUNS)
+    monkeypatch.setattr(setup.live, "free", lambda port: True)
+    monkeypatch.setattr(setup.person, "run", lambda *_, **__: 0)
+    monkeypatch.setattr(setup.live, "tools", lambda command, arguments, server=None: (["search"], ""))
     return clients
 
 
@@ -34,12 +49,27 @@ def home(tmp_path, monkeypatch):
     return tmp_path / "settings"
 
 
+def own_commands(commands):
+    """What was changed in Claude Code, without the questions where a client keeps its settings."""
+    return [command for command in commands if command[2] in ("add-json", "remove") and setup.clients.CHECK not in command]
+
+
+def program(home, name="spt-source"):
+    command, arguments = setup.entry(home, name)
+    return {"command": command, "args": arguments}
+
+
 def options(home, **changes):
     return SimpleNamespace(**dict(dict(projects=str(home.parent / "code"), image="site/image:1", source_port=8801,
                                        ghidra=None, ghidra_image=None, ghidra_port=8802,
                                        search_port=8803, exports=str(home.parent / "code"), documents=str(home.parent / "code"),
                                        source_memory_mb=None, search_memory_mb=None, ghidra_heap_mb=None, ghidra_cores=None,
                                        new_token=False, log_level=None, log_format=None), **changes))
+
+
+def asked(home, **changes):
+    """The options as main() has them when it starts the servers."""
+    return options(home, **dict(dict(broken={}, fixed=set(), before=set(), refused=False), **changes))
 
 
 def test_the_token_is_private_and_kept_until_a_new_one_is_asked_for(home):
@@ -134,18 +164,20 @@ def test_the_ghidra_server_is_set_up_only_when_asked_for(home, tmp_path, monkeyp
     assert "COMPOSE_PROFILES=''\n" in (home / ".env").read_text()
     setup.configure(home, options(home, ghidra="spt-ghidra-1234", ghidra_image="site/reader:1", ghidra_port=8812))
     text = (home / ".env").read_text()
-    assert (f"SPT_GHIDRA_IMAGE='site/reader:1'\nSPT_GHIDRA_PORT='8812'\nSPT_GHIDRA_LOGIN='spt-ghidra-1234'\n"
+    assert ("SPT_GHIDRA_IMAGE='site/reader:1'\nSPT_GHIDRA_PORT='8812'\nSPT_GHIDRA_LOGIN='spt-ghidra-1234'\n"
             "COMPOSE_PROFILES='ghidra'\n") in text
     seen = []
     monkeypatch.setattr(setup.subprocess, "run",
                         lambda command, **_: seen.append(command) or subprocess.CompletedProcess(
                             command, 0, "0123abcd" if "ps" in command else ""))
-    setup.start(home, {}, True)
-    assert [("rm" in command, "up" in command) for command in seen] == [(False, True)]
+    monkeypatch.setattr(setup.person, "run", lambda name, command, said, **_: seen.append(command) or 0)
+    assert setup.start(home, asked(home, ghidra="x")) == {}
+    # One command for each: Compose stops all servers of a command when one of them fails.
+    assert [command[-1] for command in seen if "up" in command] == ["source", "search", "ghidra"] and len(seen) == 3
     # A setup without it takes the one of an earlier setup away, and says what stays.
-    setup.start(home, {})
-    assert [next(word for word in ("ps", "rm", "up") if word in command) for command in seen[1:]] == ["ps", "rm", "up"]
-    assert "Its entries in Codex and Claude Code are still there." in capsys.readouterr().out
+    setup.start(home, asked(home))
+    assert [next(word for word in ("ps", "rm", "up") if word in command) for command in seen[3:]] == ["ps", "rm", "up", "up"]
+    assert "spt-ghidra was removed, because this setup is without it." in capsys.readouterr().out
 
 
 def test_the_ghidra_login_is_stored_once_and_asked_for_only_in_a_terminal(home, tmp_path, monkeypatch, capsys):
@@ -296,9 +328,9 @@ def test_the_exports_folder_is_made_only_when_it_is_the_default(home, tmp_path, 
         setup.configure(home, options(home, exports=str(tmp_path / "typo")))
     assert not home.exists()
     setup.configure(home, options(home, exports=None, documents=None))
-    assert f"SPT_EXPORTS='{tmp_path / 'spt-exports'}'" in (home / ".env").read_text()
-    assert f"SPT_DOCUMENTS='{tmp_path / 'spt-documents'}'" in (home / ".env").read_text()
-    assert [stat.S_IMODE(folder.stat().st_mode) for folder in (tmp_path / "spt-exports", home / "index")] == [0o700, 0o700]
+    assert f"SPT_EXPORTS='{tmp_path / 'spt-data/exports'}'" in (home / ".env").read_text()
+    assert f"SPT_DOCUMENTS='{tmp_path / 'spt-data/documents'}'" in (home / ".env").read_text()
+    assert [stat.S_IMODE(folder.stat().st_mode) for folder in (tmp_path / "spt-data/exports", home / "index")] == [0o700, 0o700]
 
 
 def test_the_compose_file_restarts_and_confines_every_server():
@@ -325,19 +357,265 @@ def test_the_compose_file_uses_the_settings_that_keep_setups_apart():
 def test_variables_of_the_shell_do_not_change_the_servers(home, monkeypatch):
     seen = []
     monkeypatch.setattr(setup.subprocess, "run",
-                        lambda command, env, **_: seen.append(env) or subprocess.CompletedProcess(command, 0))
+                        lambda command, env, **_: seen.append(env) or subprocess.CompletedProcess(command, 0, ""))
+    monkeypatch.setattr(setup.person, "run", lambda *_, env: seen.append(env) or 0)
     for name in ("COMPOSE_PROJECT_NAME", "SPT_SOURCE_PORT", "DOCKER_HOST"):
         monkeypatch.setenv(name, "x")
-    setup.start(home, {})
-    assert not [name for name in seen[0] if name.startswith(("COMPOSE_", "SPT_"))] and seen[0]["DOCKER_HOST"] == "x"
+    setup.start(home, asked(home))
+    assert len(seen) == 3 and all(env["DOCKER_HOST"] == "x" and not any(name.startswith(("COMPOSE_", "SPT_")) for name in env) for env in seen)
 
 
-@pytest.mark.parametrize("there, hint", [(1, "There is no image own:1"), (0, "If a port is in use")])
-def test_a_missing_image_is_named(home, monkeypatch, there, hint):
+def fails(*names, saying="no such thing"):
+    """Docker Compose that cannot start some servers."""
+    def run(name, command, said, **_):
+        if (bad := name.removeprefix("Starting ") in names):
+            said.append(f"Error response from daemon: {saying}")
+        return int(bad)
+    return run
+
+
+@pytest.mark.parametrize("there, hint", [(1, "There is no image site/image:1"), (0, "Docker says: no such thing")])
+def test_the_reason_is_named_for_the_server_that_did_not_start(home, monkeypatch, there, hint):
+    setup.configure(home, options(home))
     monkeypatch.setattr(setup.subprocess, "run", lambda command, **options: subprocess.CompletedProcess(
-        command, there if command[1] == "image" else 1))
-    with pytest.raises(setup.Failure, match=hint):
-        setup.start(home, {"--image": "own:1"})
+        command, {"image": there, "run": 0}.get(command[1], 1), "", ""))
+    monkeypatch.setattr(setup.person, "run", fails("spt-search"))
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: None if server == "spt-search" else RUNS)
+    found = setup.start(home, asked(home))
+    assert list(found) == ["spt-search"] and found["spt-search"].startswith(hint)
+    # Compose leaves the old one when it cannot make the new one.
+    same_token(monkeypatch)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: RUNS)
+    assert setup.start(home, asked(home))["spt-search"].startswith(f"{setup.GOES_ON} {hint}")
+
+
+@pytest.mark.parametrize("state, reason", [
+    ({"Status": "restarting", "ExitCode": 3, "Health": {"Status": "starting"}}, "It ended with exit code 3. Its last line is: “no such option”."),
+    ({"Status": "exited", "ExitCode": 137, "OOMKilled": True}, "It needed more memory than it may use."),
+    ({"Status": "running", "ExitCode": 0, "Health": {"Status": "unhealthy"}}, "It hangs: Docker's check of it gets no answer.")])
+def test_a_server_that_ends_at_once_is_not_waited_for_and_says_why(home, monkeypatch, state, reason):
+    setup.configure(home, options(home))
+    looks = []
+
+    def container(folder, server):
+        if server == "spt-source":
+            return RUNS
+        looks.append(server)
+        return RUNS | {"State": state, "RestartCount": len(looks)}
+
+    monkeypatch.setattr(setup.live, "container", container)
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(
+        command, 0, "no such option" if command[1] == "logs" else "", ""))
+    found = setup.start(home, asked(home))
+    assert list(found) == ["spt-search"] and found["spt-search"].startswith(reason) and len(looks) < 20   # Not until the end of its time.
+
+
+def same_token(monkeypatch):
+    kept = setup.saved
+    monkeypatch.setattr(setup, "saved", lambda home: kept(home) and kept(home) | {"SPT_TOKEN_ID": "t"})
+
+
+def port_of(home, name):
+    return int(setup.saved(home)[setup.SERVERS[name][0]])
+
+
+def test_a_port_of_another_program_is_left_to_it_and_the_next_free_one_is_kept(home, monkeypatch, capsys):
+    monkeypatch.setattr(setup.live, "free", lambda port: port not in (8803, 8813))
+    setup.configure(home, options(home))
+    chosen = asked(home)
+    assert setup.start(home, chosen) == {} and port_of(home, "spt-search") == chosen.search_port == 8833 and port_of(home, "spt-source") == 8801
+    said = capsys.readouterr().out
+    assert "Another program has port 8803, so spt-search uses 8833" in said and "needs the new one" not in said   # Nobody had the old one.
+    # The next setup goes on with it.
+    again = options(home, search_port=None, source_port=None, ghidra_port=None, no_ghidra=False)
+    setup.remember(home, again)
+    assert again.search_port == 8833 and not again.fixed and again.before == {"spt-source", "spt-search"}
+    # A port that you name stays, and its own server on it is no other program.
+    monkeypatch.setattr(setup.live, "free", lambda port: False)
+    given = options(home, search_port=8813, source_port=None, no_ghidra=False)
+    setup.remember(home, given)
+    same_token(monkeypatch)
+    setup.set_port(home, given, "spt-search", 8813)   # As configure() did.
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: runs_on({"spt-source": 8801, "spt-search": 8833}.get(server, 1)))
+    monkeypatch.setattr(setup.live, "pause", lambda *_: pytest.fail("stopped"))
+    found = setup.start(home, given)
+    assert found == {"spt-search": f"{setup.GOES_ON} Another program has port 8813. Name another one with --search-port."} and given.search_port == 8833
+    # It goes on where it was, and the clients read that port.
+    assert port_of(home, "spt-search") == 8833
+    # The same command again is still a choice, and one that spt init or spt-version repeats is none.
+    for repeated, fixed in (("0", {"search_port"}), ("1", set())):
+        monkeypatch.setenv("SPT_SETTINGS_REPEATED", repeated)
+        given = options(home, search_port=8833, source_port=None, ghidra_port=None, no_ghidra=False)
+        setup.remember(home, given)
+        assert given.fixed == fixed
+
+
+def test_two_servers_cannot_have_one_port(home):
+    with pytest.raises(setup.Failure, match="a port of its own"):
+        setup.remember(home, options(home, search_port=8801, no_ghidra=False))
+
+
+def test_a_server_that_goes_on_with_the_old_token_is_stopped(home, monkeypatch):
+    setup.configure(home, options(home))
+    stopped = []
+    monkeypatch.setattr(setup.live, "pause", stopped.append)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: runs_on(8803, "old"))
+    found = setup.goes_on(home, asked(home), "spt-search", "There is no image.")
+    assert stopped == [{"containers": ["1"]}] and found == "There is no image. The one of before was stopped, because it still took the old token."
+
+    # Also one that is still starting.
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: runs_on(8803, "old") | {"State": {"Status": "running", "Health": {"Status": "starting"}}})
+    assert "was stopped" in setup.goes_on(home, asked(home), "spt-search", "There is no image.") and len(stopped) == 2
+
+    def broken(setup):
+        raise ValueError("no")
+    monkeypatch.setattr(setup.live, "pause", broken)
+    assert "TAKES THE OLD TOKEN" in setup.goes_on(home, asked(home), "spt-search", "There is no image.")
+
+
+def test_ports_that_change_places_stop_no_server_when_the_image_is_missing(home, monkeypatch):
+    setup.configure(home, options(home))
+    same_token(monkeypatch)
+    monkeypatch.setattr(setup.live, "free", lambda port: port not in (8801, 8803))
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: runs_on({"spt-source": 8801, "spt-search": 8803}.get(server, 1)))
+    monkeypatch.setattr(setup.live, "pause", lambda *_: pytest.fail("stopped"))
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, int(command[1] == "image"), "", ""))
+    found = setup.start(home, asked(home, source_port=8803, search_port=8801, fixed={"source_port", "search_port"}))
+    assert all(reason.startswith(f"{setup.GOES_ON} There is no image") for reason in found.values()) and len(found) == 2
+    assert port_of(home, "spt-source") == 8801 and port_of(home, "spt-search") == 8803
+
+
+def test_only_the_servers_on_the_ports_that_are_needed_are_stopped(monkeypatch, tmp_path):
+    stopped = []
+    monkeypatch.setattr(setup.live, "pause", stopped.append)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: runs_on(8802) | {"Id": "g"} if server == "spt-ghidra" else runs_on(8801))
+    assert setup.live.stop_on(tmp_path, {8802}) == ["spt-ghidra"] and stopped == [{"containers": ["g"]}]
+
+
+def test_a_port_that_only_docker_finds_taken_is_changed_too(home, monkeypatch):
+    setup.configure(home, options(home))
+    tries = []
+
+    def run(name, command, said, **_):
+        tries.append(name)
+        if len(tries) < 3:
+            said.append("Error: Bind for 127.0.0.1:8801 failed: port is already allocated")
+        return int(len(tries) < 3)
+
+    monkeypatch.setattr(setup.person, "run", run)
+    assert setup.start(home, asked(home)) == {} and port_of(home, "spt-source") == 8831
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_a_port_does_not_change_without_a_question_when_somebody_has_it_typed_in(home, tmp_path, monkeypatch, capsys, yes):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    (tmp_path / "config.toml").write_text('[mcp_servers.mine]\nurl = "http://localhost:8803/mcp"\n')
+    monkeypatch.setattr(setup.live, "free", lambda port: port != 8803)
+    monkeypatch.setattr(setup, "confirmed", lambda question: yes)
+    same_token(monkeypatch)
+    setup.configure(home, options(home))
+    found = setup.start(home, asked(home, before={"spt-source", "spt-search"}))
+    assert (port_of(home, "spt-search"), list(found)) == ((8813, []) if yes else (8803, ["spt-search"]))
+    assert str(tmp_path / "config.toml") in capsys.readouterr().err
+    assert yes or "--search-port 8813" in found["spt-search"]
+
+
+def partly(home, monkeypatch, *more):
+    monkeypatch.setattr(setup.shutil, "which", lambda name: name if name == "docker" else None)
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 0, "", ""))
+    code = str(home.parent / "code")
+    return setup.main(["--home", str(home), "--projects", code, "--exports", code, "--documents", code, "--no-clients", *more])
+
+
+def test_one_server_that_fails_leaves_the_others_and_is_named(home, monkeypatch, capsys):
+    monkeypatch.setattr(setup.person, "run", fails("spt-search"))
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: RUNS if server == "spt-source" else None)
+    assert partly(home, monkeypatch) == setup.PARTLY
+    out, errors = capsys.readouterr()
+    assert "  spt-source  http" in out and "  spt-search  http" not in out and "spt-search: NOT working: Docker says: no such thing" in errors
+    assert "leaves spt-source alone" in errors and list(setup.live.reasons(home)) == ["spt-search"]
+    # Repaired: nothing is left of it.
+    monkeypatch.setattr(setup.person, "run", lambda *_, **__: 0)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: RUNS)
+    assert partly(home, monkeypatch) == 0 and setup.live.reasons(home) == {}
+    # None at all is another exit code.
+    monkeypatch.setattr(setup.person, "run", fails("spt-search", "spt-source"))
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: None)
+    assert partly(home, monkeypatch) == 1 and "No server runs." in capsys.readouterr().err
+
+
+def test_a_server_that_runs_and_refuses_the_question_is_not_said_to_work(home, monkeypatch, capsys):
+    def tools(command, arguments, server=None):
+        if server == "spt-search":
+            raise ValueError("no answer from it")
+        return [], ""
+
+    monkeypatch.setattr(setup.live, "tools", tools)
+    assert partly(home, monkeypatch) == setup.PARTLY
+    out, errors = capsys.readouterr()
+    assert "  spt-search  http" not in out and "spt-search: NOT working: It runs, but gives no right answer. no answer from it" in errors
+
+
+def test_a_ghidra_login_that_fails_does_not_stop_the_other_servers(home, monkeypatch, capsys):
+    def refused(args):
+        raise setup.ghidra_login.Failure("The server refused the login.")
+
+    commands = []
+    monkeypatch.setattr(setup, "ghidra_storage", refused)
+    monkeypatch.setattr(setup.person, "run", lambda name, *_, **__: commands.append(name) or 0)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: None if server == "spt-ghidra" else RUNS)
+    assert partly(home, monkeypatch, "--ghidra") == setup.PARTLY and commands == ["Starting spt-source", "Starting spt-search"]
+    assert "spt-ghidra: NOT working: The server refused the login. To go on without it, add --no-ghidra." in capsys.readouterr().err
+    # It is still asked for, so that a plain setup tries it again.
+    assert "COMPOSE_PROFILES='ghidra'" in (home / ".env").read_text()
+    # A new login that is refused leaves the one that works.
+    monkeypatch.setattr(setup.ghidra_login, "stored", lambda volume: True)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: RUNS)
+    assert partly(home, monkeypatch, "--ghidra", "/new") == setup.PARTLY and commands[-1] == "Starting spt-ghidra"
+    out, errors = capsys.readouterr()
+    assert "The login in /new was NOT taken: The server refused the login." in errors and "  spt-ghidra  http" in out
+
+
+def test_a_folder_that_is_gone_stops_only_the_servers_that_read_it(home, monkeypatch, capsys):
+    exports, code = home.parent / "exports", str(home.parent / "code")
+    exports.mkdir()
+    monkeypatch.setattr(setup.shutil, "which", lambda name: name if name == "docker" else None)
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 0, "", ""))
+    run = ["--home", str(home), "--no-clients"]
+    assert setup.main([*run, "--projects", code, "--exports", str(exports), "--documents", code]) == 0
+    exports.rmdir()
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: None if server == "spt-search" else RUNS)
+    before = (home / ".env").read_text()
+    assert setup.main(run) == setup.PARTLY and (home / ".env").read_text() == before
+    assert f"spt-search: NOT working: There is no folder {exports}. --exports names another one." in capsys.readouterr().err
+    # The one that started before it was gone goes on, and that is said.
+    same_token(monkeypatch)
+    monkeypatch.setattr(setup.live, "container", lambda folder, server: RUNS)
+    assert setup.main(run) == setup.PARTLY and "spt-search: NOT updated: It still runs" in capsys.readouterr().err
+    # A mistyped one changes nothing.
+    assert setup.main([*run, "--exports", str(exports) + "x"]) == 1 and (home / ".env").read_text() == before
+
+
+@pytest.mark.parametrize("closed", ["documents", "index", None])
+def test_a_folder_that_docker_cannot_open_is_named(home, monkeypatch, closed):
+    (home.parent / "documents, old").mkdir()
+    setup.configure(home, options(home, documents=str(home.parent / "documents, old")))
+    tried = []
+
+    def run(command, **_):
+        if command[1] == "run":
+            tried.append(command[command.index("--mount") + 1])
+            return subprocess.CompletedProcess(command, 126, "", f"stat {command[command.index('--mount') + 1]}: denied"
+                                               if closed and closed in tried[-1] else "no such command: true")
+        return subprocess.CompletedProcess(command, 0, "")
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    monkeypatch.setattr(setup.person, "run", fails("spt-search"))
+    said = setup.start(home, asked(home))["spt-search"]
+    names = {"documents": home.parent / "documents, old", "index": home / "index"}
+    assert (f"Docker cannot open {names[closed]}." if closed else "Docker says: no such thing") in said
+    assert f'"source={home.parent}/documents, old",type=bind,target=/check,readonly' in tried
 
 
 def skills_setup(home, monkeypatch, claude=True):
@@ -345,6 +623,7 @@ def skills_setup(home, monkeypatch, claude=True):
     monkeypatch.setattr(setup, "start", lambda *_: None)
     monkeypatch.setattr(setup, "claude", lambda *_: claude)
     monkeypatch.setattr(setup, "codex", lambda *_: True)
+    monkeypatch.setattr(setup, "prove", lambda *_: [])   # Nothing was written here.
     return setup.main(["--projects", str(home.parent / "code"), "--home", str(home)])
 
 
@@ -353,7 +632,7 @@ def test_a_client_that_is_not_there_gets_no_skills(home, monkeypatch, installed)
 
 
 def test_a_skill_that_was_left_alone_is_said_and_is_no_error(home, monkeypatch, capsys):
-    monkeypatch.setattr(setup.skills, "install", lambda client: (["yours"], []))
+    monkeypatch.setattr(setup.skills, "install", lambda client, folder: (["yours"], []))
     assert skills_setup(home, monkeypatch) == 0
     assert "Codex, skills and agents: yours" in capsys.readouterr().out
 
@@ -362,14 +641,14 @@ def test_a_skill_that_was_left_alone_is_said_and_is_no_error(home, monkeypatch, 
 def test_a_problem_with_the_skills_of_one_client_is_an_error_and_the_other_gets_its_own(home, monkeypatch, capsys, problem):
     clients = []
 
-    def install(client):
+    def install(client, folder):
         clients.append(client)
         if client == "claude" and problem:
             raise problem
         return [], ["not written"] if client == "claude" else []
 
     monkeypatch.setattr(setup.skills, "install", install)
-    assert skills_setup(home, monkeypatch) == setup.CLIENTS_FAILED and clients == ["claude", "codex"]
+    assert skills_setup(home, monkeypatch) == setup.PARTLY and clients == ["claude", "codex"]
     assert capsys.readouterr().err.startswith("Claude Code, skills and agents: not ")
 
 
@@ -388,20 +667,26 @@ def test_a_problem_with_one_client_leaves_the_other_one_up_to_date(home, tmp_pat
     monkeypatch.setattr(setup.shutil, "which", lambda name: name)
     monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: commands.append(command)
                         or subprocess.CompletedProcess(command, 0, "", ""))
-    assert setup.main(["--projects", str(tmp_path / "code"), "--home", str(home)]) == setup.CLIENTS_FAILED
+    assert setup.main(["--projects", str(tmp_path / "code"), "--home", str(home)]) == setup.PARTLY
     out, errors = capsys.readouterr()
     # The skills do not need the servers.
     assert installed == ["claude", "codex"]
     assert errors.count("NOT set up") == 1 and errors.startswith("Claude" if client == "claude" else "Codex")
     assert out.count("set up. Start") == 1
     if client == "claude":
-        assert (home / "token").read_text().strip() in (tmp_path / "codex/config.toml").read_text()
+        assert str(home / "connect.py") in (tmp_path / "codex/config.toml").read_text()
     else:
-        assert commands[-1][:3] == ["claude", "mcp", "add-json"]
+        assert [command[:3] for command in own_commands(commands)][-1] == ["claude", "mcp", "add-json"]
+
+
+def test_a_checkout_can_lie_deeper_in_the_projects_folder(tmp_path):
+    (tmp_path / "meter/feature/x/gauge/.git").mkdir(parents=True)
+    assert setup.projects_folder(tmp_path) == tmp_path.resolve()
 
 
 def test_a_folder_that_cannot_work_is_refused(home, tmp_path):
-    for folder, words in (("gone", "no folder"), ("code/app", "contains your checkouts"), ("", "Git checkout")):
+    (tmp_path / "none/of/these").mkdir(parents=True)
+    for folder, words in (("gone", "no folder"), ("code/app", "contains your checkouts"), ("none", "Git checkout")):
         with pytest.raises(setup.Failure, match=words):
             setup.projects_folder(tmp_path / folder)
 
@@ -410,8 +695,7 @@ def test_a_folder_that_cannot_be_read_does_not_stop_the_setup(home, monkeypatch)
     # As root every folder can be read, so stand in for the refusal.
     code = home.parent / "code"
     (code / "aaa").mkdir()
-    # The unreadable folder comes first, so that the search for a checkout reaches it.
-    monkeypatch.setattr(Path, "iterdir", lambda folder: iter([code / "aaa", code / "app"]))
+    # The name puts the unreadable folder first, so that the search for a checkout reaches it.
     real = setup.os.stat
 
     def refuse(path, *args, **options):
@@ -443,8 +727,8 @@ def test_codex_settings_keep_everything_else(home, tmp_path, monkeypatch):
     once = path.read_text()
     assert once.startswith(original)
     entry = tomllib.loads(once)["mcp_servers"]["spt-source"]
-    assert entry["url"] == URLS["spt-source"] and entry["tool_timeout_sec"] == setup.TIMEOUT
-    assert entry["http_headers"] == {"Authorization": f"Bearer {(home / 'token').read_text().strip()}"}
+    assert entry == program(home) | {"tool_timeout_sec": setup.TIMEOUT}
+    assert (home / "token").read_text().strip() not in once
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     # Again, with settings added after the block: nothing is lost or doubled.
     path.write_text(once + '\n[tui]\ntheme = "dark"\n')
@@ -454,41 +738,44 @@ def test_codex_settings_keep_everything_else(home, tmp_path, monkeypatch):
     assert path.read_text().count(setup.MARK) == 1
 
 
+OF_1_0 = """[mcp_servers.spt-source]
+# SPT's setup.py wrote this table and updates url and http_headers.
+url = "http://127.0.0.1:8801/mcp"
+http_headers = { "X-Team" = "a", "Authorization" = "Bearer old" }
+tool_timeout_sec = 300
+"""
+
+
 def test_a_second_setup_keeps_what_was_added_to_the_codex_entry(home, tmp_path, monkeypatch):
     setup.configure(home, options(home))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     path = tmp_path / "config.toml"
-    setup.codex(home, URLS)
     # Codex itself adds tables like these right after the entry.
-    path.write_text(path.read_text().replace("{ ", '{ "X-Team" = "a", '))
     added = ('# mine\nenabled = false\n\n[mcp_servers.spt-source.tools.search_source]\napproval_mode = "approve"\n'
              '\n[projects."/code/app"]\ntrust_level = "trusted"\n')
-    path.write_text(path.read_text().replace("= 120", "= 300") + added)
-    before = path.read_text()
-    assert setup.codex(home, URLS) is True and path.read_text() == before
-    # Header names ignore case, so a second one would send the old token too.
-    path.write_text(before.replace('"X-Team"', '"authorization" = "old", "AUTHORIZATION" = "old", "X-Team"'))
+    path.write_text(OF_1_0 + added)
+    for _ in range(2):
+        assert setup.codex(home, URLS) is True
+        text = path.read_text()
+        after = tomllib.loads(text)
+        assert after["mcp_servers"]["spt-source"] == program(home) | {
+            "tool_timeout_sec": 300, "enabled": False, "tools": {"search_source": {"approval_mode": "approve"}}}
+        assert text.endswith("tool_timeout_sec = 300\n" + added) and "projects" in after and "Bearer" not in text
+        assert text.count(setup.MARK) == 1 and setup.OLD_MARK not in text
+    # A new token or port changes nothing in a client.
     setup.configure(home, options(home, new_token=True))
     setup.codex(home, {"spt-source": "http://127.0.0.1:9/mcp"})
-    after = tomllib.loads(path.read_text())
-    entry = after["mcp_servers"]["spt-source"]
-    assert entry["http_headers"] == {"X-Team": "a", "Authorization": f"Bearer {(home / 'token').read_text().strip()}"}
-    assert entry["url"] == "http://127.0.0.1:9/mcp" and entry["tool_timeout_sec"] == 300 and entry["enabled"] is False
-    assert entry["tools"] == {"search_source": {"approval_mode": "approve"}}
-    assert path.read_text().endswith(added) and "projects" in after
+    assert path.read_text() == text
 
 
-@pytest.mark.parametrize("line", ['bearer_token_env_var = "X"', 'env_http_headers = { "authorization" = "X" }'])
-def test_a_codex_entry_with_a_token_of_its_own_is_said(home, tmp_path, monkeypatch, line):
+@pytest.mark.parametrize("line", ['', 'http_headers = { "Authorization" = "wrong" }', 'bearer_token_env_var="X"', '\n[mcp_servers.spt-source.http_headers]\nAuthorization = "x"'])
+def test_an_entry_that_somebody_typed_for_this_very_server_is_repaired(home, tmp_path, monkeypatch, line):
     setup.configure(home, options(home))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    setup.codex(home, URLS)
     path = tmp_path / "config.toml"
-    path.write_text(path.read_text() + line + "\n")
-    before = path.read_text()
-    with pytest.raises(setup.Failure, match="environment variable"):
-        setup.codex(home, URLS)
-    assert path.read_text() == before
+    path.write_text(f'[mcp_servers.spt-source]\nurl="{URLS["spt-source"]}"\n{line}\n')
+    setup.codex(home, URLS)
+    assert tomllib.loads(path.read_text())["mcp_servers"]["spt-source"] == program(home) | {"tool_timeout_sec": setup.TIMEOUT}
 
 
 def test_codex_settings_keep_their_line_ends(home, tmp_path, monkeypatch):
@@ -503,15 +790,15 @@ def test_codex_settings_keep_their_line_ends(home, tmp_path, monkeypatch):
     assert path.read_bytes() == data
 
 
-def test_codex_changes_are_checked_before_they_are_written(monkeypatch):
-    text = setup.codex_text("", "spt-source", "http://a", "Bearer a")
+def test_codex_changes_are_checked_before_they_are_written():
+    text = setup.codex_text("", "spt-source", "http://a", "python", ["a"])
     # The table's end cannot be seen here: the line in the text looks like a line of ours.
-    tricky = text + 'note = """\nurl = "http://b"\n"""\n'
-    with pytest.raises(ValueError, match="Other settings"):
-        setup.codex_text(tricky, "spt-source", "http://c", "Bearer a")
-    # A line of ours that was written another way is not found.
+    tricky = text + 'note = """\ncommand = "b"\n"""\n'
     with pytest.raises(ValueError, match="not updated"):
-        setup.codex_text(text.replace("url = ", "url="), "spt-source", "http://c", "Bearer a")
+        setup.codex_text(tricky, "spt-source", "http://a", "python", ["b"])
+    # A line of ours that was written another way is not found.
+    with pytest.raises(ValueError):
+        setup.codex_text(text.replace("command = ", '"command" = '), "spt-source", "http://a", "python", ["b"])
 
 
 @pytest.mark.parametrize("text", ['mcp_servers = { other = { command = "x" } }\n', "model = \n", 'mcp_servers = "x"\n'])
@@ -539,9 +826,10 @@ def test_an_old_claude_entry_that_stays_is_said(home, tmp_path, monkeypatch, pro
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(setup.shutil, "which", lambda name: program)
     assert program or setup.claude(home, URLS) is False
-    entry = {"type": "http", "url": "http://127.0.0.1:1/mcp", "headersHelper": setup.helper(home)}
+    entry = {"type": "http", "url": "http://127.0.0.1:1/mcp", "headersHelper": f"cat '{home}/headers.json'"}
     (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {"spt-source": entry}}))
-    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(command, 1, "", "no"))
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(
+        command, int(setup.clients.CHECK not in command), "", "no"))
     with pytest.raises(setup.Failure, match="still the old one: no" if program else "PATH"):
         setup.claude(home, URLS)
     (tmp_path / ".claude.json").write_text("{")
@@ -551,7 +839,7 @@ def test_an_old_claude_entry_that_stays_is_said(home, tmp_path, monkeypatch, pro
     else:
         assert setup.claude(home, URLS) is False
         # Such as a file that root wrote.
-        monkeypatch.setattr(setup, "claude_entries", lambda: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
+        monkeypatch.setattr(setup, "claude_entries", lambda _: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
         assert setup.claude(home, URLS) is False
 
 
@@ -572,8 +860,8 @@ def test_an_own_entry_for_one_server_leaves_the_other_one_up_to_date(home, tmp_p
             with pytest.raises(setup.Failure, match=f"your own for {own}.*It does have {other}"):
                 client(home, both)
         servers = tomllib.loads((tmp_path / "config.toml").read_text())["mcp_servers"]
-        assert servers[own] == {"url": "http://mine"} and servers[other]["url"] == both[other]
-        assert [command[5] for command in commands] == [other]
+        assert servers[own] == {"url": "http://mine"} and servers[other]["args"][1] == other
+        assert [command[5] for command in own_commands(commands)] == [other]
 
 
 def test_a_linked_codex_config_stays_a_link(home, tmp_path, monkeypatch):
@@ -592,18 +880,19 @@ def test_codex_settings_with_an_own_entry_are_not_touched(home, tmp_path, monkey
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     path = tmp_path / "config.toml"
     path.write_text(f'{header}\nurl = "http://elsewhere"\n')
-    with pytest.raises(setup.Failure, match="of your own"):
+    with pytest.raises(setup.Failure, match=f"of your own.*SPT's server is at {URLS['spt-source']}.*codex mcp remove spt-source") as said:
         setup.codex(home, URLS)
+    assert ("leads to http://elsewhere" in str(said.value)) == ("headers" not in header and "[x]" not in header)
     assert path.read_text() == f'{header}\nurl = "http://elsewhere"\n'
 
 
-def test_claude_gets_the_token_file_and_not_the_token(home, tmp_path, monkeypatch):
+def test_claude_starts_the_connection_and_gets_no_token(home, tmp_path, monkeypatch):
     setup.configure(home, options(home))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     commands = []
 
     def run(command, **_):
-        commands.append(command)
+        commands.extend(own_commands([command]))
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(setup.shutil, "which", lambda name: name)
@@ -611,28 +900,25 @@ def test_claude_gets_the_token_file_and_not_the_token(home, tmp_path, monkeypatc
     assert setup.claude(home, URLS) is True
     (command,) = commands
     entry = json.loads(command[-1])
-    assert command[:3] == ["claude", "mcp", "add-json"] and command[-2] == "spt-source" and entry["type"] == "http" and entry["url"] == URLS["spt-source"]
+    assert command[:3] == ["claude", "mcp", "add-json"] and command[-2] == "spt-source" and entry == {"type": "stdio"} | program(home)
     assert (home / "token").read_text().strip() not in str(commands)
-    # The same entry again: nothing to do. Another port: ours is replaced. An entry of the user: refused.
     settings = tmp_path / ".claude.json"
-    settings.write_text(json.dumps({"mcpServers": {"spt-source": entry, "other": {"command": "x"}}}))
+
+    def again(own, url=URLS["spt-source"]):
+        settings.write_text(json.dumps({"mcpServers": {"spt-source": own, "other": {"command": "x"}}}))
+        commands.clear()
+        assert setup.claude(home, {"spt-source": url}) is True
+        return [command[2] for command in commands], commands and json.loads(commands[-1][-1])
+
+    # The same entry again: nothing to do, also with another port and with what the user added.
+    assert again(entry) == again(entry, "http://127.0.0.1:9/mcp") == again(dict(entry, timeout=300000)) == ([], [])
+    # The one of another settings folder, of SPT 1.0, and one that somebody typed for this very server are replaced.
+    old = {"type": "http", "url": "http://127.0.0.1:1/mcp", "headersHelper": "cat '/old place/headers.json'", "timeout": 300000}
+    typed = {"type": "http", "url": URLS["spt-source"], "headers": {"Authorization": "wrong"}}
+    assert again(old) == (["remove", "add-json"], dict(entry, timeout=300000))
+    assert again(typed) == again(dict(entry, args=["/old/connect.py", "spt-source"])) == (["remove", "add-json"], entry)
     commands.clear()
-    assert setup.claude(home, URLS) is True and commands == []
-    setup.claude(home, {"spt-source": "http://127.0.0.1:9/mcp"})
-    assert [command[2] for command in commands] == ["remove", "add-json"]
-    commands.clear()
-    # What the user added stays.
-    settings.write_text(json.dumps({"mcpServers": {"spt-source": dict(entry, timeout=300000)}}))
-    assert setup.claude(home, URLS) is True and commands == []
-    setup.claude(home, {"spt-source": "http://127.0.0.1:9/mcp"})
-    assert json.loads(commands[1][-1]) == dict(entry, url="http://127.0.0.1:9/mcp", timeout=300000)
-    commands.clear()
-    # Claude Code would send this old token beside the one from the file.
-    settings.write_text(json.dumps({"mcpServers": {"spt-source": dict(entry, headers={"authorization": "old", "X-Team": "a"})}}))
-    assert setup.claude(home, URLS) is True
-    assert json.loads(commands[1][-1]) == dict(entry, headers={"X-Team": "a"})
-    commands.clear()
-    for own in ({"type": "http", "url": "http://elsewhere"}, dict(entry, headersHelper="cat ~/work/headers.json"), "x"):
+    for own in ({"type": "http", "url": "http://elsewhere"}, dict(old, headersHelper="cat ~/work/headers.json"), dict(entry, args=["x"]), "x"):
         settings.write_text(json.dumps({"mcpServers": {"spt-source": own}}))
         with pytest.raises(setup.Failure, match="of your own"):
             setup.claude(home, URLS)
@@ -642,7 +928,7 @@ def test_claude_gets_the_token_file_and_not_the_token(home, tmp_path, monkeypatc
     assert commands == []
 
 
-@pytest.mark.parametrize("bad, words", [("timeout", None), ("silent", None), ("url", "no entry for spt-source now.*yours: timeout, silent[.]$")])
+@pytest.mark.parametrize("bad, words", [("timeout", None), ("silent", None), ("stdio", "no entry for spt-source now.*yours: timeout, silent[.]$")])
 def test_what_claude_refuses_is_said_and_the_plain_entry_is_tried(home, tmp_path, monkeypatch, capsys, bad, words):
     setup.configure(home, options(home))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
@@ -652,7 +938,7 @@ def test_what_claude_refuses_is_said_and_the_plain_entry_is_tried(home, tmp_path
     commands = []
 
     def run(command, **_):
-        commands.append(command)
+        commands.extend(own_commands([command]))
         return subprocess.CompletedProcess(command, int(command[2] == "add-json" and bad in command[-1]), "",
                                            "" if bad == "silent" else "no " + bad)
 
@@ -666,7 +952,7 @@ def test_what_claude_refuses_is_said_and_the_plain_entry_is_tried(home, tmp_path
         out = capsys.readouterr().out
         assert "gone: timeout, silent. Its message: " + ("none" if bad == "silent" else "no timeout") in out
     assert commands[0][2] == "remove"
-    assert json.loads(commands[-1][-1]) == {"type": "http", "url": URLS["spt-source"], "headersHelper": setup.helper(home)}
+    assert json.loads(commands[-1][-1]) == {"type": "stdio"} | program(home)
 
 
 def test_a_setup_in_wsl_says_how_to_add_the_servers_on_windows(home, monkeypatch, capsys):
@@ -692,14 +978,89 @@ def test_a_setup_in_wsl_says_how_to_add_the_servers_on_windows(home, monkeypatch
     assert '$env:Path += ";$env:USERPROFILE\\.local\\bin"' in said
     assert (home / "token").read_text().strip() not in said
     # A setup that finds Claude Code has nothing to add.
-    monkeypatch.setattr(setup, "claude", lambda home, urls: True)
+    monkeypatch.setattr(setup, "claude", lambda *_: True)
+    monkeypatch.setattr(setup, "prove", lambda *_: [])
     assert setup.main(arguments) == 0
     assert "PowerShell" not in capsys.readouterr().out
 
 
-def test_the_claude_helper_prints_the_header(home):
-    folder = home.parent / "it's here"
-    folder.mkdir()
-    (folder / "headers.json").write_text('{"Authorization": "x"}')
-    done = subprocess.run(setup.helper(folder), shell=True, capture_output=True, text=True, check=True)
-    assert json.loads(done.stdout) == {"Authorization": "x"}
+def test_a_setup_without_options_keeps_what_the_last_one_was_told(home, monkeypatch, capsys):
+    monkeypatch.setattr(setup, "start", lambda *_: None)
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    monkeypatch.setattr(setup, "ghidra_storage", lambda args: "spt-ghidra-1234")
+    assert setup.main(["--home", str(home)]) == 1 and "with --projects" in capsys.readouterr().err
+    code = str(home.parent / "code")
+    assert setup.main(["--home", str(home), "--projects", code, "--exports", code, "--documents", code, "--search-port", "8813",
+                       "--image", "site/search:1", "--ghidra", "--ghidra-image", "site/reader:1"]) == 0
+    first, token = (home / ".env").read_text(), (home / "token").read_text()
+    for tag, own in (("latest", False), ("1.0.0", False), ("1.0.0-rc.1", False), ("mine", True)):   # A newer SPT brings a newer image.
+        image = setup.IMAGE.replace("latest", tag)
+        assert setup.image_before(image) == (image if own else None)
+    assert "SPT_MCP_IMAGE='site/search:1'" in first and "SPT_SEARCH_PORT='8813'" in first and "SPT_GHIDRA_IMAGE='site/reader:1'" in first
+    assert setup.main(["--home", str(home)]) == 0
+    assert (home / ".env").read_text() == first and (home / "token").read_text() == token
+    assert setup.main(["--home", str(home), "--no-ghidra"]) == 0 and "COMPOSE_PROFILES=''" in (home / ".env").read_text()
+    assert setup.main(["--home", str(home)]) == 0 and "COMPOSE_PROFILES=''" in (home / ".env").read_text()
+
+
+def test_the_clients_are_set_up_also_when_the_servers_do_not_start(home, tmp_path, monkeypatch, capsys):
+    (tmp_path / ".codex").mkdir()
+    config = tmp_path / ".codex/config.toml"
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+
+    def start(*_):
+        raise setup.Failure("Docker cannot open a folder.")
+
+    monkeypatch.setattr(setup, "start", start)
+    code = str(home.parent / "code")
+    assert setup.main(["--home", str(home), "--projects", code, "--exports", code, "--documents", code]) == 1
+    errors = capsys.readouterr().err
+    assert "Docker cannot open a folder." in errors and "The clients are set up already." in errors
+    assert set(tomllib.loads(config.read_text())["mcp_servers"]) == {"spt-source", "spt-search"}
+    # Only the clients, without Docker and without a change of the servers.
+    config.unlink()
+    monkeypatch.setattr(setup.shutil, "which", lambda name: None)
+    before = {path.name: path.read_text() for path in (home / ".env", home / "token")}
+    assert setup.main(["--home", str(home), "--clients-only"]) == 0 and config.is_file()
+    assert {name: (home / name).read_text() for name in before} == before
+    assert setup.main(["--home", str(tmp_path / "none"), "--clients-only"]) == 1 and not (tmp_path / "none").exists()
+    assert "There is no setup in" in capsys.readouterr().err
+
+
+def test_servers_of_a_setup_with_another_home_are_used_and_get_no_second_token(home, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(setup, "start", lambda *_: None)
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    other = tmp_path / "other/.config/spt-mcp"
+    setup.configure(other, options(home))
+    token = (other / "token").read_text()
+    monkeypatch.setattr(setup.live, "folders", lambda: [other])
+    monkeypatch.setattr(setup.live, "used", lambda folder: folder.is_symlink())
+    usual = tmp_path / ".config/spt-mcp"
+    usual.mkdir(parents=True)
+    (usual / "token").write_text("of a setup that failed")
+    assert setup.main(["--projects", "/nowhere"]) == 1 and not usual.is_symlink()   # Nothing moves for a setup that cannot work.
+    capsys.readouterr()
+    assert setup.main([]) == 0
+    said = capsys.readouterr().out
+    assert f"Your servers run from {other}" in said
+    # From now on it is found where every command looks, and what was there stays aside.
+    assert (other / "token").read_text() == token and usual.resolve() == other
+    (aside,) = usual.parent.glob("spt-mcp.*")
+    assert (aside / "token").read_text() == "of a setup that failed"
+    assert setup.main([]) == 0 and "Your servers run from" not in capsys.readouterr().out
+    usual.unlink()
+    # Not the real ones with a HOME for a trial.
+    monkeypatch.setattr(setup.live, "account_home", lambda: tmp_path / "other")
+    assert setup.main([]) == 1 and "with --projects" in capsys.readouterr().err
+
+
+def test_the_settings_before_a_change_stay_as_a_copy(home):
+    setup.configure(home, options(home))
+    first = (home / ".env").read_text()
+    setup.configure(home, options(home))
+    assert not (home / ".env.before").exists()
+    setup.configure(home, options(home, search_port=9803))
+    assert (home / ".env.before").read_text() == first != (home / ".env").read_text()
+    assert (home / ".env.before").stat().st_mode & 0o777 == 0o600

@@ -26,7 +26,7 @@ Go from each entry point to every size, index, pointer, count and state that it 
 | Do all callers check this argument? | `function`: the callee |
 | Who else changes this length or state? | `name`: the field |
 
-It reads commits only, so read changes that are not committed yourself. `gaps` names what it could not follow. A condition with `bypassed` does not have to hold, one with `if` is only in some builds, and `sure: false` is a possible use. Do not drop a finding because of one of these. Without the server use `rg` for the callers, and look for the function in tables and macros too.
+The always-running server reads the files with changes that are not committed. A session for one commit does not: read those yourself. `gaps` names what it could not follow. A condition with `bypassed` does not have to hold, one with `if` is only in some builds, and `sure: false` is a possible use. Do not drop a finding because of one of these. Without the server use `rg` for the callers, and look for the function in tables and macros too.
 
 ## 3. What to look for
 

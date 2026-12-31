@@ -1,0 +1,64 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of repositories, from a Ghidra Server or a local project",
+  "type": "object",
+  "required": [
+    "source",
+    "rows"
+  ],
+  "properties": {
+    "source": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "server": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "repository": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "program_path": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "server",
+            "repository",
+            "program_path",
+            "revision"
+          ]
+        }
+      ]
+    },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "repository": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "repository"
+        ]
+      }
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

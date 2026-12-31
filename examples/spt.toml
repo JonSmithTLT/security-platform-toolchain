@@ -49,6 +49,10 @@
 # is reported (default: 1024). 0 is no limit
 # max-allocation-mb = 1024
 
+# How much of what the target prints for one input is kept, for each of its two outputs: the start
+# and the end (default: 20, at least 18). 0 keeps everything
+# max-output-mb = 20
+
 
 # --- Explaining one crash: qa-native triage-log ---
 [triage-log]
@@ -185,8 +189,8 @@
 # all, half or a number
 # cores = "half"
 
-# Maximum binary size in MiB (1-1024, default 128)
-# max-file-mib = 128
+# Maximum binary size in MiB, or 0 for no limit (default 0)
+# max-file-mib = 0
 
 # Write a checkpoint after this many items, 1-1000000 (default 100)
 # checkpoint-every = 100
@@ -196,3 +200,10 @@
 
 # Start a new part file after this many MiB, 1-4096 (default 64)
 # part-mib = 64
+
+# At the end, try the items that ran out of time once more, with five times the time limit
+# retry-slow = false
+
+# Leave out export.sqlite, the experimental SQLite file with all of the export, which is written
+# at the end
+# no-sqlite = false

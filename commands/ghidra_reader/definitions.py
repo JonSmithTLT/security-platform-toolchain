@@ -7,7 +7,7 @@ from posixpath import basename
 
 from . import saved, wire
 from .config import ReaderError, require
-from .responses import FIELD_PAGE, response
+from .responses import FIELD_PAGE, response, shorten
 
 
 TYPE_PAGE = 100
@@ -62,7 +62,7 @@ async def listing(client, source, previous, offset, limit, *, local=False):
     if previous is not None:
         require(previous[0] == total)
     end = offset + len(rows)
-    result = response("defined_data", rows, source=source, page={
+    result = response("defined_data", [shorten(row, "block", "label", "type") for row in rows], source=source, page={
         "offset": offset, "limit": limit, "returned": len(rows), "total": total,
         "next_offset": end if end < total else None,
     }, local=local)
@@ -300,12 +300,13 @@ async def layout(client, source, name, *, program_id, cache, cursor=None, nested
         position, _, check = cursor.partition(".")
         require(check == stamp, "CURSOR_STALE")
         start = int(position)
-        require(start < len(rows), "INVALID_ARGUMENT")
+        require(start < len(rows), "INVALID_ARGUMENTS")
     chosen = rows[start:start + FIELD_PAGE]
     if nested:
         # The budget counts upstream calls, so use the client below the splitter:
         # a cut nested reply is a failed lookup, not many smaller calls.
         chosen = await _nested(client.client, path, cache, program_id, chosen)
+    chosen = [shorten(row, "type") for row in chosen]
     page = None
     if cursor is not None or len(rows) > FIELD_PAGE:
         end = start + len(chosen)

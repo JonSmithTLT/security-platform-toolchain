@@ -272,7 +272,7 @@ def test_a_file_that_becomes_a_link_is_not_followed(project, tmp_path):
     (tmp_path / "secret").write_text("secret")
     (project / "link").symlink_to(tmp_path / "secret")
     with pytest.raises(OSError):
-        local_project._copy(project / "link", tmp_path / "copy", False)
+        local_project._copy(project / "link", tmp_path / "copy", False, None)
     assert not (tmp_path / "copy").exists()
 
 
@@ -558,9 +558,9 @@ def test_a_folder_is_listed_and_a_link_is_never_followed():
 
 def test_the_inputs_are_those_of_a_local_project():
     async def work(reader, upstream):
-        await failed(reader, "open_program", "INVALID_ARGUMENT", repository="r", program_path="/a", revision=1)
-        await failed(reader, "browse", "INVALID_ARGUMENT", repository="r", path="/")
-        await failed(reader, "browse", "INVALID_ARGUMENT")
+        await failed(reader, "open_program", "INVALID_ARGUMENTS", repository="r", program_path="/a", revision=1)
+        await failed(reader, "browse", "INVALID_ARGUMENTS", repository="r", path="/")
+        await failed(reader, "browse", "INVALID_ARGUMENTS")
         with pytest.raises(ReaderError, match="UNKNOWN_TOOL"):
             await reader.dispatch("repositories", {})
     session(work)
@@ -772,7 +772,6 @@ def test_a_research_answer_names_the_local_source(monkeypatch):
         assert [row["program_path"] for row in two["records"][0]["programs"]] == ["/a", "/d/main"]
         for result in (one, two):
             research.validate_result("find_sample", result, True)
-            assert responses._Validator(research.output_schema()).is_valid(result)
             with pytest.raises(ValueError):
                 research.validate_result("find_sample", result)
         upstream.tokens["/a"] = "b2"

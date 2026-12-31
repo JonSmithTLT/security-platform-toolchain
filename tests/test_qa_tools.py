@@ -5,7 +5,9 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import resource
+import shlex
 import shutil
 import signal
 import subprocess
@@ -14,6 +16,7 @@ import threading
 import time
 from pathlib import Path
 
+import jobs
 import pytest
 from jsonschema import Draft7Validator
 
@@ -21,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import crash_report  # noqa: E402
+import job_answers  # noqa: E402
 import qa_native  # noqa: E402
 import qa_protocol  # noqa: E402
 import qa_tools  # noqa: E402
@@ -674,7 +679,7 @@ def test_append_heartbeat_and_symlink_rejection(tmp_path):
     hb = tmp_path / "hb.jsonl"
     qa_tools.append_heartbeat(hb, {"state": "running", "exec_count": 10})
     qa_tools.append_heartbeat(hb, {"state": "completed", "exec_count": 20})
-    rows = [json.loads(line) for line in hb.read_text(encoding="utf-8").splitlines()]
+    rows = [json.loads(line) for line in hb.read_text().splitlines()]
     assert [r["state"] for r in rows] == ["running", "completed"]
 
     sym = tmp_path / "hb_link.jsonl"
@@ -759,10 +764,10 @@ def test_resume_requires_state_dir_and_rejects_mismatch(tmp_path):
 
 def test_doctor_advertises_lifecycle_capabilities(capsys):
     assert qa_native.main(["doctor"]) == 0
-    nat = json.loads(capsys.readouterr().out)
+    nat = jobs.told(capsys.readouterr().out)["data"]
     assert nat["lifecycle"] == {"graceful_sigterm": True, "state_resume": True, "heartbeat_jsonl": True}
     assert qa_protocol.main(["doctor"]) == 0
-    proto = json.loads(capsys.readouterr().out)
+    proto = jobs.told(capsys.readouterr().out)["data"]
     assert proto["lifecycle"] == {"graceful_sigterm": True, "state_resume": True, "heartbeat_jsonl": True}
 
 
@@ -1102,13 +1107,24 @@ def test_cancellation_keeps_crash_found(tmp_path):
     assert camp["stop_reason"] == "crash_found" and status == "success"
 
 
+def test_a_crash_without_a_report_is_a_gap_of_the_campaign(tmp_path):
+    """The engine saved an input and its log does not say why it crashed."""
+    target = _fake_libfuzzer(tmp_path, "U", extra='echo boom > "${prefix}crash-deadbeef"')
+    camp, _ = _fuzz_libfuzzer(tmp_path, "u1", target, findings=[])
+    assert camp["crash_count"] == 1 == camp["crashes_without_cause"]
+    assert [(gap["code"], gap["count"]) for gap in qa_tools.job_answers.fuzzing_gaps(camp)] == [("CRASHES_NOT_EXPLAINED", 1)]
+    # Without the list of findings nobody counted.
+    assert _fuzz_libfuzzer(tmp_path, "u2", target)[0]["crashes_without_cause"] is None
+    assert _fuzz_libfuzzer(tmp_path, "u3", _fake_libfuzzer(tmp_path, "N"))[0]["crashes_without_cause"] == 0
+
+
 def _protocol_error(tmp_path, monkeypatch, extra_args: list[str]) -> str:
     monkeypatch.setenv("JOB_ID", f"unit-proto-{len(list(tmp_path.iterdir()))}")
     art = tmp_path / f"art-{len(list(tmp_path.iterdir()))}"
     art.mkdir()
     rc = qa_protocol.main(["run", "--artifacts-dir", str(art), "--workspace", str(tmp_path), *extra_args])
     assert rc == 1
-    return json.loads((art / "job-report.json").read_text(encoding="utf-8")).get("error_code", "")
+    return jobs.report(art / "job-report.json").get("error_code", "")
 
 
 def test_protocol_resume_refuses_unrequested_reuse_and_mismatch(tmp_path, monkeypatch):
@@ -1273,7 +1289,7 @@ def test_afl_run_that_dies_early_is_reported_even_with_findings(tmp_path, monkey
     assert campaign["engine_seconds"] < 55 and campaign["exit_code"] == 0
     assert "stopped by itself" in (tmp_path / "j1.log").read_text(encoding="utf-8")
     assert "Ended early" in (out / "rep" / "fuzz-summary.md").read_text(encoding="utf-8")
-    last = json.loads(hb.read_text(encoding="utf-8").splitlines()[-1])
+    last = jobs.beats(hb)[-1]
     assert last["ended_early"] is True and last["state"] == "crash_found"
     Draft7Validator(_load_schema("fuzz-campaign.schema.json")).validate(campaign)
 
@@ -1495,7 +1511,7 @@ def test_failing_progress_callback_is_recorded_in_heartbeat_error(tmp_path, monk
 
 def test_qa_native_cli_doctor_and_host_triage(tmp_path, monkeypatch, capsys):
     assert qa_native.main(["doctor"]) == 0
-    doc = json.loads(capsys.readouterr().out)
+    doc = jobs.told(capsys.readouterr().out)["data"]
     assert doc["engines"]["honggfuzz"]["status"] == "deferred"
 
     ws = tmp_path / "ws"
@@ -1508,8 +1524,8 @@ def test_qa_native_cli_doctor_and_host_triage(tmp_path, monkeypatch, capsys):
         ["triage-log", "--log", "sample.log", "--workspace", str(ws), "--artifacts-dir", str(out)]
     )
     assert rc == 0
-    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
-    Draft7Validator(_load_schema("job-report.schema.json")).validate(report)
+    report = jobs.report(out / "job-report.json")
+    assert report["triage"]["parse_status"] == "parsed" and report["job_id"] == "unit-host-triage"
     assert (out / "manifest.json").is_file()
 
 
@@ -1518,7 +1534,7 @@ def test_qa_native_cli_finds_gdb_off_path_and_can_skip_it(tmp_path, monkeypatch,
     monkeypatch.setattr(qa_tools, "GDB_CANDIDATES", (gdb,))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     assert qa_native.main(["doctor"]) == 0
-    doc = json.loads(capsys.readouterr().out)
+    doc = jobs.told(capsys.readouterr().out)["data"]
     assert (doc["tools"]["gdb"], doc["gdb_version"]) == (str(gdb), "GNU gdb (Fake) 17.2")
 
     ws = tmp_path / "ws"
@@ -1682,7 +1698,7 @@ def test_target_arguments_reach_the_engine_and_the_state(tmp_path, monkeypatch):
 
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    _exe(bindir / "afl-fuzz", FAKE_AFL_RESUME.replace("exit 0\n", f'printf "%s\\n" "$@" > "{seen}"\nexit 0\n'))
+    _exe(bindir / "afl-fuzz", FAKE_AFL_RESUME.replace("exit 0\n", f'printf "%s\\n" "$@" > "{seen}-afl"\nexit 0\n'))
     monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
     out = tmp_path / "afl"
     with (tmp_path / "afl.log").open("w", encoding="utf-8") as log_stream:
@@ -1692,7 +1708,10 @@ def test_target_arguments_reach_the_engine_and_the_state(tmp_path, monkeypatch):
             normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log_stream,
             target_args=["decode", "--in=@@"],
         )
-    assert seen.read_text(encoding="utf-8").splitlines()[-4:] == ["--", str(target), "decode", "--in=@@"]
+    assert Path(f"{seen}-afl").read_text(encoding="utf-8").splitlines()[-4:] == ["--", str(target), "decode", "--in=@@"]
+    # SPT ran the crash once more on the target, with the same arguments.
+    first, second = seen.read_text(encoding="utf-8").splitlines()
+    assert first == "decode" and second.startswith("--in=/") and "@@" not in second
     (command,) = camp["replay_commands"]
     assert command.startswith("target-G decode --in=crash-1-id_000000")
 
@@ -1846,7 +1865,7 @@ def test_a_build_that_crashes_on_every_old_input_is_reported(tmp_path, monkeypat
     out.mkdir()
     assert qa_native.main(["fuzz", "--engine", "libfuzzer", "--target", str(target), "--from-campaign", str(earlier),
                            "--workspace", str(tmp_path), "--artifacts-dir", str(out)]) == 1
-    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    report = jobs.report(out / "job-report.json")
     assert report["error_code"] == "EMPTY_CORPUS" and "2 crash this target" in report["message"]
     result = json.loads((out / "results/fuzzing/tool-result.json").read_text(encoding="utf-8"))
     assert [item["rule_id"] for item in result["findings"]] == ["campaign-input-crash"] * 2
@@ -1864,13 +1883,13 @@ def test_a_stop_during_the_seed_check_is_a_clean_end(tmp_path, monkeypatch):
     assert qa_native.main(["fuzz", "--engine", "libfuzzer", "--target", str(target), "--from-campaign", str(earlier),
                            "--heartbeat-file", str(beats), "--workspace", str(tmp_path),
                            "--artifacts-dir", str(out)]) == 0
-    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    report = jobs.report(out / "job-report.json")
     assert (report["status"], report["cancelled"], report["stop_reason"]) == ("success", True, "cancelled")
     camp = json.loads((out / "results/fuzzing/normalized/fuzz-campaign.json").read_text(encoding="utf-8"))
     assert camp == report["campaign"] and camp["exec_count"] == 0 and "did not start" in camp["limitations"][0]
     schema = json.loads((ROOT / "schemas/fuzz-campaign.schema.json").read_text(encoding="utf-8"))
     Draft7Validator(schema).validate(camp)
-    assert json.loads(beats.read_text(encoding="utf-8").splitlines()[-1])["state"] == "cancelled"
+    assert jobs.beats(beats)[-1]["state"] == "cancelled"
     assert (out / "manifest.json").is_file()
 
 
@@ -2037,6 +2056,152 @@ def test_a_log_that_grows_too_large_keeps_its_end(tmp_path, monkeypatch):
     qa_tools.trim_log(tmp_path / "none", 1)
 
 
+def _replay(tmp_path, code: str, names=("one",), **options):
+    target, cases = tmp_path / "target", tmp_path / "cases"
+    _exe(target, "#!/bin/bash\n" + code)
+    cases.mkdir()
+    for name in names:
+        (cases / name).write_bytes(b"x")
+    with (tmp_path / "log").open("w", encoding="utf-8") as log_stream:
+        return qa_tools.replay_cases(
+            target, cases, raw_dir=tmp_path / "raw", evidence_dir=tmp_path / "ev", normalized_dir=tmp_path / "norm",
+            report_dir=tmp_path / "rep", log_stream=log_stream, **options)
+
+
+def test_a_replay_keeps_the_start_and_the_end_of_a_long_output(tmp_path):
+    code = ("[[ $1 == *quiet ]] && { echo few words; exit 0; }\n"
+            "echo first; head -c 30M /dev/zero | tr '\\0' a; echo; echo last\necho short >&2\n")
+    result, status = _replay(tmp_path, code, ("loud", "quiet"))
+    loud, quiet = result["results"]
+    log = tmp_path / "raw/case-0001.stdout.log"
+    written = 30 * 2**20 + len("first\n\nlast\n")
+    assert loud["output_cut"] == [{"file": "raw/case-0001.stdout.log", "size_bytes": written, "kept_bytes": log.stat().st_size}]
+    text = log.read_bytes()
+    assert text.startswith(b"first\naaa") and text.endswith(b"a\nlast\n")
+    left_out = int(re.search(rb"\n\[SPT left out (\d+) bytes here\. --max-output-mb says how much is kept\]\n", text)[1])
+    assert written - left_out == 20 * 2**20 and len(text) < 20 * 2**20 + 200
+    # What fits stays as it was written.
+    assert (tmp_path / "raw/case-0001.stderr.log").read_text() == "short\n" and quiet["output_cut"] == []
+    assert (result["output_cut_count"], result["max_output_mb"], status) == (1, 20, "success")
+    assert "- Output shortened: of 1 input, only the start and the end are kept" in (tmp_path / "rep/replay-summary.md").read_text()
+    assert [(one["code"], one["count"]) for one in job_answers.replay_gaps(result)] == [("OUTPUT_SHORTENED", 1)]
+
+
+def test_a_replay_can_keep_everything(tmp_path):
+    result, _ = _replay(tmp_path, "head -c 30M /dev/zero\n", max_output_mb=0)
+    assert (tmp_path / "raw/case-0001.stdout.log").stat().st_size == 30 * 2**20
+    assert result["output_cut_count"] == 0 and result["max_output_mb"] is None and not job_answers.replay_gaps(result)
+
+
+@pytest.mark.parametrize("limit", [-1, 1, 17])
+def test_a_limit_that_would_lose_a_crash_report_is_refused(tmp_path, limit):
+    with pytest.raises(qa_tools.QAToolError, match="at least 18") as caught:
+        _replay(tmp_path, "exit 0\n", max_output_mb=limit)
+    assert caught.value.code == "BAD_MAX_OUTPUT"
+
+
+REPORT = Path(__file__).parent / "fixtures/crash-logs/logs/gcc-pie.txt"
+
+
+@pytest.mark.parametrize("before, after, limit", [
+    (40 * 2**20, 0, 20),
+    # At the least limit too: a report that ends just before the part that is left out, while the program goes on printing.
+    (int(15.9 * 2**20), 60 * 2**20, 18),
+])
+def test_a_crash_after_a_long_output_is_still_named(tmp_path, before, after, limit):
+    result, _ = _replay(tmp_path, f"head -c {before} /dev/zero | tr '\\0' a >&2; echo >&2; cat {shlex.quote(str(REPORT))} >&2\n"
+                                  f"head -c {after} /dev/zero | tr '\\0' b >&2; sleep 1.5; kill -ABRT $$\n", max_output_mb=limit)
+    (one,) = result["results"]
+    assert one["status"] == "still_repro" and one["crash_key"]["kind"] == "bad-access" and one["output_cut"]
+    again = crash_report.read_report(tmp_path / "raw/case-0001.stderr.log")
+    assert again["crash_key"] == one["crash_key"]
+
+
+def test_the_output_of_a_control_is_cut_too(tmp_path):
+    good = tmp_path / "good/one"
+    good.parent.mkdir()
+    good.write_bytes(b"x")
+    code = f"[[ $1 == {good} ]] && head -c 30M /dev/zero\nexit $STATUS\n"
+    result, _ = _replay(tmp_path, code.replace("$STATUS", "0"), control_path=good)
+    # The case has the same name, but printed nothing.
+    assert result["results"][0]["output_cut"] == [] and result["output_cut_count"] == 1
+    assert [log["file"] for log in result["control_output_cut"]] == ["raw/control.stdout.log"]
+    again = tmp_path / "again"
+    again.mkdir()
+    with pytest.raises(qa_tools.QAToolError) as caught:
+        _replay(again, code.replace("$STATUS", "3"), control_path=good)
+    assert caught.value.code == "CONTROL_FAILED" and b"[SPT left out" in (again / "raw/control.stdout.log").read_bytes()
+
+
+def test_a_process_that_is_left_over_goes_on_at_the_end_of_the_cut_file(tmp_path):
+    _replay(tmp_path, "head -c 30M /dev/zero | tr '\\0' a\n(sleep 1; echo late) &\n")
+    time.sleep(1.5)
+    text = (tmp_path / "raw/case-0001.stdout.log").read_bytes()
+    assert text.endswith(b"alate\n") and b"\0" not in text and len(text) < 21 * 2**20
+
+
+def test_the_middle_of_a_growing_output_takes_no_space(tmp_path):
+    log = tmp_path / "log"
+    with log.open("wb") as writer:
+        writer.write(b"first" + b"a" * 8_000_000 + b"last")
+        writer.flush()
+        os.fsync(writer.fileno())
+        used = log.stat().st_blocks
+        qa_tools.free_middle(log, 1_000_000)
+        if log.stat().st_blocks == used:
+            pytest.skip("this file system can't free a part of a file")
+        writer.write(b"later")
+    text = log.read_bytes()
+    assert log.stat().st_blocks * 512 < 1_100_000 and len(text) == 8_000_014
+    assert text.startswith(b"first" + b"a" * 800_000) and text.endswith(b"a" * 100_000 + b"lastlater")
+    assert qa_tools.cut_output(log, 1_000_000) == 8_000_014 and b"\0" not in log.read_bytes()
+    qa_tools.free_middle(tmp_path / "none", 1)
+
+
+def afl_status(number: int, second: int) -> bytes:
+    """A status line as AFL++ prints it, with its colors."""
+    days, minutes = second // 86400, second // 60
+    return (b"\x1b[1;94m[*] \x1b[0mFuzzing test case #%d (9 total, \x1b[0;31m2 crashes saved\x1b[0m, state: in progress, mode=explore, "
+            b"map=5, ascii=0, run_time=%d:%02d:%02d:%02d, cvg=1.00%%)...\x1b[0m\n"
+            % (number, days, minutes // 60 % 24, minutes % 60, second % 60))
+
+
+def test_an_afl_log_keeps_one_status_line_a_minute_and_all_others(tmp_path):
+    log = tmp_path / "afl.log"
+    begin, cycle, warning = b"[+] Loaded a total of 8 seeds.\n", b"[*] Entering queue cycle 2\n", b"[!] WARNING: a slow input\n"
+    head = qa_tools.AFL_LOG_THINNED + b"\n"
+    with log.open("ab", buffering=0) as writer:
+        writer.write(begin + afl_status(1, 0) + afl_status(2, 5))
+        qa_tools.thin_afl_log(log)  # the first of the minute and the last one of all
+        assert log.read_bytes() == begin + afl_status(1, 0) + afl_status(2, 5)
+        # Other lines stay where they are, also between lines that go.
+        writer.write(cycle + afl_status(3, 59) + warning + afl_status(4, 60) + afl_status(5, 61) + afl_status(6, 62) + b"[*] Fuz")
+        qa_tools.thin_afl_log(log)
+        kept = head + begin + afl_status(1, 0) + cycle + warning + afl_status(4, 60) + afl_status(6, 62)
+        assert log.read_bytes() == kept + b"[*] Fuz"
+        # AFL++ goes on in the same file, and a day later the same minute of the hour is another one.
+        writer.write(b"zing on\n" + afl_status(7, 63) + afl_status(8, 86460))
+        qa_tools.thin_afl_log(log)
+    after = log.read_bytes()
+    assert after == kept.replace(afl_status(6, 62), b"") + b"[*] Fuzzing on\n" + afl_status(8, 86460)
+    qa_tools.thin_afl_log(log)
+    assert log.read_bytes() == after and qa_tools.afl_started_fuzzing(log) and not qa_tools.log_was_trimmed(log)
+    qa_tools.thin_afl_log(tmp_path / "none")
+
+
+def test_an_afl_log_keeps_what_the_target_printed_and_how_each_start_ended(tmp_path):
+    log = tmp_path / "afl.log"
+    import fuzz_cores
+
+    again = f"{fuzz_cores.AGAIN}\n".encode()
+    # With AFL_DEBUG_CHILD the target's output is in the log, and can end without a new line.
+    mixed = afl_status(1, 1) + b"n=5" + afl_status(2, 2) + b"n=6" + afl_status(3, 3)
+    log.write_bytes(mixed + afl_status(4, 4) + afl_status(5, 5) + again + afl_status(6, 6) + afl_status(7, 7) + afl_status(8, 8))
+    qa_tools.thin_afl_log(log)
+    assert log.read_bytes() == (
+        qa_tools.AFL_LOG_THINNED + b"\n" + mixed + afl_status(5, 5) + again + afl_status(6, 6) + afl_status(8, 8))
+
+
 def test_a_stopped_minimise_ends(tmp_path, monkeypatch):
     target, cmin = tmp_path / "target", tmp_path / "afl-cmin"
     _exe(target, "#!/bin/bash\nexit 0\n")
@@ -2102,7 +2267,7 @@ def test_a_fault_in_the_findings_of_a_failed_job_keeps_its_report(tmp_path, monk
     out.mkdir()
     assert qa_native.main(["fuzz", "--engine", "libfuzzer", "--target", str(target), "--from-campaign", str(earlier),
                            "--workspace", str(tmp_path), "--artifacts-dir", str(out)]) == 1
-    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    report = jobs.report(out / "job-report.json")
     assert report["error_code"] == "EMPTY_CORPUS" and "findings could not be written" in report["message"]
 
 
@@ -2155,11 +2320,11 @@ def test_the_last_heartbeat_is_written_after_a_failure(tmp_path, monkeypatch):
     full.append(True)
     beats.emit(state="running", exec_count=2)
     beats.emit(state="running", exec_count=3)
-    assert json.loads(latest.read_text())["exec_count"] == 1
+    assert json.loads(latest.read_text())["data"]["exec_count"] == 1
     full.clear()
     beats.emit(state="completed", exec_count=4)
     beat = json.loads(latest.read_text())
-    assert beat["exec_count"] == 4 and beat["finished"] is True
+    assert beat["data"]["exec_count"] == 4 and beat["status"] == "ok"
     assert log.getvalue().count("could not be written") == 1 and log.getvalue().count("written again") == 1
 
 
@@ -2204,10 +2369,10 @@ import sys; from pathlib import Path
 sys.path.insert(0, sys.argv[1]); import qa_tools
 qa_tools.take_screen()
 for number in range(200): qa_tools.say(f"line {number}")
-qa_tools.print_result({"status": "success", "long": "x" * 40000}, Path("/none"), "")
+qa_tools.print_result({"job_id": "a", "tool": "fuzzing", "stage": "fuzz", "timestamp": "", "exit_code": 0, "status": "success", "long": "x" * 40000}, Path("/none"), "")
 """
     for _ in range(5):
         run = subprocess.run([sys.executable, "-c", script, str(ROOT / "commands")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              timeout=60, check=True)
         lines = run.stdout.splitlines()
-        assert lines[:-1] == [f"line {number}" for number in range(200)] and json.loads(lines[-1])["status"] == "success"
+        assert lines[:-1] == [f"line {number}" for number in range(200)] and json.loads(lines[-1])["status"] == "ok"

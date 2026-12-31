@@ -24,11 +24,15 @@ on:
       - requirements/py312/**
       - schemas/**
       - scripts/check_smoke_job.py
+      - commands/answer.py
+      - commands/job_answers.py
+      - commands/index_owner.py
       - commands/mcp_http.py
       - commands/server_state.py
       - commands/ghidra_reader/eh_frame.py
       - commands/ghidra_reader/elf_symbols.py
       - commands/ghidra_reader/export_check.py
+      - commands/ghidra_reader/export_source.py
       - commands/ghidra_reader/trust.py
       - commands/program_search.py
       - commands/search_*.py

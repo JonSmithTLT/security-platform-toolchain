@@ -1,0 +1,247 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of a text search in a repository",
+  "type": "object",
+  "required": [
+    "source",
+    "mode",
+    "query",
+    "path",
+    "records",
+    "total",
+    "coverage"
+  ],
+  "properties": {
+    "source": {
+      "type": "object",
+      "required": [
+        "repository",
+        "commit"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string",
+          "description": "The branch or tag that was read"
+        },
+        "uncommitted": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many files differ from the commit that is checked out. commit is then a frozen copy of the files, and no commit of the project"
+        },
+        "on": {
+          "type": "string",
+          "description": "The commit that is checked out, for uncommitted files"
+        },
+        "left_out": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Files that are not in the frozen copy"
+        },
+        "left_out_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edits_not_read": {
+          "type": "string",
+          "description": "Why uncommitted edits are not in the answer"
+        },
+        "secrets_left_out": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "New files that may hold a password or a key"
+        }
+      }
+    },
+    "mode": {
+      "type": "string"
+    },
+    "query": {
+      "type": [
+        "string",
+        "array"
+      ]
+    },
+    "path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ignore_case": {
+      "type": "boolean"
+    },
+    "word": {
+      "type": "boolean"
+    },
+    "start": {
+      "type": "string"
+    },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "repository",
+          "commit",
+          "path",
+          "blob",
+          "line",
+          "text"
+        ],
+        "properties": {
+          "repository": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "blob": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "text": {
+            "type": "string"
+          },
+          "submodule": {
+            "type": "object",
+            "required": [
+              "path",
+              "commit"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "commit": {
+                "type": "string"
+              }
+            }
+          },
+          "matched": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only for a list of queries: those on this line"
+          },
+          "cut": {
+            "const": true
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The size of the whole line, if text has only its start"
+          }
+        }
+      }
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "All lines that match in what was searched"
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "entries",
+        "searched",
+        "bytes",
+        "skipped",
+        "complete",
+        "graph"
+      ],
+      "properties": {
+        "entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "searched": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "graph": {
+          "type": "string"
+        },
+        "submodules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "commit",
+              "searched"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "commit": {
+                "type": "string"
+              },
+              "searched": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "too_large": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "links_elsewhere": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "not_reached": {
+          "type": "object",
+          "required": [
+            "files",
+            "start"
+          ],
+          "properties": {
+            "files": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "start": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

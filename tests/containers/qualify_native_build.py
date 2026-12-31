@@ -8,12 +8,16 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
 import urllib.request
 import uuid
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import jobs as job_files  # noqa: E402  (checks each report and heartbeat against the promised form)
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
@@ -118,7 +122,8 @@ def check_users(runner):
     """Build in the mounted project as two users, with and without the hardened flags."""
     for label, user in (("ci-user", CI_USER), ("developer", DEVELOPER)):
         if runner.engine == "docker":
-            known = runner.container(None, [*runner.identity(user), "--entrypoint", "getent"], "passwd", str(user[0]))
+            # For its own ID, the user would get the name that SPT makes up.
+            known = runner.container(None, ["--user", "0:0", "--entrypoint", "getent"], "passwd", str(user[0]))
             require(known.returncode == 2, f"the image knows uid {user[0]}, choose another")
         for mode, flags in (("hardened", HARDENED), ("plain", ())):
             print(f"Checking {label}-{mode}", flush=True)
@@ -261,19 +266,20 @@ def check_build_preset(runner):
         run = runner.container(None, [*runner.identity(runner.me), *HARDENED, "-v", f"{project}:/workspace:ro,Z",
                                       "-v", f"{output}:/artifacts:Z", "-e", f"JOB_ID=preset-{number}"], *arguments)
         require_success(run, f"preset runner with {arguments}")
-        report = json.loads((output / "job-report.json").read_bytes())
+        report = job_files.report(output / "job-report.json")
         require(report["metadata"]["configure_preset"] == "build" and report["tests"]["passed"] == 2, "wrong report")
     run = runner.container(project, runner.identity(runner.me), "build", "true")
     require(run.returncode == 2 and "build -- ./build.sh" in run.stderr, f"missing --: {run.stderr}")
 
 
 def check_user_names(runner):
-    """Tools that ask for the account of an unknown ID need an entry in a read-only /etc/passwd."""
+    """An unknown ID has a name that SPT makes up, unless a read-only /etc/passwd has one."""
     if runner.engine == "podman":
         return  # Podman adds the entry itself.
     print("Checking user names", flush=True)
     project = runner.project("names", DEVELOPER)
-    require(runner.build(project, DEVELOPER, "whoami", flags=HARDENED).returncode == 1, "whoami knows the user")
+    run = runner.build(project, DEVELOPER, "whoami", flags=HARDENED)
+    require(run.stdout.strip() == f"uid{DEVELOPER[0]}", f"whoami says {run.stdout or run.stderr}")
     accounts = runner.container(None, ["--entrypoint", "cat"], "/etc/passwd").stdout
     passwd = runner.work / "passwd"
     passwd.write_text(accounts + "dev:x:{}:{}::/tmp/spt:/bin/bash\n".format(*DEVELOPER))
@@ -387,6 +393,7 @@ def use_project_image(runner, image):
 
 FUZZ_BUILD = r"""
 set -euo pipefail
+[[ $(whoami) == "uid$(id -u)" && $(id -gn) == "gid$(id -g)" ]]
 printf 'int half(int x) { return x > 7 ? x / 2 : x; }\n' > half.c
 printf 'int half(int x);\nint main(int c, char **v) { return half(c); }\n' > main.c
 gcc -c half.c && ar rc libhalf.a half.o
@@ -407,7 +414,8 @@ def check_fuzz_build(runner, image=None):
     project = runner.project(f"fuzz-{uuid.uuid4().hex[:8]}", DEVELOPER)
     run = runner.build(project, DEVELOPER, "bash", "-c", FUZZ_BUILD, flags=HARDENED, image=image)
     require_success(run, "the fuzz build")
-    require(run.stdout.count("instrumentation afl") == 2 and run.stderr.count("warning: libhalf.a") == 2,
+    require(run.stdout.count("instrumentation afl") == 2 and run.stderr.count("warning: libhalf.a") == 2
+            and run.stderr.count("the fuzzer can see almost no code in the program") == 2,  # main() has no branch, and the rest is in the library
             f"fuzz build: {run.stdout}{run.stderr}")
     require_owner(project, runner.owner(DEVELOPER))
 
@@ -472,7 +480,7 @@ def check_make_project(runner):
             done = runner.container(None, [*runner.identity(DEVELOPER), *HARDENED, "-v", f"{project}:/workspace:ro,Z",
                                            "-v", f"{output}:/artifacts:Z", "-e", f"JOB_ID=plain-{job}"], job)
             require_success(done, f"{job} after the plain build")
-            reports[job] = json.loads(done.stdout.splitlines()[-1])
+            reports[job] = job_files.report(done.stdout.splitlines()[-1])
         require(reports["analyze-source"]["analysis"]["clang_tidy"] == "ran", "clang-tidy did not run")
         coverage = reports["collect-coverage"]["coverage"]
         done = runner.container(None, [*runner.identity(DEVELOPER), *HARDENED, "-v", f"{project}:/mnt:Z", "-w", "/mnt",
@@ -484,7 +492,7 @@ def check_make_project(runner):
             results = runner.project(f"plain-{name}-moved-{job}", DEVELOPER)
             done = runner.container(None, [*runner.identity(DEVELOPER), *HARDENED, "-v", f"{project}:/workspace:ro,Z",
                                            "-v", f"{results}:/artifacts:Z", "-e", f"JOB_ID=moved-{job}"], job)
-            report = json.loads(done.stdout.splitlines()[-1])
+            report = job_files.report(done.stdout.splitlines()[-1])
             if job == "collect-coverage" and name == "gcc8":  # GCC 8.5 does not record where it ran.
                 require(done.returncode == 0 and report["coverage"] == coverage, "a moved project has other coverage")
             else:
@@ -496,13 +504,23 @@ def check_make_project(runner):
 
 PREPARE_REPOSITORY = r"""
 set -euo pipefail
-dnf -y -q install dnf-plugins-core createrepo_c
+dnf -y -q install dnf-plugins-core createrepo_c rpm-sign
 cd "$1"
 shift
 dnf -q --enablerepo=powertools download "$@"
-createrepo_c -q .
-# clang and llvm come from a module. Without its metadata dnf refuses them, as it would from a mirror that lacks it.
-modifyrepo_c --mdtype=modules /var/cache/dnf/appstream-*/repodata/*-modules.yaml.* repodata
+index() {
+    createrepo_c -q --excludes 'unsigned/*' .
+    # clang and llvm come from a module. Without its metadata dnf refuses them, as it would from a mirror that lacks it.
+    modifyrepo_c --mdtype=modules /var/cache/dnf/appstream-*/repodata/*-modules.yaml.* repodata
+}
+index
+# The same repository again, with one package that has lost its signature.
+mkdir unsigned
+ln -- *.rpm unsigned/
+cd unsigned
+cp --remove-destination ../cppcheck-*.rpm .
+rpm --delsign cppcheck-*.rpm
+index
 """
 
 
@@ -575,7 +593,6 @@ def check_offline_rebuild(runner):
                              "install", "--downloadonly", f"--downloaddir={packages}", "git-core",
                              "gcc-plugin-devel", "gcc-toolset-16-gcc-plugin-devel", "make")
     require_success(added, "downloading the additional packages")
-    subprocess.run([runner.engine, "pull", "--quiet", base], check=True, stdout=subprocess.DEVNULL, timeout=600)
     made = runner.container(packages, [*root, "--entrypoint", "bash"], "-c", PREPARE_REPOSITORY, "prepare",
                             str(packages), *wanted, image=base, timeout=1200)
     require_success(made, "preparing the local repository")
@@ -600,7 +617,7 @@ def check_offline_rebuild(runner):
     offline = f"localhost/spt-native-offline:{token}"
     project, local_base = f"{offline}-project", f"{offline}-base"
     context = runner.project("offline-context", runner.me, EXAMPLES / "native-project-image")
-    recipe = ("--file", str(dockerfile), "--build-arg", f"ROCKY_IMAGE={local_base}",
+    recipe = ("--file", str(dockerfile), "--build-arg", f"COMPILERS_IMAGE={local_base}",
               "--build-context", f"aflpp-source={source}")
     try:
         # The base under another name, as a copy from a local registry would have.
@@ -608,7 +625,6 @@ def check_offline_rebuild(runner):
         print("Rebuilding the image without network access", flush=True)
         built = offline_build(runner, *recipe, "--build-context", f"site-repos={site}", "--tag", offline, str(ROOT))
         require(built.returncode == 0, f"offline image\n{built.stdout[-3000:]}")
-        require("Importing GPG key 0x6D745A60" in built.stdout, "dnf did not check the Rocky signatures")
         rebuilt = image_text(runner, offline, "/opt/spt/native-rpms.txt").splitlines()
         require(rebuilt == listed, f"the packages differ: {set(rebuilt) ^ set(listed)}")
         repos = image_text(runner, offline, "/opt/spt/native-repos.txt")
@@ -647,13 +663,23 @@ def check_offline_rebuild(runner):
         failed = offline_build(runner, *options, str(context), network=True)
         require(failed.returncode != 0 and "Unable to find a match: glibc-static" in failed.stdout,
                 f"the project image did not stop at a missing package\n{failed.stdout[-3000:]}")
-        missing = runner.project("site-without-valgrind", runner.me)
+        missing = runner.project("site-without-cppcheck", runner.me)
         shutil.copytree(packages, missing / folder, copy_function=os.link)
         (missing / "offline.repo").write_text((site / "offline.repo").read_text().replace(
-            "gpgcheck=0\n", "gpgcheck=0\nexcludepkgs=valgrind\n", 1))
+            "gpgcheck=0\n", "gpgcheck=0\nexcludepkgs=cppcheck\n", 1))
         failed = offline_build(runner, *recipe, "--build-context", f"site-repos={missing}", str(ROOT), network=True)
-        require(failed.returncode != 0 and "Unable to find a match: valgrind" in failed.stdout,
+        require(failed.returncode != 0 and "Unable to find a match: cppcheck" in failed.stdout,
                 f"the image did not stop at a missing package\n{failed.stdout[-3000:]}")
+
+        # The repository file says gpgcheck=0, and Rocky's key is already in the base. Only a package without a
+        # signature shows that dnf looks.
+        print("Checking that a package without a signature stops the build", flush=True)
+        unsigned = runner.project("site-unsigned", runner.me)
+        shutil.copytree(packages / "unsigned", unsigned / folder, copy_function=os.link)
+        shutil.copyfile(site / "offline.repo", unsigned / "offline.repo")
+        failed = offline_build(runner, *recipe, "--build-context", f"site-repos={unsigned}", str(ROOT))
+        require(failed.returncode != 0 and re.search(r"Package cppcheck-\S+ is not signed", failed.stdout),
+                f"the image took a package without a signature\n{failed.stdout[-3000:]}")
     finally:
         for name in (offline, project, local_base):
             subprocess.run([runner.engine, "image", "rm", *(["--no-prune"] if runner.engine == "docker" else []),

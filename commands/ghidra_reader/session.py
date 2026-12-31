@@ -13,7 +13,7 @@ from .responses import response
 
 
 # Input or handle errors. Nothing upstream changed, so the session goes on.
-_SOFT = {"INVALID_ARGUMENT", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM",
+_SOFT = {"INVALID_ARGUMENTS", "DUPLICATE_NAME", "PROGRAM_LIMIT", "UNKNOWN_PROGRAM",
          "OTHER_REPOSITORY", "REPOSITORY_NOT_FOUND", "PATH_NOT_FOUND", "NOT_A_PROGRAM", "SESSION_ENDED"}
 # Errors in one answered reply. The session goes on if a recheck of every
 # open program passes afterwards.
@@ -184,7 +184,9 @@ class Reader:
         require(all(basename(p["program_path"]).casefold() != basename(path).casefold()
                     for p in self.opened.values()), "DUPLICATE_NAME")
         require(len(self.opened) < self.limit, "PROGRAM_LIMIT")
-        await place.find(self.client, selection)
+        # A program of a local project has none.
+        if (revision := await place.find(self.client, selection)) is not None:
+            selection["revision"] = revision
         if place.project is None:
             with self._changing():
                 await place.open_project(self.client, selection)
@@ -326,17 +328,17 @@ class Reader:
         return response("close_program", [{"program_id": program_id}])
 
     async def available(self, selection):
-        """Check that this revision can be opened, before other programs make room for it."""
+        """Check that this program can be opened, before other programs make room for it. Say which revision of it that is."""
         try:
             with diagnostics.validating():
-                await self.place.find(self.client, selection)
+                revision = await self.place.find(self.client, selection)
         except Exception as exc:
             code, reason, _ = _classify(exc)
             # A file that is no program is an answer too. Nothing was opened.
             if code not in _SOFT and code != "PROGRAM_MISMATCH" and not self._answered(exc):
                 self.stopped = True
             return response("open_program", error=code, reason=reason, session="ended" if self.stopped else "open")
-        return {"status": "ok"}
+        return {"status": "ok", "revision": revision}
 
     async def alive(self):
         """True if the Ghidra Server still answers, and the open project too."""

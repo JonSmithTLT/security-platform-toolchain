@@ -1,8 +1,7 @@
 # Known Limitations
 
 What SPT on `main` can't do, or does differently than you may expect. What isn't
-built yet is in [Future Work](FUTURE_WORK.md). The known faults of 1.0, and ways around
-them, are in its [known issues](docs/releases/v1.0.0.md#known-issues).
+built yet is in [Future Work](FUTURE_WORK.md).
 
 ## Version Pinning
 
@@ -26,6 +25,14 @@ them, are in its [known issues](docs/releases/v1.0.0.md#known-issues).
   FFmpeg and PostgreSQL need 13 GB together. With the usual 8 GB they take turns of about 10 minutes, and each is
   read again for its turn:
   [how large a project can be](docs/tasks/source-trace.md#how-large-a-project-can-be).
+- `list_changes` finds the callers of a changed function by its name. Calls through a pointer are missing, and a function
+  with the same name elsewhere counts too. A trace of a branch or of uncommitted work reads the whole project again.
+- Each checkout of a project takes the full space in the search index, also if another one has the same files. That is
+  so for each `git worktree` in the projects folder too. Branches that you only name with `commit` share the files.
+- If your projects are on a slow network drive, about 2 ms or more for each request, a search or trace can answer
+  without your uncommitted edits. The answer says so with `EDITS_NOT_READ`. A copy on a local disk has them.
+- On a branch that is far from the checked-out one, `search` can give the hits in a slightly different order than an index
+  of that branch alone, so one can fall just behind the first 20. It is on the next page.
 - There is no tracing for other languages, C++ included. Search names with the `search_source` agent tool, follow a
   function with `git log -L`, and compare two commits with the `diff` command
   of the [`source-diff`](docs/tasks/file-diff.md) file job.
@@ -36,6 +43,11 @@ them, are in its [known issues](docs/releases/v1.0.0.md#known-issues).
   source of other languages.
 - No image has Semgrep, YARA, CodeQL or angr. v0.1.2 did, and
   [nothing replaces them](MIGRATING-1.0.md#semgrep-yara-codeql-and-angr).
+
+## Scans
+
+- A new scan removes the results of the last one from its result folder, and doesn't say so first. Give each scan a
+  folder of its own.
 
 ## Test coverage
 
@@ -51,15 +63,27 @@ them, are in its [known issues](docs/releases/v1.0.0.md#known-issues).
 
 ## Ghidra
 
-- In a Ghidra export of a program that the linker of Rocky 8 made, a function's
-  `memory.addresses` leaves out the texts and constants that the function passes on.
-  Its `strings`, the references of each text and the search have them.
 - `field_accesses` can still name a function that does not write the field. For
   "who writes this field?", [an export is the better source](docs/tasks/ghidra-globals.md#who-uses-a-field-field_accesses).
+  This is for fields of globals. For a structure that comes in as a parameter, neither
+  has all functions. Search the C of the export for the name of the field too.
+- In a large program, `field_accesses` can stop its search for the functions that use
+  a type. The limit is 20 seconds and can't be changed. The answer then has the gap
+  `TIMED_OUT`. Search the C of an export for the name of the field instead.
+- In an export, a function that is only one jump to another function can have the
+  reads and writes of that function as its own, without `possible`. It also lists
+  no callee.
+  The live tools `calls` and `references` show the jump.
 - Ghidra sometimes names a function `lexical_block_0`, when the compiler split it
   into parts. `find_function` then does not find its real name. Look it up by its
   address, for example from `nm`, with `at_address` or `read_function`. The comment
   in the answer of `read_function` often has the real name.
+- In a program with debug data, Ghidra can shift the names and types of all parameters
+  of a function by one, mostly in C++ functions that return an object. No grade or
+  warning says so. [How to recognise it and what to do](docs/tasks/ghidra-verbose-export.md#parameters-that-are-shifted-by-one).
+  A repair is planned.
+- Calls of virtual functions in C++, and through function pointers in C, have
+  [no target](docs/tasks/ghidra-verbose-export.md#calls-through-a-table-of-functions). So a function without callers can still be called.
 - Python scripts do not run. They need PyGhidra, which the image does not have.
 - The [reader qualification job](docs/ci.md#reader-qualification) loads the
   image into an empty store, imports a local example and reads and exports a
@@ -81,7 +105,8 @@ them, are in its [known issues](docs/releases/v1.0.0.md#known-issues).
 ## OSV Offline Matching
 
 - `run-osv-scanner` scans offline only, against the OSV database mounted
-  at `/osv-db`. It exits 0 clean, 10 with findings and 20 when it did not scan.
+  at `/osv-db`. It exits 0 clean, 10 with findings, 30 when it could not
+  read everything and 20 when it did not scan.
   See its [README](images/scanners/osv-scanner/README.md).
 - An ecosystem missing from the database gives 20, even when the other
   ecosystems were checked.
@@ -115,11 +140,7 @@ them, are in its [known issues](docs/releases/v1.0.0.md#known-issues).
 
 ## Rocky 8 Build Images
 
-- The Rocky 8 recipes (`images/ghidra-reader`, `images/native-rocky8`, `images/qa-native`
-  and `images/qa-protocol`), the
-  [base for tool images](images/tools-base/README.md), the
-  [frontend image](images/frontend-node-toolchain/README.md), the
-  [browser image](images/frontend-browser/README.md) and the
+- The recipes of [the images](images/README.md) and the
   [project image template](examples/native-project-image/Dockerfile) need
   BuildKit (Docker 23 or later) or `podman build`. The legacy builder
   (`DOCKER_BUILDKIT=0`) cannot read their `RUN --mount` lines, which take the
@@ -130,11 +151,18 @@ them, are in its [known issues](docs/releases/v1.0.0.md#known-issues).
 
 - `run-image-scanner` exits 10 on any Grype match, whatever its severity
   and whether it has a fix. A build image nearly always gives 10. For an
-  answer on fixable rows only, read `results.fixable`, or run Grype directly
+  answer on fixable rows only, read `data.results.fixable` in the job report, or run Grype directly
   with `--only-fixed --fail-on` as in
   [Check a build image for fixes offline](docs/tasks/vulnerability-check.md).
 - `run-image-scanner` exits 0 when Grype finds no packages, for example
   in a folder with only source files. It cannot tell that from a clean scan.
+- `run-image-scanner` and `run-sbom` name a package file that they cannot
+  understand, such as a damaged `.jar`, but not one inside another archive.
+  They do not open `.whl`, `.tar.gz` and other archives, and look only for `.jar`
+  files in a `.zip`. The result names those with a [usual ending](images/scanners/README.md#what-a-scan-could-not-read)
+  (`NOT_OPENED`), but not one inside another archive. Unpack those first.
+- Grype and Syft read a `.grype.yaml` or `.syft.yaml` in the folder that you
+  scan, and it can leave things out. The result then has the gap `SETTINGS_IN_TARGET`.
 - The Grype database must come across once a month. `run-image-scanner`
   warns when it is over 35 days old and does not scan (exit 20) when it is over
   90 days old. The scanners image has no database of its own. The warning is the
@@ -174,9 +202,11 @@ them, are in its [known issues](docs/releases/v1.0.0.md#known-issues).
 
 ## A newer SPT pack
 
-- The setup does not upgrade in place. It stops until you move `~/spt` and
-  `~/spt-pack` away. It does not notice an old vulnerability database in
-  `~/grype-db`, so move that too. See [the guide](docs/tasks/testing-pack.md#move-to-a-newer-pack).
+- [`spt-pack.sh upgrade`](docs/tasks/testing-pack.md#move-to-a-newer-pack) needs the whole new pack. Until you remove the
+  old version, both take space.
+- It does not touch what it can't know: images that you built on SPT, skills copied to Windows, vulnerability data, and
+  file jobs that were installed on their own.
+- `spt-version back` goes back one version, not several.
 - A pack that is made again on the same day from the same commit has the same
   image versions, so the setup keeps the images that are already loaded.
   `spt-pack.sh load` replaces them.

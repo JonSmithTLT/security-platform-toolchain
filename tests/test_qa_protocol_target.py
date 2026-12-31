@@ -849,17 +849,23 @@ class Host:
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     monkeypatch.setattr(qpw, "time", time)
-    made = []
+    made, places = [], []
 
     def make(**more):
-        with socket.create_server(("127.0.0.1", 0)) as free:
-            port = free.getsockname()[1]
-        made.append(Host(tmp_path, port, **more))
+        # The port stays taken, so nobody else gets it while the target is down. A connection to it is refused, and only
+        # a listener that also sets SO_REUSEADDR, as create_server does, can share it.
+        held = socket.socket()
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        held.bind(("127.0.0.1", 0))
+        places.append(held)
+        made.append(Host(tmp_path, held.getsockname()[1], **more))
         return made[-1]
 
     yield make
     for one in made:
         one.close()
+    for held in places:
+        held.close()
 
 
 def test_a_start_says_when_the_port_answered_and_which_start_it_was(host):
@@ -928,10 +934,13 @@ def test_a_target_that_does_not_start_is_tried_once_at_first_and_three_times_lat
 
 def test_a_target_that_never_listens_is_given_up_after_its_limit(host, monkeypatch):
     one = host(ready_seconds=1)
-    began = time.monotonic()
-    with pytest.raises(qa_tools.QAToolError, match="did not answer within 1 s"):
-        qpw.TargetClient(one.dir).start("first_start", one.port + 1 if one.port < 65535 else 1, tries=1)
-    assert 0.9 < time.monotonic() - began < 5
+    # A port that is taken but does not listen. Another program can listen at one that is only free.
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        began = time.monotonic()
+        with pytest.raises(qa_tools.QAToolError, match="did not answer within 1 s"):
+            qpw.TargetClient(one.dir).start("first_start", silent.getsockname()[1], tries=1)
+        assert 0.9 < time.monotonic() - began < 5
 
 
 def test_a_server_that_an_empty_connection_ends_is_named_as_that(host):

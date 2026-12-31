@@ -59,13 +59,15 @@ The image's [`run-sbom`](../../images/scanners/sbom/README.md) writes the same t
 job report:
 
 ```bash
-out=$(mktemp -d)
+results=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/results
+mkdir -p "$results"
+out=$(mktemp -d "$results/packages.XXXXXX")
 docker run --rm --network=none --user "$(id -u):$(id -g)" -v "$PWD:/target:ro" -v "$out:/artifacts" \
     -e TARGET_REPO=docker-archive:/target/native.tar -e SBOM_FORMAT=syft-table "$scanners" run-sbom
 grep -E '"status"|"exit_code"' "$out/job-report.json"
 ```
 
-Expect `"status": "success"` and `"exit_code": 0`, with the full table in
+Expect `"status": "ok"` and `"exit_code": 0`, with the full table in
 `$out/sbom/sbom.syft-table`. The job report has a `component_count` only for the
 default `cyclonedx-json` format, which gave 238 for the same archive.
 
@@ -86,7 +88,7 @@ when the lists differ. Two tables from saved images compare the same way.
 
 Neither list sees a library that is linked into your own files. A static
 library, or a shared library built from one, carries no package record. Syft
-finds no packages in it. `run-sbom` reports `"status": "success"` with
+finds no packages in it. `run-sbom` reports `"status": "ok"` with
 `"component_count": 0`, and Grype prints `No vulnerabilities found`. This does
 not mean that the file contains no third-party code.
 

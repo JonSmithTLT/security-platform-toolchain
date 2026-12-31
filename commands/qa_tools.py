@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import ctypes
 import hashlib
+import io
+import itertools
 import json
 import math
 import mmap
@@ -24,11 +27,14 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+import job_answers
+import job_folder
 
 MAX_ECHO_BYTES = 256 * 1024
 MAX_STDOUT_BYTES = 64 * 1024
@@ -38,7 +44,17 @@ NO_LIMIT = 0
 # A campaign of days must not fill the disk with what the target prints.
 MAX_TARGET_LOG_BYTES = 512 * 1024 * 1024
 KEPT_LOG_BYTES = 16 * 1024 * 1024
+# What a replay keeps of each output of the target. A crash report is read from the first 16 MiB and the last one, so the
+# least that a job can keep has both.
+DEFAULT_MAX_OUTPUT_MB = 20
+LEAST_OUTPUT_MB = 18
 LOG_TRIMMED = b"[SPT: the start of this log was left out, because the log grew too large]"
+AFL_LOG_THINNED = b"[SPT: AFL++ repeats its status line several times a second. This log has one for each minute, and all other lines]"
+# A status line, such as "[*] Fuzzing test case #7 (9 total, ..., run_time=0:01:02:03, ...", with the time without its
+# seconds; or the line that SPT writes when a process starts again.
+AFL_STATUS_RE = re.compile(
+    rb"^(?:\x1b\[[\d;]*m){0,4}\[\*\] (?:\x1b\[[\d;]*m){0,4}Fuzzing test case #[^\n]*\brun_time=(\d+:\d+:\d+):\d+[^\n]*\n"
+    rb"|^SPT: this process ended, and starts again\n", re.MULTILINE)
 SCHEMA_VERSION = "1.0.0"
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -188,6 +204,8 @@ HANG_CAUSE_SECONDS = 10
 
 # disable_coredump=0 leaves the core limit alone. ASan would set it to 0, and see skip_core_dumps.
 # verify_asan_link_order=0 lets the library of the allocation limit come before ASan's.
+# What a program does with --keep-going, if it was built with -fsanitize-recover=address.
+KEEP_GOING = "halt_on_error=0:"
 REPLAY_ASAN_OPTIONS = "abort_on_error=1:symbolize=1:detect_leaks=0:handle_abort=1:disable_coredump=0:verify_asan_link_order=0"
 # A target with AddressSanitizer ends when it asks for more memory than this at once, on every machine. Without the limit,
 # a machine that grants the request shows the same input as a hang, or as a good one. images/qa-native/malloc-limit.c.
@@ -258,6 +276,11 @@ def has_asan(binary: Path) -> bool:
 def check_max_allocation(max_allocation_mb: int) -> None:
     if not 0 <= max_allocation_mb <= MAX_ALLOCATION_MB_LIMIT:
         raise QAToolError("BAD_MAX_ALLOCATION", f"--max-allocation-mb must be between 0 and {MAX_ALLOCATION_MB_LIMIT}")
+
+
+def check_max_output(max_output_mb: int) -> None:
+    if max_output_mb and max_output_mb < LEAST_OUTPUT_MB:
+        raise QAToolError("BAD_MAX_OUTPUT", f"--max-output-mb must be 0, which keeps everything, or at least {LEAST_OUTPUT_MB}")
 
 
 def hash_regular_file(path: Path) -> str:
@@ -429,6 +452,10 @@ class RunStopped(Exception):
     """Raised by the waiting callback of run_bounded when the job was asked to end. It ends the program that runs."""
 
 
+def _open_to_append(path: Path) -> io.FileIO:
+    return io.FileIO(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND | os.O_CLOEXEC, 0o666), "wb")
+
+
 def run_bounded(
     cmd: list[str],
     *,
@@ -450,8 +477,9 @@ def run_bounded(
     stdout_path.parent.mkdir(parents=True, exist_ok=True)
     if stderr_path is not None:
         stderr_path.parent.mkdir(parents=True, exist_ok=True)
-    with stdout_path.open("wb") as out_fh, (
-        stderr_path.open("wb") if stderr_path is not None else contextlib.nullcontext(subprocess.STDOUT)
+    # For appending, so that a process that is left over goes on at the end, also if the file was cut.
+    with _open_to_append(stdout_path) as out_fh, (
+        _open_to_append(stderr_path) if stderr_path is not None else contextlib.nullcontext(subprocess.STDOUT)
     ) as err_fh, subprocess.Popen(
         cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out_fh, stderr=err_fh, start_new_session=own_group
     ) as proc:
@@ -497,6 +525,13 @@ def write_json(path: Path, data: Any, *, exclusive: bool = True) -> None:
     with path.open(mode, encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
         fh.write("\n")
+
+
+def need_writable(*folders: Path | None) -> None:
+    """Refuse a job before it starts when its user cannot write where the results go."""
+    for folder in folders:
+        if folder is not None and folder.is_dir():
+            job_folder.writable(folder)
 
 
 def write_json_atomic(path: Path, data: Any) -> None:
@@ -647,7 +682,7 @@ def say(text: str, stream: Any = None) -> None:
 
 
 # A heartbeat of a job that goes on has one of these states. Any other state is how it ended.
-RUNNING_STATES = ("starting", "checking_seeds", "running")
+RUNNING_STATES = job_answers.RUNNING_STATES
 LIVE_SECONDS = 1.0  # how often a dashboard gets new numbers
 HEADER_EVERY = 20  # lines of a progress table, so that the header stays in sight
 
@@ -662,6 +697,37 @@ def changing_text(fields: Sequence[str]) -> str:
         return "-"
     name = shown_text(fields[0])
     return (name if len(name) <= 40 else f"...{name[-37:]}") + (f" and {len(fields) - 1} more" if len(fields) > 1 else "")
+
+
+MAX_HUGE_REQUESTS = 10  # in a heartbeat
+
+
+def huge_request_fields(found: Iterable[tuple[dict[str, Any], str]], most: int = 0) -> dict[str, Any]:
+    """The different huge memory requests of a campaign so far, for a heartbeat. found has the report of each crash whose
+    cause is known, and what the engine saved it as. most: the largest request, if a report that is not in found has it."""
+    import crash_report
+
+    different: dict[Any, dict[str, Any]] = {}
+    for number, (report, saved_as) in enumerate(found):
+        if (asked := crash_report.huge_request(report)) is not None:
+            most = max(most, asked["requested_bytes"] or 0)
+            different.setdefault(report["crash_key"]["value"] or number, {**asked, "saved_as": saved_as})
+    return {
+        "huge_request_count": len(different),
+        "huge_request_max_bytes": most if different else 0,
+        "huge_requests": list(different.values())[-MAX_HUGE_REQUESTS:],
+    }
+
+
+def huge_request_text(asked: dict[str, Any]) -> str:
+    """One entry of huge_requests in words."""
+    import crash_report
+
+    size = asked.get("requested_bytes")
+    text = "An input is slow because of memory: it asks for " if asked.get("saved_as") == "hang" else "An input asks for "
+    text += f"{crash_report.size_text(size)} at once" if size else "more memory at once than it can get"
+    text += f" in {' < '.join(asked['functions'])}" if asked.get("functions") else ""
+    return shown_text(text + (f" at {asked['place']}" if asked.get("place") else ""))
 
 
 class Progress:
@@ -690,6 +756,8 @@ class Progress:
         self.next = 4.5
         self.last = 0.0
         self.rows = 0
+        self.huge: set[str] = set()  # the huge memory requests that it told
+        self.told_few: bool | None = False  # whether it said that the campaign gets nowhere. None if it got further then
 
     def about(self, title: str, engine: str, *, protocol: bool = False) -> None:
         """What is fuzzed, and with what. The table does not say it again."""
@@ -750,6 +818,16 @@ class Progress:
     def show(self, fields: dict[str, Any]) -> None:
         """The fields of a heartbeat as such a line."""
         elapsed = float(fields.get("elapsed_seconds") or 0)
+        for asked in fields.get("huge_requests", ()):
+            if (text := huge_request_text(asked)) not in self.huge:
+                self.huge.add(text)
+                say(f"  {self._time(elapsed)}  {text}")
+        if fields.get("few_edges") and self.told_few is False and fields.get("state") == "running":
+            self.told_few = True
+            say(f"  {self._time(elapsed)}  {few_edges_text(fields, fields['exec_count'])}")
+        elif self.told_few and fields.get("edges_found", 0) > FEW_EDGES:
+            self.told_few = None
+            say(f"  {self._time(elapsed)}  The fuzzer got further: it has reached {fields['edges_found']:,} edges now.")
         if fields.get("state") == "checking_seeds":
             self.line(elapsed, "checking the inputs of the earlier campaign")
         elif fields.get("state") != "running" or not elapsed or fields.get("saving"):
@@ -857,7 +935,7 @@ class HeartbeatWriter:
             if self.progress.live and state == self.written_state == "running" and now - self.written_at < self.interval and not fields.get("saving"):
                 return
             self.written_at, self.written_state = now, state
-        payload = {"timestamp": utc_now(), **self.base, **fields, "finished": fields.get("state") not in RUNNING_STATES}
+        payload = job_answers.beat({"timestamp": utc_now(), **self.base, "interval_seconds": self.interval or 5, **fields})
         # A job can have asked for its lines in a file of the same name. That file stays as it was asked for.
         if self.latest is not None and (self.path is None or os.path.realpath(self.path) != os.path.realpath(self.latest)):
             try:
@@ -975,6 +1053,75 @@ def trim_log(path: Path, max_bytes: int = MAX_TARGET_LOG_BYTES) -> None:
             log.seek(0)
             log.write(LOG_TRIMMED + b"\n" + end)
     except OSError:
+        pass  # the campaign goes on
+
+
+def _kept_parts(max_bytes: int) -> tuple[int, int]:
+    """How much of the start and of the end of an output is kept: most of it from the start, and all that a crash report is read from."""
+    tail = min(max_bytes // 8, max(1 << 20, max_bytes - (16 << 20)))
+    return max_bytes - tail, tail
+
+
+def free_middle(path: Path, max_bytes: int) -> None:
+    """Give back the disk space of what cut_output will leave out of an output that a program still writes.
+
+    The file keeps its length, and what is left of it its place, so the program and its readers notice nothing. Where the
+    file system can't do this, the space comes back when the program has ended."""
+    head, tail = _kept_parts(max_bytes)
+    with contextlib.suppress(OSError, AttributeError), path.open("r+b") as log:
+        size = os.fstat(log.fileno()).st_size
+        if os.fstat(log.fileno()).st_blocks * 512 > 2 * max_bytes:
+            # 3: FALLOC_FL_KEEP_SIZE and FALLOC_FL_PUNCH_HOLE
+            ctypes.CDLL(None).fallocate(log.fileno(), 3, ctypes.c_int64(head), ctypes.c_int64(size - tail - head))
+
+
+def cut_output(path: Path, max_bytes: int) -> int | None:
+    """Keep only the start and the end of an output that is larger than max_bytes, with a line between them that says so.
+
+    Returns how many bytes the program wrote if some of them are gone now."""
+    size = path.stat().st_size
+    if size <= max_bytes:
+        return None
+    head, tail = _kept_parts(max_bytes)
+    with path.open("r+b") as log:
+        log.seek(size - tail)
+        end = log.read()
+        log.seek(head)
+        log.write(f"\n[SPT left out {size - head - tail} bytes here. --max-output-mb says how much is kept]\n".encode() + end)
+        log.truncate()
+    return size
+
+
+def thin_afl_log(path: Path) -> None:
+    """Keep one of AFL++'s status lines for each minute, and the last one before the end or a new start. No other line is
+    left out, nor a status line that follows a target's output in the same line.
+
+    Like trim_log, for a log that is open for appending, and what is written in this moment can be lost."""
+    try:
+        with path.open("r+b") as log:
+            text = log.read()
+            kept: list[bytes] = []
+            done = 0  # up to where text is in kept
+            minute = None
+            spare = None  # a status line of a known minute, which goes if a later one follows
+            for line in AFL_STATUS_RE.finditer(text):
+                if line[1] is None:
+                    minute = spare = None
+                    continue
+                if spare is not None:
+                    kept.append(text[done:spare.start()])
+                    done = spare.end()
+                spare = line if line[1] == minute else None
+                minute = line[1]
+            if not kept:
+                return
+            if not text.startswith(AFL_LOG_THINNED):
+                kept.insert(0, AFL_LOG_THINNED + b"\n")
+            text = b"".join([*kept, text[done:], log.read()])  # the last is what was written meanwhile
+            log.truncate(0)
+            log.seek(0)
+            log.write(text)
+    except (OSError, MemoryError):
         pass  # the campaign goes on
 
 
@@ -1152,6 +1299,8 @@ def _afl_details(stats_path: Path) -> dict[str, int | float]:
                       ("rounds_done", "cycles_done"), ("timeout_count", "total_tmout")):
         if key in said:
             details[name] = int(said[key])
+    if said.get("total_edges", AFL_ANY_PROGRAM) != AFL_ANY_PROGRAM:
+        details["edges_total"] = int(said["total_edges"])
     if "stability" in said:
         details["stability_percent"] = said["stability"]
     # Both are times of AFL++'s clock. Before the first find, last_find is the start.
@@ -1163,6 +1312,7 @@ def _afl_details(stats_path: Path) -> dict[str, int | float]:
 # "#1024	NEW    cov: 12 ft: 13 corp: 5/10b lim: 4 exec/s: 512 rss: 30Mb". libFuzzer leaves out what it has not got yet.
 LIBFUZZER_LINE_RE = re.compile(
     r"^#[0-9]+\t[A-Za-z]+ +cov: ([0-9]{1,15}) ft: [0-9]+ corp: ([0-9]{1,15})/.*? exec/s: ([0-9]{1,15}) ", re.MULTILINE)
+LIBFUZZER_EDGES_RE = re.compile(r"^INFO: Loaded [0-9]+ modules? +\(([0-9]{1,12}) (?:inline 8-bit counters|guards)\)", re.MULTILINE)
 LIBFUZZER_SPEED_RE = re.compile(r"^stat::average_exec_per_sec: +([0-9]{1,15})$", re.MULTILINE)
 
 
@@ -1172,17 +1322,59 @@ def _libfuzzer_details(log_text: str) -> dict[str, int | float]:
     lines = LIBFUZZER_LINE_RE.findall(log_text)
     if lines:
         details.update(edges_found=int(lines[-1][0]), corpus_count=int(lines[-1][1]))
+    if loaded := LIBFUZZER_EDGES_RE.findall(log_text):
+        details["edges_total"] = int(loaded[-1])
     speeds = [int(found) for found in LIBFUZZER_SPEED_RE.findall(log_text)] or [int(line[2]) for line in lines[-1:]]
     if speeds and speeds[-1]:
         details["execs_per_second"] = speeds[-1]
     return details
 
 
+AFL_ANY_PROGRAM = 65536  # what AFL++ says of every program from GCC, whatever its size, and of one without code that it can see
+FEW_EDGES, FEW_SHARE = 50, 0.05  # of a program that rejects every input, a fuzzer reaches no more. Both must hold
+FEW_RUNS, FEW_SECONDS = 10_000, 10  # before that, it can still be on its way
+SLOW_RUNS, SLOW_SECONDS = 1_000, 300  # the same for a slow program
+
+
+def with_few_edges(details: dict[str, Any], runs: int, seconds: float, *, last: bool = False,
+                   crashed: bool = False) -> dict[str, Any]:
+    """These numbers, and whether the campaign got nearly nowhere. That is not said of a program whose size is not known.
+
+    A crash at the first checks is another reason to get no further, and the result has it anyway. A total of 0 means that no
+    code that ran was compiled for the fuzzer. It then runs blind, crash or not."""
+    found, total = details.get("edges_found"), details.get("edges_total")
+    if not found or total is None:
+        return details
+    if not total:
+        return {**details, "few_edges": True}
+    enough = runs >= FEW_RUNS and (last or seconds >= FEW_SECONDS) or runs >= SLOW_RUNS and seconds >= SLOW_SECONDS
+    return {**details, "few_edges": enough and not crashed and found <= FEW_EDGES and found < total * FEW_SHARE}
+
+
+def few_edges_text(details: dict[str, Any], runs: int) -> str:
+    """Why a campaign gets nowhere, and what to do about it."""
+    if not details["edges_total"]:
+        return (f"The fuzzer runs blind: {runs:,} runs reached nothing that it can see, because the code that ran was not "
+                f"compiled for it, only linked. {BLIND_ADVICE}.")
+    return (f"The fuzzer gets almost nowhere: {runs:,} runs reached {details['edges_found']:,} edges, and the program has about "
+            f"{details['edges_total']:,}. Most often it rejects every input at its first checks. {FEW_EDGES_ADVICE}.")
+
+
+FEW_EDGES_ADVICE = (
+    "Give it valid inputs with --corpus, such as recorded messages or those of your tests. Leave out a checksum or signature "
+    "in the build that you fuzz, because changed inputs never have the right one. If both are fine, look whether the harness "
+    "passes the input to the code that you mean")
+BLIND_ADVICE = (
+    "Compile the program and your own libraries with afl-gcc-fast or afl-clang-fast, not only the harness. A build script that names gcc or "
+    "/usr/bin/gcc itself takes no notice of CC, so look at its compile lines, for example with make V=1 or ninja -v")
+
+
 def _engine_lines(details: dict[str, int | float], corpus_count: int) -> list[str]:
     """What these say in a summary: how well the campaign covered the target, and whether more time is worth it."""
     lines = []
     if "edges_found" in details:
-        lines.append(f"- Edges reached (branches of the program's code): {details['edges_found']:,}")
+        lines.append(f"- Edges reached (branches of the program's code): {details['edges_found']:,}"
+                     + (f" of about {details['edges_total']:,}" if details.get("edges_total") else ""))
     if "seconds_since_new_input" in details:
         lines.append(f"- Last new input: {clock_text(details['seconds_since_new_input'])} before the end")
     if "rounds_done" in details:
@@ -1270,23 +1462,23 @@ def _views_lines(listed: Path) -> list[str]:
         (item["engine_report"]["kind"], item["run_again"]) for item in json.loads(listed.read_text(encoding="utf-8"))["crashes"]
         if "engine_report" in item)
     texts = {
-        ("hang", "crash"): "{} of the crashes: AFL++ saved a hang in its build, but the target itself crashes",
-        ("crash", "ended"): "{} of the crashes: the target itself did not crash when SPT ran it again",
-        ("crash", "hang"): "{} of the crashes: the target itself did not end in time when SPT ran it again",
-        ("hang", "ended"): "{} of the hangs: the target itself ended in time when SPT ran it again",
+        ("hang", "crash"): "{} of the crashes: AFL++ saved a hang, because the input took longer than the time limit of AFL++. The target itself crashes with it",
+        ("crash", "ended"): "{} of the crashes: did not happen again when SPT ran the input once more. Such a crash can depend on timing, on earlier inputs or on the build that AFL++ ran, so it still counts",
+        ("crash", "hang"): "{} of the crashes: not seen again. When SPT ran the input once more, the target had not ended when the time was over. It still counts",
+        ("hang", "ended"): "{} of the hangs: did not happen again when SPT ran the input once more. The computer may just have been busy. It can also depend on timing, on earlier inputs or on the build that AFL++ ran, so it still counts",
     }
     return [f"- {text.format(counts[pair])}" for pair, text in texts.items() if counts[pair]]
 
 
 def _fuzz_findings(
     engine: str, crashes: list[dict[str, Any]], report: dict[str, Any] | None, position: int | None = 0,
-    others: Sequence[tuple[dict[str, Any], int | None]] = (), hang_reports: dict[str, dict[str, Any]] | None = None,
+    others: Sequence[tuple[dict[str, Any], int | None]] = (), input_reports: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The findings of a campaign: the reports of libFuzzer's log, and each saved input that no report is about.
 
     position is the place in crashes of the input that the report is about, or None if it was not saved. others are the
-    logs of more processes that crashed, each with its position. hang_reports are those of saved hangs that crash the
-    target itself, by the hash of the input."""
+    logs of more processes that crashed, each with its position. input_reports are those of saved inputs that
+    crashed the target when SPT ran them again, by the hash of the input."""
     import crash_report
 
     findings: list[dict[str, Any]] = []
@@ -1307,13 +1499,14 @@ def _fuzz_findings(
             finding = crash_report.crash_without_report(f"{engine}.log", "unknown", report["limitation"])
             findings.append({**finding, "rule_id": "engine-log-not-read", "severity": "medium",
                              "title": f"The log of {name} could not be read"})
-    for item, saved_input in unexplained.values():
+    # Findings of the same bug become one, with the text of the first. That is one that the engine saw in another way.
+    for item, saved_input in sorted(unexplained.values(), key=lambda entry: (entry[0].get("engine_report") or entry[0])["kind"] == entry[0]["kind"]):
         hang, views = item["kind"] == "hang", _two_views(item)
-        if report := (hang_reports or {}).get(item["sha256"]):
+        if report := (input_reports or {}).get(item["sha256"]):
             events = [event for event in report["events"] if event["fatal"]]
             for finding in crash_report.log_findings({**report, "events": events}, item["sha256"], log=f"raw/{report['log']}", saved_input=saved_input):
                 findings.append({**finding, "message": finding["message"] + views,
-                                 "raw": {**finding["raw"], "engine_report": item["engine_report"]}})
+                                 "raw": {**finding["raw"], **({"engine_report": item["engine_report"]} if "engine_report" in item else {})}})
             continue
         finding = crash_report.crash_without_report(
             item["sha256"], "timeout" if hang else "unknown",
@@ -1343,7 +1536,7 @@ def markdown_table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list
 
 
 def _crashes_without_cause(findings: list[dict[str, Any]]) -> int:
-    """How many saved crashes no log explains. AFL++ never says why an input crashes, and a log of libFuzzer can lack it."""
+    """How many saved crashes no log explains. AFL++ never says why an input crashes, so SPT runs it again, which can fail, and a log of libFuzzer can lack it."""
     return sum(item["rule_id"] in UNEXPLAINED_CRASHES for item in findings)
 
 
@@ -1366,8 +1559,10 @@ def _bug_table(findings: list[dict[str, Any]]) -> list[str]:
         place, names = _stack_text(item)
         asked = (item.get("raw") or {}).get("requested_bytes")
         problem = item["title"].removeprefix("Program error: ")
+        raw = item.get("raw") or {}
+        later = ", probably follows from another" if raw.get("probably_follows") else ", after another error" if raw.get("after_another_error") else ""
         rows.append((
-            str(item["occurrences"]), problem + (f", {crash_report.size_text(asked)}" if asked is not None else ""),
+            str(item["occurrences"]), problem + (f", {crash_report.size_text(asked)}" if asked is not None else "") + later,
             place or "not known", names or "not known", (item.get("evidence") or {}).get("file", ""),
         ))
         places.append(place)
@@ -1395,8 +1590,8 @@ def _hang_place(log: Path) -> dict[str, Any]:
     return {name: found[name] for name in ("location", "logical_locations") if name in found}
 
 
-def _crash_before_limit(log: Path, size: int) -> int | None:
-    """The line of the last report that a program which ran out of time had written by then, if it had crashed. Else None.
+def _report_before_limit(log: Path, size: int, program: dict[str, str]) -> dict[str, Any]:
+    """What a program that ran out of time had reported by then.
 
     size is how much of its log was there. What follows can be the answer to SIGABRT, which is no crash of its own and
     can make an earlier report look like the end of the program, so it is not read."""
@@ -1407,14 +1602,38 @@ def _crash_before_limit(log: Path, size: int) -> int | None:
         if size > len(text):
             stream.seek(max(len(text), size - crash_report.TAIL_BYTES))
             text += stream.read(size - stream.tell())
-    events = crash_report.parse_log(text.replace(b"\x00", b"?"))["events"]
-    return max(event["line"] for event in events) if any(event["fatal"] for event in events) else None
+    return crash_report.parse_log(text.replace(b"\x00", b"?"), binary=program)
 
 
 def _stack_text(finding: dict[str, Any]) -> tuple[str, str]:
     location = finding.get("location") or {}
     place = f"{location['file'].rsplit('/', 1)[-1]}:{location.get('line_start', '?')}" if location else ""
     return place, " < ".join(name["fully_qualified_name"] for name in finding.get("logical_locations", ()))
+
+
+def _errors_in_order(events: list[dict[str, Any]]) -> list[str]:
+    """The errors of a log that has several, with the test that ran and what each one probably follows from."""
+    import crash_report
+
+    events = [event for event in events if event["same_place_as"] is None]
+    if len(events) < 2:
+        return []
+    rows = []
+    for event in events[:MAX_SUMMARY_BUGS]:
+        follows, seen = event["probably_follows"], event["seen"]
+        tests = list(dict.fromkeys(one["test"] for one in seen if one["test"]))
+        rows.append((
+            f"line {event['line']}", f"{event['kind']}{', ' + event['access'] if event['access'] else ''}", event["source_location"].rsplit("/", 1)[-1] or "not known",
+            f"{event['occurrences']} times" if event["occurrences"] > 1 else "once", ", ".join(tests[:2]) + (f" and {len(tests) - 2} more" if len(tests) > 2 else ""),
+            f"line {follows['line']}: {crash_report.FOLLOWS[follows['why']]}" if follows else "",
+        ))
+    later = sum(event["probably_follows"] is not None for event in events)
+    return [
+        "", "## The errors, in order", "",
+        *markdown_table(("Where in the log", "Error", "Place", "How often", "Test", "Probably follows from the one at"), rows),
+        *(["", f"{len(events) - len(rows)} more are in crash-triage.json."] if len(events) > len(rows) else []),
+        *(["", f"Start with those that follow from no other: {len(events) - later} of {len(events)}. The rest may be gone when those are fixed."] if later else []),
+    ]
 
 
 def _hang_table(findings: list[dict[str, Any]]) -> list[str]:
@@ -1442,7 +1661,7 @@ def files_section(root: str, files: Sequence[tuple[str, str]]) -> list[str]:
 
 def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
     """End a job. A person gets the summary, the file that the job wrote. A program that reads stdout gets
-    job-report.json there, as one line. If stdout is no terminal, nobody knows who reads it: then the summary goes to
+    the answer of job-report.json there, as one line. If stdout is no terminal, nobody knows who reads it: then the summary goes to
     stderr, after the line, so that it is the last thing on a screen that shows both."""
     if sys.stdout is not None and sys.stdout.isatty():
         give_screen()
@@ -1454,7 +1673,7 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
         end = time.monotonic() + 1
         while screen is not None and screen.busy() and time.monotonic() < end:
             time.sleep(0.01)
-        print(json.dumps(report) + "\n", end="", flush=True)  # in one piece: stderr can go to the same place
+        print(json.dumps(job_answers.of(report)) + "\n", end="", flush=True)  # in one piece: stderr can go to the same place
         give_screen()
         stream = sys.stderr
         time.sleep(STREAM_ORDER_SECONDS)
@@ -1546,6 +1765,19 @@ def shared_libraries(binary: Path, work_dir: Path, env: dict[str, str]) -> dict[
 def package_libraries(library_dir: Path) -> dict[str, str]:
     """The SHA-256 of each library in a package, with those that the program opens later with dlopen."""
     return {item.name: hash_regular_file(item) for item in sorted(library_dir.iterdir())}
+
+
+def _program_files(binary: Path, library_dir: Path | None) -> list[Path]:
+    """The program and the shared libraries that it loads, with every one of a package."""
+    import fuzz_package  # the qa-protocol image does not have this file
+
+    files = {Path(os.path.realpath(binary)): None}
+    with contextlib.suppress(OSError, subprocess.SubprocessError, fuzz_package.PackageError):
+        loaded = fuzz_package.loaded_libraries(binary, None if library_dir is None else str(library_dir))
+        files.update((Path(os.path.realpath(path)), None) for path in loaded.values() if path)
+    if library_dir is not None:
+        files.update((Path(os.path.realpath(item)), None) for item in library_dir.iterdir())
+    return list(files)
 
 
 def _package_target_libraries(binary: Path, library_dir: Path) -> dict[str, str]:
@@ -1951,6 +2183,7 @@ def run_fuzz_native(
     import crash_report  # the qa-protocol image has this file but not these three
     import engine_options
     import fuzz_cores
+    import fuzz_package
 
     spec = get_engine_spec(engine)
     options = options or engine_options.EngineOptions()
@@ -2053,6 +2286,7 @@ def run_fuzz_native(
     saved_before = {key: prev_state[key] for key in ("total_crash_count", "total_hang_count") if key in prev_state}
     if not prev_state:
         saved_before = {"total_crash_count": 0, "total_hang_count": 0}
+    from_killed = {"crash": 0, "hang": 0}  # inputs of jobs that were killed before they could report them, with repeats
 
     def state_record(stop_label: str, run_count: int, total_execs: int, crashes: int = 0, hangs: int = 0) -> dict[str, Any]:
         return {
@@ -2096,7 +2330,7 @@ def run_fuzz_native(
             "runtime_error_count": None, "runtime_error_count_is_minimum": False, "runtime_errors": [],
             "limitations": [f"The job was stopped {when}, so the engine did not start."],
             "resumed": False, "cancelled": True, "heartbeat_error": heartbeat.error, "stop_reason": "cancelled",
-            "planned_seconds": timeout_seconds, "engine_seconds": 0.0, "ended_early": False,
+            "planned_seconds": timeout_seconds, "planned_runs": max_runs, "crashes_without_cause": 0, "engine_seconds": 0.0, "ended_early": False,
             "max_allocation_mb": max_allocation_mb if limit_env else None,
             "replay_commands": [], "exit_code": None, "engine_signal": "",
             "cores": 0, "cores_asked": cores, "cores_usable": fuzz_cores.usable_cpus()[0], "workers": [], "duplicate_count": 0,
@@ -2290,7 +2524,10 @@ def run_fuzz_native(
         engine_seconds = 0.0
         details: dict[str, int | float] = {}  # what the engine says of its work, beyond the counts
         distinct: fuzz_cores.Distinct | None = None
-        hang_reports: dict[str, dict[str, Any]] = {}
+        causes: fuzz_cores.Causes | None = None
+        causes_missing = 0
+        crashes_found: fuzz_cores.Crashes | None = None
+        input_reports: dict[str, dict[str, Any]] = {}  # of the saved inputs of AFL++ that crash the target, by their hash
         crash_reports: list[tuple[dict[str, Any], int | None]] = []  # those of the other processes that crashed
         speaker_position: int | None = None  # which saved input the engine's report is about
         engine_report: dict[str, Any] | None = None  # the reports in the target's output, which AFL++ does not keep
@@ -2338,6 +2575,16 @@ def run_fuzz_native(
 
         def worker_log(number: int) -> Path:
             return engine_log if number == 0 else raw_dir / f"{spec.name}-{fuzz_cores.name_of(number)}.log"
+
+        def huge_known() -> dict[str, Any]:
+            """AFL++ does not say why an input crashes, so only those that were run again have a report."""
+            if crashes_found is not None:
+                return huge_request_fields(((item["report"], item["kind"]) for item in crashes_found.found), crashes_found.most_requested)
+            return huge_request_fields(list(huge_found.values()), huge_most) if distinct is not None else {}
+
+        huge_found: dict[str, tuple[dict[str, Any], str]] = {}  # AFL++: the first report of each huge request, in this order
+        huge_most = 0
+        huge_lock = threading.Lock()
 
         def core_fields() -> dict[str, Any]:
             return {"cores": cores_plan.cores, **meter.read(workers), "workers": fuzz_cores.worker_fields(workers)}
@@ -2436,6 +2683,8 @@ def run_fuzz_native(
                     tail = read_tail_text(worker.log, max_bytes=max_bytes).rpartition(fuzz_cores.AGAIN)[2]
                     matches = LIBFUZZER_EXECS_RE.findall(tail) or LIBFUZZER_PROGRESS_RE.findall(tail)
                     said = _libfuzzer_details(tail)
+                    if "edges_total" not in worker.facts:  # it says that only at the start
+                        said = {**_libfuzzer_details(read_bounded_text(worker.log, 1 << 16)), **said}
                     if inputs_shared.part(worker):  # a round with a few inputs says nothing about all of them
                         said = {key: value for key, value in said.items() if key == "execs_per_second" or value > worker.facts.get(key, 0)}
                     worker.facts = {**worker.facts, **({"exec_count": worker.earlier_runs + int(matches[-1])} if matches else {}),
@@ -2443,7 +2692,7 @@ def run_fuzz_native(
                 known = [worker.facts for worker in workers]
                 found: dict[str, int | float] = {}
                 # Each process soon knows the inputs of all, so the one that knows most speaks for the campaign.
-                for key in ("edges_found", "corpus_count"):
+                for key in ("edges_found", "edges_total", "corpus_count"):
                     if values := [facts[key] for facts in known if key in facts]:
                         found[key] = max(values)
                 active = workers if last else [worker for worker in workers if worker.exit_code is None]
@@ -2532,7 +2781,8 @@ def run_fuzz_native(
 
             def _lf_hb(elapsed: float) -> None:
                 cur_execs, found = _lf_numbers()
-                emit_hb("running", elapsed, execs=cur_execs, crashes=crashes_found.count("crash"), hangs=crashes_found.count("hang"), **found, **core_fields())
+                found = with_few_edges(found, cur_execs, elapsed, crashed=crashes_found.count("crash") > 0)
+                emit_hb("running", elapsed, execs=cur_execs, crashes=crashes_found.count("crash"), hangs=crashes_found.count("hang"), **found, **huge_known(), **core_fields())
 
             print(f"--- run libFuzzer ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             engine_started = time.monotonic()
@@ -2664,6 +2914,8 @@ def run_fuzz_native(
                             f"AFL++ has not finished moving its inputs, and SPT could not do it: {exc}. "
                             f"They are in {folder / '_resume'} and {folder / 'queue'}. Nothing was started. Run the job again when "
                             "no other job uses this --state-dir and its files can be written") from exc
+                    if options.writes_in_place:
+                        fuzz_cores.own_inputs(folder)
                     known = known or _afl_queue(folder)
                 if resume and known:
                     resumed = True
@@ -2735,20 +2987,40 @@ def run_fuzz_native(
                     if (item.lstat().st_dev, item.lstat().st_ino) not in earlier_findings
                 ]
 
-            if shares:
-                compare_dir = worker_dir("compare")
+            compare_dir = worker_dir("compare")
 
-                def explain(item: Path, digest: str) -> dict[str, Any] | None:
-                    copy, log = compare_dir / "explain", raw_dir / f"hang-that-crashes-{digest[:16]}.log"
-                    shutil.copyfile(item, copy)
-                    _attempt_reproduction(binary, copy, log, timeout=HANG_CAUSE_SECONDS, target_args=target_args,
-                                          library_dir=library_dir, max_allocation_mb=max_allocation_mb)
-                    report = crash_report.read_report(log)
-                    if any(event["fatal"] for event in report["events"]) and report["crash_key"] is not None:
-                        return report
+            def forget_log(name: str) -> None:
+                for log in raw_dir.glob(f"{name}*.log"):  # a large one has its report in a second file
                     log.unlink(missing_ok=True)
-                    return None
 
+            def report_of(item: Path, name: str, saved_as: str, waiting: Callable[[], None] | None = None) -> dict[str, Any] | None:
+                nonlocal huge_most
+                copy, log = compare_dir / f"input-of-{name}", raw_dir / f"{name}.log"
+                shutil.copyfile(item, copy)
+                try:
+                    ran = _attempt_reproduction(binary, copy, log, timeout=HANG_CAUSE_SECONDS, target_args=target_args,
+                                                library_dir=library_dir, max_allocation_mb=max_allocation_mb, waiting=waiting, more_env={fuzz_cores.MARK: str(copy)})
+                finally:
+                    copy.unlink()
+                    fuzz_cores.kill_left_over([str(copy)])  # what the target started
+                if ran["status"] == "execution_error":
+                    forget_log(name)
+                    raise OSError(ran["detail"])
+                report = crash_report.read_report(log, ended_signal=ran.get("signal") or "")
+                if not any(event["fatal"] for event in report["events"]) or report["crash_key"] is None:
+                    forget_log(name)
+                    if ran["status"] == "timeout" and saved_as == "crash":
+                        raise TimeoutError(f"{item.name} did not end")  # it can run again at the end, when the cores are free
+                    return None
+                if (asked := crash_report.huge_request(report)) is not None:
+                    with huge_lock:
+                        huge_found.setdefault(report["crash_key"]["value"] or name, (report, saved_as))
+                        huge_most = max(huge_most, asked["requested_bytes"] or 0)
+                return report
+
+            causes = fuzz_cores.Causes(
+                lambda item, digest, waiting: report_of(item, f"crash-{digest[:16]}", "crash", waiting), lambda digest: forget_log(f"crash-{digest[:16]}"))
+            if shares:
                 distinct = fuzz_cores.Distinct(
                     # afl-showmap has no AFL_TARGET_ENV, and must not get the target's libraries itself.
                     lambda name: ["/usr/bin/env", *(f"{key}={value}" for key, value in limits_env.items()),
@@ -2756,16 +3028,30 @@ def run_fuzz_native(
                     clean_env(compare_dir, {"ASAN_OPTIONS": asan_options, "AFL_SKIP_BIN_CHECK": "1",
                                             "AFL_TMPDIR": str(compare_dir), **_afl_core_env(),
                                             **{key: value for key, value in options.checked_env.items() if key == "AFL_CRASH_EXITCODE"}}),
-                    compare_dir, options.input_ms, explain,
+                    compare_dir, options.input_ms, lambda item, digest: report_of(item, f"hang-that-crashes-{digest[:16]}", "hang"),
                 )
             numbers = fuzz_cores.AflNumbers(
                 afl_run_out, workers, distinct.counts if distinct is not None else lambda: fuzz_cores.count_kinds(_new_findings()))
             emit_hb("running", 0.0, **core_fields())
 
+            def _afl_size(found: dict[str, Any], runs: int) -> dict[str, Any]:
+                """With the size of a program from GCC, which AFL++ does not know. A tiny one can have more edges than blocks."""
+                if "edges_total" in found:
+                    return found
+                # AFL++'s driver itself counts as one edge, and a harness that was compiled for the fuzzer adds to that. Without
+                # the driver, the one edge can be the program's own.
+                if driver and blocks < 1 / FEW_SHARE and found.get("edges_found") == 1 and runs >= SLOW_RUNS:
+                    return {**found, "edges_total": 0}
+                return {**found, "edges_total": max(blocks, found.get("edges_found", 0))} if blocks else found
+
+            blocks = fuzz_package.gcc_block_count(_program_files(binary, library_dir))
+            driver = fuzz_package.has_afl_driver([binary])
+
             def _afl_hb(elapsed: float) -> None:
                 counts, found = numbers.read()
+                found = with_few_edges(_afl_size(found, counts["exec_count"]), counts["exec_count"], elapsed, crashed=counts["crash_count"] > 0)
                 emit_hb("running", elapsed, execs=counts["exec_count"], crashes=counts["crash_count"],
-                        hangs=counts["hang_count"], **found, **core_fields())
+                        hangs=counts["hang_count"], job_exec_count=numbers.job_runs(), **found, **huge_known(), **core_fields())
 
             print(f"--- run AFL++ ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             engine_started = time.monotonic()
@@ -2774,6 +3060,8 @@ def run_fuzz_native(
             # afl-fuzz alone, which stops its target, writes its stats and exits.
             if distinct is not None:
                 distinct.watch(_new_findings)
+                if many:  # else the target would run twice at the same time
+                    causes.watch(_new_findings, lambda digest: distinct.verdicts.get((digest, "crash"), (None, None))[1])
             main_mark = afl_run_out / fuzz_cores.MAIN / "is_main_node"
             try:
                 timed_out, cancelled = fuzz_cores.run(
@@ -2790,14 +3078,17 @@ def run_fuzz_native(
                     # Days without the process that runs the sanitizer build would miss what only that one finds.
                     start_again=lambda worker: fuzz_cores.go_on_afl(
                         worker, afl_run_out / worker.name, fuzzing_started=many and max_runs is None and afl_started_fuzzing(worker.log)),
+                    thin_log=thin_afl_log,
                 )
             finally:
                 if distinct is not None:
                     distinct.end_watch()
+                    causes.end_watch()
             engine_seconds = round(time.monotonic() - engine_started, 3)
             if progress is not None:
                 progress.saving()
             for worker in workers:
+                thin_afl_log(worker.log)
                 echo_bounded(worker.log, log_stream)
             started_workers = [worker for worker in workers if afl_started_fuzzing(worker.log)]
             fuzzing_started = bool(started_workers)
@@ -2839,26 +3130,60 @@ def run_fuzz_native(
                         dst_folder.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(numbers.stats_file(src_folder.name), dst_folder / "fuzzer_stats")
             counts, details = numbers.read(last=True)
+            details = _afl_size(details, counts["exec_count"])
             exec_count = counts["exec_count"]
             saved = [
                 (item, kind) for folder in fuzz_cores.folders(afl_out) for kind, sub in (("crash", "crashes"), ("hang", "hangs"))
                 for item in _afl_finding_files(folder, sub)
             ]
+            every = list(saved)  # as AFL++ saved them
             if distinct is not None:
-                every, (saved, duplicate_count) = saved, distinct.split(saved)
+                saved, duplicate_count = distinct.split(every)
+            kept_files = {item for item, _ in saved}
+            crashing = [(item, item in kept_files) for item, kind in every if kind == "crash"]
+            if any(not causes.known(hash_regular_file(item), kept) for item, kept in crashing):
+                print("--- look for the cause of the saved crashes ---", file=log_stream, flush=True)
+            next_beat = time.monotonic() + heartbeat_interval
+
+            def tick() -> None:
+                nonlocal next_beat
+                if heartbeat.active and time.monotonic() >= next_beat:
+                    heartbeat.guard(_afl_hb)(time.monotonic() - engine_started)
+                    next_beat = time.monotonic() + heartbeat_interval
+
+            causes_missing = causes.look_at_rest(
+                crashing, cores_plan.cores, lambda: cancelled or cancel_event is not None and cancel_event.is_set(), tick)
+            if distinct is not None:
+                by_digest: dict[str, Path] = {}
+                for item, _ in sorted(crashing, key=lambda entry: entry[0].stat().st_mtime_ns):
+                    by_digest.setdefault(hash_regular_file(item), item)
+                for digest in causes.new_places({hash_regular_file(item) for item in kept_files}, distinct.places):
+                    saved.append((by_digest[digest], "crash"))
+                    duplicate_count -= 1
+                saved.sort(key=lambda entry: entry[1])
+            for number, (item, kind) in enumerate(saved):
+                digest = hash_regular_file(item)
+                if distinct is not None and digest in distinct.reports:
+                    continue  # also saved as a hang, which has a report
+                if kind == "crash" and (report := causes.reports.get(digest)) is not None:
+                    input_reports[digest] = report
+                    saved[number] = item, kind, report["crash_key"]
+            for digest in causes.reports.keys() - input_reports.keys():
+                causes.forget(digest)
+            if distinct is not None:
                 hangs = {hash_regular_file(item): item for item, kind in every if kind == "hang"}
-                for item in {item for item, _ in every} - {item for item, _ in saved}:
+                for item in {item for item, _ in every} - {item for item, *_ in saved}:
                     # Whoever reads raw/afl-out/*/crashes gets the same crashes as in the result.
                     aside = item.parent.with_name(f"left-out-{item.parent.name}")
                     aside.mkdir(exist_ok=True)
                     item.rename(aside / item.name)
                 builds = {worker.name: worker.build or "target" for worker in workers}
-                for number, (item, kind) in enumerate(saved):
+                for number, (item, kind, *_) in enumerate(saved):
                     said = "hang" if item.parent.name.startswith("hangs") else "crash"
                     digest = hash_regular_file(item)
-                    report = distinct.reports.get(digest) if kind == "crash" else None
+                    report = distinct.reports.get(digest) or input_reports.get(digest) if kind == "crash" else None
                     if report is not None:
-                        hang_reports[digest] = report
+                        input_reports[digest] = report
                     engine_file = item
                     # One process can save as a crash what another one saved as a hang. A crash that is none here stays AFL++'s.
                     if kind == "crash" and digest in hangs and distinct.run_again[digest, "hang"] == "crash":
@@ -2866,15 +3191,18 @@ def run_fuzz_native(
                     # Both views stay: the kind is what the target itself does, and this is what AFL++ said of its build.
                     saved[number] = item, kind, report and report["crash_key"], {
                         "engine_report": {"kind": said, "process": engine_file.parent.parent.name, "build": builds.get(engine_file.parent.parent.name, "")},
-                        "run_again": distinct.run_again[digest, said],
+                        # It ran twice, and one crash is enough.
+                        "run_again": "crash" if report is not None else distinct.run_again[digest, said],
                     }
-                for digest in distinct.reports.keys() - hang_reports.keys():  # of repeats
+                for digest in distinct.reports.keys() - input_reports.keys():  # of repeats
                     for log in raw_dir.glob(f"hang-that-crashes-{digest[:16]}*"):
                         log.unlink()
             crash_count, hang_count, replay_commands = _collect_crashes(
                 spec.name, replay_label, raw_dir, crashes_ev, normalized_dir / "crashes.json", build_source is not None,
                 target_args=replay_args, saved=saved,
             )
+            for item, kind in every:
+                from_killed[kind] += ",from-killed-job" in item.name
             corpus_out_count = fuzz_cores.copy_inputs(afl_run_out, seeds_ev)
             # With what processes did that take no part this time.
             job_execs = numbers.job_runs()
@@ -2918,6 +3246,9 @@ def run_fuzz_native(
         worker.by_itself and (worker.exit_code != 0 or max_runs is None)
         and worker not in crash_ends))]
     core_limits = [cores_plan.short] if cores_plan.short else []
+    details = with_few_edges(details, exec_count, engine_seconds, last=True, crashed=crash_count > 0)
+    if details.get("few_edges"):
+        core_limits.append(few_edges_text(details, exec_count))
     core_limits += [
         f"The process {worker.name} " + ("did not end when it was asked to, and was killed" if worker.killed else
         f"could not start ({worker.failure})" if worker.failure else
@@ -2949,6 +3280,9 @@ def run_fuzz_native(
         core_limits.append(
             f"The system ended {killed_after - (killed_before or 0)} programs in this container because memory ran out. AFL++ can take "
             "that for a crash of the target: such an input has sig:09 in its name. Use fewer --cores or give it more memory.")
+    if causes_missing:
+        core_limits.append(f"SPT could not run {causes_missing:,} of the crashes again that it left out as repeats, mostly for lack of time. One can crash in another place. "
+                           "To find out, replay raw/afl-out/*/left-out-crashes.")
     if distinct is not None and distinct.not_compared:
         core_limits.append(f"{distinct.not_compared} saved inputs were not compared with the others, so some can be the same crash.")
     if distinct is not None and distinct.hangs_not_run and variants:
@@ -2985,10 +3319,11 @@ def run_fuzz_native(
         )
     if findings is not None:
         crashes = json.loads((normalized_dir / "crashes.json").read_text(encoding="utf-8"))["crashes"]
-        findings.extend(_fuzz_findings(spec.name, crashes, engine_report, speaker_position, crash_reports, hang_reports))
+        findings.extend(_fuzz_findings(spec.name, crashes, engine_report, speaker_position, crash_reports, input_reports))
     emit_hb(
         stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count,
-        engine_seconds=engine_seconds, ended_early=ended_early, **details,
+        engine_seconds=engine_seconds, ended_early=ended_early, **details, **huge_known(),
+        **({"job_exec_count": job_execs} if spec.name == "afl" else {}),
         cores=cores_plan.cores, workers=fuzz_cores.worker_fields(workers),
     )
     earlier_execs = int(prev_state.get("total_exec_count", 0))
@@ -3024,7 +3359,7 @@ def run_fuzz_native(
         **build_facts,
         "duration_seconds": duration,
         "exec_count": exec_count,
-        "engine_details": details,
+        "engine_details": {name: value for name, value in details.items() if name != "few_edges"},  # numbers only
         "engine_options": options.record(),
         "stop_at_crash": stop_at_crash,
         "cores": cores_plan.cores,
@@ -3048,6 +3383,7 @@ def run_fuzz_native(
         "exit_code": rc,
         "engine_signal": sig,
         "planned_seconds": timeout_seconds,
+        "planned_runs": max_runs,
         "engine_seconds": engine_seconds,
         "ended_early": ended_early,
         # libFuzzer has a limit of its own, for every target.
@@ -3056,11 +3392,12 @@ def run_fuzz_native(
         "corpus_out": seeds_ev.as_posix(),
         "replay_commands": replay_commands,
     }
+    crash_unknown = _crashes_without_cause(findings or [])
+    campaign["crashes_without_cause"] = None if findings is None and crash_count else crash_unknown
     write_json(normalized_dir / "fuzz-campaign.json", campaign)
     bugs = _bug_table(findings or [])
     # Last, so that the command is what a terminal still shows.
     replay_text = replay_lines(built_target or binary, replay_args) if replay_lines is not None and crash_count else []
-    crash_unknown = _crashes_without_cause(findings or [])
     if crash_count and (not bugs or crash_unknown) and not replay_text:
         replay_text = ["", "To see how many different bugs these crashes are, and where, run `replay` with `--cases` on the "
                        "crashes folder."]
@@ -3082,10 +3419,13 @@ def run_fuzz_native(
             f"- Hangs: {hang_count}",
             *_views_lines(normalized_dir / "crashes.json"),
             *([f"- Earlier jobs of this campaign: {earlier_execs:,} executions"
-               + (", {total_crash_count:,} crashes and {total_hang_count:,} hangs".format(**saved_before) if len(saved_before) == 2 else "")]
+               + (", {total_crash_count:,} crashes and {total_hang_count:,} hangs".format(**saved_before) if len(saved_before) == 2 else "")
+               + (" reported" if any(from_killed.values()) and len(saved_before) == 2 else "")
+               + (". Killed jobs saved {crash:,} crashes and {hang:,} hangs more. They are part of this job's result".format(**from_killed)
+                  if any(from_killed.values()) else "")]
               if resumed else []),
             *([f"- Left out as repeats: {duplicate_count} saved. " + (
-                "They reach only what one of these reaches, or crash in the same place. They are in raw/afl-out, in left-out-crashes and left-out-hangs"
+                "They reach nothing that these together do not reach, or crash in the same place. They are in raw/afl-out, in left-out-crashes and left-out-hangs"
                 if spec.name == "afl" else f"The first {crashes_found.KEPT} of each crash are in raw/libfuzzer-out/left-out")] if duplicate_count else []),
             *([f"- Runtime errors that did not stop the campaign: {'at least ' * at_least}{runtime_error_count}"]
               if runtime_error_count else []),
@@ -3133,6 +3473,8 @@ def _attempt_reproduction(
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
     max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
+    waiting: Callable[[], None] | None = None,
+    more_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     if binary.is_symlink() or not binary.is_file():
         return {
@@ -3170,6 +3512,7 @@ def _attempt_reproduction(
                 "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
                 **library_env(library_dir),
                 **allocation_limit_env(binary, max_allocation_mb),
+                **(more_env or {}),
             },
         )
         try:
@@ -3179,6 +3522,7 @@ def _attempt_reproduction(
                 env=env,
                 timeout=timeout,
                 stdout_path=repro_log,
+                waiting=waiting,
             )
         except OSError as exc:
             return {
@@ -3273,6 +3617,7 @@ def _debugger_backtrace(
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
     max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
+    max_output_mb: int = 0,
 ) -> dict[str, Any]:
     """Run the crashing input once under gdb and keep the backtrace where the target stopped.
 
@@ -3311,7 +3656,8 @@ def _debugger_backtrace(
         )
         try:
             rc, timed_out, _sig, cancelled = run_managed(
-                cmd, cwd=work_dir, env=env, timeout=timeout, stdout_path=run_log, cancel_event=cancel_event
+                cmd, cwd=work_dir, env=env, timeout=timeout, stdout_path=run_log, cancel_event=cancel_event,
+                heartbeat_cb=(lambda _seconds: free_middle(run_log, max_output_mb << 20)) if max_output_mb else None, heartbeat_interval=1.0,
             )
         except OSError as exc:
             result.update(status="execution_error", detail=str(exc))
@@ -3600,6 +3946,7 @@ def triage_crash_log(
             f"- Debugger: {debugger['status']} ({debugger['detail']})",
             f"- Debugger top frame: {debugger['top_frame'] or 'none'}",
             f"- Confidence: {triage['confidence']}",
+            *_errors_in_order(triage["events"]),
             "",
         ]
     )
@@ -3629,6 +3976,19 @@ def triage_crash_log(
 
 
 COMPARISONS = ("same", "changed", "not_comparable", "not_reproduced", "no_baseline")
+# How often an input of the baseline has to run without a crash before it counts as one that no longer crashes.
+FIX_RUNS = 3
+# What a replay says about a bug of the baseline.
+FIX_WORDS = {
+    "stopped": "no longer crashes", "partly": "crashes with some inputs", "elsewhere": "crashes elsewhere now",
+    "still": "still crashes", "unclear": "not clear", "not_run": "not replayed",
+}
+# How many inputs of each bug are run once more to see whether the changed lines ran, and how many of all bugs.
+CHANGE_INPUTS = 3
+MAX_CHANGE_INPUTS = 150
+MAX_SLOW_CHANGE_RUNS = 3  # a program that hangs under gdb does so with each input
+CHANGE_EXTRA_SECONDS = 60  # gdb reads the symbols of the program and stops at each line once
+CHANGE_WORDS = {"ran": "ran", "ran_with_some": "ran with some inputs", "did_not_run": "did not run", "not_known": "not known"}
 
 
 def _read_baseline(path: Path) -> dict[str, list[dict[str, Any]]]:
@@ -3681,11 +4041,276 @@ def _compare_case(earlier: list[dict[str, Any]], status: str, reason: str, crash
     }
 
 
+def _numbers(numbers: Sequence[int]) -> str:
+    """"1, 2 and 5 to 8", from a sorted list."""
+    parts: list[str] = []
+    for _, some in itertools.groupby(enumerate(numbers), key=lambda pair: pair[1] - pair[0]):
+        run = [number for _, number in some]
+        parts += [f"{run[0]} to {run[-1]}"] if len(run) > 2 else map(str, run)
+    return " and ".join(filter(None, (", ".join(parts[:-1]), parts[-1]))) if parts else ""
+
+
+def fix_check(earlier: dict[str, list[dict[str, Any]]], results: list[dict[str, Any]], control: str | None) -> dict[str, Any]:
+    """What became of each bug of the baseline: `fix_check` of a replay.
+
+    A bug is what one crash key names. Its number is its place in the list, the one with the most inputs first."""
+    import crash_report
+
+    now: dict[str, list[dict[str, Any]]] = {}
+    for item in results:
+        now.setdefault(item["input_sha256"], []).append(item)
+    bugs: dict[str, dict[str, Any]] = {}
+    for input_sha, runs in earlier.items():
+        for run in runs:
+            key = run["crash_key"] or {"kind": "unknown", "value": None, "stacks": []}
+            name = key.get("suggestion") or crash_report._crash_name(key)
+            bug = bugs.setdefault(key.get("value") or name, {"name": name, "crash_key": key.get("value"), "inputs": {}})
+            bug["inputs"][input_sha] = key
+    listed: list[dict[str, Any]] = []
+    for bug in sorted(bugs.values(), key=lambda bug: (-len(bug["inputs"]), bug["name"])):
+        counts = dict.fromkeys(("no_longer_crash", "still_crash", "crash_elsewhere", "unclear", "not_run"), 0)
+        elsewhere: collections.Counter[str] = collections.Counter()
+        examples: dict[str, list[str]] = {"no_longer_crash": [], "still_crash": [], "crash_elsewhere": []}
+        for input_sha, key in bug["inputs"].items():
+            copies = []
+            for item in now.get(input_sha, []):
+                keys = [report["crash_key"] for report in item.get("reports") or []] + [item.get("crash_key") or {}]
+                if item["comparison"] == "not_reproduced":
+                    copies.append(("no_longer_crash", item, keys))
+                elif item["comparison"] == "same" or (key.get("value") and key["value"] in [one.get("value") for one in keys]):
+                    copies.append(("still_crash", item, keys))
+                else:
+                    copies.append(("crash_elsewhere" if item["comparison"] == "changed" else "unclear", item, keys))
+            if not copies:
+                counts["not_run"] += 1
+                continue
+            # Files with the same content can end differently, if the crash comes only now and then. The worst one counts.
+            now_is, item, keys = min(copies, key=lambda copy: ("still_crash", "crash_elsewhere", "unclear", "no_longer_crash").index(copy[0]))
+            counts[now_is] += 1
+            if now_is == "crash_elsewhere":
+                elsewhere[crash_report._crash_name(keys[-1])] += 1
+            if now_is in examples:
+                examples[now_is].append(item["input"])
+        if counts["not_run"] == len(bug["inputs"]):
+            verdict = "not_run"
+        elif counts["still_crash"]:
+            verdict = "partly" if counts["no_longer_crash"] or counts["crash_elsewhere"] else "still"
+        elif counts["unclear"]:
+            verdict = "unclear"
+        else:
+            verdict = "elsewhere" if counts["crash_elsewhere"] else "stopped"
+        listed.append({
+            "number": len(listed) + 1, "name": bug["name"], "crash_key": bug["crash_key"], "verdict": verdict,
+            "input_count": len(bug["inputs"]), **counts,
+            "elsewhere": [{"name": name, "input_count": count} for name, count in elsewhere.most_common()],
+            # Those that stopped first: they are what a change is about.
+            "examples": [name for names in examples.values() for name in names][:CHANGE_INPUTS], "changed_lines": None,
+        })
+    gone = [item for item in results if item["comparison"] == "not_reproduced"]
+    stopped = [bug["number"] for bug in listed if bug["verdict"] == "stopped" and not bug["not_run"]]
+    warnings = []
+    if gone and control is None:
+        codes = {item["exit_code"] for item in gone}
+        warnings.append(
+            f"No good file was run beside them, and every input that no longer crashes ended with exit code {codes.pop()}. "
+            "A program that refuses every file looks the same. Give --control FILE." if len(codes) == 1 and 0 not in codes else
+            "No good file was run beside them. A program that refuses every file looks like a fix. Give --control FILE."
+        )
+    unsteady = [item["input"] for item in results if item["runs"] > 1 and item["status"] == "still_repro"]
+    if unsteady:
+        warnings.append(f"Crash in some runs and not in others: {len(unsteady)} inputs, such as {unsteady[0]}.")
+    new = [item["input"] for item in results if item["comparison"] == "no_baseline" and item["status"] == "still_repro"]
+    if new:
+        warnings.append(f"Crash now, and have no crash in the baseline: {len(new)} inputs, such as {new[0]}.")
+    return {
+        "control": control, "runs": FIX_RUNS, "bugs": listed,
+        # One change stopped them together. If it was one fix, they are probably one bug that shows in several places.
+        "probably_one_cause": stopped if len(stopped) > 1 else [],
+        "unsteady_inputs": unsteady, "new_crashes": new, "warnings": warnings, "change": None,
+    }
+
+
+def _watch_run(target: Path, case: Path, change: dict[str, Any], exit_code: int | None, *, gdb: str, timeout: int,
+               target_args: Sequence[str], library_dir: Path | None, limit_env: dict[str, str], answer: Path,
+               waiting: Callable[[], None], keep_going: bool = False) -> dict[str, Any]:
+    """Run an input once under gdb and say whether it reaches one of the changed lines. keep_going is that of the replay."""
+    import changed_lines
+
+    def unknown(why: str) -> dict[str, Any]:
+        return {"answer": "not_known", "why": why, "ran": [], "in_build": None}
+
+    answer.parent.mkdir(parents=True, exist_ok=True)
+    log = answer.with_suffix(".log")
+    with tempfile.TemporaryDirectory(prefix="spt-gdb-") as tmp, tempfile.TemporaryDirectory(prefix="spt-gdb-plan-") as plans:
+        plan = Path(plans) / "plan.json"
+        plan.write_text(json.dumps(changed_lines.plan(change, answer)), encoding="utf-8")
+        cmd = [gdb, "-nx", "-batch"]
+        for setting in (*GDB_SETUP, "handle all nostop noprint pass",
+                        *(f"set environment {name} {value}" for name, value in {**library_env(library_dir), **limit_env}.items())):
+            cmd += ["-iex", setting]
+        cmd += ["-ex", f"python PLAN = {str(plan)!r}", "-ex", f"source {Path(__file__).with_name('watch_lines_gdb.py')}"]
+        cmd += ["--args", *target_command(str(target), target_args, str(case))]
+        # Without symbolize=0, clang's sanitizers start llvm-symbolizer, which would count as a process of the program.
+        env = clean_env(Path(tmp), {"ASAN_OPTIONS": f"{KEEP_GOING if keep_going else ''}{REPLAY_ASAN_OPTIONS}:symbolize=0", "UBSAN_OPTIONS": "abort_on_error=1:symbolize=0"})
+        try:
+            _rc, timed_out, _sig = run_bounded(cmd, cwd=Path(tmp), env=env, timeout=timeout, waiting=waiting, own_group=True, stdout_path=log)
+        except OSError as exc:
+            return unknown(f"gdb could not be run: {exc}")
+    if timed_out:
+        return unknown(f"the run under gdb did not finish in {timeout} seconds")
+    try:
+        found = json.loads(answer.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return unknown(f"gdb gave no answer. See raw/{log.name}")
+    return changed_lines.seen(found, change, exit_code)
+
+
+def _watch_change(check: dict[str, Any], results: list[dict[str, Any]], change: dict[str, Any], diff: Path, cases_dir: Path,
+                  watch: Callable[..., dict[str, Any]], log_stream: Any) -> bool:
+    """Add to fix_check() whether the lines that the change touched ran with inputs of each bug. False if the job was stopped before the end."""
+    import changed_lines
+
+    by_name = {item["input"]: item for item in results}
+    answers: dict[str, dict[str, Any]] = {}
+    in_build: set[str] | None = None
+    slow, whole = 0, True
+    # One input of each bug first, then a second one, so that a limit does not leave out whole bugs.
+    names = list(dict.fromkeys(bug["examples"][turn] for turn in range(CHANGE_INPUTS) for bug in check["bugs"] if turn < len(bug["examples"])))
+    for number, name in enumerate(names if change["lines"] else [], 1):
+        if number > MAX_CHANGE_INPUTS or slow >= MAX_SLOW_CHANGE_RUNS:
+            answers[name] = {"answer": "not_known", "ran": [], "why": f"only {MAX_CHANGE_INPUTS} inputs are run for this" if number > MAX_CHANGE_INPUTS else
+                             f"{slow} runs under gdb did not finish, so this one was not started"}
+            continue
+        item = by_name[name]
+        try:
+            answers[name] = watch(cases_dir / name, change, None if item["signal"] else item["exit_code"], number)
+        except RunStopped:
+            whole = False
+            break
+        slow += "did not finish" in answers[name]["why"]
+        found = answers[name].pop("in_build", None)
+        if found is not None:
+            in_build = (in_build or set()) | set(found)
+        print(f"replay: changed lines with {name}: {answers[name]['answer']} {answers[name]['why']}".rstrip(), file=log_stream, flush=True)
+    why = "the job was stopped before this" if change["lines"] else (
+        "no line of the diff can be watched, because " + "{file}:{line} {why}".format(**change["unclear"][0]) if change["unclear"] else
+        "the diff has no line of C or C++ code that can be watched")
+    for bug in check["bugs"]:
+        bug["changed_lines"] = changed_lines.of_bug([
+            {"input": name, **answers.get(name, {"answer": "not_known", "why": why, "ran": []})} for name in bug["examples"]])
+        if not bug["examples"]:
+            bug["changed_lines"]["why"] = "no input of it was replayed to its end"
+    missing = [] if in_build is None else [name for name in dict.fromkeys(item["file"] for item in change["lines"]) if name not in in_build]
+    check["change"] = {
+        "file": diff.name, "sha256": hash_regular_file(diff), "line_count": len({(item["file"], item["line"]) for item in change["lines"] + change["unclear"]}) + change["left_out"],
+        "watched_count": len(change["lines"]), "files_not_in_build": missing, "other_files": change["other_files"][:changed_lines.MAX_LISTED]}
+    warnings = check["warnings"]
+    for text, listed in (("not in this build, or built without -g", missing), ("not watched, because they are not C or C++", change["other_files"])):
+        if listed:
+            warnings.append(f"Changed, but {text}: {', '.join(listed[:5])}{f' and {len(listed) - 5} more' if len(listed) > 5 else ''}.")
+    if change["left_out"]:
+        warnings.append(f"The diff changes more than {len(change['lines']):,} lines. {change['left_out']:,} of them were not watched.")
+    for verdicts, text in (
+        (("stopped",), "no longer crash{es}, but the changed lines did not run with {its} inputs. Something else stopped {it}, such as another compiler option or "
+                       "a change that is not in the diff."),
+        (("still", "elsewhere"), "still crash{es}, and the changed lines did not run with {its} inputs, so the change is in another place than the crash."),
+    ):
+        numbers = [bug["number"] for bug in check["bugs"] if bug["verdict"] in verdicts and bug["changed_lines"]["answer"] == "did_not_run"]
+        if numbers:
+            more = len(numbers) > 1
+            warnings.append(f"Bug{'s' if more else ''} {_numbers(numbers)} " + text.format(es="" if more else "es", its="their" if more else "its", it="them" if more else "it"))
+    return whole
+
+
+def fix_answer(check: dict[str, Any]) -> str:
+    """The result of fix_check() in a sentence or two."""
+    said = []
+    # mixed: whether the bug has inputs that were not replayed, or for "elsewhere" some that no longer crash.
+    for verdict, mixed, one, more in (
+        ("stopped", False, "no longer crashes with these inputs", "no longer crash with these inputs"),
+        ("stopped", True, "no longer crashes with the inputs that were replayed, which are not all", "no longer crash with the inputs that were replayed, which are not all"),
+        ("still", None, "still crashes", "still crash"),
+        ("partly", None, "still crashes with some inputs", "still crash with some inputs"),
+        ("elsewhere", False, "crashes in another place now", "crash in another place now"),
+        ("elsewhere", True, "crashes in another place now with some inputs, and no longer with others",
+         "crash in another place now with some inputs, and no longer with others"),
+        ("unclear", None, "is not clear", "are not clear"),
+        ("not_run", None, "was not replayed", "were not replayed"),
+    ):
+        numbers = [bug["number"] for bug in check["bugs"] if bug["verdict"] == verdict
+                   and mixed in (None, bool(bug["not_run" if verdict == "stopped" else "no_longer_crash"]))]
+        if numbers:
+            said.append(f"Bug{'s' if len(numbers) > 1 else ''} {_numbers(numbers)} {more if len(numbers) > 1 else one}.")
+    return " ".join(said) or "The baseline has no crash to compare with."
+
+
+def _fix_section(check: dict[str, Any]) -> list[str]:
+    """What a summary says about the bugs of the baseline."""
+    words = (("no_longer_crash", "stopped"), ("still_crash", "the same"), ("crash_elsewhere", "elsewhere"),
+             ("unclear", "not clear"), ("not_run", "not replayed"))
+    watched = check["change"] is not None
+    if not check["bugs"]:
+        return ["", "## The bugs of the baseline", "", fix_answer(check), *(line for text in check["warnings"] for line in ("", text))]
+    rows = [(
+        FIX_WORDS[bug["verdict"]], *([CHANGE_WORDS[bug["changed_lines"]["answer"]]] if watched else []), f"bug {bug['number']}", bug["name"],
+        ", ".join(f"{bug[name]:,} {word}" for name, word in words if bug[name]),
+        "; ".join(f"{item['name']} ({item['input_count']:,})" for item in bug["elsewhere"][:3]),
+    ) for bug in check["bugs"][:MAX_SUMMARY_BUGS]]
+    left = len(check["bugs"]) - len(rows)
+    together = check["probably_one_cause"]
+    return [
+        "", "## The bugs of the baseline", "", *markdown_table(("Now", *(["Changed lines"] if watched else []), "Number", "What it was", "Inputs", "Where they crash now"), rows), "",
+        *([f"{left} more are in replay-result.json.", ""] if left else []),
+        fix_answer(check),
+        *(["", f"Bugs {_numbers(together)} stopped together. If you changed one thing, they are probably one cause."] if together else []),
+        *(line for text in check["warnings"] for line in ("", text)),
+        *([line for why in dict.fromkeys(bug["changed_lines"]["why"] for bug in check["bugs"] if bug["changed_lines"]["why"])
+           for line in ("", f"Changed lines, not known: {why}.")] if watched else []),
+    ]
+
+
+def _past_first_error(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """What a replay with keep_going saw after the first error of each input: `past_first_error` of its result."""
+    crashed = [item for item in results if item.get("reports")]
+    # also_writes: the same line read first and wrote later.
+    went_on = [item for item in crashed if any(report["after_another_error"] or report["also_writes"] for report in item["reports"])]
+    # A build that can go on never ends right after a report about one access. Only a signal or the C library ends it.
+    ended = [item for item in crashed if len(item["reports"]) == 1 and item["reports"][0]["occurrences"] == 1 and item["stderr"].rstrip().endswith("==ABORTING")
+             and item["reports"][0]["kind"] in ("out-of-bounds", "use-after-free", "use-after-poison")]
+    if ended and not went_on:
+        message = "This build ends at its first error, so nothing after it was seen. Build the program with -fsanitize-recover=address."
+    else:
+        message = (f"Inputs with another error after the first one: {len(went_on):,} of {len(crashed):,}. What a program does after its first error can "
+                   "differ without the sanitizer, so take these errors as hints.")
+    return {"input_count": len(crashed), "went_on_count": len(went_on), "ended_at_first_count": len(ended), "message": message}
+
+
+def _check_control(cmd: list[str], control: Path, *, cwd: Path, env: dict[str, str], timeout: int, raw_dir: Path,
+                   waiting: Callable[[], None]) -> None:
+    """Run a good input, which must end well, or nothing that stops crashing says anything."""
+    out_log, err_log = raw_dir / "control.stdout.log", raw_dir / "control.stderr.log"
+    try:
+        rc, timed_out, sig = run_bounded(cmd, cwd=cwd, env=env, timeout=timeout, stdout_path=out_log, stderr_path=err_log, waiting=waiting)
+    except OSError as exc:
+        raise QAToolError("CONTROL_FAILED", f"The program could not be run on the good input {control.name}: {exc}") from exc
+    crashed = sig or has_crash_marker(read_bounded_text(out_log) + "\n" + read_bounded_text(err_log))
+    if not rc and not crashed:
+        return
+    waiting()  # Ctrl+C in a terminal ends the program too. That says nothing about the file.
+    what = f"did not finish in {timeout} seconds" if timed_out else "crashed" if crashed else f"ended with exit code {rc}"
+    raise QAToolError(
+        "CONTROL_FAILED",
+        f"The program {what} on {control.name}, which should work, so a replay would not show what a change did. "
+        "See raw/control.stderr.log. Give a file that the program accepts with exit code 0, or leave --control out.",
+    )
+
+
 def _replayed_crash(
     target: Path, case: Path, sig: str, program: dict[str, str], out_log: Path, err_log: Path, *, timeout: int,
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
     max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
+    max_output_mb: int = 0,
     cancel_event: threading.Event | None = None,
 ) -> tuple[dict[str, Any], bool, list[str]]:
     """(the reports in the output of a crashed case, whether they explain the signal, gdb's stack if gdb ran)."""
@@ -3703,7 +4328,7 @@ def _replayed_crash(
         # UBSan can have ended the program at its own report. The log does not say so, but the stack under gdb does.
         debugger = _debugger_backtrace(
             target, case, err_log.with_suffix(".gdb.log"), timeout=timeout, target_args=target_args,
-            library_dir=library_dir, max_allocation_mb=max_allocation_mb, cancel_event=cancel_event,
+            library_dir=library_dir, max_allocation_mb=max_allocation_mb, max_output_mb=max_output_mb, cancel_event=cancel_event,
         )
         frames = debugger["frames"]
         if crash_report.sanitizer_ended(frames):
@@ -3728,10 +4353,14 @@ def replay_cases(
     *,
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
     use_valgrind: bool = False,
+    keep_going: bool = False,
     baseline_path: Path | None = None,
+    control_path: Path | None = None,
+    change_path: Path | None = None,
     target_args: Sequence[str] = (),
     library_dir: Path | None = None,
     max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
+    max_output_mb: int = DEFAULT_MAX_OUTPUT_MB,
     raw_dir: Path,
     evidence_dir: Path,
     normalized_dir: Path,
@@ -3745,7 +4374,11 @@ def replay_cases(
     """Replay each regular file in cases_dir against target_path with 1:1 records.
 
     baseline_path is a crashes.json, crash-triage.json or replay-result.json of an earlier job: a crash is then
-    compared with the earlier one of the same input. findings, if given, gets the findings of the crashes.
+    compared with the earlier one of the same input, and an input that no longer crashes runs FIX_RUNS times.
+    keep_going lets the program go on after an error of AddressSanitizer, if its build can. control_path is an input that must end with exit code 0, or the job ends before the first case.
+    change_path is a diff of the change: then inputs of each bug run once more under gdb, to see whether the changed lines ran.
+    max_output_mb is how much of each output of the target stays on the disk for each input, or 0 for all of it.
+    findings, if given, gets the findings of the crashes.
     A set cancel_event ends the job, and the run on the input then, which gives no result. progress, if given, tells a person what happens, and
     heartbeat a program.
     """
@@ -3757,13 +4390,28 @@ def replay_cases(
         raise QAToolError("TARGET_NOT_EXECUTABLE", f"Replay target is not executable: {target_path}")
     check_timeout(timeout_seconds, least=1)
     check_max_allocation(max_allocation_mb)
+    check_max_output(max_output_mb)
 
     raw_dir.mkdir(parents=True, exist_ok=True)
     evidence_dir.mkdir(parents=True, exist_ok=True)
     normalized_dir.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, exist_ok=True)
 
+    if keep_going and (use_valgrind or not has_asan(target_path)):
+        raise QAToolError("KEEP_GOING_NOT_POSSIBLE", "--keep-going is for a target with AddressSanitizer, and Valgrind goes on without it")
     earlier = _read_baseline(baseline_path) if baseline_path is not None else {}
+    if control_path is not None and (control_path.is_symlink() or not control_path.is_file()):
+        raise QAToolError("CONTROL_MISSING", f"Control input not found or symlink: {control_path}")
+    change: dict[str, Any] | None = None
+    if change_path is not None:
+        import changed_lines  # as crash_report above
+
+        if baseline_path is None or use_valgrind:
+            raise QAToolError("CHANGE_NOT_POSSIBLE", "--change needs --baseline, which names the bugs, and does not work with --valgrind")
+        try:
+            change = changed_lines.read_diff(change_path)
+        except ValueError as exc:
+            raise QAToolError("CHANGE_NOT_READABLE", str(exc)) from exc
     cases = collect_regular_files(cases_dir, reject_symlinks=True)
     if not cases:
         empty_result: dict[str, Any] = {
@@ -3775,6 +4423,8 @@ def replay_cases(
             "reproduced_count": 0,
             "timeout_count": 0,
             "environment_error_count": 0,
+            "not_run_count": 0,
+            "output_cut_count": 0,
             "results": [],
         }
         write_json(normalized_dir / "replay-result.json", empty_result)
@@ -3808,8 +4458,19 @@ def replay_cases(
             heartbeat.emit(state="running", elapsed_seconds=round(elapsed, 2), inputs_done=len(results),
                            inputs_total=len(cases), reproduced_count=crashed)
 
+    writes: list[Path] = []  # the outputs of the program that runs
+    cut: dict[str | None, list[dict[str, Any]]] = {}  # by input, and None for the control
+
+    def _cut_outputs(name: str | None, logs: Iterable[Path]) -> None:
+        for log in logs if max_output_mb else ():
+            size = cut_output(log, max_output_mb << 20)
+            if size is not None:
+                cut.setdefault(name, []).append({"file": f"raw/{log.name}", "size_bytes": size, "kept_bytes": log.stat().st_size})
+
     def _while_it_runs() -> None:
         _say_progress()
+        for log in writes if max_output_mb else ():
+            free_middle(log, max_output_mb << 20)
         if cancel_event is not None and cancel_event.is_set():
             raise RunStopped
 
@@ -3818,12 +4479,23 @@ def replay_cases(
         env = clean_env(
             work_dir,
             {
-                "ASAN_OPTIONS": REPLAY_ASAN_OPTIONS,
+                "ASAN_OPTIONS": (KEEP_GOING if keep_going else "") + REPLAY_ASAN_OPTIONS,
                 "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1",
                 **library_env(library_dir),
                 **limit_env,
             },
         )
+        if control_path is not None:
+            writes[:] = raw_dir / "control.stdout.log", raw_dir / "control.stderr.log"
+            try:
+                with contextlib.suppress(RunStopped):  # then the loop below ends too
+                    _check_control(
+                        [*(["valgrind", "--error-exitcode=99"] if use_valgrind else []),
+                         *target_command(str(target_path), target_args, str(control_path))],
+                        control_path, cwd=work_dir, env=env, timeout=timeout_seconds, raw_dir=raw_dir, waiting=_while_it_runs,
+                    )
+            finally:
+                _cut_outputs(None, sorted(raw_dir.glob("control.*.log")))
         for idx, case in enumerate(cases, 1):
             if cancel_event is not None and cancel_event.is_set():
                 break
@@ -3838,76 +4510,96 @@ def replay_cases(
 
             out_log = raw_dir / f"case-{idx:04d}.stdout.log"
             err_log = raw_dir / f"case-{idx:04d}.stderr.log"
+            writes[:] = out_log, err_log
             sizes = [0]
 
             def _time_up(log: Path = err_log, sizes: list[int] = sizes) -> None:
                 sizes[0] = log.stat().st_size
 
-            try:
-                rc, timed_out, sig = run_bounded(
-                    cmd,
-                    cwd=work_dir,
-                    env=env,
-                    timeout=timeout_seconds,
-                    stdout_path=out_log,
-                    stderr_path=err_log,
-                    waiting=_while_it_runs,
-                    says_where=says_where,
-                    time_up=_time_up,
-                )
-            except RunStopped:
+            ended = could_not_run = False
+            for run in range(1, (FIX_RUNS if input_sha in earlier else 1) + 1):
+                try:
+                    rc, timed_out, sig = run_bounded(
+                        cmd,
+                        cwd=work_dir,
+                        env=env,
+                        timeout=timeout_seconds,
+                        stdout_path=out_log,
+                        stderr_path=err_log,
+                        waiting=_while_it_runs,
+                        says_where=says_where,
+                        time_up=_time_up,
+                    )
+                except RunStopped:
+                    ended = True
+                    break
+                except OSError as exc:
+                    entry = {
+                        "input": rel_name,
+                        "input_sha256": input_sha,
+                        "binary_sha256": binary_sha,
+                        "command": cmd_display,
+                        "exit_code": -1,
+                        "signal": "",
+                        "timeout": False,
+                        "stdout": "",
+                        "stderr": str(exc),
+                        "crash_key": None,
+                        **_compare_case(earlier.get(input_sha, []), "environment_error", "execution_error", {}),
+                        "runs": run,
+                        "output_cut": [],
+                        "status": "environment_error",
+                        "outcome_reason": "execution_error",
+                    }
+                    results.append(entry)
+                    could_not_run = True
+                    raw_results.append({"case": rel_name, "status": entry["status"], "reason": "execution_error"})
+                    if findings is not None:
+                        findings.append(_case_not_finished(
+                            rel_name, input_sha, "not-run", f"The program could not be run on the input {rel_name}: {exc}"
+                        ))
+                    break
+
+                if cancel_event is not None and cancel_event.is_set() and sig in ("SIGINT", "SIGTERM"):
+                    ended = True
+                    break  # Ctrl+C in a terminal ends the target too. That says nothing about the input.
+
+                stdout_text = read_bounded_text(out_log)
+                stderr_text = read_bounded_text(err_log)
+                combined = stdout_text + "\n" + stderr_text
+
+                # Whether it had crashed before its time was up, and only did not end after that.
+                before = _report_before_limit(err_log, sizes[0], program) if timed_out and not use_valgrind else {"events": [], "events_omitted": 0}
+                unended = any(event["fatal"] for event in before["events"])
+                if unended:
+                    case_status = "still_repro"
+                    reason = "crash_marker"
+                elif timed_out:
+                    case_status = "environment_error"
+                    reason = "timeout"
+                elif use_valgrind and rc == 99:
+                    case_status = "still_repro"
+                    reason = "valgrind_error"
+                elif sig or rc < 0 or rc > 128 or has_crash_marker(combined):
+                    case_status = "still_repro"
+                    reason = f"signal:{sig}" if sig else "crash_marker"
+                else:
+                    case_status = "not_reproduced"
+                    reason = "clean_exit" if rc == 0 else f"nonzero_exit:{rc}"
+                if case_status != "not_reproduced":
+                    break
+            if ended:
+                _cut_outputs(rel_name, writes)
                 break
-            except OSError as exc:
-                entry = {
-                    "input": rel_name,
-                    "input_sha256": input_sha,
-                    "binary_sha256": binary_sha,
-                    "command": cmd_display,
-                    "exit_code": -1,
-                    "signal": "",
-                    "timeout": False,
-                    "stdout": "",
-                    "stderr": str(exc),
-                    "crash_key": None,
-                    **_compare_case(earlier.get(input_sha, []), "environment_error", "execution_error", {}),
-                    "status": "environment_error",
-                    "outcome_reason": "execution_error",
-                }
-                results.append(entry)
-                raw_results.append({"case": rel_name, "status": entry["status"], "reason": "execution_error"})
-                if findings is not None:
-                    findings.append(_case_not_finished(
-                        rel_name, input_sha, "not-run", f"The program could not be run on the input {rel_name}: {exc}"
-                    ))
+            if could_not_run:
                 continue
 
-            if cancel_event is not None and cancel_event.is_set() and sig in ("SIGINT", "SIGTERM"):
-                break  # Ctrl+C in a terminal ends the target too. That says nothing about the input.
-
-            stdout_text = read_bounded_text(out_log)
-            stderr_text = read_bounded_text(err_log)
-            combined = stdout_text + "\n" + stderr_text
-
-            # Whether it had crashed before its time was up, and only did not end after that.
-            last_line = _crash_before_limit(err_log, sizes[0]) if timed_out and not use_valgrind else None
-            unended = last_line is not None
-            if unended:
-                case_status = "still_repro"
-                reason = "crash_marker"
-            elif timed_out:
-                case_status = "environment_error"
-                reason = "timeout"
-            elif use_valgrind and rc == 99:
-                case_status = "still_repro"
-                reason = "valgrind_error"
-            elif sig or rc < 0 or rc > 128 or has_crash_marker(combined):
-                case_status = "still_repro"
-                reason = f"signal:{sig}" if sig else "crash_marker"
-            else:
-                case_status = "not_reproduced"
-                reason = "clean_exit" if rc == 0 else f"nonzero_exit:{rc}"
-
             compared: dict[str, Any] = {}
+            if timed_out and not unended and before["events"]:
+                compared = {
+                    "reports": [crash_report.listed_report(event) for event in before["events"] if event["same_place_as"] is None],
+                    "reports_omitted": before["events_omitted"],
+                }
             if timed_out and not unended and findings is not None:
                 place = _hang_place(err_log) if says_where else {}
                 where, functions = _stack_text(place)
@@ -3917,13 +4609,20 @@ def replay_cases(
                     + (f"It was in {functions}{f' at {where}' if where else ''} then. " if functions else "")
                     + f"Its output is in raw/{out_log.name} and raw/{err_log.name}.",
                 ), **place, **({"evidence": {"file": f"raw/{err_log.name}"}} if place else {})})
+                # Errors that did not end it, such as those of UBSan. One can be the reason why it hangs.
+                whole = sizes[0] <= crash_report.HEAD_BYTES + crash_report.TAIL_BYTES  # else its lines have other numbers here
+                for finding in crash_report.log_findings(before, rel_name, log=f"raw/{err_log.name}" if whole else ""):
+                    finding["message"] += f" The run on the input {rel_name} did not finish in {timeout_seconds} seconds after that."
+                    findings.append(finding)
             if case_status == "still_repro":
                 shutil.copyfile(case, evidence_dir / f"{idx:04d}-{safe_filename(case.name)}")
                 crash, explained, frames = _replayed_crash(
                     target_path, case, sig, program, out_log, err_log, timeout=timeout_seconds, target_args=target_args,
-                    library_dir=library_dir, max_allocation_mb=max_allocation_mb, cancel_event=cancel_event,
+                    library_dir=library_dir, max_allocation_mb=max_allocation_mb, max_output_mb=max_output_mb, cancel_event=cancel_event,
                 )
-                if last_line is not None:  # of a very long log, the lines have other numbers here
+                if unended:
+                    last_line = max(event["line"] for event in before["events"])
+                    # Of a very long log, the lines have other numbers here.
                     crash["events"] = [
                         event for event in crash["events"] if event["line"] <= last_line or event["index"] == crash["main_event"]
                         or crash["limitation"] and event["crash_type"] != "ABRT" and event["kind"] != "deadly-signal"
@@ -3949,8 +4648,11 @@ def replay_cases(
                         )
                         # With exit code 0 only a word in the output looked like a crash.
                         findings.append(finding if rc else {**finding, "severity": "medium"})
-            comparison = _compare_case(earlier.get(input_sha, []), case_status, reason, compared)
+            # Without a crash, the reports are of errors that did not end the program.
+            comparison = _compare_case(earlier.get(input_sha, []), case_status, reason, compared if case_status == "still_repro" else {})
 
+            # Everything that reads the outputs has read them now, and gdb can have written one more.
+            _cut_outputs(rel_name, sorted(raw_dir.glob(f"case-{idx:04d}.*.log")))
             print(
                 f"replay [{idx}/{len(cases)}] {rel_name}: status={case_status} exit={rc} "
                 f"timeout={timed_out} reason={reason} comparison={comparison['comparison']}",
@@ -3970,6 +4672,8 @@ def replay_cases(
                 "crash_key": None,
                 **compared,
                 **comparison,
+                "runs": run,
+                "output_cut": cut.setdefault(rel_name, []),
                 "status": case_status,
                 "outcome_reason": reason,
             }
@@ -4012,6 +4716,27 @@ def replay_cases(
     env_error_count = sum(1 for item in results if item["status"] == "environment_error")
     comparison_counts = {name: sum(1 for item in results if item["comparison"] == name) for name in COMPARISONS}
 
+    went_on = _past_first_error(results) if keep_going else None
+    check = None if baseline_path is None else fix_check(earlier, results, control_path.name if control_path else None)
+    if change is not None and check is not None and change_path is not None:
+        gdb = find_gdb()
+
+        def watch(case: Path, change: dict[str, Any], exit_code: int | None, number: int) -> dict[str, Any]:
+            if not gdb:
+                return {"answer": "not_known", "why": "gdb was not found", "ran": []}
+            answer = raw_dir / f"changed-{number:04d}.json"
+            writes[:] = [answer.with_suffix(".log")]
+            try:
+                return _watch_run(
+                    target_path, case, change, exit_code, gdb=gdb, timeout=timeout_seconds + CHANGE_EXTRA_SECONDS, target_args=target_args,
+                    library_dir=library_dir, limit_env=limit_env, answer=answer, waiting=_while_it_runs, keep_going=keep_going)
+            finally:
+                _cut_outputs(case.relative_to(cases_dir).as_posix(), [log for log in writes if log.exists()])
+
+        if not _watch_change(check, results, change, change_path, cases_dir, watch, log_stream):
+            cancelled = True
+            job_status = "failure" if job_status == "success" else job_status
+
     replay_result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "status": aggregate,
@@ -4021,11 +4746,17 @@ def replay_cases(
         "reproduced_count": reproduced_count,
         "timeout_count": timeout_count,
         "environment_error_count": env_error_count,
+        "not_run_count": len(cases) - len(results),
         "max_allocation_mb": max_allocation_mb if limit_env else None,
+        "max_output_mb": max_output_mb or None,
+        "output_cut_count": sum(1 for logs in cut.values() if logs),
+        "control_output_cut": cut.get(None, []),
         "baseline": None if baseline_path is None else {
             "file": baseline_path.name, "sha256": hash_regular_file(baseline_path), "input_count": len(earlier),
         },
         "comparison_counts": comparison_counts,
+        "fix_check": check,
+        "past_first_error": went_on,
         "results": results,
     }
     write_json(normalized_dir / "replay-result.json", replay_result)
@@ -4036,17 +4767,22 @@ def replay_cases(
             "",
             f"- Target: {target_path.name}",
             f"- Inputs: {len(results)}",
-            *([f"- **Stopped early:** by Ctrl+C or a stop signal, after {len(results)} of {len(cases)} inputs"]
+            *([f"- **Stopped early:** by Ctrl+C or a stop signal, after {len(results)} of {len(cases)} inputs"
+               + (", before it was known whether the changed lines ran" if len(results) == len(cases) else "")]
               if cancelled else []),
             f"- Crashed again: {reproduced_count}",
             f"- Did not crash this time: {not_reproduced_count}"
             + (" (this is no proof that a bug is fixed)" if not_reproduced_count else ""),
             *([f"- Did not finish in {timeout_seconds} s: {timeout_count}"] if timeout_count else []),
             *([f"- Could not be run: {env_error_count - timeout_count}"] if env_error_count > timeout_count else []),
+            *([f"- Output shortened: of {cut_count} input{'s' if cut_count > 1 else ''}, only the start and the end are kept, {max_output_mb} MB of each output. "
+               "`--max-output-mb` changes this"] if (cut_count := replay_result["output_cut_count"]) else []),
             *(["- Compared with the baseline: "
                + ", ".join(f"{count} {name}" for name, count in comparison_counts.items() if count)]
               if baseline_path is not None else []),
+            *(_fix_section(check) if check is not None else []),
             *_bug_table(findings or []),
+            *(["", went_on["message"]] if went_on is not None else []),
             *_hang_table(findings or []),
             *files_section("results/replay-runner", [
                 ("raw/case-0001.stderr.log", "what the target printed for the first input, and so on"),

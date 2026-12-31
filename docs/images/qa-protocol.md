@@ -10,7 +10,7 @@ project. [What SPT adds](../tasks/qa-rocky8.md#what-is-boofuzz-and-what-is-spt).
 | **Image** | `registry.internal/security-platform/spt-qa-protocol:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. Python 3.11 or 3.12 to test a program in its own container |
 | **Network** | None to run it. Building the image needs internet |
-| **Size** | 0.6 GB, or 180 MB to transfer |
+| **Size** | 0.4 GB, or 140 MB to transfer |
 
 ## Use it for
 
@@ -29,22 +29,20 @@ From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load qa-protocol
 ```
 
-Or build it, which takes a few minutes and needs internet:
+Or build it, in minutes, with internet:
 
 ```bash
-docker build -f images/qa-protocol/Dockerfile \
-    -t registry.internal/security-platform/spt-qa-protocol:latest .
+make qa-protocol
 ```
 
 `docker image ls | grep qa-protocol` shows it when it is there.
 
 ## First run
 
-This fuzzes a small server with a planted bug. Both the server and the script that
-describes its messages are in the image. It takes about 10 seconds.
+This fuzzes a small server with a planted bug, both from the image. It takes about 10 seconds.
 
 ```bash
-try=~/spt-try/qa-protocol
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/qa-protocol
 # Keep an earlier result under another name.
 if [ -e $try/result ]; then mv $try/result $try/result.$(date +%s); fi
 mkdir -p $try/result
@@ -82,30 +80,35 @@ nothing behind that check is tested. For a text with its length in front, use
 folder. After `--` comes the `docker run` line that starts your program:
 
 ```bash
-JOB_ID=my-first-job python3.12 commands/qa_protocol_target.py run \
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+results=$spt/results/MY_PROJECT
+mkdir -p "$results"
+python3.12 commands/qa_protocol_target.py run \
     --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
-    --artifacts-dir ~/fuzz/job-1 --state-dir ~/fuzz/state \
-    --workspace ~/fuzz/scripts --campaign MY_CAMPAIGN.py \
+    --artifacts-dir "$results/fuzz" --state-dir "$results/state" \
+    --workspace $spt/scripts --campaign MY_CAMPAIGN.py \
     --port 9000 \
     -- docker run MY_IMAGE
 ```
 
-Make `~/fuzz` first, with your script in `~/fuzz/scripts`. `--port` is where
-your program listens. The job runs until you press Ctrl+C or no case is
+First put your script in `$spt/scripts`. `--port` is where
+your program listens. It runs until you press Ctrl+C or no case is
 left. `--timeout 12h` sets an end, also in
 [a settings file](../tasks/settings.md). For UDP or TLS, add
 `--transport udp` or `--transport tls`. After a crash, your program gets
-a new container. To continue later, use a new `JOB_ID` and
-`--artifacts-dir`, the same `--state-dir`, and `--resume`.
+a new container. To go on, run it again with `--resume`. The older
+results [move to `earlier/1`](../tasks/qa-rocky8.md#run-a-job-again).
 
 **3. Send the findings again.** This says which are `reproduced`. A job with
 findings ends with this command, filled in:
 
 ```bash
-JOB_ID=my-replay python3.12 commands/qa_protocol_target.py replay \
+spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
+results=$spt/results/MY_PROJECT
+python3.12 commands/qa_protocol_target.py replay \
     --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
-    --from-job ~/fuzz/job-1 --from-state-dir ~/fuzz/state \
-    --artifacts-dir ~/fuzz/replay-1 -- docker run MY_IMAGE
+    --from-job "$results/fuzz" --from-state-dir "$results/state" \
+    --artifacts-dir "$results/replay" -- docker run MY_IMAGE
 ```
 
 ## Read the result
@@ -131,14 +134,14 @@ Each finding is a lead until a replay brings it back.
 
 | You see | Why | Do this |
 |---|---|---|
-| `mount a fresh empty output directory` or `ARTIFACTS_NOT_EMPTY` | The result folder has an older job | Use a new folder |
-| `set JOB_ID` | The job has no name | Add `-e JOB_ID=NAME`, or put `JOB_ID=NAME` in front |
+| `ARTIFACTS_NOT_EMPTY` | A job still writes to the result folder, or it has files of yours | The message says which. Wait, or use another folder |
 | `STATE_CHECK_UNUSABLE` | `STATE_CHECKS` still has the sample's questions | Set `STATE_CHECKS = []`, or [write your own](../tasks/qa-rocky8.md#state-checks) |
-| `TARGET_START_FAILED`, port did not answer | Your program listens on another port or starts slowly | Check `--port`, or raise `--target-ready-seconds`. Its output is in `raw/target/` |
-| `TARGET_HANDSHAKE_VERSION` | The repository and the image are of different versions | Build the image again from this repository |
+| `TARGET_START_FAILED` | Your program listens on another port or starts slowly | Check `--port`, or raise `--target-ready-seconds`. Its output is in `raw/target/` |
+| `TARGET_HANDSHAKE_VERSION` | Repository and image have different versions | Build the image again |
 | `BOOFUZZ_FAILED`, and `not allowed to raise maximum limit` in the log | Docker limits core dumps on this machine | Set `LimitCORE=infinity` in Docker's service |
 | `LOCAL_TARGET_ONLY` | The program is on another machine | Test a copy here, or see [the guardrail](../tasks/qa-rocky8.md#guardrails-and-capture) |
-| Many cases and no findings at all | Often, the program drops every message at its first check | Look at its log, and correct your fixed parts |
+| No findings at all | The program often drops every message | Look at its log, and correct your fixed parts |
+| `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 

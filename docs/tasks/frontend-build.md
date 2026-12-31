@@ -33,13 +33,13 @@ engine=docker
 delivery=$(mktemp -d)
 echo "$delivery"
 node=localhost/spt-ui:example-1
-FRONTEND_ENGINE="$engine" bash data-bundles/fetch/fetch-frontend-npm-cache.sh
-"$engine" build -f images/frontend-node-toolchain/Dockerfile -t "$node" .
+make frontend-npm-fetch FRONTEND_ENGINE="$engine"
+make frontend-node-toolchain FRONTEND_ENGINE="$engine" FRONTEND_NODE_IMAGE="$node"
 "$engine" image save -o "$delivery/node.tar" "$node"
 python3.12 scripts/image_config_id.py < "$delivery/node.tar" > "$delivery/node.id"
 git archive -o "$delivery/receiver.tar" HEAD -- tests/containers/qualify_frontend.py \
     scripts/check_runtime_mounts.py scripts/image_config_id.py examples/frontend-build requirements/frontend \
-    images/frontend-node-toolchain docs/tasks/frontend-packages.md \
+    images/frontend-node-toolchain images/tools-base docs/tasks/frontend-packages.md \
     docs/tasks/{frontend-build,frontend-browser-smoke,linux-container-access}.md
 (cd "$delivery" && sha256sum node.tar node.id receiver.tar > node.sha256)
 ```
@@ -51,7 +51,8 @@ check on the receiver uses Chromium.
 
 ```bash
 browser=localhost/spt-ui-browser:example-1
-"$engine" build -f images/frontend-browser/Dockerfile -t "$browser" .
+make frontend-browser FRONTEND_ENGINE="$engine"
+"$engine" image tag registry.internal/security-platform/spt-frontend-browser:latest "$browser"
 "$engine" image save -o "$delivery/browser.tar" "$browser"
 python3.12 scripts/image_config_id.py < "$delivery/browser.tar" > "$delivery/browser.id"
 (cd "$delivery" && sha256sum browser.tar browser.id > browser.sha256)
@@ -88,8 +89,8 @@ python3.12 receiver/tests/containers/qualify_frontend.py --engine "$engine" --ou
 cat install.json
 ```
 
-Expect exit 0, `status: ok`, `result.build.tests: 2` and
-`result.browser.status: unavailable`. The [receiver](../../tests/containers/qualify_frontend.py)
+Expect exit 0, `status: ok`, `data.build.tests: 2` and
+`data.browser.status: unavailable`. The [receiver](../../tests/containers/qualify_frontend.py)
 runs containers with `--pull=never --network=none`, a read-only root
 filesystem and your numeric identity. Podman also uses `--userns=keep-id`.
 It checks the carrier files, runs `npm ci --offline --ignore-scripts`
@@ -140,7 +141,7 @@ cat interaction.json
 The carrier is no longer required. The runner verifies the saved hashes,
 serves only compiled files over loopback and checks the installed
 Playwright version, Chromium revision, actual browser version and computed
-CSS. It records the executable digest. `result.browser.status` must be `ok`. Its three
+CSS. It records the executable digest. `data.browser.status` must be `ok`. Its three
 `views` show the first UI build at 1280 pixels and the new build at
 1280 and 375 pixels. Both keyboard and pointer selection must return the
 following values in order.
@@ -165,23 +166,23 @@ archive byte count when planning a transfer.
 
 ## Recover a failed check
 
-A failed job exits 1 with `status: error`, `result: null` and an error
-stage and code. Inspect the redirected JSON file even if the command
+A failed job exits 1 with `status: error`, `data: null` and an error
+with its code and `stage`. The line has the [form of every SPT answer](answers.md). Inspect the redirected JSON file even if the command
 stopped the shell script.
 
 | Code or symptom | Next step |
 |---|---|
 | Configuration mismatch from `cmp` | Stop before running the image. Check the tag, platform and independently verified sender files. Restore the previous verified set if needed. |
-| `image_not_loaded` or `check_image_and_mounts` | Check the local ID, tag and [private mounts](linux-container-access.md) with the same engine. |
-| `damaged_carrier` or `carrier_mismatch` | Check the transferred carrier checksums, Node version and both original input hashes. |
-| `missing_cached_package` | The initial offline install reported `ENOTCACHED`. Recreate the matching [cache](frontend-packages.md#updating-the-cache) and carrier on the connected side, then retry with a new output directory. |
-| `unreviewed_install_hook` | Review the project’s install and prepare scripts separately. Keep scripts disabled for this example. |
-| `install_failed` | Check npm compatibility, lock consistency, storage and work directory permissions. |
-| `tests_failed`, `tests_skipped`, `cache_control_failed` or `build_failed` | Verify the lock, scripts and writable work filesystem. Preserve the previous result. |
-| `changed_proof` | Restore the intact, trusted build directory or run a new build. |
-| `missing_browser`, `browser_mismatch` or `browser_check_failed` | Confirm the complete matched browser runtime. Passing the Node carrier as `--browser` must fail. Retry using the previous verified browser image and the same build. |
-| `incomplete_lookup` or `wrong_lookup_status` | Check the compiled JSON files and whether the browser finished the expected request with the correct status. |
-| `wrong_build`, `wrong_content` or `stale_selection` | Inspect the UI build stamp, release identities and citations in the manual preview. |
+| `IMAGE_NOT_LOADED` or `CHECK_IMAGE_AND_MOUNTS` | Check the local ID, tag and [private mounts](linux-container-access.md) with the same engine. |
+| `DAMAGED_CARRIER` or `CARRIER_MISMATCH` | Check the transferred carrier checksums, Node version and both original input hashes. |
+| `MISSING_CACHED_PACKAGE` | The initial offline install reported `ENOTCACHED`. Recreate the matching [cache](frontend-packages.md#updating-the-cache) and carrier on the connected side, then retry with a new output directory. |
+| `UNREVIEWED_INSTALL_HOOK` | Review the project’s install and prepare scripts separately. Keep scripts disabled for this example. |
+| `INSTALL_FAILED` | Check npm compatibility, lock consistency, storage and work directory permissions. |
+| `TESTS_FAILED`, `TESTS_SKIPPED`, `CACHE_CONTROL_FAILED` or `BUILD_FAILED` | Verify the lock, scripts and writable work filesystem. Preserve the previous result. |
+| `CHANGED_PROOF` | Restore the intact, trusted build directory or run a new build. |
+| `MISSING_BROWSER`, `BROWSER_MISMATCH` or `BROWSER_CHECK_FAILED` | Confirm the complete matched browser runtime. Passing the Node carrier as `--browser` must fail. Retry using the previous verified browser image and the same build. |
+| `INCOMPLETE_LOOKUP` or `WRONG_LOOKUP_STATUS` | Check the compiled JSON files and whether the browser finished the expected request with the correct status. |
+| `WRONG_BUILD`, `WRONG_CONTENT` or `STALE_SELECTION` | Inspect the UI build stamp, release identities and citations in the manual preview. |
 
 For a new Playwright version, stage and verify its matching lock, carrier,
 browser and outputs together under new names. Keep the old set until the

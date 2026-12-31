@@ -19,6 +19,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict, namedtuple
 from heapq import heappop, heappush
 from itertools import chain, product
+from math import gcd
 
 from .wire import ProtocolError
 
@@ -47,11 +48,15 @@ Access = namedtuple("Access", "site base offset width kind varying certain")
 # An ("unknown",) row says that the value can also be something else. A value that is only unknown has no
 # row, and neither has an address that the function puts into its own frame.
 Address = namedtuple("Address", "site use callee argument base offset varying certain")
-Result = namedtuple("Result", "accesses addresses")
+# steps: for each (site, base, offset) that varies, what is added is a multiple of so many bytes. With 1, it can be any.
+# It is negative if an index of which nothing is known is added too, and _UNSURE if that is all. Mostly this is an old
+# value of its register, and the rest is the step. But it can also be a real index, and then any byte can be meant.
+Result = namedtuple("Result", "accesses addresses steps", defaults=({},))
 
 MAX_OPS = 60_000
 MAX_WORK = 1_000_000
 _KEPT = 8                   # readings kept for one read, and places for one value. More become unknown.
+_ROUNDED = 64               # the widest step to which an address is rounded and still means the same field
 _INSTRUCTION = 15           # longest x86-64 instruction in bytes
 _PADDED = 30                # the same with alignment after it
 _JUMPS = (2, 6)             # length of a conditional jump, near and far
@@ -64,13 +69,15 @@ _ROOT = -1                  # above the top block of a dominator tree
 
 _Op = namedtuple("_Op", "name site inputs output block")
 _Node = namedtuple("_Node", "space offset size group tied")
+# step: see Result, or 0 if nothing varies.
 # start: the offset with which the base came into a loop. It tells a step of the loop from another field.
-_Place = namedtuple("_Place", "base offset varying certain start", defaults=(None,))
+_Place = namedtuple("_Place", "base offset step certain start", defaults=(None,))
 _GLOBAL, _STACK, _UNKNOWN = ("global",), ("stack",), ("unknown",)
 _NUMBER = ("number",)       # a constant. It may be an address.
 _INDEX = ("index",)         # the result of arithmetic that does not make an address
-_NOTHING = frozenset({_Place(_UNKNOWN, 0, False, True)})
-_SCALAR = frozenset({_Place(_INDEX, 0, True, True)})
+_UNSURE = -1
+_NOTHING = frozenset({_Place(_UNKNOWN, 0, 0, True)})
+_SCALAR = frozenset({_Place(_INDEX, 0, _UNSURE, True)})
 _ARITHMETIC = {"INT_ZEXT", "INT_SEXT", "INT_MULT", "INT_LEFT", "INT_RIGHT", "INT_SRIGHT", "INT_DIV", "INT_SDIV",
                "INT_REM", "INT_SREM", "INT_2COMP", "POPCOUNT", "LZCOUNT", "FLOAT_TRUNC"}
 _INPUTS = {"LOAD": 2, "STORE": 3, "CALL": 1, "CALLIND": 1, "BRANCH": 1, "CBRANCH": 1, "COPY": 1, "CAST": 1,
@@ -497,8 +504,8 @@ def _signed(value, size=8):
     return value - (1 << bits) if value >> (bits - 1) else value
 
 
-def _place(base, offset, varying, certain, start=None):
-    return _Place(base, offset & (1 << 64) - 1 if base == _GLOBAL else _signed(offset), varying, certain, start)
+def _place(base, offset, step, certain, start=None):
+    return _Place(base, offset & (1 << 64) - 1 if base == _GLOBAL else _signed(offset), step, certain, start)
 
 
 def _groups(uses, heads, work):
@@ -535,11 +542,18 @@ def _groups(uses, heads, work):
                     yield group
 
 
+def join_steps(*steps):
+    """The step of a sum, or of two readings of one value."""
+    known = gcd(*(step for step in steps if step != _UNSURE))
+    unsure = min(steps, default=0) < 0
+    return known if known == 1 or not unsure else -known or _UNSURE
+
+
 def _unite(places):
     same = defaultdict(list)
     for p in places:
         same[p.base, p.offset, p.start].append(p)
-    return frozenset(_Place(base, offset, any(p.varying for p in found), all(p.certain for p in found), start)
+    return frozenset(_Place(base, offset, join_steps(*(p.step for p in found)), all(p.certain for p in found), start)
                      for (base, offset, start), found in same.items())
 
 
@@ -599,7 +613,7 @@ class _Values:
             same = places.get((p.base, start), p)
             # Two offsets with one start can be two fields. Only one of them gets a place, so it is not certain.
             places[p.base, start] = same._replace(
-                varying=p.varying or same.varying or p.offset != same.offset, start=start,
+                step=join_steps(p.step, same.step, abs(p.offset - same.offset)), start=start,
                 certain=p.certain and same.certain and (p.start is None or came[p.base, start] == 1))
         return frozenset(places.values())
 
@@ -608,16 +622,16 @@ class _Values:
         if node is None:
             return _NOTHING
         if node.space == "const":
-            return frozenset({_Place(_NUMBER, _signed(node.offset, node.size), False, True)})
+            return frozenset({_Place(_NUMBER, _signed(node.offset, node.size), 0, True)})
         if node.size != 8:
             return _NOTHING
         if node.space == "ram":
-            return frozenset({_Place(("loaded", (_GLOBAL, node.offset)), 0, False, True)})
+            return frozenset({_Place(("loaded", (_GLOBAL, node.offset)), 0, 0, True)})
         found = []
         for value in self.sources[read]:
             if value == _ENTRY:
                 base = _STACK if node.offset == _STACK_POINTER else ("register", _ARGUMENTS.index(node.offset))
-                found.append(frozenset({_Place(base, 0, False, True)}))
+                found.append(frozenset({_Place(base, 0, 0, True)}))
             elif value is None:
                 found.append(_NOTHING)
             elif value in self.made:
@@ -643,7 +657,7 @@ class _Values:
         if op.name == "INDIRECT":           # A call or a store may have changed it.
             return frozenset(p._replace(certain=False) for p in _NOTHING | self.read(k, 0))
         if op.name == "PTRSUB" and op.inputs[0].space == "const" and op.inputs[0].offset == 0:
-            return frozenset({_place(_GLOBAL, op.inputs[1].offset, False, True)})
+            return frozenset({_place(_GLOBAL, op.inputs[1].offset, 0, True)})
         if op.name in ("PTRSUB", "INT_ADD", "INT_SUB"):
             return self._add(self.read(k, 0), self.read(k, 1), op.name)
         if op.name == "PTRADD":
@@ -653,11 +667,14 @@ class _Values:
         if op.name == "LOAD":
             return frozenset(self._loaded(op.site, p) for p in self.pointers(k, 1))
         if op.name in ("CALL", "CALLIND"):
-            return frozenset({_Place(("result", _callee(op), op.site), 0, False, True)})
+            return frozenset({_Place(("result", _callee(op), op.site), 0, 0, True)})
+        if op.name == "INT_AND" and op.inputs[1].space == "const" and -_ROUNDED <= _signed(*op.inputs[1][1:3]) < 0:
+            # An address that is rounded down, as memset does before it writes whole words.
+            return _NOTHING | {p._replace(certain=False) for p in self.read(k, 0) if p.base not in (_NUMBER, _INDEX, _UNKNOWN)}
         return _SCALAR if op.name in _ARITHMETIC else _NOTHING
 
     def _loaded(self, site, place):
-        named = place.base[0] != "unknown" and not place.varying
+        named = place.base[0] != "unknown" and not place.step
         inner, depth = place.base, 0
         while named and inner[0] == "loaded":
             # A pointer from a struct behind another pointer, as in state->peer->port. In a loop over a list, the
@@ -665,18 +682,20 @@ class _Values:
             depth += 1
             named = type(inner[1]) is tuple and depth < _POINTERS and inner[1][1] != place.offset
             inner = inner[1][0] if named else (None,)
-        return _Place(("loaded", (place.base, place.offset) if named else site), 0, False, place.certain)
+        return _Place(("loaded", (place.base, place.offset) if named else site), 0, 0, place.certain)
 
     def _times(self, k, n, scale):
         """An index. Ghidra may put a part of a field's offset into it, so its fixed part counts."""
         if scale.space != "const":
             return _SCALAR
-        found = defaultdict(bool)
+        found = defaultdict(int)
         for p in self.read(k, n):
             offset = _signed(p.offset * _signed(scale.offset, scale.size))
-            found[offset, p.start] |= p.varying or p.base != _NUMBER
-        return {_Place(_INDEX if varying else _NUMBER, offset, varying, len(found) == 1, start)
-                for (offset, start), varying in found.items()}
+            step = join_steps(p.step, int(p.base not in (_NUMBER, _INDEX)))
+            step = (abs(step) if step == _UNSURE else step) * abs(_signed(scale.offset, scale.size))
+            found[offset, p.start] = join_steps(found[offset, p.start], step)
+        return {_Place(_INDEX if step else _NUMBER, offset, step, len(found) == 1, start)
+                for (offset, start), step in found.items()}
 
     def _add(self, left, right, name):
         found, sign = set(), -1 if name == "INT_SUB" else 1
@@ -684,19 +703,19 @@ class _Values:
             self.work.spend()
             if sign > 0 and (p.base == _NUMBER or p.base == _INDEX and q.base != _NUMBER):
                 p, q = q, p
-            offset, varying, certain = p.offset + sign * q.offset, p.varying or q.varying, p.certain and q.certain
+            offset, step, certain = p.offset + sign * q.offset, join_steps(p.step, q.step), p.certain and q.certain
             start = q.start if p.start is None else p.start
             if q.base not in (_NUMBER, _INDEX):     # Either can be the address. A difference can be a plain distance.
-                found.add(_place(p.base, offset, True, False, start))
-                found.add(_place(q.base if sign > 0 else _INDEX, offset, True, False, start))
+                found.add(_place(p.base, offset, join_steps(step, _UNSURE), False, start))
+                found.add(_place(q.base if sign > 0 else _INDEX, offset, join_steps(step, _UNSURE), False, start))
             elif name == "INT_ADD" and p.base not in (_NUMBER, _STACK, _GLOBAL) and self.mapped(q.offset):
                 # In an untyped sum, either side can be the address: pointer + offset or index + table.
-                found.add(_place(_NUMBER, offset, True, certain and p.base == _INDEX, start))
+                found.add(_place(_NUMBER, offset, step if p.base == _INDEX and step else _UNSURE, certain and p.base == _INDEX, start))
                 if p.base != _INDEX:
-                    found.add(_place(p.base, offset, varying, False, start))
+                    found.add(_place(p.base, offset, step, False, start))
             else:
-                found.add(_place(p.base, offset, varying, certain, start))
-        return frozenset(found)
+                found.add(_place(p.base, offset, step, certain, start))
+        return _unite(found)
 
     def mapped(self, address):
         k = bisect_right(self.memory, (address, 1 << 64)) - 1
@@ -709,7 +728,7 @@ class _Values:
             if p.base == _NUMBER and self.mapped(p.offset):
                 yield p._replace(base=_GLOBAL)
             elif p.base in (_NUMBER, _INDEX, _UNKNOWN):
-                yield _Place(_UNKNOWN, None, False, all(p.certain for p in places))
+                yield _Place(_UNKNOWN, None, 0, all(p.certain for p in places))
             else:
                 yield p
 
@@ -721,7 +740,7 @@ class _Values:
         found = [p._replace(base=_GLOBAL, certain=False) if p.base == _NUMBER else p for p in places
                  if p.base not in (_NUMBER, _INDEX, _UNKNOWN) or p.base == _NUMBER and self.mapped(p.offset)]
         if found and any(p.base == _UNKNOWN for p in places):
-            found.append(_Place(_UNKNOWN, None, False, False))
+            found.append(_Place(_UNKNOWN, None, 0, False))
         return found
 
 
@@ -787,24 +806,34 @@ def read(reply, memory, registers=len(_ARGUMENTS)):
     work = _Work()
     ops, blocks = _parse(reply)
     values = _Values(ops, blocks, memory, registers, work)
-    accesses, addresses, makers = [], [], defaultdict(list)
+    accesses, addresses, steps, makers = [], [], {}, defaultdict(list)
     for op in ops:
         if op.output:
             makers[op.output[:3]].append(op)
 
+    def note(op, places):
+        for p in places:
+            if p.step:
+                steps[op.site, p.base, p.offset] = join_steps(steps.get((op.site, p.base, p.offset), 0), p.step)
+
     def access(op, places, width, kind):
-        accesses.extend(Access(op.site, p.base, p.offset, width, kind, p.varying, p.certain and p.base != _UNKNOWN)
+        places = tuple(places)
+        note(op, places)
+        accesses.extend(Access(op.site, p.base, p.offset, width, kind, p.step != 0,
+                               p.certain and p.base != _UNKNOWN)
                         for p in sorted(places, key=repr))
 
     def address(op, use, places, callee=None, argument=None):
-        addresses.extend(Address(op.site, use, callee, argument, *p[:4]) for p in sorted(places, key=repr))
+        places = tuple(places)
+        note(op, places)
+        addresses.extend(Address(op.site, use, callee, argument, p.base, p.offset, p.step != 0, p.certain) for p in sorted(places, key=repr))
 
     for k, op in enumerate(ops):
         name, output = op.name, op.output
         if name in ("MULTIEQUAL", "INDIRECT") and output and output.space == "ram":
             written = _writes(op, makers, work)
             if written is not False:
-                access(op, [_Place(_GLOBAL, output.offset, False, written is True)], output.size, "write")
+                access(op, [_Place(_GLOBAL, output.offset, 0, written is True)], output.size, "write")
                 if output.size == 8:
                     places = values.read(k, 0) if name == "INDIRECT" else values.make(k)
                     itself = "loaded", (_GLOBAL, output.offset)
@@ -814,7 +843,7 @@ def read(reply, memory, registers=len(_ARGUMENTS)):
             continue        # Ghidra's bookkeeping. The program does nothing here.
         for node in op.inputs[name in ("CALL", "BRANCH", "CBRANCH"):]:
             if node.space == "ram":
-                access(op, [_Place(_GLOBAL, node.offset, False, True)], node.size, "read")
+                access(op, [_Place(_GLOBAL, node.offset, 0, True)], node.size, "read")
         if name == "LOAD" and output:
             access(op, values.pointers(k, 1), output.size, "read")
         elif name == "STORE":
@@ -829,8 +858,9 @@ def read(reply, memory, registers=len(_ARGUMENTS)):
         if output and output.space == "ram":
             # A copy of the global that only comes back can be Ghidra's bookkeeping, or old = g; f(); g = old;
             certain = name not in ("COPY", "CAST") or _writes(op, makers, work) is not False
-            access(op, [_Place(_GLOBAL, output.offset, False, certain)], output.size, "write")
+            access(op, [_Place(_GLOBAL, output.offset, 0, certain)], output.size, "write")
             if output.size == 8:
                 address(op, "stored", values.addresses(values.make(k)))
         work.spend(len(op.inputs))
-    return Result(list(dict.fromkeys(accesses)), list(dict.fromkeys(addresses)))
+    return Result(list(dict.fromkeys(accesses)), list(dict.fromkeys(addresses)),
+                  dict(sorted(steps.items(), key=repr)))

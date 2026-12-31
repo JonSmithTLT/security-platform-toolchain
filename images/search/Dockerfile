@@ -35,14 +35,15 @@ RUN --mount=type=bind,from=wheels,target=/run/wheels \
         --no-index --no-deps --only-binary=:all: --find-links=/run/wheels -r /usr/local/share/spt/search/core-python.lock; \
     python3 -I -m pip --isolated --disable-pip-version-check check
 
-COPY commands/mcp_http.py commands/program_search.py commands/search_files.py commands/search_http.py \
-     commands/search_index.py commands/search_jobs.py commands/search_links.py commands/search_text.py commands/server_state.py commands/source_c.py commands/source_git.py commands/source_http.py \
+COPY commands/answer.py commands/index_owner.py commands/mcp_http.py commands/program_search.py commands/search_files.py commands/search_http.py \
+     commands/search_index.py commands/search_jobs.py commands/search_links.py commands/search_text.py commands/server_state.py commands/source_answer.py commands/source_c.py commands/source_changes.py commands/source_git.py commands/source_history.py commands/source_http.py commands/source_version.py \
      commands/source_index.py commands/source_mcp.py commands/source_read.py commands/source_search.py commands/source_trace.py \
      /opt/spt/app/commands/
 COPY commands/ghidra_reader/eh_frame.py commands/ghidra_reader/elf_symbols.py commands/ghidra_reader/export_check.py \
-     commands/ghidra_reader/trust.py /opt/spt/app/commands/ghidra_reader/
+     commands/ghidra_reader/export_source.py commands/ghidra_reader/trust.py /opt/spt/app/commands/ghidra_reader/
 RUN chmod -R u=rwX,go=rX /opt/spt/app /usr/local/share/spt/search
 
+VOLUME ["/artifacts"]
 USER spt
 WORKDIR /opt/spt/app
 EXPOSE 8000

@@ -6,11 +6,13 @@ import io
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+import jobs
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,8 +20,9 @@ if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
 import crash_report  # noqa: E402
+import fuzz_package  # noqa: E402
 import qa_tools  # noqa: E402
-from test_crash_findings import _cases, _fuzzer, _normalized, job  # noqa: E402, F401 - a fixture
+from test_crash_findings import _cases, _check, _fuzzer, _normalized, job  # noqa: E402, F401 - a fixture
 from test_crash_report import LOGS  # noqa: E402
 from test_qa_tools import _exe  # noqa: E402
 
@@ -71,7 +74,7 @@ def test_a_campaign_says_what_it_does_and_ends_with_its_summary(tmp_path, job, m
     assert code == 0 and said.err.startswith(f"Fuzzing {target} with libFuzzer for 1:30. Ctrl+C ends it early")
     summary = (out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
     # A program that reads stdout gets the report there, as always. The summary comes last, on stderr.
-    assert json.loads(said.out) == json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    assert jobs.told(said.out) == jobs.told(out / "job-report.json")
     assert said.err.endswith("\n" + summary + "\n") and "{" not in summary
     assert "## Different bugs: 1" in summary and "| campaign_bugs.h:48 | spt_heap_overflow < " in summary
     assert "raw/libfuzzer.log" in summary and "evidence/crashes" in summary and "evidence/hangs" not in summary
@@ -178,7 +181,7 @@ def test_crashes_without_a_report_are_not_counted_as_different_bugs():
 
 def test_a_log_cannot_send_commands_to_the_terminal(tmp_path, capsys):
     (tmp_path / "summary.md").write_text("a\x1b]0;x\x07b\n\tc\u009bd\n", encoding="utf-8")
-    qa_tools.print_result({"status": "success"}, tmp_path / "summary.md", "")
+    qa_tools.print_result({"job_id": "a", "tool": "fuzzing", "stage": "fuzz", "timestamp": "", "exit_code": 0, "status": "success"}, tmp_path / "summary.md", "")
     assert capsys.readouterr().err == "a?]0;x?b\n\tc?d\n\n"
     assert qa_tools.markdown_table(("A",), [("x\x1b\ny",)])[-1] == "| x? y |"
 
@@ -358,6 +361,91 @@ def test_the_numbers_of_libfuzzer_are_read_from_its_log():
     assert qa_tools._libfuzzer_details("nothing yet") == {}
 
 
+def test_the_size_of_the_program_comes_from_the_engine_if_it_knows_it(tmp_path):
+    stats = tmp_path / "fuzzer_stats"
+    stats.write_text(AFL_STATS.replace("total_edges       : 65536", "total_edges       : 1835"), encoding="utf-8")
+    assert qa_tools._afl_details(stats)["edges_total"] == 1835
+    for text in ("1 modules   (1666 inline 8-bit counters): 1666 [0x5a, 0x5b), ", "2 modules   (1666 inline 8-bit counters): 1600 [0x5a, 0x5b), 66 [1, 2), "):
+        assert qa_tools._libfuzzer_details(f"INFO: Seed: 1\nINFO: Loaded {text}\nINFO: Loaded 1 PC tables (9 PCs): 9 [1,2), \n") == {"edges_total": 1666}
+    # GCC's plugin leaves no number, so its stores are counted. The C library has the same ones, but not the map.
+    built, other, shorter = tmp_path / "built", tmp_path / "libc.so.6", tmp_path / "empty"
+    stores = b"\x64\xc7\x04\x25" + b"\x64\x41\xc7\x00" + b"\x64\x89\x0a" + b"\x64\x89\x04\x25" + b"\x64\x8b\x12"
+
+    def program(mark):
+        """A file with one section of code, and the same bytes again where no code is."""
+        code = stores * 10
+        header = b"\x7fELF".ljust(40, b"\0") + struct.pack("<Q", 64) + bytes(10) + struct.pack("<HHH", 64, 1, 0)
+        section = struct.pack("<IIQQQQ", 0, 1, 4, 0, 128, len(code)).ljust(64, b"\0")
+        return header + section + code + mark + code
+
+    built.write_bytes(program(b"__afl_area_ptr\0"))
+    other.write_bytes(program(b""))
+    shorter.write_bytes(b"")
+    assert fuzz_package.gcc_block_count([built, other, shorter, tmp_path / "missing"]) == 30
+
+
+@pytest.mark.parametrize("found, total, runs, seconds, few", [
+    (8, 1514, 1_000_000, 60, True),
+    (50, 1514, 1_000_000, 60, True), (51, 20_000, 1_000_000, 60, False),  # it got into the program
+    (11, 11, 1_000_000, 60, False), (2, 16, 1_000_000, 60, False), (8, 160, 1_000_000, 60, False),  # a small program
+    (8, 1514, 9_999, 60, False), (8, 1514, 1_000_000, 9, False),  # it can still be on its way
+    (8, 1514, 1_000, 300, True), (8, 1514, 999, 3000, False)])  # a slow program
+def test_a_campaign_that_gets_nowhere_is_told_from_a_small_program(found, total, runs, seconds, few):
+    assert qa_tools.with_few_edges({"edges_found": found, "edges_total": total}, runs, seconds)["few_edges"] is few
+
+
+def test_a_campaign_of_unknown_size_is_not_judged():
+    for known in ({"edges_found": 8}, {"edges_total": 1514}, {}):
+        assert qa_tools.with_few_edges(known, 1_000_000, 60) == known
+    # A crash at the first checks also stops the way, and it is told anyway.
+    assert not qa_tools.with_few_edges({"edges_found": 8, "edges_total": 1514}, 1_000_000, 60, crashed=True)["few_edges"]
+    # At its end, a short one is judged too.
+    assert qa_tools.with_few_edges({"edges_found": 8, "edges_total": 1514}, 1_000_000, 5, last=True)["few_edges"]
+
+
+def test_a_program_that_the_fuzzer_cannot_see_is_named_even_after_a_crash(capsys):
+    blind = qa_tools.with_few_edges({"edges_found": 1, "edges_total": 0}, 1_000, 1, crashed=True)
+    assert blind["few_edges"] is True
+    text = qa_tools.few_edges_text(blind, 1_033_023)
+    assert text.startswith("The fuzzer runs blind: 1,033,023 runs") and "/usr/bin/gcc" in text and "--corpus" not in text
+    table = qa_tools.Progress()
+    for elapsed in (5.0, 10.0):
+        table.show({**blind, "state": "running", "exec_count": 5_000, "elapsed_seconds": elapsed})
+    assert capsys.readouterr().err.count("runs blind") == 1
+    assert qa_tools._engine_lines({"edges_found": 1, "edges_total": 0}, 1) == ["- Edges reached (branches of the program's code): 1"]
+
+
+def test_the_lines_say_once_that_a_campaign_gets_nowhere(capsys):
+    table = qa_tools.Progress()
+    fields = {"state": "running", "exec_count": 1_000_000, "edges_found": 8, "edges_total": 1514}
+    for elapsed, few in ((5.0, False), (10.0, True), (15.0, True)):
+        table.show({**fields, "elapsed_seconds": elapsed, "few_edges": few})
+    told = [line for line in capsys.readouterr().err.splitlines() if "almost nowhere" in line]
+    assert len(told) == 1 and "1,000,000 runs reached 8 edges" in told[0] and "about 1,514" in told[0] and "--corpus" in told[0]
+    # A crash also ends the warning, and doesn't mean that it got further.
+    table.show({**fields, "elapsed_seconds": 20.0, "few_edges": False, "crash_count": 1})
+    assert "further" not in capsys.readouterr().err
+    for elapsed, found in ((25.0, 728), (30.0, 728), (35.0, 8), (40.0, 728)):  # a process that starts again counts from the start
+        table.show({**fields, "elapsed_seconds": elapsed, "few_edges": found == 8, "edges_found": found})
+    said = capsys.readouterr().err
+    assert said.count("got further: it has reached 728 edges") == 1 and "almost nowhere" not in said
+
+
+def test_a_job_that_gets_nowhere_says_so_in_every_result(tmp_path, job):  # noqa: F811
+    log = ("INFO: Loaded 1 modules   (1666 inline 8-bit counters): 1666 [0x5a, 0x5b), \n"
+           "#50000\tDONE   cov: 9 ft: 9 corp: 1/1b lim: 4 exec/s: 25000 rss: 30Mb\nDone 50000 runs in 2 second(s)\n")
+    target = _fuzzer(tmp_path, "T", log.encode(), extra="exit 0")
+    _code, out, _result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "90", "--allow-default-seed")
+    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    assert any(gap["code"] == "LIMITATION" and "almost nowhere" in gap["message"] for gap in report["gaps"])
+    assert jobs.beat(out / "heartbeat.json")["few_edges"] is True
+    summary = (out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
+    assert "almost nowhere" in summary and "9 of about 1,666" in summary
+    campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
+    assert (campaign["engine_details"]["edges_found"], campaign["engine_details"]["edges_total"]) == (9, 1666)
+    assert any("almost nowhere" in text for text in campaign["limitations"])
+
+
 def test_the_table_shows_what_the_engine_knows(capsys):
     beats = qa_tools.HeartbeatWriter(None, {}, progress=qa_tools.Progress())
     beats.emit(state="running", elapsed_seconds=5.0, exec_count=1234567, crash_count=3, hang_count=0, execs_per_second=244.7,
@@ -395,13 +483,13 @@ def test_the_heartbeat_file_holds_the_last_state_while_the_job_runs(tmp_path, jo
     def write(path, data):
         real(path, data)
         if path.name == "heartbeat.json":
-            seen.append(json.loads(path.read_text(encoding="utf-8")))
+            seen.append(jobs.beat(path))
 
     monkeypatch.setattr(qa_tools, "write_json_atomic", write)
     _code, out, _result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "90", "--allow-default-seed")
     assert [beat["finished"] for beat in seen] == [False] * (len(seen) - 1) + [True] and len(seen) >= 3
     assert [seen[0]["state"], seen[-2]["state"], seen[-1]["state"]] == ["starting", "running", "crash_found"]
-    assert seen[-1] == json.loads((out / "heartbeat.json").read_text(encoding="utf-8"))
+    assert seen[-1] == jobs.beat(out / "heartbeat.json")
     assert (seen[-1]["job_id"], seen[-1]["tool"], seen[-1]["planned_seconds"], seen[-1]["crash_count"]) == ("fuzz-1", "fuzzing", 90, 1)
 
 
@@ -413,7 +501,7 @@ def test_the_heartbeat_file_holds_the_last_state_while_the_job_runs(tmp_path, jo
 def test_every_job_ends_its_heartbeat_file(tmp_path, job, words, state, code):  # noqa: F811
     _cases(tmp_path, "fuzz/HOF")
     _code, out, _result = job("job-1", *words)
-    last = json.loads((out / "heartbeat.json").read_text(encoding="utf-8"))
+    last = jobs.beat(out / "heartbeat.json")
     assert last["finished"] is True and last["state"] == state and last.get("error_code") == code
 
 
@@ -430,17 +518,17 @@ def test_work_without_counts_stays_fresh(tmp_path, monkeypatch):
     beats.emit(state="starting", elapsed_seconds=0.0)
     with pytest.raises(ValueError), beats.alive():
         time.sleep(5.5)
-        last = json.loads((tmp_path / "heartbeat.json").read_text(encoding="utf-8"))
+        last = jobs.beat(tmp_path / "heartbeat.json")
         assert last["state"] == "running" and last["finished"] is False and last["elapsed_seconds"] >= 5
         raise ValueError
     beats.emit(state="error", elapsed_seconds=6.0)
     time.sleep(0.2)
-    assert json.loads((tmp_path / "heartbeat.json").read_text(encoding="utf-8"))["state"] == "error"
+    assert jobs.beat(tmp_path / "heartbeat.json")["state"] == "error"
 
 
 def test_lines_that_a_job_asked_for_under_the_same_name_are_kept(tmp_path):
     path = tmp_path / "heartbeat.json"
     beats = qa_tools.HeartbeatWriter(path, {}, latest=path)
     for state in ("starting", "running", "completed"):
-        beats.emit(state=state)
-    assert [json.loads(line)["state"] for line in path.read_text(encoding="utf-8").splitlines()] == ["starting", "running", "completed"]
+        beats.emit(state=state, elapsed_seconds=1.0)
+    assert [beat["state"] for beat in jobs.beats(path)] == ["starting", "running", "completed"]

@@ -10,6 +10,16 @@
     "status": { "type": "string", "enum": ["not_reproduced", "fixed", "still_repro", "flaky", "environment_error", "mixed"], "description": "not_reproduced: no input crashed this time, which is no proof that a bug is fixed. Older jobs called it fixed." },
     "cancelled": { "type": "boolean", "description": "The job was stopped before it ran every input." },
     "max_allocation_mb": { "type": ["integer", "null"], "description": "The most memory that the target could ask for at once. null without a limit, also if the target has no AddressSanitizer." },
+    "max_output_mb": {
+      "type": ["integer", "null"],
+      "description": "How much of each output of the target is kept for one input. null keeps everything."
+    },
+    "output_cut_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many inputs have an output_cut, and the control input counts too if it has one."
+    },
+    "control_output_cut": { "type": "array", "description": "As output_cut of an input, for the control input." },
     "baseline": {
       "type": ["object", "null"],
       "description": "The file of the earlier job that the crashes were compared with, or null.",
@@ -21,6 +31,92 @@
       }
     },
     "comparison_counts": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+    "past_first_error": {
+      "type": ["object", "null"],
+      "description": "With --keep-going: how many inputs with an error showed another one after it. null without the option.",
+      "required": ["input_count", "went_on_count", "ended_at_first_count", "message"],
+      "properties": {
+        "input_count": { "type": "integer", "minimum": 0, "description": "Inputs with an error." },
+        "went_on_count": { "type": "integer", "minimum": 0, "description": "Those with another error after the first." },
+        "ended_at_first_count": { "type": "integer", "minimum": 0, "description": "Those where the program ended at a wrong access, as a build without -fsanitize-recover=address does." },
+        "message": { "type": "string" }
+      }
+    },
+    "fix_check": {
+      "type": ["object", "null"],
+      "description": "What became of each bug of the baseline, for example after a fix. null without a baseline.",
+      "required": ["control", "runs", "bugs", "probably_one_cause", "unsteady_inputs", "new_crashes", "warnings", "change"],
+      "properties": {
+        "control": { "type": ["string", "null"], "description": "The good input that the program accepted first, or null if none was given." },
+        "runs": { "type": "integer", "minimum": 1, "description": "How often an input ran before it counts as one that no longer crashes." },
+        "bugs": {
+          "type": "array",
+          "description": "What one crash key of the baseline names is one bug. The one with the most inputs is first.",
+          "items": {
+            "type": "object",
+            "required": ["number", "name", "crash_key", "verdict", "input_count", "no_longer_crash", "still_crash", "crash_elsewhere", "unclear", "not_run", "elsewhere", "examples", "changed_lines"],
+            "properties": {
+              "number": { "type": "integer", "minimum": 1 },
+              "name": { "type": "string" },
+              "crash_key": { "type": ["string", "null"], "description": "The value of the crash key, or null if it has none." },
+              "verdict": {
+                "type": "string",
+                "enum": ["stopped", "partly", "elsewhere", "still", "unclear", "not_run"],
+                "description": "stopped: none of the replayed inputs crashes any more; not_run counts those that were not replayed. This is no proof that the bug is fixed. partly: some inputs still crash this way. elsewhere: none crashes this way, but at least one crashes in another way. unclear: a run did not finish or can't be compared, and none crashes this way for sure."
+              },
+              "input_count": { "type": "integer", "minimum": 0 },
+              "no_longer_crash": { "type": "integer", "minimum": 0 },
+              "still_crash": { "type": "integer", "minimum": 0 },
+              "crash_elsewhere": { "type": "integer", "minimum": 0 },
+              "unclear": { "type": "integer", "minimum": 0 },
+              "not_run": { "type": "integer", "minimum": 0 },
+              "elsewhere": { "type": "array", "items": { "type": "object", "required": ["name", "input_count"], "properties": { "name": { "type": "string" }, "input_count": { "type": "integer", "minimum": 0 } } } },
+              "examples": { "type": "array", "maxItems": 3, "items": { "type": "string" }, "description": "Inputs of the bug, those that no longer crash first." },
+              "changed_lines": {
+                "type": ["object", "null"],
+                "description": "Whether the lines that the change touched ran with the inputs in examples. null without --change.",
+                "required": ["answer", "why", "inputs"],
+                "properties": {
+                  "answer": { "type": "string", "enum": ["ran", "ran_with_some", "did_not_run", "not_known"] },
+                  "why": { "type": "string", "description": "Why it is not known, else empty." },
+                  "inputs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["input", "answer", "why", "ran", "ran_count"],
+                      "properties": {
+                        "input": { "type": "string" },
+                        "answer": { "type": "string", "enum": ["ran", "did_not_run", "not_known"] },
+                        "why": { "type": "string" },
+                        "ran": { "type": "array", "maxItems": 20, "items": { "type": "string" }, "description": "The first changed lines that ran, as file:line." },
+                        "ran_count": { "type": "integer", "minimum": 0 }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "change": {
+          "type": ["object", "null"],
+          "description": "The diff given with --change, or null.",
+          "required": ["file", "sha256", "line_count", "watched_count", "files_not_in_build", "other_files"],
+          "properties": {
+            "file": { "type": "string" },
+            "sha256": { "type": "string" },
+            "line_count": { "type": "integer", "minimum": 0, "description": "Changed lines of C and C++ files that are not empty and no comment. Lines that were only taken away together count once." },
+            "watched_count": { "type": "integer", "minimum": 0 },
+            "files_not_in_build": { "type": "array", "items": { "type": "string" }, "description": "Changed files that the program has no debug information of: they are not in it, or were built without -g." },
+            "other_files": { "type": "array", "maxItems": 20, "items": { "type": "string" }, "description": "Changed files that are not C or C++, which were not watched." }
+          }
+        },
+        "probably_one_cause": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "The numbers of the bugs that stopped together, if there are several. They are probably one cause only if one thing was changed." },
+        "unsteady_inputs": { "type": "array", "items": { "type": "string" }, "description": "Inputs that ran without a crash and then crashed." },
+        "new_crashes": { "type": "array", "items": { "type": "string" }, "description": "Inputs that crash now and have no crash in the baseline." },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    },
     "results": {
       "type": "array",
       "items": {
@@ -47,11 +143,27 @@
               "properties": {
                 "fatal": { "type": "boolean", "description": "Whether the program ended at this report." },
                 "occurrences": { "type": "integer", "minimum": 1 },
+                "after_another_error": { "type": "boolean", "description": "Each time, another error of the same process came before it. See crash-triage.schema.json, as for the next two." },
+                "probably_follows": { "type": ["object", "null"] },
+                "also_writes": { "type": "boolean" },
                 "crash_key": { "type": "object", "required": ["version", "value", "basis", "kind"] }
               }
             }
           },
           "reports_omitted": { "type": "integer", "minimum": 0, "description": "How many reports of this run are not in reports." },
+          "output_cut": {
+            "type": "array",
+            "description": "The outputs of this input of which only the start and the end are kept. Empty if everything is.",
+            "items": {
+              "type": "object",
+              "required": ["file", "size_bytes", "kept_bytes"],
+              "properties": {
+                "file": {"type": "string"},
+                "size_bytes": {"type": "integer", "minimum": 0, "description": "How much the program wrote."},
+                "kept_bytes": {"type": "integer", "minimum": 0}
+              }
+            }
+          },
           "comparison": {
             "type": "string",
             "enum": ["same", "changed", "not_comparable", "not_reproduced", "no_baseline"],
@@ -60,6 +172,7 @@
           "comparison_reason": { "type": "string" },
           "matched_prior_crash": { "type": "boolean", "description": "Whether comparison is same." },
           "signature_changed": { "type": "boolean", "description": "Whether comparison is changed." },
+          "runs": { "type": "integer", "minimum": 1, "description": "How often the input ran. With a baseline, one that does not crash runs again." },
           "status": { "type": "string", "enum": ["not_reproduced", "fixed", "still_repro", "flaky", "environment_error"] }
         }
       }

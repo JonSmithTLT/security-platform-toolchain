@@ -1,5 +1,6 @@
 """Typed, transport-independent results for the read-only Ghidra tools."""
 
+import hashlib
 import re
 from copy import deepcopy
 
@@ -51,7 +52,26 @@ for _record in (_PROGRAM, _LOCAL_PROGRAM):
     _record["properties"]["converted"] = {"const": True}
 _ADDRESS = {"type": "string", "pattern": r"^[A-Fa-f0-9]{1,64}(?![\s\S])"}
 _NAME = {"type": "string", "pattern": r"^[A-Za-z_][A-Za-z_0-9]*(?![\s\S])", "maxLength": 128}
-_LABEL = {**_TEXT, "maxLength": 1024}
+MAX_LABEL = 1024
+_LABEL = {**_TEXT, "maxLength": MAX_LABEL}
+_FULL_TEXT = _object(length={"type": "integer", "minimum": MAX_LABEL + 1}, sha256=_SHA256)
+
+
+def _shortened(*keys):
+    """What a row says about its texts that are not whole: how long each one is, and its SHA-256 to compare it."""
+    return {"type": "object", "properties": dict.fromkeys(keys, _FULL_TEXT), "minProperties": 1, "additionalProperties": False}
+
+
+def shorten(row, *keys):
+    """Cut the texts of a row that are too long for an answer, such as C++ names with many templates, and say so in it."""
+    long = {key: row[key] for key in keys if type(row.get(key)) is str and len(row[key]) > MAX_LABEL}
+    if not long:
+        return row
+    return {**row, **{key: text[:MAX_LABEL] for key, text in long.items()},
+            "shortened": {key: {"length": len(text), "sha256": hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()}
+                          for key, text in long.items()}}
+
+
 _DATA_PAGE = _object(offset=_NUMBER, limit={**_POSITIVE, "maximum": 20}, returned=_NUMBER,
                      total=_NUMBER, next_offset={"type": ["integer", "null"], "minimum": 0})
 FIELD_PAGE = 256
@@ -63,12 +83,12 @@ MESSAGES = {
     "STARTING": "Ghidra is not ready yet. Make the same call again in some seconds.",
     "BUSY": "Another call is still running, and nothing was read. Make the same call again in some seconds.",
     "STILL_WORKING": "This call is not finished, and it goes on. Make the same call again to get its answer.",
-    "INVALID_ARGUMENT": "An argument is wrong. Compare the call with the schema of the tool.",
+    "INVALID_ARGUMENTS": "An argument is wrong. Compare the call with the schema of the tool.",
     "UNKNOWN_PROGRAM": "No open program has this program_id. Open the program again with open_program.",
     "REPOSITORY_NOT_FOUND": "The account sees no repository with this name. Call repositories for the names.",
     "PATH_NOT_FOUND": "There is no such folder or program. Take the path from browse. If it worked before, somebody moved or deleted it.",
     "NOT_A_PROGRAM": "This path is a folder, a link or another kind of file, not a program. Take a program from browse.",
-    "REVISION_MISMATCH": "This is not the latest saved revision. Call browse for the current one, and open that.",
+    "REVISION_MISMATCH": "This is not the latest saved revision. Open it without a revision to get the newest.",
     "REVISION_NOT_FOUND": "The program has no such revision. Call browse for the current one.",
     "PROGRAM_RENAMED": "The file has another name than the program in it. Somebody has to rename the file in Ghidra to the Program Name that About Program shows.",
     "PROGRAM_MISMATCH": "Ghidra showed another program or file than the one asked for. Call browse again and compare the path and revision.",
@@ -80,9 +100,9 @@ MESSAGES = {
     "CURSOR_STALE": "The place that this cursor continues is gone. Ask the question again without it.",
     "CONFIG_INVALID": "The settings of the Ghidra Server cannot be used. Tell the person who set it up to check server.json, the password and ca.crt.",
     "LOGIN_REFUSED": "The Ghidra Server refused the account or the password. Tell the person who set it up. Asking again does not help.",
-    "CERTIFICATE_NOT_TRUSTED": "The certificate of the Ghidra Server is not trusted. Tell the person who set it up to check ca.crt and the host name.",
-    "SERVER_NOT_FOUND": "The host name of the Ghidra Server cannot be found. Tell the person who set it up.",
-    "SERVER_VERSION_UNSUPPORTED": "The Ghidra Server has a version that the Ghidra in this server cannot connect to. Ghidra 12.2 needs a server of 12.1 or newer. Tell the person who set it up. Asking again does not help.",
+    "CERTIFICATE_NOT_TRUSTED": "The certificate of the Ghidra Server is not trusted, or it is not for this host name. Tell the person who set it up to check ca.crt and the host name. A server before 12.0.3 that made its own certificate names no host in it.",
+    "SERVER_NOT_FOUND": "The host name of the Ghidra Server cannot be found inside the container. Tell the person who set it up to run ghidra_login.py again.",
+    "SERVER_VERSION_UNSUPPORTED": "The Ghidra Server has a version that the Ghidra in this server cannot connect to. Ghidra 12.2 needs a server of 12.1 or newer. For an older server, the person who set it up can put Ghidra 12.0.4 into the image. Asking again does not help.",
     "CONNECTION_FAILED": "The Ghidra Server cannot be reached. This server tries again by itself. If it stays so, tell the person who set it up.",
     "TIMEOUT": "Ghidra did not answer in time, so the work was given up. Ask for less, or try once more.",
     "BRIDGE_GAVE_UP": "Ghidra needed too long for this twice. Ask for less.",
@@ -111,7 +131,7 @@ _FIELD = _optional(["name", "offset", "type", "size"], name=_LABEL, offset=_NUMB
                    unnamed={"const": True},
                    view=_object(offset=_NUMBER, size=_NUMBER, members={"type": "integer", "minimum": 2}),
                    bit_offset={"type": ["integer", "null"], "minimum": 0},
-                   bit_size={"type": ["integer", "null"], "minimum": 0}, nested=_NESTED)
+                   bit_size={"type": ["integer", "null"], "minimum": 0}, nested=_NESTED, shortened=_shortened("type"))
 # Every layout record says how many fields the whole layout has and whether
 # this record holds them all. A union's member count is unknown, so it is null.
 LAYOUT_KEYS = ("field_total", "fields_complete")
@@ -127,7 +147,8 @@ _LAYOUT = _optional(["name", "type_path", "size", "alignment", "fields", *LAYOUT
                         _object(fact={"const": "alignment"}, reason={"const": "not_read"})]}})
 _LAYOUT_PAGE = _object(offset=_NUMBER, returned=_NUMBER, total=_NUMBER,
                        next_cursor={"anyOf": [_NULL, {"type": "string", "pattern": _CURSOR}]})
-_DATA = _object(block=_LABEL, address=_ADDRESS, label=_LABEL, type=_LABEL, size=_POSITIVE)
+_DATA = _optional(["block", "address", "label", "type", "size"], block=_LABEL, address=_ADDRESS, label=_LABEL, type=_LABEL,
+                  size=_POSITIVE, shortened=_shortened("block", "label", "type"))
 _PAGES = {"functions": _PAGE, "defined_data": _DATA_PAGE}
 _TOOLS = {
     "repositories": ("repository", _object(repository=_TEXT)),
@@ -207,14 +228,6 @@ def output_schema(tool, local=False):
             {"properties": {"status": {"const": "truncated"}, "page": _CUT_PAGE, "error": _NULL}}
         )
     return deepcopy(schema)
-
-
-def explained(result):
-    """Add to the error of a result what it means and what to do, unless it has a message already."""
-    error = result["error"]
-    if error is not None and "message" not in error and error["code"] in MESSAGES:
-        error["message"] = MESSAGES[error["code"]]
-    return result
 
 
 def response(tool, records=None, *, source=None, page=None, error=None, partial=False,
@@ -299,7 +312,8 @@ def validate_result(tool, result, local=False):
                     or bits != ("bit_size" in field) or (bits and view is None and width is None)
                     or (view is not None and not bits)
                     or (width is not None and (width > 8 * field["size"]
-                                               or not field["type"].endswith(f":{width}")))
+                                               # A type that was shortened has lost its end.
+                                               or "shortened" not in field and not field["type"].endswith(f":{width}")))
                     or (field.get("unnamed") and not generated)
                     # Only a followed structure or union has a next call; the others say why not.
                     or nested.get("reason") not in _NESTED_REASONS[nested["kind"]]
@@ -357,7 +371,8 @@ def advance_blocks(previous, rows):
     """Listing addresses can restart at zero in another block."""
     high = previous.copy()
     for row in rows:
-        block = row["block"]
+        # Two long names can begin alike.
+        block = row["block"], row.get("shortened", {}).get("block", {}).get("sha256")
         address = int(row["address"], 16)
         if (address <= high.get(block, -1)
                 or not all(row[key].isprintable() for key in ("label", "type", "block"))):

@@ -1,0 +1,185 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://security-platform-toolchain/schemas/answers/spt.reachability.2.json",
+  "title": "Whether saved crashes are reachable in a real program",
+  "description": "The data of an spt.answer/1 whose data_schema is spt.reachability/2. One record per saved input. Honest limits, such as a function pointer the static trace cannot follow, are gaps on the answer, not fields here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["program", "original", "function", "counts", "static_shortlist", "findings"],
+  "properties": {
+    "program": {
+      "type": ["object", "null"],
+      "description": "The identity of the program the inputs were replayed through (name, sha256, build_id, build), or null when none was given."
+    },
+    "original": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["file", "sha256"],
+      "description": "The report that the program's crashes were compared with, or null when none was given.",
+      "properties": {
+        "file": {"type": "string"},
+        "sha256": {"type": "string"}
+      }
+    },
+    "function": {
+      "type": ["string", "null"],
+      "description": "The crashing function that the static trace was asked about, or null."
+    },
+    "static_shortlist": {
+      "type": "array",
+      "description": "Static candidate paths from main to the crashing function, the same for every input, each proven=false (possible, not proof). Empty when no repository was traced. Shown even when no input reached the crash.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["chain", "proven"],
+        "properties": {
+          "proven": {"type": "boolean"},
+          "chain": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["function", "file", "call_site", "through_pointer"],
+              "properties": {
+                "function": {"type": ["string", "null"]},
+                "file": {"type": ["string", "null"]},
+                "call_site": {"type": ["integer", "string", "null"]},
+                "through_pointer": {"type": ["string", "null"]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reached", "different_crash", "crash_unconfirmed", "no_path_found", "not_in_build"],
+      "properties": {
+        "reached": {"type": "integer", "minimum": 0},
+        "different_crash": {"type": "integer", "minimum": 0},
+        "crash_unconfirmed": {"type": "integer", "minimum": 0},
+        "no_path_found": {"type": "integer", "minimum": 0},
+        "not_in_build": {"type": "integer", "minimum": 0}
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["input", "input_sha256", "original", "crash_key", "crash_type", "exit_code", "timed_out", "log", "reachability"],
+        "properties": {
+          "input": {"type": "string", "description": "The name of the crash input file."},
+          "input_sha256": {"type": "string"},
+          "original": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["crash_key", "kind", "function", "file", "line", "source"],
+            "description": "The original crash of this input. Use its crash_key to find the bug that this record is about. Null when no original report was given, or it does not describe this input.",
+            "properties": {
+              "crash_key": {"type": "object"},
+              "kind": {"type": "string"},
+              "function": {"type": ["string", "null"], "description": "The program's own function that failed."},
+              "file": {"type": ["string", "null"]},
+              "line": {"type": ["integer", "null"]},
+              "source": {"type": "string", "description": "The name of the file that says so."}
+            }
+          },
+          "crash_key": {
+            "type": ["object", "null"],
+            "description": "The crash key of the program's crash that was compared, a hint that two crashes may be the same bug, never proof. Null when nothing fired, or no report could be read."
+          },
+          "crash_type": {"type": ["string", "null"]},
+          "exit_code": {"type": "integer"},
+          "timed_out": {"type": "boolean"},
+          "log": {"type": "string", "description": "The path, under the output folder, of the program's output for this input."},
+          "reachability": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["verdict", "comparison", "consumer_stack", "library_function", "stated_function", "paths", "reader_coverage", "tried"],
+            "properties": {
+              "verdict": {
+                "enum": ["reached", "different_crash", "crash_unconfirmed", "no_path_found", "not_in_build"],
+                "description": "reached: the program had the same crash as the original report, see comparison. different_crash: it crashed in another way, which says nothing about the original bug. crash_unconfirmed: it crashed, and it is not known whether that is the original crash. no_path_found: no crash was seen, which is NOT proof it is safe. not_in_build: the code is not linked into this program."
+              },
+              "comparison": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": ["result", "reason"],
+                "description": "The original crash against the program's crash on the same input. Null when the program had none.",
+                "properties": {
+                  "result": {
+                    "enum": ["same", "different", "not_comparable"],
+                    "description": "same: the same kind of failure at the same line, reached through the same calls of the library, by both reports. It is a strong hint of one bug, never proof of one cause. different: another function failed, and the two stacks have nothing in common. That is no proof that the original bug is absent. not_comparable: the reports do not say enough."
+                  },
+                  "reason": {"type": "string", "description": "For a person. Do not decide by its words."}
+                }
+              },
+              "consumer_stack": {
+                "type": "array",
+                "description": "The call stack where the program crashed, the failure first. Empty when it did not crash, or no stack could be read. Only with the verdict reached is it a way to the original crash.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["function", "file", "line"],
+                  "properties": {
+                    "function": {"type": ["string", "null"]},
+                    "file": {"type": ["string", "null"]},
+                    "line": {"type": ["integer", "null"]}
+                  }
+                }
+              },
+              "library_function": {
+                "type": ["string", "null"],
+                "description": "The function where the program crashed, as its stack shows it. Null when no stack names one. Never a name that a person gave."
+              },
+              "stated_function": {
+                "type": ["string", "null"],
+                "description": "The name given with --symbol. SPT did not check it."
+              },
+              "paths": {
+                "type": "array",
+                "description": "The way that the replay took to the original crash, with proven=true. Empty unless the verdict is reached. The possible ways from the source are in static_shortlist.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["chain", "proven"],
+                  "properties": {
+                    "proven": {"type": "boolean"},
+                    "chain": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["function", "file", "call_site", "through_pointer"],
+                        "properties": {
+                          "function": {"type": ["string", "null"]},
+                          "file": {"type": ["string", "null"]},
+                          "call_site": {"type": ["integer", "string", "null"]},
+                          "through_pointer": {
+                            "type": ["string", "null"],
+                            "description": "The pointer or macro the call goes through, or null for a direct call."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "reader_coverage": {
+                "type": ["object", "null"],
+                "description": "Coverage of the reached code, when measured, or null."
+              },
+              "tried": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "For no_path_found and not_in_build: what was attempted, so the honest open question is visible."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

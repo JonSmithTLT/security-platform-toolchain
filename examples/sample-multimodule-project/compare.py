@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the sample project in the old and the new image, and compare the two build folders.
 
-Needs Linux, Python 3.11, Docker and the three local images from README.md. Run it as an ordinary user.
+Needs Linux, Python 3.12, Docker and the three local images from README.md. Run it as an ordinary user.
 """
 
 import argparse

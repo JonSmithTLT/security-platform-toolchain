@@ -44,9 +44,9 @@ export SPT_CHROMIUM_PATH=/opt/browsers/chromium/chrome
 node examples/frontend-browser-smoke/run.cjs
 ```
 
-Expect exit 0 and one JSON object with `status` set to `ok` and `error` set
-to `null`. Keep `result.playwright` and `result.chromium` with the run record.
-The ordered `result.releases` array should contain both entries.
+Expect exit 0 and one JSON object in the [form of every SPT answer](answers.md), with `status` set to `ok` and `error` set
+to `null`. Keep `data.playwright` and `data.chromium` with the run record.
+The ordered `data.releases` array should contain both entries.
 
 ```json
 [
@@ -59,8 +59,8 @@ The ordered `result.releases` array should contain both entries.
 node examples/frontend-browser-smoke/run.cjs --stale
 ```
 
-Expect exit 1, `status` set to `error`, `result` set to `null` and
-`error.code` equal to `stale_release`. The second update completes while
+Expect exit 1, `status` set to `error`, `data` set to `null` and
+`error.code` equal to `STALE_RELEASE`. The second update completes while
 showing Compass details for Gauge. The check waits for the matching
 completion number and cleared busy flag before comparing the selection,
 returned ID and visible build. Only the first verified ID and visible
@@ -79,12 +79,12 @@ SPT_RUN_BROWSER=1 python3 -m pytest -q tests/test_frontend_browser.py
 
 | `error.code` | Action |
 |---|---|
-| `missing_browser` | Check the executable path and permissions inside the runner. |
-| `missing_runner` or `runner_mismatch` | Check the project root, both package versions and browser metadata. |
-| `launch_failed` or `browser_mismatch` | Restore the matching offline browser and libraries. Check write access to the temporary directory. |
-| `interaction_failed` or `unexpected_request` | Inspect the local fixture and completion markers. Keep it self-contained. |
-| `stale_release` during the normal run | Check which release populated the details before accepting the build. |
-| `usage` | Remove unknown arguments. This is exit 2. Other failures exit 1. |
+| `MISSING_BROWSER` | Check the executable path and permissions inside the runner. |
+| `MISSING_RUNNER` or `RUNNER_MISMATCH` | Check the project root, both package versions and browser metadata. |
+| `LAUNCH_FAILED` or `BROWSER_MISMATCH` | Restore the matching offline browser and libraries. Check write access to the temporary directory. |
+| `INTERACTION_FAILED` or `UNEXPECTED_REQUEST` | Inspect the local fixture and completion markers. Keep it self-contained. |
+| `STALE_RELEASE` during the normal run | Check which release populated the details before accepting the build. |
+| `INVALID_ARGUMENTS` | Remove unknown arguments. This is exit 2. Other failures exit 1. |
 
 A pass covers this fixture, runner and browser pair. Verify the transferred
 image and the target application separately before claiming support.

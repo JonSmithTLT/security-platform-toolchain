@@ -73,14 +73,35 @@ choose changes for review. To review undoing the last file selection, run
 PROGRAMS = {
     "settings": ("scripts/project_settings.py", "Write or check the spt.toml of your project"),
     "replace-ghidra": ("scripts/replace_ghidra.py", "Put your own Ghidra into the reader image"),
+    "find-fix": ("scripts/find_fix.py", "Find the version and the commit that fixed a crash"),
+    "reachability": ("scripts/reachability.py", "Ask whether a saved crash can be reached in your real program"),
+    "images": ("scripts/image_names.py", "Show SPT's images here, or give them the name of your own registry too"),
+    "project-image": ("scripts/project_image.py", "Add your repositories, packages and prebuilt libraries to an SPT image"),
     "servers": ("mcp-servers/status.py", "Show whether the always-running servers are healthy"),
 }
+
+
+# What `data` of an answer holds. The interactive "cancelled" never comes with --json.
+FORMS = {"active": "spt.installed-tasks/1", "tasks": "spt.task-choices/1", "available": "spt.task-choices/1",
+         "plan": "spt.task-plan/1", "packed": "spt.task-delivery/1", "file-jobs": "spt.task-delivery/1"}
 
 
 class Problem(Exception):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
+
+
+def answer(result=None, error=None):
+    """The one form of every SPT answer, as commands/answer.py makes it. This file travels alone, so it cannot import that one."""
+    if error is not None:
+        code, message = error
+        retry = {"BUSY": "same", "STALE_PLAN": "restart"}.get(code, "no")
+        status, form, error = "error", None, {"code": code, "message": message, "retry": retry}
+    else:
+        nothing = result["kind"] in ("active", "tasks", "available") and not (result.get("active") or result.get("available"))
+        status, form = "empty" if nothing else "ok", FORMS[result["kind"]]
+    return {"schema": "spt.answer/1", "data_schema": form, "status": status, "gaps": [], "next": None, "data": result, "error": error}
 
 
 def require(condition, code="INVALID_CATALOG", message=BAD):
@@ -627,7 +648,7 @@ def execute(args):
         verify(root, active)
         return status(root, before)
     if args.command == "tasks" and args.delivery is None:
-        require(args.sha256 is None, "USAGE", "Supply a delivery directory with --sha256.")
+        require(args.sha256 is None, "INVALID_ARGUMENTS", "Supply a delivery directory with --sha256.")
         return task_report(root, before, {}, None)
     if args.command == "rollback":
         require(before["previous"] is not None, "NO_ROLLBACK", "No prior selection is available.")
@@ -708,7 +729,12 @@ def display(result, *, prompt=False):
         print(f"Verified selection {result['revision']} in {result['root']}")
         print("Setup checks files only. Environments and workloads are untested.")
         if not result["active"]:
-            print("No active components. Start with spt init DELIVERY.")
+            print("No active components from a delivery. To add some, start with spt init DELIVERY.")
+            if program("servers"):
+                print("This command knows only those, not what the setup of SPT brought. For that:")
+                print("  spt images    the images on this machine")
+                print("  spt servers   whether the always-running servers are healthy (mcp-servers/status.py)")
+                print("  spt init      the setup itself, to add a job")
         if result.get("unchanged"):
             print("Already active. No changes.")
         items = result["active"]
@@ -729,12 +755,12 @@ def display(result, *, prompt=False):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise Problem("USAGE", "Check arguments with spt --help or spt COMMAND --help.")
+        raise Problem("INVALID_ARGUMENTS", "Check arguments with spt --help or spt COMMAND --help.")
 
 
 class Once(argparse.Action):  # for file_job_pack.py
     def __call__(self, parser, namespace, values, option_string=None):
-        require(getattr(namespace, self.dest) is None, "USAGE", f"Specify {option_string} only once.")
+        require(getattr(namespace, self.dest) is None, "INVALID_ARGUMENTS", f"Specify {option_string} only once.")
         setattr(namespace, self.dest, values)
 
 
@@ -746,7 +772,7 @@ def arguments():
         ("init", "Choose what you want to do and set up only that"),
         ("update", "Add or replace components in an existing selection"),
         ("tasks", "Check installed files and compare tasks with an optional delivery"),
-        ("status", "Verify active files and find the task guides"),
+        ("status", "Verify the files of components from a delivery, and find their guides"),
         ("rollback", "Restore the previous selection"),
     ]:
         op = commands.add_parser(command, help=help_text)
@@ -770,7 +796,7 @@ def arguments():
             commands.add_parser(command, help=help_text)  # Only for the list of commands: main starts the program.
     parser.set_defaults(sha256=None, select=None)
     args = parser.parse_args(sys.argv[1:] or ["status"])
-    require(args.command not in PROGRAMS, "USAGE", f"Give {args.command} right after spt.")
+    require(args.command not in PROGRAMS, "INVALID_ARGUMENTS", f"Give {args.command} right after spt.")
     args.select = args.select or []
     args.interactive = (not args.json and getattr(args, "apply", None) is None
                         and sys.stdin.isatty() and sys.stdout.isatty())
@@ -799,6 +825,10 @@ def main():
     own = program(sys.argv[1]) if sys.argv[1:] else None
     if own:
         os.execv(sys.executable, [sys.executable, "-I", "-B", str(own), *sys.argv[2:]])
+    menu = Path(__file__).resolve().with_name("menu.py")
+    # A script or a pipe gets what `status` says, as before.
+    if not sys.argv[1:] and menu.is_file() and sys.stdin.isatty() and sys.stdout.isatty():
+        os.execv(sys.executable, [sys.executable, "-I", "-B", str(menu)])
     setup = first_run(sys.argv[1:])
     if setup:
         os.execv(setup[0], setup)
@@ -819,12 +849,12 @@ def main():
         message = f"Check paths, permissions and capacity, then run status. ({type(exc).__name__})"
     else:
         if args.json:
-            print(json.dumps({"status": "ok", "result": result, "error": None}))
+            print(json.dumps(answer(result)))
         else:
             display(result)
         return 0
     if "--json" in sys.argv[1:]:
-        print(json.dumps({"status": "error", "result": None, "error": {"code": code, "message": message}}))
+        print(json.dumps(answer(error=(code, message))))
     else:
         print(f"{code}  {message}", file=sys.stderr)
     return 1

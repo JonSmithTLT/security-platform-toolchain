@@ -13,9 +13,11 @@ import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, replace
 
+from .elf_symbols import CONSTANTS
+
 FORMAT = "spt.ghidra-global-access/1-draft"
 PATH = "derived/global_access-00001.jsonl"
-# A value that can point at more places than this is treated as not known.
+# A value that can point at more places than this is treated as not known. It keeps the first ones.
 MAX_TARGETS = 64
 # A pointer that is read with an index can come from each of these many elements of an array.
 MAX_ELEMENTS = 1024
@@ -317,6 +319,12 @@ class Join:
         self.tables: dict[int, tuple[int, int]] = {}
         self.blocks = [(number(block["start"]), number(block["end"]), block["execute"]) for block in blocks or ()
                        if block["loaded"]]
+        # Memory that the running program cannot write. An export from before `write` was in it has none.
+        self.constant = [(start, end) for start, end in ((number(block["start"]), number(block["end"])) for block in blocks or ()
+                                                        if block["loaded"] and block.get("write") is False) if start is not None]
+        self._writable: dict[int, bool] = {}
+        # Sections for constants that can be executed. rows() takes them for data if no function is in them.
+        self.constants = {number(block["start"]) for block in blocks or () if CONSTANTS.fullmatch(block.get("name", ""))}
         # The export gives the place of a global as a signed number of 64 bits. A kernel is in the upper half.
         # The part of the upper half that the program uses, with room for an index that starts before or ends after it.
         upper = [(start, end) for start, end, _ in self.blocks if start is not None and end is not None and end >> 63 == 1]
@@ -373,6 +381,12 @@ class Join:
                 value = number(item["address"])
                 if value is not None:
                     self.pointers[base + item["offset"]] = value
+
+    def writable(self, address: int) -> bool:
+        """False if the program cannot write there, such as to a constant text."""
+        if address not in self._writable:
+            self._writable[address] = not any(start <= address <= end for start, end in self.constant)
+        return self._writable[address]
 
     def unlisted(self, address: int, width: int, outside: bool = False) -> Global | None:
         """Return a place in the program where Ghidra has no data, or a place outside of the program."""
@@ -471,6 +485,10 @@ class Join:
                 for index, value in enumerate(table["values"]):
                     if value:
                         self.pointers.setdefault(start + index * step, value)
+        entries = sorted(at for entry in self.functions if "::" not in entry and (at := number(entry)) is not None)
+        self.blocks = [(start, end, code and not (start in self.constants
+                                                  and bisect.bisect_left(entries, start) == bisect.bisect_right(entries, end)))
+                       for start, end, code in self.blocks]
         self.stored = sorted(self.pointers)
         self.flow = Flow(self, tick)
         return _Rows(self, self.flow, tick).all()
@@ -493,6 +511,11 @@ def _values(row: dict):
                     yield row["offset"] + (index * array["element_length"] if array else 0), address
 
 
+def _first(values):
+    """Return what a pointer keeps of its values."""
+    return values if len(values) <= MAX_TARGETS else frozenset(sorted(values)[:MAX_TARGETS])
+
+
 class Flow:
     """Which addresses each parameter, each result and each stored pointer can have.
 
@@ -502,7 +525,7 @@ class Flow:
 
     def __init__(self, join: Join, tick):
         self.join, self.tick = join, tick
-        self.values: dict[tuple, set] = defaultdict(set)
+        self.values: dict[tuple, frozenset] = {}
         self.open: set[tuple] = set()
         # The values that the edge at hand has read, and for each value the edges to look at again.
         self._read: set[tuple] = set()
@@ -557,14 +580,19 @@ class Flow:
             targets = [node] if node[0] != "store" else self._cells(entry, node[1])
             for value in self._read:
                 self._used_by[value].add(index)
+            # The elements of an array mostly have the same values. They share one set, which gets the new ones once.
+            done: dict[int, tuple] = {}
             for target in targets:
-                before = len(self.values[target]), target in self.open
-                self.values[target] |= found
-                if unknown or len(self.values[target]) > MAX_TARGETS:
+                kept, before = self.values.get(target, _NO_VALUES), target in self.open
+                if id(kept) not in done:
+                    every = kept | found
+                    first = _first(every)
+                    done[id(kept)] = kept, first, len(first) < len(every)
+                _, self.values[target], cut = done[id(kept)]
+                if unknown or cut:
                     self.open.add(target)
-                if len(self.values[target]) > MAX_TARGETS:
-                    self.values[target] = set(sorted(self.values[target])[:MAX_TARGETS])
-                if (len(self.values[target]), target in self.open) != before:
+                # A full node can still get earlier places. Following each of those took a large program many times as long.
+                if len(self.values[target]) != len(kept) or (target in self.open) != before:
                     for other in sorted(self._used_by[target] - waiting):
                         waiting.add(other)
                         queue.append(other)
@@ -581,8 +609,10 @@ class Flow:
                 yield "store", _Hashable(place)
 
     def _cells(self, entry: str, place: dict) -> list[tuple]:
+        # When the program stores, the pointer is not a place that it cannot write.
         found, _ = self.resolve(entry, place, place)
-        return [("cell", cell) for value in sorted(found) for cell in self._elements(*value)[:MAX_ELEMENTS]]
+        ranges = dict.fromkeys(self._elements(*value) for value in sorted(found))
+        return [("cell", cell) for cells in ranges if cells and self.join.writable(cells[0]) for cell in cells[:MAX_ELEMENTS]]
 
     def _shown(self, entry: str) -> bool:
         """False for a function whose code the export does not have, such as malloc."""
@@ -599,18 +629,15 @@ class Flow:
         if kind in ("parameter", "result"):
             node = (kind, entry, base["index"]) if kind == "parameter" else (kind, self.callee(base["function"]))
             self._read.add(node)
-            found = self.values.get(node, set())
+            found = self.values.get(node, _NO_VALUES)
             unknown = node in self.open or (("function", entry) in self.open if kind == "parameter"
                                             else not self._shown(node[1]))
         elif kind == "loaded" and "from" in base:
             places, unknown = self.resolve(entry, base["from"], base["from"])
-            found = set()
-            for value in places:
-                addresses, others = self.loaded(*value)
-                found |= addresses
-                unknown |= others
+            found, others = self.loaded(places)
+            unknown |= others
             if len(found) > MAX_TARGETS:
-                found, unknown = set(sorted(found)[:MAX_TARGETS]), True
+                found, unknown = _first(found), True
         else:
             return set(), True
         result = set()
@@ -621,22 +648,32 @@ class Flow:
                 result.add(value)
         return result, unknown
 
-    def loaded(self, address: int, steps: tuple, anchor: int) -> tuple[set, bool]:
+    def loaded(self, places) -> tuple[set, bool]:
         """Return the addresses that the program or a function stores at these places, and if there can be others."""
-        cells = self._elements(address, steps, anchor)
-        found, unknown = set(), False
-        for cell in cells[:MAX_ELEMENTS]:
-            self._read.add(("cell", cell))
-            found |= self.values.get(("cell", cell), set())
-            unknown |= ("cell", cell) in self.open
-        if cells:
-            stored = self.join.stored
-            for index in range(bisect.bisect_left(stored, cells[0]), bisect.bisect_right(stored, cells[-1])):
-                if stored[index] in cells:
-                    value = self.join.pointers[stored[index]]
-                    found.add((value, (), value))
-        # Nothing says how long a table is that Ghidra did not find.
-        return found, unknown or len(cells) > MAX_ELEMENTS or bool(steps) and self.join.unbounded(address)
+        found, unknown, seen = set(), False, set()
+        ranges = set()
+        for value in places:
+            cells = self._elements(*value)
+            # Nothing says how long a table is that Ghidra did not find.
+            unknown |= len(cells) > MAX_ELEMENTS or bool(value[1]) and self.join.unbounded(value[0])
+            ranges.add(cells)
+        # Many places can lead to the elements of one array.
+        for cells in ranges:
+            for cell in cells[:MAX_ELEMENTS]:
+                node = "cell", cell
+                self._read.add(node)
+                values = self.values.get(node, _NO_VALUES)
+                if id(values) not in seen:
+                    seen.add(id(values))
+                    found |= values
+                unknown |= node in self.open
+            if cells:
+                stored = self.join.stored
+                for index in range(bisect.bisect_left(stored, cells[0]), bisect.bisect_right(stored, cells[-1])):
+                    if stored[index] in cells:
+                        value = self.join.pointers[stored[index]]
+                        found.add((value, (), value))
+        return found, unknown
 
     def _list(self, entry: str, base: dict, at: dict) -> tuple[set, bool]:
         """Return the values of a pointer that a loop moves along a list."""
@@ -647,7 +684,7 @@ class Flow:
         while waiting:
             address, steps, anchor = waiting.pop()
             for place, by in base["next"]["links"]:
-                addresses, others = self.loaded(address + place, steps, anchor)
+                addresses, others = self.loaded([(address + place, steps, anchor)])
                 unknown |= others
                 for value, more, of in sorted(addresses):
                     value = value + by, more, of
@@ -655,7 +692,7 @@ class Flow:
                         found.add(value)
                         waiting.append(value)
             if len(found) > MAX_TARGETS:
-                found, unknown = set(sorted(found)[:MAX_TARGETS]), True
+                found, unknown = _first(found), True
                 break
         more = at["offset"] - start
         steps = tuple(sorted(at["steps"]))
@@ -682,6 +719,7 @@ class Flow:
         return range(item.start + offset % step, item.start + max(1, item.length), step)
 
 
+_NO_VALUES: frozenset = frozenset()
 # Where a pointer comes from of which nothing is known.
 _NOWHERE = {"base": {"kind": "unknown"}, "offset": 0, "steps": [], "anchor": 0}
 
@@ -803,6 +841,10 @@ class _Rows:
                                       "An index counts from here, outside the program. Which global it means is not "
                                       "known."), nowhere, None, [], 0, width)
                         continue
+            if located is not None and kind in ("write", "rmw") and (len(values) > 1 or others) and not self.join.writable(
+                    located[0].start + located[1]):
+                # The pointer has another value when the program gets here, because it cannot write this one.
+                continue
             if located is not None:
                 hit = True
                 one, offset, certain = located

@@ -7,6 +7,8 @@ import argparse
 import concurrent.futures
 import fcntl
 import hashlib
+import difflib
+import itertools
 import json
 import os
 import pty
@@ -22,8 +24,11 @@ import termios
 import time
 import uuid
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import jobs as job_files  # noqa: E402  (checks each report and heartbeat against the promised form)
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES_NATIVE = ROOT / "examples/qa/native"
@@ -334,7 +339,7 @@ IMAGE_PROTOCOL_EXAMPLES = "/opt/spt/examples/qa/protocol"
 def _heartbeats(path: Path) -> list[dict]:
     if not path.is_file():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return job_files.beats(path)
 
 
 def _protocol_findings(out: Path, record: dict) -> list[dict]:
@@ -533,10 +538,10 @@ def _job_evidence(out: Path) -> str:
     report_path = out / "job-report.json"
     if report_path.is_file():
         try:
-            report = json.loads(report_path.read_bytes())
+            report = job_files.report(report_path)
             parts.append(f"report: status={report.get('status')} message={report.get('message')!r}")
-        except ValueError:
-            parts.append("report: unreadable job-report.json")
+        except Exception as exc:  # noqa: BLE001 - a wrong report must not hide what failed
+            parts.append(f"report: unreadable job-report.json ({str(exc)[:300]})")
     campaign_path = out / "results/fuzzing/normalized/fuzz-campaign.json"
     if campaign_path.is_file():
         try:
@@ -573,7 +578,7 @@ def _run_case(
         f"{name} exited {proc.returncode}, expected {expect_exit}; stderr={proc.stderr.decode('utf-8', 'replace')[:400]}"
         + _job_evidence(out),
     )
-    report = json.loads((out / "job-report.json").read_bytes())
+    report = job_files.report(out / "job-report.json")
     require(report["job_id"] == job_id, f"{name} job_id mismatch")
     require(report["exit_code"] == expect_exit, f"{name} report exit_code mismatch")
     verify_artifacts(out, job_id)
@@ -581,7 +586,7 @@ def _run_case(
 
 
 def _last_heartbeat(out: Path) -> dict:
-    return json.loads((out / "heartbeat.json").read_bytes())
+    return job_files.beat(out / "heartbeat.json")
 
 
 def screen(shown: str) -> str:
@@ -600,14 +605,14 @@ def screen(shown: str) -> str:
                      for row in range(1, max(rows, default=0) + 1))
 
 
-def _dashboard(name: str, engine: str, image: str, out_root: Path, args: list[str], *, stop_after: float) -> tuple[dict[str, str], str, str, dict]:
+def _dashboard(name: str, engine: str, image: str, out_root: Path, args: list[str], *, stop_after: float, mounts: Sequence[str] = ()) -> tuple[dict[str, str], str, str, dict]:
     """Run a campaign in a terminal as a person would, and press Ctrl+C. Returns the last numbers of the dashboard, its
     last picture, what the terminal has after it, and the last heartbeat."""
     job_id = f"qa-{name}-{uuid.uuid4().hex[:10]}"
     out = out_root / name
     out.mkdir(mode=0o700)
     print(f"Checking {name}", flush=True)
-    cmd = _base_cmd(engine, image, ["-it", "-v", f"{out}:/artifacts:rw,Z"], job_id) + args
+    cmd = _base_cmd(engine, image, ["-it", *mounts, "-v", f"{out}:/artifacts:rw,Z"], job_id) + args
     ours, theirs = pty.openpty()
     # Too low for the large digits, so that each number is there as text.
     fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 110, 0, 0))
@@ -664,10 +669,10 @@ def _drawn_replay(engine: str, image: str, out_root: Path, ws: Path, args: list[
         os.close(ours)
         os.close(theirs)
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", shown.decode("utf-8", "replace")).replace("\r", "")
-    counts = json.loads((out / "job-report.json").read_bytes())["replay"]
+    counts = job_files.report(out / "job-report.json")["replay"]
     crashed, total = counts["reproduced_count"], counts["case_count"]
     require(crashed > 0 and f"{crashed} OF {total} INPUT{'S' * (total != 1)} CRASHED" in text and "What went wrong" in text
-            and "# Replay Summary" not in text and '"schema_version"' not in text, f"the result is not {counts}: {text[-1500:]}")
+            and "# Replay Summary" not in text and '"data_schema"' not in text, f"the result is not {counts}: {text[-1500:]}")
     verify_artifacts(out, job_id)
     return counts
 
@@ -720,6 +725,9 @@ def _check_shown(name: str, numbers: dict[str, str], beat: dict, fields: dict[st
     return pairs
 
 
+SECOND_NAME = "registry.example.com/security"  # what `spt images --name` can give
+
+
 def _run_printed_replay(engine: str, image: str, out: Path, said: str) -> dict:
     """Run the replay command at the end of a job as a person would, with only the names replaced that it says to replace."""
     command = said.partition("\n## Replay the crashes\n")[2].partition("\nmkdir -p ")[2]
@@ -728,7 +736,7 @@ def _run_printed_replay(engine: str, image: str, out: Path, said: str) -> dict:
     known = "FOLDER_AT_" not in command
     require(known != ("FOLDER_AT_ARTIFACTS" in note), f"the note does not fit the command: {command}\n{note}")
     # Not a name to replace for a user: the check has an image of its own, another engine and no terminal.
-    standard = "registry.internal/security-platform/spt-qa-native:latest"
+    standard = f"{SECOND_NAME}/spt-qa-native:latest"
     require(command.count(standard) == 1 and command.count("docker run --rm -t ") == 1, f"another command than expected: {command}")
     command = command.replace("FOLDER_AT_ARTIFACTS", str(out)).replace(standard, image).replace("docker run --rm -t ", f"{engine} run --rm ")
     if engine == "podman":
@@ -738,7 +746,7 @@ def _run_printed_replay(engine: str, image: str, out: Path, said: str) -> dict:
     require(proc.returncode == 1, f"the printed replay exited {proc.returncode}: {command}\n{proc.stderr[-800:]}")
     replayed = out.with_name(out.name + "-replay")
     require(_last_heartbeat(replayed)["finished"] is True, "the replay left no last heartbeat")
-    counts = json.loads((replayed / "job-report.json").read_bytes())["replay"]
+    counts = job_files.report(replayed / "job-report.json")["replay"]
     require("| libfuzzer_target.c:17 |" in proc.stderr and "- Crashed again: 1\n" in proc.stderr, f"another replay result: {proc.stderr[-800:]}")
     return {"host_folders_known": known, "replay": counts}
 
@@ -753,7 +761,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
         timeout=30,
         check=True,
     )
-    doc_data = json.loads(doc.stdout)
+    doc_data = job_files.told(doc.stdout.decode())["data"]
     require(doc_data["os"].startswith("Rocky Linux 8."), "qa-native not Rocky Linux 8")
     require(doc_data["engines"]["libfuzzer"]["status"] == "first-class", "libfuzzer missing")
     require(doc_data["engines"]["afl"]["status"] == "first-class", "afl missing")
@@ -874,6 +882,10 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     )
     afl_camp = json.loads((afl_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
     require(afl_camp["exec_count"] > 0, "AFL++ executed 0 units")
+    # AFL++ printed several status lines a second. If it words them in another way one day, all of them stay.
+    afl_log = (afl_out / "results/fuzzing/raw/afl.log").read_text(errors="replace")
+    require(afl_log.startswith("[SPT: AFL++ repeats its status line"), "afl.log was not made shorter")
+    require(1 <= afl_log.count("Fuzzing test case #") <= 3 and "Entering queue cycle" in afl_log, "wrong lines in afl.log")
     summary["fuzz_afl"] = {
         "exec_count": afl_camp["exec_count"],
         "crash_count": afl_camp["crash_count"],
@@ -1071,7 +1083,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     )
     state_meta = json.loads((afl_state / "campaign-state.json").read_bytes())
     require(state_meta["run_count"] == 2, f"expected run_count=2, got {state_meta['run_count']}")
-    hb_lines = [json.loads(line) for line in hb_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    hb_lines = job_files.beats(hb_path)
     require(len(hb_lines) >= 2, f"expected >=2 heartbeat lines, got {len(hb_lines)}")
     # The table of a run, and heartbeat.json for a program that watches it, have AFL++'s own numbers.
     last = _last_heartbeat(r2_out)
@@ -1107,7 +1119,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
 
     # 14a. A run with a crash ends with the command that replays it, and that command works as printed.
     found_out, _found_rep, found_proc = _run_case(
-        "fuzz-then-replay", engine, image, out_root, [],
+        "fuzz-then-replay", engine, image, out_root, ["-e", f"SPT_IMAGES={SECOND_NAME}"],
         ["fuzz", "--engine", "libfuzzer", "--allow-default-seed", "--timeout", "60", "--stop-at-crash",
          "--build-source", "/opt/spt/examples/qa/native/libfuzzer_target.c"],
         expect_exit=0,
@@ -1150,7 +1162,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     subprocess.run([engine, "kill", "--signal", "TERM", cname], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _stdout, stderr = proc.communicate(timeout=20)
     require(proc.returncode == 0, f"fuzz-afl-sigterm exited {proc.returncode}; stderr={stderr.decode('utf-8', 'replace')[:400]}")
-    sig_report = json.loads((sig_out / "job-report.json").read_bytes())
+    sig_report = job_files.report(sig_out / "job-report.json")
     sig_camp = json.loads((sig_out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
     # A finding saved before the stop keeps its own stop reason; "cancelled" still records the early stop.
     require(
@@ -1168,6 +1180,7 @@ def qualify_native(engine: str, image: str, work: Path, summary: dict) -> None:
     qualify_planted(engine, image, ws, bin_dir, out_root, summary)
     qualify_gdb(engine, image, ws, bin_dir, summary)
     qualify_planted_gcc(engine, image, ws, bin_dir, out_root, summary)
+    qualify_change(engine, image, ws, bin_dir, out_root, summary)
 
 
 def _compile_in_image(
@@ -1223,6 +1236,153 @@ def require_cores(out: Path, campaign: dict, builds: list[str], name: str) -> No
     # Nothing that a process found is lost: each planted bug of any process is in the result.
     kept = _finding_keys(out)
     require(all({data[:3] for data in saved[kind]} == set(kept[kind]) for kind in saved), f"{name}: kept {kept} of {saved}")
+    # AFL++ never says why an input crashes. Those that SPT could not explain by running them again are a gap, and only they.
+    unknown = [item for item in json.loads((out / "results/fuzzing/tool-result.json").read_text(encoding="utf-8"))["findings"] if item["rule_id"] == "afl-crash"]
+    gaps = {gap["code"]: gap.get("count") for gap in job_files.told(out / "job-report.json")["gaps"]}
+    require(gaps.get("CRASHES_NOT_EXPLAINED", 0) == len(unknown) == campaign["crashes_without_cause"],
+            f"{name}: {len(unknown)} crashes without a cause, but the gaps {gaps}")
+
+
+def _queue_digests(out: Path) -> dict[str, str]:
+    """Each input of each AFL++ process, with the SHA-256 of what it holds."""
+    return {f"{item.parent.parent.name}/{item.name}": hashlib.sha256(item.read_bytes()).hexdigest() for item in out.glob("*/queue/id:*")}
+
+
+# Eight bytes that a fuzzer does not guess, then one byte whose bits each take a way of their own. It ignores the rest.
+SHARED_INPUTS_TARGET = """\
+#include <stdio.h>
+#include <string.h>
+volatile int ways;
+int main(int argc, char **argv) {
+    unsigned char data[4096];
+    unsigned long long word;
+    FILE *file = argc > 1 ? fopen(argv[1], "rb") : NULL;
+    if (!file || fread(data, 1, sizeof data, file) < 9) return 0;
+    memcpy(&word, data, 8);
+    if (word != 0x9d3ab1c477e25f08ULL) return 0;
+    if (data[8] & 1) ways += 1;
+    if (data[8] & 2) ways += 2;
+    if (data[8] & 4) ways += 3;
+    if (data[8] & 8) ways += 4;
+    if (data[8] & 16) ways += 5;
+    if (data[8] & 32) ways += 6;
+    return 0;
+}
+"""
+
+
+# With -DLARGE, 1,200 pieces of code that no input reaches, because no fuzzer finds the sum that the first check wants.
+GUARDED_TARGET = r"""
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+static int handle(const uint8_t *d, size_t n) {
+  int r = 0;
+  if (n > 2 && d[0] == 'A') r = 1;
+  if (n > 5 && d[1] < 40) r += 2;
+#ifdef LARGE
+  if (n < 16) return r;
+  uint64_t a = 0, b = 0;
+  for (int i = 0; i < 8; i++) a = a << 8 | d[i], b = b << 8 | d[i + 8];
+  a ^= 0x2545f4914f6cdd1du;  // without it, zeros would do
+  for (int i = 0; i < 4; i++) a = (a ^ a >> 31) * 0x9e3779b97f4a7c15u, b = (b ^ b >> 29) * 0xbf58476d1ce4e5b9u;
+  if ((a ^ b) >> 16) return r;
+#define ONE(k) case k: r += d[n / 2] > 7 ? r ^ k : k; break;
+#define TEN(k) ONE(k) ONE(k + 1) ONE(k + 2) ONE(k + 3) ONE(k + 4) ONE(k + 5) ONE(k + 6) ONE(k + 7) ONE(k + 8) ONE(k + 9)
+#define ALL(k) TEN(k) TEN(k + 10) TEN(k + 20) TEN(k + 30) TEN(k + 40) TEN(k + 50) TEN(k + 60) TEN(k + 70) TEN(k + 80) TEN(k + 90)
+  switch (d[n - 1] | (d[n - 2] & 3) << 8) { ALL(0) ALL(100) ALL(200) ALL(300) }
+#endif
+  return r;
+}
+#ifdef LIBFUZZER
+int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) { volatile int r = handle(d, n); (void)r; return 0; }
+#else
+int main(int argc, char **argv) {
+  static uint8_t d[4096];
+  FILE *f = argc > 1 ? fopen(argv[1], "rb") : NULL;
+  if (!f) return 1;
+  size_t n = fread(d, 1, sizeof d, f);
+  fclose(f);
+  return handle(d, n) & 1;
+}
+#endif
+"""
+
+
+def qualify_few_edges(engine: str, image: str, ws: Path, bin_dir: Path, out_root: Path, summary: dict) -> None:
+    """A campaign says that it gets nowhere if a large program rejects every input. Of a tiny program it says nothing."""
+    (ws / "guarded.c").write_text(GUARDED_TARGET, encoding="utf-8")
+    mounts = ["-v", f"{ws}:/workspace:ro,Z"]
+    builds = {"gcc": ("afl-gcc-fast", ["-O1", "-fsanitize=address"], "afl"), "gcc-plain": ("afl-gcc-fast", ["-O0"], "afl"),
+              "clang": ("afl-clang-fast", ["-O1"], "afl"), "libfuzzer": ("clang", ["-O1", "-fsanitize=fuzzer", "-DLIBFUZZER"], "libfuzzer")}
+
+    def campaign(build: str, size: str) -> dict:
+        compiler, options, fuzzer = builds[build]
+        name = f"few-edges-{build}-{size}"
+        _compile_in_image(engine, image, ws, bin_dir, compiler, [*options, *(["-DLARGE"] if size == "large" else []), "/workspace/guarded.c"], name)
+        out, _, _ = _run_case(name, engine, image, out_root, mounts,
+                              ["fuzz", "--engine", fuzzer, "--target", f"bin/{name}", "--corpus", "seeds", "--cores", "1",
+                               "--max-runs", "12000", "--timeout", "300"], expect_exit=0, timeout=330)  # by runs, because a slow machine needs longer for them
+        record = json.loads((out / "results/fuzzing/normalized/fuzz-campaign.json").read_bytes())
+        text = (out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
+        said, beat, large = record["engine_details"], _last_heartbeat(out), size == "large"
+        about = f"{name}: {record['exec_count']} runs, {said}"
+        require(beat["few_edges"] is large, about)
+        require(1 <= said["edges_found"] < 50 and (said["edges_total"] > 400 if large else said["edges_total"] < 50), about)
+        require("runs blind" not in text, about)
+        require(("almost nowhere" in text) is large and any("almost nowhere" in item for item in record["limitations"]) is large, about)
+        return {"runs": record["exec_count"], "edges": [said["edges_found"], said["edges_total"]]}
+
+    asked = [(build, size) for size in ("large", "tiny") for build in builds]
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        summary["few_edges"] = {"-".join(case): result for case, result in zip(asked, pool.map(lambda case: campaign(*case), asked))}
+    *_, after, _beat = _dashboard("few-edges-dashboard", engine, image, out_root, [
+        "fuzz", "--engine", "afl", "--target", "bin/few-edges-clang-large", "--corpus", "seeds", "--max-runs", "12000"], stop_after=60, mounts=mounts)
+    require("almost nowhere" in after, f"few edges: {after[-1500:]}")
+
+
+def qualify_shared_inputs(engine: str, image: str, ws: Path, bin_dir: Path, out_root: Path, summary: dict) -> None:
+    """Inputs that several AFL++ processes have are stored once, and none writes into one, also with -N, which writes in place.
+
+    core-03 is the one that shortens inputs. Between two jobs all get the same inputs with an end that the target ignores.
+    A second name for each file shows what it holds later, whether AFL++ replaced the file or wrote into it."""
+    (ws / "shared_inputs.c").write_text(SHARED_INPUTS_TARGET, encoding="utf-8")
+    _compile_in_image(engine, image, ws, bin_dir, "afl-clang-fast", ["-O0", "/workspace/shared_inputs.c"], "shared_inputs")
+    work = ws.parent / "shared-inputs-state"
+    work.mkdir(mode=0o700)
+    state = work / "afl-state"
+    mounts = ["-v", f"{ws}:/workspace:ro,Z", "-v", f"{work}:/state:rw,Z"]
+    base = ["fuzz", "--engine", "afl", "--target", "bin/shared_inputs", "--corpus", "seeds", "--state-dir", "/state", "--resume", "--cores", "3"]
+    _run_case("shared-inputs-first", engine, image, out_root, mounts, [*base, "--timeout", "4"], expect_exit=0)
+    shortened = {}
+    for number, options in enumerate(([], ["--engine-arg=-N"])):
+        added = {f"id:{900 + 100 * number + item:06d},src:000000,time:1,execs:1,op:havoc,rep:1":
+                 0x9D3AB1C477E25F08.to_bytes(8, "little") + bytes([32 * number + item]) + b"." * 3000 for item in range(20)}
+        folders = [item.parent for item in state.glob("*/queue")]
+        names = work / f"names-{number}"
+        for folder in folders:
+            for name, data in added.items():
+                (folder / "queue" / name).write_bytes(data)
+            (folder / "fastresume.bin").unlink(missing_ok=True)  # it goes by place in the queue
+        # What a job does at its end.
+        code = "import sys; sys.path.insert(0, '/opt/spt/commands'); import fuzz_cores; from pathlib import Path; print(fuzz_cores.share_inputs(Path('/state/afl-state')))"
+        freed = subprocess.run([*_base_cmd(engine, image, [*mounts, "--entrypoint=/usr/bin/python3.12"], "qa-share"), "-I", "-c", code],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        require(freed.returncode == 0 and int(freed.stdout) >= 2 * 20 * 3009, f"shared inputs: {freed.stdout!r} {freed.stderr[-500:]!r}")
+        require(all((folder / "queue" / name).stat().st_nlink == 3 for folder in folders for name in added), "shared inputs: some have copies")
+        for folder in folders:
+            (names / folder.name / "queue").mkdir(parents=True)
+            for item in folder.glob("queue/id:*"):
+                os.link(item, names / folder.name / "queue" / item.name)
+        before = _queue_digests(names)
+        _run_case(f"shared-inputs-{'in-place' if options else 'replaced'}", engine, image, out_root, mounts,
+                  [*base, "--timeout", "8", *options], expect_exit=0)
+        after = _queue_digests(state)
+        shortened["in place" if options else "replaced"] = sum(after.get(f"core-03/{name}") != before[f"core-03/{name}"] for name in added)
+        require(_queue_digests(names) == before, f"shared inputs: with {options}, AFL++ wrote into an input that several processes share")
+        require(all(after.get(f"default/{name}") == before[f"default/{name}"] for name in added), f"shared inputs: default lost some with {options}")
+    require(all(shortened.values()), f"shared inputs: core-03 shortened none, so this shows nothing: {shortened}")
+    summary["shared_inputs"] = {"shortened_by_one_process": shortened}
 
 
 def qualify_cores(engine: str, image: str, out_root: Path, mounts: list[str], work: Path, summary: dict) -> None:
@@ -1258,6 +1418,7 @@ def qualify_cores(engine: str, image: str, out_root: Path, mounts: list[str], wo
     last = _last_heartbeat(out)
     require(last["cores"] == 3 and [worker["name"] for worker in last["workers"]] == ["default", "core-02", "core-03"]
             and last["exec_count"] == first["exec_count"], f"cores: heartbeat.json {last}")
+    require(any(item.stat().st_nlink > 1 for item in state.glob("afl-state/default/queue/id:*")), "cores: no input is stored once")
 
     # 2. The campaign goes on with the limits of its container: two CPUs, and all of them, because they are its share.
     second_out, _rep, _ = _run_case("cores-container-limit", engine, image, out_root, [*state_mounts, "--cpus=2"],
@@ -1269,7 +1430,6 @@ def qualify_cores(engine: str, image: str, out_root: Path, mounts: list[str], wo
     total = json.loads((state / "campaign-state.json").read_bytes())["total_exec_count"]
     require(total >= first["exec_count"] + second["workers"][1]["exec_count"] - first["workers"][1]["exec_count"],
             f"cores: {total} runs in all, after {first['exec_count']}")
-
     # 3. Memory for one process only.
     small_out, _rep, _ = _run_case("cores-little-memory", engine, image, out_root, [*mounts, "--memory=180m", "--memory-swap=180m"],
                                    ["fuzz", "--engine", "afl", "--target", "bin/campaign_plain", "--corpus", "planted/seeds",
@@ -1548,6 +1708,8 @@ def qualify_planted(engine: str, image: str, ws: Path, bin_dir: Path, out_root: 
 
     # P4b. The same on several cores.
     qualify_cores(engine, image, out_root, mounts, ws.parent, summary)
+    qualify_few_edges(engine, image, ws, bin_dir, out_root, summary)
+    qualify_shared_inputs(engine, image, ws, bin_dir, out_root, summary)
 
     # P5. A resumed libFuzzer campaign continues from the saved corpus (patched build, so it never stops early).
     _compile_in_image(
@@ -1792,6 +1954,162 @@ def qualify_planted_gcc(engine: str, image: str, ws: Path, bin_dir: Path, out_ro
     print(f"planted-bug GCC results: {json.dumps(report, sort_keys=True)}", flush=True)
 
 
+# Three bugs, by the first letter of the input: "f" writes past a row and reads the same place later, "r" reads past
+# one and then writes there, and "n" reads a freed row. FIXED repairs the first, and moves the second to another place.
+CHANGE_SOURCE = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define ALONE __attribute__((noinline))
+static volatile int sink;
+#ifdef FIXED
+enum { SPARE = 8 };
+#else
+enum { SPARE = 0 };
+#endif
+ALONE void fill_row(volatile char *row) {
+    row[8] = 1;
+}
+ALONE void show_row(volatile char *row) {
+    sink = row[9];
+}
+ALONE void peek_row(volatile char *row) {
+    sink = row[8];
+}
+ALONE void poke_row(volatile char *row) {
+    row[9] = 2;
+}
+ALONE void read_past_end(volatile char *row) {
+    sink = row[8];
+}
+ALONE void use_old_row(volatile char *row) {
+    free((void *)row); sink = row[1];
+}
+int main(int argc, char **argv) {
+    char line[16] = "";
+    FILE *file = argc > 1 ? fopen(argv[1], "r") : NULL;
+    if (!file || !fgets(line, sizeof line, file)) return 2;
+#ifdef REFUSES
+    return 3;
+#endif
+    volatile char *row = malloc(8 + (line[0] == 'f' ? SPARE : 0));
+    memset((void *)row, 0, 8);
+    printf("[ RUN      ] Row.%s", line);
+    fflush(stdout);
+    if (line[0] == 'f') { fill_row(row); show_row(row); }
+    if (line[0] == 'r' && SPARE) read_past_end(row);
+    if (line[0] == 'r' && !SPARE) { peek_row(row); poke_row(row); }
+    if (line[0] == 'n') use_old_row(row);
+    if (line[0] == 'z')
+        sink = 5;
+    return 0;
+}
+"""
+
+
+def qualify_change(engine: str, image: str, ws: Path, bin_dir: Path, out_root: Path, summary: dict) -> None:
+    """What a replay says after a change to the program, and what it sees after the first error of an input."""
+    mounts = ["-v", f"{ws}:/workspace:ro,Z"]
+    (ws / "change.c").write_text(CHANGE_SOURCE, encoding="utf-8")
+    cases = ws / "change-cases"
+    cases.mkdir(mode=0o755)
+    for name, text in (("f1", "fills"), ("f2", "fills again"), ("n1", "names"), ("r1", "reads")):
+        (cases / name).write_text(text + "\n", encoding="utf-8")
+    (ws / "change-good").write_text("good\n", encoding="utf-8")
+    # The same file with another body for two functions, and the diffs that go with it and with -DFIXED.
+    changed = CHANGE_SOURCE.replace("row[8] = 1;", "row[0] = 1;").replace("sink = row[9];", "sink = row[1];")
+    (ws / "change2.c").write_text(changed, encoding="utf-8")
+    diffs = {"lines": changed, "elsewhere": CHANGE_SOURCE.replace("free((void *)row); sink", "free((void *)row);  sink"),
+             "constant": CHANGE_SOURCE.replace("SPARE = 8 }", "SPARE = 8  }"), "branch": CHANGE_SOURCE.replace("sink = 5;", "sink =  5;"),
+             "later": CHANGE_SOURCE.replace("row[9] = 2;", "row[9] =  2;")}
+    for name, text in diffs.items():
+        file = "change2.c" if name == "lines" else "change.c"
+        diffs[name] = "".join(difflib.unified_diff(CHANGE_SOURCE.splitlines(True), text.splitlines(True), f"a/{file}", f"b/{file}"))
+    diffs["lines"] += "--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-old\n+new\n"
+    diffs["not-built"] = diffs["lines"] + "--- a/src/not_built.c\n+++ b/src/not_built.c\n@@ -4 +4 @@\n-old();\n+new();\n"
+    for name, text in diffs.items():
+        (ws / f"change-{name}.diff").write_text(text, encoding="utf-8")
+    flags = ["-g", "-O1", "-fno-omit-frame-pointer", "-fsanitize=address", "/workspace/change.c"]
+    goes_on = [*flags, "-fsanitize-recover=address"]
+    for compiler in ("gcc", "clang"):
+        for output, args in (("old", goes_on), ("stops", flags), ("new", [*goes_on, "-DFIXED"]), ("refuses", [*goes_on, "-DREFUSES"]),
+                             ("plain", [*goes_on, "-DFIXED", "-O0"])):
+            _compile_in_image(engine, image, ws, bin_dir, compiler, args, f"change_{output}_{compiler}")
+        _compile_in_image(engine, image, ws, bin_dir, compiler, [*goes_on[:-2], "/workspace/change2.c", goes_on[-1]], f"change_lines_{compiler}")
+
+    def replay(name: str, target: str, *options: str, expect_exit: int = 1) -> tuple[Path, dict, dict]:
+        out, report, _ = _run_case(name, engine, image, out_root, mounts, ["replay", "--target", f"bin/{target}", "--cases", "change-cases", *options],
+                                   expect_exit=expect_exit)
+        path = out / "results/replay-runner/normalized/replay-result.json"
+        return out, report, json.loads(path.read_bytes()) if path.is_file() else {}
+
+    def top(report: dict) -> str:
+        return report["crash_key"]["stacks"][0][0]
+
+    for compiler in ("gcc", "clang"):
+        # The errors after the first one, in order, with what each one follows from.
+        old_out, _report, old = replay(f"change-{compiler}-old", f"change_old_{compiler}", "--keep-going")
+        rows = {row["input"]: row for row in old["results"]}
+        seen = {name: [(top(item), item["access"], (item["probably_follows"] or {}).get("why")) for item in row["reports"]] for name, row in rows.items()}
+        fills = [("fill_row", "write", None), ("show_row", "read", "same_block")]
+        require(seen == {"f1": fills, "f2": fills, "n1": [("use_old_row", "read", None)],
+                         "r1": [("peek_row", "read", None), ("poke_row", "write", "same_block")]}, f"{compiler}: errors in order: {seen}")
+        require(rows["r1"]["reports"][0]["also_writes"] and not rows["n1"]["reports"][0]["also_writes"], f"{compiler}: the write after the read is lost")
+        require(old["past_first_error"]["went_on_count"] == 3, f"{compiler}: {old['past_first_error']}")
+        _out, _report, stops = replay(f"change-{compiler}-stops", f"change_stops_{compiler}", "--keep-going")
+        require(stops["past_first_error"]["went_on_count"] == 0 and stops["past_first_error"]["ended_at_first_count"] == 4
+                and "-fsanitize-recover=address" in stops["past_first_error"]["message"], f"{compiler}: a build that ends: {stops['past_first_error']}")
+
+        # A log of tests that ran side by side: each line has the number of its test, as `ctest -V` prints it.
+        logs = [[f"{number}: {line}" for line in (rows[name]["stdout"] + rows[name]["stderr"]).splitlines()] for number, name in ((1, "f1"), (2, "r1"))]
+        mixed = [line for pair in itertools.zip_longest(*logs) for line in pair if line is not None]
+        (ws / f"change-{compiler}.log").write_text("\n".join(mixed) + "\n", encoding="utf-8")
+        tri_out, _report, _ = _run_case(f"change-{compiler}-log", engine, image, out_root, mounts, ["triage-log", "--log", f"change-{compiler}.log"], expect_exit=0)
+        events = json.loads((tri_out / "results/crash-triage/normalized/crash-triage.json").read_bytes())["events"]
+        found = {top(item): (item["seen"][0]["test"], (item["probably_follows"] or {}).get("why")) for item in events}
+        require(found == {"fill_row": ("1 / Row.fills", None), "show_row": ("1 / Row.fills", "same_block"),
+                          "peek_row": ("2 / Row.reads", None), "poke_row": ("2 / Row.reads", "same_block")}, f"{compiler}: a log of two tests: {found}")
+
+        # The change repairs one bug, leaves one, and moves one.
+        shutil.copyfile(old_out / "results/replay-runner/normalized/replay-result.json", ws / f"change-{compiler}.json")
+        given = ["--baseline", f"change-{compiler}.json", "--control", "change-good"]
+        _out, report, new = replay(f"change-{compiler}-new", f"change_new_{compiler}", *given)
+        bugs = {bug["name"].split(" in ")[1].split(",")[0]: (bug["number"], bug["verdict"], bug["input_count"]) for bug in new["fix_check"]["bugs"]}
+        require(bugs == {"fill_row": (1, "stopped", 2), "peek_row": (2, "elsewhere", 1), "use_old_row": (3, "still", 1)}, f"{compiler}: after the change: {bugs}")
+        require("Bug 1 no longer crashes with these inputs. Bug 3 still crashes. Bug 2 crashes in another place now." in report["message"], report["message"])
+        require({row["input"]: row["runs"] for row in new["results"]} == {"f1": 3, "f2": 3, "n1": 1, "r1": 1}, f"{compiler}: runs of each input")
+
+        # Whether the changed lines ran. This change touches two functions that only the first bug calls.
+        first = CHANGE_SOURCE.splitlines().index("    row[8] = 1;") + 1
+        both = [f"/workspace/change2.c:{first}", f"/workspace/change2.c:{first + 3}"]
+        for name, others, count, missing in (("lines", "did_not_run", 2, []), ("not-built", "not_known", 3, ["src/not_built.c"])):
+            _out, _report, new = replay(f"change-{compiler}-{name}", f"change_lines_{compiler}", *given, "--change", f"change-{name}.diff")
+            said = {bug["name"].split(" in ")[1].split(",")[0]: (bug["verdict"], bug["changed_lines"]["answer"], [sorted(item["ran"]) for item in bug["changed_lines"]["inputs"]])
+                    for bug in new["fix_check"]["bugs"]}
+            require(said == {"fill_row": ("stopped", "ran", [both, both]), "peek_row": ("still", others, [[]]), "use_old_row": ("still", others, [[]])},
+                    f"{compiler}: {name}: whether the changed lines ran: {said}")
+            change = new["fix_check"]["change"]
+            require((change["line_count"], change["files_not_in_build"], change["other_files"]) == (count, missing, ["notes.md"]), f"{compiler}: the change: {change}")
+            require(any("Bugs 2 and 3 still crash, and the changed lines did not run" in text for text in new["fix_check"]["warnings"]) == (name == "lines"),
+                    f"{compiler}: {new['fix_check']['warnings']}")
+        # The build differs by a compiler option. A diff that does not show it is not what stopped the bug, and a constant has no code of its own.
+        # The last change is on a branch that is not taken, in a function that runs. Only a build that GCC did not optimize can prove that.
+        for name, build, expected in (("elsewhere", "new", "did_not_run"), ("constant", "new", "not_known"), ("branch", "new", "not_known"),
+                                      ("branch", "plain", "did_not_run" if compiler == "gcc" else "not_known")):
+            _out, _report, new = replay(f"change-{compiler}-{name}-{build}", f"change_{build}_{compiler}", *given, "--change", f"change-{name}.diff")
+            bug = new["fix_check"]["bugs"][0]
+            require((bug["verdict"], bug["changed_lines"]["answer"]) == ("stopped", expected), f"{compiler}: {name}: {bug}")
+            require(any("Something else stopped it" in text for text in new["fix_check"]["warnings"]) == (expected == "did_not_run"), f"{compiler}: {new['fix_check']['warnings']}")
+        # A changed line that runs only after the first error of an input: whether it ran depends on whether the program goes on.
+        for options, expected in (([], "did_not_run"), (["--keep-going"], "ran")):
+            _out, _report, new = replay(f"change-{compiler}-later-{expected}", f"change_old_{compiler}", *given, *options, "--change", "change-later.diff")
+            bug = new["fix_check"]["bugs"][1]
+            require((bug["verdict"], bug["changed_lines"]["answer"]) == ("still", expected), f"{compiler}: a change after the first error, {options}: {bug}")
+        _out, report, _new = replay(f"change-{compiler}-refuses", f"change_refuses_{compiler}", *given)
+        require(report["error_code"] == "CONTROL_FAILED", f"{compiler}: a program that refuses every file: {report}")
+    summary["change"] = {"compilers": ["gcc", "clang"], "bugs": 3}
+
+
 def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None:
     print(f"=== Qualifying qa-protocol ({image}) ===", flush=True)
     doc = subprocess.run(
@@ -1802,7 +2120,7 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
         timeout=30,
         check=True,
     )
-    doc_data = json.loads(doc.stdout)
+    doc_data = job_files.told(doc.stdout.decode())["data"]
     require(doc_data["os"].startswith("Rocky Linux 8."), "qa-protocol not Rocky Linux 8")
     require(doc_data["boofuzz_version"] == "0.4.2", f"unexpected boofuzz version {doc_data['boofuzz_version']}")
     summary["protocol_doctor"] = {
@@ -1904,7 +2222,7 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
     require(p2_camp["test_case_count"] == 2, f"expected 2 cases in run2, got {p2_camp['test_case_count']}")
     pstate_meta = json.loads((proto_state / "protocol-state.json").read_bytes())
     require(pstate_meta["run_count"] == 2, f"expected protocol run_count=2, got {pstate_meta['run_count']}")
-    phb_lines = [json.loads(line) for line in proto_hb.read_text(encoding="utf-8").splitlines() if line.strip()]
+    phb_lines = job_files.beats(proto_hb)
     require(len(phb_lines) >= 2, f"expected >=2 protocol heartbeat lines, got {len(phb_lines)}")
     last = _last_heartbeat(p2_out)
     require(last["finished"] is True and last["test_case_count"] == 2 and last["state"] == phb_lines[-1]["state"], f"heartbeat.json {last}")
@@ -1965,13 +2283,13 @@ def qualify_protocol(engine: str, image: str, work: Path, summary: dict) -> None
         if slow_hb.is_file():
             for line in slow_hb.read_text(encoding="utf-8").splitlines():
                 if line.strip():
-                    started_cases = max(started_cases, int(json.loads(line).get("test_case_count", 0)))
+                    started_cases = max(started_cases, int(job_files.beat(line).get("test_case_count", 0)))
         time.sleep(0.25)
     require(started_cases >= 1, "protocol SIGTERM case never observed a running test case")
     subprocess.run([engine, "kill", "--signal", "TERM", pcname], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _pout, perr = pproc.communicate(timeout=30)
     require(pproc.returncode == 0, f"protocol-boofuzz-sigterm exited {pproc.returncode}; stderr={perr.decode('utf-8', 'replace')[:400]}")
-    psig_report = json.loads((psig_out / "job-report.json").read_bytes())
+    psig_report = job_files.report(psig_out / "job-report.json")
     psig_camp = json.loads((psig_out / "results/protocol-fuzzing/normalized/protocol-campaign.json").read_bytes())
     require(psig_report["cancelled"] is True and psig_camp["stop_reason"] == "cancelled", f"expected cancelled, got {psig_camp['stop_reason']}")
     require(0 < psig_camp["test_case_count"] < 500, f"expected a partial campaign, got {psig_camp['test_case_count']} cases")
@@ -2446,7 +2764,7 @@ def define_campaign(session, ctx):
         proc, out = started
         said = proc.communicate(timeout=240)[0].decode("utf-8", "replace")
         require(proc.returncode == expect_exit, f"{out.name} exited {proc.returncode}, expected {expect_exit}: {said[-600:]}" + _job_evidence(out))
-        report = json.loads((out / "job-report.json").read_bytes())
+        report = job_files.report(out / "job-report.json")
         verify_artifacts(out, report["job_id"])
         require(_last_heartbeat(out)["finished"] is True, f"{out.name}: heartbeat.json does not end")
         # A run with findings, and only that, ends with the command that replays them.
@@ -2906,7 +3224,7 @@ def define_campaign(session, ctx):
     left = _docker("ps", "-a", "--filter", f"label={TARGET_LABEL}={jobs.ids[-2]}", "--format", "{{.Names}} {{.State}}")
     require(left == f"qa-copy-{own} running", f"left of the killed command: {left}")
     _docker("rm", "-f", "-v", f"qa-copy-{own}")
-    report = json.loads((second[1] / "job-report.json").read_bytes())
+    report = job_files.report(second[1] / "job-report.json")
     findings = json.loads((second[1] / "results/protocol-fuzzing/tool-result.json").read_bytes())["findings"]
     require(report["target_container"]["stop"] == "not_confirmed" and [f["rule_id"] for f in findings] == ["target-died-sigabrt"],
             f"killed command: {report['message']}, {findings}")

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import jobs
 from commands.file_jobs import inventory
 from scripts.check_smoke_job import check_manifest
 from scripts.file_jobs import Job
@@ -32,14 +33,9 @@ def run(command, source, out, *extra, failure=None):
         [sys.executable, "-I", "-B", RUNNER, command, "--input", source, "--artifacts", out, *extra],
         cwd=out.parent, capture_output=True, text=True, timeout=20, env={**os.environ, "JOB_ID": "files-test"},
     )
-    reply = json.loads(proc.stdout)
-    assert proc.returncode == int(bool(failure)), (reply, proc.stderr)
-    assert reply["status"] == ("error" if failure else "ok")
-    paths = reply["error" if failure else "result"]
-    assert paths["manifest_sha256"] == sha(out / "manifest.json")
-    assert paths["report"] == str(out / "job-report.json")
+    assert proc.returncode == int(bool(failure)), (proc.stdout, proc.stderr)
+    report = jobs.file_job(proc.stdout, out, proc.returncode)
     check_manifest(out, "files-test")
-    report = json.loads((out / "job-report.json").read_bytes())
     assert report["job_id"] == "files-test" and report["tool"] == "re-lightweight"
     assert report["operation"] == command and report["exit_code"] == proc.returncode
     assert report["status"] == ("failure" if failure else "success")
@@ -47,7 +43,7 @@ def run(command, source, out, *extra, failure=None):
     if command == "verify":
         assert report["verified"] is (not failure)
     if failure:
-        assert paths["code"] == "JOB_FAILED" and failure in paths["message"]
+        assert failure in report["message"]
         assert report["file_count"] == report["total_bytes"] == 0
         assert "inventory_sha256" not in report and not list((out / RAW).iterdir())
     return report
@@ -104,7 +100,7 @@ def test_single_file_rejects_wrong_digest_scope_name_and_changes(tmp_path):
     run("verify", renamed, tmp_path / "name", *args, failure="Missing file")
     proc = subprocess.run([sys.executable, "-I", "-B", RUNNER, "verify", "--input", source, *args[:2],
                            "--artifacts", tmp_path / "unapproved"], capture_output=True, timeout=20)
-    assert proc.returncode == 2 and json.loads(proc.stdout)["error"]["code"] == "USAGE"
+    assert proc.returncode == 2 and json.loads(proc.stdout)["error"]["code"] == "INVALID_ARGUMENTS"
     assert not (tmp_path / "unapproved").exists()
 
 
@@ -250,5 +246,6 @@ def test_inspect_preserves_bounded_text_under_duplicate_basenames(tmp_path):
     assert (out / RAW / b["strings_path"]).read_text() == "A different example.\n"
     assert (out / RAW / c["strings_path"]).read_bytes() == b""
     assert [row["strings_truncated"] for row in (a, b, c)] == [True, False, True]
+    assert jobs.lacks(report) == [("STRINGS_LEFT_OUT", 2)]
     run("verify", source, tmp_path / "received", "--inventory", out / INDEX,
         "--inventory-sha256", report["inventory_sha256"])

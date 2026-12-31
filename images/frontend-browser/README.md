@@ -73,6 +73,8 @@ build prints, with the [Chrome release notes](https://chromereleases.googleblog.
    `BROWSERS_SHA256`.
 3. Check that the new Playwright version is the one you meant, put the value in
    the Dockerfile and build again.
+4. The lockfile of SPT 1.0 keeps Playwright 1.66.1, so an app that uses it can then no longer run its browser tests in this
+   image. Say so in `MIGRATING-2.0.md`.
 
 To update the two libraries, change their names and SHA-256 values in the
 Dockerfile. No report tracks them.

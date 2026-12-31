@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jobs
 import pytest
 
 from scripts import check_smoke_job as smoke
@@ -268,6 +269,9 @@ def offline(tmp_path, installed):
     fake.mkdir()
     (fake / "grype").write_text(FAKE_GRYPE, encoding="utf-8")
     (fake / "grype").chmod(0o700)
+    # run-image-scanner asks Syft which files nobody understood: none.
+    (fake / "syft").write_text('#!/bin/sh\nprintf "{}" > "${5#*=}"\n', encoding="utf-8")
+    (fake / "syft").chmod(0o700)
     db = tmp_path / "db"
     db.mkdir()
     calls = tmp_path / "grype-calls.log"
@@ -340,7 +344,7 @@ def test_import_then_scan_reports_the_archive_checksum(fetch, upstream, offline,
 
     proc, _ = offline("run-image-scanner", None, IMAGE_SCAN_TARGET=str(tmp_path))
     assert proc.returncode == 0, proc.stderr
-    job = smoke.read(offline.out / "job-report.json")
+    job = jobs.scanned(proc, offline.out / "job-report.json")
     smoke.expect(job, status="success", finding_count=0, grype_db_built=listing["built"],
                  grype_db_archive_sha256=listing["checksum"].split(":")[1], grype_db_freshness="ok")
 

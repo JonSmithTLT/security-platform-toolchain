@@ -14,7 +14,7 @@ if [[ ${1:-} != inside ]]; then
         exit 1
     fi
     here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-    rocky=$(sed -n 's/^ARG ROCKY_IMAGE=//p' "$here/../../images/native-rocky8/Dockerfile")
+    rocky=$(sed -n 's/^FROM \(docker\.io\S*\) AS updated$/\1/p' "$here/../../images/tools-base/Dockerfile")
     store=$(docker volume create)
     home=$(docker volume create)
     source=$(mktemp)
@@ -45,7 +45,7 @@ if [[ -f /media/whole/RELEASE-NOTES.md ]]; then
     mkdir /home/downloads
     ln -s /media/whole/* /home/downloads/
     chown newcomer /home/downloads
-    # The first block of commands. The second one starts the setup.
+    # The first block of commands. The notes link to the guide for the setup.
     sed -n '/^ *```bash$/,/^ *```$/{/```$/q;/```/!p}' /media/whole/RELEASE-NOTES.md | tee /home/unpack.sh
     [[ -s /home/unpack.sh ]]
     runuser -u newcomer -- env -C /home/downloads bash -euo pipefail -c '. /home/unpack.sh; pwd > ~newcomer/unpacked'
@@ -74,8 +74,8 @@ while read -r name _; do
     [[ $counted -gt 0 && $(wc -l < "$pack/reports/$name.vulnerabilities.tsv") == $((counted + 1)) ]]
 done < "$pack/images.tsv"
 gzip -cd "$pack/reports/native-rocky8.packages.json.gz" | grep -F 'pkg:rpm/rocky/gcc@8.5.0' > /dev/null
-# The pinned base never changes, and this vulnerability of its pam has a fix.
-grep -P 'CVE-2024-10963\tpam\t1\.3\.1-33\.el8\t0:1\.3\.1-36\.el8_10$' "$pack/reports/rockylinux.vulnerabilities.tsv"
+# The pinned Gitleaks has this library built in, and this vulnerability of it has a fix. A newer Gitleaks can change that.
+grep -P 'GHSA-f5wc-c3c7-36mc\tgolang\.org/x/crypto\tv0\.35\.0\t0\.52\.0$' "$pack/reports/scanners.vulnerabilities.tsv"
 cat "$pack/reports/README.md"
 
 step "Install Docker, Python 3.12, Git and jq"
@@ -100,34 +100,56 @@ step "The guided setup loads only what one job needs, and tries it"
 as_newcomer "bash $pack/spt-pack.sh init --for build"
 [[ $(docker image ls --format '{{.Repository}}' | sort -u) == */spt-native-rocky8 ]]
 
+step "An image loads from a pack with only its own archives, and says what is missing without them"
+mkdir -p /home/few/images
+for item in "$pack"/*; do [[ $item == */images ]] || ln -s "$item" /home/few/; done
+read -r -a needs <<< "$(awk -F'\t' '$1 == "search" { print $4, $1 }' "$pack/images.tsv")"
+[[ ${#needs[@]} -gt 1 ]]
+for name in "${needs[@]}"; do ln -s "$pack/images/$name".tar.gz* /home/few/images/; done
+as_user 'cp -rs /home/few ~/few
+    bash ~/few/spt-pack.sh check
+    bash ~/few/spt-pack.sh load search
+    rm ~/few/images/shared-1.tar.gz*'
+if said=$(as_user 'bash ~/few/spt-pack.sh load search' 2>&1); then exit 1; fi
+grep -F 'Not here: images/shared-1, for search.' <<< "$said"
+
 step "With only the downloaded files next to the source, spt init finds, checks and unpacks them"
 useradd --create-home --uid 1236 visitor
 usermod -aG docker visitor
 as_visitor() { runuser -u visitor -- env -C /home/visitor HOME=/home/visitor bash -euo pipefail -c "$1"; }
-# A small release: the pack with one image. Its other archives stayed behind.
+# A small release: the files of one job, as release_files.py makes them. The others were not downloaded, but its list names them.
 version=$(basename "$(readlink -f "$pack")")
 [[ $version == spt-* ]] || version=spt-small
+read -r -a needs <<< "$(awk -F'\t' '$1 == "native-rocky8" { print $4, $1 }' "$pack/images.tsv")"
 as_visitor "mkdir -p downloads small/$version/images small/$version/other
     cd small/$version
     for item in $pack/*; do [[ \$item == */images || \$item == */other || \$item == */data ]] || ln -s \$item .; done
-    ln -s $pack/images/native-rocky8.tar.gz* images/
     ln -s $pack/other/tools.tar.gz* other/
     cd ~/downloads
-    tar -c -h -C ~/small $version | split -b 300M -d -a 3 - $version.tar.part-
-    sha256sum $version.tar.part-* > $version.sha256
+    tar -c -h -C ~/small -f $version-start.tar $version
+    for name in ${needs[*]}; do
+        for item in $pack/images/\$name.tar.gz*; do
+            file=\${item##*/}
+            ln -s \$item ~/small/$version/images/
+            tar -c -h -C ~/small -f $version-\$name\${file#\$name.tar.gz}.tar $version/images/\$file
+        done
+    done
+    sha256sum $version-*.tar > $version.sha256
+    echo '$(printf '0%.0s' {1..64})  $version-search.tar' >> $version.sha256
     tar -xf /media/source.tar
-    mv $version.tar.part-001 ~/late"
+    mv $version-start.tar ~/late"
 if said=$(as_visitor 'cd ~/downloads/source && scripts/spt init --for build' 2>&1); then exit 1; fi
-grep -F "MISSING  $version.tar.part-001" <<< "$said"
-as_visitor "mv ~/late ~/downloads/$version.tar.part-001
-    cd ~/downloads/source && scripts/spt init --for build
+grep -F "MISSING  $version-start.tar" <<< "$said"
+as_visitor "mv ~/late ~/downloads/$version-start.tar
+    cd ~/downloads/source && scripts/spt init --for build | tee ~/said
+    grep -F 'Not downloaded: search.' ~/said
     grep -F '\"pack\": \"/home/visitor/downloads/$version\"' ~/.config/spt/setup.json
     ~/spt/scripts/spt init --for build
-    rm -rf ~/small ~/downloads ~/spt ~/spt-pack ~/spt-try"
+    rm -rf ~/small ~/downloads ~/spt ~/spt-pack ~/spt-data ~/.config/spt ~/said"
 
 step "Load"
 as_user "bash $pack/spt-pack.sh load"
-du -sh /var/lib/docker
+du -sh /var/lib/docker || true   # Docker tidies up meanwhile, and a file that goes away then is no fault.
 step "Test"
 as_user "bash $pack/spt-pack.sh test" || { tail -n 30 /home/tester/spt-pack-test.*/*.log; exit 1; }
 
@@ -150,10 +172,10 @@ if [[ -e /media/whole/data ]]; then
         ls ~/spt-pack/vulnerability-data/grype-db/grype-db-manifest.json"
 else
     # Fetched later, as "Add the data later" in the guide says.
-    as_newcomer 'mkdir ~/spt-pack/vulnerability-data
-        cp -r /media/data/grype-db /media/data/osv ~/spt-pack/vulnerability-data/
+    as_newcomer 'mkdir ~/spt-data/vulnerability-data
+        cp -r /media/data/grype-db /media/data/osv ~/spt-data/vulnerability-data/
         ~/spt/scripts/spt init --for scan
-        ls ~/grype-db/grype-db-manifest.json'
+        ls ~/spt-data/grype-db/grype-db-manifest.json'
 fi
 
 step "Install the file jobs from the pack, as their guide says"
@@ -196,14 +218,14 @@ as_user 'mkdir -p ~/code && git clone --quiet ~/spt ~/code/sample
 step "The guided setup adds the other jobs on a later visit"
 as_newcomer 'mkdir ~/code && git clone --quiet ~/spt ~/code/sample
     ~/spt/scripts/spt init --for all --projects ~/code || {
-        grep -l "^This example failed" ~/spt-try/*.log | xargs -r tail -n 60
+        grep -l "^This example failed" ~/spt-data/examples/*.log | xargs -r tail -n 60
         # What a fuzzing example says comes from each of its crash reports.
-        find ~/spt-try -name "libfuzzer*.log" -exec tail -n 400 {} +
+        find ~/spt-data/examples -name "libfuzzer*.log" -exec tail -n 400 {} +
         exit 1
     }
     docker compose --project-directory ~/.config/spt-mcp ps
     docker compose --project-directory ~/.config/spt-mcp down
-    rm -rf ~/grype-db ~/spt-pack ~/spt-try'
+    rm -rf ~/spt-pack ~/spt-data ~/.config/spt/folder'
 
 step "Take the commands from the guide: add a package, and rebuild the images"
 cat > /home/guide.py <<'PY'
@@ -224,5 +246,61 @@ as_user 'guide() { python3.12 /home/guide.py ~/spt-pack-guide.md "$1"; }
     guide "in=" > ~/rebuild.sh
     bash -euo pipefail ~/rebuild.sh
     docker image ls --format "{{.Repository}}:{{.Tag}} {{.Size}}" | grep ":mine "'
+
+step "Move from an older version to this pack, back, and up again"
+# There is only one pack here, so its images with one more layer stand for the older version. Two jobs are in use.
+as_user 'images=registry.internal/security-platform
+    version=$(awk -F"\t" "NR == 1 { sub(/.*:/, \"\", \$2); print \$2 }" /media/pack/images.tsv)
+    for name in $(cut -f1 /media/pack/images.tsv); do docker image rm "$images/spt-$name:$version" "$images/spt-$name:latest" > /dev/null; done
+    bash /media/pack/spt-pack.sh load search scanners
+    for name in search scanners; do
+        printf "FROM $images/spt-$name:latest\nLABEL older=yes\n" | docker build --quiet --network=none -t "$images/spt-$name:0.0.1" -
+        docker image tag "$images/spt-$name:0.0.1" "$images/spt-$name:latest"
+        docker image rm "$images/spt-$name:$version" > /dev/null
+    done
+    python3.12 ~/spt/mcp-servers/setup.py --projects ~/code --no-clients
+    echo mine > ~/spt/my-notes.txt
+    second=registry.example.com/security
+    ~/spt/scripts/spt images --name $second
+    in_use() { # in_use VERSION: the names, the servers and the folders are all of this version
+        local name server
+        for name in search scanners; do
+            [[ $(docker image inspect --format "{{.Id}}" "$images/spt-$name:latest") == $(docker image inspect --format "{{.Id}}" "$images/spt-$name:$1") ]]
+            [[ $(docker image inspect --format "{{.Id}}" "$second/spt-$name:latest") == $(docker image inspect --format "{{.Id}}" "$images/spt-$name:$1") ]]
+        done
+        for server in $(docker compose --project-directory ~/.config/spt-mcp ps --quiet); do
+            [[ $(docker inspect --format "{{.Image}} {{.State.Health.Status}}" "$server") == "$(docker image inspect --format "{{.Id}}" "$images/spt-search:$1") healthy" ]]
+        done
+        if [[ $1 == 0.0.1 ]]; then [[ -e ~/spt/my-notes.txt ]]; else [[ ! -e ~/spt/my-notes.txt ]]; fi
+        echo "All of $1 is in use"
+    }
+    in_use 0.0.1
+    bash /media/pack/spt-pack.sh upgrade --yes | tee ~/upgraded
+    grep -E "2 servers are healthy\. Right answers to real questions: ([1-9]) of \1$" ~/upgraded
+    in_use "$version"
+    ~/.local/bin/spt-version back
+    in_use 0.0.1
+    bash /media/pack/spt-pack.sh upgrade --yes
+    in_use "$version"
+    ~/.local/bin/spt-version'
+
+step "Remove the older version, and nothing else"
+as_user 'images=registry.internal/security-platform
+    docker create --name still-here "$images/spt-scanners:0.0.1"
+    list() { docker image ls --format "{{.Repository}}:{{.Tag}} {{.ID}}" | sort; }
+    list > ~/images.before
+    ~/.local/bin/spt-version remove 0.0.1 | tee ~/removed
+    grep "^  removed .*search" ~/removed
+    grep "^  kept .*scanners: used by the container still-here" ~/removed
+    list | diff <(grep -v "spt-search:0.0.1 " ~/images.before) -
+    docker rm still-here
+    ~/.local/bin/spt-version remove 0.0.1 | tee ~/removed
+    grep "my-notes.txt" ~/removed
+    list | diff <(grep -v ":0.0.1 " ~/images.before) -
+    # This older version never had a pack, so nothing can tell what somebody added to its tools.
+    grep "/tools: its pack was not here" ~/removed
+    rm -r ~/.local/share/spt-version/0.0.1/spt/my-notes.txt ~/.local/share/spt-version/0.0.1/spt-pack
+    ~/.local/bin/spt-version remove 0.0.1
+    [[ ! -e ~/.local/share/spt-version/0.0.1 ]]'
 
 step "Every step of the guide worked"

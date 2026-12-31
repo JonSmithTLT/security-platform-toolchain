@@ -45,20 +45,35 @@ Offline it exits 20.
 
 ## Exit codes
 
-| Code | Job report `status` | Meaning |
+| Code | `status` in the job report | Meaning |
 |------|---------------------|---------|
-| `0` | `success` | Syft wrote the list. |
-| `20` | `error` | No list. `reason` says why, and the full output is in `logs/sbom.log`. |
+| `0` | `ok` or `partial` | Syft wrote the list. |
+| `30` | `partial` | Syft wrote the list, but [not everything could be read](../README.md#what-a-scan-could-not-read). `results/sbom/not-scanned.jsonl` names what is missing. |
+| `20` | `error` | No list. `error.message` says why, and the full output is in `logs/sbom.log`. |
 
-The job report has the same code in `exit_code`. In v0.1.2 the command exited 0
-also when Syft failed, with `"status": "failure"`.
+`partial` means that something may be missing, and `gaps` names it: a warning of Syft itself (`TOOL_WARNED`), or
+a `.syft.yaml` in the folder that Syft runs in, normally the target (`SETTINGS_IN_TARGET`). Syft applies that
+file, and it can leave packages out. The job report has the same code in `data.job.exit_code`. In v0.1.2 the command exited 0
+also when Syft failed.
 
-It also exits 20 when the target folder is empty, as when nothing is mounted, or
-holds a file or folder that the user cannot read, because the list would be
-incomplete. Run it with `--user` as the owner of the files.
+It also exits 20 when the target folder is empty, as when nothing is mounted.
 
-- `component_count` is in the job report only for `cyclonedx-json`.
+It exits 30 when the folder holds a file or folder that the user cannot read, or
+a package file, such as a `.jar` or a lockfile, that Syft does not understand. The
+list has everything else. Syft does not say when a `.jar` inside another `.jar` is
+damaged, or when a `.jar` has no name and version in it.
+
+A `.whl`, `.tar.gz` or other archive does not change the exit code. Syft
+does not open those, and looks only for `.jar` files in a `.zip`. The result names
+[each](../README.md#what-a-scan-could-not-read) (`NOT_OPENED`), unless it came with an installed Linux package, which is in the
+list itself. Unpack such a file to list what it holds, or leave it out with
+[`.spt-scan-exclude`](../README.md#leave-files-out-on-purpose).
+
+- `data.component_count` is in the job report only for `cyclonedx-json`. It counts what is in the list: the packages,
+  and also each lock file that Syft read them from.
+- Syft says nothing about a lock file that it cannot read, such as a damaged `package-lock.json`. Its
+  packages are then missing without a gap.
 - A static library, or a shared library built from one, lists no packages and
-  still gives `"status": "success"` with 0 components. Keep a
+  still gives `"status": "ok"` with 0 components. Keep a
   [hand-kept list](../../../docs/tasks/package-list.md#keep-a-list-of-the-static-libraries)
   of such libraries.

@@ -17,7 +17,7 @@ trace() {
 trace --name g_stats.tcp.drop
 ```
 
-Uncommitted edits are not read. For a submodule, first run
+The always-running server also reads [uncommitted edits](mcp-servers.md#search-a-branch-or-your-edits). The command line reads one commit. For a submodule, first run
 `git submodule update --init --recursive`. It is read at the commit that the
 project pins.
 
@@ -31,8 +31,8 @@ If the code only has the key as a text, and it is
 not clear which value goes with it, `note` says where the text is and `similar`
 begins with what is read just before it. Capitals do not matter. A name of a whole structure or array covers everything
 in it, and a field also gets the lines that change all of its structure at
-once. If several fields fit, `status` is `ambiguous`, and
-each of the `candidates` works as the next `name`. A candidate such as
+once. If several fields fit, the answer is the error `NAME_AMBIGUOUS`, and
+each of the `candidates` in `data` works as the next `name`. A candidate such as
 `struct conn.state` stands for objects with no name of their own: on the heap,
 on the stack or behind a pointer. A question about one global also lists these
 uses, with `sure: false`, if the pointer can be that global. If two programs
@@ -62,9 +62,16 @@ belong to another type with the same field name.
 fit, `complete` is `false`, and those from `main` come first, by different callers. A call with
 `if` is only in builds with that `#if` line, such as one from an optional web interface. If the repository
 has several programs, a path starts in one that the function is linked into. There is no build to ask, so this
-comes from which file defines what the others use, and it can be wrong. A path that would need a file of
+comes from which file defines what the others use, and it can be wrong. A call to a function that is only in assembly
+ends there, also if another file has a `static` C function of that name. A call to a function of the C library does not go to
+the one that a test defines. A path that would need a file of
 another program is left out, and then `complete` is `false`. One through files that no program is known to have,
 such as a plugin, comes last.
+
+`programs` in each entry of `paths` lists the programs that have the function, each by the file with its `main()`. The largest one
+comes first there, because small ones beside it are often clients and tools. If it has a path to the function, that is the first path. **If you ask about one program, name it:**
+`trace --function send_packet --program src/server.c` shows only paths in that one. If `chains` is then empty, no path was found
+in it, although the function can be linked into it. With another file, the answer is the error `PROGRAM_NOT_FOUND`.
 
 **What was not counted.** The answer lists code that changes a counter. A case
 that should count but leaves earlier changes nothing, so no list shows it. Read
@@ -87,16 +94,29 @@ function: a library that got its address, assembler, C++, or a lookup by name.
 
 ## Read the status and the gaps
 
+The answer has [the form of all answers](answers.md), with what was found in `data`.
+
 | `status` | Meaning |
 |---|---|
-| `ok` | At least one use, or the function or line that you asked for. |
+| `ok` | At least one use, or the function or line that you asked for, and nothing that could hide another. |
+| `partial` | The same, but `gaps` says what could hide another use. |
 | `empty` | The field is there, everything was read, and no use of this kind was found. First values are only under `initializers`. |
-| `unknown` | Nothing was found, but `gaps` or `note` says what could hide a use. |
-| `ambiguous` | Pick one of the `candidates` and ask again. |
-| `error` | No answer. `error.message` says what to do. |
+| `unknown` | Nothing was found, but `gaps` says what could hide a use, or that no such name was read. |
+| `error` | No answer. `error.message` says what to do. For `NAME_AMBIGUOUS`, pick one of the `candidates` in `data` and ask again. |
 
-`gaps` can also stand beside an `ok` answer. Each one says what could hide
-another use, with the lines or files:
+A gap with the code `LISTS_CUT` names lists that end early, and `PATHS_NOT_COMPLETE` functions that more calls lead to.
+After `LISTS_CUT`, ask with `at` for one line to see
+its lists in full. If `callers` is cut, `search_source` finds the other callers. `BUILD_NOT_USED` means that the
+compile database could not be used. When nothing was found, a gap says what was not there:
+
+| Code | Meaning |
+|---|---|
+| `NAME_NOT_FOUND` | No such name was read |
+| `NAME_IS_FUNCTION` | The name is a function. Ask with `function` |
+| `FILE_NOT_FOUND` | No C file with the path in `at` was read, here or in the `path` that you gave |
+| `NOTHING_ON_LINE` | The line uses no field, call or condition |
+
+Each `NOT_FOLLOWED` says what could hide another use, with the lines or files:
 
 - Lines that mention the field, but its owner or what they do is not known.
 - Fields with the name of the variable that you asked for. The answer is only about the variable,
@@ -117,7 +137,7 @@ another use, with the lines or files:
 Check those lines with `search_source`.
 
 A list that was cut has its full size in the same key plus `_total`. For more
-sites, repeat the same request with `page.next_cursor`.
+sites, send the arguments in `next`.
 
 ## How large a project can be
 
@@ -141,8 +161,11 @@ long.
 - `TRACE_NOT_READY` means that the project is still being read. Send the same call again. The
   server goes on reading in between, and answers questions about other projects meanwhile, mostly
   within 3 seconds. The command line waits by itself, but it reads the project again on every run.
-- `TRACE_LIMIT` means that one commit has too much C code, as the Linux kernel does, or that the
-  memory ran out. One hundredth of the server's memory can be C code, so 82 MiB with the usual 8 GiB.
+- `TRACE_STOPPED` means that a process that read the project was stopped, most likely because the
+  memory of the server ran out while several commits or projects were read. Wait a minute and send the same call
+  again. If it happens twice within an hour while only this project is read, the answer is `TRACE_LIMIT`.
+- `TRACE_LIMIT` means that one commit has too much C code, as the Linux kernel does, or that it
+  does not fit in the memory there is. One hundredth of the server's memory can be C code, so 82 MiB with the usual 8 GiB.
   [Give it more memory](mcp-servers.md#give-a-server-more-memory-or-cores), or
   send the call with one of the directories that the message names as `path`. Uses outside that
   directory are then missing, and `gaps` says so. Without this error, do not set `path`.

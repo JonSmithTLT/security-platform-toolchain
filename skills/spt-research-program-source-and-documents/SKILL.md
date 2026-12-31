@@ -33,12 +33,13 @@ None of them shows what happened in a run. That needs a log, a debugger or a tes
 | What does this line depend on? | `trace_source` with `at` |
 | What does the program do here? | `get_evidence` for the decompiled C. A long function is long to read, so search for the line first. For more, the skill `spt-reverse-engineer-binary` |
 | Which nameless global is this setting? | The function that prints or reads the settings: it has the name as text next to the global |
-| When did this change? | `git log -L` or `git log -S` in the checkout |
+| When and why did this change, and which releases have it? | `source_history` with `at` or `text` |
+| What did this branch or my uncommitted work change, and who calls it? | `list_changes` |
 
 6. **If the question is what a counter misses, go beyond its own function.** `trace_source` with `name` lists only the code that changes it. For cases that are not counted: read `may_exit` at each site. Then take each function in `paths`, and each one that handles the same message or object before or after it, and ask `trace_source` with `function`. Look at every return, `goto` and `free` there: too large, expired, not allowed, no memory, duplicate. Search for the words of the event too, such as `drop`, `discard`, `expire` and `reject`. List the functions that you read and those that you did not. Never write "these are all cases" if you read only the function with the counter.
 7. **Look once for the opposite.** Search for what would prove you wrong: a second definition, an `#if`, a later document, a test that expects something else.
 
-If a server is not connected, say so and use what you have: `rg` and `git` for source and documents, a finished export for programs.
+If a server is not connected, ask it from the shell, as the skill `spt-ask-without-mcp` says. If it does not run either, say so and use what you have: `rg` and `git` for source and documents, a finished export for programs.
 
 ## When two sides disagree
 
@@ -50,8 +51,10 @@ Do not pick one. First check whether they are of the same version: a version tex
 
 ## Traps
 
-- Of a repository, `search` and `search_source` read commits, not edits that nobody committed. `search` holds only the commit that was checked out.
-- `search` finds words, not meanings. No hit for `timeout` says nothing about `deadline`. Try three spellings before you say that something is not there. `matched: any_word` means that no record had all your words. If `not_indexed_yet` is above 0, something is still being read, so ask again later.
+- A repository is read as its files are now, with edits, on the branch that is checked out. For another branch, or in a `git worktree`, give the branch as `commit`. The answer says which version it read.
+- `search` finds words, not meanings. No hit for `timeout` says nothing about `deadline`. Try three spellings before you say that something is not there. `matched: any_word` means that no record had all your words. `nearly` counts records that lack only one: search again without that word. Open the files that the gap `FILES_NOT_READ` names. Status `empty` means that nothing known stood in the way. With `unknown` something could not be searched, and `gaps` says what: say so in your answer. With `NOT_INDEXED_YET` it is still being read, so ask again later.
+- A server can give up a question that hangs, or be started again. The error or `server_restarted` in the answer says so. All agents share the server, so end your report with that sentence, or give it to whoever gave you the task at once if you cannot go on. Never send a question again that got `QUESTION_GIVEN_UP`.
+- One repository can hold several programs, such as a server and its clients. If the question is about one of them, give `trace_source` its `program`: the file with its `main()`, from `programs` in `paths`. Without it, a path can go through a client.
 - A call path in `paths` with `if` exists only in builds with that `#if` line. Find out whether this build has it, or say that you do not know.
 - With two versions of a project in the index, cite lines only from the one that the link of the program names first.
 - The same name in two programs or files is not the same thing. Give the path or the program with each name.
@@ -63,4 +66,4 @@ Do not pick one. First check whether they are of the same version: a version tex
 - The answer first, in one or two sentences.
 - Then one line for each step, with its place: repository, commit, file and line. Or program, revision and address. Or document and heading.
 - What you read, and what you conclude from it. Keep the two apart.
-- What you could not settle: sides that were missing, lists that were cut (`incomplete`, `next_cursor`, `gaps`), and the check that would settle it.
+- What you could not settle: sides that were missing, what `gaps` names, lists that you did not read to the end (`next`), and the check that would settle it.

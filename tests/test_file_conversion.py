@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jobs
 import pytest
 
 from scripts.check_smoke_job import check_manifest
@@ -37,15 +38,7 @@ def convert(source, out, fmt="auto", *, code=0):
         cwd=out.parent, capture_output=True, text=True, timeout=20,
     )
     assert run.returncode == code, (run.stdout, run.stderr)
-    reply = json.loads(run.stdout)
-    assert reply["status"] == ("error" if code else "ok")
-    if code:
-        assert reply["result"] is None and reply["error"]["code"] == "JOB_FAILED"
-    else:
-        assert reply["error"] is None
-    info = reply["error" if code else "result"]
-    assert info["report"] == str(out / "job-report.json")
-    report = read(out / "job-report.json")
+    report = jobs.file_job(run.stdout, out, code)
     check_manifest(out, report["job_id"])
     assert report["tool"] == "result-normalizers"
     assert report["status"] == ("failure" if code else "success")

@@ -147,7 +147,7 @@ def test_precise_fault_with_legacy_output(tmp_path, site, monkeypatch, capfd, fa
 
 
 @pytest.mark.parametrize("code", [
-    "REPOSITORY_NOT_FOUND", "UNSUPPORTED_ADDRESS_SPACE", "UNEXPECTED_SESSION", "INVALID_ARGUMENT",
+    "REPOSITORY_NOT_FOUND", "UNSUPPORTED_ADDRESS_SPACE", "UNEXPECTED_SESSION", "INVALID_ARGUMENTS",
     "SESSION_FAILED", "SESSION_ENDED", "UNKNOWN_PROGRAM", "OTHER_REPOSITORY", "PROGRAM_LIMIT",
     "DUPLICATE_NAME", "UNKNOWN_TOOL", "INVALID_DESTINATION", "OUTPUT_UNWRITABLE", "CAPTURE_TIMEOUT",
     "CANCELLED", "TIMEOUT",
@@ -361,7 +361,7 @@ def test_report_validated_before_connection(tmp_path, site, monkeypatch, invalid
     elif invalid == "outside":
         args.diagnostics = tmp_path / "sub" / "file"
     monkeypatch.setattr(config, "load", lambda: pytest.fail("unexpected login"))
-    with pytest.raises(config.ReaderError, match="INVALID_ARGUMENT|INVALID_DESTINATION|TARGET_EXISTS"):
+    with pytest.raises(config.ReaderError, match="INVALID_ARGUMENTS|INVALID_DESTINATION|TARGET_EXISTS"):
         service.execute(tmp_path, args)
     assert not (tmp_path / "state").exists() and not args.output.exists()
     if invalid == "existing":

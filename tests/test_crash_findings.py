@@ -8,6 +8,7 @@ import re
 import sys
 from pathlib import Path
 
+import jobs
 import pytest
 from jsonschema import Draft7Validator
 
@@ -39,7 +40,7 @@ def job(tmp_path, monkeypatch):
         out.mkdir()
         monkeypatch.setenv("JOB_ID", name)
         code = qa_native.main([*args, "--workspace", str(tmp_path), "--artifacts-dir", str(out)])
-        _check("job-report.schema.json", json.loads((out / "job-report.json").read_text(encoding="utf-8")))
+        jobs.told(out / "job-report.json")
         (path,) = out.glob("results/*/tool-result.json")
         result = _check("tool-result.schema.json", json.loads(path.read_text(encoding="utf-8")))
         assert result["summary"]["total"] == len(result["findings"])
@@ -88,7 +89,7 @@ def test_a_campaign_reports_errors_that_did_not_stop_it(tmp_path, job):
     assert campaign["runtime_errors"][0]["crash_key"] == REPORTS["clang-ubsan/o"]["crash_key"]
     assert [(f["rule_id"], f["severity"]) for f in result["findings"]] == [
         ("crash-integer-overflow", "medium"), ("crash-bad-shift", "medium")]
-    assert "; runtime errors that did not stop it: 2" in json.loads((out / "job-report.json").read_text(encoding="utf-8"))["message"]
+    assert "; runtime errors that did not stop it: 2" in jobs.report(out / "job-report.json")["message"]
     assert "Runtime errors that did not stop the campaign: 2\n" in (
         out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
 
@@ -138,7 +139,7 @@ def _fuzz(job, target: str) -> tuple[dict, dict, dict]:
     assert code == 0
     campaign = _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))
     assert len(list(out.glob("results/fuzzing/normalized/fuzzing.sarif"))) == 1
-    return campaign, result, json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    return campaign, result, jobs.report(out / "job-report.json")
 
 
 def test_a_campaign_lists_the_errors_between_the_ends_of_a_very_long_log(tmp_path, monkeypatch, job):
@@ -250,7 +251,7 @@ def test_a_job_that_cannot_write_its_findings_does_not_start_the_engine(tmp_path
     monkeypatch.setattr(qa_native, "SARIF_WRITER", tmp_path / "absent.py")
     code, out, _result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed")
     assert code == 1 and not (tmp_path / "started").exists() and not list(out.rglob("*.sarif"))
-    assert json.loads((out / "job-report.json").read_text(encoding="utf-8"))["error_code"] == "SARIF_WRITER_MISSING"
+    assert jobs.report(out / "job-report.json")["error_code"] == "SARIF_WRITER_MISSING"
 
 
 # ---------------------------------------------------------------------------
@@ -284,7 +285,7 @@ def test_a_fault_in_the_program_does_not_cost_a_job_its_report(tmp_path, monkeyp
     (tmp_path / "crash.txt").write_bytes(LOGS["fuzz/HOF"])
     monkeypatch.setattr(crash_report, "parse_log", lambda *_args, **_kwargs: {}["fault"])
     code, out, _result = job("triage-1", "triage-log", "--log", "crash.txt")
-    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    report = jobs.report(out / "job-report.json")
     assert (code, report["status"], report["error_code"], report["message"]) == (1, "error", "INTERNAL_ERROR", "KeyError: 'fault'")
     assert "Traceback" in "".join(path.read_text(encoding="utf-8") for path in out.glob("logs/*")) and not list(out.rglob("*.sarif"))
 
@@ -342,7 +343,7 @@ def test_a_replay_compares_each_crash_with_the_earlier_one(tmp_path, job):
         "same": 1, "changed": 1, "not_comparable": 2, "not_reproduced": 1, "no_baseline": 2}
     assert (replay["baseline"]["file"], replay["baseline"]["input_count"]) == ("crashes.json", 5)
     assert len(result["findings"]) == 6
-    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    report = jobs.report(out / "job-report.json")
     assert "against the baseline: 1 same, 1 changed" in report["message"]
     assert report["replay"]["comparison_counts"] == replay["comparison_counts"]
 
@@ -368,6 +369,61 @@ def test_a_replay_compares_only_what_ended_in_a_crash(tmp_path, job):
     assert found["quiet"][:2] == ("still_repro", "not_comparable")
     assert [finding["rule_id"] for finding in result["findings"]] == ["crash-out-of-bounds", "crash-unknown", "replay-timeout"]
     assert "The run on quiet counts as a crash" in result["findings"][1]["message"]
+
+
+def _keeps_going(tmp_path: Path, monkeypatch, *, recovers: bool = True) -> None:
+    """A program with AddressSanitizer: it goes on after an error if it is told to and its build can."""
+    monkeypatch.setattr(qa_tools, "has_asan", lambda binary: True)
+    monkeypatch.setattr(qa_tools, "MALLOC_LIMIT_LIBRARY", tmp_path / "none")
+    _cases(tmp_path)
+    for name in ("one", "two"):
+        (tmp_path / "cases" / name).write_bytes(name.encode())
+    _exe(tmp_path / "app", """#!/bin/bash
+says() {
+    echo "==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x28" >&2; echo "$3 of size 1 at 0x28 thread T0" >&2
+    echo "    #0 0x2 in $1 /src/p.c:$2" >&2; echo "    #1 0x5 in run /src/p.c:9" >&2
+    echo "0x28 is located 0 bytes to the right of 8-byte region [0x20,0x28)" >&2; echo "SUMMARY: AddressSanitizer: heap-buffer-overflow" >&2
+    case "$ASAN_OPTIONS" in RECOVERS*halt_on_error=0*) ;; *) echo "==1==ABORTING" >&2; exit 134;; esac
+}
+says peek 5 READ
+case "$1" in *one) says poke 6 WRITE;; esac
+exit 0
+""".replace("RECOVERS", "" if recovers else "never"))
+
+
+def test_a_replay_that_keeps_going_shows_the_write_after_the_read(tmp_path, job, monkeypatch, capsys):
+    _keeps_going(tmp_path, monkeypatch)
+    code, out, result = job("on", "replay", "--target", "app", "--cases", "cases", "--keep-going")
+    replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
+    rows = {row["input"]: row for row in replay["results"]}
+    assert code == 1 and [report["access"] for report in rows["one"]["reports"]] == ["read", "write"]
+    # The input is still known by its first error.
+    assert rows["one"]["crash_key"] == rows["two"]["crash_key"] == rows["one"]["reports"][0]["crash_key"]
+    assert [report["after_another_error"] for report in rows["one"]["reports"]] == [False, True]
+    went_on = replay["past_first_error"]
+    assert (went_on["input_count"], went_on["went_on_count"], went_on["ended_at_first_count"]) == (2, 1, 0)
+    read, write = sorted(result["findings"], key=lambda item: item["raw"]["access"])
+    assert read["raw"]["also_writes"] and read["occurrences"] == 2 and write["raw"]["probably_follows"]["why"] == "same_block"
+    said = capsys.readouterr().err
+    assert "probably follows from another" in said and "1 of 2" in said
+    # Without the option, the same program ends at its first error, and nothing speaks of later ones.
+    code, out, _result = job("off", "replay", "--target", "app", "--cases", "cases")
+    replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
+    assert replay["past_first_error"] is None and [len(row["reports"]) for row in replay["results"]] == [1, 1]
+
+
+def test_a_build_that_cannot_keep_going_is_named(tmp_path, job, monkeypatch, capsys):
+    _keeps_going(tmp_path, monkeypatch, recovers=False)
+    _code, out, _result = job("on", "replay", "--target", "app", "--cases", "cases", "--keep-going")
+    went_on = _normalized(out, "replay-result.json")["past_first_error"]
+    assert (went_on["went_on_count"], went_on["ended_at_first_count"]) == (0, 2)
+    assert "Build the program with -fsanitize-recover=address." in capsys.readouterr().err
+
+
+def test_only_a_target_with_address_sanitizer_can_keep_going(tmp_path, job):
+    _cases(tmp_path, "gcc-replay/HOF")
+    code, out, _result = job("on", "replay", "--target", "app", "--cases", "cases", "--keep-going")
+    assert code == 1 and jobs.report(out / "job-report.json")["error_code"] == "KEEP_GOING_NOT_POSSIBLE"
 
 
 def test_the_summary_says_where_an_input_hangs(tmp_path, job, monkeypatch, capsys):
@@ -425,11 +481,37 @@ while :; do sleep 0.1; done
     _code, out, result = job("ends", "replay", "--target", "app", "--cases", "cases", "--timeout", "1")
     said = {(f["rule_id"], f.get("location", {}).get("line_start")): f["message"] for f in result["findings"]}
     # What the output of a run repeats, and the answer to the signal at the time limit, are no crash.
-    assert set(said) == {("crash-abort", 5), ("crash-bad-access", 8), ("crash-integer-overflow", 3), ("crash-huge-allocation", 6), ("replay-timeout", 9), ("replay-timeout", None)}
+    assert set(said) == {("crash-abort", 5), ("crash-bad-access", 8), ("crash-integer-overflow", 3), ("crash-integer-overflow", 4), ("crash-huge-allocation", 6), ("replay-timeout", 9), ("replay-timeout", None)}
+    assert said["crash-integer-overflow", 4].endswith("The run on the input loops did not finish in 1 seconds after that.")
+    replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
+    row = next(row for row in replay["results"] if row["input"] == "loops")
+    assert (row["status"], row["crash_key"], [report["kind"] for report in row["reports"]]) == ("environment_error", None, ["integer-overflow"])
     assert result["summary"]["high"] == 3  # an error that the program survived does not become the reason of its end
     assert [place for place, text in said.items() if "The program did not end within 1 seconds" in text] == [
         ("crash-abort", 5), ("crash-bad-access", 8), ("crash-huge-allocation", 6)]
     assert "raw/case-0001.stderr.log" in said["crash-abort", 5]
+
+
+@pytest.mark.parametrize("option", ["--baseline", "--valgrind"])
+def test_an_input_that_now_hangs_is_reported_in_each_mode(tmp_path, job, monkeypatch, option):
+    _cases(tmp_path)
+    (tmp_path / "cases/one").write_bytes(b"one")
+    _exe(tmp_path / "app", """#!/bin/bash
+echo "/src/p.c:4:1: runtime error: signed integer overflow: 1 + 2 cannot be represented in type 'int'" >&2
+exec sleep 30
+""")
+    if option == "--valgrind":
+        (tmp_path / "bin").mkdir()
+        _exe(tmp_path / "bin/valgrind", '#!/bin/bash\nwhile [[ $1 == -* ]]; do shift; done\nexec "$@"\n')
+        monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    else:
+        _baseline(tmp_path, {"one": "fuzz/HOF"})
+    given = [option, "crashes.json"] if option == "--baseline" else [option]
+    _code, out, result = job("now-hangs", "replay", "--target", "app", "--cases", "cases", "--timeout", "1", *given)
+    (row,) = _normalized(out, "replay-result.json")["results"]
+    # An error that the program survived is not the crash of the earlier job, and not another one either.
+    assert (row["status"], row["comparison"]) == ("environment_error", "not_comparable" if option == "--baseline" else "no_baseline")
+    assert "replay-timeout" in {finding["rule_id"] for finding in result["findings"]}
 
 
 def test_an_abort_in_a_very_long_log_is_not_lost(tmp_path, job, monkeypatch):
@@ -586,6 +668,219 @@ def test_an_input_that_did_not_crash_before_has_no_baseline(tmp_path, job):
     assert (row["status"], row["comparison"]) == ("still_repro", "no_baseline")
 
 
+def _change(tmp_path: Path, job, *options: str, control: str = "") -> tuple[int, dict, dict, str]:
+    """Replay on a program after a change, against a baseline of four bugs. The program refuses files with "refuse"."""
+    _cases(tmp_path, "gcc-replay/HOF", "fuzz/HOF", "gcc-replay/UAF", "gcc-replay/DFR", "gcc-replay/ABR")
+    names = {"one-a": "gcc-replay/HOF", "one-b": "fuzz/HOF", "two": "gcc-replay/UAF", "three": "gcc-replay/DFR", "four": "gcc-replay/ABR"}
+    folder = tmp_path / "cases"
+    for name, log in names.items():
+        (folder / log.replace("/", "-")).rename(folder / name)
+        (folder / name).write_bytes(LOGS[log] + name.encode())
+    (tmp_path / "crashes.json").write_text(json.dumps({"schema_version": "1.0.0", "crashes": [
+        {"id": name, "path": name, "sha256": qa_tools.hash_regular_file(folder / name), "crash_key": REPORTS[log]["crash_key"]}
+        for name, log in names.items()
+    ]}), encoding="utf-8")
+    # one stops, two crashes as before, three crashes as another bug, and four crashes only in its second run.
+    (tmp_path / "other.txt").write_bytes(LOGS["gcc-replay/UAF"])
+    _exe(tmp_path / "app", f"""#!/bin/sh
+case "${{1##*/}}" in
+one*|good) exit 0;; refuse) exit 3;; stuck) kill -SEGV $$;;
+three) cat {tmp_path}/other.txt >&2;;
+four) [ -e {tmp_path}/again ] || {{ touch {tmp_path}/again; exit 0; }}; cat "$1" >&2;;
+*) cat "$1" >&2;;
+esac
+kill -ABRT $$
+""")
+    if control:
+        (tmp_path / control).write_bytes(b"good\n")
+        options = (*options, "--control", control)
+    code, out, _result = job("replay-1", "replay", "--target", "app", "--cases", "cases", "--baseline", "crashes.json", *options)
+    report = jobs.report(out / "job-report.json")
+    paths = list(out.glob("results/*/normalized/replay-result.json"))
+    summary = out / "results/replay-runner/reports/replay-summary.md"
+    return code, report, _check("replay-result.schema.json", json.loads(paths[0].read_text(encoding="utf-8"))) if paths else {}, (
+        summary.read_text(encoding="utf-8") if summary.is_file() else "")
+
+
+def test_a_replay_says_what_a_change_did_to_each_bug(tmp_path, job):
+    code, report, replay, summary = _change(tmp_path, job, control="good")
+    check = replay["fix_check"]
+    assert code == 1 and report["replay"]["fix_check"] == check
+    bugs = {bug["name"].split(" in ")[0]: bug for bug in check["bugs"]}
+    counts = ("input_count", "no_longer_crash", "still_crash", "crash_elsewhere", "unclear", "not_run")
+    assert {name: (bug["verdict"], *(bug[count] for count in counts)) for name, bug in bugs.items()} == {
+        "out-of-bounds": ("stopped", 2, 2, 0, 0, 0, 0),
+        "use-after-free": ("still", 1, 0, 1, 0, 0, 0),
+        "bad-free": ("elsewhere", 1, 0, 0, 1, 0, 0),
+        "abort": ("still", 1, 0, 1, 0, 0, 0),
+    }
+    assert [bug["number"] for bug in check["bugs"]] == [1, 2, 3, 4] and check["bugs"][0]["name"].startswith("out-of-bounds")
+    assert bugs["bad-free"]["elsewhere"] == [{"name": bugs["use-after-free"]["name"], "input_count": 1}]
+    # An input that stopped was run three times, and one that crashes only sometimes is no fix.
+    assert {row["input"]: row["runs"] for row in replay["results"]} == {"four": 2, "one-a": 3, "one-b": 3, "three": 1, "two": 1}
+    assert check["unsteady_inputs"] == ["four"] and check["control"] == "good" and check["probably_one_cause"] == []
+    assert "Bug 1 no longer crashes with these inputs. Bugs" in summary and "| no longer crashes " in summary
+    assert "Crash in some runs and not in others: 1 inputs, such as four." in summary and "--control" not in summary
+    assert "Bug 1 no longer crashes with these inputs." in report["message"]
+
+
+DIFF = "--- a/x.c\n+++ b/x.c\n@@ -1 +1 @@\n-a();\n+b();\n"
+
+
+def test_a_replay_says_whether_the_changed_lines_ran(tmp_path, job, monkeypatch):
+    (tmp_path / "fix.diff").write_text(DIFF, encoding="utf-8")
+    asked = []
+
+    def run(_target, case, change, exit_code, **_given):
+        asked.append((case.name, exit_code, change["lines"][0]["line"]))
+        answer = {"one-a": "ran", "two": "did_not_run", "three": "did_not_run", "four": "not_known"}.get(case.name, "did_not_run")
+        return {"answer": answer, "why": "no reason" if answer == "not_known" else "", "ran": ["/src/x.c:1"] if answer == "ran" else [], "in_build": ["x.c"]}
+
+    monkeypatch.setattr(qa_tools, "find_gdb", lambda: "gdb")
+    monkeypatch.setattr(qa_tools, "_watch_run", run)
+    _code, _report, replay, summary = _change(tmp_path, job, "--change", "fix.diff", control="good")
+    check = replay["fix_check"]
+    assert {bug["name"].split(" in ")[0]: bug["changed_lines"]["answer"] for bug in check["bugs"]} == {
+        "out-of-bounds": "ran_with_some", "use-after-free": "did_not_run", "bad-free": "did_not_run", "abort": "not_known"}
+    assert sorted(asked) == [("four", None, 1), ("one-a", 0, 1), ("one-b", 0, 1), ("three", None, 1), ("two", None, 1)]
+    assert (check["change"]["file"], check["change"]["line_count"], check["change"]["files_not_in_build"]) == ("fix.diff", 1, [])
+    assert sum("so the change is in another place than the crash" in text for text in check["warnings"]) == 1
+    assert "| ran with some inputs " in summary and "Changed lines, not known: no reason." in summary
+
+    # A bug that stopped without the change.
+    monkeypatch.setattr(qa_tools, "_watch_run", lambda *_a, **_k: {"answer": "did_not_run", "why": "", "ran": [], "in_build": ["x.c"]})
+    for limit, second in ((5, "did_not_run"), (4, "not_known")):
+        monkeypatch.setattr(qa_tools, "MAX_CHANGE_INPUTS", limit)
+        (tmp_path / "again").unlink()
+        code, out, _result = job(f"limit-{limit}", "replay", "--target", "app", "--cases", "cases", "--baseline", "crashes.json", "--change", "fix.diff")
+        (path,) = out.glob("results/*/normalized/replay-result.json")
+        check = json.loads(path.read_text(encoding="utf-8"))["fix_check"]
+        warned = any(text.startswith("Bug 1 no longer crashes, but the changed lines did not run with its inputs.") for text in check["warnings"])
+        assert (code, warned) == (1, limit == 5)
+        # Each bug has its turn before one gets a second input.
+        assert [[item["answer"] for item in bug["changed_lines"]["inputs"]] for bug in check["bugs"]] == [["did_not_run", second], *[["did_not_run"]] * 3]
+
+
+def test_ctrl_c_while_the_changed_lines_are_watched_is_no_finished_job(tmp_path, job, monkeypatch):
+    (tmp_path / "fix.diff").write_text(DIFF, encoding="utf-8")
+
+    def run(*_a, **_k):
+        raise qa_tools.RunStopped
+
+    monkeypatch.setattr(qa_tools, "find_gdb", lambda: "gdb")
+    monkeypatch.setattr(qa_tools, "_watch_run", run)
+    code, report, replay, summary = _change(tmp_path, job, "--change", "fix.diff", control="good")
+    assert (code, report["cancelled"], replay["cancelled"], replay["not_run_count"]) == (1, True, True, 0)
+    assert "before it was known whether the changed lines ran" in summary
+
+
+@pytest.mark.parametrize("text, options, code", [
+    ("no diff", ["--baseline", "crashes.json"], "CHANGE_NOT_READABLE"), (DIFF, [], "CHANGE_NOT_POSSIBLE"),
+    (DIFF, ["--baseline", "crashes.json", "--valgrind"], "CHANGE_NOT_POSSIBLE"),
+])
+def test_a_change_that_cannot_be_watched_is_refused(tmp_path, job, text, options, code):
+    (tmp_path / "fix.diff").write_text(text, encoding="utf-8")
+    _cases(tmp_path, "gcc-replay/HOF")
+    _exe(tmp_path / "app", "#!/bin/sh\nexit 0\n")
+    (tmp_path / "crashes.json").write_text(json.dumps({"schema_version": "1.0.0", "crashes": []}), encoding="utf-8")
+    _code, out, _result = job("refused", "replay", "--target", "app", "--cases", "cases", "--change", "fix.diff", *options)
+    assert jobs.report(out / "job-report.json")["error_code"] == code
+
+
+def test_a_program_that_refuses_the_good_input_proves_nothing(tmp_path, job):
+    code, report, replay, _summary = _change(tmp_path, job, control="refuse")
+    assert (code, report["error_code"], replay) == (1, "CONTROL_FAILED", {}) and "ended with exit code 3 on refuse" in report["message"]
+
+
+def test_a_good_input_that_crashes_ends_the_replay(tmp_path, job):
+    code, report, replay, _summary = _change(tmp_path, job, control="stuck")
+    assert (code, report["error_code"], replay) == (1, "CONTROL_FAILED", {}) and "crashed on stuck" in report["message"]
+
+
+def test_a_missing_good_input_ends_the_replay(tmp_path, job):
+    code, report, replay, _summary = _change(tmp_path, job, "--control", "nothing")
+    assert (code, report["error_code"], replay) == (1, "CONTROL_MISSING", {})
+
+
+def test_without_a_good_input_the_summary_warns(tmp_path, job):
+    _code, _report, replay, summary = _change(tmp_path, job)
+    assert replay["fix_check"]["control"] is None and "Give --control FILE." in summary
+
+
+def _run(input_sha: str, comparison: str, *, code: int = 0, key: dict | None = None) -> dict:
+    status = "not_reproduced" if comparison == "not_reproduced" else "still_repro"
+    return {"input": input_sha, "input_sha256": input_sha, "comparison": comparison, "status": status, "exit_code": code,
+            "runs": 1, "crash_key": key, "reports": []}
+
+
+def _old(name: str) -> list[dict]:
+    return [{"crash_key": {"kind": "out-of-bounds", "value": name, "stacks": [[name]]}}]
+
+
+def test_bugs_that_stop_together_are_probably_one_cause():
+    earlier = {"a": _old("load"), "b": _old("show"), "c": _old("save"), "d": _old("send"), "e": _old("send")}
+    check = qa_tools.fix_check(
+        earlier, [*(_run(name, "not_reproduced", code=1) for name in "abd"), _run("c", "not_comparable")], None)
+    # "send" has the most inputs. One of them was not replayed, which its row says.
+    assert [(bug["number"], bug["crash_key"], bug["verdict"], bug["not_run"]) for bug in check["bugs"]] == [
+        (1, "send", "stopped", 1), (2, "load", "stopped", 0), (3, "save", "unclear", 0), (4, "show", "stopped", 0)]
+    assert check["probably_one_cause"] == [2, 4]
+    assert "every input that no longer crashes ended with exit code 1" in check["warnings"][0]
+    assert qa_tools.fix_answer(check) == (
+        "Bugs 2 and 4 no longer crash with these inputs. Bug 1 no longer crashes with the inputs that were replayed, which are not all. Bug 3 is not clear.")
+
+
+def test_a_bug_that_moved_with_some_inputs_has_not_stopped():
+    other = _old("show")[0]["crash_key"]
+    check = qa_tools.fix_check({name: _old("load") for name in "abc"} | {"d": _old("save")},
+                               [_run("a", "not_reproduced"), _run("b", "changed", key=other), _run("c", "changed", key=other), _run("d", "not_reproduced")], None)
+    assert [(bug["verdict"], bug["no_longer_crash"], bug["crash_elsewhere"]) for bug in check["bugs"]] == [("elsewhere", 1, 2), ("stopped", 1, 0)]
+    assert check["probably_one_cause"] == []
+    assert qa_tools.fix_answer(check) == (
+        "Bug 2 no longer crashes with these inputs. Bug 1 crashes in another place now with some inputs, and no longer with others.")
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_of_two_files_with_one_content_the_worst_counts(order):
+    runs = [_run("a", "not_reproduced"), _run("a", "same", key=_old("load")[0]["crash_key"])]
+    (bug,) = qa_tools.fix_check({"a": _old("load")}, runs[::order], None)["bugs"]
+    assert (bug["verdict"], bug["still_crash"], bug["no_longer_crash"]) == ("still", 1, 0)
+
+
+def test_a_baseline_without_a_crash_says_so():
+    check = qa_tools.fix_check({}, [], "good")
+    assert qa_tools.fix_answer(check) == "The baseline has no crash to compare with." and not any(line.startswith("|") for line in qa_tools._fix_section(check))
+
+
+def test_ctrl_c_during_the_good_input_does_not_blame_it(tmp_path):
+    def waiting() -> None:
+        raise qa_tools.RunStopped
+
+    with pytest.raises(qa_tools.RunStopped):
+        qa_tools._check_control(["/bin/sh", "-c", "kill -INT $$"], tmp_path / "good", cwd=tmp_path, env={}, timeout=5, raw_dir=tmp_path, waiting=waiting)
+
+
+@pytest.mark.parametrize("said, went_on, ended", [
+    ({}, 0, 1), ({"after_another_error": True}, 1, 0), ({"also_writes": True}, 1, 0), ({"occurrences": 2}, 0, 0),
+])
+def test_what_counts_as_past_the_first_error(said, went_on, ended):
+    report = {"after_another_error": False, "also_writes": False, "occurrences": 1, "kind": "out-of-bounds"} | said
+    told = qa_tools._past_first_error([{"reports": [report], "stderr": "==7==ABORTING\n"}])
+    assert (told["went_on_count"], told["ended_at_first_count"]) == (went_on, ended if not went_on else told["ended_at_first_count"])
+
+
+def test_an_old_error_that_is_still_among_the_reports_is_not_gone():
+    old, other = _old("load")[0]["crash_key"], _old("show")[0]["crash_key"]
+    now = {**_run("a", "changed", key=other), "reports": [{"crash_key": other}, {"crash_key": old}]}
+    (bug,) = qa_tools.fix_check({"a": _old("load")}, [now], None)["bugs"]
+    assert (bug["verdict"], bug["still_crash"], bug["elsewhere"]) == ("still", 1, [])
+
+
+@pytest.mark.parametrize(("numbers", "text"), [([1], "1"), ([1, 2], "1 and 2"), ([3, 4, 5, 6], "3 to 6"), ([1, 3, 4, 5, 9], "1, 3 to 5 and 9")])
+def test_numbers_of_bugs_are_short(numbers, text):
+    assert qa_tools._numbers(numbers) == text
+
+
 def test_a_replay_without_cases_leaves_no_empty_sarif(tmp_path, job):
     _cases(tmp_path)
     code, out, result = job("replay-1", "replay", "--target", "app", "--cases", "cases")
@@ -647,7 +942,7 @@ def test_an_unreadable_baseline_stops_the_replay(tmp_path, job, content, code):
     if content is not None:
         (tmp_path / "old.json").write_text(content, encoding="utf-8")
     exit_code, out, _result = job("replay-1", "replay", "--target", "app", "--cases", "cases", "--baseline", "old.json")
-    report = json.loads((out / "job-report.json").read_text(encoding="utf-8"))
+    report = jobs.report(out / "job-report.json")
     assert (exit_code, report["status"], report["error_code"]) == (1, "error", code)
     assert not list(out.rglob("*.sarif")) and not list(out.glob("results/*/raw/*.log"))
 

@@ -12,6 +12,9 @@ Python 3.12 in the images, wheels and file jobs, and the Ghidra reader's
 changed results. A file job is a command that runs on ordinary files with
 CPython 3.12 and the reporting wheels. It needs no container.
 
+Its right-hand column and its commands are those of 1.0. If you go straight to 2.0, read
+[moving from 1.0 to 2.0](MIGRATING-2.0.md) next: it says what is different again.
+
 ## Before you start
 
 - Keep the v0.1.2 media, images and data until 1.0 passes your own
@@ -115,8 +118,11 @@ four ran on Ubuntu 24.04. Name the check after the image:
   `image-scanner` and `sbom` are gone. The file
   `docker-compose.yml` is gone: start the commands with `docker run`, as
   [the page](docs/images/scanners.md) shows.
-- `run-image-scanner` and `run-sbom` exit 20 when the target folder is empty or
-  not readable in full. Both reported success before.
+- `run-image-scanner` and `run-sbom` exit 20 when the target folder is empty.
+  Both reported success before.
+- A check that cannot read everything scans the rest, and names what is missing in
+  `gaps` and `not-scanned.jsonl`. If it finds nothing in the rest, it exits 30.
+  In 1.0.0-rc.1 it exited 20.
 
 The user (1001:1001), the names in the reports and the settings are the same,
 except that `GRYPE_DB_CACHE_DIR` is now `/grype-db`.
@@ -132,8 +138,8 @@ The rest matters only if you build on this image or start other programs in it:
 Its parent is `spt-tools-base`, not `spt-base`. `make` takes
 its name from `TOOLS_BASE_IMAGE`.
 
-`frontend-node-toolchain` also runs on Rocky Linux 8.10. In v0.1.2 it ran on
-Debian. It has Node 22 and npm from Rocky's packages. If you build on it or
+`frontend-node-toolchain` also runs on Rocky Linux 8.10. The release v0.1.2 did not have it.
+If you built it from `main` before 1.0, that one ran on Debian. It has Node 22 and npm from Rocky's packages. If you build on it or
 start other programs in it:
 
 - Install packages with `dnf`, not `apt-get`.
@@ -143,6 +149,9 @@ start other programs in it:
 - There is no entrypoint, so write `node script.js`, not `script.js`.
 - glibc is 2.28. A prebuilt native npm module that needs a newer one does
   not load.
+- The npm packages are newer. An app that keeps its own older `package-lock.json` stops with
+  `ENOTCACHED`. [Take the old packages along](docs/tasks/frontend-develop.md#move-an-app-to-newer-packages),
+  or move to the new lockfile.
 
 The optional browser image for the saved UI is now built from
 `images/frontend-browser` on Rocky Linux 8.10. It replaces Microsoft's

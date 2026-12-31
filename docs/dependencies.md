@@ -25,6 +25,9 @@ and everything else. A wildcard in the manifest can still admit a major
 release, which comes as its own PR. The CI Python group also combines minor
 and patch updates.
 
+After a change of the frontend lock or the search lock, run `python3.12 scripts/package_guides.py --write`. It writes the new
+versions into the [package](tasks/frontend-choose-packages.md) [guides](tasks/python-packages.md). The unit tests fail until then.
+
 Dependabot ignores one platform move, which needs its own planned change:
 Rocky Linux 9 or later for the images on Rocky Linux 8.
 
@@ -36,14 +39,13 @@ and bundled data separately. The schedule does not cover every input.
 
 ## Update the Rocky base
 
-Every recipe pins the same digest. It is the digest of the multi-platform index,
+[`images/tools-base/Dockerfile`](../images/tools-base/Dockerfile) pins the Rocky base of every image. The digest is the digest of the multi-platform index,
 the one that `docker buildx imagetools inspect docker.io/library/rockylinux:8.10`
 prints first. Do not pin the digest of one platform: Dependabot would then offer
 the index as an update every week, although it holds the same image.
 
 `git grep` for the old digest finds every place. Dependabot does not change
-`images/native-rocky8/Dockerfile`, which names the base in an `ARG`, the
-[reader's profile](../catalog/versions/ghidra-reader.json), a guide, an example and a
+the [reader's profile](../catalog/versions/ghidra-reader.json), a guide, an example and a
 test. The unit tests fail until the recipes and the test agree.
 
 ## Update the CI Python packages
@@ -51,7 +53,7 @@ test. The unit tests fail until the recipes and the test agree.
 The checks run with the versions that the images ship. So a change in
 `.github/ci/requirements.txt` also needs:
 
-1. the same version and hash in `requirements/ghidra/cp311/`, and the new SHA-256 of
+1. the same version and hash in `requirements/ghidra/cp312/`, and the new SHA-256 of
    that lock in `python.lock_sha256` of the [reader's profile](../catalog/versions/ghidra-reader.json);
 2. a [new search lock](#refresh-the-python-wheel-locks), with a `CUTOFF` that includes the release.
 

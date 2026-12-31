@@ -9,7 +9,7 @@ that can't reach the npm registry.
 | **Image** | `registry.internal/security-platform/spt-frontend-node-toolchain:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user |
 | **Network** | None to run it. Building the image needs internet |
-| **Size** | 0.6 GB, or 270 MB to transfer. An installed project takes about 500 MB more |
+| **Size** | 0.6 GB, or 260 MB to transfer. An installed project takes about 500 MB more |
 
 ## Use it for
 
@@ -42,7 +42,7 @@ builds it, all without a network. It takes about 20 seconds. Paste it in the rep
 `~/spt` if you used the [SPT pack](../tasks/testing-pack.md#load-it).
 
 ```bash
-try=~/spt-try/frontend-node-toolchain
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/frontend-node-toolchain
 mkdir -p $try
 cp -Ru --backup=numbered examples/frontend-build/. requirements/frontend/package.json \
     requirements/frontend/package-lock.json $try
@@ -66,7 +66,7 @@ The built app is in `dist/`. To see it, start a small server and open
 http://127.0.0.1:4173 in your browser. Ctrl-C stops it.
 
 ```bash
-try=~/spt-try/frontend-node-toolchain
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/frontend-node-toolchain
 docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$try:$try" -w "$try" -p 127.0.0.1:4173:4173 \
     registry.internal/security-platform/spt-frontend-node-toolchain:latest \
@@ -77,7 +77,8 @@ docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
 
 **Without internet, your app can use only the packages and versions in the
 image.** npm finds them through the lockfile, so start your app from the two
-files that came with it. In the repository folder:
+files that came with it. [Which package to use for what](../tasks/frontend-choose-packages.md)
+lists them all. In the repository folder:
 
 ```bash
 mkdir -p MY_APP
@@ -87,6 +88,8 @@ cp requirements/frontend/package.json requirements/frontend/package-lock.json MY
 For an app with TypeScript, Tailwind, Radix, forms, unit tests and tests in both
 browsers, copy `examples/react-app/` too. Its `vite.config.mts` shows the two plugins
 that React and Tailwind need, and its `playwright.config.cjs` tests the built app.
+
+**To develop,** with a page that changes as you save, follow [work on a web app every day](../tasks/frontend-develop.md).
 
 Then run your own npm scripts with the `docker run` of the first run, with
 `try=$PWD/MY_APP` before it. To remove a package that you don't use, run this in
@@ -111,11 +114,12 @@ before. Your files, `node_modules` included, belong to you.
 
 | You see | Why | Do this |
 |---|---|---|
-| `npm error code ENOTCACHED` | The package, or that version of it, isn't in the image. npm names it | Use the version in the image's lockfile, or update the image |
+| `npm error code ENOTCACHED` | The package, or that version of it, isn't in the image. npm names it | Use a version of the image: [move the app](../tasks/frontend-develop.md#move-an-app-to-newer-packages), or update the image |
 | The same, for a package that is in the image, such as `react` | There is no `package-lock.json`, so npm asks the internet which versions exist | Start from the lockfile that comes with the image |
 | `can only install with an existing package-lock.json` | The same, with `npm ci` | The same |
 | `Log files were not written` | npm wants to write its log into the image | Nothing. The real error is above it |
 | `EACCES` or `permission denied` in your folder | It belongs to root after an older run | Remove `node_modules` as root once, and keep `--user` |
+| `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 
@@ -129,7 +133,9 @@ before. Your files, `node_modules` included, belong to you.
 
 ## More
 
-- [What is in it](../tasks/frontend-packages.md), and how to update the packages
+- [Work on a web app every day](../tasks/frontend-develop.md), and move it to newer packages
+- [Which package to use for what](../tasks/frontend-choose-packages.md), with versions and examples
+- [How to update the packages](../tasks/frontend-packages.md)
 - [Move and check it as a verified delivery](../tasks/frontend-build.md)
 - [Test the app in a browser](frontend-browser.md)
 - [The recipe](../../images/frontend-node-toolchain/README.md)

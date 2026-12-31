@@ -1,6 +1,6 @@
 # tools-base
 
-**Bottom line:** the Rocky Linux 8 starting point for SPT's own images. You never
+**Bottom line:** the Rocky Linux 8 starting point of every SPT image. You never
 run it by itself. Build on it when you want to add a tool of your own that works
 like the others.
 
@@ -9,7 +9,7 @@ like the others.
 | **Image** | `registry.internal/security-platform/spt-tools-base:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user |
 | **Network** | Building it needs internet, or partly [a local mirror](../../images/tools-base/README.md#build) |
-| **Size** | 0.5 GB, or 170 MB to transfer |
+| **Size** | 0.3 GB, or 120 MB to transfer |
 
 ## Use it for
 
@@ -41,7 +41,7 @@ This makes an image with one small script, and runs it. It works without
 internet.
 
 ```bash
-try=~/spt-try/tools-base
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/tools-base
 mkdir -p $try
 cat > $try/hello.sh <<'END'
 #!/bin/bash
@@ -67,11 +67,13 @@ To add a Rocky package, switch to root for that one step and back again:
 
 ```dockerfile
 USER root
-RUN dnf -y install --setopt=install_weak_deps=False PACKAGE && dnf clean all
+RUN spt-packages install my-tool PACKAGE
 USER spt
 ```
 
-That step needs Rocky's repositories or [your site's copy](../tasks/offline-image-maintenance.md).
+It also takes Rocky's current fixes, and lists all packages in
+`/opt/spt/my-tool-rpms.txt`. It needs Rocky's repositories or
+[your site's copy](../tasks/offline-image-maintenance.md).
 
 | You see | Why | Do this |
 |---|---|---|

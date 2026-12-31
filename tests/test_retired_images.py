@@ -46,7 +46,7 @@ BASE = {
     "docker-compose.yml": re.compile(r"^  base:|^\s*depends_on:.*(?<![\w-])base(?![\w-])|^\s*- ['\"]?base['\"]?\s*$"),
 }
 # These files tell readers of an old version what replaced an image.
-HISTORY = re.compile(r"MIGRATING-1\.0\.md")
+HISTORY = re.compile(r"MIGRATING-[12]\.0\.md")
 # Redirects and the guides of the new jobs may name an old command in a paragraph that calls it retired.
 REDIRECTS = {
     "KNOWN_LIMITATIONS.md",
@@ -175,7 +175,7 @@ def test_the_check_sees_each_kind_of_use(path, text):
     "- images/native-rocky8/Dockerfile",
     "- images/native-rocky8/templates/**",
     "docker run spt-qa-protocol run",
-    "docker build -t spt-base-rocky8 -f images/ghidra-reader/Dockerfile.base .",
+    "docker build -t spt-compilers -f images/tools-base/Dockerfile.compilers .",
     "docker run spt-tools-base:latest",
     "make tools-base",
     "  base: 4",

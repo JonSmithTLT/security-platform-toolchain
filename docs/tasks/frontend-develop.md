@@ -1,0 +1,102 @@
+# Work on a web app every day
+
+**Bottom line:** one shell function runs every npm command of your app in the
+[frontend image](../images/frontend-node-toolchain.md), without internet. A saved change shows in
+your browser at once, and the finished app is an ordinary folder in your project.
+
+You need the images `frontend-node-toolchain` and, for browser tests,
+[`frontend-browser`](../images/frontend-browser.md).
+
+## Start
+
+Paste this in the folder of your app. It holds the app's `package.json` and
+`package-lock.json`. For a new app, [start from the files in this repository](../images/frontend-node-toolchain.md#use-it-on-your-own-work).
+
+```bash
+app=$PWD
+node=registry.internal/security-platform/spt-frontend-node-toolchain:latest
+browser=registry.internal/security-platform/spt-frontend-browser:latest
+web() {
+    docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$app:$app" -w "$app" "$@"
+}
+```
+
+## The routine
+
+| Step | Command |
+|---|---|
+| Install, once and after each change of the lockfile | `web $node npm ci --offline --ignore-scripts` |
+| Work, with a live page at http://127.0.0.1:5173 | `web -p 127.0.0.1:5173:5173 $node npx vite --host 0.0.0.0` |
+| Unit tests that run again on each save | `web $node npx vitest` |
+| Types and lint | `web $node bash -c 'npm run typecheck && npm run lint'` |
+| Build | `web $node npm run build` |
+| Browser tests of the built app | `web $browser npx playwright test` |
+
+Ctrl-C stops the live page and the tests that wait for a save. The install takes about 15 seconds, and the others a few
+seconds in [the sample app](../../examples/react-app/).
+
+**The live page shows no change?** If the project is on a Windows drive, such as `/mnt/c` in WSL, Vite does not hear of
+changes there. Keep the project in the Linux home folder. Not tested here: Vite's setting `server.watch.usePolling`.
+
+## With your own API
+
+Let Vite pass the requests on. If the API listens on port 8000 of the same machine, add this to `vite.config.mts`:
+
+```js
+  server: { proxy: { "/api": "http://127.0.0.1:8000" } },
+```
+
+A container has its own `127.0.0.1`, so share the machine's network with it:
+
+```bash
+web --network host $node npx vite --host 127.0.0.1
+```
+
+## Serve the finished app
+
+`npm run build` writes `dist/` into your project. The files belong to you and everyone may read them, so an API or a web
+server can serve that folder directly. Nothing has to be copied out of a container.
+
+If your app uses `react-router-dom`, let the server answer `index.html` for every address that is neither a file nor part
+of the API. Otherwise a reload of a page such as `/findings/12` gives 404.
+
+If `dist/` or `node_modules/` belongs to root, an earlier run had no `--user`. Give the folder back to yourself once:
+
+```bash
+sudo chown -R "$(id -u):$(id -g)" dist node_modules
+```
+
+## Move an app to newer packages
+
+An app installs exactly the versions in its own `package-lock.json`, and all of them must be in the image. The image has two sets:
+
+| Lockfile in `/opt/spt-frontend/package/` | Versions |
+|---|---|
+| `package-lock.json` | The current ones. New apps start here |
+| `package-lock-1.0.json` | Those of SPT 1.0, so that an app from 1.0 builds without a change |
+
+To move, take the new lockfile, install, and then [change what the new versions ask for](../../MIGRATING-2.0.md#frontend-packages):
+
+```bash
+cp package-lock.json package-lock.before.json
+web $node cp /opt/spt-frontend/package/package-lock.json .
+web $node npm ci --offline --ignore-scripts
+```
+
+To go back, copy `package-lock.before.json` over `package-lock.json` and install again.
+
+This works while `package.json` allows the new versions, as the one of this repository does. If yours names versions,
+change those too: npm says which one does not fit.
+
+**An app with older versions than 1.0** fails with `ENOTCACHED`. If you still have the image that it was made with, take its
+packages along. This copies them to `~/old-npm-cache` and installs from there:
+
+```bash
+old=$(docker create OLD_IMAGE)
+docker cp "$old:/opt/spt-frontend/npm-cache" ~/old-npm-cache
+docker rm "$old"
+web -v ~/old-npm-cache:/old-cache -e npm_config_cache=/old-cache $node npm ci --offline --ignore-scripts
+```
+
+Loading a new image takes the name `:latest` away from the old one. To keep the old one, give it a name of its own first,
+with `docker tag`.

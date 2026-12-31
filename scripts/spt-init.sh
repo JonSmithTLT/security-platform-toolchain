@@ -32,55 +32,98 @@ is_pack() { [[ -f $1/spt-pack.sh && -f $1/images.tsv && -f $1/SHA256SUMS ]]; }
 find_all() {
     local place item name
     places | while IFS= read -r place; do
-        if is_pack "$place"; then printf 'pack %s\n' "$place"; fi
+        if is_pack "$place" && ! later_files "${place%/*}" "${place##*/}"; then printf 'pack %s\n' "$place"; fi
         for item in "$place"/spt-*/; do
             item=${item%/}
-            if is_pack "$item"; then printf 'pack %s\n' "$item"; fi
+            if is_pack "$item" && ! later_files "$place" "${item##*/}"; then printf 'pack %s\n' "$item"; fi
         done
         # The list can be what is missing, so the parts count too.
-        for item in "$place"/spt-*.sha256 "$place"/spt-*.tar.part-*; do
+        for item in "$place"/spt-*.sha256 "$place"/spt-*-start.tar; do
             if [[ ! -e $item ]]; then continue; fi
             name=${item##*/}
             name=${name%.sha256}
-            name=${name%%.tar.part-*}
-            if ! is_pack "$place/$name"; then printf 'files %s/%s.sha256\n' "$place" "$name"; fi
+            name=${name%-start.tar}
+            if ! is_pack "$place/$name" || later_files "$place" "$name"; then printf 'files %s/%s.sha256\n' "$place" "$name"; fi
         done
     done | awk '!seen[$0]++'
 }
 
-# The parts that the list names, one on each line. They have one name and a number.
-parts_of() {
+# The files that the list names, one on each line: VERSION-start.tar, VERSION-NAME.tar or VERSION-NAME.part-NNN.tar.
+files_in() {
     local sum name
     while read -r sum name || [[ $sum ]]; do
         name=${name#\*}
         name=${name%$'\r'}
         # This file. It runs already.
         if [[ $name == spt-init.sh ]]; then continue; fi
-        [[ $sum =~ ^[0-9a-f]{64}$ && $name =~ ^"$2".tar.part-[0-9]{3}$ ]] || return 1
+        [[ $sum =~ ^[0-9a-f]{64}$ && $name =~ ^"$2"-[a-z0-9-]+(\.part-[0-9]{3})?\.tar$ ]] || return 1
         printf '%s %s\n' "$sum" "$name"
     done < "$1"
 }
 
-# Check the files of a release and unpack them next to themselves. Sets `pack`.
+# What a file of the release is in the pack, such as qa-native.tar.gz.part-000, or nothing for the start file.
+archive_of() {
+    local name=${1#"$2"-}
+    name=${name%.tar}
+    if [[ $name == start ]]; then return; fi
+    if [[ $name == *.part-* ]]; then echo "${name%.part-*}.tar.gz.part-${name##*.part-}"; else echo "$name.tar.gz"; fi
+}
+
+# The file without its number: the parts of one archive have the same.
+whole_of() {
+    local name=${1%.tar}
+    echo "${name%.part-*}"
+}
+
+# Whether the pack has the file already.
+in_pack() {
+    local archive
+    archive=$(archive_of "$2" "$3")
+    [[ ! $archive || -f $1/images/$archive || -f $1/other/$archive ]]
+}
+
+# The downloaded files of this version that its unpacked folder does not have yet: more jobs, downloaded later.
+later_files() {
+    local item
+    for item in "$1/$2"-*.tar; do
+        if [[ -f $item ]] && ! in_pack "$1/$2" "${item##*/}" "$2"; then return 0; fi
+    done
+    return 1
+}
+
+# Check the files of a release and unpack them next to themselves. A file that was not downloaded is no fault, because
+# each job needs only some, but half an archive is. Sets `pack`.
 unpack() {
-    local list=$1 folder version lines sum name problems=0 total=0 number=0 free parts=()
+    local list=$1 folder version lines sum name group problems=0 total=0 number=0 free added=0 wanted=() absent=()
+    local -A here=()
     folder=$(dirname "$list")
     version=$(basename "$list" .sha256)
     pack=$folder/$version
     printf 'Found the downloaded files of %s in %s\n' "$version" "$folder"
     [[ -f $list ]] || fail "$version.sha256 is missing. Copy it from the release page into $folder, then run this again."
-    lines=$(parts_of "$list" "$version") && [[ $lines ]] || fail "$list is not the list of a release. Copy it again, then run this again."
+    lines=$(files_in "$list" "$version") && [[ $lines ]] || fail "$list is not the list of a release. Copy it again, then run this again."
+    if is_pack "$pack"; then added=1; fi
     while read -r sum name; do
+        if [[ -f $folder/$name ]] || { [[ $added == 1 ]] && in_pack "$pack" "$name" "$version"; }; then here[$(whole_of "$name")]=1; fi
+    done <<< "$lines"
+    while read -r sum name; do
+        group=$(whole_of "$name")
+        if [[ $added == 1 ]] && in_pack "$pack" "$name" "$version"; then continue; fi
         if [[ -f $folder/$name ]]; then
             total=$((total + $(stat -L -c %s "$folder/$name")))
-        else
+            wanted+=("$sum $name")
+        elif [[ ${here[$group]:-} || $name == "$version-start.tar" ]]; then
             echo "  MISSING  $name"
             problems=1
+        else
+            absent+=("${group#"$version"-}")
         fi
-        parts+=("$folder/$name")
     done <<< "$lines"
     [[ $problems == 0 ]] || fail "Copy what is missing from the release page into $folder, then run this again."
-    [[ ! -e $pack ]] || fail "$pack is there, but it is not a whole pack. Move it away, then run this again."
+    if [[ ${#absent[@]} -gt 0 ]]; then
+        printf 'Not downloaded: %s. The setup says if a job needs one of them.\n' "$(printf '%s\n' "${absent[@]}" | awk '!seen[$0]++' | paste -s -d , | sed 's/,/, /g')"
+    fi
+    [[ $added == 1 || ! -e $pack ]] || fail "$pack is there, but it is not a whole pack. Move it away, then run this again."
     [[ -w $folder ]] || fail "You cannot write in $folder. Copy the files to a folder of your own, then run this again."
     # What a run left behind that was killed.
     rm -rf -- "$folder"/.spt-unpack.??????
@@ -91,28 +134,40 @@ unpack() {
 
     printf 'SHA-256 of %s, to compare with the last one on the release page:\n  %s\n' \
         "$version.sha256" "$(sha256sum < "$list" | cut -d' ' -f1)"
-    while read -r sum name; do
+    for name in "${wanted[@]}"; do
+        read -r sum name <<< "$name"
         number=$((number + 1))
-        echo "Checking file $number of ${#parts[@]}: $name"
+        echo "Checking file $number of ${#wanted[@]}: $name"
         if [[ $(sha256sum < "$folder/$name") != "$sum  -" ]]; then
             echo "  DAMAGED  $name"
             problems=1
         fi
-    done <<< "$lines"
+    done
     [[ $problems == 0 ]] || fail "Copy the damaged files again, then run this again."
 
     # The folder gets its name only when it is complete, so that a run that was cut off starts again.
     work=$(mktemp -d "$folder/.spt-unpack.XXXXXX")
     trap 'rm -rf -- "$work"' EXIT
     number=0
-    for name in "${parts[@]}"; do
+    for name in "${wanted[@]}"; do
         number=$((number + 1))
-        echo "Unpacking file $number of ${#parts[@]}" >&2
-        cat -- "$name"
-    done | tar -x --no-same-owner -C "$work" || fail "The files could not be unpacked. The reason is above."
-    is_pack "$work/$version" || fail "The files do not contain the SPT pack $version."
-    mv -T -- "$work/$version" "$pack"
-    rmdir -- "$work"
+        echo "Unpacking file $number of ${#wanted[@]}"
+        tar -x --no-same-owner -C "$work" -f "$folder/${name#* }" || fail "${name#* } could not be unpacked. The reason is above."
+    done
+    if [[ $added == 1 ]]; then
+        for name in "$work/$version"/{images,other}/*; do
+            if [[ -f $name ]]; then
+                group=${name#"$work/$version/"}
+                mkdir -p "$pack/${group%/*}"
+                mv -- "$name" "$pack/$group"
+            fi
+        done
+        rm -rf -- "$work"
+    else
+        is_pack "$work/$version" || fail "The files do not contain the SPT pack $version."
+        mv -T -- "$work/$version" "$pack"
+        rmdir -- "$work"
+    fi
     trap - EXIT
     printf 'Unpacked %s\nKeep this folder, because later jobs load their images from it. You can delete the downloaded files.\n\n' "$pack"
 }
@@ -126,7 +181,7 @@ fi
 if [[ ${#found[@]} == 0 ]]; then
     printf 'Looked in:\n' >&2
     places | sed 's/^/  /' >&2
-    fail "There are no files of an SPT release here. Put all of them from the release page into one folder, and run this there."
+    fail "There are no files of an SPT release here. Put those for your jobs from the release page into one folder, and run this there."
 fi
 if [[ ${#found[@]} -gt 1 ]]; then
     printf 'Found more than one SPT:\n' >&2

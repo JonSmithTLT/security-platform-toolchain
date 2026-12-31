@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check the scanners image's run-osv-scanner and its exit codes offline:
-# 0 clean, 10 findings, 20 did not scan. The OSV data is a one-advisory fixture
+# 0 clean, 10 findings, 30 not everything scanned, 20 did not scan. The OSV data is a one-advisory fixture
 # made here, in the layout fetch-osv-db.sh writes. Run from the
 # repository root as a non-root user on a disposable Linux x86-64 Docker host
 # with jq.
@@ -14,6 +14,7 @@ done
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/spt-osv-scanner.XXXXXXXX")
 image=${SCANNERS_IMAGE:?Run .github/ci/qualify-scanners.sh, which builds the image and sets this.}
 cleanup() {
+    chmod -R u+rwX -- "$work" 2> /dev/null || true
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -91,6 +92,12 @@ printf 'requests==2.31.0\n' > "$findings/requirements.txt"
 # OSV Scanner skips a folder whose name is not UTF-8, and exits 0.
 cp -- "$clean/requirements.txt" "$skipped/"
 cp -- "$findings/requirements.txt" "$skipped/"$'d\xff/'
+# A folder that nobody can open, and a lockfile that is none, beside a finding.
+unreadable="$work/unreadable"
+mkdir -p "$unreadable/locked" "$unreadable/broken"
+cp -- "$findings/requirements.txt" "$unreadable/"
+printf '{ not JSON' > "$unreadable/broken/package-lock.json"
+chmod 000 "$unreadable/locked"
 # An npm lockfile, which the PyPI-only data cannot check.
 cat > "$npm/package-lock.json" << 'JSON'
 {"name": "sample", "version": "1.0.0", "lockfileVersion": 3, "requires": true,
@@ -101,7 +108,8 @@ JSON
 printf '[requires]\nzlib/1.2.11\n' > "$conan/conanfile.txt"
 
 # ── Runs ───────────────────────────────────────────────────────────────────
-# run CASE EXPECTED_EXIT TARGET DATABASE JQ_FILTER. TARGET or DATABASE "-" mounts nothing.
+# run CASE EXPECTED_EXIT TARGET DATABASE JQ_FILTER. TARGET or DATABASE "-" mounts nothing. settings has more options for docker.
+settings=()
 run() {
     local name=$1 expected=$2 target=$3 data=$4 filter=$5 out="$work/out/$1" rc=0 mounts=()
     current=$name
@@ -111,17 +119,13 @@ run() {
     # GODEBUG makes Go print every host lookup. An offline scan makes none.
     docker run --rm --pull=never --network=none --user "$(id -u):$(id -g)" \
         --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \
-        -e JOB_ID="osv-scanner-ci-$name" -e GODEBUG=netdns=go+2 "${mounts[@]}" -v "$out:/artifacts" "$image" run-osv-scanner \
-        > "$work/out/$name.console" 2>&1 || rc=$?
-    local report="$out/job-report.json"
-    if [[ ! -s $report ]]; then
-        fail "$name: exit $rc and no job-report.json"
-    fi
-    if [[ $rc != "$expected" ]] || ! jq -e --arg job "osv-scanner-ci-$name" --argjson rc "$rc" '
-            .schema_version and .timestamp and .tool == "osv-scanner" and .job_id == $job
-            and .exit_code == $rc and .offline == true
-            and (.status == {"0": "success", "10": "failure", "20": "error"}[$rc | tostring])
-            and ((.reason // "") != "") == ($rc == 20)
+        -e JOB_ID="osv-scanner-ci-$name" -e GODEBUG=netdns=go+2 "${mounts[@]}" "${settings[@]}" -v "$out:/artifacts" "$image" run-osv-scanner \
+        > "$work/out/$name.answer" 2> "$work/out/$name.console" || rc=$?
+    [[ -s $out/job-report.json ]] || fail "$name: exit $rc and no job-report.json"
+    local report="$work/out/$name.facts"
+    facts "$name" "$rc" spt.lockfile-scan/1 "$work/out/$name.answer" "$out/job-report.json" > "$report" || fail "$name: exit $rc"
+    if [[ $rc != "$expected" ]] || ! jq -e --arg job "osv-scanner-ci-$name" '
+            .job.tool == "osv-scanner" and .job.id == $job and .offline == true
         ' "$report" > /dev/null; then
         jq . "$report" >&2
         fail "$name: expected exit $expected with a matching job report, got exit $rc"
@@ -139,7 +143,7 @@ run() {
     if grep -l hostLookupOrder "$work/out/$name.console" "$out/logs/osv-scanner.log" 2> /dev/null; then
         fail "$name: osv-scanner looked up a host name in the files listed above"
     fi
-    echo "PASS $name: exit $rc, $(jq -r '.status + (if .reason then ": " + .reason else "" end)
+    echo "PASS $name: exit $rc, $(jq -r '(.reason // "scanned")
         + (if has("package_count") then ", \(.package_count) packages, \(.vulnerability_count) vulnerabilities"
            else "" end)
         + (if .db_layout then ", data in the \(.db_layout) layout" else "" end)
@@ -170,12 +174,65 @@ see screen 10 'LOCKFILE SCANNER' 'Read and compare the lockfiles 1 file' '1 KNOW
     'Update requests 2.31.0 to 2.32.0 fixes the only one' -- \
     -v "$findings:/workspace:ro" -v "$db:/osv-db:ro" -v "$work/out/screen:/artifacts" "$image" run-osv-scanner
 
-run some-not-compared 0 "$some" "$db" '.package_count == 1 and .not_compared_count == 2 and .vulnerability_count == 0'
+run some-not-compared 0 "$some" "$db" '.package_count == 1 and .not_compared_count == 2 and .vulnerability_count == 0
+    and [.gaps[] | {code, count}] == [{"code": "PACKAGES_NOT_COMPARED", "count": 2}]'
 none='.osv_scanner_exit_code == 0 and .package_count == 0 and .not_compared_count == 1
     and (.reason | test("^none of the packages .* can be compared with the database \\(1 found\\)"))'
 run generic-not-compared 20 "$generic" "$db" "$none"
 run go-version-not-compared 20 "$go" "$db" "$none"
-run skipped-folder 20 "$skipped" "$db" '.osv_scanner_exit_code == 0 and (.reason | test("^osv-scanner skipped a folder"))'
+run skipped-folder 30 "$skipped" "$db" '.osv_scanner_exit_code == 0 and .vulnerability_count == 0 and .not_scanned_count == 1'
+# missing CASE TOOL LINE...: the list of what was not scanned has exactly these, as "code path".
+missing() {
+    local list="$work/out/$1/results/$2/not-scanned.jsonl" name=$1
+    shift 2
+    diff <(printf '%s\n' "$@" | sort) <(jq -r '"\(.code) \(.path)"' "$list" | sort) || fail "$name: the list of what was not scanned is wrong"
+    echo "PASS $name: names what it did not scan"
+}
+run unreadable 10 "$unreadable" "$db" '.vulnerability_count == 1 and .not_scanned_count == 2'
+missing unreadable osv-scanner 'NOT_READABLE locked' 'PACKAGES_NOT_READ broken/package-lock.json'
+# The list names a folder that nobody can open, a broken file and one with a vulnerability.
+mkdir "$unreadable/fine"
+cp "$clean/requirements.txt" "$unreadable/fine/"
+printf 'locked\n*/package-lock.json\nrequirements.txt\n' > "$unreadable/.spt-scan-exclude"
+run left-out 0 "$unreadable" "$db" '.vulnerability_count == 0 and .package_count == 1 and [.gaps[] | select(.code == "LEFT_OUT").at[]]
+    == ["broken/package-lock.json", "locked", "requirements.txt"]'
+# With no vulnerability at all, OSV Scanner calls a broken file an error of its own (127).
+quiet="$work/quiet"
+mkdir -p "$quiet/fine" "$quiet/old"
+cp "$clean/requirements.txt" "$quiet/fine/"
+cp "$unreadable/broken/package-lock.json" "$quiet/"
+cp "$unreadable/broken/package-lock.json" "$quiet/old/"
+run broken-only 30 "$quiet" "$db" '.osv_scanner_exit_code == 127 and .package_count == 1 and .not_scanned_count == 2'
+missing broken-only osv-scanner 'PACKAGES_NOT_READ package-lock.json' 'PACKAGES_NOT_READ old/package-lock.json'
+printf '**/package-lock.json\n' > "$quiet/.spt-scan-exclude"
+run broken-left-out 0 "$quiet" "$db" '.package_count == 1 and [.gaps[].code] == ["LEFT_OUT"] and .not_scanned_count == 2'
+# A broken file that OSV_LOCKFILES names, beside a good one that it names too. OSV Scanner gives 127, also with a finding.
+listed="$work/listed"
+mkdir "$listed"
+cp "$clean/requirements.txt" "$listed/"
+cp "$unreadable/broken/package-lock.json" "$listed/broken.lock"
+cp "$clean/requirements.txt" "$listed/app.lock"
+settings=(-e "OSV_LOCKFILES=package-lock.json:broken.lock,requirements.txt:app.lock")
+run listed-broken 30 "$listed" "$db" '.osv_scanner_exit_code == 127 and .package_count == 2 and .vulnerability_count == 0'
+missing listed-broken osv-scanner 'PACKAGES_NOT_READ broken.lock'
+cp "$findings/requirements.txt" "$listed/app.lock"
+run listed-broken-findings 10 "$listed" "$db" '.osv_scanner_exit_code == 127 and .package_count == 2 and .vulnerability_count == 1
+    and .results.findings[0].location.file == "app.lock"'
+missing listed-broken-findings osv-scanner 'PACKAGES_NOT_READ broken.lock'
+# OSV Scanner does not know what app.lock is without its parser, and reports the rest. The broken file must not hide that,
+# also when the list leaves it out.
+settings=(-e OSV_LOCKFILES=app.lock)
+cp "$unreadable/broken/package-lock.json" "$listed/"
+unknown='.reason | test("did not read an entry of OSV_LOCKFILES: app.lock ")'
+run listed-unknown 20 "$listed" "$db" "$unknown"
+printf 'package-lock.json\n' > "$listed/.spt-scan-exclude"
+run listed-unknown-left-out 20 "$listed" "$db" "$unknown"
+settings=()
+# What is left can't be compared, although what was left out could.
+cp "$generic/"* "$quiet/fine/" && rm "$quiet/fine/requirements.txt"
+cp "$clean/requirements.txt" "$quiet/old/"
+printf '**/package-lock.json\nold/requirements.txt\n' > "$quiet/.spt-scan-exclude"
+run left-out-the-rest-not-compared 20 "$quiet" "$db" '.reason | test("^none of the packages .* can be compared")'
 mkdir "$work/out/screen-none"
 see screen-none 20 'DID NOT SCAN there is no result' 'can be compared with the database' -- \
     -v "$generic:/workspace:ro" -v "$db:/osv-db:ro" -v "$work/out/screen-none:/artifacts" "$image" run-osv-scanner
@@ -189,4 +246,5 @@ run empty-database 20 "$findings" "$empty" '(.reason | test("is empty: expected 
     and (has("osv_scanner_exit_code") | not)'
 run nothing-mounted 20 - "$db" '(.reason | test("nothing is mounted at /workspace"))
     and (has("osv_scanner_exit_code") | not)'
+python3.12 -I tests/one_reader.py "$work/out"
 echo "All osv-scanner checks passed"

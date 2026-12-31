@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 
+import answers
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -302,12 +303,15 @@ def test_eh_frame_gives_starts_lengths_and_moved_parts():
 def test_the_command_prints_json_for_programs_and_a_page_for_people(tmp_path):
     folder = write(tmp_path / "e", [record(c("  return;\n")), HELPER], WHOLE)
     done = subprocess.run([sys.executable, "-m", "commands.ghidra_reader.check_page", str(folder)], cwd=ROOT, capture_output=True, text=True, timeout=60)
-    reply = json.loads(done.stdout)
-    assert done.returncode == 0 and reply["status"] == "ok" and reply["result"]["verdict"] == "gaps"
+    reply = answers.check(json.loads(done.stdout))
+    assert done.returncode == 0 and reply["status"] == "partial" and reply["data"]["verdict"] == "gaps" and "findings" not in reply["data"]
+    found = export_check.check(folder)["findings"]
+    assert [(gap["code"].lower(), gap["level"], gap["count"], gap["message"]) for gap in reply["gaps"]] == [
+        (item["code"], item["level"], item["count"], item["text"]) for item in found]
     for words in ("HAS GAPS", "blank", "work", "What this check can't see"):
         assert words in done.stderr
     done = subprocess.run([sys.executable, "-m", "commands.ghidra_reader.check_page", str(tmp_path)], cwd=ROOT, capture_output=True, text=True, timeout=60)
-    assert done.returncode == 1 and json.loads(done.stdout)["error"]["code"] == "EXPORT_UNKNOWN"
+    assert done.returncode == 1 and answers.check(json.loads(done.stdout))["error"]["code"] == "EXPORT_UNKNOWN"
 
 
 def test_a_search_tells_whoever_finds_the_function(tmp_path):
@@ -386,8 +390,11 @@ def test_a_damaged_table_of_functions_is_said(tmp_path):
     # A number that never ends.
     data = (40).to_bytes(4, "little") + b"\0\0\0\0\x01zR\0" + b"\xff" * 32
     assert eh_frame.functions(data, 0x200000)[1] == 1
-    folder = write(tmp_path / "e", [record(), HELPER], WHOLE)
+    # The mark of a long entry, without its length. The first entry and a later one, which was once read forever.
     whole = table(0x200000, WHOLE)
+    assert eh_frame.functions(b"\xff" * 4, 0x200000) == ([], 1)
+    assert eh_frame.functions(whole[:-4] + b"\xff" * 11, 0x200000) == (WHOLE, 1)
+    folder = write(tmp_path / "e", [record(), HELPER], WHOLE)
     change(folder, "records/memory-00001.jsonl", lambda text: text.replace(whole.hex().encode(), whole[:-20].hex().encode()))
     report = export_check.check(folder)
     assert one(report, "table_unread") == 1 and any(".eh_frame" in line for line in report["cannot_know"])
@@ -503,6 +510,16 @@ def with_program(tmp_path, data, *functions, entries=WHOLE):
     about = json.loads((folder / "manifest.json").read_text())["program"]
     edited(folder, program=dict(about, sha256=hashlib.sha256(data).hexdigest(), image_base="00100000"))
     return folder, tmp_path / "program"
+
+
+@pytest.mark.parametrize("path, warned", [("/DWARF/a.h/s", True), ("/a.h/s", False), (None, True)])
+def test_with_debug_data_the_report_says_that_parameters_can_be_shifted(tmp_path, path, warned):
+    folder = write(tmp_path / "e", [record()], others=[STRUCT | {"id": f"data_type:{path}", "path": path}] if path else [])
+    if not path:  # Without the types, nobody can tell whether there was debug data.
+        kinds = json.loads((folder / "manifest.json").read_text())["kinds"]
+        edited(folder, kinds=[kind for kind in kinds if kind != "data_type"])
+    report = export_check.check(folder)
+    assert any("shift them all by one" in line for line in report["cannot_know"]) == warned, report["cannot_know"]
 
 
 @pytest.mark.parametrize("data, source, caveat", [
@@ -689,6 +706,51 @@ def test_a_function_without_its_uses_of_memory_is_named_everywhere(tmp_path):
     assert "--fill-gaps" in told["try_again"] and "reads and writes" in told["text"] and "not the whole function" not in told["text"]
     report = export_check.check(write(tmp_path / "e", [work, HELPER], WHOLE))
     assert report["code"]["reasons"] == {"no_memory_uses": 1} and one(report, "functions_partial") == 1
+
+
+def test_an_older_export_that_lost_uses_without_saying_so_is_seen(tmp_path):
+    """SPT before 2.0 wrote an empty list as complete for a function that uses a pointer to a bit field of a union."""
+    none = {"status": "complete", "accesses": [], "addresses": [], "open_arguments": [], "open_result": False, "tables": [], "unknown_bases": 0}
+    code = WORK.replace("return ", "s->low = 1;\n  return ", 1)
+    old = record(code, memory=none)
+    assert trust.check(old)[:2] == ("partial", ("no_memory_uses",))
+    told = trust.told(old)
+    assert "reads and writes" in told["text"] and told["try_again"].endswith("export the program again.")
+    report = export_check.check(write(tmp_path / "e", [old, HELPER], WHOLE))
+    assert report["code"]["reasons"] == {"no_memory_uses": 1} and one(report, "functions_partial") == 1
+    # What an older SPT kept about this function in an index lacks the reason.
+    kept = trust.told(old, {"grade": "good", "reasons": ["removed_little"], "lost": 0.01})
+    assert (kept["grade"], kept["reasons"], kept["try_again"]) == ("partial", ["removed_little", "no_memory_uses"], told["try_again"])
+    assert "reads and writes" in kept["text"] and "seems whole" not in kept["text"]
+    assert trust.told(old, {"grade": "unusable", "reasons": ["blank"], "lost": 1.0})["grade"] == "unusable"
+    late = {**old, "decompiled": {**old["decompiled"], "limit_seconds": 60}}
+    assert trust.told(late)["try_again"] == told["try_again"]
+    # One use of any kind shows that they were looked for, and an arrow in a text or a comment is none.
+    for name, value in (("accesses", [{}]), ("addresses", [{}]), ("open_arguments", [{}]), ("open_result", True), ("tables", [{}]), ("unknown_bases", 1)):
+        assert "no_memory_uses" not in trust.check(record(code, memory=none | {name: value})).reasons
+    assert "no_memory_uses" not in trust.check(record(code.replace("s->low", "low", 1) + '/* a->b */ "c->d"', memory=none)).reasons
+
+
+def test_c_that_was_made_without_types_is_said(tmp_path):
+    bare = record()
+    bare["decompiled"] |= {"tried": ["no_types"], "way": "no_types"}
+    assert trust.check(bare)[:2] == ("partial", ("no_types",)) and trust.usable_c(bare)
+    told = trust.told(bare)
+    assert "names of fields and types are missing" in told["text"] and "not the whole function" not in told["text"]
+    assert "disassembly" in told["still_usable"] and "still have their types" in told["try_again"]
+    assert "param_1 + 0x18" in told["try_again"] and "source" in told["try_again"]
+    # An index of an older SPT has no reason for it.
+    kept = trust.told(bare, {"grade": "good", "reasons": ["removed_little"], "lost": 0.01})
+    assert (kept["grade"], kept["reasons"], kept["try_again"]) == ("partial", ["removed_little", "no_types"], told["try_again"])
+    alone = trust.told(bare, {"grade": "good", "reasons": ["after_no_return"], "lost": 0.0, "behind_calls": 8, "behind_from": "00101040"})
+    assert alone["reasons"] == ["no_types"] and alone["try_again"] == told["try_again"] and "8 bytes after calls" in alone["text"]
+    other = trust.told(bare, {"grade": "good", "reasons": ["holds_another"], "lost": 0.0, "holds": ["00101020"]})
+    assert other["try_again"].startswith("Create the other functions") and other["try_again"].endswith(told["try_again"])
+    report = export_check.check(write(tmp_path / "e", [bare, HELPER], WHOLE))
+    assert report["code"]["reasons"] == {"no_types": 1} and one(report, "functions_partial") == 1
+    # It was tried, but another way gave the C, or this is the first C.
+    for way in (None, "larger_limits"):
+        assert trust.check(record() | {"decompiled": {**bare["decompiled"], "way": way}})[:2] == ("good", ())
 
 
 def test_the_advice_for_a_cut_function_is_about_the_cut():
@@ -887,7 +949,8 @@ def test_constants_in_the_segment_of_the_code_are_no_missing_code(tmp_path):
         assert report["damage"]["count"] == 0
         found = report["code"]["loose"]
         # Never without a word.
-        assert found["in_constants"] == 0 or any(line.startswith("Whether 4,096 bytes of sections for constants") for line in report["cannot_know"])
+        assert found["in_constants"] == 0 or any(
+            line.startswith("Whether 4,096 bytes of sections for constants") and line.endswith(f"4,096 bytes at 00300000 in {name}.") for line in report["cannot_know"])
         assert ("Not counted: 4,096 bytes in sections for constants" in report["headline"]) == (found["in_constants"] > 0)
         assert one(report, "loose_code") == found["in_no_function"]
         return [found[key] for key in ("code_bytes", "in_no_function", "in_constants", "without_their_bytes")]
@@ -966,7 +1029,7 @@ def test_kinds_that_were_left_out_are_a_gap(tmp_path):
 def test_a_search_result_says_too_if_nobody_checked_the_program(tmp_path, monkeypatch):
     index, folder = tmp_path / "index.sqlite", searchable(write(tmp_path / "e", [record(), HELPER], WHOLE))
     with monkeypatch.context() as patch:
-        patch.setattr(export_check, "for_search", lambda _folder: 1 / 0)
+        patch.setattr(export_check, "for_search", lambda _folder, _progress: 1 / 0)
         search_index.add(index, folder)
     name = search_index.collections(index)[0]["collection"]
     assert search_index.search(index, "helper")["not_checked"]["collections"] == [name]
@@ -1021,17 +1084,25 @@ def test_a_switch_that_ghidra_could_not_follow_is_told_from_a_call_at_the_end(tm
     assert report["code"]["reasons"] == {"lost_jump": 1}
 
 
-def after_call(tmp_path, entries, *others):
+def after_call(tmp_path, entries, *others, dies=DIES):
     work = record(count=60, calls=())
     work["disassembly"][59]["text"] = "CALL 0x00102000"
     work["callees"] = [{"call_site": work["disassembly"][59]["address"], "target": "00102000", "name": "helper", "external": False}]
-    return searchable(write(tmp_path / "e", [work, DIES, *others], entries))
+    return searchable(write(tmp_path / "e", [work, dies, *others], entries))
 
 
 def test_a_function_right_after_such_a_call_does_not_vanish(tmp_path):
     report = export_check.check(after_call(tmp_path, [(0x101000, 60, False), (0x10103C, 100, False), WHOLE[1]]))
     missing, = report["code"]["found_by_table"]["no_record"]["first"]
     assert missing["address"] == "0010103c" and report["code"]["found_by_table"]["part_of_another"] == 0
+
+
+@pytest.mark.parametrize("reason", ["no_types", "no_memory_uses"])
+def test_a_caller_is_not_cut_because_the_called_function_has_no_types(tmp_path, reason):
+    dies = DIES | ({"decompiled": DIES["decompiled"] | {"tried": ["no_types"], "way": "no_types"}} if reason == "no_types" else
+                   {"memory": {"status": "no_syntax_tree", "accesses": [], "addresses": []}})
+    folder = after_call(tmp_path, [(0x101000, 100, False), WHOLE[1]], dies=dies)
+    assert export_check.check(folder)["code"]["reasons"] == {reason: 1}
 
 
 def test_the_evidence_names_code_that_was_not_read_after_a_call(tmp_path):

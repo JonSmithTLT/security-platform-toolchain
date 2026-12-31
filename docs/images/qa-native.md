@@ -9,7 +9,7 @@ line, and keeps the inputs.
 | **Image** | `registry.internal/security-platform/spt-qa-native:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. [native-rocky8](native-rocky8.md) to compile your own program |
 | **Network** | None to run it. Building the image needs internet |
-| **Size** | 1.4 GB, or 520 MB to transfer |
+| **Size** | 1.4 GB, or 500 MB to transfer |
 
 ## Use it for
 
@@ -27,22 +27,20 @@ From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 bash spt-pack.sh load native-rocky8 qa-native
 ```
 
-Or build it, which takes 5 to 15 minutes and needs internet:
+Or build it, in 5 to 15 minutes, with internet:
 
 ```bash
-docker build -f images/qa-native/Dockerfile \
-    -t registry.internal/security-platform/spt-qa-native:latest .
+make qa-native
 ```
 
 `docker image ls | grep qa-native` shows it when it is there.
 
 ## First run
 
-This compiles and fuzzes a small function with a planted bug. The function is in
-the image. It takes a few seconds.
+This fuzzes a small function with a planted bug, from the image. It takes seconds.
 
 ```bash
-try=~/spt-try/qa-native
+try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/qa-native
 # Keep an earlier result under another name.
 if [ -e $try/result ]; then mv $try/result $try/result.$(date +%s); fi
 mkdir -p $try/result
@@ -81,41 +79,43 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
         spt-fuzz-package --target app-fuzz --output fuzz-package'
 ```
 
-**2. Fuzz it.** It runs until you press Ctrl+C, and keeps everything.
-Finding bugs takes hours or days: `--timeout 3d` sets an end, `--cores all` uses
-all CPU cores, not half. [Two more builds](../tasks/fuzz-build.md#builds-for-several-cores)
+**2. Fuzz it.** It runs until Ctrl+C, and keeps everything.
+Bugs take hours or days: `--timeout 3d` sets an end, `--cores all` uses all cores, not half. [Two more builds](../tasks/fuzz-build.md#builds-for-several-cores)
 are much faster. [A settings file](../tasks/settings.md) keeps such choices.
 
 ```bash
-mkdir -p fuzz/job-1 fuzz/state
-docker run --rm -it --network none --user "$(id -u):$(id -g)" -e JOB_ID=job-1 \
-    -v "$PWD:/workspace:ro" -v "$PWD/fuzz/job-1:/artifacts" \
-    -v "$PWD/fuzz/state:/state" \
+results=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/results/$(basename "$PWD")
+mkdir -p "$results/fuzz" "$results/state"
+docker run --rm -it --network none --user "$(id -u):$(id -g)" \
+    -v "$PWD:/workspace:ro" -v "$results/fuzz:/artifacts" \
+    -v "$results/state:/state" \
     registry.internal/security-platform/spt-qa-native:latest \
     fuzz --engine afl --package fuzz-package --corpus seeds \
     --state-dir /state
 ```
 
 It shows [a dashboard](../tasks/qa-rocky8.md#the-dashboard). Scripts omit `-it`.
-To go on later, use a new `JOB_ID` and output folder, leave out `--corpus` and
-add `--resume`. If your program takes options, see
+To go on later, run it again without `--corpus` and with `--resume`. The older
+results [move to `earlier/1`](../tasks/qa-rocky8.md#run-a-job-again). If your program takes options, see
 [`--target-arg`](../tasks/qa-rocky8.md#engines-and-expansion).
 
 **3. Replay the crashes.** The job ends with the command for that. It says how
-many different bugs there are, and where. After a fix, pack the new build and replay the same crashes on it:
+many different bugs there are, and where. After a fix, pack the new build and replay them:
 
 ```bash
-mkdir -p fuzz/replay-1
-docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=replay-1 \
-    -v "$PWD:/workspace:ro" -v "$PWD/fuzz/replay-1:/artifacts" \
+results=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/results/$(basename "$PWD")
+mkdir -p "$results/replay"
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+    -v "$PWD:/workspace:ro" -v "$results/replay:/artifacts" \
+    -v "$results/fuzz:/job:ro" \
     registry.internal/security-platform/spt-qa-native:latest \
     replay --package fuzz-package \
-    --cases fuzz/job-1/results/fuzzing/evidence/crashes > fuzz/replay-1.json
+    --cases /job/results/fuzzing/evidence/crashes
 ```
 
 ## Read the result
 
-The job prints its summary at the end. For a program that watches the job,
+The job prints its summary at the end. For a program,
 `heartbeat.json` in the output folder has [its progress](../tasks/qa-rocky8.md#progress-for-a-program).
 These are below
 `results/fuzzing/`, or `results/replay-runner/` for a replay:
@@ -137,22 +137,22 @@ These are below
 
 | You see | Why | Do this |
 |---|---|---|
-| `mount a fresh empty output directory` | The output folder has an older job | Use a new folder |
-| `Permission denied: '/artifacts/logs'` | Docker made the output folder, as root | Make it yourself first, with `mkdir -p` |
-| `set JOB_ID` | The job has no name | Add `-e JOB_ID=NAME` |
-| `EMPTY_CORPUS` | There are no example inputs | Add `--corpus seeds`, or `--allow-default-seed` for a poor start |
+| `another job is still writing to` | Two jobs share a folder | Wait, or use another |
+| `has something that no SPT job made` | The output folder has your files | Use another |
+| `cannot write to` a folder | It is root's, or isn't yours | Make it first, with `mkdir -p` |
+| `EMPTY_CORPUS` | There are no example inputs | Add `--corpus seeds` |
 | `PACKAGE_NOT_INSTRUMENTED` | A normal compiler built the program | Compile with `afl-gcc-fast` or `afl-g++-fast` |
-| `fuzz-package exists` | An older package is there | Give `--output` a new name |
-| `STATE_EXISTS` | `fuzz/state` has a campaign | Add `--resume`, or use a new folder |
+| `fuzz-package exists` | It is an older one | Give `--output` a new name |
+| `STATE_EXISTS` | The state folder has a campaign | Add `--resume`, or use a new folder |
 | `RESUME_MISMATCH` | You compiled the program again | Use a new state folder. [`--from-campaign`](../tasks/qa-rocky8.md#engines-and-expansion) brings the old inputs along |
+| `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 
 - The program must end by itself after each input.
 - Without `-fsanitize=address`, many memory errors go unnoticed.
-- No crash doesn't mean no bug. Look at the number of executions, and give it
-  more time and better examples.
-- Tried with one small C++ program, not with a large C++ project. Not tried for campaigns of many hours.
+- No crash doesn't mean no bug. Give it more time and better examples.
+- Tried with one small C++ program, not with a large one, nor for many hours.
 
 ## More
 

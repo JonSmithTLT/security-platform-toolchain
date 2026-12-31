@@ -407,7 +407,7 @@ def test_changed_layout_between_pages_gives_a_stale_cursor_and_keeps_the_session
             fresh = await reader.dispatch("struct_layout", request(handle))
             past = "9999." + fresh["page"]["next_cursor"].partition(".")[2]
             assert (await reader.dispatch("struct_layout", request(handle, cursor=past)))["error"]["code"] \
-                == "INVALID_ARGUMENT"
+                == "INVALID_ARGUMENTS"
             fields, _ = await walk(reader, handle)
             assert fields[300]["name"] == "renamed" and not reader.stopped
     asyncio.run(run())

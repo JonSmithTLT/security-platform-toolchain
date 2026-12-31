@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import signal
 import sys
 from pathlib import Path
 
@@ -13,15 +14,50 @@ ROOT = Path(__file__).resolve().parents[1]
 RUN = subprocess.run
 
 
+@pytest.fixture(autouse=True)
+def signals_as_before():
+    """An export that ends ignores later stops, because its process ends too."""
+    before = [(number, signal.getsignal(number)) for number in (signal.SIGINT, signal.SIGTERM)]
+    yield
+    for number, handler in before:
+        signal.signal(number, handler)
+
+
+@pytest.fixture(autouse=True)
+def ghidra_answers(monkeypatch):
+    """Turn each result of a Ghidra reader in any test into the answer that a client gets, and check its form."""
+    if "commands.ghidra_reader.session" not in sys.modules:
+        return
+    import answers
+    from commands.ghidra_reader import answers as forms
+    from commands.ghidra_reader.session import Reader
+
+    dispatch = Reader.dispatch
+
+    async def checked(reader, tool, arguments):
+        result = await dispatch(reader, tool, arguments)
+        reply = forms.told(tool, arguments, result)
+        assert (reply["error"] is None) == (result["error"] is None), "the answer was lost on its way out"
+        # A tool that a test made up has no promised form.
+        if tool != "find_sample":
+            answers.check(reply)
+        return result
+    monkeypatch.setattr(Reader, "dispatch", checked)
+
+
 @pytest.fixture
 def installed(tmp_path):
     """Stage the image commands with only the installed library path relocated."""
     lib = tmp_path / "runtime"
     lib.mkdir()
-    shutil.copy(ROOT / "common/logging.sh", lib)
+    for module in ("common/logging.sh", "commands/answer.py", "commands/job_answers.py"):
+        shutil.copy(ROOT / module, lib)
     for program in ("emit-job-report", "emit-artifact-manifest"):
         shutil.copy(ROOT / f"common/{program}.py", lib / program)
         (lib / program).chmod(0o700)
+    for file in ("not_scanned.py", "not-scanned.sh"):
+        text = (ROOT / "images/scanners" / file).read_text(encoding="utf-8")
+        (lib / file).write_text(text.replace("/usr/local/lib/spt/", '"$SPT_LIB"/'), encoding="utf-8")
     for image in (
         "secrets", "osv-scanner", "image-scanner", "sbom",
     ):
@@ -34,9 +70,9 @@ def installed(tmp_path):
             target.write_text(script, encoding="utf-8")
             target.chmod(0o700)
 
-    def run(command, out, job_id, *, cwd=tmp_path, check=True, **env):
+    def run(command, out, job_id, *words, cwd=tmp_path, check=True, **env):
         return RUN(
-            [str(lib / command)], cwd=cwd, check=check, timeout=20, text=True, capture_output=True,
+            [str(lib / command), *words], cwd=cwd, check=check, timeout=20, text=True, capture_output=True,
             env={
                 "PATH": os.pathsep.join((str(lib), str(Path(sys.executable).parent), os.defpath)),
                 "SPT_LIB": str(lib), "SPT_SCHEMA": str(ROOT / "schemas/job-report.schema.json"),

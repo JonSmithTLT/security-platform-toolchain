@@ -37,8 +37,8 @@ WORD = rb"[0-9A-Za-z_]"
 # Control and format characters and line separators, and a letter that shows nothing. Tab and the joiners of scripts and emoji are fine.
 HIDDEN, SHOWN = ("Cc", "Cf", "Zl", "Zp"), "\t\u200c\u200d"
 MESSAGES = {
-    "INVALID_REQUEST": "Check the repository ID, full commit ID, query, relative path and page limit.",
-    "INVALID_CURSOR": "Use the latest next_cursor with the same selection, query and limit.",
+    "INVALID_ARGUMENTS": "Check the repository ID, full commit ID, query, relative path and page limit.",
+    "INVALID_CURSOR": "The cursor is not from the page before of this question. Ask again without it, or send next as it is.",
     "REPOSITORY_UNAVAILABLE": "Select the root of a local checkout, linked worktree or submodule with its own objects.",
     "SUBMODULE_UNAVAILABLE": "Run git submodule update --init for the submodule that holds this path.",
     "COMMIT_UNAVAILABLE": "Provide a full commit ID available in the selected checkout.",
@@ -50,9 +50,10 @@ MESSAGES = {
     "PATTERN_TOO_COMPLEX": "Use fewer or smaller {m,n} repeats and no backreferences, narrow the path, "
                            "or search with mode literal.",
 }
-PLAIN_MESSAGES = dict(MESSAGES, INVALID_REQUEST=(
+PLAIN_MESSAGES = dict(MESSAGES, INVALID_ARGUMENTS=(
     f"Check the query (one line, up to 256 bytes), mode ({' or '.join(MODES)}), the relative path, "
-    f"limit (1 to {PLAIN_LINES}), offset and the names of the arguments."))
+    f"limit (1 to {PLAIN_LINES}), offset and the names of the arguments."),
+    INVALID_CURSOR="There is no line at this offset any more. Ask again without it.")
 
 
 def _json(value):
@@ -65,26 +66,26 @@ def _error(code):
 
 def _path(path):
     check(type(path) is str and len(path.encode()) <= source_git.MAX_PATH and "\0" not in path
-          and all(part not in ("", ".", "..") for part in path.split("/")), "INVALID_REQUEST")
+          and all(part not in ("", ".", "..") for part in path.split("/")), "INVALID_ARGUMENTS")
 
 
 def _request(repo, repository, commit, query, path, limit, mode="literal", ignore_case=False, word=False, most=20, start=None):
     check(isinstance(repo, (str, Path)) and bool(repo)
-          and type(repository) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", repository)
+          and type(repository) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,3}", repository)
           and type(commit) is str and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit)
           and type(limit) is int and 1 <= limit <= most
           and type(mode) is str and mode in MODES and type(ignore_case) is bool and type(word) is bool
-          and (type(query) is str or type(query) is list and 0 < len(query) <= MAX_QUERIES), "INVALID_REQUEST")
+          and (type(query) is str or type(query) is list and 0 < len(query) <= MAX_QUERIES), "INVALID_ARGUMENTS")
     try:
         for text in query if type(query) is list else [query]:
             check(type(text) is str and 0 < len(text.encode()) <= 256
-                  and not any(c in text for c in "\0\r\n"), "INVALID_REQUEST")
-        check(type(query) is str or len(set(query)) == len(query), "INVALID_REQUEST")
+                  and not any(c in text for c in "\0\r\n"), "INVALID_ARGUMENTS")
+        check(type(query) is str or len(set(query)) == len(query), "INVALID_ARGUMENTS")
         for text in (path, start):
             if text is not None:
                 _path(text)
     except UnicodeError:
-        raise SourceError("INVALID_REQUEST") from None
+        raise SourceError("INVALID_ARGUMENTS") from None
     request = {"source": {"repository": repository, "commit": commit}, "mode": mode, "query": query, "path": path}
     # Echo an option only when set, so a default request stays byte for byte as before.
     for name, value in (("ignore_case", ignore_case), ("word", word)):
@@ -254,10 +255,12 @@ def _scan(repo, request, offset, limit):
         source_git.compile_patterns(repo, source["commit"], queries, deadline, ignore_case=request.get("ignore_case", False),
                                     word=request.get("word", False))
     skipped = dict(symlink=0, gitlink=0, path_encoding=0, binary=0, non_utf8=0)
-    coverage = dict(entries=0, searched=0, bytes=0, skipped=skipped, graph="not_used")
+    coverage = dict(entries=0, searched=0, bytes=0, skipped=skipped, graph="not_used", links=[])
     large, records, total = [], [], 0
     listed = source_git.listing(repo, source["commit"], path.encode() if path is not None else None, coverage, deadline,
                                 None, large, LIMITS)
+    if (links := coverage.pop("links")) and (count := source_git.lost(links, listed, large, coverage.get("submodules", ()), path, deadline)):
+        coverage["links_elsewhere"] = count
     if large:
         skipped["too_large"] = len(large)
         coverage["too_large"] = large[:MAX_SHOWN]
@@ -293,6 +296,39 @@ def _scan(repo, request, offset, limit):
     return records, total, coverage
 
 
+def _shown(record):
+    """The record with only the start of a very long line."""
+    data = record["text"].encode()
+    if len(data) <= MAX_LINE:
+        return record
+    # Never publish a clipped line as if it were the whole one.
+    return dict(record, text=data[:MAX_LINE].decode("utf-8", "ignore"), cut=True, bytes=len(data))
+
+
+def search_page(repo, commit, query, *, repository, path=None, limit=50, offset=0, mode="literal", ignore_case=False,
+                word=False, start=None):
+    """The search of plain_search for a program: the same arguments, and an answer like the one of search_source."""
+    try:
+        request = _request(repo, repository, commit, query, path, limit, mode, ignore_case, word, PLAIN_LINES, start)
+        check(type(offset) is int and offset >= 0, "INVALID_ARGUMENTS")
+        records, total, coverage = _scan(repo, request, offset, limit)
+        # A page that was there before can be out of reach when this call had less time.
+        check(offset == 0 or offset < total, "SEARCH_TIMEOUT" if "not_reached" in coverage else "INVALID_CURSOR")
+    except SourceError as exc:
+        return {"status": "error", "result": None, "error": {"code": str(exc), "message": PLAIN_MESSAGES[str(exc)]}}
+    except (OSError, ValueError):
+        return _error("SOURCE_READ_FAILED")
+    kept, room = [], MAX_RESPONSE
+    for record in map(_shown, records):
+        room -= len(_json(record)) + 1
+        if room < 0 and kept:
+            break
+        kept.append(record)
+    end = offset + len(kept)
+    page = {"offset": offset, "total": total, "next_offset": end if end < total else None}
+    return {"status": "ok" if kept else "empty", "error": None, "result": {**request, "coverage": coverage, "records": kept, "page": page}}
+
+
 def search_source(repo, commit, query, *, repository, path=None, limit=5, cursor=None,
                   mode="literal", ignore_case=False, word=False, start=None):
     """Return one JSON-compatible answer. The caller binds the ID to an authorized root.
@@ -306,11 +342,7 @@ def search_source(repo, commit, query, *, repository, path=None, limit=5, cursor
         records, total, coverage = _scan(repo, request, offset, limit)
         # A page that was there before can be out of reach when this call had less time.
         check(offset == 0 or offset < total, "SEARCH_TIMEOUT" if "not_reached" in coverage else "INVALID_CURSOR")
-        for record in records:
-            data = record["text"].encode()
-            if len(data) > MAX_LINE:
-                # Never publish a clipped line as if it were the whole one.
-                record.update(text=data[:MAX_LINE].decode("utf-8", "ignore"), cut=True, bytes=len(data))
+        records = [_shown(record) for record in records]
         end = offset + len(records)
         page = dict(offset=offset, limit=limit, returned=len(records), total=total,
                     next_offset=end if end < total else None,
@@ -342,7 +374,7 @@ def plain_search(repo, commit, query, *, repository, path=None, limit=50, offset
     """Search like rg: return (True, `path:line:text` rows and one last line) or (False, the error)."""
     try:
         request = _request(repo, repository, commit, query, path, limit, mode, ignore_case, word, PLAIN_LINES, start)
-        check(type(offset) is int and offset >= 0, "INVALID_REQUEST")
+        check(type(offset) is int and offset >= 0, "INVALID_ARGUMENTS")
         records, total, coverage = _scan(repo, request, offset, limit)
     except SourceError as exc:
         code = str(exc)
@@ -387,12 +419,12 @@ def plain_search(repo, commit, query, *, repository, path=None, limit=50, offset
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise SourceError("INVALID_REQUEST")
+        raise SourceError("INVALID_ARGUMENTS")
 
 
 class Once(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
-        check(not hasattr(namespace, self.dest), "INVALID_REQUEST")
+        check(not hasattr(namespace, self.dest), "INVALID_ARGUMENTS")
         setattr(namespace, self.dest, values)
 
 
@@ -410,6 +442,8 @@ class Each(argparse.Action):
 
 
 def main():
+    from commands import source_answer   # It uses this module.
+
     parser = Parser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
     parser.add_argument("--repo", required=True, action=Once, help="root of the selected local checkout")
     parser.add_argument("--repository", required=True, action=Once, help="stable repository ID")
@@ -422,14 +456,15 @@ def main():
     parser.add_argument("--path", action=Once, help="exact relative file or directory")
     parser.add_argument("--start", action=Once, help="file to go on from, as not_reached says")
     parser.add_argument("--limit", type=int, action=Once, help="1 to 20 matching lines, default 5")
-    parser.add_argument("--cursor", action=Once, help="next_cursor from the previous page")
+    parser.add_argument("--cursor", action=Once, help="cursor in next of the page before")
     try:
         args = vars(parser.parse_args())
         if len(args["query"]) == 1:
             args["query"], = args["query"]
-        reply = search_source(**args)
+        asked = {key: value for key, value in args.items() if key != "repo"}
+        reply = source_answer.searched(search_source(**args), asked)
     except SourceError as exc:
-        reply = _error(str(exc))
+        reply = source_answer.searched(_error(str(exc)), {})
     print(_json(reply))
     return int(reply["status"] == "error")
 

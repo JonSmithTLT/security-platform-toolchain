@@ -33,7 +33,7 @@ def made(tmp_path, monkeypatch, capsys):
         (tmp_path / "raw/analyzeHeadless.log").write_text(log, encoding="utf-8")
         args = {"task": task, "file": Path("/sample/app"), "path": None, "revision": None, "heap_mb": 4096, "no_analysis": False,
                 "output": tmp_path, "timeout_seconds": 0, "analysis_seconds": 0, "total_seconds": 0, "post_script": "Probe.java",
-                "project_dir": None, "project_name": "spt", "kinds": "all"} | options
+                "project_dir": None, "project_name": "spt", "kinds": "all", "no_sqlite": False} | options
         found = screen.GhidraScreen(SimpleNamespace(**args))
         found.start()
         return found
@@ -45,6 +45,7 @@ def made(tmp_path, monkeypatch, capsys):
         signal.signal(number, handler)
 
 
+WRITTEN = {"state": "done", "file": "export.sqlite", "message": None, "old_file": False, "moved": None}
 CHECKED = {"state": "done", "verdict": "nothing_found", "headline": "No gap found in what this check can see.", "findings": [], "worst": [],
            "functions": {"good": 9, "partial": 0, "unusable": 0, "none": 0, "timed_out": 0, "error": 0}, "report": "check.json"}
 
@@ -59,6 +60,27 @@ def program(**more):
             "project_state": "fresh_headless_analysis", "post_script": "Probe.java"}
 
 
+def test_the_whole_analysis_is_told_with_its_basis(made):
+    shown = made("export-verbose")
+    before = {"export": "old", "program": "app", "same_name": True, "seconds": 4000, "seconds_left": 2400}
+    whole = {"steps_ran": 16, "steps_waiting": 20, "slowest": [{"name": "Stack", "seconds": 130}, {"name": "Strings", "seconds": 2}],
+             "estimate": before}
+    shown.show(beat("analysis", "analyze", detail="Stack", analysis=whole))
+    assert shown.progress.below[1:4] == [
+        "16 steps done, 20 to go. Ghidra can still add some", "Slowest so far: Stack 2:10",
+        "An earlier export of this name took 1:06:40 for this step. By that, about 40 minutes left"]
+    late = {**before, "same_name": False, "program": "other", "seconds_left": None}
+    shown.show(beat("analysis", "analyze", detail="Stack", stopping=True, analysis={**whole, "estimate": late}))
+    assert shown.progress.below[3].startswith("An export of other, of about the same size, took") and "nobody knows" in shown.progress.below[3]
+    assert shown.progress.below[4].startswith("Stopping:") and "again ends it at once" in shown.progress.below[5]
+    # A full disk keeps Ghidra from saving, and only a person can make room.
+    shown.show(beat("analysis", "room", stopping=True))
+    assert shown.progress.below[-2].startswith("Stopping: Ghidra waits for room") and "again ends it at once" in shown.progress.below[-1]
+    for name in ("save", "again"):
+        shown.show(beat("analysis", name))
+        assert shown.progress.below[-1].startswith("Ctrl+C is safe now")
+
+
 def test_the_steps_of_an_export(made):
     shown = made("export-verbose")
     assert shown.progress.plan[:3] == ["Read the file", "Analyze the program", "Save the analysis"]
@@ -66,7 +88,7 @@ def test_the_steps_of_an_export(made):
     # The count of one part would look like that of the whole analysis.
     assert shown.progress.text == "1,234 functions"
     assert shown.progress.below[0].startswith("Stack") and shown.progress.below[0].endswith(", 25 % of this part, for 1:10")
-    assert shown.progress.below[1:] == ["No time limit", "Ctrl+C loses this work"] and "\x1b" not in shown.progress.below[0]
+    assert shown.progress.below[1:] == ["No time limit", "Ctrl+C saves what is done, and --resume goes on with it"] and "\x1b" not in shown.progress.below[0]
     shown.show(beat("analysis", "room", detail="3 GiB", text="the disk is too full"))
     assert (shown.progress.name, shown.progress.text) == ("Analyze the program", "waiting for room on the disk")
     assert shown.progress.below[0] == "The disk is too full"
@@ -103,7 +125,7 @@ def test_what_the_export_adds_is_one_step_that_can_be_stopped(made):
 def test_a_run_that_goes_on_shows_only_its_own_steps(made):
     shown = made("export-verbose", kinds="functions")
     shown.show(beat("export", "open"))
-    assert shown.progress.plan == ["List what it has", "Write the records", "Check the records", "Compare with the program"] and "Analyze" not in made.read()
+    assert shown.progress.plan == ["List what it has", "Write the records", "Check the records", "Compare with the program", "Write the SQLite file"] and "Analyze" not in made.read()
 
 
 def test_a_second_analysis_has_its_own_name(made):
@@ -168,7 +190,7 @@ def test_what_a_script_printed(made):
 def test_why_a_script_failed(made, log, lines):
     shown = made("run-script", log)
     shown.show(beat("analysis", "import"))
-    shown.failed({"code": "batch_failed", "message": "a Ghidra script failed; see the log"})
+    shown.failed({"code": "BATCH_FAILED", "message": "a Ghidra script failed; see the log"})
     text = made.read()
     assert "SCRIPT FAILED" in text and "A Ghidra script failed; see the log." in text and "raw/analyzeHeadless.log" in text
     assert re.findall(r"^ [│|] (.*)$", text, re.MULTILINE) == lines
@@ -177,7 +199,7 @@ def test_why_a_script_failed(made, log, lines):
 
 def test_a_stop_is_not_a_failure(made):
     for code, message, band in (("STOPPED", "stopped by a signal", "STOPPED"), ("TIME_LIMIT", "late", "TIME LIMIT REACHED"),
-                                ("batch_failed", "Ghidra analysis interrupted", "STOPPED")):
+                                ("BATCH_FAILED", "Ghidra analysis interrupted", "STOPPED")):
         made("export-verbose").failed({"code": code, "message": message})
         shown = made.read()
         assert f"\n {band} " in shown and "NOT FINISHED" not in shown
@@ -188,7 +210,7 @@ def test_an_export_with_gaps_is_not_green(made, tmp_path):
     manifest = {"derived": [], "derived_errors": [{"kind": "global_access"}], "timeouts": [{"name": "slow", "id": "1", "kind": "function"}],
                 "errors": [{"name": None, "id": "function:2", "kind": "function"}], "analysis": {"cut_by": "time"}, "identity": {"analysis_seconds": 60}, "decompile_errors": [], "untrusted_c": [], "runs": [{}]}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    result = {"output": str(tmp_path), "counts": counts, "timeouts": 1, "errors": 1, "decompile_errors": 2, "analysis_timed_out": True, "fill_gaps": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0, "check": CHECKED}
+    result = {"output": str(tmp_path), "counts": counts, "timeouts": 1, "errors": 1, "decompile_errors": 2, "analysis_timed_out": True, "fill_gaps": None, "retry_error": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0, "check": CHECKED, "sqlite": WRITTEN}
     made("export-verbose").succeeded(result)
     shown = made.read()
     assert "EXPORTED, WITH GAPS 9 records" in shown and "2 without a result" in shown
@@ -208,7 +230,7 @@ FILL = ["export-verbose", "--output", "/artifacts/a folder", "--fill-gaps", "--f
 
 def export(**more):
     return {"counts": {"function": {"total": 9, "complete": 9, "timed_out": 0, "error": 0}}, "timeouts": 0, "errors": 0, "decompile_errors": 0,
-            "analysis_timed_out": False, "fill_gaps": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0, "check": CHECKED} | more
+            "analysis_timed_out": False, "fill_gaps": None, "retry_error": None, "unusable_c": 0, "partial_c": 0, "unchecked_c": 0, "check": CHECKED, "sqlite": WRITTEN} | more
 
 
 def test_the_command_that_fills_the_gaps_stays_whole(made, tmp_path, monkeypatch, capsys):
@@ -240,6 +262,9 @@ def test_a_run_that_fills_gaps_has_its_own_steps_and_result(made, tmp_path, monk
     assert shown.progress.below[-1] == "Ctrl+C is safe now: the same command goes on from here"
     shown.succeeded(export(output=str(tmp_path), timeouts=7, fill_gaps=FILL))
     text = made.read()
+    # The folder that the end speaks of stands below it, and nobody here knows which one the search server reads.
+    assert "if the folder below is inside" in " ".join(text.split()) and "spt-exports" not in text
+    assert text.index("Agents can ask") < text.rindex(str(tmp_path)[:20])
     assert "only what is missing" in text and "big" in text and "Analyze the program" not in text
     assert "10 OF 17 GAPS FILLED" in text and "5 items were not tried, because" in text and "Write the records 12" not in text
     assert "Of 12 items that were tried, 9 came out better. 2 ran out of time and 1 ran out of memory" in " ".join(text.split()) and "f4 and 2 more" in text
@@ -248,14 +273,14 @@ def test_a_run_that_fills_gaps_has_its_own_steps_and_result(made, tmp_path, monk
     assert "GAPS FILLED 9 records" in made.read()
     manifest["identity"]["kinds"] = ["memory", "data_type", "string", "global", "function"]
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    assert made("export-verbose", file=None, fill_gaps=True).progress.plan[-2] == "Find the uses behind pointers"
+    assert made("export-verbose", file=None, fill_gaps=True).progress.plan[-3] == "Find the uses behind pointers"
     made("export-verbose", file=None, fill_gaps=True).failed({"code": "ALREADY_COMPLETE", "message": "this export has no gaps to fill"})
     text = made.read()
     assert "NOTHING TO FILL" in text and "NOT FILLED" not in text
     made("export-verbose").failed({"code": "ALREADY_COMPLETE", "message": "this export is already complete"})
     text = made.read()
     assert "ALREADY COMPLETE" in text and "NOT FINISHED" not in text
-    assert made("export-verbose", kinds="functions, globals").progress.plan[-2] == "Find the uses behind pointers"
+    assert made("export-verbose", kinds="functions, globals").progress.plan[-3] == "Find the uses behind pointers"
     # What refuses the run says why, and not this screen.
     (tmp_path / "manifest.json").unlink()
     made("export-verbose", file=None, fill_gaps=True).failed({"code": "INVALID_CHECKPOINT", "message": "no manifest"})
@@ -292,6 +317,57 @@ def test_c_that_cannot_be_used_is_never_a_plain_success(made, tmp_path, monkeypa
     assert "EXPORTED 9 records" in text and "The C of 3 functions leaves something out" in text and "untrusted_c" in text
     text = shown(unchecked_c=1, untrusted=[poor[0] | {"grade": "unknown"}])
     assert "The C of 1 function could not be checked" in text
+
+
+def test_retry_slow_has_steps_and_a_line_of_its_own(made, tmp_path):
+    counts = {"function": {"total": 9, "complete": 8, "timed_out": 1, "error": 0}}
+    manifest = {"derived": [], "derived_errors": [], "timeouts": [{"name": "f", "id": "1", "kind": "function"}], "errors": [], "decompile_errors": [],
+                "untrusted_c": [], "runs": [{}, {"gaps": {"items": 3, "filled": 2, "timed_out": 1, "out_of_memory": 0, "limit_seconds": 600.0}}]}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    totals = {"totals": {"function": 9}}
+    shown = made("export-verbose")
+    shown.show(beat("export", "records", totals, detail="function", done=9, total=9))
+    shown.show(beat("checking", "pointer_access"))
+    shown.pending = True
+    shown.show(beat("checking", "verdict"))
+    assert shown.progress.below == ["The export is complete. Ctrl+C skips this check, the SQLite file and --retry-slow"]
+    shown.pending = False
+    shown.retry(3, 600.0)
+    assert shown.progress.plan == ["Open the saved analysis", "Try 3 slow items again", "Check the records again",
+                                   "Find the uses of globals again", "Find the uses behind pointers again",
+                                   "Compare with the program again", "Write the SQLite file again"]
+    shown.show(beat("export", "open"))
+    shown.show(beat("export", "list", detail="function"))
+    shown.show(beat("export", "records", totals, detail="function", done=1, total=3))
+    assert shown.progress.name == "Try 3 slow items again" and shown.progress.below[0] == "Each gets up to 10 minutes (--retry-slow)"
+    assert "the export is complete without this" in shown.progress.below[1]
+    shown.show(beat("checking", "check", done=1, total=9))
+    assert shown.progress.name == "Check the records again"
+    assert shown.progress.below == ["Ctrl+C is safe now: --fill-gaps goes on from here"]
+    shown.show(beat("checking", "verdict"))
+    assert shown.progress.name == "Compare with the program again" and shown.progress.below == ["The export is complete. Ctrl+C skips this check and the SQLite file"]
+    shown.succeeded(export(output=str(tmp_path), counts=counts, timeouts=1, fill_gaps=FILL))
+    text = " ".join(made.read().split())
+    assert "EXPORTED, WITH GAPS 9 records" in text and "could not show" not in text and "Fill the gaps" in text
+    assert "3 items ran out of time and got 10 minutes each. 2 came out better, 1 ran out of time again." in text
+    shown = made("export-verbose")
+    shown.retry(3, 600.0)
+    shown.show(beat("export", "open"))
+    shown.retry_failed()
+    assert shown.progress.name == "Open the saved analysis"
+    shown.succeeded(export(output=str(tmp_path), counts=counts, timeouts=1, retry_error={"code": "EXPORT_FAILED", "message": "Ghidra did not finish"}))
+    text = " ".join(made.read().split())
+    assert "Open the saved analysis failed" in text and "slow item" not in text.rpartition("Open the saved analysis failed")[2]
+    assert "The other try of --retry-slow did not end: Ghidra did not finish." in text and "came out better" not in text
+
+
+def test_a_retry_that_fails_before_its_first_step_blames_no_step_that_was_good(made, tmp_path):
+    shown = made("export-verbose")
+    shown.show(beat("checking", "pointer_access"))
+    shown.retry(3, 600.0)
+    shown.retry_failed()
+    assert shown.progress.name == "Open the saved analysis" and shown.progress.wrong
+    assert "Find the uses behind pointers failed" not in made.read()
 
 
 def test_a_gap_that_another_try_left_as_poor_is_not_filled(made, tmp_path, monkeypatch):
@@ -383,9 +459,9 @@ def test_filled_gaps_do_not_hide_what_the_check_finds(made, tmp_path, verdict, s
 
 
 def test_a_file_with_the_name_interrupted_is_not_a_stop(made):
-    made().failed({"code": "batch_failed", "message": "the project already has a program interrupted.bin"})
+    made().failed({"code": "BATCH_FAILED", "message": "the project already has a program interrupted.bin"})
     assert "ANALYSIS FAILED" in made.read()
-    made().failed({"code": "batch_failed", "message": "Ghidra analysis interrupted"})
+    made().failed({"code": "BATCH_FAILED", "message": "Ghidra analysis interrupted"})
     assert "STOPPED" in made.read()
 
 
@@ -554,3 +630,23 @@ def test_without_colors_the_bar_ends_where_the_work_is(monkeypatch):
     progress.text = "50 of 100 files"
     line = progress.line("spin", "accent")
     assert line.count(ui.sign("line")) == 7 and " 50 %" in line
+
+
+def test_the_sqlite_file_is_a_step_with_a_count_and_the_end_says_what_came_of_it(made, tmp_path):
+    (tmp_path / "manifest.json").write_text(json.dumps({"derived": [], "derived_errors": [], "errors": [], "timeouts": [], "decompile_errors": [],
+                                                        "untrusted_c": [], "runs": [{}]}))
+    shown = made("export-verbose")
+    shown.show(beat("checking", "sqlite", detail="reading the records", done=1200, total=5000))
+    assert (shown.progress.name, shown.progress.text) == ("Write the SQLite file", "1,200 of 5,000 records")
+    assert shown.progress.below == ["Reading the records", "The export is complete. Ctrl+C skips the SQLite file"]
+    counts = {"function": {"total": 9, "timed_out": 0, "error": 0}}
+    for made_, says in ((WRITTEN, "export.sqlite has all of the export in one file"),
+                        ({"state": "failed", "file": None, "message": "The disk is full.", "old_file": True, "moved": None},
+                         "export.sqlite was not written: The disk is full. The export is complete without it. The export.sqlite that is there is older"),
+                        ({"state": "stopped", "file": None, "message": None, "old_file": False, "moved": None}, "export.sqlite was not written: you stopped it.")):
+        made("export-verbose").succeeded(export(output=str(tmp_path), counts=counts, sqlite=made_))
+        assert says in " ".join(made.read().split())
+    shown = made("export-verbose", no_sqlite=True)
+    assert "Write the SQLite file" not in shown.progress.plan
+    shown.show(beat("checking", "verdict"))
+    assert shown.progress.below == ["The export is complete. Ctrl+C skips this check"]

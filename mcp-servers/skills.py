@@ -42,17 +42,17 @@ def sources():
     return found
 
 
-def wanted(client):
-    """What a client gets, as (folder, name of the record in it, {relative path: bytes}).
+def wanted(client, base=None):
+    """What a client with this settings folder gets, as (folder, name of the record in it, {relative path: bytes}).
 
     Each has a record of its own, because two of the folders can be links to the same one."""
     # iterdir() says when the folder cannot be read. glob() would find nothing, and SPT's own agents would go.
     agents = sorted(path for path in (ROOT / "agents").iterdir() if path.suffix == ".md" and path.name[0] != ".")
     if client == "claude":
-        base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+        base = base or Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
         return [(base, ".spt-installed-claude.json",
                  {f"agents/{path.name}": path.read_bytes() for path in agents} | sources())]
-    base = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    base = base or Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     # Codex reads skills from .agents, also when CODEX_HOME names another folder.
     return [(base, ".spt-installed-codex.json", {f"agents/{path.stem}.toml": toml(path).encode() for path in agents}),
             (Path.home() / ".agents", ".spt-installed-agents.json", sources())]
@@ -104,10 +104,10 @@ def remembered(path):
             if isinstance(digests, list) and Path(name).parts[:1] in (("agents",), ("skills",)) and ".." not in Path(name).parts}
 
 
-def install(client):
+def install(client, folder=None):
     """Return notes about files that were left alone, and errors."""
     notes, errors = [], []
-    for base, record, files in wanted(client):
+    for base, record, files in wanted(client, folder):
         try:
             more = update(base, record, files)
         except (OSError, ValueError) as exc:

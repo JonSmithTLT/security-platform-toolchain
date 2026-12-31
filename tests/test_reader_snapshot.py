@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from commands.listing_client import ListingError, complete_listing
-from commands.ghidra_reader import config, runtime, service, snapshot
+from commands.ghidra_reader import answers, config, runtime, service, snapshot
 from commands.ghidra_reader.responses import response
 from common.spt_export import InvalidExport, verify
 
@@ -161,34 +161,38 @@ class Replies:
             assert len(self.requests) <= 6, "outbound call budget exceeded"
             if len(self.requests) in self.lost:
                 raise TimeoutError
-        result = await self.reader.dispatch(tool, arguments)
+        reply = answers.told(tool, arguments, await self.reader.dispatch(tool, arguments))
         if tool == "functions" and arguments["offset"] == 20:
-            page = result["page"]
+            data = reply["data"]
             if self.fault == "missing":
-                del page["next_offset"]
+                del reply["next"]
             if self.fault == "cycle":
-                page["next_offset"] = 0
+                reply["next"]["offset"] = 0
             if self.fault == "early":
-                page["next_offset"] = None
+                reply["next"] = None
             if self.fault == "jump":
-                page["next_offset"] = 41
+                reply["next"]["offset"] = 41
+            if self.fault == "other_question":
+                reply["next"]["limit"] = 10
             if self.fault == "more":
-                page["total"] += 1
+                data["total"] += 1
             if self.fault == "wrong_type":
-                page["offset"] = 20.0
+                data["total"] = 41.0
+            if self.fault == "gap":
+                reply.update(status="partial", gaps=[{"code": "UPSTREAM_CAP", "message": "Ghidra cut this list short."}])
             if self.fault == "large_row":
-                result["records"][-1]["plate_comment"] = "x" * (5 * 1024 * 1024)
+                data["rows"][-1]["plate_comment"] = "x" * (5 * 1024 * 1024)
             if self.fault == "same_count":
                 # Every counter and the continuation are plausible, but it is page one again.
-                for i, row in enumerate(result["records"]):
+                for i, row in enumerate(data["rows"]):
                     row["address"] = f"{i+1:08x}"
             if self.fault == "server_timeout":
-                result = response(tool, error="TIMEOUT", partial=True)
-        text = json.dumps(result)
+                reply = answers.told(tool, arguments, response(tool, error="TIMEOUT", partial=True))
+        text = json.dumps(reply)
         if tool == "functions" and arguments["offset"] == 20 and self.fault == "conflict":
-            result["records"][0]["name"] = "different"
+            reply["data"]["rows"][0]["name"] = "different"
         block = SimpleNamespace(type="text", text=text)
-        return SimpleNamespace(isError=result["error"] is not None, structuredContent=result, content=[block])
+        return SimpleNamespace(isError=reply["error"] is not None, structuredContent=reply, content=[block])
 
 
 async def collect(session):
@@ -205,8 +209,8 @@ def test_client_uses_verified_continuations(total):
 
 
 @pytest.mark.parametrize("fault", [
-    "wrong_echo", "stalled", "cycle", "jump", "early", "more", "drift", "short", "same_count",
-    "missing", "wrong_type", "conflict", "partial", "server_timeout",
+    "stalled", "cycle", "jump", "early", "more", "drift", "short", "same_count",
+    "missing", "wrong_type", "conflict", "partial", "server_timeout", "gap", "other_question",
 ])
 def test_client_rejects_an_invalid_second_page_without_retry_or_exposure(fault):
     session = Replies(count=40 if fault == "missing" else 41, fault=fault)

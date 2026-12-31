@@ -27,6 +27,7 @@ import time
 import types
 from pathlib import Path
 
+import jobs
 import pytest
 from jsonschema import Draft7Validator
 
@@ -2214,7 +2215,7 @@ class Command:
     def results(self, name):
         base = self.base / name / "results/protocol-fuzzing"
         camp = base / "normalized/protocol-campaign.json"
-        return (json.loads((self.base / name / "job-report.json").read_text()),
+        return (jobs.report(self.base / name / "job-report.json"),
                 json.loads((base / "tool-result.json").read_text()),
                 json.loads(camp.read_text()) if camp.is_file() else {})
 
@@ -2392,7 +2393,7 @@ def test_no_target_data_reaches_the_results_or_the_logs(command):
             elif path.name != "boofuzz.db":
                 assert b"secret-" not in path.read_bytes() and b"secret-".hex().encode() not in path.read_bytes(), path
     assert kept
-    for beat in map(json.loads, (command.base / "a.jsonl").read_text().splitlines()[-1:]):
+    for beat in jobs.beats(command.base / "a.jsonl")[-1:]:
         assert (beat["state"], beat["segment"], beat["last_case_index"]) == ("completed", 1, 15) and beat["record_bytes"] > 0
 
 
@@ -2592,8 +2593,15 @@ def test_a_closed_terminal_leaves_no_target_running(command):
     text = TARGET.replace("import socketserver, sys", "import os, pathlib, socketserver, sys")
     (command.base / "target.py").write_text(text.replace("\nServer(", f"\npathlib.Path({str(pid)!r}).write_text(str(os.getpid()))\nServer(", 1))
     _press_ctrl_c(command, "closed", pid, after=1, close=True)
-    deadline = time.monotonic() + 10
-    while (target := Path(f"/proc/{pid.read_text()}/stat")).exists() and target.read_text().rpartition(")")[2].split()[0] != "Z":
+    target, deadline = Path(f"/proc/{pid.read_text()}/stat"), time.monotonic() + 10
+
+    def running():
+        try:
+            return target.read_text().rpartition(")")[2].split()[0] != "Z"
+        except (FileNotFoundError, ProcessLookupError):  # The second when it ends while this reads.
+            return False
+
+    while running():
         assert time.monotonic() < deadline, "the target is still running"
         time.sleep(0.05)
 

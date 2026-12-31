@@ -9,6 +9,7 @@ server does meanwhile, in its log, to a waiting client and at /v1/health.
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import hmac
 import http.client
 import json
@@ -16,10 +17,12 @@ import re
 import secrets
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 from commands import server_state
+from commands.answer import failed as refusal
 
 
 PATH = "/mcp"
@@ -31,11 +34,15 @@ PROBE_SECONDS = 5
 PROBE_FAILURES = 3
 START_SECONDS = 60
 STUCK = 70
+# A call that said nothing for so long hangs. One that is over its time but still says what it does goes on.
+QUIET_SECONDS = 15
 MAX_BODY = 1 << 20
 
 
 # Set for each HTTP request: an event that says its client has disconnected.
 GONE = contextvars.ContextVar("GONE", default=None)
+# Seconds that this request may still wait for its turn, if it had to wait before.
+LEFT = contextvars.ContextVar("LEFT", default=None)
 # Whether the answer to this request is a stream, so that it can carry progress messages.
 STREAM = contextvars.ContextVar("STREAM", default=False)
 
@@ -44,58 +51,202 @@ class Busy(Exception):
     """The queue did not reach this call in time, or its client has gone."""
 
 
+class GivenUp(Busy):
+    """This call did not end in time, so nobody waits for it any more. The other calls go on.
+
+    `moving` is true if it still works and only needs longer, and `again` if it is a question that hangs already."""
+
+    def __init__(self, seconds, *, moving=False, again=False):
+        super().__init__()
+        self.seconds, self.moving, self.again = round(seconds), moving, again
+
+
+class Restarting(Busy):
+    """Too many calls hang, so this server ends soon and is started again. The question was not the reason."""
+
+
+TELL = "If another agent gave you your task, stop and tell it this now."
+# What a client hears when its call got no answer although nothing was wrong with it.
+MESSAGES = {
+    "QUESTION_GIVEN_UP": "This question did not end, so the server gave it up. The other questions go on. Do not send it again as it is, because it can hang "
+                         f"again: ask for less. {TELL}",
+    "STILL_WORKING": "The server still works on this and goes on without you. Send the same call again in a minute. server_status shows how far it is.",
+    "SERVER_RESTARTING": "The server ends now and is started again, because too many questions hang. Yours was not the reason. Send it again in a "
+                         "minute. If another agent gave you your task, tell it this in your report.",
+}
+
+
+def why(exc):
+    """The error code for a Busy."""
+    if isinstance(exc, GivenUp):
+        return "STILL_WORKING" if exc.moving else "QUESTION_GIVEN_UP"
+    return "SERVER_RESTARTING" if isinstance(exc, Restarting) else "SEARCH_BUSY"
+
+
+def question(name, arguments):
+    """A name for what is asked that does not tell it."""
+    return hashlib.sha256(json.dumps([name, arguments], sort_keys=True).encode()).hexdigest()
+
+
+class _Call:
+    """One call that runs in a thread."""
+
+    def __init__(self, question, work, answer):
+        self.question, self.work, self.answer = question, work, answer
+        self.began, self.timer, self.lost = time.monotonic(), None, False
+
+    def quiet(self):
+        """Whether nothing happened in it for a while. Only code that calls step() or alive() shows that it moves."""
+        moved = self.began if self.work is None else max(self.began, self.work.moved)
+        return time.monotonic() - moved >= QUIET_SECONDS
+
+
 class Queue:
     """Run blocking calls in threads, a few at a time, in the order they arrive.
 
-    A caller that is cancelled or disconnects leaves the queue. A call that already
-    runs keeps its slot until it ends, because a thread cannot be cancelled.
+    A caller that is cancelled or disconnects leaves the queue. A thread cannot be cancelled. So a call that runs for
+    longer than `limit` seconds is given up: its caller hears that, its slot goes to the next one, and the thread is left
+    alone. Only when more than `spare` of these hang at the same time is the server not healthy any more. Then everybody
+    who waits hears it at once, before the process that watches the server ends it.
     """
 
-    def __init__(self, workers, wait, limit):
+    def __init__(self, workers, wait, limit, spare=0):
         self._slots = asyncio.Semaphore(workers)
-        self._wait = wait
-        self._limit = limit
-        self._started = {}
+        self._wait, self._limit, self._spare = wait, limit, spare
+        self._calls = set()
         self._workers = workers
         self._waiting = 0
+        self._ending = asyncio.Event()
+        self._again = None      # the next look, while there are calls that hang
+        self.on_end = lambda hangs: None        # gets the calls that hang when this server has to end, and none when it can go on after all
 
-    async def run(self, function, *args):
+    async def _turn(self, seconds):
+        """Wait for a slot. Raise Busy after so many seconds, and Restarting when the server is about to end."""
+        if not self._slots.locked():
+            await self._slots.acquire()
+            return
+        turn, ending = asyncio.ensure_future(self._slots.acquire()), asyncio.ensure_future(self._ending.wait())
+        got = False
+        try:
+            await asyncio.wait({turn, ending}, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+            got = turn.done() and not self._ending.is_set()
+        finally:
+            ending.cancel()
+            if not got:
+                if turn.done() and not turn.cancelled():
+                    self._slots.release()       # It came too late for this caller.
+                turn.cancel()
+        if not got:
+            raise Restarting if self._ending.is_set() else Busy
+
+    def _not_again(self, question):
+        for call in self._calls:
+            if question is not None and call.lost and call.question == question:
+                raise GivenUp(time.monotonic() - call.began, moving=not call.quiet(), again=True)
+
+    async def run(self, function, *args, question=None):
+        """Run function(*args) when it is its turn. `question` stands for what is asked: while one hangs, the same one is
+        not started again."""
         work = server_state.CURRENT.get()
+        if self._ending.is_set():
+            raise Restarting
+        self._not_again(question)
         if self._slots.locked():
             server_state.step(f"Waiting for its turn, because {self._workers} call{'s' * (self._workers != 1)} can run at a time and "
                               f"{self._waiting} wait{'s' * (self._waiting == 1)} before it")
         self._waiting += 1
         try:
-            async with asyncio.timeout(self._wait):
-                await self._slots.acquire()
-        except TimeoutError:
-            raise Busy from None
+            await self._turn(self._wait if LEFT.get() is None else min(self._wait, LEFT.get()))
         finally:
             self._waiting -= 1
         gone = GONE.get()
         if gone is not None and gone.is_set():
             self._slots.release()
             raise Busy
-        key = object()
-        self._started[key] = time.monotonic()
+        try:
+            self._not_again(question)       # The same one can have been given up while this one waited.
+        except GivenUp:
+            self._slots.release()
+            raise
         if work is not None:
             work.running()
             work.at("Working on it")
-        call = asyncio.create_task(asyncio.to_thread(function, *args))
+        loop = asyncio.get_running_loop()
+        call = _Call(question, work, loop.create_future())
+        context = contextvars.copy_context()
 
-        def done(task):
-            del self._started[key]
+        def work_on_it():
+            result = failure = None
+            try:
+                result = context.run(function, *args)
+            except BaseException as exc:
+                failure = exc
+            with contextlib.suppress(RuntimeError):     # The server has stopped meanwhile.
+                loop.call_soon_threadsafe(self._ended, call, result, failure)
+
+        self._calls.add(call)
+        try:
+            # A thread of its own, which does not hold up the end of the server. A pool would run out of threads that hang.
+            threading.Thread(target=work_on_it, daemon=True).start()
+        except RuntimeError:
+            self._ended(call, None, None)
+            raise
+        call.timer = loop.call_later(self._limit, self._late, call)
+        return await asyncio.shield(call.answer)
+
+    def _ended(self, call, result, failure):
+        self._calls.discard(call)
+        if call.timer is not None:
+            call.timer.cancel()
+        if not call.lost:
             self._slots.release()
-            if not task.cancelled():
-                task.exception()  # Mark it as seen when the caller has gone.
+        if not call.answer.done():
+            if failure is None:
+                call.answer.set_result(result)
+            else:
+                call.answer.set_exception(failure)
+                call.answer.exception()     # Mark it as seen when the caller has gone.
+        self._look()
 
-        call.add_done_callback(done)
-        return await asyncio.shield(call)
+    def _late(self, call):
+        """This call is over its time."""
+        call.lost, seconds = True, time.monotonic() - call.began
+        self._slots.release()
+        tool = "A call" if call.work is None else f"A call of {call.work.tool}"
+        server_state.log("warn", f"{tool} did not end within {seconds:.0f} s. " + (
+            "It still works, so it goes on without its caller." if not call.quiet() else "It was given up, and the others go on."), "given_up",
+            tool=call.work and call.work.tool, seconds=round(seconds))
+        if not call.answer.done():
+            call.answer.set_exception(GivenUp(seconds, moving=not call.quiet()))
+            call.answer.exception()
+        self._look()
+
+    def _look(self):
+        """See whether the server can go on, as long as there are calls that hang."""
+        if self.healthy():
+            if self._ending.is_set():
+                self._ending.clear()
+                self.on_end([])
+        elif not self._ending.is_set():
+            self._ending.set()
+            self.on_end(self.hangs())
+            for call in self._calls:
+                if not call.answer.done():
+                    call.answer.set_exception(Restarting())
+                    call.answer.exception()
+        if self._again is not None:
+            self._again.cancel()
+        # One that still works can stop doing so later.
+        self._again = asyncio.get_running_loop().call_later(1, self._look) if any(call.lost for call in self._calls) else None
+
+    def hangs(self):
+        """The calls that hang, the oldest first, as (tool, seconds, question)."""
+        return [(call.work.tool if call.work else None, time.monotonic() - call.began, call.question)
+                for call in sorted(self._calls, key=lambda call: call.began) if call.lost and call.quiet()]
 
     def healthy(self):
-        """A call past its own time limit will never free its slot."""
-        now = time.monotonic()
-        return all(now - start < self._limit for start in list(self._started.values()))
+        """Whether the server can still do its work, although some calls may hang."""
+        return len(self.hangs()) <= self._spare
 
 
 def read_token(path):
@@ -175,6 +326,24 @@ async def answer(state, server, tool, function):
     return await state.answer(tool, lambda: _unless_gone(function), tell)
 
 
+def route(call, statuses, stays=False):
+    """The HTTP path of one tool, for programs that do not speak MCP. `call` is an async function from the arguments to an answer,
+    and `statuses` has the HTTP status of each error code that is not a wrong question. `stays` is for work that is done also if the client leaves
+    before its turn, because somebody wanted it and not only its answer."""
+    async def asked(body):
+        try:
+            arguments = json.loads(body or b"{}")
+        except (ValueError, RecursionError):
+            arguments = None
+        reply = await call(arguments)
+        # The error of something that failed, such as an import, is a good answer to the question how it is. It has data.
+        if reply["error"] is None or reply["data"] is not None:
+            return 200, reply
+        return statuses.get(reply["error"]["code"], 400), reply
+    asked.stays = stays
+    return asked
+
+
 def _named(scope, send, client):
     """Set `client` to the name that this client repeats, or send it one. MCP calls this name a session.
 
@@ -239,9 +408,9 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
             (b"content-type", b"application/json"), (b"content-length", str(len(data)).encode()), *headers]})
         await send({"type": "http.response.body", "body": data})
 
-    async def refuse(send, status, text, *headers):
+    async def refuse(send, status, code, text, *headers):
         state.refused(status, text)
-        await reply(send, status, {"error": text}, *headers)
+        await reply(send, status, refusal(None, code, text), *headers)
 
     def noted(scope, send):
         """Count what the SDK refuses, such as a wrong Host header."""
@@ -265,6 +434,8 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
             await send({"type": "lifespan.startup.complete"})
             await receive()
             server_state.log("info", f"{state.server} stops.", "stop", server=state.server)
+            for function in state.stopping:
+                await asyncio.to_thread(function)
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -284,31 +455,41 @@ def application(server, token, healthy, hosts, routes=None, background=None, cli
         given = [value for name, value in scope["headers"] if name == b"authorization"]
         if len(given) != 1 or not hmac.compare_digest(given[0], expected):
             state.refused(401, "without the right token")
-            await reply(send, 401, {"error": "Send the SPT token as a bearer token."},
+            await reply(send, 401, refusal(None, "WRONG_TOKEN", "This request has no token of SPT's servers here, or a wrong one. "
+                                              "Do not look for a token. The command `spt servers` says which client is not set up and how to repair it."),
                         (b"www-authenticate", b"Bearer"))
         elif path == DETAILS and method == "GET":
-            await reply(send, 200, await state.health(), (b"cache-control", b"no-store"))
+            await reply(send, 200, server_state.shown(await state.health()), (b"cache-control", b"no-store"))
         elif routes and path in routes:
-            server_state.CLIENT.set(server_state.client_label(_agent(scope)))
+            if client is None:
+                server_state.CLIENT.set(server_state.client_label(_agent(scope)))
+            else:
+                send = _named(scope, send, client)
             # A browser page on this machine cannot send this type without asking first, which is refused.
             kinds = [value.split(b";")[0].strip().lower() for name, value in scope["headers"] if name == b"content-type"]
             if method != "POST":
-                await refuse(send, 405, "Use POST.", (b"allow", b"POST"))
+                await refuse(send, 405, "WRONG_METHOD", "Use POST.", (b"allow", b"POST"))
             elif kinds != [b"application/json"]:
-                await refuse(send, 415, "Send JSON, with Content-Type: application/json.")
+                await refuse(send, 415, "NOT_JSON", "Send JSON, with Content-Type: application/json.")
             elif (body := await _body(receive)) is None:
-                await refuse(send, 413, "The request is too long.")
-            elif body is not False:
+                await refuse(send, 413, "TOO_LONG", "The request is too long.")
+            elif body is not False and getattr(routes[path], "stays", False):
                 await reply(send, *await state.answer(path, lambda: routes[path](body)))
+            elif body is not False:
+                async def handle(scope, receive, send):
+                    # A client that has gone gets no answer.
+                    with contextlib.suppress(server_state.Left):
+                        await reply(send, *await state.answer(path, lambda: _unless_gone(lambda: routes[path](body))))
+                await _until_gone(handle, body, scope, receive, send)
         elif path != PATH:
-            await refuse(send, 404, f"The MCP endpoint is {PATH}.")
+            await refuse(send, 404, "PATH_UNKNOWN", f"This server has nothing at this address for {method}. The MCP endpoint is {PATH}.")
         elif method != "POST":
             # No server-sent stream and no session to end. Clients ask for both all the time, and then use POST only.
-            await reply(send, 405, {"error": "Use POST."}, (b"allow", b"POST"))
+            await reply(send, 405, refusal(None, "WRONG_METHOD", "Use POST."), (b"allow", b"POST"))
         else:
             send = _named(scope, send, client)
             if (body := await _body(receive)) is None:
-                await refuse(send, 413, "The request is too long.")
+                await refuse(send, 413, "TOO_LONG", "The request is too long.")
                 return
             if body is False:
                 return

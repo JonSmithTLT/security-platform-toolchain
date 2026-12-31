@@ -18,17 +18,17 @@ Read `reports/` in the results folder first, then `limitations` in the JSON file
 | `qa-native replay` | The place of each crash | Go to step 2 |
 | `qa-protocol` | Leads, already grouped by check, message and field. Nothing was sent again | Replay them, see [below](#findings-of-qa-protocol) |
 
-Replay with the same `--target-arg` and `--max-allocation-mb` as the campaign, and with a build that has AddressSanitizer. Without it the log has no report that starts with `ERROR: AddressSanitizer`. Change the names here:
+Replay with the same `--target-arg` and `--max-allocation-mb` as the campaign, and with a build that has AddressSanitizer. Without it the log has no report that starts with `ERROR: AddressSanitizer`. Change the names here. If Docker does not have the image, look under other names with `docker image ls | grep spt-` before you say that it is missing:
 
 ```bash
-mkdir -p fuzz/replay-1
-docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=replay-1 \
-    -v "$PWD:/workspace:ro" -v "$PWD/fuzz/replay-1:/artifacts" \
+mkdir -p fuzz/replay
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+    -v "$PWD:/workspace:ro" -v "$PWD/fuzz/replay:/artifacts" \
     registry.internal/security-platform/spt-qa-native:latest \
-    replay --package fuzz-package --cases fuzz/job-1/results/fuzzing/evidence/crashes
+    replay --package fuzz-package --cases fuzz/job/results/fuzzing/evidence/crashes
 ```
 
-Look at `status` in `job-report.json`, because exit code 1 has two meanings. With `failure` an input still crashes, or did not run to its end. With `error` the job itself failed, and `message` says why. Exit code 2 means that no input ran to its end, or a wrong option. If you cannot start containers, give the person the whole command and ask for the `fuzz/replay-1` folder.
+Look at `error` in `job-report.json`, because exit code 1 has two meanings. If it is null, an input still crashes, or did not run to its end: `data.replay` has the counts, and `gaps` what did not run. Otherwise the job itself failed, and `error.message` says why. Exit code 2 means that no input ran to its end, or a wrong option. If you cannot start containers, give the person the whole command and ask for the `fuzz/replay` folder.
 
 ## 2. Group the crashes of `qa-native`
 
@@ -58,6 +58,8 @@ The top line of the stack is where the program noticed. The mistake is often ear
 
 For C code, `trace_source` of the SPT servers with `at` gives the conditions around the crash and where their values come from. Give the path from the root of the repository, not the build path in the log. It reads the checked-out commit, so check that the build is of the same one.
 
+If a newer version of the program exists, `spt find-fix` replays the crash on each one and names the commit that fixed it. `docs/tasks/find-fix.md` in the SPT repository is its guide. Say "fixed" only if it does.
+
 ## 4. Put them in order
 
 `severity` does not do this: every crash is `high`. Go by what the input can do:
@@ -82,7 +84,7 @@ Say whether an outside person can send the input. Say "could" for everything tha
 Steps 2 and 5 are different here. Replay the job with a new target, from the SPT repository:
 
 ```bash
-JOB_ID=replay-1 python3.11 commands/qa_protocol_target.py replay --from-job OLD_JOB --from-state-dir STATE \
+python3.12 commands/qa_protocol_target.py replay --from-job OLD_JOB --from-state-dir STATE \
     --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest --artifacts-dir NEW_FOLDER -- docker run -d ...
 ```
 

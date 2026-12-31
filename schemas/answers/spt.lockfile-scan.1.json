@@ -1,0 +1,130 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of run-osv-scanner",
+  "type": "object",
+  "required": [
+    "job"
+  ],
+  "properties": {
+    "job": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "The job itself",
+      "required": [
+        "id",
+        "tool",
+        "stage",
+        "state",
+        "started_at",
+        "seconds",
+        "exit_code",
+        "message"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The name that the job got in JOB_ID"
+        },
+        "tool": {
+          "const": "osv-scanner"
+        },
+        "stage": {
+          "type": "string",
+          "description": "What the job did, or how far it came"
+        },
+        "state": {
+          "const": "finished"
+        },
+        "started_at": {
+          "type": "string",
+          "description": "UTC"
+        },
+        "seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Null if whoever wrote the report did not say it. started_at is then the time of the report"
+        },
+        "exit_code": {
+          "type": "integer",
+          "description": "The exit code of the command"
+        },
+        "message": {
+          "type": "string",
+          "description": "How it ended, for a person"
+        }
+      }
+    },
+    "vulnerability_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Known vulnerabilities. Left out if it did not scan"
+    },
+    "affected_package_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Packages with at least one of them"
+    },
+    "package_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Packages that were compared with the database"
+    },
+    "not_compared_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Packages that were found but not compared, also a gap"
+    },
+    "offline": {
+      "const": true
+    },
+    "offline_db_cache": {
+      "type": "string",
+      "description": "Where the database is"
+    },
+    "osv_scanner_exit_code": {
+      "type": "integer"
+    },
+    "osv_scanner_version": {
+      "type": "string",
+      "description": "The version of OSV-Scanner"
+    },
+    "db_layout": {
+      "type": "string",
+      "description": "Which of the two known layouts the database has"
+    },
+    "db_ecosystem_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many package managers the database knows"
+    },
+    "db_ecosystems": {
+      "type": "string",
+      "description": "Their names"
+    },
+    "db_fetched_at": {
+      "type": "string",
+      "description": "When the database was downloaded"
+    },
+    "extra_lockfile_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Lockfiles of OSV_LOCKFILES"
+    },
+    "excluded": {
+      "type": "string",
+      "description": "The folders of OSV_EXCLUDE, also a gap"
+    },
+    "not_scanned_count": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "How many files and folders were not scanned, also those that the project's list leaves out. Each is in not-scanned.jsonl"
+    },
+    "results": {
+      "type": "object",
+      "description": "The same as tool-result.json. Its form is in schemas/tool-result.schema.json"
+    }
+  }
+}

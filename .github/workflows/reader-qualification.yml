@@ -9,17 +9,27 @@ on:
     paths:
       - .dockerignore
       - .gitattributes
+      - .github/ci/requirements.txt
       - .github/workflows/reader-qualification.yml
       - .github/ci/qualify-reader.sh
+      - .github/ci/qualify-reader-exports.sh
+      - .github/ci/qualify-reader-tools.sh
       - .github/ci/qualify-reader-globals.sh
       - .github/ci/qualify-reader-server.sh
       - .github/ci/see.sh
       - catalog/versions/ghidra-reader.json
       - commands/cores.py
       - commands/ghidra_reader/**
+      - commands/ghidra_sqlite.py
+      - commands/job_answers.py
+      - commands/ghidra_sqlite.sql
       - commands/listing_client.py
+      - commands/answer.py
       - commands/mcp_http.py
       - commands/replay_command.py
+      - commands/search_index.py
+      - commands/search_links.py
+      - commands/search_text.py
       - commands/server_state.py
       - commands/spt_settings.py
       - common/emit-artifact-manifest.py
@@ -34,15 +44,27 @@ on:
       - docs/images/ghidra-reader.md
       - docs/tasks/ghidra-*.md
       - docs/tasks/linux-container-access.md
+      - tests/containers/export_sample.py
       - tests/containers/local_session.py
+      - tests/containers/qualify_answers.py
+      - tests/containers/source_sample.py
+      - tests/answers.py
+      - tests/containers/__init__.py
+      - tests/one_reader.py
       - tests/containers/CheckTypeFinder.java
       - tests/containers/caught.cc
       - tests/containers/misread.c
+      - tests/containers/read_twice.c
+      - tests/containers/check_read_twice.py
       - tests/containers/switches.c
       - examples/ghidra-reader/settings.c
       - examples/ghidra-reader/temperature.c
       - tests/fixtures/global-struct/**
       - images/ghidra-reader/**
+      - images/tools-base/**
+      - common/spt-packages.sh
+      - common/entrypoint.sh
+      - common/logging.sh
       - scripts/replace_ghidra.py
       - scripts/spt
       - common/terminal_ui.py
@@ -52,17 +74,11 @@ on:
       - mcp-servers/setup.py
       - tests/containers/change_ghidra_package.py
       - tests/containers/check_ghidra_login.py
+      - tests/containers/check_newest_revision.py
       - tests/containers/check_shared_reader.py
       - tests/containers/check_stdio_reader.py
-      - requirements/ghidra/cp311/**
-      - schemas/artifact-manifest.schema.json
-      - schemas/ghidra-global-access.schema.json
-      - schemas/ghidra-pointer-access.schema.json
-      - schemas/ghidra-verbose-manifest.schema.json
-      - schemas/ghidra-verbose-record.schema.json
-      - schemas/job-report.schema.json
-      - schemas/spt-export.schema.json
-      - schemas/tool-result.schema.json
+      - requirements/ghidra/cp312/**
+      - schemas/**
       - scripts/check_docs.py
       - scripts/check_runtime_mounts.py
       - scripts/image_config_id.py
@@ -87,10 +103,15 @@ concurrency:
 
 jobs:
   docker-reader:
-    name: Linux Docker reader
+    name: Linux Docker reader (${{ matrix.part }})
     runs-on: ubuntu-24.04
-    # It takes 21 to 29 minutes, and a slow runner needs more.
-    timeout-minutes: 45
+    # It takes 9 to 15 minutes, and a slow runner needs more.
+    timeout-minutes: 30
+    # Each part builds the image itself, in 3 minutes, so that none waits for another or trusts what another made.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [exports, tools, server]
     permissions:
       contents: read
     steps:
@@ -99,10 +120,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          # The build needs 3.11, for the wheels in the image. A receiver has 3.12.
-          python-version: |
-            3.11
-            3.12
+          python-version: '3.12'
       - name: Check the release profile, build and save one reader
         run: bash .github/ci/qualify-reader.sh send
       - name: Start a separate receiving daemon
@@ -110,27 +128,44 @@ jobs:
         with:
           version: v29.10.2
           context: spt-reader-receiver
-      - name: Load and verify the image, and import a local sample
+      - name: Load and verify the image, and check this part of it
         env:
           DOCKER_CONTEXT: spt-reader-receiver
-        run: bash .github/ci/qualify-reader.sh receive
+          PART: ${{ matrix.part == 'server' && 'load' || matrix.part }}
+        run: bash .github/ci/qualify-reader.sh receive "$PART"
+      - name: Give the image the name that people use
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: docker tag "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")" registry.internal/security-platform/spt-ghidra-reader:latest
       - name: Run the first run of the image page as it is written
+        if: matrix.part == 'tools'
         env:
           DOCKER_CONTEXT: spt-reader-receiver
+        run: python3.12 scripts/check_docs.py --run ghidra-reader
+      - name: Install the pinned libraries of the checks
+        if: matrix.part == 'tools'
         run: |
-          docker tag "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")" registry.internal/security-platform/spt-ghidra-reader:latest
-          python3.12 scripts/check_docs.py --run ghidra-reader
+          python3.12 -m venv "$RUNNER_TEMP/ci"
+          "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
+            --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
+      - name: Read answers of the reader's commands with the one reader and compare them with known right ones
+        if: matrix.part == 'tools'
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: '"$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_answers.py --ghidra-reader "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"'
       - name: Find every field of a large global and the functions that use it
+        if: matrix.part == 'exports'
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: bash .github/ci/qualify-reader-globals.sh "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"
       - name: Replace the Ghidra of the image from a package on disk
+        if: matrix.part == 'server'
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: |
           python3.12 -I -B scripts/spt replace-ghidra --json "$RUNNER_TEMP"/spt-reader/assets/ghidra_*_PUBLIC_*.zip |
               tee "$RUNNER_TEMP/replaced.json"
-          jq -e '.status == "ok" and .official_release == .ghidra and .warnings == [] and (.parts | length) == 4' \
+          jq -e '.status == "ok" and (.data | .official_release == .ghidra and .warnings == [] and (.parts | length) == 4)' \
               "$RUNNER_TEMP/replaced.json"
           # The same package with another version name and a plugin that somebody added.
           mkdir "$RUNNER_TEMP/changed"
@@ -138,10 +173,11 @@ jobs:
               "$RUNNER_TEMP"/spt-reader/assets/ghidra_*_PUBLIC_*.zip "$RUNNER_TEMP/changed/ours.zip"
           python3.12 -I -B scripts/spt replace-ghidra --json "$RUNNER_TEMP/changed/ours.zip" |
               tee "$RUNNER_TEMP/changed.json"
-          jq -e '.status == "ok" and .official_release == null and (.ghidra | endswith("-our.team.3")) and
-              (.warnings | length) >= 2 and ([.plugins[], .left_out[]] | map(.name) == ["TeamTools"])' \
+          jq -e '.status == "ok" and (.data | .official_release == null and (.ghidra | endswith("-our.team.3")) and
+              (.warnings | length) >= 2 and ([.plugins[], .left_out[]] | map(.name) == ["TeamTools"]))' \
               "$RUNNER_TEMP/changed.json"
       - name: Read and export from a real Ghidra Server
+        if: matrix.part == 'server'
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: bash .github/ci/qualify-reader-server.sh "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"

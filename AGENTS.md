@@ -6,8 +6,9 @@ For people and agents who change SPT. To use SPT, start at the
 - SPT is nine Docker images and the programs in them.
   [How the repository is arranged](docs/architecture/repository.md) says what
   each folder holds.
-- `make help` lists what you can build, check and pack. `make test` runs the
-  tests that need no image. [CI checks](docs/ci.md#reproduce-locally) says what
+- `make help` lists what you can build, check and pack. Before each push, commit
+  and run `make check`: it finds most mistakes in two minutes. `make test` runs
+  all tests that need no image. [CI checks](docs/ci.md#reproduce-locally) says what
   to install first.
 - A change to an image or its programs also needs the check in the real image.
   The `qualify-*` scripts in `.github/ci/` and the files in
@@ -20,6 +21,9 @@ For people and agents who change SPT. To use SPT, start at the
   downloaded files, and Python and npm packages are pinned to a version and a
   checksum. Rocky packages are not. [How to update one](docs/dependencies.md).
 - A folder in `images/` is an image. What no image, guide or test uses does not
-  stay. A command that goes away gets a line in [MIGRATING-1.0.md](MIGRATING-1.0.md).
+  stay. A command that goes away gets a line in [MIGRATING-2.0.md](MIGRATING-2.0.md).
+- A fix for the release being finished goes to `main`. Work for the one after it
+  goes to its branch, such as `2.0`, if there is one.
+  [Which branch a change goes to](docs/architecture/repository.md#which-branch-a-change-goes-to).
 - Fill in the pull request template, and say what you ran and what you did not.
   Merge with a merge commit.

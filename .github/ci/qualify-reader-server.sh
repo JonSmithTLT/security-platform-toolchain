@@ -95,10 +95,11 @@ printf '%s' "$initial" > "$work/settings/password"
 cp "$work/state/ca.crt" "$work/settings/ca.crt"
 reader=(docker run --rm -i "${limits[@]}" -v "$work/settings:/run/spt:ro,z" -v "$work/out:/out:rw,z" "$image")
 
-# What the server holds must be the same before and after all reads. Its log and its accounts are not part of it.
+# What the server holds must be the same before and after all reads, its accounts and their passwords too. Its log is not
+# part of it. The first password of an account ends after a day, and a reader that set it again would write it here.
 stored() (
     cd "$work/state/repositories"
-    find . -type f ! -name '*.log' ! -path './users' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+    find . -type f ! -name '*.log' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
 )
 stored > "$work/before"
 
@@ -117,23 +118,25 @@ python3 -B "$root/tests/containers/check_ghidra_login.py" ask --image "$image" -
     --network "$network" --host "$server" --ca "$work/settings/ca.crt" --password "$initial"
 stored_reader=(docker run --rm -i "${limits[@]}" --user "$(id -u):60999" -v "$login:/run/spt:ro" -v "$work/out:/out:rw,z" "$image")
 "${stored_reader[@]}" repositories > "$work/stored.json" || true
-check "$work/stored.json" '[.records[].repository] == ["Weather"]'
+check "$work/stored.json" '[.data.rows[].repository] == ["Weather"]'
 
 echo "Reading and exporting as an account that may only read"
 "${reader[@]}" repositories > "$work/repositories.json" || true
-check "$work/repositories.json" '[.records[].repository] == ["Weather"]'
+check "$work/repositories.json" '[.data.rows[].repository] == ["Weather"]'
 "${reader[@]}" browse --repository Weather --path /products/v1 > "$work/browse.json" || true
-check "$work/browse.json" '[.records[] | [.name, .revision]] == [["libsensor.so", 1], ["station", 2]]'
+check "$work/browse.json" '[.data.rows[] | [.name, .revision]] == [["libsensor.so", 1], ["station", 2]]'
 saved=(--repository Weather --path /products/v1/station)
 for revision in 1 2; do
     "${stored_reader[@]}" export-verbose "${saved[@]}" --revision "$revision" --output "/out/r$revision" \
         --heartbeat-seconds 1 > "$work/r$revision.json" 2> "$work/r$revision.err" &
 done
+"${stored_reader[@]}" export-verbose "${saved[@]}" --output /out/newest > "$work/newest.json" 2> /dev/null &
 wait
+check "$work/newest.json" '.error == null and .data.state == "complete"'
 for revision in 1 2; do
-    check "$work/r$revision.json" '.status == "ok" and .result.state == "complete" and .result.errors == 0'
+    check "$work/r$revision.json" '.error == null and .data.state == "complete" and .data.errors == 0'
     # The progress says that this is a copy, which has no time limit, and goes on through all three parts.
-    grep '^{' "$work/r$revision.err" | jq -s '[.[] | select(.step != null) | .step + {phase}]' > "$work/steps.json"
+    grep '^{' "$work/r$revision.err" | jq -s '[.[] | .data | select(.progress != null) | .progress + {phase}]' > "$work/steps.json"
     check "$work/steps.json" 'any(.[]; .phase == "copy" and .name == "connect" and .part_limit_seconds == null)
         and (map(.part) | unique) == [1, 2, 3]'
 done
@@ -152,7 +155,7 @@ stored | cmp - "$work/before"
 docker stop "$server" > /dev/null
 "${reader[@]}" export-verbose "${saved[@]}" --revision 2 --output /out/stopped --resume \
     > "$work/resumed.json" 2> /dev/null || true
-check "$work/resumed.json" '.status == "ok" and .result.runs == 2'
+check "$work/resumed.json" '.error == null and .data.runs == 2'
 docker start "$server" > /dev/null
 
 echo "Keeping one server running for two clients, through a crash of each part and a restart of the server"
@@ -293,7 +296,8 @@ def load(name):
     return manifest, rows
 
 
-first, second, resumed = (load(name) for name in ("r1", "r2", "stopped"))
+first, second, resumed, newest = (load(name) for name in ("r1", "r2", "stopped", "newest"))
+require(newest[0]["source"] == second[0]["source"] and newest[1] == second[1], "an export without a revision, which takes the newest")
 require(second[0]["source"] == {"server": "weather-lab", "repository": "Weather", "revision": 2,
                                 "program_path": "/products/v1/station"}, "source")
 require(second[0]["program"]["analyzed"] is True and second[0]["options"]["analysis"] == "saved", "saved analysis")
@@ -317,3 +321,19 @@ for path in out.rglob("*"):
 print(f"Verified {len(second[1])} records of a saved program, two revisions, a resume and the reason of each refusal")
 PY
 echo "The server holds exactly what it held before the reads"
+
+echo "Opening the newest revision while somebody saves another one"
+cp "$fixture/SaveAgain.java" "$work/project/"
+"${compose[@]}" up --detach --wait ghidra > "$work/compose.log" 2>&1 || { cat "$work/compose.log" >&2; exit 1; }
+save() {
+    "${ghidra[@]}" -scriptPath /project -preScript SaveAgain.java "$server" Weather /products/v1/station poll_sensor > "$work/again.log" 2>&1
+    grep -q 'saved revision 3' "$work/again.log" || { tail -n 60 "$work/again.log" >&2; exit 1; }
+}
+python3 -I "$root/tests/containers/check_newest_revision.py" --url "http://127.0.0.1:$port/mcp" --token-file "$shared/token" \
+    --before "$work/opened" --saved "$work/saved" &
+checking=$!
+for _ in $(seq 1 120); do if [ -e "$work/opened" ]; then break; fi; sleep 0.5; done
+save
+touch "$work/saved"
+wait "$checking"
+"${compose[@]}" down > "$work/compose.log" 2>&1

@@ -23,10 +23,13 @@ import signal
 import socket
 import threading
 import time
+import traceback
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import job_answers
+import job_folder
 import qa_protocol_findings as findings_of
 import qa_protocol_handshake as handshake
 import qa_protocol_memory as memory_of
@@ -111,7 +114,7 @@ class SourceJob:
         self._checks = job_dir / "results/protocol-fuzzing/raw/boofuzz-results" / state_of.CHECKS_NAME
         self._state = state_dir / record.SEGMENTS_NAME if state_dir is not None else None
         try:
-            report = _read_json(job_dir / "job-report.json")
+            report = job_answers.report_of(_read_json(job_dir / "job-report.json"))
             result = _read_json(job_dir / "results/protocol-fuzzing/tool-result.json")
             self.job_id = str(report["job_id"])
             target = report.get("target_container")
@@ -373,6 +376,9 @@ class Plan:
             if answered and frame.kind == record.CLOSE and size <= KNOWN_GOOD_BYTES:
                 return kept
         return kept if answered and size <= KNOWN_GOOD_BYTES else []
+
+
+MEMORY_JUMPED = "the target's memory jumped: "
 
 
 class Side:
@@ -685,6 +691,15 @@ class Replay:
                 said["reason"] = f"the target had closed the connection before {unsent} of the messages were sent, so a part of the cause can be missing"
             elif not plan.whole or plan.sequence != "complete" or plan.gaps:
                 said["reason"] = "not all that led to the case is in the records, so a part of the cause can be missing"
+        counted = [words for item in done if item["scope"] == scope for words in item["went_wrong"]]
+        same: dict[str, list[str]] = {}
+        for words in counted:  # the size of a jump can differ a little each time
+            same.setdefault(MEMORY_JUMPED if words.startswith(MEMORY_JUMPED) else words, []).append(words)
+        told = [f"in {len(each)} of {len(outcomes)} attempts {each[0]}" + (" (the first time)" if len(set(each)) > 1 else "") for each in same.values()]
+        # The one look at the case alone is not among these attempts.
+        told += [f"with the failing case alone, {words}" for item in done if item["scope"] != scope for words in item["went_wrong"]
+                 if words not in counted and not (words.startswith(MEMORY_JUMPED) and MEMORY_JUMPED in same)]
+        said["reason"] = "; ".join(filter(None, (said["reason"], *told)))
         return said
 
     def _same_log_options(self, plan: Plan) -> None:
@@ -814,7 +829,7 @@ class Replay:
             with (self._raw / "answers.jsonl").open("a", encoding="ascii") as lines:
                 lines.write(json.dumps({"start": seen["start"], "campaign": [before.facts() for before, _ in player.sides],
                                         "replay": [now.facts() for _, now in player.sides]}) + "\n")
-        return {"scope": scope, "outcome": self._outcome(plan, scope, player, seen, silent, state), "messages_sent": player.sent, "messages_not_sent": player.unsent,
+        return {"scope": scope, "went_wrong": self._went_wrong(plan, player, seen, state), "outcome": self._outcome(plan, scope, player, seen, silent, state), "messages_sent": player.sent, "messages_not_sent": player.unsent,
                 "answers": player.compared(), "seconds": seconds, **seen}
 
     def _prepared(self, plan: Plan) -> state_of.Answer:
@@ -911,6 +926,24 @@ class Replay:
             finally:
                 probe.close()
         return False
+
+    def _went_wrong(self, plan: Plan, player: Player, seen: dict[str, Any], state: str) -> list[str]:
+        """What the target did besides the finding, in words. Messages that were not sent are counted elsewhere."""
+        early = "" if player.cause_sent else ", before the failing case was sent"
+        said = []
+        if seen["ended"] and (early or seen["ended"] != plan.rule):
+            said.append(findings_of.end_words(seen["ended"]) + early)
+        if player.unreachable and plan.rule != findings_of.UNREACHABLE_RULE:
+            said.append("the target accepted no connection" + early)
+        if state and plan.state is not None and state + plan.state.name != plan.rule:
+            said.append("the target accepted no connection for the state check" if state == "unreachable" else findings_of.end_words(state + plan.state.name))
+        if plan.is_check and player.compared() == "different":
+            silent = all(not now.size for before, now in player.sides if before.key() != now.key())
+            said.append("the target did not answer as it did in the campaign" if silent else "the target gave another answer than in the campaign")
+        if self._jumps and not plan.by_memory:
+            most = max(self._jumps, key=lambda jump: max(jump.used, jump.reserved))
+            said.append(f"{MEMORY_JUMPED}{memory_of.words(most.used, most.reserved).replace('It', 'it', 1)}")
+        return said
 
     def _outcome(self, plan: Plan, scope: str, player: Player, seen: dict[str, Any], silent: bool, state: str) -> str:
         """Whether the finding came back. changed: something else went wrong, or a check's case had another answer."""
@@ -1113,10 +1146,11 @@ def _markdown(result: dict[str, Any], findings: list[dict[str, Any]]) -> str:
 def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> int:
     """The replay subcommand: one job directory like that of a campaign, with a verdict on each finding."""
     artifacts = args.artifacts_dir.resolve()
-    if not artifacts.is_dir() or any(artifacts.iterdir()):
-        raise ValueError("mount a fresh empty output directory at ARTIFACTS_DIR")
+    job_folder.take(artifacts, qa_tools.say, own=(getattr(args, "heartbeat_file", None),), reads=job_folder.read_by(args))
+    qa_tools.need_writable(artifacts)
     base = artifacts / "results/protocol-fuzzing"
     raw, normalized = base / "raw", base / "normalized"
+    args.began = True
     for directory in (raw, normalized, base / "reports"):
         directory.mkdir(parents=True)
     common = {"schema_version": qa_tools.SCHEMA_VERSION, "tool": "protocol-fuzzing", "stage": "protocol-replay"}
@@ -1136,6 +1170,7 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
     transport = transport_of.Transport(args.transport, args.tls_server_name)
     client = watch.TargetClient(args.target_container, transport)
     deadline, next_beat = beats.started + qa_tools.seconds_allowed(args.timeout), 0.0
+    beats.writer.interval = args.heartbeat_interval  # so that a later job knows how long a silence is normal
     results: list[dict[str, Any]] = []
 
     def _counts() -> dict[str, int]:
@@ -1189,25 +1224,34 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
                 raise replay.broken
             qa_tools.write_json_atomic(normalized / "protocol-fuzzing.sarif", writer["tool_result_to_sarif"](tool_result))
             report.update(status="success", exit_code=0, replay={name: value for name, value in result.items() if name != "results"},
-                          cancelled=cancel.is_set(), stop_reason=stop, message=f"protocol replay {stop} ({len(results)} findings: {told})")
+                          gaps=job_answers.protocol_replay_gaps(result), cancelled=cancel.is_set(), stop_reason=stop, message=f"protocol replay {stop} ({len(results)} findings: {told})")
             final = {"state": stop, "budget_reached": result["budget_reached"]}
         except qa_tools.QAToolError as exc:
             report.update(error_code=exc.code, message=str(exc))
         except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
             report.update(message=f"{type(exc).__name__}: {exc}")
-        if client.asked and client.stopped != "confirmed":
-            client.stop()
-        problem = client.copy_evidence(raw / "target")
-        report["target_container"] = client.summary()
-        if problem:
-            report["message"] += f"; raw/target/ is not complete ({problem})"
+        except Exception as exc:  # noqa: BLE001 - a fault in this code must not cost the job its report
+            traceback.print_exc()
+            report.update(error_code="INTERNAL_ERROR", message=f"{type(exc).__name__}: {exc}")
+
+        def _end_target() -> None:
+            if client.asked and client.stopped != "confirmed":
+                client.stop()
+            problem = client.copy_evidence(raw / "target")
+            report["target_container"] = client.summary()
+            report["gaps"] = [*report.get("gaps", ()), *job_answers.container_gaps(report["target_container"], problem)]
+            if problem:
+                report["message"] += f"; raw/target/ is not complete ({problem})"
+
+        job_answers.still(report, "the end of the target could not be read", _end_target)
         if report["status"] != "success":
+            (normalized / "protocol-fuzzing.sarif").unlink(missing_ok=True)
             tool_result["status"] = "error"  # with what came back until then
             final = {"state": "error", "error_code": report.get("error_code", ""), "message": report["message"][:300]}
         beats.final(final.pop("state"), findings_done=len(results), **_counts(), **client.progress(), **final)
         report["duration_seconds"] = int(time.monotonic() - beats.started)
         qa_tools.write_json(base / "tool-result.json", tool_result)
-        qa_tools.write_json(artifacts / "job-report.json", report)
+        qa_tools.write_json(artifacts / "job-report.json", job_answers.of(report))
         qa_tools.emit_manifest(artifacts, args.job_id)
     finally:
         for number, handler in before.items():
