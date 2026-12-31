@@ -110,7 +110,7 @@ async function fill(cache, lists) {
   // A short list when npm installs, and a full one for `npm view`. It finds only an answer to the same request.
   const kinds = ["application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*", "application/json"];
   const put = async (list) => {
-    const url = `https://registry.npmjs.org/${list.name.replace("/", "%2f")}`;
+    const url = `https://registry.npmjs.org/${list.name.replaceAll("/", "%2f")}`;
     for (const accept of kinds) {
       // As npm's own make-fetch-happen stores an answer.
       const metadata = {
