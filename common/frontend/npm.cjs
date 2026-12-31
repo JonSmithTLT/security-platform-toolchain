@@ -3,8 +3,10 @@
 // what it means to npm. If they can't be read, or a registry answers, npm runs unchanged.
 // - In a folder without a package.json, npm would install into the image's own tools in /node_modules, which are above it.
 // - Without a registry, npm says the same of a package that is in the image as of one that is not, after more than a minute.
+const { spawnSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 
@@ -26,25 +28,55 @@ async function settings() {
   return config;
 }
 
-// Only what npm calls a network fault is one. A registry that refuses a login or has a strange certificate is there.
+// Does a registry answer that this command needs? A child asks, and is stopped after LIMIT: a name that is looked up can't be
+// given up in the same process, and Node would wait for it at its end. It says yes also for a registry that is there and slow.
+const LIMIT = 3000;
+// Only no way to it means that it is away. A registry that refuses a login or has a strange certificate is there.
 const AWAY = /^(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|ERR_SOCKET_TIMEOUT|EIDLETIMEOUT|ECONNECTIONTIMEOUT)$/;
-async function answers(registry, options) {
-  const away = new Promise((resolve) => setTimeout(resolve, 3000, false));
-  const asked = from("npm-registry-fetch")("/-/ping", { ...options, registry, offline: false, preferOffline: false, cache: null, fetchRetries: 0, retry: { retries: 0 }, timeout: 3000 })
-    .then(() => true, (error) => !AWAY.test(error.code ?? ""));
-  return Promise.race([asked, away]);
+const ASK = "SPT_NPM_ASK";
+
+function answers(registries) {
+  const { stdout } = spawnSync(process.execPath, [__filename, ...process.argv.slice(2)], {
+    env: { ...process.env, [ASK]: JSON.stringify(registries) }, stdio: ["ignore", "pipe", "ignore"], timeout: LIMIT + 700, killSignal: "SIGKILL", encoding: "utf8",
+  });
+  return stdout === "yes";
+}
+
+async function ask(registries) {
+  const options = (await settings()).flat;
+  const { getProxy } = from("@npmcli/agent/lib/proxy.js");
+  const say = (word) => {
+    fs.writeSync(1, word);
+    process.kill(process.pid, "SIGKILL");
+  };
+  let reached = false;
+  const asked = registries.map((registry) => {
+    const proxy = getProxy(new URL(registry), options);
+    const at = new URL(proxy ?? registry);
+    const port = at.port || { "http:": 80, "https:": 443 }[at.protocol] || 1080;
+    net.connect(port, at.hostname).on("connect", () => (proxy ? (reached = true) : say("yes"))).on("error", () => {});
+    // A proxy can be there and the registry behind it not, so npm's own request says it.
+    return from("npm-registry-fetch")("/-/ping", { ...options, registry, offline: false, preferOffline: false, cache: null, fetchRetries: 0, retry: { retries: 0 } })
+      .then(() => say("yes"), (error) => AWAY.test(error.code ?? "") || say("yes"));
+  });
+  setTimeout(() => say(reached ? "yes" : "no"), LIMIT);
+  await Promise.all(asked);
+  say("no");
 }
 
 // npm writes into its cache even when it only reads from it, and the image's belongs to root. So these commands get a copy
 // in /tmp, once in each container. It is small: the packages in it are links.
+function copyOfCache() {
+  const which = crypto.createHash("sha256").update(fs.readFileSync(`${HOME}/version.json`)).digest("hex").slice(0, 12);
+  return `${os.tmpdir()}/spt-npm-cache-${process.getuid()}-${which}`;
+}
 function ownCache() {
   const image = `${CACHE}/_cacache`;
   try {
     fs.accessSync(`${image}/index-v5`, fs.constants.W_OK);
     return CACHE;
   } catch {}
-  const which = crypto.createHash("sha256").update(fs.readFileSync(`${HOME}/version.json`)).digest("hex").slice(0, 12);
-  const place = `${os.tmpdir()}/spt-npm-cache-${process.getuid()}-${which}`;
+  const place = copyOfCache();
   const mine = () => {
     const about = fs.lstatSync(place, { throwIfNoEntry: false });
     return about?.isDirectory() && about.uid === process.getuid();
@@ -118,29 +150,32 @@ async function prepare() {
     add("--prefix", process.cwd());
     config = await settings();
   }
+  // A cache of the person's own has what they put there, and SPT's lists would get in the way.
+  if (!CACHE || ![CACHE, copyOfCache()].includes(config.get("cache"))) return;
   const [word, ...names] = config.parsedArgv.remain;
   const command = require(`${NPM}/lib/utils/cmd-list.js`).deref(word);
-  if (!CACHE || !["install", "view", "uninstall", "update", "exec"].includes(command)) return;
+  const installs = ["install", "install-test"].includes(command);
+  if (!installs && !["view", "uninstall", "update", "exec"].includes(command)) return;
   const options = config.flat;
   const scopes = Object.keys(options).filter((key) => /^@.*:registry$/.test(key));
-  const registries = [...new Set([options.registry, ...scopes.map((key) => options[key])])];
-  const usual = config.get("cache") === CACHE;
-  if (!config.get("offline") && (await Promise.all(registries.map((one) => answers(one, options)))).includes(true)) {
-    if (usual) process.env.npm_config_cache = ownCache();
+  // After the package of `npm view` come the fields to show. Other commands name what the project has already.
+  const named = installs ? names : command === "view" ? names.slice(0, 1) : [];
+  const needed = named.length ? named.map((name) => `${name.split("/")[0]}:registry`).map((key) => (scopes.includes(key) ? key : "registry")) : ["registry", ...scopes];
+  if (!config.get("offline") && answers([...new Set(needed.map((key) => options[key]))])) {
+    process.env.npm_config_cache = ownCache();
     return;
   }
   const lists = JSON.parse(fs.readFileSync(`${HOME}/lists.json`, "utf8"));
-  // After the package of `npm view` come the fields to show. Other commands name what the project has already.
-  const missing = absent(command === "install" ? names : command === "view" ? names.slice(0, 1) : [], lists);
+  const missing = absent(named, lists);
   if (missing.length) {
     for (const one of missing) console.error(`SPT: This image does not have ${one}`);
-    console.error(`${command === "install" ? "Nothing was installed. " : ""}This lists what the image has:\n  spt-frontend-version --packages`);
+    console.error(`${installs ? "Nothing was installed. " : ""}This lists what the image has:\n  spt-frontend-version --packages`);
     process.exit(1);
   }
   try {
-    const cache = usual ? ownCache() : config.get("cache");
+    const cache = ownCache();
     await fill(cache, lists);
-    if (usual) process.env.npm_config_cache = cache;
+    process.env.npm_config_cache = cache;
   } catch (error) {
     console.error(`SPT: npm can't write into ${error.path ?? os.tmpdir()} (${error.code}), so it can't install a package by its name here. With --read-only, start the container with --tmpfs /tmp too.`);
   }
@@ -148,9 +183,12 @@ async function prepare() {
   add("--offline", "--registry=https://registry.npmjs.org/", ...scopes.map((key) => `--${key}=https://registry.npmjs.org/`));
 }
 
-prepare()
-  .catch(() => {}) // npm says better what is wrong with its settings.
-  .then(() => {
-    process.argv[1] = `${NPM}/bin/npm-cli.js`;
-    require(`${NPM}/lib/cli.js`)(process);
-  });
+if (process.env[ASK]) ask(JSON.parse(process.env[ASK]));
+else {
+  prepare()
+    .catch(() => {}) // npm says better what is wrong with its settings.
+    .then(() => {
+      process.argv[1] = `${NPM}/bin/npm-cli.js`;
+      require(`${NPM}/lib/cli.js`)(process);
+    });
+}

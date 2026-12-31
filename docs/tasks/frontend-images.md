@@ -84,7 +84,7 @@ In CI, pin a version of both images. Take the two from the same version of SPT.
 | Your settings | `playwright.config.js`, or `.ts`, `.mjs` and so on, beside `package.json` |
 | Your tests | Where `testDir` in your settings says |
 | Screenshots and traces | `test-results/`, or `outputDir` in your settings. Playwright empties it before each run |
-| The report | `playwright-report/index.html`, or `outputFolder` of the `html` reporter in your settings. `spt browser-tests` writes one in any case and says where. Playwright alone writes it only with that reporter |
+| The report | `playwright-report/index.html`, or `outputFolder` of the `html` reporter in your settings. `spt browser-tests` writes one and says where, unless you choose a reporter after `--`. Playwright alone writes it only with that reporter |
 
 **What must be writable:** the folder of your project, and `HOME`, for which `/tmp` is enough. The images run as any user.
 With `--read-only`, add `--tmpfs /tmp`: everything on this page works then.

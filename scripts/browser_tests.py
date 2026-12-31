@@ -170,7 +170,8 @@ def tested(folder, address, more, say, ask):
         build = ["npm", "run", "build"] if isinstance(scripts, dict) and "build" in scripts else ["vite", "build"] if (folder / "index.html").is_file() else None
         if build and step("Building the page", folder, NODE, build, "--network", "none"):
             raise Problem("BUILD_FAILED", "The page could not be built. The lines above say why.")
-        built = build is not None or (folder / "dist").is_dir()
+        # A script of the project's own can build anything. Vite serves what is in its folder, which its settings can name.
+        built = bool(build) and build[0] == "vite" or (folder / "dist").is_dir() or any("outDir" in one.read_text(errors="replace") for one in folder.glob("vite.config.*"))
     # Beside the project's own settings, so that every relative path in them stays right. A new file, whatever is there.
     with tempfile.TemporaryDirectory(prefix="spt-browser-tests-") as kept, \
             tempfile.NamedTemporaryFile("w", dir=folder, prefix=".spt-playwright-", suffix=".config.mjs", encoding="utf-8") as ours:

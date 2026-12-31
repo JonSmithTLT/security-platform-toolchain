@@ -311,6 +311,12 @@ def absent_is_refused(case):
             if name in NAMES:
                 need(version_in_lock(name) in done.stderr, f"{asked}: the version that is there is not named")
     need(not (folder / "node_modules").exists(), "a refused install left something")
+    # A network that is there and swallows everything: the names first, then the connections.
+    (folder / "resolv.conf").write_text("nameserver 127.0.0.1\n")
+    silent = "node -e 'require(\"node:dgram\").createSocket(\"udp4\").bind(53, \"127.0.0.1\")' & sleep 0.5; "
+    done = case.run("node", f"{silent} time npm install left-pad", folder, "-v", f"{folder}/resolv.conf:/etc/resolv.conf:ro")
+    took = float(re.search(r"real\s+0m([\d.]+)s", done.stderr)[1])
+    need(done.returncode and took < QUICK and "does not have left-pad" in done.stderr, f"without an answer for names: {took} s\n{done.said}")
 
 
 # T4
@@ -478,6 +484,7 @@ const fs = require("node:fs");
 createServer((asked, answer) => {
   const { pathname } = new URL(asked.url, "http://127.0.0.1:4873");
   const name = decodeURIComponent(pathname.slice(1));
+  if (name === "-/ping") return setTimeout(() => answer.end("{}"), 6000); // Slower than SPT waits for it.
   if (name.endsWith(".tgz")) return answer.end(fs.readFileSync(`${__dirname}/${name}`));
   const known = ["vite", "own-thing", "@own/thing"].includes(name);
   answer.statusCode = known ? 200 : 404;
@@ -516,7 +523,11 @@ def a_registry_that_answers(case):
             (folder / way / "packages/a/package.json").write_text('{"name": "a", "version": "1.0.0"}')
         lines.append(f"(cd {way}; {before} npm {told}) > {way}.log 2>&1")
     lines.append("cd npmrc && npm view vite version")
+    # A cache of one's own is used as npm does it, and nothing is put there.
+    lines.append(f"cd ../option && rm -r node_modules && export npm_config_cache=/tmp/own && npm cache add own-thing --registry={here} 2>/dev/null && find /tmp/own/_cacache -type f | sort > ../before")
+    lines.append(f"npm install own-thing --prefer-offline --registry={here} >&2 && npm install own-thing --offline --registry={here} >&2; npm install react --offline >&2; find /tmp/own/_cacache -type f | sort > ../after")
     done = case.good("node", "\n".join(lines), folder)
+    need((folder / "before").read_text() == (folder / "after").read_text() != "", "SPT wrote into a cache of one's own")
     need(done.stdout == "0.0.7\n", f"npm view: {done.said}")
     for way, (*_, name) in ways.items():
         came = folder / way / "node_modules" / name / "package.json"
@@ -526,11 +537,11 @@ def a_registry_that_answers(case):
 def words_of_npm(case):
     """Without a registry: npm's other names of its commands, options with a value, a member of a workspace, and settings that name a registry that is away."""
     folder = case.work / "words"
-    ways = {"in": "in react", "isntall": "isntall react", "value": "install --fetch-retries 0 --cpu x64 --os linux react", "folder": "install -C sub react", "member": "install react",
+    ways = {"in": "in react", "it": "it react", "isntall": "isntall react", "value": "install --fetch-retries 0 --cpu x64 --os linux react", "folder": "install -C sub react", "member": "install react",
             "away": "install react", "scope": "install @radix-ui/react-slot", "wrong": "install react"}
     for way in ways:
         (folder / way / "sub").mkdir(parents=True)
-        (folder / way / "package.json").write_text(json.dumps({"private": True, "scripts": {"add": "npm config get offline"}, **({"workspaces": ["sub"]} if way == "member" else {})}))
+        (folder / way / "package.json").write_text(json.dumps({"private": True, "scripts": {"add": "npm config get offline", "test": "true"}, **({"workspaces": ["sub"]} if way == "member" else {})}))
         (folder / way / "sub/package.json").write_text('{"name": "sub", "version": "1.0.0"}')
     (folder / "away/.npmrc").write_text("registry=http://127.0.0.1:1/\n")
     (folder / "scope/.npmrc").write_text("@radix-ui:registry=http://127.0.0.1:1/\n")
