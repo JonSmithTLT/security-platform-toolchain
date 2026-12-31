@@ -30,15 +30,15 @@ def steps(kit, place):
     kit.score("steps", [sum(code == 0 for code in ended.values()), len(STEPS)])
 
 
-def browser_tests(kit, place, right):
-    """Which tests passed. `right` is how many there are in both browsers together."""
+def browser_tests(kit, place, right, name="browser tests"):
+    """Which tests passed. `right` is how many there are in both browsers together. Each part needs its own name for the file with the lines."""
     done = job.run(kit.image("frontend-browser"), "npx", "playwright", "test", "--reporter=list", **place)
     text = COLOR.sub("", done["out"])
     shown = {re.sub(r" \([\d.]+m?s\)$", "", line.strip()) for line in text.splitlines() if re.match(r" +(ok|✓|x|✘|-) ", line)}
     # The order of the tests depends on the machine, and so does their number at the front.
-    kit.lines("browser tests", {re.sub(r"^(\S+) +\d+ ", r"\1 ", line) for line in shown}, extra={"exit_code": done["code"]})
-    kit.score("browser tests", [int((re.search(r"(\d+) passed", text) or [0, 0])[1]), right])
-    kit.measure("browser tests", done)
+    kit.lines(name, {re.sub(r"^(\S+) +\d+ ", r"\1 ", line) for line in shown}, extra={"exit_code": done["code"]})
+    kit.score(name, [int((re.search(r"(\d+) passed", text) or [0, 0])[1]), right])
+    kit.measure(name, done)
 
 
 def broken(kit, place, tests):
@@ -70,13 +70,13 @@ def evidence(kit):
     """A graph, C code, two versions of it, and a note. The tests of the app know each answer, and the numbers are those of its release."""
     if not kit.has("2.1"):
         return
-    requirements = {"steps": "2.1-4", "unit tests": "2.1-2", "browser tests": "2.1-1 to 2.1-4", "lines not compared first": "2.1-2"}
+    requirements = {"steps": "2.1-4", "unit tests": "2.1-2", "evidence tests": "2.1-1 to 2.1-4", "lines not compared first": "2.1-2"}
     kit.about.update({name: {"since": "2.1", "requirement": number} for name, number in requirements.items()})
     app, place = app_from(kit, "evidence-app")
     # The current versions of this image. It does not keep those of an earlier 2.x.
     job.run(kit.image("frontend-node-toolchain"), "bash", "-c", "cp /opt/spt-frontend/package/package{,-lock}.json .", **{**place, "codes": (0,)})
     steps(kit, place)
-    browser_tests(kit, place, 104)
+    browser_tests(kit, place, 104, "evidence tests")
     # The tests must also notice a comparison that marks more than the planted lines, as CodeMirror's own does in a long file.
     source = app / "src/line-diff.ts"
     text = source.read_text()
