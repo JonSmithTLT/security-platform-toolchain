@@ -50,7 +50,7 @@ async function ask(registries) {
     process.kill(process.pid, "SIGKILL");
   };
   let reached = false;
-  const asked = registries.map((registry) => {
+  const requests = registries.map((registry) => {
     const proxy = getProxy(new URL(registry), options);
     const at = new URL(proxy ?? registry);
     const port = at.port || { "http:": 80, "https:": 443 }[at.protocol] || 1080;
@@ -60,7 +60,7 @@ async function ask(registries) {
       .then(() => say("yes"), (error) => AWAY.test(error.code ?? "") || say("yes"));
   });
   setTimeout(() => say(reached ? "yes" : "no"), LIMIT);
-  await Promise.all(asked);
+  await Promise.all(requests);
   say("no");
 }
 
@@ -124,22 +124,25 @@ async function fill(cache, lists) {
   fs.writeFileSync(done, "");
 }
 
+// What a name on the command line means to npm.
+function asked(name) {
+  try {
+    const one = from("npm-package-arg")(name);
+    return one.type === "alias" ? one.subSpec : one;
+  } catch {
+    return undefined; // npm says what is wrong with it.
+  }
+}
+
 // What was asked for by name and is not in the image.
 function absent(names, lists) {
-  const npa = from("npm-package-arg");
   const semver = from("semver");
   const have = new Map(lists.map((list) => [list.name, Object.keys(list.versions)]));
   return names.flatMap((name) => {
-    let asked;
-    try {
-      asked = npa(name);
-    } catch {
-      return []; // npm says what is wrong with it.
-    }
-    if (asked.type === "alias") asked = asked.subSpec;
-    if (!asked.registry) return [];
-    const versions = have.get(asked.name);
-    const there = versions && (asked.type === "tag" ? ["latest", "*"].includes(asked.fetchSpec) : semver.maxSatisfying(versions, asked.fetchSpec));
+    const one = asked(name);
+    if (!one?.registry) return [];
+    const versions = have.get(one.name);
+    const there = versions && (one.type === "tag" ? ["latest", "*"].includes(one.fetchSpec) : semver.maxSatisfying(versions, one.fetchSpec));
     return there ? [] : [`${name}.${versions ? ` It has ${versions.join(" and ")}.` : ""}`];
   });
 }
@@ -160,8 +163,10 @@ async function prepare() {
   const scopes = Object.keys(options).filter((key) => /^@.*:registry$/.test(key));
   // After the package of `npm view` come the fields to show. Other commands name what the project has already.
   const named = installs ? names : command === "view" ? names.slice(0, 1) : [];
-  const needed = named.length ? named.map((name) => `${name.split("/")[0]}:registry`).map((key) => (scopes.includes(key) ? key : "registry")) : ["registry", ...scopes];
-  if (!config.get("offline") && answers([...new Set(needed.map((key) => options[key]))])) {
+  // Only the registries of the named packages, but all if one is a folder or a file, which can need anything.
+  const needed = named.map(asked).map((one) => one?.registry && (scopes.includes(`${one.scope}:registry`) ? `${one.scope}:registry` : "registry"));
+  const all = !named.length || needed.includes(undefined) || needed.includes(false);
+  if (!config.get("offline") && answers([...new Set((all ? ["registry", ...scopes] : needed).map((key) => options[key]))])) {
     process.env.npm_config_cache = ownCache();
     return;
   }

@@ -508,6 +508,8 @@ def a_registry_that_answers(case):
         "npmrc": (f"registry={here}", None, "", "install vite", "vite"),
         "option": ("", {}, "", f"install own-thing --registry={here}", "own-thing"),
         "scope": (f"@own:registry={here}", {}, "", "install @own/thing", "@own/thing"),
+        "alias": (f"registry=http://127.0.0.1:1/\n@own:registry={here}", {}, "", "install al@npm:@own/thing", "al"),
+        "folder": (f"registry=http://127.0.0.1:1/\n@own:registry={here}", {}, "", "install --install-links ./packages/a", "@own/thing"),
         "scope-named": (f"@own:registry={here}", {"dependencies": {"@own/thing": "0.0.7"}}, "", "install", "@own/thing"),
         "proxy": (f"registry=http://registry.invalid/\nproxy={here}", {}, "", "install own-thing", "own-thing"),
         "no-proxy": (f"registry={here}", {}, "HTTPS_PROXY=http://127.0.0.1:1 HTTP_PROXY=http://127.0.0.1:1 NO_PROXY=127.0.0.1", "install own-thing", "own-thing"),
@@ -521,11 +523,13 @@ def a_registry_that_answers(case):
             (folder / way / "package.json").write_text(json.dumps({"private": True, **package}))
         if "workspaces" in (package or {}):
             (folder / way / "packages/a/package.json").write_text('{"name": "a", "version": "1.0.0"}')
+        if way == "folder":
+            (folder / way / "packages/a/package.json").write_text('{"name": "a", "version": "1.0.0", "dependencies": {"@own/thing": "0.0.7"}}')
         lines.append(f"(cd {way}; {before} npm {told}) > {way}.log 2>&1")
     lines.append("cd npmrc && npm view vite version")
     # A cache of one's own is used as npm does it, and nothing is put there.
-    lines.append(f"cd ../option && rm -r node_modules && export npm_config_cache=/tmp/own && npm cache add own-thing --registry={here} 2>/dev/null && find /tmp/own/_cacache -type f | sort > ../before")
-    lines.append(f"npm install own-thing --prefer-offline --registry={here} >&2 && npm install own-thing --offline --registry={here} >&2; npm install react --offline >&2; find /tmp/own/_cacache -type f | sort > ../after")
+    lines.append(f"cd ../option && rm -r node_modules && export npm_config_cache=/tmp/own && npm cache add own-thing --registry={here} 2>/dev/null && find /tmp/own/_cacache -type f -print0 | sort -z | xargs -0 sha256sum > ../before")
+    lines.append(f"npm install own-thing --prefer-offline --registry={here} >&2 && npm install own-thing --offline --registry={here} >&2; npm install react --offline >&2; find /tmp/own/_cacache -type f -print0 | sort -z | xargs -0 sha256sum > ../after")
     done = case.good("node", "\n".join(lines), folder)
     need((folder / "before").read_text() == (folder / "after").read_text() != "", "SPT wrote into a cache of one's own")
     need(done.stdout == "0.0.7\n", f"npm view: {done.said}")
@@ -591,6 +595,13 @@ export default defineConfig({ testDir: "e2e", outputDir: "out/pictures", reporte
     sample = case.work / "sample"
     shutil.copytree(ROOT / "examples/browser-tests", sample)
     need("2 passed" in spt(case, sample)[1], "the sample without a server")
+    # Vite's page can be in another folder, which only its settings name.
+    folder = project("elsewhere", scripts={"build": "vite build"})
+    (folder / "web").mkdir()
+    for name in ("index.html", "main.js", "twice.js"):
+        shutil.move(folder / name, folder / "web" / name)
+    (folder / "vite.config.mjs").write_text('export default { root: "web" };\n')
+    need("6 passed" in spt(case, folder)[1], "a page that is built in another folder")
     # Leftovers in node_modules are no install, and the root of a workspace needs one. Its folder has a colon and a space.
     for name, more in {"left over": {"dependencies": {"react": "*"}}, "root: a, b": {"workspaces": ["packages/a"]}}.items():
         folder = project(name, **more)
