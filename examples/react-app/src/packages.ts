@@ -1,6 +1,13 @@
 // Every package that an app can import, so that "tsc" fails for one that has no types.
 // packages.test.tsx loads them all, and fails for a package that this list leaves out.
+import * as codemirrorLangCpp from "@codemirror/lang-cpp";
+import * as codemirrorLanguage from "@codemirror/language";
+import * as codemirrorMerge from "@codemirror/merge";
+import * as codemirrorSearch from "@codemirror/search";
+import * as codemirrorState from "@codemirror/state";
+import * as codemirrorView from "@codemirror/view";
 import * as hookformResolvers from "@hookform/resolvers";
+import * as lezerHighlight from "@lezer/highlight";
 import * as radixUiReactAlertDialog from "@radix-ui/react-alert-dialog";
 import * as radixUiReactCheckbox from "@radix-ui/react-checkbox";
 import * as radixUiReactContextMenu from "@radix-ui/react-context-menu";
@@ -20,12 +27,19 @@ import * as radixUiReactTooltip from "@radix-ui/react-tooltip";
 import * as tanstackReactQuery from "@tanstack/react-query";
 import * as tanstackReactTable from "@tanstack/react-table";
 import * as tanstackReactVirtual from "@tanstack/react-virtual";
+import * as tiptapExtensionList from "@tiptap/extension-list";
+import * as tiptapExtensionTable from "@tiptap/extension-table";
+import * as tiptapMarkdown from "@tiptap/markdown";
+import * as tiptapPm from "@tiptap/pm/state";
+import * as tiptapReact from "@tiptap/react";
+import * as tiptapStarterKit from "@tiptap/starter-kit";
 import * as xyflowReact from "@xyflow/react";
 import * as classVarianceAuthority from "class-variance-authority";
 import * as clsx from "clsx";
 import * as cmdk from "cmdk";
 import * as dagre from "dagre";
 import * as dateFns from "date-fns";
+import * as elkjs from "elkjs/lib/elk-api.js";
 import * as fileSaver from "file-saver";
 import * as lucideReact from "lucide-react";
 import * as msw from "msw";
@@ -51,7 +65,14 @@ import * as zod from "zod";
 import * as zustand from "zustand";
 
 export const packages = {
+  codemirrorLangCpp,
+  codemirrorLanguage,
+  codemirrorMerge,
+  codemirrorSearch,
+  codemirrorState,
+  codemirrorView,
   hookformResolvers,
+  lezerHighlight,
   radixUiReactAlertDialog,
   radixUiReactCheckbox,
   radixUiReactContextMenu,
@@ -71,12 +92,19 @@ export const packages = {
   tanstackReactQuery,
   tanstackReactTable,
   tanstackReactVirtual,
+  tiptapExtensionList,
+  tiptapExtensionTable,
+  tiptapMarkdown,
+  tiptapPm,
+  tiptapReact,
+  tiptapStarterKit,
   xyflowReact,
   classVarianceAuthority,
   clsx,
   cmdk,
   dagre,
   dateFns,
+  elkjs,
   fileSaver,
   lucideReact,
   msw,

@@ -777,7 +777,7 @@ def test_a_send_that_failed_in_the_campaign_too_is_said(world):
 
     def _refuse(server, line):
         if line == "HEAD":
-            server.conns[-1].sendall(b"NO\r\n")
+            server.conns[-1].sendall(b"NO\r\n", socket.MSG_MORE)  # it leaves together with the close
             server.conns[-1].shutdown(socket.SHUT_RDWR)
             return b""
         return None

@@ -23,10 +23,13 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 | A table that sorts, filters or has pages | `@tanstack/react-table` |
 | A list or table with thousands of rows | `@tanstack/react-virtual`, with `@tanstack/react-table` if it also sorts |
 | Bars, lines or areas of numbers | `recharts` |
-| Boxes and arrows, such as a call graph | `@xyflow/react`, with `dagre` to place the boxes |
+| Boxes and arrows, such as a call graph | `@xyflow/react`, with `elkjs` to place the boxes and lines, or `dagre` for a few boxes |
 | Text in Markdown, such as a report | `react-markdown` with `remark-gfm` |
 | JSON to look through | `react-json-view-lite` |
-| Source code in color | `prismjs` |
+| Source code to read and search, with a line marked | [CodeMirror](#code-and-notes) |
+| Two versions of a file side by side | `@codemirror/merge` |
+| A few lines of code in color | `prismjs` |
+| Text that a person edits and that stays Markdown | [Tiptap](#code-and-notes) |
 | CSV or YAML, in or out | `papaparse`, `yaml` |
 | A dialog, menu, tab or tooltip | The [Radix package](#dialogs-menus-and-controls) of that name |
 | Ctrl-K to find a command or a page | `cmdk`, and a key handler of your own that opens it |
@@ -58,6 +61,9 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 | `clsx` or `class-variance-authority` | There are one or two conditions | A component has named looks, such as a small, a large and a red button |
 | `msw` or `page.route` of `@playwright/test` | Unit tests, or the live page while you work, need the API | Only browser tests need it, as in [the sample](../../examples/react-app/app.browser.cjs) |
 | `prismjs` or `react-json-view-lite` | It is code, or a short piece of JSON | It is JSON with parts to open and close |
+| `elkjs` or `dagre` | Lines must not run through other boxes, boxes have groups, or a line ends at a field | The graph is small and simple. It loads a sixth of the code, and needs no worker |
+| CodeMirror or `prismjs` | The code is long, or the reader searches in it, or a line has to be marked | It is a short piece in a text |
+| Tiptap or `react-markdown` | A person changes the text | It is only shown |
 | `recharts` or `@xyflow/react` | You show amounts | You show what is connected to what |
 | `@tailwindcss/vite` or `@tailwindcss/postcss` | The app is built with Vite, as here | Another tool builds it, through PostCSS |
 | `vitest` or `@playwright/test` | You test a function or one component, in milliseconds | You test the built app as a user sees it, in Chromium and Firefox |
@@ -92,16 +98,59 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 
 | Package | Version | Use it for | Good to know |
 |---|---|---|---|
-| `@tanstack/react-table` | 9.3.3 | Sorting, filtering, grouping and paging rows, such as a list of findings | [Example](../../examples/react-app/src/Overview.tsx). It has no look of its own: you write the `<table>`. A few fixed rows need only that |
+| `@tanstack/react-table` | 9.3.3 | Sorting, filtering, grouping and paging rows, such as a list of findings | [Example](../../examples/react-app/src/Overview.tsx). It has no look of its own: you write the `<table>`. A few fixed rows need only that. [Keep the rows in `useMemo`](#rows-for-the-table-package) if you filter them yourself |
 | `@tanstack/react-virtual` | 3.15.4 | Drawing only the rows in view, such as a log with 50,000 lines | The browser's own search on the page finds only rows that are drawn |
 | `recharts` | 3.11.3 | Bar, line, area and pie charts, such as crashes for each day | [Example](../../examples/react-app/src/Overview.tsx). Each point is an SVG element, so thin out very long series first |
 | `@xyflow/react` | 13.1.0 | A graph to move and click, such as who calls which function | [Example](../../examples/react-app/src/Overview.tsx). It does not place the boxes |
 | `dagre` | 0.8.5 | Placing the boxes of a graph in layers, from top to bottom or left to right | [Example](../../examples/react-app/src/Overview.tsx). It only gives positions and draws nothing |
-| `react-markdown` | 10.1.0 | Showing Markdown, such as notes or an agent's report | It does not draw HTML in the text, so that is safe as it is |
+| `elkjs` | 0.12.2 | Placing boxes in groups, and lines that go around the other boxes and can end at a field | [Example](../../examples/evidence-app/src/layout.ts). Run it in a worker, or the page stands still. [Its license](frontend-evidence-pages.md#licenses) asks for something when you pass it on |
+| `react-markdown` | 10.1.0 | Showing Markdown, such as notes or an agent's report | It does not draw HTML in the text. It does load a picture from any address in it. For text from others, [leave pictures out](#markdown-from-others) |
 | `remark-gfm` | 4.0.1 | Tables, task lists and bare links in that Markdown | Without it, a table stays plain text |
-| `rehype-sanitize` | 6.0.0 | Removing unsafe HTML when another plugin lets HTML in | Not needed for `react-markdown` alone. The usual plugin that lets HTML in, `rehype-raw`, is not in the image |
+| `rehype-sanitize` | 6.0.0 | Removing unsafe HTML when another plugin lets HTML in | Not needed for `react-markdown` alone. It doesn't stop pictures. The usual plugin that lets HTML in, `rehype-raw`, is not in the image |
 | `react-json-view-lite` | 2.5.0 | JSON as a tree to open and close, such as an answer of an SPT server | Import `react-json-view-lite/dist/index.css` too |
 | `prismjs` | 1.30.0 | Coloring source code | Import each language, such as `prismjs/components/prism-c`. Some need another one first: C++ needs C before it. It is no editor |
+
+### Rows for the table package
+
+`@tanstack/react-table` takes a new list for new data. A list that you filter while the component draws is new each time. A table
+with pages then jumps back to page 1 as soon as somebody turns the page. With version 8, which the images of 1.0 have, the
+page hangs as soon as it opens, also without pages. The same goes for `map`, a sorted copy and `data ?? []`. A build doesn't
+show it, so test it in a browser. Keep the list in `useMemo`:
+
+```tsx
+const shown = useMemo(() => runs.filter((run) => run.job.includes(text)), [runs, text]);
+const table = useTable({ features, columns, data: shown });
+```
+
+### Markdown from others
+
+`react-markdown` draws no HTML and removes links that run code. It does draw pictures, and the browser fetches each from the
+address in the text. So a note or a model's answer can tell a stranger that somebody reads it, and send data along in the address.
+Leave pictures out:
+
+```tsx
+<Markdown remarkPlugins={[remarkGfm]} disallowedElements={["img"]}>{note}</Markdown>
+```
+
+## Code and notes
+
+[Evidence pages](frontend-evidence-pages.md) shows how the parts go together, and what each leaves out.
+
+| Package | Version | Use it for | Good to know |
+|---|---|---|---|
+| `@codemirror/view` | 6.44.5 | Showing code or text, also 10,000 lines | [Example](../../examples/evidence-app/src/CodeView.tsx). Under a strict policy it needs [a nonce](frontend-evidence-pages.md#a-strict-policy) |
+| `@codemirror/state` | 6.7.6 | The text and the settings of such a view | |
+| `@codemirror/language` | 6.13.1 | Colors and folding | |
+| `@codemirror/lang-cpp` | 6.0.3 | C and C++ | The image has no other language for CodeMirror |
+| `@lezer/highlight` | 1.2.5 | The names of what gets a color, such as a comment | |
+| `@codemirror/search` | 6.7.3 | Ctrl-F, also for lines that are not drawn | |
+| `@codemirror/merge` | 6.13.0 | Two versions side by side | [Example](../../examples/evidence-app/src/CompareView.tsx). Take its [`line-diff.ts`](../../examples/evidence-app/src/line-diff.ts) too: without it, a long file is marked almost whole |
+| `@tiptap/react` | 3.35.3 | An editor for text with headings, lists and tables | [Example](../../examples/evidence-app/src/NoteEditor.tsx). All `@tiptap` packages need the same version |
+| `@tiptap/starter-kit` | 3.35.3 | Its usual parts, such as bold, lists and links | Switch off `underline`, or `i++ and j++` is underlined |
+| `@tiptap/extension-table` | 3.35.3 | Tables in it | |
+| `@tiptap/extension-list` | 3.35.3 | Task boxes in it | |
+| `@tiptap/markdown` | 3.35.3 | Reading and writing Markdown | It loses pictures, footnotes and HTML without a word. [The example](../../examples/evidence-app/src/note-format.ts) refuses such a text |
+| `@tiptap/pm` | 3.35.3 | The parts that Tiptap is built on | The others need it. You rarely import it |
 
 ## Dialogs, menus and controls
 
@@ -181,6 +230,6 @@ Tailwind. The [sample app](../../examples/react-app/src/App.tsx) has a dialog.
 
 ## What it does not have
 
-The image has no code editor for the page, no date picker, no map, no translations and no ready-made look for the
+The image has no languages for CodeMirror but C and C++, no date picker, no map, no translations and no ready-made look for the
 controls. npm says `ENOTCACHED` for a package that is not there.
 [Add it on a machine with internet](frontend-packages.md#updating-the-cache).

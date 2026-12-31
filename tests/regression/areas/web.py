@@ -1,4 +1,4 @@
-"""The two frontend images: a React app is installed, checked, tested and built without a network, and then opened in both browsers."""
+"""The two frontend images: two React apps are installed, checked, tested and built without a network, and then opened in both browsers."""
 
 import re
 import shutil
@@ -11,41 +11,82 @@ STEPS = (("install", "npm ci --offline --ignore-scripts"), ("types", "npm run ty
 COLOR = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def web(kit):
+def app_from(kit, example):
+    """A copy of an example, and where its steps run."""
     app = kit.work / "app"
-    shutil.copytree(kit.input("examples/react-app"), app)
-    for name in ("package.json", "package-lock.json"):
-        shutil.copy(kit.input(f"examples/frontend-packages/{name}"), app)
-    node, browser = kit.image("frontend-node-toolchain"), kit.image("frontend-browser")
-    place = {"mounts": [(app, app)], "options": ["-w", app, *ROOM], "codes": None}
-    ended, said = {}, ""
+    shutil.copytree(kit.input(f"examples/{example}"), app)
+    return app, {"mounts": [(app, app)], "options": ["-w", app, *ROOM], "codes": None}
+
+
+def steps(kit, place):
+    ended = {}
     for step, command in STEPS:
-        done = job.run(node, "bash", "-c", command, **place)
-        ended[step], text = done["code"], COLOR.sub("", done["out"] + done["err"])
-        said += text
+        done = job.run(kit.image("frontend-node-toolchain"), "bash", "-c", command, **place)
+        ended[step] = done["code"]
         kit.measure(step, done)
         if step == "unit tests":
-            kit.fact("unit tests", re.findall(r"Tests +(.+)", text))
+            kit.fact("unit tests", re.findall(r"Tests +(.+)", COLOR.sub("", done["out"] + done["err"])))
     kit.fact("steps", ended)
     kit.score("steps", [sum(code == 0 for code in ended.values()), len(STEPS)])
-    built = {path.relative_to(app / "dist").as_posix(): job.digest(path.read_bytes().decode("latin-1")) for path in (app / "dist").rglob("*") if path.is_file()}
-    kit.lines("built files", {f"{name} {value}" for name, value in built.items()})
-    done = job.run(browser, "npx", "playwright", "test", "--reporter=list", **place)
+
+
+def browser_tests(kit, place, right, name="browser tests"):
+    """Which tests passed. `right` is how many there are in both browsers together. Each part needs its own name for the file with the lines."""
+    done = job.run(kit.image("frontend-browser"), "npx", "playwright", "test", "--reporter=list", **place)
     text = COLOR.sub("", done["out"])
     shown = {re.sub(r" \([\d.]+m?s\)$", "", line.strip()) for line in text.splitlines() if re.match(r" +(ok|✓|x|✘|-) ", line)}
     # The order of the tests depends on the machine, and so does their number at the front.
-    kit.lines("browser tests", {re.sub(r"^(\S+) +\d+ ", r"\1 ", line) for line in shown}, extra={"exit_code": done["code"]})
-    kit.score("browser tests", [int((re.search(r"(\d+) passed", text) or [0, 0])[1]), 4])
-    kit.measure("browser tests", done)
+    kit.lines(name, {re.sub(r"^(\S+) +\d+ ", r"\1 ", line) for line in shown}, extra={"exit_code": done["code"]})
+    kit.score(name, [int((re.search(r"(\d+) passed", text) or [0, 0])[1]), right])
+    kit.measure(name, done)
+
+
+def broken(kit, place, tests):
+    """The app was broken on purpose, so these tests must fail."""
+    built = job.run(kit.image("frontend-node-toolchain"), "bash", "-c", "npm run build", **place)
+    done = job.run(kit.image("frontend-browser"), "npx", "playwright", "test", "--reporter=list", "--grep", tests, **place)
+    return built["code"], {"exit_code": done["code"], "failed": (re.search(r"(\d+) failed", done["out"]) or [0, "0"])[1]}
+
+
+def web(kit):
+    app, place = app_from(kit, "react-app")
+    # The versions of 1.0, which every image keeps.
+    for name in ("package.json", "package-lock.json"):
+        shutil.copy(kit.input(f"examples/frontend-packages/{name}"), app)
+    steps(kit, place)
+    built = {path.relative_to(app / "dist").as_posix(): job.digest(path.read_bytes().decode("latin-1")) for path in (app / "dist").rglob("*") if path.is_file()}
+    kit.lines("built files", {f"{name} {value}" for name, value in built.items()})
+    browser_tests(kit, place, 4)
     # The tests must also notice an app whose styles are missing.
     config = app / "vite.config.mts"
     config.write_text(re.sub(r".*import tailwindcss.*\n", "", config.read_text()).replace(", tailwindcss()", ""))
-    job.run(node, "bash", "-c", "npm run build", **place)
-    done = job.run(browser, "npx", "playwright", "test", "--reporter=list", "--grep", "Tailwind", **place)
-    kit.fact("missing styles", {"exit_code": done["code"], "failed": (re.search(r"(\d+) failed", done["out"]) or [0, "0"])[1]})
-    check = job.run(browser, "node", "/check.cjs", mounts=[(app, app), (kit.input("examples/frontend-browser-smoke/check.cjs"), "/check.cjs:ro")],
+    kit.fact("missing styles", broken(kit, place, "Tailwind")[1])
+    check = job.run(kit.image("frontend-browser"), "node", "/check.cjs", mounts=[(app, app), (kit.input("examples/frontend-browser-smoke/check.cjs"), "/check.cjs:ro")],
                     options=["-w", app, *ROOM], codes=None)
     kit.lines("browsers", set(check["out"].splitlines()), extra={"exit_code": check["code"]})
 
 
-PARTS = {"web": web}
+def evidence(kit):
+    """A graph, C code, two versions of it, and a note. The tests of the app know each answer, and the numbers are those of its release."""
+    if not kit.has("2.1"):
+        return
+    requirements = {"steps": "2.1-4", "unit tests": "2.1-2", "evidence tests": "2.1-1 to 2.1-4", "lines not compared first": "2.1-2"}
+    kit.about.update({name: {"since": "2.1", "requirement": number} for name, number in requirements.items()})
+    app, place = app_from(kit, "evidence-app")
+    # The current versions of this image. It does not keep those of an earlier 2.x.
+    job.run(kit.image("frontend-node-toolchain"), "bash", "-c", "cp /opt/spt-frontend/package/package{,-lock}.json .", **{**place, "codes": (0,)})
+    steps(kit, place)
+    browser_tests(kit, place, 104, "evidence tests")
+    # The tests must also notice a comparison that marks more than the planted lines, as CodeMirror's own does in a long file.
+    source = app / "src/line-diff.ts"
+    text = source.read_text()
+    changed = text.replace("if (numbers.size > 0xd800) return", "return presentableDiff(a, b, { scanLimit: 500 });\n  if (numbers.size > 0xd800) return")
+    if changed == text:
+        raise job.Failed("line-diff.ts has no place to break")
+    source.write_text(changed)
+    code, ended = broken(kit, place, "marks exactly the planted lines")
+    kit.fact("lines not compared first", {"build": code, **ended})
+    kit.score("lines not compared first", [int(ended["failed"]), 2])
+
+
+PARTS = {"web": web, "web-evidence": evidence}

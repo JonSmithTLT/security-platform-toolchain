@@ -7,7 +7,7 @@ ARG BASE_IMAGE=registry.internal/security-platform/spt-tools-base:latest
 
 # The site's dnf repository files, given with --build-context site-repos=DIR. Empty by default: dnf then uses the
 # repository files of the base. They are mounted only while dnf runs, so they never become part of the image.
-# The build still installs Boofuzz and Scapy from PyPI.
+# The build still installs Boofuzz, Scapy and what they need from PyPI.
 FROM scratch AS site-repos
 
 # Application files, with modes normalized once.
@@ -27,9 +27,10 @@ USER root
 
 LABEL org.opencontainers.image.description="SPT Rocky Linux 8.10 QA protocol image (Boofuzz, Scapy)"
 
-# qa-protocol-rpms.txt lists what is really installed.
+# qa-protocol-rpms.txt lists what is really installed. requirements.txt pins each Python package, also the ones that boofuzz and scapy need.
 # Normalize the venv's modes in the same layer, keeping its scripts executable.
 RUN --mount=type=bind,from=site-repos,target=/run/site-repos --mount=type=tmpfs,target=/run/site-dnf \
+    --mount=type=bind,source=images/qa-protocol/requirements.txt,target=/run/requirements.txt \
     set -euo pipefail \
     && spt-packages install qa-protocol \
         socat \
@@ -38,8 +39,7 @@ RUN --mount=type=bind,from=site-repos,target=/run/site-repos --mount=type=tmpfs,
     && mkdir -p /opt/spt/examples/qa/protocol \
     && /usr/bin/python3.12 -m venv /opt/spt/venv \
     && /opt/spt/venv/bin/pip install --no-cache-dir --disable-pip-version-check \
-        boofuzz==0.4.2 \
-        scapy==2.8.0 \
+        --require-hashes --only-binary=:all: --no-deps -r /run/requirements.txt \
     && /opt/spt/venv/bin/pip check \
     && /opt/spt/venv/bin/pip freeze > /opt/spt/qa-protocol-pip.txt \
     && LC_ALL=C sort -o /opt/spt/qa-protocol-pip.txt /opt/spt/qa-protocol-pip.txt \

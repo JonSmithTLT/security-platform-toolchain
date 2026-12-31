@@ -13,9 +13,11 @@ The image has:
 - the libraries and fonts they need, and Node 22, from Rocky's packages
 - the installed RPMs in `/opt/spt/frontend-browser-rpms.txt`
 - the user `spt` (1001:1001). Another numeric `--user` works too.
+- Playwright's runner, Vite and Vitest in `/node_modules`, and the same npm
+  lockfiles as the build image in `/opt/spt-frontend/package`
 
-It does not have the Playwright package. Your project brings that, in the
-same version. It has no WebKit, which needs a newer glibc than Rocky 8 has.
+If your project has its own Playwright, that one runs. It must be the same
+version. The image has no WebKit, which needs a newer glibc than Rocky 8 has.
 
 ## Build
 
@@ -35,14 +37,14 @@ or [move the build image and this one by hand](../../docs/tasks/frontend-build.m
 
 ## Use
 
-Mount a folder that holds your test and its `node_modules`:
+Run it in the folder of your project, which needs no install:
 
 ```bash
-docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$PWD:/workspace:ro,Z" registry.internal/security-platform/spt-frontend-browser:latest node check-ui.js
+docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD:$PWD" -w "$PWD" registry.internal/security-platform/spt-frontend-browser:latest playwright test
 ```
 
-If a test runner writes reports, mount a writable folder for them.
+[More on browser tests](../../docs/tasks/frontend-images.md).
 
 ## Where the browsers come from
 
@@ -52,8 +54,11 @@ browser files with `BROWSERS_SHA256`.
 
 Firefox needs a newer `libstdc++` than Rocky's. The recipe takes `libstdc++`
 and `libgcc` from conda-forge, pinned by SHA-256, and puts them in Firefox's
-own folder. A small `firefox` script there sets the library path and starts
-`firefox-bin`. `spt-libs/SOURCES` there names the two packages, because the RPM
+own folder. Each browser starts through a small script,
+`common/frontend/browser.sh`, and its files are in `files/` beside it. For
+Firefox the script sets the library path. If somebody mounts or copies the
+browsers into another image, it says that the libraries are missing there.
+`spt-libs/SOURCES` there names the two packages, because the RPM
 list does not. Chromium and Node use Rocky's library.
 
 One optional Firefox library, `libonnxruntime.so`, needs a newer glibc and does

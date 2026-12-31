@@ -2,6 +2,14 @@
 
 **Bottom line:** the main point of each version, newest first. The title of a version links to all that changed in it.
 
+## [2.1.1-rc.1](docs/releases/v2.1.1-rc.1.md)
+
+**One command tests a web project in Chromium and Firefox, without an install and without internet.** The frontend image also
+has packages for graphs, C code and notes, and `npm install NAME` works offline. It holds 2.1 and 2.1.1.
+
+**You need to:** run [one command to upgrade](docs/tasks/testing-pack.md#move-to-a-newer-pack). If a script or an
+image of yours builds on the frontend image, [read two points](docs/releases/v2.1.1-rc.1.md#what-you-need-to-do).
+
 ## [2.0.0-rc.1](docs/releases/v2.0.0-rc.1.md)
 
 **Everything in SPT answers in one form, so one program can read it all.** Fuzzing names the bugs behind its AFL++ crashes,

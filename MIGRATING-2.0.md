@@ -142,8 +142,18 @@ What a caller must do:
 **An app from 1.0 installs and builds as before.** The image `frontend-node-toolchain` has the package versions of 1.0 and the
 new ones, and your `package-lock.json` decides. When you want the new ones,
 [take the new lockfile](docs/tasks/frontend-develop.md#move-an-app-to-newer-packages). If a script copies
-`/opt/spt-frontend/package/package-lock.json` out of the image, it gets the new ones right away. Let it copy
-`package-lock-1.0.json` until the app has moved.
+`/opt/spt-frontend/package/package-lock.json` out of the image, it gets the new ones right away. Until the app has moved,
+let it copy `package-lock-1.0.json`, and `package-1.0.json` as its `package.json`. The image has that second file since 2.1.
+With 2.0 the script could copy `package.json`, which now names packages that 1.0 did not have.
+
+**Since 2.1.1, Vite, Vitest and the Playwright runner are in the images.** Both images have them in `/node_modules`, for a project
+that has none of its own. Until 2.1, each project brought its own runner, `@playwright/test`. Such a project works as before,
+because its own version goes first. `npm install NAME` works without internet now, for the packages of the image.
+The build image `frontend-node-toolchain` still has no browsers. It says so when a test opens a page there, and names the command for
+the right image. For that it sets `PLAYWRIGHT_BROWSERS_PATH`. If you build an image of your own on it, with browsers and their
+libraries, set that variable to your browsers. `playwright install` there needs it too, set to a folder that you can write to.
+Started without a command, an image still prints the version of Node, and now says on stderr what else it has.
+[What is where](docs/tasks/frontend-images.md#what-is-where).
 
 | Package | 1.0 | 2.0 | Change in your app |
 |---|---|---|---|

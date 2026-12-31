@@ -5,7 +5,7 @@
 | Check | What makes it fail |
 |---|---|
 | Gitleaks | A match in the history reachable from the checked-out commit or in the working tree, a shallow checkout, a scanner failure, or a control that fails to detect a second synthetic match. |
-| Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, ShellCheck or Hadolint errors, or selected Ruff correctness checks. ShellCheck warnings and Ruff defaults also apply to the CI scripts. Also a file job component whose files changed under [the same version](#versions-of-the-file-job-components). |
+| Source analysis | Invalid Actions workflows, medium or higher findings from offline zizmor, a Bash parse error, Hadolint errors, or a new finding in [the Python and shell code](#python-and-shell-code). Also a file job component whose files changed under [the same version](#versions-of-the-file-job-components). |
 | Hidden text | A bidi control, a zero-width, invisible or tag character, or a control character other than tab, LF or a line-ending CR in a tracked file or file name, in a commit message of the pull request (or, on a push, of the pushed commits), or in the pull request title and description as they were when the run started. In messages and PR text, U+200B directly after `@` is allowed. Also a tracked file that is not UTF-8, unless its `text` attribute is unset. Every step runs, so one run reports every problem. See [hidden text](architecture/repository.md#hidden-text). |
 | Repository contracts | A proposed dependency change fails [dependency review](dependencies.md#how-the-ci-comparison-works), the image list and Dockerfiles disagree, a JSON Schema is invalid, a frontend lockfile disagrees with its manifest, a page breaks the [documentation standard](contributing/documentation.md#what-is-checked), or a report or normalizer fixture fails. Runs all tests that need no image, on three machines, with [several files at once](#reproduce-locally) on each. |
 | SPT CI gate | Any of the jobs above failed, was skipped or was cancelled. Use this stable check name when configuring a branch rule after a successful trial. |
@@ -274,6 +274,12 @@ tests loads every package that an app can import, so a package without types fai
 filter a table, compare the bars of a chart, and drag a node of a graph. A small app with the lockfile of SPT 1.0 must
 still build. The first app is then built without the Tailwind plugin, and the browser tests must notice.
 
+Last come the [evidence pages](../examples/evidence-app/). Their browser tests know each answer before. They read from what
+the browser drew that no line of a graph goes through a foreign box or behind a group, that a comparison of 10,000 lines
+marks exactly the planted ones, and that a note keeps its meaning, also with typed text. They click while a graph is laid out, and the same
+layout inside the page must fail that check. The pages run under a strict policy, and a server at another address counts
+what arrives there: nothing may.
+
 To repeat, select **Actions → Frontend qualification → Run workflow**.
 The CI helper needs `RUNNER_TEMP` shared between its `send` and `receive`
 steps and a fresh `spt-frontend-receiver` Docker context. For your own
@@ -382,10 +388,10 @@ This is the build itself. [Plan and check a release](#plan-and-check-a-release) 
 
 1. Write its entry in [the changelog](../CHANGELOG.md) and its notes in `docs/releases/vVERSION.md`, as
    [the standard](contributing/documentation.md#when-a-version-is-released) says, and merge them. In
-   [the latest ones](releases/v2.0.0-rc.1.md), the first block of commands checks and unpacks the
+   [the latest ones](releases/v2.1.1-rc.1.md), the first block of commands checks and unpacks the
    files, because the check below runs it.
 2. Run all [qualification workflows](#nightly-qualification) on `main`. They must be green.
-3. Run the Testing pack workflow on `main` with `version`, such as `2.0.0-rc.1`. It
+3. Run the Testing pack workflow on `main` with `version`, such as `2.1.1-rc.1`. It
    packs without the vulnerability data and makes each archive of the pack a file of its own, below
    GitHub's limit of 2 GiB, with `scripts/release_files.py`, and adds `spt-init.sh`, which people can
    run next to the files in place of the commands of the notes. Then it unpacks and installs those files, as
@@ -459,11 +465,15 @@ It takes about two minutes and finds most of what would otherwise turn a check r
 
 The rest of this section runs each check by itself.
 
-Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools into a temporary directory and verify each archive before use. The first two commands work independently of Python.
+Use a full clone and run the following from its root on Linux x86-64. The scripts use Bash, Git, curl, GNU tar with gzip and xz support, and sha256sum. They download pinned command-line tools, keep them in `~/.cache/spt-checks` and verify each one at every use. The first two commands need Python 3.11 or newer, and the third needs none.
+
+The first command checks [the Python and shell code](#python-and-shell-code) and takes about ten seconds, so it also suits the time while you work.
+`analyze` does the same and then checks the workflows and Dockerfiles.
 
 ```bash
-bash .github/ci/check.sh secrets
+bash .github/ci/check.sh code
 bash .github/ci/check.sh analyze
+bash .github/ci/check.sh secrets
 ```
 
 The hidden-text check needs Python 3 and no downloads. Check the tracked files, then your branch's commit messages:
@@ -488,6 +498,46 @@ CPUs. `--part 1/3` takes a third of the files, as the workflow does. The files a
 entry anywhere. A test must not depend on another file having run, or on a fixed port or name in `/tmp`.
 
 To investigate a failure, rerun the affected command privately. The hosted workflow withholds raw Gitleaks and zizmor output. Keep sensitive details out of PR comments, logs and artifacts.
+
+## Python and shell code
+
+[check_code.py](../.github/ci/check_code.py) runs four tools at the same time. They look for mistakes, not for style:
+
+| Tool | What it finds | Its rules |
+|---|---|---|
+| Ruff | Names that do not exist, code that does something else than it looks like, dropped errors, what blocks a server | [ruff.toml](../ruff.toml) |
+| ty | A call with a missing or unknown argument, a method that does not exist, a name that only one branch sets, a missing `return` | [ty.toml](../ty.toml) |
+| Pyrefly | A wrong number of names in an assignment, such as `one, two = three_things` | One rule, in the script |
+| ShellCheck | Everything from the level "warning" up | In the script |
+
+What the tools found when they were added is in [known-findings.txt](../.github/ci/known-findings.txt). It does not fail, and most of
+it is no mistake. A new finding fails:
+
+- If it is a mistake, repair it.
+- If it is none, say so at its line, with the rule and the reason. The check prints the form for each tool.
+- Do not add it to the list. A finding that is gone leaves the list when you run the check and nothing is new.
+  Commit that with your change.
+- If you rename a file, change its name in the list too.
+
+If a tool does not find a mistake that is planted for it, the check fails too, with exit status 2.
+
+The type checkers were chosen by a trial. We planted 302 mistakes of eight kinds in SPT's own code and counted how many each tool found,
+and how much it says about the code as it is. A check that often reports good code is one that people stop reading.
+
+| Tools | Planted mistakes found | Findings in the code as it was |
+|---|---|---|
+| Ruff, ty and one rule of Pyrefly, as set here | 259 | 147 |
+| Ruff and ty, as set here | 236 | 147 |
+| Pyrefly with its rules for these mistakes | 262 | 306 |
+| Pyright with its rules for these mistakes | 258 | 313 |
+| mypy with its own rules | 81 | 476 |
+| Ruff with all its rules for bugs | 49 | not counted |
+
+The rule of Pyrefly found all 23 wrong numbers of names, of which Ruff and ty found none, and says nothing about the code as it was. All of them miss
+most functions that forget to return a value.
+
+These were tried too, and are left out because they found no mistake that the others miss: Pylint, Vulture, Bandit, PMD for the Java
+code, and more warnings of GCC with its analyzer for the C code. CodeQL checks the Python, Java and C code separately.
 
 ## Versions of the file job components
 
@@ -514,7 +564,7 @@ old number in every line of those pages.
 - The [search image tests](../tests/test_search_image.py) run the wheel check of its recipe against changed, missing and extra files. The [wheel tests](../tests/test_fetch_wheelhouse.py) run the fetch with a stand-in for pip. [Image qualification](#image-qualification) does the actual offline install.
 - Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
 - The [retired image check](../tests/test_retired_images.py) fails when a tracked file names a removed image as something to build or run. When you retire an image, add its name to that test.
-- For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
+- For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. A new version of Ruff, ty, Pyrefly or ShellCheck can find more in code that did not change. Judge each such finding like a new one. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
 - The [Gitleaks policy](../.github/ci/gitleaks.toml) extends the default rules. Its narrow exception identifies one synthetic control by rule, path and exact contents. Recheck the negative control if the sample or scanner changes. File-wide exceptions would mask unrelated matches.
 - The normalizer runner checks expected fields and SARIF counts for each fixture. The contract check requires all four original fixtures and one pass per fixture directory. The report check exercises all three statuses and rejects an empty job ID.
 - The nightly contract requires one daily `cron` under `schedule:` in each qualification workflow, with its own start time, at least 10 minutes from the others, with a minute other than 0, and a matching row in the [nightly table](#nightly-qualification). Change both together.

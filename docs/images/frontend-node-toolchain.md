@@ -1,7 +1,7 @@
 # frontend-node-toolchain
 
 **Bottom line:** builds and tests a React web app without internet. It has Node
-22, npm and about 700 packages ready to install, so `npm ci` works on a machine
+22, npm and about 750 packages ready to install, so `npm ci` works on a machine
 that can't reach the npm registry.
 
 | | |
@@ -75,10 +75,12 @@ docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
 
 ## Use it on your own work
 
+**In a project that you have,** `vite`, `vitest` and `npm install NAME` work at once.
+[What is where in the images](../tasks/frontend-images.md) lists the rest, and tests the project in both browsers with one command.
+
 **Without internet, your app can use only the packages and versions in the
-image.** npm finds them through the lockfile, so start your app from the two
-files that came with it. [Which package to use for what](../tasks/frontend-choose-packages.md)
-lists them all. In the repository folder:
+image.** [Which package to use for what](../tasks/frontend-choose-packages.md)
+lists them all. For a new app with all of them, start from the two files that came with it. In the repository folder:
 
 ```bash
 mkdir -p MY_APP
@@ -88,6 +90,9 @@ cp requirements/frontend/package.json requirements/frontend/package-lock.json MY
 For an app with TypeScript, Tailwind, Radix, forms, unit tests and tests in both
 browsers, copy `examples/react-app/` too. Its `vite.config.mts` shows the two plugins
 that React and Tailwind need, and its `playwright.config.cjs` tests the built app.
+
+For a graph, C code or an editor for notes, start from the
+[evidence pages](../tasks/frontend-evidence-pages.md).
 
 **To develop,** with a page that changes as you save, follow [work on a web app every day](../tasks/frontend-develop.md).
 
@@ -99,7 +104,7 @@ place of its last line, and then `npm ci` again:
     npm uninstall --package-lock-only --offline PACKAGE
 ```
 
-To add a package, [update the lockfile and the image](../tasks/frontend-packages.md#updating-the-cache)
+To add a package that the image has, run `npm install --ignore-scripts NAME` there. For another one, [update the lockfile and the image](../tasks/frontend-packages.md#updating-the-cache)
 on a machine with internet, and transfer the new image.
 
 ## Read the result
@@ -114,27 +119,25 @@ before. Your files, `node_modules` included, belong to you.
 
 | You see | Why | Do this |
 |---|---|---|
-| `npm error code ENOTCACHED` | The package, or that version of it, isn't in the image. npm names it | Use a version of the image: [move the app](../tasks/frontend-develop.md#move-an-app-to-newer-packages), or update the image |
-| The same, for a package that is in the image, such as `react` | There is no `package-lock.json`, so npm asks the internet which versions exist | Start from the lockfile that comes with the image |
-| `can only install with an existing package-lock.json` | The same, with `npm ci` | The same |
+| `This image does not have NAME` | The package, or that version of it, isn't in the image, and no npm registry answers | Take one that `spt-frontend-version --packages` lists, or update the image |
+| `npm error code ENOTCACHED` | The same, with `npm ci`: your lockfile names it | Use a version of the image: [move the app](../tasks/frontend-develop.md#move-an-app-to-newer-packages), or update the image |
+| `can only install with an existing package-lock.json` | `npm ci` needs a lockfile | Run `npm install --ignore-scripts` once, which writes one |
 | `Log files were not written` | npm wants to write its log into the image | Nothing. The real error is above it |
 | `EACCES` or `permission denied` in your folder | It belongs to root after an older run | Remove `node_modules` as root once, and keep `--user` |
 | `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 
 ## Limits
 
-- `npm install NAME` can't add a package without internet. It waits for a minute or
-  more before it says so.
 - `--ignore-scripts` skips the install scripts of packages. All that the sample
   uses works without them. A package that needs its script may not.
 - It has no `git`, Python or C compiler, so npm can't compile a native package.
-- It has no `pnpm` command. Not tested: an internal npm registry instead of the
-  packages in the image.
+- It has no `pnpm` command.
 
 ## More
 
 - [Work on a web app every day](../tasks/frontend-develop.md), and move it to newer packages
 - [Which package to use for what](../tasks/frontend-choose-packages.md), with versions and examples
+- [Show a graph, C code and notes](../tasks/frontend-evidence-pages.md)
 - [How to update the packages](../tasks/frontend-packages.md)
 - [Move and check it as a verified delivery](../tasks/frontend-build.md)
 - [Test the app in a browser](frontend-browser.md)

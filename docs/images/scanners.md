@@ -120,32 +120,33 @@ In CI, never treat 20 or 30 as clean. Known files go in a
 | File | What it has |
 |---|---|
 | `job-report.json` | The outcome and the counts |
-| `logs/` | What was printed, with the place of each secret |
+| `logs/` | The output, with each secret's place |
 | `results/` | The full report of the tool |
 | `sbom/` | The package list, from `run-sbom` |
 | `results/CHECK/not-scanned.jsonl` | What was not scanned |
 
-`run-image-scanner` gives 10 for almost every image, because it also counts
+`run-image-scanner` gives 10 for almost every image: it also counts
 vulnerabilities without a fix. Look at `fixable` in the job report first.
 
 ## When it goes wrong
 
 | You see | Why | Do this |
 |---|---|---|
-| `Name the check to run after the image` | The command is missing | Put `run-secrets` or another command last |
-| `nothing is mounted at /workspace` | The first `-v` is missing | Add `-v "$PWD:/workspace:ro"` |
-| `Cannot write to ARTIFACTS_DIR` | Docker made the result folder, so it belongs to root | Remove it, run `mkdir -p` yourself and scan again |
-| `no OSV database at /osv-db` | The OSV data isn't mounted | [Get it](#get-it) and add its `-v` line |
-| `the vulnerability database is missing` | The Grype data isn't imported or mounted | The same |
+| `Name the check to run after the image` | No command | Put one last, such as `run-secrets` |
+| `nothing is mounted at /workspace` | No first `-v` | Add `-v "$PWD:/workspace:ro"` |
+| `Cannot write to ARTIFACTS_DIR` | Docker made the result folder as root | Remove it, run `mkdir -p` and scan again |
+| `no OSV database at /osv-db` | The OSV data isn't mounted | [Get it](#get-it), add its `-v` |
+| `the vulnerability database is missing` | The Grype data isn't mounted | The same |
 | `more than 90 days ago, which is over the limit` | The Grype data is old | [Fetch a new one](../tasks/vulnerability-check.md#the-monthly-routine) |
 | `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
+| `failed to index layer` | Docker 29 compressed only some layers | Write `oci-archive:` for `docker-archive:` |
 
 ## Limits
 
-- A library that you compiled into your own program is invisible to these
-  checks. [Keep a list by hand](../tasks/package-list.md#keep-a-list-of-the-static-libraries).
-- `run-osv-scanner` needs a lockfile. C and C++ projects seldom have one, and
-  then it exits 20.
+- These checks miss a library that is compiled into your own program.
+  [Keep a list by hand](../tasks/package-list.md#keep-a-list-of-the-static-libraries).
+- `run-osv-scanner` needs a lockfile. C and C++ projects seldom have one:
+  exit code 20.
 - The results are only as new as the data.
 - The secret scan finds known patterns, not every secret. It misses passwords that
   are easy to guess, and those in an address such as `postgres://user:password@host`,

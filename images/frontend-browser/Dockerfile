@@ -1,7 +1,7 @@
 # images/frontend-browser/Dockerfile
 # Chromium and Firefox for Playwright, on Rocky Linux 8.10, for offline checks of a built UI.
-# The browsers match the Playwright version in requirements/frontend/package-lock.json. The Playwright package itself
-# is not in the image: the project under test brings it, in the same version.
+# The browsers match the Playwright version in requirements/frontend/package-lock.json. Its runner is in the image too, for
+# a project that brings none, and so is Vite, which serves the built page.
 
 # Playwright publishes no build for Rocky Linux 8. Its Ubuntu 22.04 Chromium runs with Rocky's libraries. Its Firefox
 # also needs a newer libstdc++, which is added below for Firefox only. Its WebKit needs a newer glibc, so it is absent.
@@ -81,8 +81,9 @@ RUN npm ci --ignore-scripts --no-audit --no-fund \
         exit 1; \
     fi
 
-# Firefox starts through a small script that points it at the libraries. Its own processes inherit that. Chromium and
-# Node keep Rocky's libstdc++.
+# Each browser starts through browser.sh, which says it where the libraries are missing. It points Firefox at the libraries
+# from conda-forge. Chromium and Node keep Rocky's libstdc++.
+COPY --chmod=0755 common/frontend/browser.sh /tmp/browser.sh
 RUN mkdir /tmp/libs \
     && cd /tmp/libs \
     && for name in "$LIBSTDCXX" "$LIBGCC"; do \
@@ -93,18 +94,21 @@ RUN mkdir /tmp/libs \
         unzip -q "$name.conda" "pkg-$name.tar.zst" && zstd -q -d "pkg-$name.tar.zst" \
         && tar -xf "pkg-$name.tar" || exit 1; \
     done \
+    && for browser in /ms-playwright/chromium-*/*/chrome /ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell \
+        /ms-playwright/firefox-*/firefox/firefox; do \
+        test -x "$browser" && mv "${browser%/*}" /ms-playwright/files && mkdir "${browser%/*}" \
+        && mv /ms-playwright/files "${browser%/*}/files" && cp /tmp/browser.sh "$browser" || exit 1; \
+    done \
     && set -- /ms-playwright/firefox-*/firefox \
-    && test -x "$1/firefox" && test -x "$1/firefox-bin" \
+    && test -x "$1/files/firefox-bin" && test -e "$1/files/libxul.so" \
     && mkdir "$1/spt-libs" \
     && cp -L lib/libgcc_s.so.1 lib/libstdc++.so.6 "$1/spt-libs/" \
     && printf '%s\n' "$LIBSTDCXX.conda $LIBSTDCXX_SHA256" "$LIBGCC.conda $LIBGCC_SHA256" > "$1/spt-libs/SOURCES" \
-    && rm "$1/firefox" \
-    && printf '%s\n' '#!/bin/sh' 'here=$(dirname "$(readlink -f "$0")")' \
-        'LD_LIBRARY_PATH=$here/spt-libs exec "$here/firefox-bin" "$@"' > "$1/firefox" \
-    && chmod 0755 "$1/firefox" \
     && chmod -R a+rX /ms-playwright
 
 COPY --chmod=0644 images/frontend-browser/check.cjs ./
+COPY common/frontend/ /programs/
+RUN node /programs/pick-tools.cjs package-lock.json /runner/node_modules /tools
 
 FROM runtime
 
@@ -114,6 +118,17 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu22.04-x64
 
 COPY --from=browsers /ms-playwright/ /ms-playwright/
+COPY --from=browsers /tools/ /node_modules/
+COPY --chmod=0755 common/frontend/ /opt/spt-frontend/programs/
+COPY --chmod=0644 requirements/frontend/package-lock.json requirements/frontend/package-lock-1.0.json /opt/spt-frontend/package/
+ARG SPT_VERSION=unknown
+RUN --network=none cd /opt/spt-frontend \
+    && for name in vite vitest playwright; do ln -s /opt/spt-frontend/programs/launch.sh "/usr/local/bin/$name"; done \
+    && ln -s /opt/spt-frontend/programs/npm.cjs /usr/local/bin/npm \
+    && ln -s /opt/spt-frontend/programs/version.cjs /usr/local/bin/spt-frontend-version \
+    && node programs/npm-lists.cjs lists.json package/package-lock.json package/package-lock-1.0.json \
+    && spt-frontend-version --write frontend-browser "$SPT_VERSION" \
+    && chmod -R a+rX,go-w /node_modules /opt/spt-frontend
 
 USER spt
 
@@ -123,4 +138,4 @@ RUN --network=none --mount=type=bind,from=browsers,source=/runner,target=/runner
 
 WORKDIR /workspace
 
-CMD ["node", "--version"]
+CMD ["/opt/spt-frontend/programs/start.sh"]

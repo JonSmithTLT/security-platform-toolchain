@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/frontend-qualification.yml
+      - .github/ci/check-evidence-app.sh
       - .github/ci/check-react-app.sh
       - .github/ci/qualify-frontend.sh
       - .gitattributes
@@ -18,12 +19,15 @@ on:
       - docs/images/frontend-browser.md
       - docs/images/frontend-node-toolchain.md
       - docs/tasks/frontend-build.md
+      - docs/tasks/frontend-images.md
       - examples/browser-tests/**
+      - examples/evidence-app/**
       - examples/frontend-build/**
       - examples/react-app/**
       - images/frontend-browser/**
       - images/frontend-node-toolchain/Dockerfile
       - images/tools-base/**
+      - common/frontend/**
       - common/spt-packages.sh
       - common/entrypoint.sh
       - common/logging.sh
@@ -31,10 +35,13 @@ on:
       - common/emit-artifact-manifest.py
       - schemas/**
       - requirements/frontend/**
+      - scripts/browser_tests.py
       - scripts/check_docs.py
       - tests/one_reader.py
       - scripts/image_config_id.py
+      - scripts/spt
       - tests/containers/qualify_frontend.py
+      - tests/containers/qualify_frontend_tools.py
       - tests/test_frontend_receiver.cjs
       - tests/test_frontend_receiver.py
       - tests/test_image_config_id.py
@@ -49,7 +56,7 @@ jobs:
   offline:
     name: Offline frontend build and Chromium
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
     steps:

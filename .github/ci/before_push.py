@@ -125,6 +125,9 @@ def main():
                 print(f"\nFAILED: {name}\n{said.strip()}\n", flush=True)
             elif name in checks:
                 print(f"ok       {name}", flush=True)
+                for line in said.splitlines():
+                    if "known-findings.txt" in line:  # The check changed the list, which has to go with the push.
+                        print(f"         {line}", flush=True)
     print(f"\n{len(near) + len(others) - len(late)} of {len(near) + len(others)} test files ran.")
     if late:
         print(f"Left to GitHub: {', '.join(sorted(late))}")

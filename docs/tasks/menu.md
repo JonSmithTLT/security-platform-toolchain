@@ -34,6 +34,8 @@ A script or a pipe never gets the menu: there, `spt` without anything after it a
 
 A job opens its guide, with commands that have your folders filled in.
 
+In the folder of a web project there is one line more: it [runs the browser tests](frontend-images.md) of that project.
+
 ## Repair SPT
 
 Choose `Is everything OK?`. It looks at Docker, your folder for results, the images, the
