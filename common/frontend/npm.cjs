@@ -39,7 +39,8 @@ function answers(registries) {
   const { stdout } = spawnSync(process.execPath, [__filename, ...process.argv.slice(2)], {
     env: { ...process.env, [ASK]: JSON.stringify(registries) }, stdio: ["ignore", "pipe", "ignore"], timeout: LIMIT + 700, killSignal: "SIGKILL", encoding: "utf8",
   });
-  return stdout === "yes";
+  // A busy machine can stop the child before its own limit. What it reached by then counts.
+  return /(yes|reached)$/.test(stdout);
 }
 
 async function ask(registries) {
@@ -50,11 +51,15 @@ async function ask(registries) {
     process.kill(process.pid, "SIGKILL");
   };
   let reached = false;
+  const proxied = () => {
+    reached = true;
+    fs.writeSync(1, "reached");
+  };
   const requests = registries.map((registry) => {
     const proxy = getProxy(new URL(registry), options);
     const at = new URL(proxy ?? registry);
     const port = at.port || { "http:": 80, "https:": 443 }[at.protocol] || 1080;
-    net.connect(port, at.hostname).on("connect", () => (proxy ? (reached = true) : say("yes"))).on("error", () => {});
+    net.connect(port, at.hostname).on("connect", () => (proxy ? proxied() : say("yes"))).on("error", () => {});
     // A proxy can be there and the registry behind it not, so npm's own request says it.
     return from("npm-registry-fetch")("/-/ping", { ...options, registry, offline: false, preferOffline: false, cache: null, fetchRetries: 0, retry: { retries: 0 } })
       .then(() => say("yes"), (error) => AWAY.test(error.code ?? "") || say("yes"));

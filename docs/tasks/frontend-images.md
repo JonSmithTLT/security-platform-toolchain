@@ -153,4 +153,5 @@ project names, npm asks that one, as it does everywhere.
 | `Cannot navigate to invalid URL` | The test opens `/`, and no settings name an address | Add the [settings](#in-ci-without-spts-command) |
 | `No tests found` | No file fits `testDir` and `testMatch` | Name the tests as [above](#one-command), or say in your settings where they are |
 | `ERR_CONNECTION_REFUSED` with an address | Nothing answers there. In a container, `localhost` is the container itself | Use `--address`, or `--network host` |
+| `EACCES` in `node_modules/.vite-temp` | `--user` is missing, so the image runs as its own user | Add `--user "$(id -u):$(id -g)"` |
 | `npm can't write into /tmp` | The container is read-only | Add `--tmpfs /tmp` |

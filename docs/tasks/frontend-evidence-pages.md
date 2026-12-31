@@ -140,6 +140,8 @@ value that is new in each answer:
    the policy with every file, because a worker follows the one that came with its own file.
 3. `nonce.ts` reads it, and `code.ts` and `NoteEditor.tsx` hand it on.
 
+`zod` tries `eval` once, and Firefox logs that the policy refused it. `z.config({ jitless: true })` before its first use stops that.
+
 Without a policy nothing changes, and the nonce is ignored.
 
 **If your server only hands out files**, it can't make a new value. Then:

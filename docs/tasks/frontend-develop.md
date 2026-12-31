@@ -17,7 +17,7 @@ app=$PWD
 node=registry.internal/security-platform/spt-frontend-node-toolchain:latest
 browser=registry.internal/security-platform/spt-frontend-browser:latest
 web() {
-    docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$app:$app" -w "$app" "$@"
+    docker run --rm -i$([ -t 0 ] && echo t) --init --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$app:$app" -w "$app" "$@"
 }
 ```
 
@@ -65,6 +65,18 @@ If `dist/` or `node_modules/` belongs to root, an earlier run had no `--user`. G
 ```bash
 sudo chown -R "$(id -u):$(id -g)" dist node_modules
 ```
+
+## Bring an app from elsewhere
+
+An app that was made with other versions stops at its old settings after it has SPT's packages. These are the usual places:
+
+| You see | Change |
+|---|---|
+| `trying to use tailwindcss directly as a PostCSS plugin` | It was made for Tailwind 3. Remove `postcss.config` and `tailwind.config`, add `tailwindcss()` of `@tailwindcss/vite` to the plugins in [the Vite settings](../../examples/react-app/vite.config.mts), and put `@import "tailwindcss";` in place of the three `@tailwind` lines. Own colors go into the CSS: `@theme { --color-brand: #36a; }` |
+| `Playwright Test did not expect test() to be called here` | Vitest took the browser tests. Name the unit tests in the Vite settings: `test: { include: ["src/**/*.test.{ts,tsx}"] }` |
+| `Chromium distribution 'chrome' is not found` | Remove `channel: "chrome"` from the Playwright settings. The image has Chromium |
+| `Executable doesn't exist at /ms-playwright/webkit-...` | Remove the project `webkit`. The image has no WebKit |
+| `apt-get: command not found` | Remove `playwright install` from your scripts. The browsers are in the image |
 
 ## Move an app to newer packages
 

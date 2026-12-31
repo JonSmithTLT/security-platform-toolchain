@@ -584,6 +584,9 @@ def a_registry_that_answers(case):
         if way == "folder":
             (folder / way / "packages/a/package.json").write_text('{"name": "a", "version": "1.0.0", "dependencies": {"@own/thing": "0.0.7"}}')
         lines.append(f"(cd {way}; {before} npm {told}) > {way}.log 2>&1")
+    # On a busy machine SPT's question to a slow registry behind a proxy is stopped before it ends. Here it always is.
+    lines.append("sed 's/LIMIT + 700/LIMIT - 400/' /opt/spt-frontend/programs/npm.cjs > early.cjs && ! cmp -s early.cjs /opt/spt-frontend/programs/npm.cjs"
+                 " && cd proxy && rm -r node_modules package-lock.json && node ../early.cjs install own-thing > ../proxy.log 2>&1; cd ..")
     lines.append("cd npmrc && npm view vite version")
     # A cache of one's own is used as npm does it, and nothing is put there.
     lines.append(f"cd ../option && rm -r node_modules && export npm_config_cache=/tmp/own && npm cache add own-thing --registry={here} 2>/dev/null && find /tmp/own/_cacache -type f -print0 | sort -z | xargs -0 sha256sum > ../before")

@@ -104,11 +104,21 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 | `@xyflow/react` | 13.1.0 | A graph to move and click, such as who calls which function | [Example](../../examples/react-app/src/Overview.tsx). It does not place the boxes |
 | `dagre` | 0.8.5 | Placing the boxes of a graph in layers, from top to bottom or left to right | [Example](../../examples/react-app/src/Overview.tsx). It only gives positions and draws nothing |
 | `elkjs` | 0.12.2 | Placing boxes in groups, and lines that go around the other boxes and can end at a field | [Example](../../examples/evidence-app/src/layout.ts). Run it in a worker, or the page stands still. [Its license](frontend-evidence-pages.md#licenses) asks for something when you pass it on |
-| `react-markdown` | 10.1.0 | Showing Markdown, such as notes or an agent's report | It does not draw HTML in the text, so that is safe as it is |
+| `react-markdown` | 10.1.0 | Showing Markdown, such as notes or an agent's report | It does not draw HTML in the text. It does load a picture from any address in it. For text from others, [leave pictures out](#markdown-from-others) |
 | `remark-gfm` | 4.0.1 | Tables, task lists and bare links in that Markdown | Without it, a table stays plain text |
-| `rehype-sanitize` | 6.0.0 | Removing unsafe HTML when another plugin lets HTML in | Not needed for `react-markdown` alone. The usual plugin that lets HTML in, `rehype-raw`, is not in the image |
+| `rehype-sanitize` | 6.0.0 | Removing unsafe HTML when another plugin lets HTML in | Not needed for `react-markdown` alone. It doesn't stop pictures. The usual plugin that lets HTML in, `rehype-raw`, is not in the image |
 | `react-json-view-lite` | 2.5.0 | JSON as a tree to open and close, such as an answer of an SPT server | Import `react-json-view-lite/dist/index.css` too |
 | `prismjs` | 1.30.0 | Coloring source code | Import each language, such as `prismjs/components/prism-c`. Some need another one first: C++ needs C before it. It is no editor |
+
+### Markdown from others
+
+`react-markdown` draws no HTML and removes links that run code. It does draw pictures, and the browser fetches each from the
+address in the text. So a note or a model's answer can tell a stranger that somebody reads it, and send data along in the address.
+Leave pictures out:
+
+```tsx
+<Markdown remarkPlugins={[remarkGfm]} disallowedElements={["img"]}>{note}</Markdown>
+```
 
 ## Code and notes
 
