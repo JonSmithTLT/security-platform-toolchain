@@ -59,6 +59,17 @@ The checks run with the versions that the images ship. So a change in
 
 The unit tests fail until these agree.
 
+## Update the packages of the protocol fuzzer
+
+[`images/qa-protocol/requirements.txt`](../images/qa-protocol/requirements.txt) names boofuzz, scapy and every package that they
+need, each with its version and the SHA-256 of its wheel. The build installs only these. Dependabot does not update the file, and the
+weekly report compares only boofuzz and scapy. To update it:
+
+1. Change the version, and the checksum with it: it is the one that PyPI shows for the wheel for CPython 3.12 on Linux x86-64. Take a release that is
+   at least seven days old, unless it repairs a security fault.
+2. Run `make qa-protocol`. A wrong checksum stops the build, and so does a package that is missing or does not fit the others.
+3. Run [`qualify_qa.py`](../tests/containers/README.md) on the image. It takes about nine minutes.
+
 ## Weekly version report
 
 Dependabot does not see every pin. The [version currency workflow](../.github/workflows/version-currency.yml)

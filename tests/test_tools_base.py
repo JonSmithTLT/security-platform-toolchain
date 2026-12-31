@@ -55,6 +55,20 @@ def test_tools_base_python_pins_match_the_core_wheels():
     assert "python3.12 -m pip install" in install and "--require-hashes" in install and "--no-deps" in install
 
 
+def test_the_protocol_image_installs_only_pinned_python_packages():
+    text = (ROOT / "images/qa-protocol/requirements.txt").read_text(encoding="utf-8")
+    pins = [re.fullmatch(r"([a-z0-9-]+)==(\S+) --hash=sha256:[0-9a-f]{64}", line) for line in text.splitlines() if not line.startswith("#")]
+    assert all(pins)
+    # attrs and pyserial are two of the packages that boofuzz brings in.
+    assert {"boofuzz", "scapy", "attrs", "pyserial"} <= {pin[1] for pin in pins}
+    recipe, = [line for line in instructions("images/qa-protocol/Dockerfile") if "pip install" in line]
+    command, = [part for part in recipe.split("&&") if "pip install" in part]
+    # Only the file names packages. Without --no-deps, or without pip check, a missing one would not stop the build.
+    assert command.split()[1:] == ["install", "--no-cache-dir", "--disable-pip-version-check", "--require-hashes",
+                                   "--only-binary=:all:", "--no-deps", "-r", "/run/requirements.txt"]
+    assert "/opt/spt/venv/bin/pip check" in recipe
+
+
 def test_the_scanners_image_builds_and_qualifies_on_the_tools_base():
     """Every way to build it starts from the same Rocky 8 base."""
     assert "ARG BASE_IMAGE=registry.internal/security-platform/spt-tools-base:latest" in instructions(

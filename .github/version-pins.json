@@ -57,15 +57,15 @@
     },
     {
       "name": "boofuzz (QA protocol image)",
-      "file": "images/qa-protocol/Dockerfile",
-      "pattern": "boofuzz==(\\S+)",
+      "file": "images/qa-protocol/requirements.txt",
+      "pattern": "^boofuzz==(\\S+) ",
       "source": {"type": "pypi", "package": "boofuzz"},
       "hold": "boofuzz-0.4"
     },
     {
       "name": "scapy (QA protocol image)",
-      "file": "images/qa-protocol/Dockerfile",
-      "pattern": "scapy==(\\S+)",
+      "file": "images/qa-protocol/requirements.txt",
+      "pattern": "^scapy==(\\S+) ",
       "source": {"type": "pypi", "package": "scapy"}
     },
     {
