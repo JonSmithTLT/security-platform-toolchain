@@ -573,7 +573,7 @@ def words_of_npm(case):
         need("SPT" not in case.good("browser", command, folder / "in").stderr, f"{command}: a message in the browser image, which has no packages")
 
 
-# More of T5 and T7
+# More of T5
 
 def other_projects(case):
     """What people have beside the usual: each needs a decision of the command."""
@@ -642,7 +642,7 @@ def its_program_is_elsewhere(case):
 
 
 def small_and_fitting(case):
-    """T7's limits, and two images that don't fit are told apart by what they say."""
+    """What the tools may take, and two images that don't fit are told apart by what they say."""
     folder = case.work / "small"
     folder.mkdir()
     for image in ("node", "browser"):
