@@ -7,6 +7,7 @@ else
 fi
 cat >&2 <<END
 SPT frontend image. vite, vitest and playwright test run as they are, also in a project without an install.
+In the folder of a project: docker run --rm --init --user "\$(id -u):\$(id -g)" -e HOME=/tmp -v "\$PWD:\$PWD" -w "\$PWD" IMAGE COMMAND
 What is in it, for a program: spt-frontend-version
 List the packages that need no internet: spt-frontend-version --packages
 $add

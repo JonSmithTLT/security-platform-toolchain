@@ -349,6 +349,15 @@ def versions(case):
     listed = case.good("node", "spt-frontend-version --packages", folder)
     packages = one_reader.read(listed.stdout).data["packages"]
     need(all(version_in_lock(name) in packages[name] for name in NAMES), "the list lacks a package")
+    data = one_reader.read(listed.stdout).data
+    need(data["chosen"] == NAMES and data["count"] == len(packages), "the list says something else of itself")
+    # Each one that is listed can be had. `npm pack` takes it out of the cache, and one npm takes many.
+    (folder / "packed").mkdir()
+    names = [f"{name}@{version}" for name, versions in packages.items() for version in versions]
+    done = case.run("node", f"cd packed && npm pack --silent {' '.join(names)}", folder)
+    need(done.returncode == 0 and len(done.stdout.split()) == len(names), f"{len(done.stdout.split())} of {len(names)} listed packages can be had: {done.stderr[-1500:]}")
+    for name in ("@emnapi/core", "lightningcss-win32-x64-msvc", "fsevents"):
+        need(name not in packages, f"{name} is listed and can't be installed here")
 
 
 def quiet_start(case):
@@ -470,9 +479,8 @@ def page_is_true(case):
     ci = page[page.index("## In CI"):]
     commands, settings = (re.search(rf"```{kind}\n(.*?)```", ci, re.DOTALL)[1] for kind in ("bash", "js"))
     project = case.project("ci", {"devDependencies": {"vite": version_in_lock("vite")}})
-    (project / "playwright.config.mjs").unlink()
-    (project / "playwright.config.cjs").write_text(settings)
-    case.good("node", "npm install --package-lock-only --ignore-scripts", project)
+    (project / "playwright.config.mjs").write_text(settings)
+    case.good("node", "npm install --ignore-scripts", project)
     for image, name in (("node", "node-toolchain"), ("browser", "browser")):
         commands = commands.replace(f"registry.internal/security-platform/spt-frontend-{name}:latest", case.images[image])
     done = subprocess.run(["bash", "-ec", commands], cwd=project, capture_output=True, text=True, timeout=300)
@@ -558,9 +566,9 @@ def words_of_npm(case):
     (folder / "wrong/.npmrc").write_text("registry=no address\n")
     done = case.run("node", "npm install zod; npm in left-pad", folder / "wrong")
     need("    at " not in done.stderr, f"a stack trace: {done.stderr[-1500:]}")
-    for told in ("in left-pad", "view left-pad version"):
+    for told in ("in left-pad", "view left-pad version", "pack left-pad", "install @emnapi/core"):
         done = case.run("node", f"npm {told}", folder / "in")
-        need(done.returncode and done.seconds < QUICK and "does not have left-pad" in done.stderr and ("Nothing was installed" in done.stderr) == (told[0] == "i"), f"npm {told}: {done.said}")
+        need(done.returncode and done.seconds < QUICK and ("Nothing was installed" in done.stderr) == (told[0] == "i") and "does not have" in done.stderr, f"npm {told}: {done.said}")
     for command in ("npm exec -- vite --version", "npm install"):
         need("SPT" not in case.good("browser", command, folder / "in").stderr, f"{command}: a message in the browser image, which has no packages")
 

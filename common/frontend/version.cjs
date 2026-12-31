@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // spt-frontend-version: what this image has, for an agent. Always the same bytes for the same image.
 //   spt-frontend-version             versions, places, and the commands to list and to add packages
-//   spt-frontend-version --packages  each package and the versions that can be installed without a network
+//   spt-frontend-version --packages  each package and the versions that can be installed without a network. `chosen` names
+//                                    those that an app asks for. The others are there because these need them
 //   spt-frontend-version --write IMAGE SPT_VERSION    for the recipe: ask each program and keep the answer
 const fs = require("node:fs");
 const crypto = require("node:crypto");
@@ -34,7 +35,19 @@ if (option === "--write") {
   fs.writeFileSync(`${HOME}/version.json`, answer("spt.frontend-version/1", data));
 } else if (option === "--packages") {
   const lists = JSON.parse(fs.readFileSync(`${HOME}/lists.json`, "utf8"));
-  process.stdout.write(answer("spt.frontend-packages/1", { packages: Object.fromEntries(lists.map((list) => [list.name, Object.keys(list.versions)])) }));
+  // npm also has to know those for other systems, and those that come inside another package.
+  const fits = (allowed, here) => !allowed || (allowed.includes(here) || !allowed.some((one) => !one.startsWith("!"))) && !allowed.includes(`!${here}`);
+  const here = (one) => one.dist.tarball && fits(one.os, "linux") && fits(one.cpu, "x64") && fits(one.libc, "glibc");
+  const packages = {};
+  for (const { name, versions } of lists) {
+    const found = Object.keys(versions).filter((version) => here(versions[version]));
+    if (found.length) packages[name] = found;
+  }
+  const app = JSON.parse(fs.readFileSync(`${HOME}/package/package-lock.json`, "utf8")).packages[""];
+  const chosen = Object.keys({ ...app.dependencies, ...app.devDependencies }).sort();
+  process.stdout.write(answer("spt.frontend-packages/1", { count: Object.keys(packages).length, chosen, packages }));
+} else if (option === "--help") {
+  console.log(fs.readFileSync(__filename, "utf8").split("\n").slice(1, 5).map((line) => line.slice(3)).join("\n"));
 } else if (option === undefined) {
   process.stdout.write(fs.readFileSync(`${HOME}/version.json`));
 } else {

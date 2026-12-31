@@ -42,7 +42,7 @@ Options for Playwright go after `--`, such as `spt browser-tests -- --project fi
 
 ## In CI, without SPT's command
 
-In the folder of a project that has a `package-lock.json`:
+In the folder of a project. The first command builds the page, so run both after each change:
 
 ```bash
 docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" \
@@ -53,10 +53,14 @@ docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v
     playwright test
 ```
 
-Your settings for Playwright start the page and name its address:
+Two files must be in the project:
+
+- **`package-lock.json`.** If there is none, run `npm install --ignore-scripts` once with the options of the first command, and commit the file.
+- **Settings for Playwright.** Alone, it starts no page, knows no address and uses one browser. Save this as `playwright.config.mjs`, with
+  the folder of your tests in `testDir`:
 
 ```js
-module.exports = {
+export default {
   testDir: "e2e",
   use: { baseURL: process.env.BASE_URL ?? "http://127.0.0.1:4173", screenshot: "only-on-failure" },
   webServer: process.env.BASE_URL ? undefined : { command: "vite preview --port 4173 --host 127.0.0.1", url: "http://127.0.0.1:4173" },
@@ -123,7 +127,7 @@ with the project's own `playwright`.
 ## Add a package without internet
 
 In the first image, `npm install NAME` adds a package that the image has, to your `package.json` and lockfile too.
-This lists all of them with their versions:
+This lists all of them with their versions. `chosen` names those that an app asks for, and the others are there because these need them:
 
 ```bash
 docker run --rm registry.internal/security-platform/spt-frontend-node-toolchain:latest spt-frontend-version --packages
@@ -139,6 +143,8 @@ project names, npm asks that one, as it does everywhere.
 | `This image does not have NAME` | The package, or that version, isn't in the image, and no registry answers | Take one from the list, or [update the image](frontend-packages.md#updating-the-cache) |
 | `The project has Playwright 1.50.0, and the browsers of this image fit ...` | Playwright and the browsers belong together | Run the command that it names in `frontend-node-toolchain` |
 | `Executable doesn't exist at /ms-playwright/...` | The same, started with `npx` | `playwright test` says what to run |
+| `can only install with an existing package-lock.json` | `npm ci` needs that file | Make it [as above](#in-ci-without-spts-command) |
+| `Cannot navigate to invalid URL` | The test opens `/`, and no settings name an address | Add the [settings](#in-ci-without-spts-command) |
 | `No tests found` | No file fits `testDir` and `testMatch` | Name the tests as [above](#one-command), or say in your settings where they are |
 | `ERR_CONNECTION_REFUSED` with an address | Nothing answers there. In a container, `localhost` is the container itself | Use `--address`, or `--network host` |
 | `npm can't write into /tmp` | The container is read-only | Add `--tmpfs /tmp` |

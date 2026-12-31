@@ -137,11 +137,11 @@ function asked(name) {
 // What was asked for by name and is not in the image.
 function absent(names, lists) {
   const semver = from("semver");
-  const have = new Map(lists.map((list) => [list.name, Object.keys(list.versions)]));
+  const have = new Map(lists.map((list) => [list.name, Object.keys(list.versions).filter((version) => list.versions[version].dist.tarball)]));
   return names.flatMap((name) => {
     const one = asked(name);
     if (!one?.registry) return [];
-    const versions = have.get(one.name);
+    const versions = have.get(one.name)?.length ? have.get(one.name) : undefined;
     const there = versions && (one.type === "tag" ? ["latest", "*"].includes(one.fetchSpec) : semver.maxSatisfying(versions, one.fetchSpec));
     return there ? [] : [`${name}.${versions ? ` It has ${versions.join(" and ")}.` : ""}`];
   });
@@ -158,11 +158,11 @@ async function prepare() {
   const [word, ...names] = config.parsedArgv.remain;
   const command = require(`${NPM}/lib/utils/cmd-list.js`).deref(word);
   const installs = ["install", "install-test"].includes(command);
-  if (!installs && !["view", "uninstall", "update", "exec"].includes(command)) return;
+  if (!installs && !["view", "pack", "outdated", "uninstall", "update", "exec"].includes(command)) return;
   const options = config.flat;
   const scopes = Object.keys(options).filter((key) => /^@.*:registry$/.test(key));
   // After the package of `npm view` come the fields to show. Other commands name what the project has already.
-  const named = installs ? names : command === "view" ? names.slice(0, 1) : [];
+  const named = installs || command === "pack" ? names : command === "view" ? names.slice(0, 1) : [];
   // Only the registries of the named packages, but all if one is a folder or a file, which can need anything.
   const needed = named.map(asked).map((one) => one?.registry && (scopes.includes(`${one.scope}:registry`) ? `${one.scope}:registry` : "registry"));
   const all = !named.length || needed.includes(undefined) || needed.includes(false);
