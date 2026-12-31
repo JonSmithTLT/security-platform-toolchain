@@ -4,8 +4,8 @@ An SPT pack is one folder that brings SPT to a machine without internet: the ima
 repository with its guides, and what you need to rebuild the build images
 there. `CONTENTS.md` says at its top whether it is a release or a testing build
 that somebody made in between, and lists every archive with its size. You need Rocky Linux 8 on
-x86-64 (another Linux with Docker works too), about three times the size of the
-pack as free space, and access to Docker for your own user.
+x86-64, about three times the size of the pack as free space (about 30 GB for a whole release), and access to
+Docker for your own user. Another Linux works too, also in WSL. Install Docker, Git and Python 3.12 there first.
 
 In the pack, this page is `START-HERE.md`. Its links to other pages work after the setup,
 in `~/spt/docs/tasks/testing-pack.md`.
@@ -14,8 +14,15 @@ in `~/spt/docs/tasks/testing-pack.md`.
 
 If you have the files of a release page, `scripts/spt init` in the source of SPT next to them does all
 of this section. It finds the files, says if part of one is missing, checks and unpacks them, and starts the setup. You can also check
-and unpack them as that page says, and go on with `init` below. Work in the pack's folder. In WSL, copy it to your Linux home folder first,
-because files under `/mnt/c` are slow. First compare what this prints with the
+and unpack them as that page says, and go on with `init` below. To add a job later, download its files and the `.sha256`
+file into the folder where the unpacked one is, and do the same again. When everything works, you can delete the
+downloaded files.
+
+Work in the pack's folder. In WSL, copy it to your Linux home folder first,
+because files under `/mnt/c` are slow.
+
+If you checked the files as the release page says, go straight to `init` below. The next two checks are for a pack that
+you got in another way. First compare what this prints with the
 SHA-256 that you got separately from the pack. If it differs, run nothing from the pack:
 
 ```bash
