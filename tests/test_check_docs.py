@@ -71,6 +71,18 @@ def test_every_form_of_a_link_is_checked(tmp_path, link):
     assert len(list(check.check_links("a.md", tmp_path))) == 1
 
 
+def test_a_version_without_an_entry_and_a_long_entry_are_reported(tmp_path):
+    (tmp_path / "docs/releases").mkdir(parents=True)
+    for version in ("3.0.0-rc.1", "3.0.0", "3.1.0"):
+        (tmp_path / f"docs/releases/v{version}.md").touch()
+    log = tmp_path / "CHANGELOG.md"
+    log.write_text("# Changelog\n\n## [3.1.0](docs/releases/v3.1.0.md)\n\nShort.\n\n## 3.0.0\n\nIt is 3.0.0-rc.1.\n", encoding="utf-8")
+    assert not list(check.check_changelog(tmp_path))
+    log.write_text("# Changelog\n\n## [Next](docs/releases/v3.1.0.md)\n\n3.0.0-rc.1 " + "word " * 80, encoding="utf-8")
+    missing, also, long = check.check_changelog(tmp_path)
+    assert "mention 3.0.0," in missing and "mention 3.1.0," in also and "over the limit of 80" in long
+
+
 def test_every_image_that_is_packed_or_built_by_make_needs_a_page(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT))
     from scripts import testing_pack

@@ -59,6 +59,7 @@ release from 1.0 on, or [make an SPT pack](docs/tasks/testing-pack.md#make-a-pac
 
 ## Before you rely on it
 
+- [Changelog](CHANGELOG.md)
 - [Known limitations](KNOWN_LIMITATIONS.md)
 - [Security notes](SECURITY_NOTES.md), also on antivirus programs and the
   vulnerability data
