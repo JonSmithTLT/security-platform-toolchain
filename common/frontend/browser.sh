@@ -13,7 +13,7 @@ if [ "${self##*/}" = firefox ]; then
     needs=$here/files/libxul.so
 fi
 if [ ! -e /usr/lib64/libnspr4.so ]; then
-    missing=$(LD_LIBRARY_PATH="$here/spt-libs:$here/files" ldd "$needs" 2>/dev/null | sed -n 's/^[[:space:]]*\([^ ]*\) => not found$/\1/p' | sort -u | tr '\n' ' ')
+    missing=$(LD_LIBRARY_PATH="$here/spt-libs:$here/files${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$needs" 2>/dev/null | sed -n 's/^[[:space:]]*\([^ ]*\) => not found$/\1/p' | sort -u | tr '\n' ' ')
     if [ -n "$missing" ]; then
         if [ -e /opt/spt-frontend/no-browsers.txt ]; then
             cat /opt/spt-frontend/no-browsers.txt

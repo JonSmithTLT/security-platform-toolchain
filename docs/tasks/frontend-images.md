@@ -146,7 +146,7 @@ project names, npm asks that one, as it does everywhere.
 | `ENOTCACHED` | `package.json` or the lockfile names a package that the image doesn't have. npm's message names it | The same |
 | `The project has Playwright 1.50.0, and the browsers of this image fit ...` | Playwright and the browsers belong together | Run the command that it names in `frontend-node-toolchain` |
 | `SPT: this image has no browsers` | The browser tests run in `frontend-node-toolchain`, which can't start a browser | Run the command that it names. It uses the image `frontend-browser` |
-| `error while loading shared libraries`, or `Host system is missing dependencies` | The browsers were copied or mounted into another image, without the libraries that they need | Run the tests in the image `frontend-browser` itself |
+| `SPT: this browser is from the image spt-frontend-browser`, `error while loading shared libraries`, or `Host system is missing dependencies` | The browsers were copied or mounted into another image, without the libraries that they need | Run the tests in the image `frontend-browser` itself |
 | `Executable doesn't exist at /ms-playwright/...` | The same, started with `npx` | `playwright test` says what to run |
 | `can only install with an existing package-lock.json` | `npm ci` needs that file | Make it [as above](#in-ci-without-spts-command) |
 | The tests pass on an old state of the page | Only `playwright test` ran, which builds nothing | Run the first command too |

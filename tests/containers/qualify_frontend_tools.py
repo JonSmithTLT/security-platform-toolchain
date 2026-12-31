@@ -217,6 +217,15 @@ def no_browser_in_the_build_image(case):
 
 
 def no_browser_of(case, volume):
+    # In an image that isn't SPT's: here SPT's own folder is hidden. With the libraries in a folder that somebody names, the browser starts.
+    borrowed = ["-v", f"{volume}:/ms-playwright:ro", "--tmpfs", "/opt/spt-frontend"]
+    for start in ("chromium_headless_shell-*/*/chrome-headless-shell", "firefox-*/firefox/firefox"):
+        done = case.run("node", f"/ms-playwright/{start} --version", case.work, *borrowed)
+        need(done.returncode == 1 and "is from the image spt-frontend-browser" in done.stderr and "libX11.so.6" in done.stderr, f"{start}: {done.said}")
+    libraries = case.work / "libraries"
+    libraries.mkdir()
+    case.good("browser", "cp -L /usr/lib64/*.so.* /usr/lib64/lib{nspr4,nss3,nssutil3,smime3,plc4,plds4}.so libraries/ 2>/dev/null; rm -f libraries/lib{c,m,dl,rt,pthread}.so.* libraries/ld-*", case.work)
+    case.good("node", f"LD_LIBRARY_PATH={libraries} /ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell --version", case.work, *borrowed)
     page = "SPT: this image has no browsers"
     for name in ("none", "own"):
         folder = case.project(f"mixed-{name}")
