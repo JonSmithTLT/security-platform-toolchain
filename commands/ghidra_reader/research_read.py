@@ -870,6 +870,46 @@ def _longer(call, label, count):
                      subject=f"{count} places where a longer text ends with this one, use contains")
 
 
+# What a string of C source has in place of a line break, a quote or a byte.
+_ESCAPE = re.compile(rb"""\\(?:x([0-9a-fA-F]{2})|([0-7]{3})|([abefnrtv0"'\\]))""")
+_MEANS = dict(zip(b"abefnrtv0", b"\a\b\x1b\f\n\r\t\v\0"))
+
+
+def _meant(query):
+    """Return the text that this one stands for in C source, or None if that is the same or no text."""
+    def byte(match):
+        value = int(match[1], 16) if match[1] else int(match[2], 8) if match[2] else _MEANS.get(match[3][0], match[3][0])
+        return bytes([value & 255])
+    try:
+        text = _ESCAPE.sub(byte, query.encode()).decode()
+    except UnicodeDecodeError:
+        return None
+    return text if text != query and "\0" not in text.rstrip("\0") and text.strip("\0 ") else None
+
+
+async def _elsewhere(call, handle, strings, query, mode, fold):
+    """Say where the text is after all, if this mode did not find it. Without that, no match reads as if the program did not have it."""
+    async def places(text):
+        listed = sum(fold(text) in fold(item["value"]) for item in strings)
+        if fold is not str:
+            return listed
+        # A string that Ghidra does not list can have it too.
+        raw = await call.attempt(handle, _raw, text, False)
+        if raw is None and not listed and len(text.encode()) < _LEAST and not any(
+                gap["fact"] == "raw_bytes" and gap.get("program") == label for gap in call.unknown):
+            call.miss("raw_bytes", "not_searched", program=label, **_subject(text))
+        return max(listed, len(raw or ()))
+
+    label = await call.program(handle)
+    if mode == "exact" and (count := await places(query)):
+        # The ends of longer texts are in this count.
+        call.unknown[:] = [gap for gap in call.unknown if gap["fact"] != "longer_strings" or gap.get("program") != label]
+        call.miss("longer_strings", "not_searched", program=label, subject=f"{count} places where a longer text has this one in it, use contains")
+    elif (meant := _meant(query)) and (count := await places(meant.rstrip("\0"))):
+        call.miss("escapes", "not_searched", program=label,
+                  subject=f"{count} places have the text that this one stands for in C source. Give a line break, tab or quote itself, not with a backslash")
+
+
 async def _find_string(call, *, program_ids, query, mode="contains", ignore_case=False, detail="standard", cursor=None):
     fold = str.casefold if ignore_case else str
     rows, searched, places = [], [], {}
@@ -905,6 +945,8 @@ async def _find_string(call, *, program_ids, query, mode="contains", ignore_case
                     found.append({**item, "value": query, "encoding": "ascii", "raw": True})
             if ends:
                 _longer(call, label, ends)
+            if not found and mode != "line":
+                await _elsewhere(call, handle, strings, query, mode, fold)
         about.update(matches=len(found), **_left_out({"weaker_matches": weaker}))
         for item in found:
             if "address_space" in item:
