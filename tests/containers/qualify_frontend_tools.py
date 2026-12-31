@@ -206,6 +206,31 @@ def own_older_runner(case):
     refused(case, folder, "command", "1.60.0", HERE, f"npm install -D @playwright/test@{HERE}")
 
 
+def no_browser_in_the_build_image(case):
+    page = "SPT: this image has no browsers"
+    for name in ("none", "own"):
+        folder = case.project(f"mixed-{name}")
+        (folder / "e2e/address.spec.cjs").write_text('const { test, expect } = require("@playwright/test");\n'
+                                                     'test("address", async ({ request }) => expect((await request.get("/")).status()).toBe(200));\n')
+        case.build(folder)
+        if name == "own":
+            case.good("node", f"npm install --ignore-scripts -D @playwright/test@{HERE}", folder)
+        for how, start in STARTS.items():
+            also = " --" if how == "script" else ""
+            for browser in ("chromium", "firefox"):
+                done = case.run("node", f"{start}{also} --project={browser} a.spec.cjs", folder)
+                need(done.returncode == 1 and page in done.said.partition("browserType.launch")[2], f"{name}, {how}, {browser}: {done.said[-2000:]}")
+                need("playwright install" not in done.said, f"{name}, {how}, {browser} still advises a download: {done.said[-2000:]}")
+        # The first word comes before the tests where SPT starts them, also with browsers from elsewhere.
+        done = case.run("node", "playwright test address", folder, "-e", "PLAYWRIGHT_BROWSERS_PATH=/elsewhere")
+        need(done.returncode == 0 and done.stderr.startswith(page), f"{name}: a test without a page fails, or nothing is said first: {done.said[-2000:]}")
+        # The command that it names is run as it stands, but for the image, which has another name here.
+        told = next(line for line in done.said.splitlines() if line.startswith("  docker run "))
+        told = re.sub(r"\S+/spt-frontend-browser:\S+", case.images["browser"], told)
+        ran = subprocess.run(["bash", "-c", told], cwd=folder, capture_output=True, text=True, timeout=600)
+        need(ran.returncode == 0, f"{name}: the named command fails: {ran.stdout[-2000:]}{ran.stderr[-1000:]}")
+
+
 def another_version_named(case):
     """Nothing is installed, so the image's own copy starts, also with npx. It is not the one that the project names."""
     folder = case.project("named", {"devDependencies": {"@playwright/test": "1.60.0"}})
@@ -658,7 +683,8 @@ spt-frontend-version --write frontend-browser other && spt-frontend-version"""
 CASES = {name.__name__: name for name in (
     nothing_installed, a_wrong_expectation_fails, own_complete_runner, only_playwright, imports_from_playwright, own_older_runner, another_version_named,
     lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, a_container_that_is_read_only, absent_is_refused, versions, quiet_start, one_command, a_failed_test_leaves_its_picture, pages_that_run_already, a_large_canvas,
-    page_is_true, a_registry_that_answers, words_of_npm, other_projects, its_program_is_elsewhere, small_and_fitting)}
+    page_is_true, a_registry_that_answers, words_of_npm, other_projects, its_program_is_elsewhere, small_and_fitting,
+    no_browser_in_the_build_image)}
 
 
 def main():

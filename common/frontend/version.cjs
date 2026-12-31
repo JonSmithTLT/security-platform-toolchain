@@ -31,7 +31,7 @@ if (option === "--write") {
     commands.add_package = "npm install NAME";
   }
   const fits = { node: versions.node, playwright: versions.playwright, lockfile_sha256: lockfile };
-  const data = { image, versions, fits, places, commands, packages_are_in: "frontend-node-toolchain" };
+  const data = { image, versions, fits, places, commands, packages_are_in: "frontend-node-toolchain", browsers_are_in: "frontend-browser" };
   fs.writeFileSync(`${HOME}/version.json`, answer("spt.frontend-version/1", data));
 } else if (option === "--packages") {
   const lists = JSON.parse(fs.readFileSync(`${HOME}/lists.json`, "utf8"));

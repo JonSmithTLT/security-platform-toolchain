@@ -19,6 +19,10 @@ const above = [];
 for (let dir = process.cwd(); dir !== "/"; dir = path.dirname(dir)) above.push(dir);
 const where = process.env.SPT_FRONTEND_NPM_CACHE ? "Run this" : "Run this in the image spt-frontend-node-toolchain";
 const say = (text) => console.error(`SPT: ${text}`);
+// Only in the image without browsers. Tests that open no page run there, so this is no refusal. Somebody who added the libraries
+// to an image of their own has browsers too.
+const missing = "/opt/spt-frontend/no-browsers.txt";
+if (fs.existsSync(missing) && !fs.existsSync("/usr/lib64/libnspr4.so")) process.stderr.write(fs.readFileSync(missing));
 
 const own = above.find((dir) => fs.existsSync(`${dir}/node_modules/.bin/playwright`));
 const project = own ?? above.find((dir) => fs.existsSync(`${dir}/package.json`));

@@ -25,7 +25,8 @@ ENV SPT_FRONTEND_NPM_CACHE=/opt/spt-frontend/npm-cache \
     npm_config_cache=/opt/spt-frontend/npm-cache \
     npm_config_audit=false \
     npm_config_fund=false \
-    npm_config_update_notifier=false
+    npm_config_update_notifier=false \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/spt-frontend/no-browsers-here-use-the-image-spt-frontend-browser
 
 COPY data-bundles/sources/frontend-npm/node22/npm-cache/ /opt/spt-frontend/npm-cache/
 # Check the reviewed inputs against the fetcher's checksums, even for a direct build.
@@ -53,8 +54,9 @@ RUN --network=none cd /opt/spt-frontend \
     && ln -s /opt/spt-frontend/programs/npm.cjs /usr/local/bin/npm \
     && ln -s /opt/spt-frontend/programs/version.cjs /usr/local/bin/spt-frontend-version \
     && node programs/npm-lists.cjs lists.json package/package-lock.json package/package-lock-1.0.json \
+    && node programs/no-browsers.cjs "$SPT_VERSION" \
     && spt-frontend-version --write frontend-node-toolchain "$SPT_VERSION" \
-    && chmod -R a+rX,go-w /node_modules lists.json version.json
+    && chmod -R a+rX,go-w /node_modules lists.json version.json no-browsers.txt "$PLAYWRIGHT_BROWSERS_PATH"
 
 WORKDIR /workspace
 
