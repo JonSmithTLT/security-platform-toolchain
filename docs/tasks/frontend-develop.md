@@ -75,6 +75,11 @@ An app installs exactly the versions in its own `package-lock.json`, and all of 
 | `package-lock.json` | The current ones. New apps start here |
 | `package-lock-1.0.json` | Those of SPT 1.0, so that an app from 1.0 builds without a change. It goes with `package-1.0.json`: npm refuses it beside the current `package.json` |
 
+A vulnerability scan of `package-lock-1.0.json`, or of an app that uses it, names `minimatch` 11.0.13 and
+`@isaacs/nonrecursive-glob-match` 1.1.0, for example with [GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr).
+Only the lint tools use them, and no built page has them. They stay, because that lockfile promises the versions of 1.0. The current lockfile
+has repaired versions.
+
 To move, take the new lockfile, install, and then [change what the new versions ask for](../../MIGRATING-2.0.md#frontend-packages):
 
 ```bash

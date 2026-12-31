@@ -295,6 +295,8 @@ docker compose exec search python3 -m commands.program_search \
   in time are found by name only, and `collection_status` counts them.
 - A function without symbols is called `FUN_...`. Search for its strings,
   constants and calls.
+- Ghidra often does not list a text with terminal colors or letters outside ASCII as a string. Then the export does not have it, or only a
+  part of it, and a search for it is `empty`. [`find_string`](ghidra-research.md#find_string) also looks at the bytes of the program.
 - Exports can lie up to four folders deep. A deeper one is not indexed by
   itself. `collection_status` names it under `too_deep`, and `/v1/import` takes it by name. Links to folders are not followed.
 - An export with a single record of more than 256 MiB is refused.

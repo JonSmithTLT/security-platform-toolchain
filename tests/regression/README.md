@@ -2,7 +2,7 @@
 
 **Bottom line:** `regress.py` gives a version of SPT the same inputs and questions as every version before it, and stores
 what it answers. A second command compares any two stored results and names each fact that is lost, new or different.
-A full run needs the images of the version and about 20 minutes on four cores.
+A full run needs the images of the version and about 30 minutes on four cores.
 
 It needs Python 3.12, Docker, and the [inputs](#the-inputs), which are not in this repository. Run everything as a
 normal user who may use Docker, in the folder of this repository.
@@ -68,6 +68,7 @@ An entry looks like this:
 
 An entry covers no more than it says:
 
+- `from` and `to` are versions, with `*` for any end. `2.*` covers every 2.x, within the limits of the entry. So compare with the version before too.
 - `lost` is how many lines may be missing. Without it, an entry covers only new lines, so a later loss still shows.
 - `added` is how many lines may be new. Without it, there is no limit. Give it where a flood of wrong lines would be a fault.
 - `now` has the new value of each place that changed in a small answer, such as `{"error": "TESTS_FAILED"}`. Another place, or another
@@ -91,6 +92,7 @@ such lines. An entry with `varies`, a regular expression, then leaves them out f
 | `search`, `search-own-export` | An index over programs, source and documents: once with exports that 1.0 made, once with the version's own | the source |
 | `reads` | How much one search reads from a small store and from one 8 times larger, and how many files one source search looks at | limits |
 | `web` | A React app is built without a network and opened in both browsers | its own tests |
+| `web-evidence` | The same for the [evidence pages](../../examples/evidence-app/) as they were in 2.1: a graph, C code, two versions of it, and a note | its own tests |
 | `ghidra-export`, `ghidra-export-large` | Exports of Mosquitto, with and without names, and of Redis, and questions in SQL to the file of an export | the program's symbols, debug data and instructions |
 | `ghidra-live` | The tools of the Ghidra server | the source and the symbols |
 
@@ -115,7 +117,9 @@ The command finds the inputs at `/in` and can write to `/out`. The answer is its
 - `since` is the first version with the feature. An older one is not asked, and the comparison says that it did not have the feature yet.
 - `requirement` is optional: the number in the plan of the release, for what the question proves. The comparison names it beside a difference.
 
-The rows for `ghidra`, `search`, `source` and `sqlite` take both keys too, and store the whole answer. So:
+The rows for `ghidra`, `search`, `source` and `sqlite` take both keys too, and store the whole answer. For a question that finds nothing,
+a row for `ghidra` can have `says` in place of `right`: words that the gaps of the answer must have. It needs `since` 2.0 or later,
+because 1.0 has no such messages. So:
 
 1. Add a row to a file in [`questions/`](questions/), or work to a part in [`areas/`](areas/). Give it a name of its own.
 2. Add what is right. It must come from somewhere other than SPT: the source, `nm`, `objdump`, a planted bug.
@@ -179,5 +183,6 @@ If the folder is ever lost, make a new one from the public sources below. Its ch
   under other names. Use a new folder for each version.
 - `documents/`, `examples/planted/`, `protocol/mosquitto/` and `crash_campaign.py` in `protocol/stateful/` were written for this test and
   have no other source, so keep a copy.
+- `examples/evidence-app/` is the folder of that name in 2.1. It gets the packages of the image that is tested.
 - The rest of `examples/`, `fuzz/` and `protocol/` are copies from the tag `v1.0.0-rc.1`, and the lockfiles and packages in `scan/` are from its own images.
 - `data/` comes from [the data bundles](../../data-bundles/README.md).

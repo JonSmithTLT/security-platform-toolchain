@@ -152,9 +152,9 @@ def repair(name, key="1", says="REPAIRED", typed=(), stop_at=None):
             terminal.until(question)
             terminal.press(reply)
         ended = terminal.until("NOT REPAIRED", "REPAIRED, except", "REPAIRED", "CONNECTED")
-        terminal.until("a Look again")
         if stop_at and stop_at[1] and ended == "REPAIRED":
-            return None   # It was faster than the stop.
+            return None   # It was faster than the stop, which may have left this screen already.
+        terminal.until("a Look again")
         require(ended == says, f"{name}: it said {ended}\n{terminal.text[-3000:]}")
         return shown, terminal.text
     finally:

@@ -365,10 +365,17 @@ places in data, such as a table of messages. Ask `references` about such a
 place. A string inside a structure is not in Ghidra's list. The tool also
 searches the bytes for it, and the row has `method` `raw_bytes`. That
 needs at least 6 characters and does not work with `ignore_case` or
-`line`. `gaps` says if it was not done. With `exact`, a
-place where a longer text ends with yours is only counted, as
-`longer_strings`. Compilers share such ends, so look at them with
-`contains`.
+`line`. `gaps` says if it was not done.
+
+**With `exact`, your text must be the whole string**, with the line break at
+its end. If only longer strings have it, `gaps` counts them as
+`longer_strings`: look at them with `contains`. A place where a longer text
+ends with yours is counted too, because compilers share such ends.
+
+Give line breaks, tabs and quotes as they are, not as C source has them. In
+the JSON of a call, `\n` is a line break and `\\n` is a backslash with an
+`n`. If your text only fits when it is read as C source, `gaps` has
+`escapes`.
 
 ## Questions about every function
 

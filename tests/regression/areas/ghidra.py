@@ -253,6 +253,10 @@ def live(kit):
             if "right" in row:
                 text = short(found)
                 kit.score(f"live/{row['id']}", [sum(part in text for part in row["right"]), len(row["right"])])
+            if "says" in row:
+                # Nothing was found, and the answer has to say why. Without that, it reads as if the program did not have it.
+                said = "\n".join(job.answer(session.call(row["tool"], ask))["said"]) if not found else ""
+                kit.score(f"live/{row['id']}, says why", [sum(part in said for part in row["says"]), len(row["says"])])
     finally:
         session.close()
     kit.measure("live, all questions", {"seconds": round(kit.clock() - begin, 1)})
