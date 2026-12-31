@@ -315,6 +315,36 @@
   }
  },
  {
+  "id": "part-of-a-message-as-the-whole",
+  "since": "2.0",
+  "tool": "find_string",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "query": "denied: max_connections exceeded",
+   "mode": "exact"
+  },
+  "says": [
+   "longer_strings"
+  ]
+ },
+ {
+  "id": "message-with-a-line-break-as-in-c",
+  "since": "2.0",
+  "tool": "find_string",
+  "arguments": {
+   "program_ids": [
+    "HANDLE"
+   ],
+   "query": "mosquitto is an MQTT v5.0/v3.1.1/v3.1 broker.\\n",
+   "mode": "contains"
+  },
+  "says": [
+   "escapes"
+  ]
+ },
+ {
   "id": "references-global",
   "tool": "references",
   "arguments": {
