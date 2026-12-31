@@ -16,7 +16,7 @@ sys.path.insert(0, str(KIT))
 
 import job  # noqa: E402
 import regress  # noqa: E402
-from areas import bugs, ghidra, source  # noqa: E402
+from areas import bugs, ghidra, source, web  # noqa: E402
 
 MACHINE = {"cpu": "one", "cores": 4}
 
@@ -464,3 +464,10 @@ def test_every_entry_says_where_it_is_named():
     for entry in json.loads(regress.EXPLAINED.read_text()):
         assert entry["why"]
         assert "varies" in entry or (entry["from"] and entry["to"] and entry["named_in"])
+
+
+def test_a_version_without_the_evidence_pages_is_not_asked(tmp_path):
+    kit = regress.Kit(argparse.Namespace(version="2.0", tag="2.0", keep=None), tmp_path, tmp_path, None)
+    web.PARTS["web-evidence"](kit)
+    assert (kit.facts, kit.scores, kit.about) == ({}, {}, {})
+    assert [regress.Kit(argparse.Namespace(version=None, tag=tag, keep=None), tmp_path, tmp_path, None).has("2.1") for tag in ("2.0.3", "2.1.0-rc.1", "2.10")] == [False, True, True]
