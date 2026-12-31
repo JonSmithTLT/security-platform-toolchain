@@ -113,6 +113,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -136,7 +137,6 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
@@ -1020,6 +1020,7 @@ public class SptVerboseExport extends HeadlessScript {
     /**
      * Captures items on several lanes, and gives the records back in the order of the items, so that the export does not
      * depend on the number of lanes. One slow item does not hold up the others: they go on until this many bytes wait.
+     * Nor does one that waits for memory: a part of the memory is only for small items, and large ones take turns in the rest.
      */
     final class Ahead implements AutoCloseable {
         static final int MOST = 5000;
@@ -1027,7 +1028,6 @@ public class SptVerboseExport extends HeadlessScript {
         // Made now, because there is no memory for it later.
         final Line noMemory = new Line(new byte[0], "no_memory");
         final AtomicLong waiting = new AtomicLong();
-        final AtomicInteger working = new AtomicInteger();
         final Semaphore finished = new Semaphore(0);
         final ArrayDeque<CompletableFuture<Line>> queue = new ArrayDeque<>();
         final BlockingQueue<Lane> free = new LinkedBlockingQueue<>();
@@ -1037,24 +1037,38 @@ public class SptVerboseExport extends HeadlessScript {
         int next;
         // The decompilers run beside Java, each in its own process. Together they may take this many MiB.
         final int most = Math.max(1, Integer.parseInt(config.getProperty("decompiler_mb", "0")));
-        final Semaphore memory = new Semaphore(most, true);
-        static final int KEPT_MB = 256;
+        static final int KEPT_MB = 256, SMALL_MB = KEPT_MB / 2;
         // The interpreter loop of Python has 57 KiB of code and needs 2.1 GiB.
         static final int MB_PER_KIB = 40;
 
-        /** What the decompiler may need for this item, on the safe side. A function that needs more than all waits for all. */
+        /** An item that waits for a lane and for memory. */
+        record Job(int index, Item item, int megabytes, CompletableFuture<Line> result) { }
+
+        // Guarded by this object, as is everything that dispatch() and ended() change.
+        final LinkedList<Job> pending = new LinkedList<>();
+        final int forSmall, forAll;
+        int smallFree, allFree, running, taking;
+        boolean alone;
+
+        /** What the decompiler may need for this item, on the safe side. A function that needs more than there is waits for all large ones. */
         int decompilerMb(Item item) {
             if (most == 1 || !(item.target instanceof Function f) || f.isExternal()) {
                 return 0;
             }
-            return (int) Math.min(most, Math.max(KEPT_MB / 2, f.getBody().getNumAddresses() * MB_PER_KIB / 1024));
+            return (int) Math.min(forAll, Math.max(SMALL_MB, f.getBody().getNumAddresses() * MB_PER_KIB / 1024));
         }
 
         Ahead(List<Item> items, int from, List<Lane> lanes) {
             this.items = items;
             next = from;
+            taking = from;
             width = lanes.size();
             free.addAll(lanes);
+            // Room for a small item on each lane but one, for the time that a giant has the rest.
+            forSmall = SMALL_MB * Math.min(width - 1, most / 2 / SMALL_MB);
+            forAll = most - forSmall;
+            smallFree = forSmall;
+            allFree = forAll;
             pool = Executors.newFixedThreadPool(width, r -> {
                 Thread thread = new Thread(r, "spt-lane");
                 thread.setDaemon(true);
@@ -1064,6 +1078,9 @@ public class SptVerboseExport extends HeadlessScript {
 
         /** The record of item `index`, which is the one after the last. */
         Line take(int index) throws Exception {
+            synchronized (this) {
+                taking = index;
+            }
             fill();
             CompletableFuture<Line> first = queue.remove();
             while (!first.isDone()) {
@@ -1082,7 +1099,10 @@ public class SptVerboseExport extends HeadlessScript {
             waiting.addAndGet(-line.bytes().length);
             if (line.status().equals("no_memory")) {
                 // It may have been the memory of another item that was missing. Once more, with nothing beside it.
-                while (working.get() > 0) {
+                synchronized (this) {
+                    alone = true;
+                }
+                while (running() > 0) {
                     await();
                 }
                 int megabytes = decompilerMb(items.get(index));
@@ -1091,6 +1111,9 @@ public class SptVerboseExport extends HeadlessScript {
                     return line(lane.capture(items.get(index), true));
                 } finally {
                     giveBack(lane, megabytes);
+                    synchronized (this) {
+                        alone = false;
+                    }
                 }
             }
             return line;
@@ -1101,44 +1124,76 @@ public class SptVerboseExport extends HeadlessScript {
             finished.drainPermits();
         }
 
-        void fill() {
-            while (next < items.size() && (queue.size() < width
-                    || (working.get() < 2 * width && queue.size() < MOST && waiting.get() < mostBytes))) {
-                Item item = items.get(next++);
+        synchronized int running() {
+            return running;
+        }
+
+        synchronized void fill() {
+            while (next < items.size() && (queue.size() < width || queue.size() < MOST && waiting.get() < mostBytes)) {
+                Item item = items.get(next);
                 CompletableFuture<Line> result = new CompletableFuture<>();
                 queue.add(result);
-                working.incrementAndGet();
-                pool.execute(() -> work(item, result));
+                pending.add(new Job(next++, item, decompilerMb(item), result));
+            }
+            dispatch();
+        }
+
+        /** Starts what has a lane and memory, in the order of the items as far as that goes. */
+        synchronized void dispatch() {
+            boolean largeWaits = false;
+            for (Iterator<Job> jobs = pending.iterator(); !alone && running < width && jobs.hasNext();) {
+                Job job = jobs.next();
+                if (job.index >= taking + width && waiting.get() >= mostBytes) {
+                    return;
+                }
+                boolean small = job.megabytes <= SMALL_MB && job.megabytes <= smallFree;
+                if (!small && (largeWaits || job.megabytes > allFree)) {
+                    // A large one behind it must not take the memory that it waits for.
+                    largeWaits = true;
+                    continue;
+                }
+                if (small) {
+                    smallFree -= job.megabytes;
+                } else {
+                    allFree -= job.megabytes;
+                }
+                jobs.remove();
+                running++;
+                pool.execute(() -> work(job, small));
             }
         }
 
-        void work(Item item, CompletableFuture<Line> result) {
+        synchronized void ended(Job job, boolean small) {
+            if (small) {
+                smallFree += job.megabytes;
+            } else {
+                allFree += job.megabytes;
+            }
+            running--;
+            if (!pool.isShutdown()) {
+                dispatch();
+            }
+        }
+
+        void work(Job job, boolean small) {
             Lane lane = null;
-            int megabytes = 0;
-            boolean reserved = false;
             try {
-                megabytes = decompilerMb(item);
-                memory.acquire(megabytes);
-                reserved = true;
                 lane = free.take();
-                Map<String, Object> record = lane.capture(item, width == 1);
+                Map<String, Object> record = lane.capture(job.item, width == 1);
                 Line line = record == null ? noMemory : line(record);
                 waiting.addAndGet(line.bytes().length);
-                result.complete(line);
+                job.result.complete(line);
             } catch (OutOfMemoryError full) {
-                result.complete(noMemory);
+                job.result.complete(noMemory);
             } catch (Throwable failure) {
-                result.completeExceptionally(failure);
+                job.result.completeExceptionally(failure);
             } finally {
                 try {
                     if (lane != null) {
-                        giveBack(lane, megabytes);
+                        giveBack(lane, job.megabytes);
                     }
                 } finally {
-                    if (reserved) {
-                        memory.release(megabytes);
-                    }
-                    working.decrementAndGet();
+                    ended(job, small);
                     finished.release();
                 }
             }
@@ -1469,10 +1524,11 @@ public class SptVerboseExport extends HeadlessScript {
             r.put("memory", Map.of("status", "external", "accesses", List.of(), "addresses", List.of()));
         } else {
             check(monitor);
-            DecompInterface decompiler = stage.lane.decompiler(large.contains("function:" + f.getEntryPoint()));
+            DecompInterface decompiler = stage.lane.decompiler(
+                    f.getBody().getNumAddresses() >= GIANT || large.contains("function:" + f.getEntryPoint()));
             long left = functionMs - (System.currentTimeMillis() - stage.started);
             int seconds = (int) Math.max(1, Math.min(Integer.MAX_VALUE, (left + 999) / 1000));
-            DecompileResults result = stage.decompile("first", decompiler, f, seconds, monitor);
+            DecompileResults result = stage.decompile(stage.lane.forLarge ? "first_large" : "first", decompiler, f, seconds, monitor);
             check(monitor);
             if (result.isTimedOut()) {
                 throw new TimedOut();
@@ -1483,9 +1539,10 @@ public class SptVerboseExport extends HeadlessScript {
             Second best = new Second(null, result.getDecompiledFunction(), result.getHighFunction());
             keep(stage, r, best, tried, result.getErrorMessage(), LOST);
             if (best.c == null && !stage.lane.forLarge && tooLarge(result.getErrorMessage())) {
-                // Not from the start: a result of a gigabyte also needs Java's memory, and hardly any function has one.
+                // Not from the start: a result of a gigabyte also needs Java's memory, and hardly any function of this size has one.
                 best = better(best, "larger_limits", stage, monitor, tried,
-                        () -> second("larger_limits", "larger_limits", stage.lane.decompiler(true), f, stage, monitor));
+                        () -> second("larger_limits", "larger_limits", stage.lane.decompiler(true), f, stage, monitor,
+                                mostSecondsLeft(stage)));
                 keep(stage, r, best, tried, result.getErrorMessage(), LOST);
             }
             if (best.c == null && result.getErrorMessage() != null && result.getErrorMessage().contains("may not be a bitfield")) {
@@ -1692,9 +1749,19 @@ public class SptVerboseExport extends HeadlessScript {
         }
     }
 
+    /** For the try that most likely gives the whole C: all but an eighth, which is for the rest of the record. */
+    int mostSecondsLeft(Stage stage) {
+        long left = functionMs - (System.currentTimeMillis() - stage.started);
+        return (int) Math.max(0, Math.min(Integer.MAX_VALUE, left / 8 * 7 / 1000));
+    }
+
     /** One more result, in the time that is left for it. `way` goes into the record, and `why` only tells what is tried now. */
     Second second(String why, String way, DecompInterface decompiler, Function f, Stage stage, TaskMonitor monitor) {
-        DecompileResults result = stage.decompile(why, decompiler, f, Math.max(1, secondsLeft(stage)), monitor);
+        return second(why, way, decompiler, f, stage, monitor, secondsLeft(stage));
+    }
+
+    Second second(String why, String way, DecompInterface decompiler, Function f, Stage stage, TaskMonitor monitor, int seconds) {
+        DecompileResults result = stage.decompile(why, decompiler, f, Math.max(1, seconds), monitor);
         stage.late |= result.isTimedOut();
         return new Second(way, result.getDecompiledFunction(), result.getHighFunction());
     }
@@ -1783,6 +1850,10 @@ public class SptVerboseExport extends HeadlessScript {
             decompiler.dispose();
         }
     }
+
+    // From this many bytes of code on, a function gets the larger limits at once. Ghidra gives up on one only after all its
+    // work, a minute for one of 300 KB. The result of one of 40 KB takes a sixth of Ghidra's limit at most, so this is early enough.
+    static final int GIANT = 64 << 10;
 
     /** Whether Ghidra gave up at one of the limits that a decompiler for large functions raises. */
     static boolean tooLarge(String message) {
