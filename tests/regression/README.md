@@ -115,7 +115,9 @@ The command finds the inputs at `/in` and can write to `/out`. The answer is its
 - `since` is the first version with the feature. An older one is not asked, and the comparison says that it did not have the feature yet.
 - `requirement` is optional: the number in the plan of the release, for what the question proves. The comparison names it beside a difference.
 
-The rows for `ghidra`, `search`, `source` and `sqlite` take both keys too, and store the whole answer. So:
+The rows for `ghidra`, `search`, `source` and `sqlite` take both keys too, and store the whole answer. For a question that finds nothing,
+a row for `ghidra` can have `says` in place of `right`: words that the gaps of the answer must have. It needs `since` 2.0 or later,
+because 1.0 has no such messages. So:
 
 1. Add a row to a file in [`questions/`](questions/), or work to a part in [`areas/`](areas/). Give it a name of its own.
 2. Add what is right. It must come from somewhere other than SPT: the source, `nm`, `objdump`, a planted bug.
