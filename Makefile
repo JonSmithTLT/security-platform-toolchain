@@ -206,13 +206,13 @@ frontend-node-toolchain: frontend-npm-cache node ## Build spt-frontend-node-tool
 	    rm -rf data-bundles/sources/frontend-npm/node22; \
 	    cp -a "$(DATA_DIR)/frontend-npm/node22" data-bundles/sources/frontend-npm/; \
 	fi
-	$(FRONTEND_BUILD) --build-arg NODE_IMAGE=$(NODE_IMAGE) \
+	$(FRONTEND_BUILD) --build-arg NODE_IMAGE=$(NODE_IMAGE) --build-arg SPT_VERSION=$(TAG) \
 	    -t $(FRONTEND_NODE_IMAGE) \
 	    -f images/frontend-node-toolchain/Dockerfile .
 	$(FOLLOW)
 
 frontend-browser: node ## Build spt-frontend-browser, Chromium and Firefox for Playwright on Rocky 8 (needs internet)
-	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) --build-arg NODE_IMAGE=$(NODE_IMAGE) \
+	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) --build-arg NODE_IMAGE=$(NODE_IMAGE) --build-arg SPT_VERSION=$(TAG) \
 	    -t $(REGISTRY)/spt-frontend-browser:$(TAG) \
 	    -f images/frontend-browser/Dockerfile .
 	$(FOLLOW)

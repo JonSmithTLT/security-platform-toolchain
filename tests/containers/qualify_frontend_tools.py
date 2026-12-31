@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""The tools and the package lists of the two frontend images, in the real images and without a network.
+
+T1  a folder with a page, a unit test and browser tests builds and passes without an install
+T2  the project's own version goes first, however the tests start, and one that does not fit is named
+T3  each package of the image is installed by its name, and what the image lacks is refused at once
+T4  spt-frontend-version says the same as the programs, and says which images fit
+
+Usage: qualify_frontend_tools.py NODE_IMAGE BROWSER_IMAGE [CASE ...]
+"""
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from tests import one_reader  # noqa: E402
+
+LOCK = json.loads((ROOT / "requirements/frontend/package-lock.json").read_text())["packages"]
+LISTED = json.loads((ROOT / "requirements/frontend/package.json").read_text())
+NAMES = sorted({**LISTED["dependencies"], **LISTED["devDependencies"]})
+HERE = LOCK["node_modules/playwright"]["version"]
+QUICK = 5  # seconds, for a refusal
+STARTS = {"npx": "npx playwright test", "script": "npm run --silent e2e", "command": "playwright test"}
+SPEC = """test("page", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("#x")).toHaveText("got 4");
+});
+"""
+
+
+def need(condition, what):
+    if not condition:
+        raise AssertionError(what)
+
+
+def version_in_lock(name):
+    return LOCK[f"node_modules/{name}"]["version"]
+
+
+class Case:
+    def __init__(self, images, work):
+        self.images, self.work = images, work
+
+    def run(self, image, command, folder, *options, network="none"):
+        """Like an ordinary user, whose HOME is not the image's."""
+        begin = time.monotonic()
+        done = subprocess.run(
+            ["docker", "run", "--rm", "--init", "--network", network, "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", *options,
+             "-v", f"{folder}:{folder}", "-w", str(folder), self.images[image], "bash", "-c", command], capture_output=True, text=True, timeout=600)
+        done.seconds = time.monotonic() - begin
+        done.said = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", done.stdout + done.stderr)
+        return done
+
+    def good(self, *asked, **more):
+        done = self.run(*asked, **more)
+        need(done.returncode == 0, f"{asked[1]} ended with {done.returncode}:\n{done.said[-3000:]}")
+        return done
+
+    def project(self, name, package=None, wrong=False, imports="@playwright/test"):
+        folder = self.work / name
+        (folder / "e2e").mkdir(parents=True)
+        (folder / "unit").mkdir()
+        write = lambda file, text: (folder / file).write_text(text)  # noqa: E731
+        write("index.html", '<!doctype html><title>Hi</title><h1 id="x">no</h1><script type="module" src="/main.js"></script>\n')
+        write("main.js", 'import { twice } from "./twice.js";\ndocument.querySelector("#x").textContent = twice(2);\n')
+        write("twice.js", 'export const twice = (n) => "got " + n * 2;\n')
+        write("unit/twice.test.js", 'import { expect, test } from "vitest";\nimport { twice } from "../twice.js";\n'
+              f'test("twice", () => expect(twice(2)).toBe("got {5 if wrong else 4}"));\n')
+        spec = SPEC.replace("got 4", "got 5") if wrong else SPEC
+        write("e2e/a.spec.cjs", f'const {{ test, expect }} = require("{imports}");\n{spec}')
+        write("e2e/b.spec.mjs", f'import {{ test, expect }} from "{imports}";\n{spec}')
+        write("e2e/c.spec.ts", f'import {{ test, expect, type Page }} from "{imports}";\nexport type Used = Page;\n{spec}')
+        write("vite.config.mjs", 'export default { test: { include: ["unit/*.js"] } };\n')
+        write("playwright.config.mjs", f'''import {{ defineConfig }} from "{imports}";
+export default defineConfig({{
+  testDir: "e2e", testMatch: /.*\\.spec\\..*/, reporter: "list", timeout: 20000, expect: {{ timeout: 3000 }},
+  use: {{ baseURL: "http://127.0.0.1:4173" }},
+  webServer: {{ command: "vite preview --port 4173 --host 127.0.0.1", url: "http://127.0.0.1:4173" }},
+  projects: [{{ name: "chromium", use: {{ browserName: "chromium" }} }}, {{ name: "firefox", use: {{ browserName: "firefox" }} }}],
+}});
+''')
+        write("package.json", json.dumps({"private": True, "scripts": {"e2e": "playwright test"}, **(package or {})}, indent=2) + "\n")
+        return folder
+
+    def own(self, folder, *names, version=None):
+        """Put packages into the project as an install from the lockfile does. With `version` they say that they are another one."""
+        (folder / "install").mkdir()
+        for name in ("package.json", "package-lock.json"):
+            shutil.copy(ROOT / "requirements/frontend" / name, folder / "install")
+        self.good("node", "cd install && npm ci --offline --ignore-scripts --silent", folder)
+        have, todo = set(), list(names)
+        while todo:
+            name = todo.pop()
+            about = LOCK.get(f"node_modules/{name}")
+            if name in have or about is None or not (folder / "install/node_modules" / name).is_dir():
+                continue
+            have.add(name)
+            todo += [*about.get("dependencies", {}), *about.get("optionalDependencies", {}), *about.get("peerDependencies", {})]
+        for name in have if "@playwright/test" in names or "vite" in names else names:
+            if (folder / "install/node_modules" / name).is_dir():
+                shutil.copytree(folder / "install/node_modules" / name, folder / "node_modules" / name, symlinks=True)
+        (folder / "node_modules/.bin").mkdir(exist_ok=True)
+        for link in (folder / "install/node_modules/.bin").iterdir():
+            # As npm does it, a program of @playwright/test goes before the same one of playwright.
+            target = os.readlink(link)
+            if (folder / "node_modules/.bin" / target).resolve().exists():
+                (folder / "node_modules/.bin" / link.name).symlink_to(target)
+        if "@playwright/test" not in names and "playwright" in names:
+            link = folder / "node_modules/.bin/playwright"
+            link.unlink(missing_ok=True)
+            link.symlink_to("../playwright/cli.js")
+        shutil.rmtree(folder / "install")
+        if version:
+            # Vite has its version in its code too.
+            for name in names:
+                for file in (folder / "node_modules" / name).rglob("*"):
+                    if file.is_file() and version_in_lock(name).encode() in (text := file.read_bytes()):
+                        file.write_bytes(text.replace(version_in_lock(name).encode(), version.encode()))
+        return folder
+
+    def build(self, folder):
+        self.good("node", "vite build", folder)
+
+    def browser_tests(self, folder, start, passed=6, also=""):
+        done = self.run("browser", STARTS[start] + also, folder)
+        need("did not expect test() to be called here" not in done.said, f"{folder.name}, {start}: two copies of Playwright\n{done.said[-2000:]}")
+        need(done.returncode == 0 and re.search(rf"^ *{passed} passed", done.stdout, re.M), f"{folder.name}, {start}: not {passed} passed\n{done.said[-3000:]}")
+        return done
+
+
+# T1
+
+def nothing_installed(case):
+    folder = case.project("nothing")
+    for image in ("node", "browser"):
+        case.good(image, "vite build", folder)
+    case.good("node", "vitest run", folder)
+    for start in STARTS:
+        case.browser_tests(folder, start)
+    left = [path.name for path in (folder / "node_modules").glob("*")]
+    need(all(name.startswith(".vite") for name in left), f"the project got more than Vitest's own notes: {left}")
+
+
+def a_wrong_expectation_fails(case):
+    folder = case.project("wrong", wrong=True)
+    case.build(folder)
+    unit = case.run("node", "vitest run", folder)
+    need(unit.returncode == 1 and "1 failed" in unit.said, f"the unit test passed:\n{unit.said[-2000:]}")
+    tests = case.run("browser", "playwright test", folder)
+    need(tests.returncode == 1 and re.search(r"^ *6 failed", tests.stdout, re.M), f"not 6 failed:\n{tests.said[-3000:]}")
+
+
+# T2
+
+def own_complete_runner(case):
+    folder = case.own(case.project("complete"), "@playwright/test", "playwright", "playwright-core", "vite", "vitest")
+    case.build(folder)
+    for start in STARTS:
+        said = case.browser_tests(folder, start).stderr
+        if start == "command":
+            need(f"Playwright {HERE} of the project" in said, f"it does not name the copy that ran:\n{said[-1000:]}")
+
+
+def only_playwright(case):
+    folder = case.own(case.project("only"), "playwright", "playwright-core")
+    case.build(folder)
+    for start in STARTS:
+        case.browser_tests(folder, start)
+
+
+def imports_from_playwright(case):
+    for name, own in (("import-nothing", ()), ("import-only", ("playwright", "playwright-core"))):
+        folder = case.project(name, imports="playwright/test")
+        if own:
+            case.own(folder, *own)
+        case.build(folder)
+        for start in STARTS:
+            case.browser_tests(folder, start)
+
+
+def refused(case, folder, start, *said):
+    done = case.run("browser", STARTS[start], folder)
+    missing = [text for text in said if text not in done.stderr]
+    need(done.returncode != 0 and not missing, f"{folder.name}, {start}: ended with {done.returncode}, not said: {missing}\n{done.said[-2000:]}")
+
+
+def own_older_runner(case):
+    """It does not fit the browsers, whose folders have the number of their own Playwright."""
+    folder = case.own(case.project("older"), "@playwright/test", "playwright", "playwright-core", version="1.60.0")
+    file = folder / "node_modules/playwright-core/browsers.json"
+    file.write_text(re.sub(r'"revision": "\d+"', '"revision": "1000"', file.read_text()))
+    case.build(folder)
+    refused(case, folder, "command", "1.60.0", HERE, f"npm install -D @playwright/test@{HERE}")
+
+
+def another_version_named(case):
+    """Nothing is installed, so the image's own copy starts, also with npx. It is not the one that the project names."""
+    folder = case.project("named", {"devDependencies": {"@playwright/test": "1.60.0"}})
+    case.build(folder)
+    for start in STARTS:
+        refused(case, folder, start, "1.60.0", HERE, f"npm install -D @playwright/test@{HERE}")
+    fits = case.project("named-fits", {"devDependencies": {"@playwright/test": "^1.60.0"}})
+    case.build(fits)
+    case.browser_tests(fits, "command")
+
+
+def lockfile_differs(case):
+    names = ("@playwright/test", "playwright", "playwright-core")
+
+    def lock(folder, version):
+        (folder / "package-lock.json").write_text(json.dumps({"lockfileVersion": 3, "packages": {
+            "": {}, **{f"node_modules/{name}": {"version": version} for name in names}}}))
+
+    # What is installed fits the browsers, so the tests run, and a person hears that a colleague gets another one.
+    folder = case.own(case.project("lock-older"), *names)
+    lock(folder, "1.60.0")
+    case.build(folder)
+    said = case.browser_tests(folder, "command").stderr
+    need(all(text in said for text in ("package-lock.json", "1.60.0", HERE, f"npm install -D @playwright/test@{HERE}")), f"the lockfile is not named:\n{said[-1000:]}")
+    # What the lockfile names fits, and what is installed does not.
+    folder = case.own(case.project("installed-older"), *names, version="1.60.0")
+    lock(folder, HERE)
+    case.build(folder)
+    refused(case, folder, "command", "1.60.0", HERE, "npm ci")
+
+
+def own_vite_and_vitest(case):
+    folder = case.own(case.project("vite"), "vite", "vitest", version="8.0.99")
+    for image in ("node", "browser"):
+        need("8.0.99" in case.good(image, "vite --version", folder).stdout, "vite is not the project's own")
+        need("8.0.99" in case.good(image, "vitest --version", folder).stdout, "vitest is not the project's own")
+    case.build(folder)
+    case.good("node", "vitest run", folder)
+    (folder / "src").mkdir()
+    need("8.0.99" in case.good("node", "cd src && vite --version", folder).stdout, "vite is not the project's own in a folder of it")
+
+
+# T3
+
+def hash_of_tools(case, folder):
+    return case.good("node", "cd /node_modules && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum", folder).stdout
+
+
+def each_package_by_name(case):
+    """One container for all, each into a new folder: with and without --offline, with and without a version."""
+    folder = case.work / "names"
+    folder.mkdir()
+    before = hash_of_tools(case, folder)
+    lines = ["set -u", "cp -R \"$npm_config_cache\" /tmp/cache; export npm_config_cache=/tmp/cache"]
+    for i, name in enumerate(NAMES):
+        asked = name if i % 2 else f"{name}@{version_in_lock(name)}"
+        offline = "--offline" if i % 4 < 2 else ""
+        lines.append(f"mkdir {i} && (cd {i} && echo '{{\"private\":true}}' > package.json && npm install --ignore-scripts {offline} {shlex.quote(asked)} > log 2>&1; "
+                     f"echo {i} $? $(node -p 'require(\"./node_modules/{name}/package.json\").version' 2>&1 | tail -n 1) >> ../ended; rm -rf node_modules) &")
+        if i % 4 == 3:
+            lines.append("wait")
+    case.good("node", "\n".join([*lines, "wait"]), folder)
+    ended = {int(row[0]): row[1:] for row in map(str.split, (folder / "ended").read_text().splitlines())}
+    wrong = [(name, ended.get(i), (folder / f"{i}/log").read_text()[-300:]) for i, name in enumerate(NAMES) if ended.get(i) != ["0", version_in_lock(name)]]
+    need(not wrong, f"{len(wrong)} of {len(NAMES)} not installed by name: {wrong[:3]}")
+    need(hash_of_tools(case, folder) == before, "an install changed the image's tools")
+
+
+def into_other_folders(case):
+    empty = case.work / "empty"
+    empty.mkdir()
+    case.good("node", "npm install --ignore-scripts vite", empty)
+    need((empty / "node_modules/vite").is_dir() and (empty / "package.json").exists(), "an empty folder did not get the package")
+    folder = case.project("work", {"devDependencies": {"playwright": HERE}})
+    case.good("node", "npm install --ignore-scripts && test ! -e node_modules/@playwright && npm install -D @playwright/test", folder)
+    lock = json.loads((folder / "package-lock.json").read_text())["packages"]
+    about = lock["node_modules/@playwright/test"]
+    need({key: about[key] for key in ("version", "resolved", "integrity")} == {key: LOCK["node_modules/@playwright/test"][key] for key in ("version", "resolved", "integrity")},
+         "the lockfile got another entry than SPT's own")
+    case.build(folder)
+    case.browser_tests(folder, "npx")
+
+
+def absent_is_refused(case):
+    folder = case.project("absent")
+    for asked in ("left-pad", "@invented/thing", "vite@1.0.0", "react@99"):
+        name = re.sub(r"(?<=.)@.*", "", asked)
+        for flag in ("", " --offline"):
+            done = case.run("node", f"npm install {asked}{flag}", folder)
+            need(done.returncode != 0 and done.seconds < QUICK, f"{asked}{flag}: ended with {done.returncode} after {done.seconds:.1f} s")
+            need(f"does not have {asked}" in done.stderr and "spt-frontend-version --packages" in done.stderr, f"{asked}{flag}: the message does not help:\n{done.stderr[-1500:]}")
+            if name in NAMES:
+                need(version_in_lock(name) in done.stderr, f"{asked}: the version that is there is not named")
+    need(not (folder / "node_modules").exists(), "a refused install left something")
+
+
+# T4
+
+def versions(case):
+    folder = case.work / "versions"
+    folder.mkdir()
+    read = {}
+    for image in ("node", "browser"):
+        one, two = (case.good(image, "spt-frontend-version", folder, *options) for options in ((), ("--hostname", "other", "-e", "TZ=Asia/Tokyo", "-e", "LANG=C")))
+        need(one.stdout == two.stdout, f"{image}: two runs differ")
+        reading = one_reader.read(one.stdout)
+        need(reading.status == "ok", f"{image}: {reading.status}")
+        data = read[image] = reading.data
+        for name, command in {"node": "node --version", "npm": "npm --version", "vite": "vite --version", "vitest": "vitest --version", "playwright": "playwright --version"}.items():
+            said = re.search(r"\d+\.\d+\.\d+", case.good(image, command, folder).stdout)[0]
+            need(data["versions"][name] == said, f"{image}: {name} is {said}, not {data['versions'][name]}")
+        for name in ("list_packages", "add_package"):
+            if name in data["commands"]:
+                command = data["commands"][name].replace("NAME", "react")
+                project = case.project(f"{image}-{name}")
+                shown = case.good(image, command, project)
+                need('"react"' in shown.stdout or (project / "node_modules/react").is_dir(), f"{image}: {command} brings no react")
+    started = """const { chromium, firefox } = require("playwright");
+(async () => { for (const kind of [chromium, firefox]) { const one = await kind.launch(); console.log(kind.name(), one.version()); await one.close(); } })();"""
+    (folder / "started.cjs").write_text(started)
+    said = dict(line.split() for line in case.good("browser", "node started.cjs", folder).stdout.splitlines())
+    need({name: read["browser"]["versions"][name] for name in said} == said and len(said) == 2, f"the browsers say {said}")
+    need(read["node"]["fits"] == read["browser"]["fits"], "the two images do not fit by their outputs")
+    listed = case.good("node", "spt-frontend-version --packages", folder)
+    packages = one_reader.read(listed.stdout).data["packages"]
+    need(all(version_in_lock(name) in packages[name] for name in NAMES), "the list lacks a package")
+
+
+def quiet_start(case):
+    """What the image says when it starts goes to stderr, and a command of its own says nothing more."""
+    for image in ("node", "browser"):
+        done = subprocess.run(["docker", "run", "--rm", "--network", "none", case.images[image]], capture_output=True, text=True, timeout=60)
+        need(re.fullmatch(r"v22\.\d+\.\d+\n", done.stdout), f"{image}: another output at the start: {done.stdout!r}")
+        need("spt-frontend-version --packages" in done.stderr and "npm install NAME" in done.stderr, f"{image}: the start does not say how to list and add packages")
+        done = subprocess.run(["docker", "run", "--rm", "--network", "none", case.images[image], "node", "--version"], capture_output=True, text=True, timeout=60)
+        need(done.stderr == "", f"{image}: a command says more than its own: {done.stderr!r}")
+
+
+CASES = {name.__name__: name for name in (
+    nothing_installed, a_wrong_expectation_fails, own_complete_runner, only_playwright, imports_from_playwright, own_older_runner, another_version_named,
+    lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, absent_is_refused, versions, quiet_start)}
+
+
+def main():
+    node, browser, *wanted = sys.argv[1:]
+    failed = []
+
+    def one(name):
+        begin = time.monotonic()
+        work = Path(tempfile.mkdtemp(prefix=f"spt-tools-{name}-", dir=os.environ.get("RUNNER_TEMP")))
+        try:
+            CASES[name](Case({"node": node, "browser": browser}, work))
+            result = "passed"
+        except (AssertionError, one_reader.Unreadable, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
+            failed.append(name)
+            result = f"FAILED: {type(error).__name__}: {error}"
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        print(f"{name}: {result} ({time.monotonic() - begin:.0f} s)", flush=True)
+
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(one, wanted or CASES))
+    print(f"{len(failed)} of {len(wanted or CASES)} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
