@@ -41,8 +41,9 @@ function alone() {
   process.exit(1);
 }
 if (words.includes("--offline")) alone();
-// The registry can stand in an .npmrc of the project or of the person.
-const registry = () => execFileSync("/usr/bin/npm", ["config", "get", "registry"], { encoding: "utf8" }).trim();
+// The registry can stand in an .npmrc of the project or of the person. npm looks for the first in the folder of --prefix.
+const inFolder = words.includes("--prefix") ? ["--prefix", words[words.indexOf("--prefix") + 1]] : [];
+const registry = () => execFileSync("/usr/bin/npm", [...inFolder, "config", "get", "registry"], { encoding: "utf8" }).trim();
 const at = new URL(process.env.npm_config_https_proxy || process.env.HTTPS_PROXY || process.env.https_proxy || registry());
 const socket = net.connect(at.port || (at.protocol === "http:" ? 80 : 443), at.hostname);
 const timer = setTimeout(alone, 3000);
