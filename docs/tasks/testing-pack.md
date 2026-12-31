@@ -19,7 +19,10 @@ file into the folder where the unpacked one is, and do the same again. When ever
 downloaded files.
 
 Work in the pack's folder. In WSL, copy it to your Linux home folder first,
-because files under `/mnt/c` are slow. First compare what this prints with the
+because files under `/mnt/c` are slow.
+
+If you checked the files as the release page says, go straight to `init` below. The next two checks are for a pack that
+you got in another way. First compare what this prints with the
 SHA-256 that you got separately from the pack. If it differs, run nothing from the pack:
 
 ```bash

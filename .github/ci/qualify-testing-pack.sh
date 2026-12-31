@@ -45,7 +45,7 @@ if [[ -f /media/whole/RELEASE-NOTES.md ]]; then
     mkdir /home/downloads
     ln -s /media/whole/* /home/downloads/
     chown newcomer /home/downloads
-    # The first block of commands. The second one starts the setup.
+    # The first block of commands. The notes link to the guide for the setup.
     sed -n '/^ *```bash$/,/^ *```$/{/```$/q;/```/!p}' /media/whole/RELEASE-NOTES.md | tee /home/unpack.sh
     [[ -s /home/unpack.sh ]]
     runuser -u newcomer -- env -C /home/downloads bash -euo pipefail -c '. /home/unpack.sh; pwd > ~newcomer/unpacked'
