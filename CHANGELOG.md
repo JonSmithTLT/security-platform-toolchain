@@ -10,7 +10,7 @@ a replay says whether your fix helped, and a stopped Ghidra analysis can go on.
 **You need to:** run [one command to upgrade](docs/tasks/testing-pack.md#move-to-a-newer-pack), and change
 [your own programs that read SPT's answers](MIGRATING-2.0.md#one-form-for-all-answers).
 
-## [1.0.0](https://github.com/JonSmithTLT/security-platform-toolchain/releases/tag/v1.0.0)
+## [1.0.0](docs/releases/v1.0.0.md)
 
 **New, fewer images, all on Rocky Linux 8, and one guided setup that works without internet.** It is 1.0.0-rc.1 with one
 repair of that setup.
