@@ -143,6 +143,7 @@ project names, npm asks that one, as it does everywhere.
 | You see | Why | Do this |
 |---|---|---|
 | `This image does not have NAME` | The package, or that version, isn't in the image, and no registry answers | Take one from the list, or [update the image](frontend-packages.md#updating-the-cache) |
+| `ENOTCACHED` | `package.json` or the lockfile names a package that the image doesn't have. npm's message names it | The same |
 | `The project has Playwright 1.50.0, and the browsers of this image fit ...` | Playwright and the browsers belong together | Run the command that it names in `frontend-node-toolchain` |
 | `Executable doesn't exist at /ms-playwright/...` | The same, started with `npx` | `playwright test` says what to run |
 | `can only install with an existing package-lock.json` | `npm ci` needs that file | Make it [as above](#in-ci-without-spts-command) |

@@ -40,7 +40,8 @@ if (option === "--write") {
   const here = (one) => one.dist.tarball && fits(one.os, "linux") && fits(one.cpu, "x64") && fits(one.libc, "glibc");
   const packages = {};
   for (const { name, versions } of lists) {
-    const found = Object.keys(versions).filter((version) => here(versions[version]));
+    // Not every package for musl says so in the lockfile.
+    const found = /musl/.test(name) ? [] : Object.keys(versions).filter((version) => here(versions[version]));
     if (found.length) packages[name] = found;
   }
   const app = JSON.parse(fs.readFileSync(`${HOME}/package/package-lock.json`, "utf8")).packages[""];

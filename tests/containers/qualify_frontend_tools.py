@@ -356,7 +356,7 @@ def versions(case):
     names = [f"{name}@{version}" for name, versions in packages.items() for version in versions]
     done = case.run("node", f"cd packed && npm pack --silent {' '.join(names)}", folder)
     need(done.returncode == 0 and len(done.stdout.split()) == len(names), f"{len(done.stdout.split())} of {len(names)} listed packages can be had: {done.stderr[-1500:]}")
-    for name in ("@emnapi/core", "lightningcss-win32-x64-msvc", "fsevents"):
+    for name in ("@emnapi/core", "lightningcss-win32-x64-msvc", "lightningcss-linux-x64-musl", "fsevents"):
         need(name not in packages, f"{name} is listed and can't be installed here")
 
 
