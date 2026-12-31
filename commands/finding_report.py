@@ -31,7 +31,11 @@ from typing import Any
 # A crash frame as crash_report writes it, e.g. "#3 <addr> in handle_record lib/example.c:57".
 # The function can hold spaces (a C++ signature such as "put_item(int, int)"), so match it non-greedily
 # up to the trailing " file:line", which is anchored at the end of the frame.
-_FRAME_RE = re.compile(r"#\d+\s+\S+\s+in\s+(?P<func>.+?)\s+(?P<file>[^\s:]+):(?P<line>\d+)\s*$")
+_FRAME_RE = re.compile(r"#\d+\s+\S+\s+in\s+(?P<func>.+?)\s+(?P<file>[^\s:]+):(?P<line>\d+)(?::\d+)?\s*$")
+_CALLERS_SHOWN = 12
+# In these kinds the program stops at the place, if the record does not say whether it did. For the others a tool only reported it there.
+_CRASH_KINDS = {"memory-safety", "abort", "assertion-failure", "arithmetic", "stack-exhaustion", "illegal-instruction"}
+_NEVER_A_CRASH = {"memory-leak", "data-race", "lock-order"}
 
 SCHEMA = "spt.finding/1"
 
@@ -95,8 +99,8 @@ def build_record(
 ) -> dict[str, Any]:
     """A finding record from a crash_report finding. Blocks that other threads own start as unknown/empty.
 
-    stack_frames is crash_report's report["frames"]; with it, the fix site (the caller that chose the size,
-    not the allocator the crash fired in) is named with its own file and line."""
+    stack_frames is crash_report's report["frames"]; with it, the place of the crash (of a huge allocation:
+    where the program asked for it) and its callers are named with file and line."""
     cwe = list(finding.get("cwe", []))
     kind = _kind(finding, cwe)
     requested = _requested_bytes(finding)
@@ -108,10 +112,11 @@ def build_record(
     if fp:
         version, value = next(iter(fp.items()))
         crash_key = {"version": version, "value": value}
-    fix = _fix_site(finding, stack_frames)             # the innermost program frame: where the crash fired,
-                                                       # or where a huge allocation was requested
-    function = fix["function"] if fix else None
-    location = {"file": fix["file"], "line_start": fix["line_start"]} if fix else finding.get("location")
+    stack = _crash_stack(finding, stack_frames)
+    # The innermost program frame: where the crash fired, or where a huge allocation was requested.
+    site = {**stack[0], "function": _primary_funcs(finding)[0]} if stack else _crash_site(finding, stack_frames)
+    function = site["function"] if site else None
+    location = {"file": site["file"], "line_start": site["line_start"]} if site and site["file"] else finding.get("location")
     # A huge allocation's size is chosen at the request site or by one of its callers; the stack cannot say
     # which, so offer the callers rather than name one as the fix.
     size_choosers = _size_choosers(finding, stack_frames) if kind == "huge-allocation" else []
@@ -131,11 +136,16 @@ def build_record(
             "location": location,
             "function": function,
             "size_choosers": size_choosers,
+            # Without the stack the crash key has the first names, but not their files and lines.
+            "callers": [] if kind == "huge-allocation" else stack[1:] or [
+                {"function": func, "file": None, "line_start": None} for func in _primary_funcs(finding)[1:]],
+            "callers_from": "stack" if stack else "crash_key",
             "crash_key": crash_key,
             "memory": memory,
             "severity": finding.get("severity", "medium"),
             "access": (finding.get("raw") or {}).get("access"),
             "null_deref": bool((finding.get("raw") or {}).get("null_deref")),
+            "fatal": (finding.get("raw") or {}).get("fatal"),
             "also_writes": bool((finding.get("raw") or {}).get("also_writes")),
             # The crash_report kind before _kind() folds the memory-safety family into one label, so the
             # score can tell a use-after-free from an out-of-bounds; and the faulting address and pc, which
@@ -467,6 +477,7 @@ def _strip_signature(name: str) -> str:
     """Drop a C++ argument list and any template parameters (either can hold "::" or "<>"). An operator's
     own "()", "[]" or "<" are part of its name, so they are kept: only a trailing call-argument list goes."""
     # The arguments begin at the first "(" that is not the "()" of operator().
+    name = name.replace("(anonymous namespace)::", "")
     search = 0
     while True:
         cut = name.find("(", search)
@@ -528,12 +539,13 @@ def _resolve(func: str, frames: list[str]) -> dict[str, Any] | None:
     return None
 
 
-def _fix_site(finding: dict[str, Any], frames: list[str] | None) -> dict[str, Any] | None:
+def _crash_site(finding: dict[str, Any], frames: list[str] | None) -> dict[str, Any] | None:
     """Where the crash fired (a huge allocation: where the request was made): the innermost program frame
-    of the crash key, with its own file and line from the frames. None if it can't be found.
+    of the crash key, with its own file and line from the frames. None if it can't be found. Used if no stack
+    has all functions of the key, see _crash_stack.
 
-    The stack alone does not say which frame chose a huge size, so the fix site is always this innermost
-    frame; for a huge allocation the callers are offered separately as the possible size-choosers."""
+    The stack alone does not say which frame has the mistake, or chose a huge size. So this is not the place
+    to fix: the callers are offered beside it, see _crash_stack and _size_choosers."""
     if not frames:
         return None
     funcs = _primary_funcs(finding)
@@ -550,8 +562,48 @@ def _size_choosers(finding: dict[str, Any], frames: list[str] | None) -> list[di
     return [site for site in resolved if site]
 
 
+def _crash_stack(finding: dict[str, Any], frames: list[str] | None) -> list[dict[str, Any]]:
+    """The program's own functions from the crash site up to main, innermost first, with file and line if known.
+    The frames can hold many stacks. The right one has the functions of the crash key, in their order. Empty if
+    there is none, because the callers of another stack would be wrong."""
+    funcs = [_norm(func) for func in _primary_funcs(finding)]
+    if not funcs or not frames:
+        return []
+    from pathlib import Path
+    commands_dir = str(Path(__file__).resolve().parent)     # not on the path under `python -I`
+    if commands_dir not in sys.path:
+        sys.path.insert(0, commands_dir)
+    import crash_report
+
+    stack: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    stacks, ended = [stack], False
+    for text in frames:
+        text = text.strip()
+        if crash_report.FRAME_ZERO_RE.match(text) or (ended and not text.startswith("#")):     # Valgrind's frames have no numbers
+            stack, seen, ended = [], set(), False
+            stacks.append(stack)
+        if ended or len(stack) >= crash_report.MAX_FRAMES:
+            continue
+        frame = crash_report.read_frame(text[:crash_report.MAX_LINE])
+        if crash_report._is_start(frame):
+            ended = True
+        elif frame.name and not (crash_report._is_runtime(frame) or crash_report._is_c_library(frame)):
+            place = re.fullmatch(r"(.+?):(\d+)(?::\d+)?", frame.place)
+            one = (frame.name, place[1] if place else None, int(place[2]) if place else None)
+            if one not in seen:               # a recursion has the same place many times
+                seen.add(one)
+                stack.append(dict(zip(("function", "file", "line_start"), one)))
+            ended = frame.name in crash_report._ENTRY_NAMES
+    for stack in stacks:
+        for start, one in enumerate(stack):
+            if _norm(one["function"]) == funcs[0] and list(dict.fromkeys(_norm(each["function"]) for each in stack[start:]))[:len(funcs)] == funcs:
+                return stack[start:]
+    return []
+
+
 def _read_source(root: str | None, location: dict[str, Any] | None, context: int) -> str | None:
-    """A few lines around the fix site, numbered, with the line itself marked. None if root or file is missing."""
+    """A few lines around the crash site, numbered, with the line itself marked. None if root or file is missing."""
     if not root or not location or not location.get("file"):
         return None
     line = location.get("line", location.get("line_start"))
@@ -656,7 +708,8 @@ def _bad_memory_safety(what: dict[str, Any]) -> dict[str, Any]:
                       "memory that the program had marked as not to be used; the tool gave no direction, so the worst is assumed", "guess")
     if dk in ("out-of-bounds", "invalid-access"):
         if access == "write":
-            return _scale(3, "a write past a buffer (the tool flagged it out of bounds) can corrupt memory and "
+            seen = "to memory that is not the program's" if dk == "invalid-access" else "past a buffer (the tool flagged it out of bounds)"
+            return _scale(3, f"a write {seen} can corrupt memory and "
                           "may be turned into worse", "computed")
         if access == "read":
             return _scale(2, "a read past a buffer (the tool flagged it out of bounds); this is only the first "
@@ -879,10 +932,13 @@ def _input_bytes(record: dict[str, Any]) -> int | None:
     return None
 
 
-def _confidence(bad: dict[str, Any], reach: dict[str, Any]) -> str:
-    """One plain sentence saying how sure the 'how bad' rating is, for the page."""
-    if bad["basis"] == "computed":
-        line = "The severity is measured from the sanitizer's report, not guessed."
+def _confidence(record: dict[str, Any], reach: dict[str, Any]) -> str:
+    """How sure the 'how bad' rating is, in plain words, for the page. The level itself is never measured."""
+    if record["scores"]["bad"]["basis"] == "computed":
+        what = record["what"]
+        measured = ("The memory that the program really took" if what["kind"] == "huge-allocation" else
+                    "A write to memory that is not the program's" if what.get("detail_kind") == "invalid-access" else "The write past a buffer")
+        line = f"{measured} was measured. What can come of it, and so how bad it is, comes from a fixed rule of SPT and was not measured."
     else:
         line = ("The severity is a cautious estimate, not certain \u2014 where SPT could not be sure from the log it "
                 "assumes the worse case; see Not known.")
@@ -1055,13 +1111,13 @@ def render(record: dict[str, Any]) -> str:
     # When reachability has not been checked, show "not yet known" rather than a confident score.
     easy_shown = "not yet known" if reach.get("verdict") in ("unknown", None) else f"{scores['easy']['score']}/3"
     out.append(f"- How easy: {easy_shown} \u2014 {scores['easy']['why']}" + _mark(scores["easy"]))
-    out.append(f"- How sure: {_confidence(scores['bad'], reach)}")
+    out.append(f"- How sure: {_confidence(record, reach)}")
     out.append("")
     out.append("## What")
     out.extend(_what_lines(what))
     out.append("")
     out.append("## Where")
-    out.extend(_where_lines(what, reach))
+    out.extend(_where_lines(what, reach, next((one.get("tool", "") for one in record["proof"].get("logs") or []), "")))
     out.append("")
     out.append("## Versions")
     out.append(_versions_line(versions))
@@ -1171,15 +1227,19 @@ def _what_lines(what: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _where_lines(what: dict[str, Any], reach: dict[str, Any]) -> list[str]:
+def _where_lines(what: dict[str, Any], reach: dict[str, Any], tool: str = "") -> list[str]:
     here = _loc_text(what.get("location")) or reach.get("library_function")
     func = what.get("function")
     is_alloc = what.get("kind") == "huge-allocation"
+    kind, stopped = what.get("kind"), what.get("fatal")
+    if stopped is None:
+        stopped = kind in _CRASH_KINDS and tool != "valgrind"
+    shows = "The program was stopped" if kind == "hang" else "The program crashes" if stopped and kind not in _NEVER_A_CRASH else "The error was reported"
     if func:
         site = f"{_short(func)} ({here})" if here else f"{_short(func)} (file and line not recorded)"
-        fix = f"The request is made in {site}" if is_alloc else f"The place to fix is {site}"
+        fix = f"The request is made in {site}" if is_alloc else f"{shows} in {site}"
     elif here:
-        fix = f"The request is made at {here}" if is_alloc else f"The fault is at {here}"
+        fix = f"The request is made at {here}" if is_alloc else f"{shows} at {here}"
     else:
         fix = ("Where the allocation is made is not recorded in the report" if is_alloc
                else "Where the crash happened is not recorded in the report")
@@ -1218,7 +1278,22 @@ def _where_lines(what: dict[str, Any], reach: dict[str, Any]) -> list[str]:
         lines.append("```")
     elif (what.get("location") or {}).get("file"):
         lines.append("(No source or decompilation attached; see the file and line above.)")
+    if not is_alloc:
+        lines.extend(_caller_lines(what.get("callers") or [], whole=what.get("callers_from") == "stack"))
     return lines
+
+
+def _caller_lines(callers: list[dict[str, Any]], *, whole: bool) -> list[str]:
+    """That the mistake can be in another place, with the functions that led to the crash."""
+    said = "The stack doesn't say where the mistake is. It can be at that place or in another one, such as a caller"
+    if not callers:
+        return ["", f"{said}. No caller is recorded{'' if whole else ' here, but the log can have them'}."]
+    shown = [f"- {_plain(_short(one['function']))} ({_plain(_loc_text(one) or 'file and line not recorded')})" for one in callers[:_CALLERS_SHOWN]]
+    if more := len(callers) - len(shown):
+        shown.append(f"- and {more} more, up to {_plain(_short(callers[-1]['function']))}")
+    if not whole:
+        return ["", f"{said}. These are only the first callers, from the crash outwards. The stack in the log has the others:", *shown]
+    return ["", f"{said}. The callers, from the crash outwards:", *shown]
 
 
 def _known_as(known_as: dict[str, Any]) -> str:
@@ -1479,9 +1554,9 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--committed-bytes", type=int, default=None, dest="committed")
     build.add_argument("--measured-on", default=None, dest="measured_on")
     build.add_argument("--frames", default=None,
-                       help="a file of crash-stack frames (crash_report's frames, one per line), to name the caller")
+                       help="a file of crash-stack frames (crash_report's frames, one per line), to name the place of the crash and its callers")
     build.add_argument("--source-root", default=None, dest="source_root",
-                       help="a source tree to read a few lines around the fix site from")
+                       help="a source tree to read a few lines around the crash from")
     build.add_argument("--source-context", type=int, default=3, dest="source_context")
     build.add_argument("--reachability", default=None,
                        help="a spt.reachability/1 or /2 answer (from `spt reachability`); fills the reachability block "

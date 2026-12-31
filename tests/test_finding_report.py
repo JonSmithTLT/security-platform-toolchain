@@ -956,14 +956,13 @@ def test_huge_allocation_names_the_request_site_and_lists_the_callers():
     assert "The request is made in buf_alloc (lib/alloc.c:40)" in report
     assert "The size was chosen in buf_alloc or in one of its callers: " \
            "buf_alloc_zero (lib/alloc.c:55), read_entry (lib/archive.c:203)." in report
-    assert "The place to fix is read_entry" not in report
+    assert "place to fix" not in report and "The callers" not in report
     assert "allocator" not in report
 
 
-def test_non_allocation_fix_site_is_the_crash_site_not_the_outermost_caller():
-    # A plain overflow crashes at the fault itself. The crash key stack runs innermost (the crash site,
-    # buf_alloc) to outermost (read_entry); the fix site must be buf_alloc, not read_entry, and there must
-    # be no caller list, which belongs only to a huge allocation.
+def test_an_overflow_names_where_it_crashes_and_the_callers():
+    # The crash key stack runs innermost (the crash site, buf_alloc) to outermost (read_entry). The place of the
+    # crash is buf_alloc, and the stack does not say that the mistake is there: the callers are named too.
     finding = {
         "id": "oob-chain", "title": "Out-of-bounds write", "cwe": ["CWE-787"], "severity": "high",
         "message": "wrote past the buffer", "location": {"file": "lib/alloc.c", "line": 40},
@@ -981,9 +980,119 @@ def test_non_allocation_fix_site_is_the_crash_site_not_the_outermost_caller():
     assert record["what"]["size_choosers"] == []
     assert record["what"]["title"] == "Out-of-bounds write in buf_alloc"
     report = finding_report.render(record)
-    assert "The place to fix is buf_alloc (lib/alloc.c:40)" in report
-    assert "read_entry" not in report
+    assert "The program crashes in buf_alloc (lib/alloc.c:40)" in report
+    assert "It can be at that place or in another one, such as a caller. The callers, from the crash outwards:\n" \
+           "- buf_alloc_zero (lib/alloc.c:55)\n- read_entry (lib/archive.c:203)\n" in report
+    assert "place to fix" not in report
     assert "size was chosen" not in report
+
+
+def overflow(functions, frames, tool="asan", kind="out-of-bounds", **raw):
+    finding = {"id": "shelf", "title": "Program error", "severity": "high", "message": "wrote past the buffer", "kind": kind,
+               "location": {"file": "src/shelf.c", "line": 4}, "evidence": {"file": "crash.log"},
+               "raw": {"tool": tool, "kind": kind, "access": "write", "crash_key": {"stacks": [functions]}, **raw}}
+    record = finding_report.build_record(finding, where="product", stack_frames=frames)
+    Draft7Validator(SCHEMA).validate(record)
+    page = finding_report.render(record)
+    return record["what"]["callers"], page[page.index("## Where"):page.index("## Versions")]
+
+
+def test_all_callers_up_to_main_are_named():
+    # Four functions above the crash, so one more than the crash key has. qsort() and what starts the program are not the
+    # program's own, a recursion counts once, and the stack that made the memory is another one. Clang writes a column too.
+    callers, where = overflow(["put_count", "by_size", "shop::sort_shelf"], [
+        "#0 0x1 in put_count src/shelf.c:4:12",
+        "#1 0x2 in by_size src/shelf.c:8:5",
+        "#2 0x3 in qsort_r ../../../../src/libsanitizer/sanitizer_common/sanitizer_common_interceptors.inc:10019",
+        "#3 0x4 in __GI_qsort (/lib64/libc.so.6+0x1234)",
+        "#4 0x5 in std::sort(int*, int*) /usr/include/c++/8/bits/stl_algo.h:1900",
+        "#5 0x6 in shop::sort_shelf(int*, int) src/shelf.c:11",
+        "#6 0x7 in print_shelf (/opt/shop/bin/shop+0x5000) (BuildId: abab)",
+        "#7 0x8 in walk src/shelf.c:12", "#8 0x8 in walk src/shelf.c:12", "#9 0x9 in walk src/shelf.c:13",
+        "#10 0xa in main src/main.c:20",
+        "#11 0xb in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58", "#12 0xc in _start (/opt/shop/bin/shop+0x4000)",
+        "#0 0x1 in malloc ../../src/malloc.cpp:69", "#1 0x2 in new_shelf src/shelf.c:30"])
+    assert [(one["function"], one["file"], one["line_start"]) for one in callers] == [
+        ("by_size", "src/shelf.c", 8), ("shop::sort_shelf", "src/shelf.c", 11), ("print_shelf", None, None),
+        ("walk", "src/shelf.c", 12), ("walk", "src/shelf.c", 13), ("main", "src/main.c", 20)]
+    assert "The program crashes in put_count (src/shelf.c:4)." in where
+    assert where.endswith("""The callers, from the crash outwards:
+- by_size (src/shelf.c:8)
+- sort_shelf (src/shelf.c:11)
+- print_shelf (file and line not recorded)
+- walk (src/shelf.c:12)
+- walk (src/shelf.c:13)
+- main (src/main.c:20)
+
+""")
+
+
+def test_the_callers_without_a_stack_and_of_a_very_deep_one():
+    _, where = overflow(["put_count", "by_size", "sort_shelf"], None)
+    assert "The program crashes at src/shelf.c:4." in where
+    assert where.endswith("These are only the first callers, from the crash outwards. The stack in the log has the others:\n"
+                          "- by_size (file and line not recorded)\n- sort_shelf (file and line not recorded)\n\n")
+    _, where = overflow(["main"], ["#0 0x1 in main src/shelf.c:4"])
+    assert "such as a caller. No caller is recorded." in where
+    callers, where = overflow(["put_count"], ["#0 0x1 in put_count src/shelf.c:4", *(f"#{n} 0x1 in step_{n} src/shelf.c:{n}" for n in range(1, 40))])
+    assert len(callers) == 39 and where.endswith("- step_12 (src/shelf.c:12)\n- and 27 more, up to step_39\n\n")
+    # The record of an earlier SPT has no callers.
+    record = finding_report.build_record(_memory_safety(), where="library")
+    del record["what"]["callers"]
+    assert "No caller is recorded here, but the log can have them." in finding_report.render(record)
+
+
+@pytest.mark.parametrize("tool, kind", [("ubsan", "integer-overflow"), ("asan", "memory-leak"), ("valgrind", "out-of-bounds")])
+def test_a_program_that_goes_on_does_not_crash(tool, kind):
+    # A record that does not say whether the error ended the program.
+    _, where = overflow(["put_count", "main"], ["#0 0x1 in put_count src/shelf.c:4", "#1 0x1 in main src/main.c:20"], tool, kind)
+    assert "The error was reported in put_count (src/shelf.c:4)." in where and "crashes" not in where and "- main (src/main.c:20)" in where
+
+
+def test_the_log_says_whether_the_program_stopped():
+    frames = ["#0 0x1 in put_count src/shelf.c:4", "#1 0x1 in main src/main.c:20"]
+    for kind, fatal, said in (("invalid-access", False, "The error was reported in"), ("integer-overflow", True, "The program crashes in"),
+                              ("memory-leak", True, "The error was reported in"), ("timeout", True, "The program was stopped in")):
+        assert f"{said} put_count" in overflow(["put_count"], frames, "ubsan", kind, fatal=fatal)[1]
+
+
+def test_the_callers_are_those_of_this_crash():
+    # The same function is in three stacks, and only one is that of the crash.
+    frames = ["#0 0x1 in put_count src/shelf.c:4", "#1 0x1 in first_way src/shelf.c:8", "#2 0x1 in main src/main.c:20",
+              "#0 0x1 in put_count src/shelf.c:5", "#1 0x1 in second_way src/shelf.c:9", "#2 0x1 in main src/main.c:21",
+              "#0 0x1 in put_count src/shelf.c:6", "#1 0x1 in third_way src/shelf.c:9"]
+    callers, where = overflow(["put_count", "second_way"], frames)
+    assert [(one["function"], one["line_start"]) for one in callers] == [("second_way", 9), ("main", 21)] and "(src/shelf.c:5)" in where
+    callers, where = overflow(["put_count", "fourth_way"], frames)
+    assert [(one["function"], one["file"]) for one in callers] == [("fourth_way", None)] and "only the first callers" in where
+
+
+@pytest.mark.parametrize("frames", [
+    ["#0 0x1 in put_count ../src/shelf.c:4", "#1 0x2 in by_size ../src/shelf.c:8", "#2 0x3 in main ../src/main.c:20"],
+    ["#0 0x1 in put_count /my shop/shelf.c:4:1", "#1 0x2 in by_size /my shop/shelf.c:8:1", "#2 0x3 in main /my shop/main.c:20:1"],
+    # Valgrind has no numbers, and the next stack follows without a mark.
+    ["other (shelf.c:1)", "main (main.c:2)", "put_count (shelf.c:4)", "by_size (shelf.c:8)", "main (main.c:20)", "malloc (vg_replace_malloc.c:1)",
+     "new_shelf (shelf.c:30)"]])
+def test_callers_of_other_builds_and_tools(frames):
+    callers, where = overflow(["put_count", "by_size"], frames)
+    assert [(one["function"], one["line_start"]) for one in callers] == [("by_size", 8), ("main", 20)] and "shelf.c:4)" in where
+
+
+def test_functions_without_a_namespace_name_and_without_lines():
+    callers, where = overflow(["put_count", "by_size"], [
+        "#0 0x1 in (anonymous namespace)::put_count(int) (/opt/shop/bin/shop+0x5000)", "#1 0x1 in (anonymous namespace)::by_size(int) (/opt/shop/bin/shop+0x5000)"])
+    assert "crashes in put_count (src/shelf.c:4)" in where and "- by_size (file and line not recorded)" in where
+
+
+def test_the_page_says_what_was_measured():
+    assert "- How sure: A write to memory that is not the program's was measured." in finding_report.render(finding_report.build_record(
+        {"id": "wild", "title": "Program error", "message": "wrote", "raw": {"tool": "valgrind", "kind": "invalid-access", "access": "write"}}, where="library"))
+    page = finding_report.render(finding_report.build_record(_memory_safety(), where="library"))
+    assert "- How sure: The write past a buffer was measured. What can come of it, and so how bad it is, comes from a fixed rule" in page
+    page = finding_report.render(finding_report.build_record(_huge_alloc(), committed_bytes=600 * 1024 * 1024))
+    assert "- How sure: The memory that the program really took was measured. What can come of it" in page
+    page = finding_report.render(finding_report.build_record(_huge_alloc()))
+    assert "- How sure: The severity is a cautious estimate, not certain" in page
 
 
 def test_bare_name_strips_arguments_templates_and_namespace():
@@ -1128,15 +1237,17 @@ A crafted input makes the program write outside a buffer, which can corrupt memo
 ## How bad and how easy
 - How bad: 3/3 \u2014 a write past a buffer (the tool flagged it out of bounds) can corrupt memory and may be turned into worse
 - How easy: 2/3 \u2014 fires when the program opens a stranger's file (replay reached it); remote vs local exposure needs your environment [guess]
-- How sure: The severity is measured from the sanitizer's report, not guessed.
+- How sure: The write past a buffer was measured. What can come of it, and so how bad it is, comes from a fixed rule of SPT and was not measured.
 
 ## What
 A sample parser wrote past the end of a buffer.
 Kind: memory-safety (CWE-787).
 
 ## Where
-The fault is at lib/sample_parser.c:619. A real consumer reaches it (replay confirmed).
+The program crashes at lib/sample_parser.c:619. A real consumer reaches it (replay confirmed).
 (No source or decompilation attached; see the file and line above.)
+
+The stack doesn't say where the mistake is. It can be at that place or in another one, such as a caller. No caller is recorded here, but the log can have them.
 
 ## Versions
 Not worked out yet (the version check fills this in).

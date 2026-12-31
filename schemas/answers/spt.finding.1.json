@@ -56,6 +56,20 @@
             }
           }
         },
+        "callers": {
+          "type": "array",
+          "description": "For all other kinds: the program's functions that led to `function`, innermost first. The mistake can be in one of them; the stack does not say. Empty for a huge allocation. A record made before this field has none.",
+          "items": {
+            "type": "object",
+            "required": ["function", "file", "line_start"],
+            "properties": {
+              "function": {"type": "string"},
+              "file": {"type": ["string", "null"]},
+              "line_start": {"type": ["integer", "null"]}
+            }
+          }
+        },
+        "callers_from": {"enum": ["stack", "crash_key"], "description": "stack = `callers` goes up to main, as far as the stack does; crash_key = only the first ones, because no stack with this crash was given"},
         "crash_key": {"type": ["object", "null"], "description": "{version, value} - a hint, never proof"},
         "memory": {
           "type": ["object", "null"],
@@ -68,6 +82,7 @@
         },
         "access": {"type": ["string", "null"], "enum": ["write", "read", null],
                    "description": "from crash_report's sanitizer parse. Drives how-bad for a memory-safety fault: a wild write (3) is worse than a wild read (2)."},
+        "fatal": {"type": ["boolean", "null"], "description": "whether the error ended the program, from the log; null if that is not known"},
         "also_writes": {"type": "boolean",
                         "description": "access is not write, but another report of this error, or of one that probably follows from it, is a write. A wild read is then scored 3, as a guess."},
         "null_deref": {"type": "boolean",
