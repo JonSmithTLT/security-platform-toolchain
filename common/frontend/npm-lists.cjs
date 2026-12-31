@@ -1,5 +1,5 @@
 // Write the list of versions of each package in the image, in the form in which npm gets it from a registry.
-// `npm ci` stores only the packages, and `npm install NAME` asks for the list too. npm-fill.cjs gives it these. A list has
+// `npm ci` stores only the packages, and `npm install NAME` asks for the list too. npm.cjs gives it these. A list has
 // just the versions of the lockfiles, so npm never picks one that is not there.
 // Usage: node npm-lists.cjs OUTPUT LOCKFILE... The first lockfile says which version a name alone means.
 const fs = require("node:fs");

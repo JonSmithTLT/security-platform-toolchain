@@ -50,7 +50,7 @@ COPY --chmod=0755 common/frontend/ /opt/spt-frontend/programs/
 ARG SPT_VERSION=unknown
 RUN --network=none cd /opt/spt-frontend \
     && for name in vite vitest playwright; do ln -s /opt/spt-frontend/programs/launch.sh "/usr/local/bin/$name"; done \
-    && ln -s /opt/spt-frontend/programs/npm.sh /usr/local/bin/npm \
+    && ln -s /opt/spt-frontend/programs/npm.cjs /usr/local/bin/npm \
     && ln -s /opt/spt-frontend/programs/version.cjs /usr/local/bin/spt-frontend-version \
     && node programs/npm-lists.cjs lists.json package/package-lock.json package/package-lock-1.0.json \
     && spt-frontend-version --write frontend-node-toolchain "$SPT_VERSION" \

@@ -84,7 +84,7 @@ In CI, pin a version of both images. Take the two from the same version of SPT.
 | Your settings | `playwright.config.js`, or `.ts`, `.mjs` and so on, beside `package.json` |
 | Your tests | Where `testDir` in your settings says |
 | Screenshots and traces | `test-results/`, or `outputDir` in your settings. Playwright empties it before each run |
-| The report | `playwright-report/index.html`. `spt browser-tests` always writes it, Playwright alone only with the `html` reporter |
+| The report | `playwright-report/index.html`, or `outputFolder` of the `html` reporter in your settings. `spt browser-tests` writes one in any case and says where. Playwright alone writes it only with that reporter |
 
 **What must be writable:** the folder of your project, and `HOME`, for which `/tmp` is enough. The images run as any user.
 With `--read-only`, add `--tmpfs /tmp`: everything on this page works then.
@@ -137,7 +137,7 @@ project names, npm asks that one, as it does everywhere.
 | You see | Why | Do this |
 |---|---|---|
 | `This image does not have NAME` | The package, or that version, isn't in the image, and no registry answers | Take one from the list, or [update the image](frontend-packages.md#updating-the-cache) |
-| `The project has Playwright 1.50.0, and the browsers of this image fit ...` | Playwright and the browsers belong together | Run the command that it names in the first image |
+| `The project has Playwright 1.50.0, and the browsers of this image fit ...` | Playwright and the browsers belong together | Run the command that it names in `frontend-node-toolchain` |
 | `Executable doesn't exist at /ms-playwright/...` | The same, started with `npx` | `playwright test` says what to run |
 | `No tests found` | No file fits `testDir` and `testMatch` | Name the tests as [above](#one-command), or say in your settings where they are |
 | `ERR_CONNECTION_REFUSED` with an address | Nothing answers there. In a container, `localhost` is the container itself | Use `--address`, or `--network host` |

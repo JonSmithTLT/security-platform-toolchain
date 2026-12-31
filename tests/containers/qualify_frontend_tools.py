@@ -259,7 +259,7 @@ def each_package_by_name(case):
     folder = case.work / "names"
     folder.mkdir()
     before = hash_of_tools(case, folder)
-    lines = ["set -u", "cp -R \"$npm_config_cache\" /tmp/cache; export npm_config_cache=/tmp/cache"]
+    lines = ["set -u"]
     for i, name in enumerate(NAMES):
         asked = name if i % 2 else f"{name}@{version_in_lock(name)}"
         offline = "--offline" if i % 4 < 2 else ""
@@ -473,29 +473,156 @@ def page_is_true(case):
     need(done.returncode == 0 and "6 passed" in done.stdout, f"the commands for CI: {done.returncode}\n{(done.stdout + done.stderr)[-2000:]}")
 
 
+REGISTRY = """const { createServer } = require("node:http");
+const fs = require("node:fs");
+createServer((asked, answer) => {
+  const { pathname } = new URL(asked.url, "http://127.0.0.1:4873");
+  const name = decodeURIComponent(pathname.slice(1));
+  if (name.endsWith(".tgz")) return answer.end(fs.readFileSync(`${__dirname}/${name}`));
+  const known = ["vite", "own-thing", "@own/thing"].includes(name);
+  answer.statusCode = known ? 200 : 404;
+  const file = `${name.replace(/\\W/g, "")}.tgz`;
+  answer.end(JSON.stringify({ name, "dist-tags": { latest: "0.0.7" }, versions: { "0.0.7": { name, version: "0.0.7", dist: { tarball: `http://127.0.0.1:4873/${file}` } } } }));
+}).listen(4873);
+"""
+
+
 def a_registry_that_answers(case):
-    """A registry of one's own is asked, and not the lists of the image."""
+    """It is asked, and not the lists of the image, however npm learns of it. Each line passes with npm alone too."""
     folder = case.work / "registry"
-    (folder / "package").mkdir(parents=True)
-    (folder / "app").mkdir()
-    (folder / "package/package.json").write_text('{"name": "vite", "version": "0.0.7"}')
-    subprocess.run(["tar", "czf", "p.tgz", "package"], cwd=folder, check=True)
-    (folder / "registry.cjs").write_text("""require("http").createServer((asked, answer) => {
-  if (asked.url.endsWith(".tgz")) return answer.end(require("fs").readFileSync("p.tgz"));
-  answer.statusCode = asked.url === "/vite" ? 200 : 404;
-  answer.end(JSON.stringify({ name: "vite", "dist-tags": { latest: "0.0.7" }, versions: { "0.0.7": { name: "vite", version: "0.0.7", dist: { tarball: "http://127.0.0.1:4873/vite.tgz" } } } }));
-}).listen(4873);""")
-    done = case.good("node", """node registry.cjs & until bash -c '</dev/tcp/127.0.0.1/4873' 2>/dev/null; do sleep 0.2; done
-cd app && echo 'registry=http://127.0.0.1:4873/' > .npmrc && npm view vite version && npm install vite""", folder)
-    need(done.stdout.startswith("0.0.7\n") and json.loads((folder / "app/node_modules/vite/package.json").read_text())["version"] == "0.0.7", "the registry was not asked")
-    done = case.run("node", "npm view left-pad version", folder / "app", "-e", "npm_config_registry=http://127.0.0.1:1/")
-    need(done.returncode and done.seconds < QUICK and "does not have left-pad" in done.stderr and "Nothing was installed" not in done.stderr, f"npm view of an absent package: {done.said}")
+    folder.mkdir()
+    for name in ("vite", "own-thing", "@own/thing"):
+        (folder / "package").mkdir(exist_ok=True)
+        (folder / "package/package.json").write_text(json.dumps({"name": name, "version": "0.0.7"}))
+        subprocess.run(["tar", "czf", re.sub(r"\W", "", name) + ".tgz", "package"], cwd=folder, check=True)
+    (folder / "registry.cjs").write_text(REGISTRY)
+    here = "http://127.0.0.1:4873/"
+    ways = {  # name: (.npmrc, package.json, before npm, what npm is told, the package that comes)
+        "npmrc": (f"registry={here}", None, "", "install vite", "vite"),
+        "option": ("", {}, "", f"install own-thing --registry={here}", "own-thing"),
+        "scope": (f"@own:registry={here}", {}, "", "install @own/thing", "@own/thing"),
+        "scope-named": (f"@own:registry={here}", {"dependencies": {"@own/thing": "0.0.7"}}, "", "install", "@own/thing"),
+        "proxy": (f"registry=http://registry.invalid/\nproxy={here}", {}, "", "install own-thing", "own-thing"),
+        "no-proxy": (f"registry={here}", {}, "HTTPS_PROXY=http://127.0.0.1:1 HTTP_PROXY=http://127.0.0.1:1 NO_PROXY=127.0.0.1", "install own-thing", "own-thing"),
+        "member": (f"registry={here}", {"workspaces": ["packages/a"]}, "cd packages/a;", "install own-thing", "own-thing"),
+    }
+    lines = ["node registry.cjs & until bash -c '</dev/tcp/127.0.0.1/4873' 2>/dev/null; do sleep 0.2; done"]
+    for way, (npmrc, package, before, told, _) in ways.items():
+        (folder / way / "packages/a").mkdir(parents=True)
+        (folder / way / ".npmrc").write_text(npmrc + "\n")
+        if package is not None:
+            (folder / way / "package.json").write_text(json.dumps({"private": True, **package}))
+        if "workspaces" in (package or {}):
+            (folder / way / "packages/a/package.json").write_text('{"name": "a", "version": "1.0.0"}')
+        lines.append(f"(cd {way}; {before} npm {told}) > {way}.log 2>&1")
+    lines.append("cd npmrc && npm view vite version")
+    done = case.good("node", "\n".join(lines), folder)
+    need(done.stdout == "0.0.7\n", f"npm view: {done.said}")
+    for way, (*_, name) in ways.items():
+        came = folder / way / "node_modules" / name / "package.json"
+        need(came.is_file() and json.loads(came.read_text())["version"] == "0.0.7", f"{way}: the registry was not asked\n{(folder / f'{way}.log').read_text()[-1500:]}")
+
+
+def words_of_npm(case):
+    """Without a registry: npm's other names of its commands, options with a value, a member of a workspace, and settings that name a registry that is away."""
+    folder = case.work / "words"
+    ways = {"in": "in react", "isntall": "isntall react", "value": "install --fetch-retries 0 --cpu x64 --os linux react", "folder": "install -C sub react", "member": "install react",
+            "away": "install react", "scope": "install @radix-ui/react-slot", "wrong": "install react"}
+    for way in ways:
+        (folder / way / "sub").mkdir(parents=True)
+        (folder / way / "package.json").write_text(json.dumps({"private": True, "scripts": {"add": "npm config get offline"}, **({"workspaces": ["sub"]} if way == "member" else {})}))
+        (folder / way / "sub/package.json").write_text('{"name": "sub", "version": "1.0.0"}')
+    (folder / "away/.npmrc").write_text("registry=http://127.0.0.1:1/\n")
+    (folder / "scope/.npmrc").write_text("@radix-ui:registry=http://127.0.0.1:1/\n")
+    lines = [f"(cd {way}{'/sub' if way == 'member' else ''} && npm {told}) > {way}.log 2>&1 &" for way, told in ways.items()]
+    said = case.good("node", "\n".join([*lines, "wait", "cd in && npm run --silent add"]), folder).stdout
+    need(said == "false\n", f"a script with the name add runs in another way: {said}")
+    for way in ways:
+        name = "@radix-ui/react-slot" if way == "scope" else "react"
+        need(any((folder / way / part / name).is_dir() for part in ("node_modules", "sub/node_modules")), f"{way}: {(folder / f'{way}.log').read_text()[-1500:]}")
+    (folder / "wrong/.npmrc").write_text("registry=no address\n")
+    done = case.run("node", "npm install zod; npm in left-pad", folder / "wrong")
+    need("    at " not in done.stderr, f"a stack trace: {done.stderr[-1500:]}")
+    for told in ("in left-pad", "view left-pad version"):
+        done = case.run("node", f"npm {told}", folder / "in")
+        need(done.returncode and done.seconds < QUICK and "does not have left-pad" in done.stderr and ("Nothing was installed" in done.stderr) == (told[0] == "i"), f"npm {told}: {done.said}")
+    for command in ("npm exec -- vite --version", "npm install"):
+        need("SPT" not in case.good("browser", command, folder / "in").stderr, f"{command}: a message in the browser image, which has no packages")
+
+
+# More of T5 and T7
+
+def other_projects(case):
+    """What people have beside the usual: each needs a decision of the command."""
+    def project(name, **more):
+        folder = case.project(name, more or None)
+        (folder / "playwright.config.mjs").unlink()
+        return folder
+
+    typescript = '''import { defineConfig, devices } from "@playwright/test";
+export default defineConfig({ testDir: "e2e", outputDir: "out/pictures", reporter: [["html", { outputFolder: "out/report", open: "never" }], ["list"]],
+  projects: [{ name: "one", use: { ...devices["Desktop Firefox"] } }] });\n'''
+    # Settings in TypeScript, in a project that says nothing of modules. With places of its own for what comes out.
+    for name in ("nothing", "only"):
+        folder = project(name)
+        if name == "only":
+            case.own(folder, "playwright", "playwright-core")
+        (folder / "playwright.config.ts").write_text(typescript)
+        reading, said = spt(case, folder)
+        need("3 passed" in said and reading.data["report"] == str(folder / "out/report/index.html") and reading.data["results"] == str(folder / "out/pictures"), f"{name}: {reading.data}\n{said[-2000:]}")
+    # An earlier report is not the one of a run that did not begin.
+    (folder / "playwright-report").mkdir()
+    (folder / "playwright-report/index.html").write_text("old")
+    (folder / "playwright.config.ts").write_text("export default {")
+    reading, _ = spt(case, folder, code=1)
+    need(reading.data["report"] is None and reading.data["results"] is None, f"an old report is named: {reading.data}")
+    # A sample whose tests open a file and need no server.
+    sample = case.work / "sample"
+    shutil.copytree(ROOT / "examples/browser-tests", sample)
+    need("2 passed" in spt(case, sample)[1], "the sample without a server")
+    # Leftovers in node_modules are no install, and the root of a workspace needs one. Its folder has a colon and a space.
+    for name, more in {"left over": {"dependencies": {"react": "*"}}, "root: a, b": {"workspaces": ["packages/a"]}}.items():
+        folder = project(name, **more)
+        (folder / "node_modules/.vite").mkdir(parents=True)
+        (folder / "packages/a").mkdir(parents=True)
+        (folder / "packages/a/package.json").write_text('{"name": "a", "version": "1.0.0", "dependencies": {"react": "*"}}')
+        (folder / "main.js").write_text('import { version } from "react";\nif (version) document.querySelector("#x").textContent = "got 4";\n')
+        reading, said = spt(case, folder)
+        need("6 passed" in said and len(reading.data["steps"]) == 3, f"{name}: {said[-2000:]}")
+
+
+def its_program_is_elsewhere(case):
+    """The project has Playwright, but not where npm usually puts it."""
+    folder = case.own(case.project("nested"), "@playwright/test", "playwright", "playwright-core")
+    inner = folder / "node_modules/@playwright/test/node_modules"
+    inner.mkdir()
+    for name in ("playwright", "playwright-core"):
+        shutil.move(folder / "node_modules" / name, inner / name)
+    program = folder / "node_modules/.bin/playwright"
+    program.unlink()
+    program.symlink_to("../@playwright/test/cli.js")
+    case.build(folder)
+    need(f"Playwright {HERE} of the project" in case.browser_tests(folder, "command").stderr, "the version is not named")
+
+
+def small_and_fitting(case):
+    """T7's limits, and two images that don't fit are told apart by what they say."""
+    folder = case.work / "small"
+    folder.mkdir()
+    for image in ("node", "browser"):
+        tools, lists = map(int, re.findall(r"^\d+", case.good(image, "du -sk /node_modules /opt/spt-frontend/lists.json", folder).stdout, re.MULTILINE))
+        need(tools <= 75 * 1024 and lists <= 5 * 1024, f"{image}: tools {tools} kB, lists {lists} kB")
+        print(f"  {image}: tools {tools / 1024:.0f} MB, lists {lists / 1024:.1f} MB", flush=True)
+    planted = """echo >> /opt/spt-frontend/package/package-lock.json
+spt-frontend-version --write frontend-browser other && spt-frontend-version"""
+    other = subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "0", case.images["browser"], "sh", "-c", planted], capture_output=True, text=True, check=True).stdout
+    need(json.loads(other)["data"]["fits"] != json.loads(case.good("node", "spt-frontend-version", folder).stdout)["data"]["fits"], "a pair that does not fit looks as if it did")
 
 
 CASES = {name.__name__: name for name in (
     nothing_installed, a_wrong_expectation_fails, own_complete_runner, only_playwright, imports_from_playwright, own_older_runner, another_version_named,
     lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, a_container_that_is_read_only, absent_is_refused, versions, quiet_start, one_command, a_failed_test_leaves_its_picture, pages_that_run_already, a_large_canvas,
-    page_is_true, a_registry_that_answers)}
+    page_is_true, a_registry_that_answers, words_of_npm, other_projects, its_program_is_elsewhere, small_and_fitting)}
 
 
 def main():

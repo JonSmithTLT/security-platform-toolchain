@@ -3,7 +3,7 @@
 name=${0##*/} dir=${PWD%/}
 if [ "$name" = playwright ] && [ "$1" = test ]; then
     # Says which copy runs, and stops if it does not fit the browsers.
-    program=$(node /opt/spt-frontend/programs/which-playwright.cjs) || exit 1
+    program=$(node /opt/spt-frontend/programs/which-playwright.cjs) || exit 3
     exec "$program" "$@"
 fi
 while [ -n "$dir" ]; do
