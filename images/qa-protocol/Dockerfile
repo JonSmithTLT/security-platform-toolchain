@@ -7,7 +7,7 @@ ARG BASE_IMAGE=registry.internal/security-platform/spt-tools-base:latest
 
 # The site's dnf repository files, given with --build-context site-repos=DIR. Empty by default: dnf then uses the
 # repository files of the base. They are mounted only while dnf runs, so they never become part of the image.
-# The build still installs Boofuzz and Scapy from PyPI.
+# The build still installs Boofuzz, Scapy and what they need from PyPI.
 FROM scratch AS site-repos
 
 # Application files, with modes normalized once.

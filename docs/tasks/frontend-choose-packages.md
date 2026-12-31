@@ -98,7 +98,7 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 
 | Package | Version | Use it for | Good to know |
 |---|---|---|---|
-| `@tanstack/react-table` | 9.3.3 | Sorting, filtering, grouping and paging rows, such as a list of findings | [Example](../../examples/react-app/src/Overview.tsx). It has no look of its own: you write the `<table>`. A few fixed rows need only that |
+| `@tanstack/react-table` | 9.3.3 | Sorting, filtering, grouping and paging rows, such as a list of findings | [Example](../../examples/react-app/src/Overview.tsx). It has no look of its own: you write the `<table>`. A few fixed rows need only that. [Keep the rows in `useMemo`](#rows-for-the-table-package) if you filter them yourself |
 | `@tanstack/react-virtual` | 3.15.4 | Drawing only the rows in view, such as a log with 50,000 lines | The browser's own search on the page finds only rows that are drawn |
 | `recharts` | 3.11.3 | Bar, line, area and pie charts, such as crashes for each day | [Example](../../examples/react-app/src/Overview.tsx). Each point is an SVG element, so thin out very long series first |
 | `@xyflow/react` | 13.1.0 | A graph to move and click, such as who calls which function | [Example](../../examples/react-app/src/Overview.tsx). It does not place the boxes |
@@ -109,6 +109,18 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 | `rehype-sanitize` | 6.0.0 | Removing unsafe HTML when another plugin lets HTML in | Not needed for `react-markdown` alone. It doesn't stop pictures. The usual plugin that lets HTML in, `rehype-raw`, is not in the image |
 | `react-json-view-lite` | 2.5.0 | JSON as a tree to open and close, such as an answer of an SPT server | Import `react-json-view-lite/dist/index.css` too |
 | `prismjs` | 1.30.0 | Coloring source code | Import each language, such as `prismjs/components/prism-c`. Some need another one first: C++ needs C before it. It is no editor |
+
+### Rows for the table package
+
+`@tanstack/react-table` takes a new list for new data. A list that you filter while the component draws is new each time. A table
+with pages then jumps back to page 1 as soon as somebody turns the page. With version 8, which the images of 1.0 have, the
+page hangs as soon as it opens, also without pages. The same goes for `map`, a sorted copy and `data ?? []`. A build doesn't
+show it, so test it in a browser. Keep the list in `useMemo`:
+
+```tsx
+const shown = useMemo(() => runs.filter((run) => run.job.includes(text)), [runs, text]);
+const table = useTable({ features, columns, data: shown });
+```
 
 ### Markdown from others
 
