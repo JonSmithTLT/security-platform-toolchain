@@ -602,6 +602,12 @@ export default defineConfig({ testDir: "e2e", outputDir: "out/pictures", reporte
         shutil.move(folder / name, folder / "web" / name)
     (folder / "vite.config.mjs").write_text('export default { root: "web" };\n')
     need("6 passed" in spt(case, folder)[1], "a page that is built in another folder")
+    # Settings that only Vitest needs, nothing to build, and a test that opens no page.
+    folder = project("no-page")
+    for name in ("index.html", "e2e/a.spec.cjs", "e2e/b.spec.mjs"):
+        (folder / name).unlink()
+    (folder / "e2e/c.spec.ts").write_text('import { test, expect } from "@playwright/test";\ntest("none", async ({ page }) => expect(page.url()).toBe("about:blank"));\n')
+    need("2 passed" in spt(case, folder)[1], "tests without a page")
     # Leftovers in node_modules are no install, and the root of a workspace needs one. Its folder has a colon and a space.
     for name, more in {"left over": {"dependencies": {"react": "*"}}, "root: a, b": {"workspaces": ["packages/a"]}}.items():
         folder = project(name, **more)

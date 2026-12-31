@@ -171,7 +171,7 @@ def tested(folder, address, more, say, ask):
         if build and step("Building the page", folder, NODE, build, "--network", "none"):
             raise Problem("BUILD_FAILED", "The page could not be built. The lines above say why.")
         # A script of the project's own can build anything. Where Vite put its page, only its settings know.
-        built = bool(build) and build[0] == "vite" or (folder / "dist").is_dir() or any(folder.glob("vite.config.*"))
+        built = (folder / "dist").is_dir() or bool(build) and (build[0] == "vite" or any(folder.glob("vite.config.*")))
     # Beside the project's own settings, so that every relative path in them stays right. A new file, whatever is there.
     with tempfile.TemporaryDirectory(prefix="spt-browser-tests-") as kept, \
             tempfile.NamedTemporaryFile("w", dir=folder, prefix=".spt-playwright-", suffix=".config.mjs", encoding="utf-8") as ours:
