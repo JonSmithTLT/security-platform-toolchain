@@ -29,7 +29,7 @@ if [[ $1 == send ]]; then
                 images/frontend-browser/{Dockerfile,check.cjs} \
                 images/tools-base/{Dockerfile,Dockerfile.node,own-name.c,requirements.txt} schemas/*.schema.json \
                 common/{spt-packages.sh,entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
-                commands/{answer,job_answers}.py \
+                commands/{answer,job_answers}.py common/frontend/*.{sh,cjs} common/frontend/playwright-test/index.{js,mjs} \
                 data-bundles/fetch/fetch-frontend-npm-cache.sh; do
         install -D -m 0600 "$file" "$stage/$file"
     done
@@ -51,6 +51,7 @@ if [[ $1 == send ]]; then
     python3.12 scripts/check_docs.py --run frontend-browser
     bash .github/ci/check-react-app.sh "$carrier" "$browser"
     bash .github/ci/check-evidence-app.sh "$carrier" "$browser"
+    python3.12 -B tests/containers/qualify_frontend_tools.py "$carrier" "$browser"
     exit 0
 fi
 
