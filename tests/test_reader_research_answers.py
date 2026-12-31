@@ -1090,6 +1090,67 @@ def test_the_end_of_a_longer_text_is_said(monkeypatch, longer, listed):
         result = await go.reader.dispatch("find_string", {"program_ids": [go.first], "query": "open file", "mode": "exact"})
         record = result["records"][0]
         assert (record["answer"], record["rows"], gaps(record)) == ("unknown", [], {("longer_strings", "not_searched")})
+        assert [gap["subject"][:8] for gap in record["unknown"]] == ["1 places"]
+    session(monkeypatch, work, app=app)
+
+
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize("query, mode, fold, fact", [
+    ("read %s of", "exact", False, "longer_strings"), ("READ %s OF", "exact", True, "longer_strings"),
+    ('read %s of "', "exact", False, "longer_strings"), (r'cannot read %s of \"%s\"\n', "exact", False, "escapes"),
+    (r"of \"%s\"\012", "contains", False, "escapes"), (r"\x1b[0mcannot read", "contains", False, "escapes"),
+    (r"CANNOT READ %s OF \"%s\"\N", "contains", True, None), (r"C:\temp is full", "contains", False, None), ("write %s of", "exact", False, None)])
+def test_a_text_that_is_there_in_another_form_is_said(monkeypatch, listed, query, mode, fold, fact):
+    """An exact search for a part of a format string, or a text as C source has it, must not read as if the program did not have it."""
+    app, text = texts(), '\x1b[0mcannot read %s of "%s"\n'
+    app.strings = [{"address": "00006000", "value": text if listed else "alpha", "encoding": "ascii"}]
+    app.memory[0x6000] = text.encode() + b"\0"
+
+    async def work(go, lab):
+        async def ask(query, **more):
+            result = await go.reader.dispatch("find_string", {"program_ids": [go.first], "query": query, "mode": mode, "ignore_case": fold, **more})
+            return result["records"][0]
+        record = await ask(query)
+        said = {gap["fact"] for gap in record["unknown"]} - {"raw_bytes"}
+        # Without a listed string and with ignore_case nobody looks at the bytes, and the answer says that.
+        assert record["rows"] == [] and said == ({fact} if fact and (listed or not fold) else set())
+        assert fact is None or not said or record["answer"] == "unknown"
+        for good, how in ((text, "exact"), ("read %s of", "contains"), ('of "%s"\n', "contains")):
+            record = await ask(good, mode=how, ignore_case=False)
+            assert len(record["rows"]) == 1 and gaps(record) == set()
+    session(monkeypatch, work, app=app)
+
+
+def test_each_program_counts_its_own_longer_strings(monkeypatch):
+    apps = {name: texts() for name in ("one", "two", "three")}
+    for app, saved in zip(apps.values(), (b"no open file\0an open file\0", b"open files\0", b"nothing here\0")):
+        app.strings, app.memory = [], {0x6000: saved}
+
+    async def work(go, lab):
+        result = await go.reader.dispatch("find_string", {"program_ids": list(go.handles.values()), "query": "open file", "mode": "exact"})
+        record = result["records"][0]
+        assert record["rows"] == [] and {(gap["program"], gap["fact"], gap["subject"].split()[0]) for gap in record["unknown"]} == {
+            ("one", "longer_strings", "2"), ("two", "longer_strings", "1")}
+        assert len(record["unknown"]) == 2
+    session(monkeypatch, work, **apps)
+
+
+def test_the_longer_strings_are_counted_also_where_ghidra_does_not_list_them(monkeypatch):
+    app = texts()
+    app.memory[0x6000] = b"alpha_mode is set\0" + b"an alpha_mode\0" * 5 + b"zz beta\n\0"
+
+    async def work(go, lab):
+        async def ask(query, mode="exact"):
+            result = await go.reader.dispatch("find_string", {"program_ids": [go.first], "query": query, "mode": mode})
+            return result["records"][0]
+        app.memory[0x5000] = b"\0" * 32
+        record = await ask("alpha_mode")
+        assert record["rows"] == [] and [gap["subject"].split()[0] for gap in record["unknown"]] == ["6"]
+        assert len((await ask("alpha_mode", "contains"))["rows"]) == 6
+        # Too short for a search in the bytes, once with its end and once as it is meant.
+        for query, mode in (("n alp", "exact"), (r"beta\n", "contains"), (r"beta\n", "exact")):
+            record = await ask(query, mode)
+            assert (record["answer"], record["rows"], gaps(record)) == ("unknown", [], {("raw_bytes", "not_searched")}), query
     session(monkeypatch, work, app=app)
 
 

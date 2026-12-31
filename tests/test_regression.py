@@ -16,7 +16,7 @@ sys.path.insert(0, str(KIT))
 
 import job  # noqa: E402
 import regress  # noqa: E402
-from areas import bugs, ghidra, source  # noqa: E402
+from areas import bugs, ghidra, source, web  # noqa: E402
 
 MACHINE = {"cpu": "one", "cores": 4}
 
@@ -464,3 +464,25 @@ def test_every_entry_says_where_it_is_named():
     for entry in json.loads(regress.EXPLAINED.read_text()):
         assert entry["why"]
         assert "varies" in entry or (entry["from"] and entry["to"] and entry["named_in"])
+
+
+def test_a_version_without_the_evidence_pages_is_not_asked(tmp_path):
+    kit = regress.Kit(argparse.Namespace(version="2.0", tag="2.0", keep=None), tmp_path, tmp_path, None)
+    web.PARTS["web-evidence"](kit)
+    assert (kit.facts, kit.scores, kit.about) == ({}, {}, {})
+    assert [regress.Kit(argparse.Namespace(version=None, tag=tag, keep=None), tmp_path, tmp_path, None).has("2.1") for tag in ("2.0.3", "2.1.0-rc.1", "2.10")] == [False, True, True]
+
+
+def test_the_two_parts_of_the_frontend_can_run_in_one_result(tmp_path, monkeypatch):
+    """Both keep their lines in one folder, so a name that both use would stop the second one."""
+    inputs = tmp_path / "in/examples"
+    for name in ("react-app", "evidence-app/src", "frontend-packages", "frontend-browser-smoke"):
+        (inputs / name).mkdir(parents=True)
+    for name in ("react-app/vite.config.mts", "frontend-packages/package.json", "frontend-packages/package-lock.json", "frontend-browser-smoke/check.cjs"):
+        (inputs / name).write_text("")
+    (inputs / "evidence-app/src/line-diff.ts").write_text("if (numbers.size > 0xd800) return")
+    monkeypatch.setattr(web.job, "run", lambda *_, **__: {"code": 0, "out": "  ✓  1 [firefox] › a › b (1s)\n  1 passed\n", "err": ""})
+    for part in ("web", "web-evidence"):
+        (tmp_path / part).mkdir()
+        web.PARTS[part](regress.Kit(argparse.Namespace(version="2.1", tag="x", registry="x", keep=None, inputs=tmp_path / "in"), tmp_path, tmp_path / part, None))
+    assert {"browser-tests.txt.gz", "evidence-tests.txt.gz"} <= {path.name for path in (tmp_path / "lines").iterdir()}

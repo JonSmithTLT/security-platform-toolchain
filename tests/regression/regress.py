@@ -96,6 +96,10 @@ class Kit:
             raise job.Failed(f"the input {name} is not in {self.args.inputs}")
         return path
 
+    def has(self, since):
+        """Is this version one that has a feature, which came with the version `since`?"""
+        return number_of(self.args.version or self.args.tag) >= number_of(since)
+
     def questions(self, file, prefix=""):
         """The rows of questions/FILE.json that this version can be asked. `since` names the first version with the feature."""
         rows = []
@@ -103,7 +107,7 @@ class Kit:
             known = {key: row[key] for key in ("since", "requirement") if key in row}
             if known:
                 self.about[f"{prefix}{row['id']}"] = known
-            if "since" not in row or number_of(self.args.version or self.args.tag) >= number_of(row["since"]):
+            if "since" not in row or self.has(row["since"]):
                 rows.append(row)
         return rows
 

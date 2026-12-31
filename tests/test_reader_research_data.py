@@ -127,7 +127,7 @@ def session(monkeypatch, work, **programs):
         async def go(tool, **arguments):
             many = tool in ("find_global", "find_field", "find_type")
             return await ask(reader, tool, **{**({"program_ids": [first]} if many else {"program_id": first}), **arguments})
-        go.reader, go.first = reader, first
+        go.reader, go.first, go.handles = reader, first, handles
         await work(go, lab)
     running(run, lab)
 
