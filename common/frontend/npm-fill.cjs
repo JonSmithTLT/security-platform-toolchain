@@ -32,7 +32,7 @@ exports.fill = async () => {
     fs.writeFileSync(done, "");
   } catch (error) {
     // A cache that can't be written, such as in a container with --read-only. `npm ci` works without the lists.
-    console.error(`SPT: npm can't write into ${cache} (${error.code}), so it can't install a package by its name here.`);
+    console.error(`SPT: npm can't write into ${cache} (${error.code}), so it can't install a package by its name here. Start the container without --read-only.`);
   }
 };
 if (require.main === module) exports.fill();

@@ -1,4 +1,4 @@
-// Before `npm install NAME`: does a registry answer, and if not, is NAME in this image?
+// Before npm installs or shows NAME: does a registry answer, and if not, is NAME in this image?
 // npm itself asks again and again for more than a minute, also about packages that it can do without.
 // Exit code: 0 a registry answers, 10 none does, 1 nor is the package here.
 const fs = require("node:fs");
@@ -12,9 +12,11 @@ if (!process.env.SPT_FRONTEND_NPM_CACHE) process.exit(0); // The browser image h
 const have = Object.fromEntries(JSON.parse(fs.readFileSync(LISTS, "utf8")).map((list) => [list.name, Object.keys(list.versions)]));
 const words = process.argv.slice(2);
 const VALUE = /^(-w|--(prefix|workspace|registry|cache|omit|include|tag|loglevel|install-strategy|userconfig))$/;
-const asked = words
-  .slice(words.findIndex((word) => ["install", "i", "add"].includes(word)) + 1)
-  .filter((word, i, all) => !word.startsWith("-") && !VALUE.test(all[i - 1] ?? ""));
+const INSTALL = ["install", "i", "add"];
+const plain = words.filter((word, i) => !word.startsWith("-") && !VALUE.test(words[i - 1] ?? ""));
+const names = plain.slice(1);
+// After the package of `npm view` come the fields to show. The other commands name what the project has already.
+const asked = INSTALL.includes(plain[0]) ? names : ["view", "info", "show"].includes(plain[0]) ? names.slice(0, 1) : [];
 const absent = [];
 for (const word of asked) {
   let spec;
@@ -35,7 +37,7 @@ function alone() {
   for (const { word, versions } of absent) {
     console.error(`SPT: This image does not have ${word}.${versions ? ` It has ${versions.join(" and ")}.` : ""}`);
   }
-  console.error("Nothing was installed. This lists what the image has:\n  spt-frontend-version --packages");
+  console.error(`${INSTALL.includes(plain[0]) ? "Nothing was installed. " : ""}This lists what the image has:\n  spt-frontend-version --packages`);
   process.exit(1);
 }
 if (words.includes("--offline")) alone();

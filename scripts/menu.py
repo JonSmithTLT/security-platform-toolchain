@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import signal
+import subprocess
 import sys
 import textwrap
 import threading
@@ -17,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / part) for part in ("scripts", "common", "mcp-servers")]
+import browser_tests  # noqa: E402
 import check_up  # noqa: E402
 import first_run  # noqa: E402
 import terminal_ui as ui  # noqa: E402
@@ -117,6 +119,13 @@ def place():
     return str(Path("~") / here.relative_to(home)) if here.is_relative_to(home) else str(here)
 
 
+def folder_here():
+    try:
+        return Path.cwd()
+    except OSError:
+        return None
+
+
 # The menu
 
 def home_items():
@@ -131,6 +140,8 @@ def home_items():
     jobs = [job for job, (_, names, _) in first_run.JOBS.items() if here.issuperset(names)]
     items = ["What do you want to do?"]
     items += [(first_run.JOBS[job][0], "", lambda job=job: open_job(job)) for job in jobs]
+    if "web" in jobs and (where := folder_here()) and browser_tests.is_project(where):
+        items.append(("Run the browser tests of this folder", "in Chromium and Firefox", test_in_browsers))
     items += ["SPT itself", ("Is everything OK?", "checks, and repairs what is not", everything_ok)]
     if "ghidra-reader" in here:
         items.append(("Connect your Ghidra Server", "for agents, or change its login", connect_ghidra))
@@ -164,6 +175,11 @@ def menu():
         if leaving:
             return 128 + leaving
         state = State()
+
+
+def test_in_browsers():
+    subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/browser_tests.py")], check=False)
+    wait()
 
 
 def open_job(job):

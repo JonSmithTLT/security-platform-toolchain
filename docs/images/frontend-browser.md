@@ -6,7 +6,7 @@ internet, and gives you a report with screenshots.
 | | |
 |---|---|
 | **Image** | `registry.internal/security-platform/spt-frontend-browser:latest` |
-| **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. Your project brings Playwright itself: [frontend-node-toolchain](frontend-node-toolchain.md) installs it |
+| **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. [frontend-node-toolchain](frontend-node-toolchain.md), if your project has packages to install |
 | **Network** | None to run it. Building the image needs internet |
 | **Size** | 1.9 GB, or 800 MB to transfer |
 
@@ -76,24 +76,27 @@ docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
 
 ## Use it on your own work
 
-Your project needs `@playwright/test` in the same version as the browsers, which
-is the one in `requirements/frontend/package-lock.json`. The first run installs
-it. Then:
+In the folder of your web project, this installs, builds and tests it in both browsers:
 
-1. Copy [the sample's configuration](../../examples/browser-tests/playwright.config.cjs)
-   into your project. It names both browsers and keeps screenshots.
-2. Write a test like [the sample's](../../examples/browser-tests/page.browser.cjs):
-   open a page, click, and say what must appear. End its name with `.browser.cjs`,
-   so that Vitest and Playwright don't pick up each other's tests.
-3. Run the second `docker run` of the first run, with `try=` and the
-   full path of your project before it.
+```bash
+spt browser-tests
+```
+
+[Test a web project in both browsers](../tasks/frontend-images.md) has the same as plain `docker` commands for CI, a page
+that runs already, and where everything is in the image.
+
+Your project doesn't need Playwright itself. If it has one, that one runs, and it must have the version of the browsers.
+
+To write the first test, copy [the sample's configuration](../../examples/browser-tests/playwright.config.cjs) and
+[test](../../examples/browser-tests/page.browser.cjs) into your project: open a page, click, and say what must appear. End its name with
+`.browser.cjs`, so that Vitest and Playwright don't pick up each other's tests.
 
 **To test a built app** and not a single file, let Playwright start its server.
 Replace the `use` line of the configuration with these two, and use
 `page.goto("/")` in the tests:
 
 ```js
-  webServer: { command: "npx vite preview --port 4173", url: "http://localhost:4173" },
+  webServer: { command: "vite preview --port 4173", url: "http://localhost:4173" },
   use: { screenshot: "on", trace: "retain-on-failure", baseURL: "http://localhost:4173" },
 ```
 
@@ -122,9 +125,8 @@ report shows the trace too: the page before and after every step.
 | You see | Why | Do this |
 |---|---|---|
 | `Timeout 180000ms exceeded` after three minutes, in Firefox | `-e HOME=/tmp` is missing, so Firefox has no folder to write to | Add it |
-| `Executable doesn't exist at /ms-playwright/...` | Your Playwright isn't the version of the browsers. Its advice to run `playwright install` needs internet | Use the version in `requirements/frontend/package-lock.json` |
+| `Executable doesn't exist at /ms-playwright/...` | Your Playwright isn't the version of the browsers. Its advice to run `playwright install` needs internet | Run `playwright test` in place of `npx playwright test`. It says what to install |
 | `No tests found` | It is another folder, or the file's name doesn't end with `.browser.cjs` | Go to the project's folder, or rename the file |
-| `ENOTFOUND` for `registry.npmjs.org/playwright`, after a minute | The packages aren't installed | Run the first `docker run` of the first run |
 | The page stays empty | The test opens an address that needs the internet, or no server is running | Add `webServer`, as above |
 | `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
 

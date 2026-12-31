@@ -6,6 +6,7 @@ T2  the project's own version goes first, however the tests start, and one that 
 T3  each package of the image is installed by its name, and what the image lacks is refused at once
 T4  spt-frontend-version says the same as the programs, and says which images fit
 T5  spt browser-tests needs only the folder, and the address of a page that runs already
+T6  the page that says what is where in the images says what is true
 
 Usage: qualify_frontend_tools.py NODE_IMAGE BROWSER_IMAGE [CASE ...]
 """
@@ -432,9 +433,58 @@ test("four canvases of 8000 by 8000", async ({ page }) => {
     need("2 passed" in spt(case, folder)[1], "a page with a large canvas")
 
 
+# T6
+
+def page_is_true(case):
+    page = (ROOT / "docs/tasks/frontend-images.md").read_text()
+    folder = case.work / "page"
+    folder.mkdir()
+    versions = {image: one_reader.read(case.good(image, "spt-frontend-version", folder).stdout).data["versions"] for image in case.images}
+    rows = dict(re.findall(r"^\| (\w+) \| ([\d.]+) \|$", page, re.MULTILINE))
+    need({name.lower(): version for name, version in rows.items()} == {name: version for name, version in versions["browser"].items() if name != "spt"}, f"the page names {rows}")
+    where, places = {"Both": ("node", "browser"), "`frontend-browser`": ("browser",), "`frontend-node-toolchain`": ("node",)}, 0
+    for _, place, images in re.findall(r"^\| (.+?) \| (.*?`/.+?) \| (Both|`frontend-[\w-]+`) \|$", page, re.MULTILINE):
+        path, named = re.search(r"`(/[^`]+)`", place)[1], re.search(r"which `(\w+)` names", place)
+        for image in where[images]:
+            places += 1
+            case.good(image, f'test -d {path} && [ -n "$(ls {path})" ]' + (f' && [ "${named[1]}" = {path} ]' if named else ""), folder)
+    need(places == 7, f"{places} places were checked, not 7")
+    # The two commands for CI, as they stand on the page, with its settings.
+    ci = page[page.index("## In CI"):]
+    commands, settings = (re.search(rf"```{kind}\n(.*?)```", ci, re.DOTALL)[1] for kind in ("bash", "js"))
+    project = case.project("ci", {"devDependencies": {"vite": version_in_lock("vite")}})
+    (project / "playwright.config.mjs").unlink()
+    (project / "playwright.config.cjs").write_text(settings)
+    case.good("node", "npm install --package-lock-only --ignore-scripts", project)
+    for image, name in (("node", "node-toolchain"), ("browser", "browser")):
+        commands = commands.replace(f"registry.internal/security-platform/spt-frontend-{name}:latest", case.images[image])
+    done = subprocess.run(["bash", "-ec", commands], cwd=project, capture_output=True, text=True, timeout=300)
+    need(done.returncode == 0 and "6 passed" in done.stdout, f"the commands for CI: {done.returncode}\n{(done.stdout + done.stderr)[-2000:]}")
+
+
+def a_registry_that_answers(case):
+    """A registry of one's own is asked, and not the lists of the image."""
+    folder = case.work / "registry"
+    (folder / "package").mkdir(parents=True)
+    (folder / "app").mkdir()
+    (folder / "package/package.json").write_text('{"name": "vite", "version": "0.0.7"}')
+    subprocess.run(["tar", "czf", "p.tgz", "package"], cwd=folder, check=True)
+    (folder / "registry.cjs").write_text("""require("http").createServer((asked, answer) => {
+  if (asked.url.endsWith(".tgz")) return answer.end(require("fs").readFileSync("p.tgz"));
+  answer.statusCode = asked.url === "/vite" ? 200 : 404;
+  answer.end(JSON.stringify({ name: "vite", "dist-tags": { latest: "0.0.7" }, versions: { "0.0.7": { name: "vite", version: "0.0.7", dist: { tarball: "http://127.0.0.1:4873/vite.tgz" } } } }));
+}).listen(4873);""")
+    done = case.good("node", """node registry.cjs & until bash -c '</dev/tcp/127.0.0.1/4873' 2>/dev/null; do sleep 0.2; done
+cd app && echo 'registry=http://127.0.0.1:4873/' > .npmrc && npm view vite version && npm install vite""", folder)
+    need(done.stdout.startswith("0.0.7\n") and json.loads((folder / "app/node_modules/vite/package.json").read_text())["version"] == "0.0.7", "the registry was not asked")
+    done = case.run("node", "npm view left-pad version", folder / "app", "-e", "npm_config_registry=http://127.0.0.1:1/")
+    need(done.returncode and done.seconds < QUICK and "does not have left-pad" in done.stderr and "Nothing was installed" not in done.stderr, f"npm view of an absent package: {done.said}")
+
+
 CASES = {name.__name__: name for name in (
     nothing_installed, a_wrong_expectation_fails, own_complete_runner, only_playwright, imports_from_playwright, own_older_runner, another_version_named,
-    lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, absent_is_refused, versions, quiet_start, one_command, a_failed_test_leaves_its_picture, pages_that_run_already, a_large_canvas)}
+    lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, absent_is_refused, versions, quiet_start, one_command, a_failed_test_leaves_its_picture, pages_that_run_already, a_large_canvas,
+    page_is_true, a_registry_that_answers)}
 
 
 def main():

@@ -38,6 +38,16 @@ class Problem(Exception):
         self.code = code
 
 
+def is_project(folder):
+    """Is this a web project, and not only some folder with a package.json?"""
+    try:
+        package = read(folder / "package.json")
+    except Problem:
+        return False
+    named = {**(package.get("dependencies") or {}), **(package.get("devDependencies") or {})}
+    return any((folder / name).is_file() for name in ("index.html", *CONFIGS)) or not named.keys().isdisjoint(("@playwright/test", "playwright", "vite"))
+
+
 def read(path):
     try:
         found = json.loads(path.read_text(encoding="utf-8"))

@@ -5,10 +5,12 @@ dir=${PWD%/}
 while [ -n "$dir" ] && [ ! -e "$dir/package.json" ] && [ ! -d "$dir/node_modules" ]; do dir=${dir%/*}; done
 case " $* " in *" --prefix"* | *" -g "* | *" --global "*) ;; *) [ -n "$dir" ] || set -- --prefix "$PWD" "$@" ;; esac
 case " $* " in
-    *" install "* | *" i "* | *" add "*)
+    *" install "* | *" i "* | *" add "* | *" view "* | *" info "* | *" show "* | *" uninstall "* | *" update "* | *" exec "*)
         node /opt/spt-frontend/programs/npm-ask.cjs "$@"
-        case $? in 0) ;; 10) set -- "$@" --offline ;; *) exit 1 ;; esac
-        node /opt/spt-frontend/programs/npm-fill.cjs ;;
-    *" view "* | *" info "* | *" show "* | *" uninstall "* | *" update "* | *" exec "*) node /opt/spt-frontend/programs/npm-fill.cjs ;;
+        case $? in
+            0) ;;
+            10) node /opt/spt-frontend/programs/npm-fill.cjs; export npm_config_offline=true ;;
+            *) exit 1 ;;
+        esac ;;
 esac
 exec /usr/bin/npm "$@"
