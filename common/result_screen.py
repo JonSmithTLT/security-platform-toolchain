@@ -269,6 +269,7 @@ class Progress:
         self.plan = []  # The steps to come, by the names that they will have.
         self.due = 0.0  # when to draw the step again
         self.below = []  # What else to know while the step works. It goes away with the step.
+        self.column = 36  # for the names, two cells between them and the text included
 
     def begin(self, name):
         self.end()
@@ -278,7 +279,7 @@ class Progress:
 
     def line(self, mark, role, name_role=()):
         """One step: mark is "spin" for the one at work, or how it ended."""
-        first = min(36, width() // 2)
+        first = min(self.column, width() // 2)
         # Two cells before the time, also after ten hours.
         seconds = f"{'  ' + took(time.monotonic() - self.started):>8}"
         room = width() - first - 6 - len(seconds)

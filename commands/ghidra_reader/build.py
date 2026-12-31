@@ -46,6 +46,7 @@ SOURCES = (
     "commands/ghidra_reader/elf_symbols.py",
     "commands/ghidra_reader/verbose_export.py",
     "commands/ghidra_reader/screen.py",
+    "commands/ghidra_reader/steps.py",
     "commands/ghidra_reader/gaps.py",
     "commands/ghidra_reader/config.py",
     "commands/ghidra_reader/cores.py",

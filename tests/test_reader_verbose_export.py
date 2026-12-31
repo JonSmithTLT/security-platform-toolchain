@@ -2111,7 +2111,7 @@ def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd
         "days. Ctrl+C saves what is done, and the same command with --resume goes on with it. There is no time limit.",
         "Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "
         "There is no time limit.",
-        "Part 3 of 3. Checking every record."]
+        "Part 3 of 3. Checking the saved files for damage."]
     manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
     rows = {line[:line.index("  ")]: line.split()[-3:] for line in out.splitlines()[2:] if "  " in line}
     assert out.startswith("Exported sample. This run took 0:0") and "{" not in out and str(env.tmp / "export") in out
@@ -2127,7 +2127,7 @@ def test_a_terminal_that_can_draw_gets_steps_and_the_result(env, monkeypatch, ca
     shown = re.sub(r"[ ]+", " ", re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", "\n".join(lines)))
     manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
     assert (code, out) == (0, "") and "GHIDRA EXPORT" in shown and "\x1b[?25h" in "\n".join(lines)
-    assert "\n + Read the file" in shown.replace("✓", "+") and "Check the records" in shown
+    assert "\n + Load the program into Ghidra" in shown.replace("✓", "+") and "Check the saved files for damage" in shown
     for kind, count in manifest["counts"].items():
         name = ve.NAMES[kind]
         assert f"\n {name[:1].upper()}{name[1:]} {count['total']} " in shown
@@ -2167,20 +2167,22 @@ def test_progress_comes_often_at_first_and_shows_no_control_characters(capfd):
         screen.show({"phase": phase, "elapsed_seconds": elapsed, "step": watch._step(phase, progress, step)})
 
     progress = {"kind": "function", "done": {"function": 1234}, "totals": {"function": 5000}, "timed_out_this_run": 2,
-                "errors_this_run": 0, "current": {"id": "function:1", "name": "evil\x1b[31m\n", "elapsed_ms": 45000}}
+                "errors_this_run": 0,
+                "slow": [{"id": "function:1", "name": "evil\x1b[31m\n", "elapsed_ms": 45000, "limit_ms": 120000, "doing": "result", "tries": 1, "try": "first", "bytes": 9}]}
     for elapsed in range(0, 4000):
         show("export" if elapsed else "analysis", elapsed, progress)
     lines = capfd.readouterr().err.splitlines()
-    assert lines[2] == "  0:06  1,234 of 5,000 functions (24%), evil\\u{1b}[31m  takes 0:45 so far, 2 timed out in this run"
+    assert lines[2] == ("  0:06  decompiling the functions: 1,234 of 5,000 done (24%), 2 timed out in this run, "
+                        "evil\\u{1b}[31m  (9 bytes) for 0:45: SPT works on the result. SPT gives up at 2:00")
     assert lines[3].startswith("  0:11 ") and 130 < len(lines) < 145 and "\x1b" not in "".join(lines)
     show("checking", 5000, None, {"step": "check"})
     show("checking", 5005, None, {"step": "check", "done": 10, "total": 2000})
     show("checking", 5400, None, {"step": "global_access", "done": None, "total": None})
     show("checking", 5900, None, {"step": "pointer_access", "done": 30, "total": 90})
     assert capfd.readouterr().err.splitlines() == [
-        "Part 3 of 3. Checking every record.", "  1:23:25  10 of 2,000 records (0%)",
-        "  1:30:00  finding the uses of global fields",
-        "  1:38:20  finding the uses behind global pointers: 30 of 90 functions (33%)"]
+        "Part 3 of 3. Checking the saved files for damage.", "  1:23:25  10 of 2,000 records (0%)",
+        "  1:30:00  working out who uses each global",
+        "  1:38:20  working out who uses the memory that globals point to: 30 of 90 functions (33%)"]
 
 
 def test_every_step_of_ghidra_is_told_in_one_form(tmp_path, monkeypatch, capfd):
@@ -2196,7 +2198,7 @@ def test_every_step_of_ghidra_is_told_in_one_form(tmp_path, monkeypatch, capfd):
             live.write_text(json.dumps(says))
         return watch.beat(phase)["step"]
 
-    assert step("analysis")["text"] == "Ghidra starts and reads the file"
+    assert step("analysis")["text"] == "Ghidra starts and loads the program"
     first = step("analysis", 5, step="analyze", task="Stack\x1b", done=5, total=20, functions=1234)
     assert first == {"part": 1, "parts": 3, "name": "analyze", "detail": "Stack\x1b", "done": 5, "total": 20, "percent": 25,
                      "functions_found": 1234, "step_seconds": 0, "part_seconds": 5, "part_limit_seconds": 3600,
@@ -2209,15 +2211,15 @@ def test_every_step_of_ghidra_is_told_in_one_form(tmp_path, monkeypatch, capfd):
     says = {"step": "analyze", "task": "Call-Fixup Installer", "functions": None, "total": 100}
     assert [step("analysis", later, done=done, **says)["percent"] for later, done in ((1, 99), (29, 99), (1, 99), (9, 100))] == [
         99, 99, None, 100]
-    assert step("analysis", 1, step="save")["text"] == "Ghidra saves the program"
+    assert step("analysis", 1, step="save")["text"] == "Ghidra saves what it has"
     copy = step("copy", 1, step="copy", done=300, total=1200)
     assert (copy["text"], copy["part_limit_seconds"]) == ("copying the program: 300 of 1,200 blocks (25%)", None)
     switches = step("export", 1, step="switches", done=81, total=162)
-    assert switches["text"] == "looking for the cases of switches that the analysis did not follow: 81 of 162 functions (50%)"
+    assert switches["text"] == "asking Ghidra's decompiler about switches that the analysis did not follow: 81 of 162 functions (50%)"
     listing = step("export", 1, step="list", kind="data_type", done=1, total=6)
-    assert (listing["part"], listing["text"]) == (2, "listing what the program has: types")
+    assert (listing["part"], listing["text"]) == (2, "counting what to export: types")
     idle = {"kind": None, "totals": {"function": 5}, "current": None}
-    assert watch._step("export", {**idle, "done": {"function": 0}}, None)["text"] == "writing the records"
+    assert watch._step("export", {**idle, "done": {"function": 0}}, None)["text"] == "saving memory, types, strings and globals"
     assert watch._step("export", {**idle, "done": {"function": 5}}, None)["text"] == "closing the program"
     # Every line on stderr has all of it, in the form of every answer.
     assert ve.Watch(tmp_path).beat("analysis")["progress"] is None
@@ -2368,7 +2370,7 @@ def test_a_stop_while_it_checks_says_how_to_go_on(env, monkeypatch, capfd, numbe
     finalize = ve.finalize
     monkeypatch.setattr(ve, "finalize", lambda *a, **k: signal.raise_signal(number))
     code, out, lines = watched(monkeypatch, capfd, env)
-    assert code == 1 and beat(env.tmp / "export")["phase"] == "stopped" and lines[-1] == "Part 3 of 3. Checking every record."
+    assert code == 1 and beat(env.tmp / "export")["phase"] == "stopped" and lines[-1] == "Part 3 of 3. Checking the saved files for damage."
     assert out == "The export did not finish. STOPPED: stopped by a signal; rerun with --resume to continue\n"
     monkeypatch.setattr(ve, "finalize", finalize)
     code, out, _ = watched(monkeypatch, capfd, env, "--resume")
@@ -3545,13 +3547,13 @@ def test_blank_functions_are_counted_while_the_export_runs(env):
     ve.run(args(env))
     watch = ve.Watch(env.tmp / "export")
     (env.tmp / "export/.progress.json").write_text(json.dumps({
-        "kind": "function", "done": {"function": 7}, "totals": {"function": 9}, "current": None}))
+        "kind": "function", "done": {"function": 7}, "totals": {"function": 9}, "current": None, "slow": []}))
     with (env.tmp / "export/records/function-00001.jsonl").open("ab") as stream:
         stream.write(b'{"half')
     for _ in range(2):
         beat = watch.beat("export")
         assert beat["progress"]["untrusted_c"] == {"unusable": 2, "partial": 0}
-        assert beat["step"]["text"] == "7 of 9 functions (77%), 2 without usable C"
+        assert beat["step"]["text"] == "decompiling the functions: 7 of 9 done (77%), 2 without usable C"
 
 
 def test_the_result_of_an_export_says_what_the_check_finds(env, capfd):

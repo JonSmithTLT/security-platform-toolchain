@@ -66,7 +66,7 @@ see script 0 "GHIDRA SCRIPT" "Run BenignProbe.java" "SCRIPT RAN" "What the scrip
     -- "${seen[@]}" run-script /sample/temperature --output /artifacts --script-dir /scripts --post-script BenignProbe.java
 see script-fails 1 "Run Fails.java" "SCRIPT FAILED" "IllegalStateException: on purpose" "at Fails.run(Fails.java:" \
     -- "${seen[@]}" run-script /sample/temperature --output /artifacts --script-dir /scripts --post-script Fails.java
-see export 0 "GHIDRA EXPORT" "Write the records" "Check the records" EXPORTED records Functions Results /x \
+see export 0 "GHIDRA EXPORT" "Decompile the functions" "Check the saved files for damage" EXPORTED records Functions Results /x \
     -- "${seen[@]}" export-verbose /sample/temperature --kinds functions --output /artifacts/x
 see export-exists 1 "EXPORT NOT FINISHED" TARGET_EXISTS "already exists" \
     -- "${seen[@]}" export-verbose /sample/temperature --kinds functions --output /artifacts/x

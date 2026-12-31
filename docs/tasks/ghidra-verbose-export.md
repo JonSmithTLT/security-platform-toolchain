@@ -41,7 +41,7 @@ would do now. During the analysis:
 ```text
 ── GHIDRA EXPORT  /home/me/sample/temperature ──────────────────────────────────
   temperature  ·  up to 8,043 MiB of memory
-  ✓ Read the file                                                          12 s
+  ✓ Load the program into Ghidra                                           12 s
   ⠹ Analyze the program      12,345 functions                              1:06
     ├─ Decompiler Switch Analysis, 62 % of this part
     ├─ 10 steps done, 20 to go. Ghidra can still add some
@@ -49,10 +49,31 @@ would do now. During the analysis:
     ├─ An earlier export of this name took 2:31 for this step. By that, about 1 minute left
     ├─ No time limit
     └─ Ctrl+C saves what is done, and --resume goes on with it
-  · Save the analysis
-  · Look for missed functions
-  · Write the records
+  · Save Ghidra's analysis
+  · Add what the analysis missed
+  · Open the saved analysis
+  · Count what to export
+  · Save memory, types, strings, globals
+  · Decompile the functions
 ```
+
+Each step is named after the work that takes its time, and "save" or "write" means only that. All
+names are in [the table of steps](#heartbeat).
+
+A function that takes over 5 seconds gets a line of its own: how long it has taken, whether
+Ghidra decompiles it or SPT works on the result, why there is another try, and when SPT gives up:
+
+```text
+  ⠹ Decompile the functions               99 %  424 of 425                 4:41
+    ├─ parse_all (99.5 KiB) for 1:32: Ghidra decompiles it
+    ├─ Try 2, without types, because there was no C
+    ├─ SPT gives up on a function at 2:00 (--function-timeout), and goes on
+    ├─ 159 are saved. The rest is saved right after the slow one, to keep the order
+    └─ Ctrl+C is safe now: the same command with --resume goes on from here
+```
+
+The count is of the functions that are done. They are saved in a fixed order, so
+those behind a slow one wait for it.
 
 At the end you see how many records of each kind the export has, and what is
 missing. A terminal without control codes (`TERM=dumb`) gets plain lines and a table.
@@ -828,9 +849,8 @@ one has the `status`, `gaps` and `error` of the whole export.
 `data.phase` is `analysis` during import
 and analysis, or `copy` during the copy from a server, then `export`, then `checking` while the reader checks
 every record, and finally `finished`, `stopped` or `failed`. During
-`export`, `data.records` gives the items done and the totals per kind, and
-the current item with `elapsed_ms`. A slow item shows a growing
-`elapsed_ms` that stays under the item limit. During `checking`,
+`export`, `data.records` gives for each kind the items that are saved (`done`), those that are `finished`, and the totals, and
+the current item with `elapsed_ms`. During `checking`,
 `records.checked` counts the records checked so far. If
 `records.updated` stops changing while `data.updated` moves on, Ghidra is
 stuck. If `data.updated` stops too, the reader itself has stopped.
@@ -849,10 +869,7 @@ to show what happens. This is `data`:
 - `text` says it in a line for a person. It can hold names
   from the program, with control characters escaped. A web page must still
   escape it.
-- `name` is `import`, `again`, `analyze`, `room`, `open`, `switches` or `save` in `analysis`; `connect`, `copy`
-  or `save` in `copy`; `open`, `list`, `records` or `close` in `export`; and
-  `check`, `global_access`, `pointer_access`, `verdict` or `sqlite` in `checking`. New ones can
-  come.
+- `name` is one of the table below. A name keeps its meaning in later versions. New ones can come.
 - `room` means that the disk is too full to save the analysis. The run waits
   until there is room, so a site should show `text` to someone.
 - `detail` is Ghidra's name of the analysis step, the kind of record, or the
@@ -862,6 +879,12 @@ to show what happens. This is `data`:
   Ghidra counts something else in each step, such as functions or bytes, so
   show only `percent`. It is null too when the count has not moved for 30
   seconds, because some steps go on after their count has ended.
+- `saved` and `slow` are there during `records`. `done` counts what is done, and `saved` what is in the files
+  already: records are saved in a fixed order, so those behind a slow function wait for it.
+- `slow` lists the items that take over 5 seconds, the longest first, each with its `id`, `name`, `bytes` and `elapsed_ms`,
+  and `limit_ms`, when SPT gives up. `doing` is `decompile` while Ghidra works on it, and `read`, `copy`, `result` or `memory`
+  while SPT does. `tries` counts the calls of the decompiler, and `try` is the kind of the last one. `text` says all that in words. The file
+  has it within 2 seconds, also with a longer `--heartbeat-interval`.
 - `analysis` is there during `analyze`. `steps_ran` and `steps_waiting` count Ghidra's steps by name, and Ghidra
   can add more, so don't make a percentage of them. `slowest` names up to three with their `seconds`. `estimate` is
   null without an earlier export to compare with. Otherwise it names that `export` and its `program`, whether that has
@@ -874,6 +897,36 @@ to show what happens. This is `data`:
   try begins, and `phase` is `export` and `checking` once more. `finished` comes only
   after that.
 - `data.progress` is null in `finished`, `stopped` and `failed`.
+
+These are the steps. `records` is two kinds of work, and `detail` says which:
+
+| `name` | On the screen | `text` begins with |
+|---|---|---|
+| `connect` | Connect to the server | Ghidra starts and connects to the server |
+| `take` | Read the project | reading the project |
+| `unpack` | Unpack the program | Ghidra starts and unpacks the program |
+| `copy` | Copy the program | copying the program |
+| `import` | Load the program into Ghidra | Ghidra starts and loads the program |
+| `again` | Take up the stopped analysis | copying the stopped analysis, so that nothing can damage it |
+| `analyze` | Analyze the program | Ghidra analyzes the program |
+| `save` | Save Ghidra's analysis | Ghidra saves what it has |
+| `room` | the step before it | waiting for room on the disk |
+| `script` | Add missed functions | Ghidra runs the scripts after its analysis |
+| `duplicate` | Add what the analysis missed | copying the saved analysis, so that nothing that is added can damage it |
+| `added` | Add what the analysis missed | Ghidra opens the copy and adds functions that its analysis missed |
+| `switches` | Add what the analysis missed | asking Ghidra's decompiler about switches that the analysis did not follow |
+| `open` | Open the saved analysis | Ghidra opens the saved program and looks for functions that its analysis missed |
+| `list` | Count what to export | counting what to export |
+| `records`, other kinds | Save memory, types, strings, globals | saving memory, types, strings and globals |
+| `records`, functions | Decompile the functions | decompiling the functions |
+| `close` | the step before it | closing the program |
+| `check` | Check the saved files for damage | checking the saved files for damage |
+| `global_access` | Work out who uses each global | working out who uses each global |
+| `pointer_access` | Work out who uses what they point to | working out who uses the memory that globals point to |
+| `verdict` | Look for missing or bad code | looking for code that no function has, and for C that can't be trusted |
+| `sqlite` | Write the SQLite file | writing export.sqlite |
+
+With a saved program, `open` is called "Open it and add missed functions" on the screen.
 
 ## Stop and resume
 
