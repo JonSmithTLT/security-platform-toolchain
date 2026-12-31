@@ -6,6 +6,7 @@ This is the reference for its recipe.
 Node 22 and a cache of npm packages, to build a web app without internet. It has:
 
 - Node 22 and npm, from Rocky Linux 8.10
+- Vite, Vitest and Playwright's runner in `/node_modules`, for a project that has none. Browsers are only in `frontend-browser`
 - the installed RPMs in `/opt/spt/frontend-node-rpms.txt`
 - `requirements/frontend/package.json`
 - the reviewed `requirements/frontend/package-lock.json`

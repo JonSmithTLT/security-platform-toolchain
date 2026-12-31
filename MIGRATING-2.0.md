@@ -151,7 +151,7 @@ that has none of its own. Until 2.1, each project brought its own runner, `@play
 because its own version goes first. `npm install NAME` works without internet now, for the packages of the image.
 The build image `frontend-node-toolchain` still has no browsers. It says so when a test opens a page there, and names the command for
 the right image. For that it sets `PLAYWRIGHT_BROWSERS_PATH`. If you build an image of your own on it, with browsers and their
-libraries, set that variable to your browsers.
+libraries, set that variable to your browsers. `playwright install` there needs it too, set to a folder that you can write to.
 Started without a command, an image still prints the version of Node, and now says on stderr what else it has.
 [What is where](docs/tasks/frontend-images.md#what-is-where).
 

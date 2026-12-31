@@ -81,8 +81,9 @@ RUN npm ci --ignore-scripts --no-audit --no-fund \
         exit 1; \
     fi
 
-# Firefox starts through a small script that points it at the libraries. Its own processes inherit that. Chromium and
-# Node keep Rocky's libstdc++.
+# Each browser starts through browser.sh, which says it where the libraries are missing. It points Firefox at the libraries
+# from conda-forge. Chromium and Node keep Rocky's libstdc++.
+COPY --chmod=0755 common/frontend/browser.sh /tmp/browser.sh
 RUN mkdir /tmp/libs \
     && cd /tmp/libs \
     && for name in "$LIBSTDCXX" "$LIBGCC"; do \
@@ -93,15 +94,16 @@ RUN mkdir /tmp/libs \
         unzip -q "$name.conda" "pkg-$name.tar.zst" && zstd -q -d "pkg-$name.tar.zst" \
         && tar -xf "pkg-$name.tar" || exit 1; \
     done \
+    && for browser in /ms-playwright/chromium-*/*/chrome /ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell \
+        /ms-playwright/firefox-*/firefox/firefox; do \
+        test -x "$browser" && mv "${browser%/*}" /ms-playwright/files && mkdir "${browser%/*}" \
+        && mv /ms-playwright/files "${browser%/*}/files" && cp /tmp/browser.sh "$browser" || exit 1; \
+    done \
     && set -- /ms-playwright/firefox-*/firefox \
-    && test -x "$1/firefox" && test -x "$1/firefox-bin" \
+    && test -x "$1/files/firefox-bin" && test -e "$1/files/libxul.so" \
     && mkdir "$1/spt-libs" \
     && cp -L lib/libgcc_s.so.1 lib/libstdc++.so.6 "$1/spt-libs/" \
     && printf '%s\n' "$LIBSTDCXX.conda $LIBSTDCXX_SHA256" "$LIBGCC.conda $LIBGCC_SHA256" > "$1/spt-libs/SOURCES" \
-    && rm "$1/firefox" \
-    && printf '%s\n' '#!/bin/sh' 'here=$(dirname "$(readlink -f "$0")")' \
-        'LD_LIBRARY_PATH=$here/spt-libs exec "$here/firefox-bin" "$@"' > "$1/firefox" \
-    && chmod 0755 "$1/firefox" \
     && chmod -R a+rX /ms-playwright
 
 COPY --chmod=0644 images/frontend-browser/check.cjs ./

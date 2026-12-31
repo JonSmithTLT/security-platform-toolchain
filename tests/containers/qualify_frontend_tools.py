@@ -207,6 +207,16 @@ def own_older_runner(case):
 
 
 def no_browser_in_the_build_image(case):
+    # Docker fills a new volume with what the image has there. So the browsers are borrowed as they are.
+    volume = f"spt-borrowed-{os.getpid()}"
+    try:
+        subprocess.run(["docker", "run", "--rm", "-v", f"{volume}:/ms-playwright", case.images["browser"], "true"], check=True, timeout=600)
+        no_browser_of(case, volume)
+    finally:
+        subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True, timeout=600)
+
+
+def no_browser_of(case, volume):
     page = "SPT: this image has no browsers"
     for name in ("none", "own"):
         folder = case.project(f"mixed-{name}")
@@ -221,6 +231,12 @@ def no_browser_in_the_build_image(case):
                 done = case.run("node", f"{start}{also} --project={browser} a.spec.cjs", folder)
                 need(done.returncode == 1 and page in done.said.partition("browserType.launch")[2], f"{name}, {how}, {browser}: {done.said[-2000:]}")
                 need("playwright install" not in done.said, f"{name}, {how}, {browser} still advises a download: {done.said[-2000:]}")
+        # Browsers that are mounted from the other image have no libraries here. The variable names them, as one would set it.
+        for browser in ("chromium", "firefox"):
+            done = case.run("node", f"npx playwright test --project={browser} a.spec.cjs", folder, "-e", "PLAYWRIGHT_BROWSERS_PATH=/ms-playwright",
+                            "-v", f"{volume}:/ms-playwright:ro")
+            late = done.said.partition("browserType.launch")[2]
+            need(done.returncode == 1 and page in late and "Missing here: " in late and "libX11.so.6" in late, f"{name}, borrowed {browser}: {done.said[-3000:]}")
         # The first word comes before the tests where SPT starts them, also with browsers from elsewhere.
         done = case.run("node", "playwright test address", folder, "-e", "PLAYWRIGHT_BROWSERS_PATH=/elsewhere")
         need(done.returncode == 0 and done.stderr.startswith(page), f"{name}: a test without a page fails, or nothing is said first: {done.said[-2000:]}")
