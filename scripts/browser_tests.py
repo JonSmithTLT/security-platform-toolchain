@@ -22,7 +22,7 @@ import terminal_ui as ui  # noqa: E402
 
 SCHEMA = "spt.browser-tests/1"
 REGISTRY = "registry.internal/security-platform"
-NODE, BROWSER = f"{REGISTRY}/spt-frontend-node-toolchain:latest", f"{REGISTRY}/spt-frontend-browser:latest"
+NODE, BROWSER = (os.environ.get(f"SPT_FRONTEND_{kind}_IMAGE") or f"{REGISTRY}/spt-frontend-{name}:latest" for kind, name in (("NODE", "node-toolchain"), ("BROWSER", "browser")))
 # Docker gives a container 64 MB, and a browser keeps large pictures there.
 MEMORY = "1g"
 CONFIGS = [f"playwright.config.{end}" for end in ("ts", "mts", "cts", "js", "mjs", "cjs")]
@@ -72,12 +72,11 @@ def network(address):
         raise Problem("INVALID_ADDRESS", f"{address} is no address. Give what you type in your browser, such as http://localhost:3000.")
     if host not in ("localhost", "127.0.0.1", "::1", socket.gethostname()):
         # The name of a container is known only in its own network.
-        found = subprocess.run(["docker", "container", "inspect", "--format", "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}", host],
-                               capture_output=True, text=True)
-        names = [name for name in found.stdout.split() if name not in ("host", "none")]
-        if found.returncode == 0 and names:
-            # In Docker's first network names are not known.
-            return ["--network", f"container:{host}"] if names == ["bridge"] else ["--network", names[0]]
+        found = subprocess.run(["docker", "container", "inspect", "--format", "{{json .NetworkSettings.Networks}}", host], capture_output=True, text=True)
+        networks = {name: about["IPAddress"] for name, about in json.loads(found.stdout).items() if about.get("IPAddress")} if found.returncode == 0 else {}
+        for name, number in networks.items():
+            # In Docker's first network nobody knows the others by name.
+            return ["--network", name, *(["--add-host", f"{host}:{number}"] if name == "bridge" else [])]
     return ["--network", "host"]
 
 
@@ -85,6 +84,9 @@ def settings(folder, address):
     """A Playwright configuration that takes the one of the project, and adds only what is missing."""
     own = next((name for name in CONFIGS if (folder / name).is_file()), None)
     serve = {"command": "vite preview --port 4173 --strictPort --host 127.0.0.1", "url": "http://127.0.0.1:4173"}
+    # Without settings Playwright takes *.test.js too, which are the unit tests in most projects.
+    where = next((name for name in ("e2e", "tests/e2e") if (folder / name).is_dir()), None)
+    found = {} if own else {"testDir": where} if where else {"testMatch": "**/*.{spec,browser}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"}
     return own, f"""// Written by `spt browser-tests` for one run.
 {f'import * as read from "./{own}";' if own else 'const read = {};'}
 let own = read.default ?? {{}};
@@ -98,7 +100,7 @@ if (address) use.baseURL = address;
 else if (!own.webServer && served) use.baseURL ??= served.url;
 const both = ["chromium", "firefox"].map((name) => ({{ name, use: {{ browserName: name }} }}));
 const projects = (own.projects ?? both).map((one) => (address ? {{ ...one, use: {{ ...one.use, baseURL: address }} }} : one));
-export default {{ ...own, use, projects, reporter, webServer: address ? undefined : served }};
+export default {{ ...{json.dumps(found)}, ...own, use, projects, reporter, webServer: address ? undefined : served }};
 """
 
 

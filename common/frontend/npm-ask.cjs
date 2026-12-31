@@ -3,6 +3,7 @@
 // Exit code: 0 a registry answers, 10 none does, 1 nor is the package here.
 const fs = require("node:fs");
 const net = require("node:net");
+const { execFileSync } = require("node:child_process");
 const npa = require("/usr/lib/node_modules/npm/node_modules/npm-package-arg");
 const semver = require("/usr/lib/node_modules/npm/node_modules/semver");
 
@@ -38,7 +39,9 @@ function alone() {
   process.exit(1);
 }
 if (words.includes("--offline")) alone();
-const at = new URL(process.env.npm_config_https_proxy || process.env.HTTPS_PROXY || process.env.https_proxy || process.env.npm_config_registry || "https://registry.npmjs.org");
+// The registry can stand in an .npmrc of the project or of the person.
+const registry = () => execFileSync("/usr/bin/npm", ["config", "get", "registry"], { encoding: "utf8" }).trim();
+const at = new URL(process.env.npm_config_https_proxy || process.env.HTTPS_PROXY || process.env.https_proxy || registry());
 const socket = net.connect(at.port || (at.protocol === "http:" ? 80 : 443), at.hostname);
 const timer = setTimeout(alone, 3000);
 socket.on("error", alone).on("connect", () => (clearTimeout(timer), process.exit(0)));

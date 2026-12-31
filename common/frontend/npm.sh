@@ -1,7 +1,7 @@
 #!/bin/sh
 # npm, with two repairs for this image. In a folder without a package.json npm would install into the image's own tools in
 # /node_modules. And without a network it says the same of a package that is here as of one that is not.
-dir=$PWD
+dir=${PWD%/}
 while [ -n "$dir" ] && [ ! -e "$dir/package.json" ] && [ ! -d "$dir/node_modules" ]; do dir=${dir%/*}; done
 case " $* " in *" --prefix"* | *" -g "* | *" --global "*) ;; *) [ -n "$dir" ] || set -- --prefix "$PWD" "$@" ;; esac
 case " $* " in

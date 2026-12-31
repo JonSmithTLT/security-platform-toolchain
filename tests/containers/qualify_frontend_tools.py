@@ -5,6 +5,7 @@ T1  a folder with a page, a unit test and browser tests builds and passes withou
 T2  the project's own version goes first, however the tests start, and one that does not fit is named
 T3  each package of the image is installed by its name, and what the image lacks is refused at once
 T4  spt-frontend-version says the same as the programs, and says which images fit
+T5  spt browser-tests needs only the folder, and the address of a page that runs already
 
 Usage: qualify_frontend_tools.py NODE_IMAGE BROWSER_IMAGE [CASE ...]
 """
@@ -342,9 +343,98 @@ def quiet_start(case):
         need(done.stderr == "", f"{image}: a command says more than its own: {done.stderr!r}")
 
 
+# T5
+
+def spt(case, *asked, code=0):
+    """`spt browser-tests` as a program asks it. The person gives only the folder, and the address of a page that runs already."""
+    names = {"SPT_FRONTEND_NODE_IMAGE": case.images["node"], "SPT_FRONTEND_BROWSER_IMAGE": case.images["browser"]}
+    done = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/spt"), "browser-tests", "--json", *map(str, asked)], capture_output=True, text=True,
+                          timeout=600, env={**os.environ, **names}, stdin=subprocess.DEVNULL)
+    need(done.returncode == code, f"spt browser-tests ended with {done.returncode}:\n{(done.stdout + done.stderr)[-3000:]}")
+    return one_reader.read(done.stdout), done.stderr
+
+
+def one_command(case):
+    """The folder of T1, the sample app of the repository with its own packages, and a page without any settings."""
+    folder = case.project("one")
+    reading, said = spt(case, folder)
+    need("6 passed" in said and Path(reading.data["report"]).is_file(), f"not 6 passed, or no report:\n{said[-2000:]}")
+    app = case.work / "app"
+    shutil.copytree(ROOT / "examples/react-app", app)
+    for name in ("package.json", "package-lock.json"):
+        shutil.copy(ROOT / "requirements/frontend" / name, app)
+    reading, said = spt(case, app)
+    need("6 passed" in said and [step["step"][:5] for step in reading.data["steps"]] == ["Insta", "Build", "Testi"], f"the sample app:\n{said[-2000:]}")
+    need(len(spt(case, app)[0].data["steps"]) == 2, "it installed again")
+    bare = case.project("bare")
+    (bare / "playwright.config.mjs").unlink()
+    reading, said = spt(case, bare)
+    need("6 passed" in said, f"without settings:\n{said[-2000:]}")
+    need(not list(case.work.glob("*/.spt-*")), "its settings stayed behind")
+
+
+def a_failed_test_leaves_its_picture(case):
+    folder = case.project("failed", wrong=True)
+    reading, said = spt(case, folder, code=1)
+    need(reading.failed == "TESTS_FAILED" and "6 failed" in said, f"not 6 failed:\n{said[-2000:]}")
+    need(len(list(Path(reading.data["results"]).rglob("*.png"))) == 6, "a failed test has no picture where the answer says")
+    need(Path(reading.data["report"]).is_file(), "there is no report where the answer says")
+
+
+def pages_that_run_already(case):
+    """On the machine, in another container with a port, and in one without. In the last two the tests would start a page of their own otherwise."""
+    folder = case.project("address")
+    case.build(folder)
+    shutil.move(folder / "dist", case.work / "served")
+    (folder / "index.html").unlink()                    # So only the page behind the address can give the right answer.
+    server = subprocess.Popen([sys.executable, "-m", "http.server", "--bind", "127.0.0.1", "--directory", str(case.work / "served"), "0"], stdout=subprocess.PIPE, text=True,
+                              stderr=subprocess.DEVNULL, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    name = f"spt-page-{os.getpid()}"
+    serve = ["docker", "run", "-d", "--rm", "-v", f"{case.work / 'served'}:/dist:ro", "-w", "/"]
+    # Not Vite: it refuses a name that its settings do not have.
+    page = [case.images["node"], "node", "-e", """require("http").createServer((asked, answer) => {
+  const file = asked.url === "/" ? "/index.html" : asked.url;
+  answer.setHeader("Content-Type", file.endsWith(".js") ? "text/javascript" : "text/html");
+  require("fs").createReadStream("/dist" + file).on("error", () => answer.end()).pipe(answer);
+}).listen(8000)"""]
+    try:
+        port = re.search(r"port (\d+)", server.stdout.readline())[1]
+        need("6 passed" in spt(case, folder, "--address", f"http://localhost:{port}")[1], "a page on the machine")
+        subprocess.run([*serve, "--name", name, "-p", "127.0.0.1::8000", *page], check=True, capture_output=True)
+        port = subprocess.run(["docker", "port", name, "8000"], capture_output=True, text=True, check=True).stdout.split(":")[-1].strip()
+        time.sleep(3)
+        for address in (f"http://localhost:{port}", f"http://{name}:8000"):
+            need("6 passed" in spt(case, folder, "--address", address)[1], f"a page in another container: {address}")
+    finally:
+        server.kill()
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+
+
+def a_large_canvas(case):
+    folder = case.project("canvas")
+    for file in (folder / "e2e").iterdir():
+        file.unlink()
+    (folder / "e2e/canvas.spec.mjs").write_text("""import { test, expect } from "@playwright/test";
+test("four canvases of 8000 by 8000", async ({ page }) => {
+  await page.goto("/");
+  const seen = await page.evaluate(() => ["red", "green", "blue", "gray"].map((color) => {
+    const canvas = Object.assign(document.createElement("canvas"), { width: 8000, height: 8000 });
+    const draw = canvas.getContext("2d");
+    draw.fillStyle = color;
+    draw.fillRect(0, 0, 8000, 8000);
+    document.body.append(canvas);
+    return draw.getImageData(7999, 7999, 1, 1).data.join();
+  }));
+  expect(seen).toEqual(["255,0,0,255", "0,128,0,255", "0,0,255,255", "128,128,128,255"]);
+  expect((await page.screenshot({ fullPage: true })).length).toBeGreaterThan(100000);
+});
+""")
+    need("2 passed" in spt(case, folder)[1], "a page with a large canvas")
+
+
 CASES = {name.__name__: name for name in (
     nothing_installed, a_wrong_expectation_fails, own_complete_runner, only_playwright, imports_from_playwright, own_older_runner, another_version_named,
-    lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, absent_is_refused, versions, quiet_start)}
+    lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, absent_is_refused, versions, quiet_start, one_command, a_failed_test_leaves_its_picture, pages_that_run_already, a_large_canvas)}
 
 
 def main():
