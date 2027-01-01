@@ -56,6 +56,8 @@ on:
       - tests/containers/misread.c
       - tests/containers/read_twice.c
       - tests/containers/check_read_twice.py
+      - tests/containers/check_export_steps.py
+      - tests/containers/slow_decompiler.py
       - tests/containers/switches.c
       - examples/ghidra-reader/settings.c
       - examples/ghidra-reader/temperature.c
@@ -111,7 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [exports, tools, server]
+        part: [exports, tools, server, steps]
     permissions:
       contents: read
     steps:
@@ -131,7 +133,7 @@ jobs:
       - name: Load and verify the image, and check this part of it
         env:
           DOCKER_CONTEXT: spt-reader-receiver
-          PART: ${{ matrix.part == 'server' && 'load' || matrix.part }}
+          PART: ${{ (matrix.part == 'server' || matrix.part == 'steps') && 'load' || matrix.part }}
         run: bash .github/ci/qualify-reader.sh receive "$PART"
       - name: Give the image the name that people use
         env:
@@ -158,6 +160,11 @@ jobs:
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: bash .github/ci/qualify-reader-globals.sh "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"
+      - name: Compare what each step of an export says with the work that it does
+        if: matrix.part == 'steps'
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: python3.12 tests/containers/check_export_steps.py "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"
       - name: Replace the Ghidra of the image from a package on disk
         if: matrix.part == 'server'
         env:

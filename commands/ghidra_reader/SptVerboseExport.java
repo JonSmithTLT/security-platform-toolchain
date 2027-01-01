@@ -11,6 +11,7 @@ import ghidra.app.util.headless.HeadlessScript;
 import ghidra.app.util.opinion.ElfLoader;
 import ghidra.framework.Application;
 import ghidra.framework.cmd.Command;
+import ghidra.app.plugin.core.analysis.DWARFAnalyzer;
 import ghidra.framework.data.DomainObjectAdapterDB;
 import ghidra.framework.model.DomainFile;
 import ghidra.program.database.function.OverlappingFunctionException;
@@ -19,6 +20,7 @@ import ghidra.program.model.address.AddressIterator;
 import ghidra.program.model.address.AddressRange;
 import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.address.AddressSetView;
+import ghidra.program.database.mem.FileBytes;
 import ghidra.program.model.data.AbstractFloatDataType;
 import ghidra.program.model.data.AbstractIntegerDataType;
 import ghidra.program.model.data.Array;
@@ -26,6 +28,8 @@ import ghidra.program.model.data.ArrayDataType;
 import ghidra.program.model.data.BitFieldDataType;
 import ghidra.program.model.data.BooleanDataType;
 import ghidra.program.model.data.BuiltInDataType;
+import ghidra.program.model.data.Category;
+import ghidra.program.model.data.CategoryPath;
 import ghidra.program.model.data.CharDataType;
 import ghidra.program.model.data.Composite;
 import ghidra.program.model.data.DataType;
@@ -103,11 +107,13 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -131,7 +137,6 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
@@ -146,6 +151,8 @@ public class SptVerboseExport extends HeadlessScript {
     static final int MEMORY_BYTES = 4096;
     static final String[] ORDER = {"memory", "data_type", "string", "global", "global_fields", "function"};
     static final long GRACE_MS = 5000;
+    // From here on the progress tells what is being done for an item.
+    static final long SLOW_MS = 5000;
     // PcodeOp.ZPULL and SPULL. Ghidra before 12.1 has no such names: 71 is EXTRACT there, which does the same, and 74 is unused.
     static final int ZPULL = 71;
     static final int SPULL = 74;
@@ -203,8 +210,17 @@ public class SptVerboseExport extends HeadlessScript {
         }
     }
 
+    /** What is being done for an item, for the progress. `tries` counts the calls of the decompiler, and `why` names the last one. */
+    record Doing(String what, int tries, String why, long tryStarted, long tryMs) {
+        static final Doing START = new Doing("read", 0, null, 0, 0);
+    }
+
     static final class Stage {
         final Lane lane;
+        final Item item;
+        // Read by the heartbeat thread. A worker that was left behind changes only its own.
+        volatile Doing doing = Doing.START;
+        volatile long bytes = -1;
         // Not read from the lane later: by then it can have another item.
         final long started;
         volatile String name = "start";
@@ -216,10 +232,28 @@ public class SptVerboseExport extends HeadlessScript {
         // What the item gives if its time ends during such a try.
         volatile Map<String, Object> soFar;
 
-        Stage(Lane lane, long started, boolean alone) {
+        Stage(Lane lane, Item item, long started, boolean alone) {
             this.lane = lane;
+            this.item = item;
             this.started = started;
             this.alone = alone;
+        }
+
+        /** From now on SPT itself works on this item: it reads the program ("read"), makes a second copy of it for another try
+         * ("copy"), works on a result ("result"), or looks for the uses of memory in it ("memory"). */
+        void does(String what) {
+            Doing now = doing;
+            doing = new Doing(what, now.tries, now.why, now.tryStarted, now.tryMs);
+        }
+
+        /** Ask the decompiler, and tell that it is at work. Every try goes through here. `why` says which kind of try it is. */
+        DecompileResults decompile(String why, DecompInterface decompiler, Function f, int seconds, TaskMonitor monitor) {
+            doing = new Doing("decompile", doing.tries + 1, why, System.currentTimeMillis(), seconds * 1000L);
+            try {
+                return decompiler.decompileFunction(f, seconds, monitor);
+            } finally {
+                does("result");
+            }
         }
     }
 
@@ -238,6 +272,9 @@ public class SptVerboseExport extends HeadlessScript {
     int sequence;
     final Map<String, Long> done = new ConcurrentSkipListMap<>();
     final Map<String, Long> totals = new ConcurrentSkipListMap<>();
+    // Like done, but with the items that wait for a slow one before them to be saved.
+    final Map<String, Long> ready = new ConcurrentSkipListMap<>();
+    boolean debugInfoUsed;
     // Progress, read by the heartbeat thread.
     volatile String progressKind;
     volatile long progressIndex;
@@ -634,6 +671,8 @@ public class SptVerboseExport extends HeadlessScript {
         records = output.resolve("records");
         Files.createDirectories(records, PRIVATE_DIR);
         listing = currentProgram.getListing();
+        debugInfoUsed = usedDebugInfo();
+        original(config.getProperty("original", ""));
         functionMs = Long.parseLong(config.getProperty("function_ms"));
         deadline = Long.parseLong(config.getProperty("deadline_ms"));
         checkpointEvery = Integer.parseInt(config.getProperty("checkpoint_every"));
@@ -704,6 +743,7 @@ public class SptVerboseExport extends HeadlessScript {
 
         ScheduledExecutorService heartbeat = daemon("spt-heartbeat");
         long every = Long.parseLong(config.getProperty("heartbeat_ms"));
+        ready.putAll(done);
         heartbeat.scheduleAtFixedRate(this::progress, 0, every, TimeUnit.MILLISECONDS);
         for (int lane = Integer.parseInt(config.getProperty("cores", "1")); lane > 0; lane--) {
             lanes.add(new Lane());
@@ -748,8 +788,10 @@ public class SptVerboseExport extends HeadlessScript {
             heartbeat.shutdownNow();
             progressKind = null;
             for (Lane lane : lanes) {
-                lane.item = null;
+                lane.stage = null;
             }
+            // What was not saved is done again by the next run.
+            ready.putAll(done);
             progress();
             for (Lane lane : lanes) {
                 lane.close();
@@ -865,8 +907,7 @@ public class SptVerboseExport extends HeadlessScript {
         ExecutorService worker = newWorker();
         boolean forLarge;
         // Progress, read by the heartbeat thread.
-        volatile Item item;
-        volatile long started;
+        volatile Stage stage;
 
         DecompInterface decompiler(boolean large) {
             if (large != forLarge) {
@@ -910,10 +951,9 @@ public class SptVerboseExport extends HeadlessScript {
         /** The record, or null if Java ran out of memory and other lanes were at work. */
         Map<String, Object> capture(Item item, boolean alone) throws InterruptedException {
             TaskMonitor monitor = new TaskMonitorAdapter(true);
-            started = System.currentTimeMillis();
-            Stage stage = new Stage(this, started, alone);
+            Stage stage = new Stage(this, item, System.currentTimeMillis(), alone);
             CountDownLatch finished = new CountDownLatch(1);
-            this.item = item;
+            this.stage = stage;
             Future<Map<String, Object>> future = worker.submit(() -> {
                 try {
                     return build(item, monitor, stage);
@@ -945,6 +985,9 @@ public class SptVerboseExport extends HeadlessScript {
                 Throwable cause = failure.getCause();
                 if (cause instanceof TimedOut) {
                     closeDecompiler();
+                    if (stage.soFar != null) {
+                        return stage.soFar;
+                    }
                     timedOut(record, stage);
                 } else if (cause instanceof OutOfMemoryError && !alone) {
                     closeDecompiler();
@@ -962,7 +1005,7 @@ public class SptVerboseExport extends HeadlessScript {
                     record.put("error", error);
                 }
             } finally {
-                this.item = null;
+                this.stage = null;
             }
             return record;
         }
@@ -980,6 +1023,7 @@ public class SptVerboseExport extends HeadlessScript {
     /**
      * Captures items on several lanes, and gives the records back in the order of the items, so that the export does not
      * depend on the number of lanes. One slow item does not hold up the others: they go on until this many bytes wait.
+     * Nor does one that waits for memory: a part of the memory is only for small items, and large ones take turns in the rest.
      */
     final class Ahead implements AutoCloseable {
         static final int MOST = 5000;
@@ -987,7 +1031,6 @@ public class SptVerboseExport extends HeadlessScript {
         // Made now, because there is no memory for it later.
         final Line noMemory = new Line(new byte[0], "no_memory");
         final AtomicLong waiting = new AtomicLong();
-        final AtomicInteger working = new AtomicInteger();
         final Semaphore finished = new Semaphore(0);
         final ArrayDeque<CompletableFuture<Line>> queue = new ArrayDeque<>();
         final BlockingQueue<Lane> free = new LinkedBlockingQueue<>();
@@ -997,24 +1040,38 @@ public class SptVerboseExport extends HeadlessScript {
         int next;
         // The decompilers run beside Java, each in its own process. Together they may take this many MiB.
         final int most = Math.max(1, Integer.parseInt(config.getProperty("decompiler_mb", "0")));
-        final Semaphore memory = new Semaphore(most, true);
-        static final int KEPT_MB = 256;
+        static final int KEPT_MB = 256, SMALL_MB = KEPT_MB / 2;
         // The interpreter loop of Python has 57 KiB of code and needs 2.1 GiB.
         static final int MB_PER_KIB = 40;
 
-        /** What the decompiler may need for this item, on the safe side. A function that needs more than all waits for all. */
+        /** An item that waits for a lane and for memory. */
+        record Job(int index, Item item, int megabytes, CompletableFuture<Line> result) { }
+
+        // Guarded by this object, as is everything that dispatch() and ended() change.
+        final LinkedList<Job> pending = new LinkedList<>();
+        final int forSmall, forAll;
+        int smallFree, allFree, running, taking;
+        boolean alone;
+
+        /** What the decompiler may need for this item, on the safe side. A function that needs more than there is waits for all large ones. */
         int decompilerMb(Item item) {
             if (most == 1 || !(item.target instanceof Function f) || f.isExternal()) {
                 return 0;
             }
-            return (int) Math.min(most, Math.max(KEPT_MB / 2, f.getBody().getNumAddresses() * MB_PER_KIB / 1024));
+            return (int) Math.min(forAll, Math.max(SMALL_MB, f.getBody().getNumAddresses() * MB_PER_KIB / 1024));
         }
 
         Ahead(List<Item> items, int from, List<Lane> lanes) {
             this.items = items;
             next = from;
+            taking = from;
             width = lanes.size();
             free.addAll(lanes);
+            // Room for a small item on each lane but one, for the time that a giant has the rest.
+            forSmall = SMALL_MB * Math.min(width - 1, most / 2 / SMALL_MB);
+            forAll = most - forSmall;
+            smallFree = forSmall;
+            allFree = forAll;
             pool = Executors.newFixedThreadPool(width, r -> {
                 Thread thread = new Thread(r, "spt-lane");
                 thread.setDaemon(true);
@@ -1024,6 +1081,9 @@ public class SptVerboseExport extends HeadlessScript {
 
         /** The record of item `index`, which is the one after the last. */
         Line take(int index) throws Exception {
+            synchronized (this) {
+                taking = index;
+            }
             fill();
             CompletableFuture<Line> first = queue.remove();
             while (!first.isDone()) {
@@ -1042,7 +1102,10 @@ public class SptVerboseExport extends HeadlessScript {
             waiting.addAndGet(-line.bytes().length);
             if (line.status().equals("no_memory")) {
                 // It may have been the memory of another item that was missing. Once more, with nothing beside it.
-                while (working.get() > 0) {
+                synchronized (this) {
+                    alone = true;
+                }
+                while (running() > 0) {
                     await();
                 }
                 int megabytes = decompilerMb(items.get(index));
@@ -1051,6 +1114,9 @@ public class SptVerboseExport extends HeadlessScript {
                     return line(lane.capture(items.get(index), true));
                 } finally {
                     giveBack(lane, megabytes);
+                    synchronized (this) {
+                        alone = false;
+                    }
                 }
             }
             return line;
@@ -1061,44 +1127,76 @@ public class SptVerboseExport extends HeadlessScript {
             finished.drainPermits();
         }
 
-        void fill() {
-            while (next < items.size() && (queue.size() < width
-                    || (working.get() < 2 * width && queue.size() < MOST && waiting.get() < mostBytes))) {
-                Item item = items.get(next++);
+        synchronized int running() {
+            return running;
+        }
+
+        synchronized void fill() {
+            while (next < items.size() && (queue.size() < width || queue.size() < MOST && waiting.get() < mostBytes)) {
+                Item item = items.get(next);
                 CompletableFuture<Line> result = new CompletableFuture<>();
                 queue.add(result);
-                working.incrementAndGet();
-                pool.execute(() -> work(item, result));
+                pending.add(new Job(next++, item, decompilerMb(item), result));
+            }
+            dispatch();
+        }
+
+        /** Starts what has a lane and memory, in the order of the items as far as that goes. */
+        synchronized void dispatch() {
+            boolean largeWaits = false;
+            for (Iterator<Job> jobs = pending.iterator(); !alone && running < width && jobs.hasNext();) {
+                Job job = jobs.next();
+                if (job.index >= taking + width && waiting.get() >= mostBytes) {
+                    return;
+                }
+                boolean small = job.megabytes <= SMALL_MB && job.megabytes <= smallFree;
+                if (!small && (largeWaits || job.megabytes > allFree)) {
+                    // A large one behind it must not take the memory that it waits for.
+                    largeWaits = true;
+                    continue;
+                }
+                if (small) {
+                    smallFree -= job.megabytes;
+                } else {
+                    allFree -= job.megabytes;
+                }
+                jobs.remove();
+                running++;
+                pool.execute(() -> work(job, small));
             }
         }
 
-        void work(Item item, CompletableFuture<Line> result) {
+        synchronized void ended(Job job, boolean small) {
+            if (small) {
+                smallFree += job.megabytes;
+            } else {
+                allFree += job.megabytes;
+            }
+            running--;
+            if (!pool.isShutdown()) {
+                dispatch();
+            }
+        }
+
+        void work(Job job, boolean small) {
             Lane lane = null;
-            int megabytes = 0;
-            boolean reserved = false;
             try {
-                megabytes = decompilerMb(item);
-                memory.acquire(megabytes);
-                reserved = true;
                 lane = free.take();
-                Map<String, Object> record = lane.capture(item, width == 1);
+                Map<String, Object> record = lane.capture(job.item, width == 1);
                 Line line = record == null ? noMemory : line(record);
                 waiting.addAndGet(line.bytes().length);
-                result.complete(line);
+                job.result.complete(line);
             } catch (OutOfMemoryError full) {
-                result.complete(noMemory);
+                job.result.complete(noMemory);
             } catch (Throwable failure) {
-                result.completeExceptionally(failure);
+                job.result.completeExceptionally(failure);
             } finally {
                 try {
                     if (lane != null) {
-                        giveBack(lane, megabytes);
+                        giveBack(lane, job.megabytes);
                     }
                 } finally {
-                    if (reserved) {
-                        memory.release(megabytes);
-                    }
-                    working.decrementAndGet();
+                    ended(job, small);
                     finished.release();
                 }
             }
@@ -1116,7 +1214,9 @@ public class SptVerboseExport extends HeadlessScript {
         }
 
         Line line(Map<String, Object> record) {
-            return new Line((json(record) + "\n").getBytes(StandardCharsets.UTF_8), String.valueOf(record.get("status")));
+            Line line = new Line((json(record) + "\n").getBytes(StandardCharsets.UTF_8), String.valueOf(record.get("status")));
+            ready.merge((String) record.get("kind"), 1L, Long::sum);
+            return line;
         }
 
         @Override public void close() {
@@ -1239,6 +1339,7 @@ public class SptVerboseExport extends HeadlessScript {
         r.put("return_type", type(f.getReturnType()));
         List<Object> ranges = new ArrayList<>();
         AddressSetView body = f.getBody();
+        stage.bytes = body.getNumAddresses();
         for (AddressRange range : body.getAddressRanges()) {
             Map<String, Object> span = new TreeMap<>();
             span.put("start", range.getMinAddress().toString());
@@ -1426,10 +1527,15 @@ public class SptVerboseExport extends HeadlessScript {
             r.put("memory", Map.of("status", "external", "accesses", List.of(), "addresses", List.of()));
         } else {
             check(monitor);
-            DecompInterface decompiler = stage.lane.decompiler(large.contains("function:" + f.getEntryPoint()));
+            DecompInterface decompiler = stage.lane.decompiler(
+                    f.getBody().getNumAddresses() >= GIANT || large.contains("function:" + f.getEntryPoint()));
+            if (stage.lane.forLarge) {
+                // Its first try can take all of the time and of Java's memory. What its instructions say stays then.
+                keep(stage, r, new Second(null, null, null), new ArrayList<>(), null, LOST);
+            }
             long left = functionMs - (System.currentTimeMillis() - stage.started);
             int seconds = (int) Math.max(1, Math.min(Integer.MAX_VALUE, (left + 999) / 1000));
-            DecompileResults result = decompiler.decompileFunction(f, seconds, monitor);
+            DecompileResults result = stage.decompile(stage.lane.forLarge ? "first_large" : "first", decompiler, f, seconds, monitor);
             check(monitor);
             if (result.isTimedOut()) {
                 throw new TimedOut();
@@ -1440,9 +1546,10 @@ public class SptVerboseExport extends HeadlessScript {
             Second best = new Second(null, result.getDecompiledFunction(), result.getHighFunction());
             keep(stage, r, best, tried, result.getErrorMessage(), LOST);
             if (best.c == null && !stage.lane.forLarge && tooLarge(result.getErrorMessage())) {
-                // Not from the start: a result of a gigabyte also needs Java's memory, and hardly any function has one.
+                // Not from the start: a result of a gigabyte also needs Java's memory, and hardly any function of this size has one.
                 best = better(best, "larger_limits", stage, monitor, tried,
-                        () -> second("larger_limits", stage.lane.decompiler(true), f, stage, monitor));
+                        () -> second("larger_limits", "larger_limits", stage.lane.decompiler(true), f, stage, monitor,
+                                mostSecondsLeft(stage)));
                 keep(stage, r, best, tried, result.getErrorMessage(), LOST);
             }
             if (best.c == null && result.getErrorMessage() != null && result.getErrorMessage().contains("may not be a bitfield")) {
@@ -1455,7 +1562,7 @@ public class SptVerboseExport extends HeadlessScript {
                     DecompInterface plain = stage.lane.decompiler(stage.lane.forLarge);
                     plain.toggleSyntaxTree(false);
                     try {
-                        return second(tried.contains("larger_limits") ? "larger_limits" : null, plain, f, stage, monitor);
+                        return second("no_syntax_tree", tried.contains("larger_limits") ? "larger_limits" : null, plain, f, stage, monitor);
                     } finally {
                         plain.toggleSyntaxTree(true);
                     }
@@ -1477,7 +1584,9 @@ public class SptVerboseExport extends HeadlessScript {
                 keep(stage, r, best, tried, null, LOST);
                 if (mostlyRemoved(f, best.c.getC(), monitor)) {
                     Second whole = best;
+                    stage.does("memory");
                     uses = memory(best.high, monitor);
+                    stage.does("result");
                     keep(stage, r, best, tried, null, uses);
                     best = better(best, "keep_unreachable", stage, monitor, tried, () -> withUnreachable(f, stage, monitor));
                     uses = best == whole ? uses : null;
@@ -1485,6 +1594,7 @@ public class SptVerboseExport extends HeadlessScript {
             }
             sayWrong(r, f, known, best);
             stage.name = "memory";
+            stage.does("memory");
             if (uses == null) {
                 keep(stage, r, best, tried, result.getErrorMessage(), LOST);
                 uses = best.high == null
@@ -1509,7 +1619,7 @@ public class SptVerboseExport extends HeadlessScript {
         }
         String key = SptSwitchDecompiler.key(f);
         told.put(key, SptSwitchDecompiler.tables(f, known, first.high));
-        Second next = better(first, null, stage, monitor, tried, () -> second(first.way, stage.lane.decompiler(stage.lane.forLarge), f, stage, monitor),
+        Second next = better(first, null, stage, monitor, tried, () -> second("switches", first.way, stage.lane.decompiler(stage.lane.forLarge), f, stage, monitor),
                 other -> {
                     if (SptSwitchDecompiler.spoiled(first.c, other.c)) {
                         return false;
@@ -1646,9 +1756,19 @@ public class SptVerboseExport extends HeadlessScript {
         }
     }
 
-    /** One more result, in the time that is left for it. */
-    Second second(String way, DecompInterface decompiler, Function f, Stage stage, TaskMonitor monitor) {
-        DecompileResults result = decompiler.decompileFunction(f, Math.max(1, secondsLeft(stage)), monitor);
+    /** For the try that most likely gives the whole C: all but an eighth, which is for the rest of the record. */
+    int mostSecondsLeft(Stage stage) {
+        long left = functionMs - (System.currentTimeMillis() - stage.started);
+        return (int) Math.max(0, Math.min(Integer.MAX_VALUE, left / 8 * 7 / 1000));
+    }
+
+    /** One more result, in the time that is left for it. `way` goes into the record, and `why` only tells what is tried now. */
+    Second second(String why, String way, DecompInterface decompiler, Function f, Stage stage, TaskMonitor monitor) {
+        return second(why, way, decompiler, f, stage, monitor, secondsLeft(stage));
+    }
+
+    Second second(String why, String way, DecompInterface decompiler, Function f, Stage stage, TaskMonitor monitor, int seconds) {
+        DecompileResults result = stage.decompile(why, decompiler, f, Math.max(1, seconds), monitor);
         stage.late |= result.isTimedOut();
         return new Second(way, result.getDecompiledFunction(), result.getHighFunction());
     }
@@ -1732,11 +1852,15 @@ public class SptVerboseExport extends HeadlessScript {
     Second withUnreachable(Function f, Stage stage, TaskMonitor monitor) {
         DecompInterface decompiler = another(stage, currentProgram, true);
         try {
-            return second("keep_unreachable", decompiler, f, stage, monitor);
+            return second("keep_unreachable", "keep_unreachable", decompiler, f, stage, monitor);
         } finally {
             decompiler.dispose();
         }
     }
+
+    // From this many bytes of code on, a function gets the larger limits at once. Ghidra gives up on one only after all its
+    // work, a minute for one of 300 KB. The result of one of 40 KB takes a sixth of Ghidra's limit at most, so this is early enough.
+    static final int GIANT = 64 << 10;
 
     /** Whether Ghidra gave up at one of the limits that a decompiler for large functions raises. */
     static boolean tooLarge(String message) {
@@ -1758,6 +1882,7 @@ public class SptVerboseExport extends HeadlessScript {
      * This takes them away in a second copy of the program, because other lanes read the first one.
      */
     Second withoutTypes(Function f, Stage stage, TaskMonitor monitor) throws Exception {
+        stage.does("copy");
         if (!copyLock.tryLock(secondsLeft(stage), TimeUnit.SECONDS)) {
             stage.late = true;
             return null;
@@ -1788,7 +1913,7 @@ public class SptVerboseExport extends HeadlessScript {
                     same.removeVariable(local);
                 }
                 decompiler = another(stage, copy, false);
-                return second("no_types", decompiler, same, stage, monitor);
+                return second("no_types", "no_types", decompiler, same, stage, monitor);
             } finally {
                 if (decompiler != null) {
                     decompiler.dispose();
@@ -1806,6 +1931,7 @@ public class SptVerboseExport extends HeadlessScript {
      * size and sign give the same C, but it can name another field of the union that has the same place.
      */
     Second withWholeUnionFields(Function f, Stage stage, TaskMonitor monitor) throws Exception {
+        stage.does("copy");
         if (!copyLock.tryLock(secondsLeft(stage), TimeUnit.SECONDS)) {
             stage.late = true;
             return null;
@@ -1839,11 +1965,11 @@ public class SptVerboseExport extends HeadlessScript {
             if (stage.lane.ofWholeUnions == null) {
                 stage.lane.ofWholeUnions = openDecompiler(wholeUnions, false, false);
             }
-            return second("whole_union_fields", stage.lane.ofWholeUnions, same, stage, monitor);
+            return second("whole_union_fields", "whole_union_fields", stage.lane.ofWholeUnions, same, stage, monitor);
         }
         DecompInterface decompiler = another(stage, wholeUnions, false);
         try {
-            return second("whole_union_fields", decompiler, same, stage, monitor);
+            return second("whole_union_fields", "whole_union_fields", decompiler, same, stage, monitor);
         } finally {
             decompiler.dispose();
         }
@@ -4681,6 +4807,55 @@ public class SptVerboseExport extends HeadlessScript {
         replace(output.resolve("checkpoint.json"), json(c) + "\n");
     }
 
+    /** Whether Ghidra took anything from the debug info. It marks the program after it has read it, also when nothing was in it. */
+    boolean usedDebugInfo() {
+        if (!DWARFAnalyzer.isAlreadyImported(currentProgram)) {
+            return false;
+        }
+        Category made = currentProgram.getDataTypeManager().getCategory(new CategoryPath("/DWARF"));
+        return made != null && (made.getCategories().length > 0 || made.getDataTypes().length > 0);
+    }
+
+    /** Write the file that this program came from, as Ghidra keeps it, for the facts at the top of the screen. */
+    void original(String target) {
+        if (target.isEmpty()) {
+            return;
+        }
+        Path file = Path.of(target), temporary = Path.of(target + ".tmp");
+        try {
+            List<FileBytes> kept = currentProgram.getMemory().getAllFileBytes();
+            // A program can have other files added to it. The first one is its own, and it starts at the first byte.
+            if (kept.isEmpty() || kept.get(0).getFileOffset() != 0
+                    || Files.getFileStore(file.getParent()).getUsableSpace() < 2 * kept.get(0).getSize()) {
+                // An empty file says that nothing is known.
+                Files.createFile(file);
+                return;
+            }
+            FileBytes bytes = kept.get(0);
+            byte[] part = new byte[1 << 20];
+            try (OutputStream out = Files.newOutputStream(temporary)) {
+                for (long at = 0; at < bytes.getSize();) {
+                    int count = bytes.getOriginalBytes(at, part, 0, (int) Math.min(part.length, bytes.getSize() - at));
+                    if (count <= 0) {
+                        break;
+                    }
+                    out.write(part, 0, count);
+                    at += count;
+                }
+            }
+            Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException | RuntimeException error) {
+            // Only for people. The export goes on without it.
+            printerr("The facts of the original file are not known: " + error);
+            try {
+                Files.deleteIfExists(temporary);
+                Files.createFile(file);
+            } catch (IOException | RuntimeException ignored) {
+                // Nobody learns that there is nothing to wait for.
+            }
+        }
+    }
+
     Map<String, Object> program() {
         Program p = currentProgram;
         Map<String, Object> info = new TreeMap<>();
@@ -4709,6 +4884,7 @@ public class SptVerboseExport extends HeadlessScript {
         }
         info.put("memory_blocks", blocks);
         info.put("function_count", p.getFunctionManager().getFunctionCount());
+        info.put("debug_info_used", debugInfoUsed);
         info.put("analyzed", p.getOptions(Program.PROGRAM_INFO).getBoolean(Program.ANALYZED_OPTION_NAME, false));
         // Recorded by the analysis launch; this launch opens the saved program without analysis.
         info.put("analysis_timed_out", Boolean.parseBoolean(config.getProperty("analysis_timed_out")));
@@ -4729,26 +4905,50 @@ public class SptVerboseExport extends HeadlessScript {
             p.put("written_this_run", runWritten);
             p.put("timed_out_this_run", runTimedOut);
             p.put("errors_this_run", runErrors);
-            // Of the items at hand, the one that has taken longest.
-            Map<String, Object> current = null;
-            long longest = -1;
+            p.put("finished", new TreeMap<>(ready));
+            p.put("debug_info_used", debugInfoUsed);
+            // Of the items at hand, the one that has taken longest, and all that take long.
+            long now = System.currentTimeMillis();
+            List<Stage> open = new ArrayList<>();
             for (Lane lane : lanes) {
-                Item at = lane.item;
-                long elapsed = System.currentTimeMillis() - lane.started;
-                if (at != null && elapsed > longest) {
-                    longest = elapsed;
-                    current = new TreeMap<>();
-                    current.put("id", at.id);
-                    current.put("name", at.name);
-                    current.put("elapsed_ms", elapsed);
+                Stage at = lane.stage;
+                if (at != null) {
+                    open.add(at);
                 }
             }
+            open.sort(Comparator.comparingLong(at -> at.started));
+            List<Object> slow = new ArrayList<>();
+            for (Stage at : open) {
+                if (now - at.started >= SLOW_MS) {
+                    slow.add(doing(at, now));
+                }
+            }
+            p.put("slow", slow);
+            Map<String, Object> current = open.isEmpty() ? null : doing(open.get(0), now);
             p.put("current", current);
             p.put("updated", Instant.now().toString());
             replace(output.resolve(".progress.json"), json(p) + "\n");
         } catch (Throwable ignored) {
             // A missed progress update must never stop the export.
         }
+    }
+
+    /** An item that is not ready yet, and what is being done for it. */
+    Map<String, Object> doing(Stage at, long now) {
+        Doing doing = at.doing;
+        Map<String, Object> said = new TreeMap<>();
+        said.put("id", at.item.id);
+        said.put("name", at.item.name);
+        said.put("elapsed_ms", now - at.started);
+        said.put("limit_ms", functionMs);
+        said.put("doing", doing.what);
+        said.put("tries", doing.tries);
+        said.put("try", doing.why);
+        boolean asks = doing.what.equals("decompile");
+        said.put("try_elapsed_ms", asks ? now - doing.tryStarted : null);
+        said.put("try_limit_ms", asks ? doing.tryMs : null);
+        said.put("bytes", at.bytes < 0 ? null : at.bytes);
+        return said;
     }
 
     static void replace(Path target, String text) throws IOException {
