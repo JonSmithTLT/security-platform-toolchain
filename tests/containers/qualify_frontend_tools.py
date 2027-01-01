@@ -46,6 +46,17 @@ def need(condition, what):
         raise AssertionError(what)
 
 
+def at_once(asked, ask):
+    """A refusal has to come within QUICK seconds. `ask` checks what is said, and gives back how long that took. While a busy machine reads the image from its
+    disk again, the start of a container alone can take longer, so the quickest of three tries counts. One that waits for a network is slow each time."""
+    took = []
+    while len(took) < 3:
+        took.append(ask())
+        if took[-1] < QUICK:
+            return
+    raise AssertionError(f"{asked}: each of three tries took {QUICK} seconds or more: {', '.join(f'{one:.1f}' for one in took)}")
+
+
 def version_in_lock(name):
     return LOCK[f"node_modules/{name}"]["version"]
 
@@ -355,18 +366,25 @@ def absent_is_refused(case):
     for asked in ("left-pad", "@invented/thing", "vite@1.0.0", "react@99"):
         name = re.sub(r"(?<=.)@.*", "", asked)
         for flag in ("", " --offline"):
-            done = case.run("web", f"npm install {asked}{flag}", folder)
-            need(done.returncode != 0 and done.seconds < QUICK, f"{asked}{flag}: ended with {done.returncode} after {done.seconds:.1f} s")
-            need(f"does not have {asked}" in done.stderr and "spt-frontend-version --packages" in done.stderr, f"{asked}{flag}: the message does not help:\n{done.stderr[-1500:]}")
-            if name in NAMES:
-                need(version_in_lock(name) in done.stderr, f"{asked}: the version that is there is not named")
+            def install(asked=asked, name=name, flag=flag):
+                done = case.run("web", f"npm install {asked}{flag}", folder)
+                need(done.returncode != 0, f"{asked}{flag}: ended with {done.returncode}")
+                need(f"does not have {asked}" in done.stderr and "spt-frontend-version --packages" in done.stderr, f"{asked}{flag}: the message does not help:\n{done.stderr[-1500:]}")
+                if name in NAMES:
+                    need(version_in_lock(name) in done.stderr, f"{asked}: the version that is there is not named")
+                return done.seconds
+            at_once(f"npm install {asked}{flag}", install)
     need(not (folder / "node_modules").exists(), "a refused install left something")
     # A network that is there and swallows everything: the names first, then the connections.
     (folder / "resolv.conf").write_text("nameserver 127.0.0.1\n")
     silent = "node -e 'require(\"node:dgram\").createSocket(\"udp4\").bind(53, \"127.0.0.1\")' & sleep 0.5; "
-    done = case.run("web", f"{silent} time npm install left-pad", folder, "-v", f"{folder}/resolv.conf:/etc/resolv.conf:ro")
-    took = float(re.search(r"real\s+0m([\d.]+)s", done.stderr)[1])
-    need(done.returncode and took < QUICK and "does not have left-pad" in done.stderr, f"without an answer for names: {took} s\n{done.said}")
+
+    def without_names():
+        done = case.run("web", f"{silent} time npm install left-pad", folder, "-v", f"{folder}/resolv.conf:/etc/resolv.conf:ro")
+        need(done.returncode and "does not have left-pad" in done.stderr, f"without an answer for names: ended with {done.returncode}:\n{done.said}")
+        minutes, seconds = re.search(r"real\s+(\d+)m([\d.]+)s", done.stderr).groups()
+        return 60 * int(minutes) + float(seconds)
+    at_once("npm install left-pad without an answer for names", without_names)
 
 
 # T4
@@ -457,8 +475,12 @@ def one_script(case):
     for install in ("npm install --ignore-scripts", "npm ci --offline --ignore-scripts"):   # The first one writes the lockfile for the second one.
         said = case.good("web", f"set -e; {install}; npm run lint; npm test; npm run build; npx playwright test --reporter=list", app).said
         need("6 passed" in said, f"{install}: not 6 passed:\n{said[-2000:]}")
-    done = case.run("web", "npm install left-pad", app)
-    need(done.returncode and done.seconds < QUICK and "This image does not have left-pad" in done.stderr, f"a package that is not there: {done.said}")
+
+    def absent():
+        done = case.run("web", "npm install left-pad", app)
+        need(done.returncode and "This image does not have left-pad" in done.stderr, f"a package that is not there: ended with {done.returncode}:\n{done.said}")
+        return done.seconds
+    at_once("npm install left-pad", absent)
 
 
 def packages_older_than_the_lockfile(case):
@@ -812,8 +834,11 @@ def words_of_npm(case):
     done = case.run("web", "npm install zod; npm in left-pad", folder / "wrong")
     need("    at " not in done.stderr, f"a stack trace: {done.stderr[-1500:]}")
     for told in ("in left-pad", "view left-pad version", "pack left-pad", "install @emnapi/core"):
-        done = case.run("web", f"npm {told}", folder / "in")
-        need(done.returncode and done.seconds < QUICK and ("Nothing was installed" in done.stderr) == (told[0] == "i") and "does not have" in done.stderr, f"npm {told}: {done.said}")
+        def refused(told=told):
+            done = case.run("web", f"npm {told}", folder / "in")
+            need(done.returncode and ("Nothing was installed" in done.stderr) == (told[0] == "i") and "does not have" in done.stderr, f"npm {told}: ended with {done.returncode}:\n{done.said}")
+            return done.seconds
+        at_once(f"npm {told}", refused)
 
 
 # More of T5
