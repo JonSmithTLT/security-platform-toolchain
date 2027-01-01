@@ -331,6 +331,8 @@ def after(project, one, new=False):
         rows = []
         if one.kind == "fuzz" and bugs:
             rows.append(("r", "Try a fix: run its crashes again", "with the source of today", lambda: start(project, "replay", ["replay", *one.name.split()])))
+        if one.kind == "fuzz" and bugs:
+            rows.append(("t", "Write a ticket", "a page for somebody else, with the files that show the crash", lambda: ticket(project, one)))
         if about["state"] != "running" and (choices := goes_on(project, one)):
             rows.append(("g", "Go on fuzzing", "with what it has found so far", lambda choices=choices: page(project, "fuzz", choices)))
         if about["state"] != "running":
@@ -364,6 +366,13 @@ def goes_on(project, one):
 def ended(project, one):
     alone([sys.executable, "-I", "-B", str(ROOT / "scripts/run.py"), "stop", *one.name.split(), "--project", str(project)])
     print()
+    return False
+
+
+def ticket(project, one):
+    alone([sys.executable, "-I", "-B", str(ROOT / "scripts/run.py"), "ticket", *one.name.split(), "--project", str(project)])
+    print()
+    ask("Enter goes back ")
     return False
 
 

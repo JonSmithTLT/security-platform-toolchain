@@ -152,7 +152,7 @@ def test_a_run_is_done_again_with_one_change(project, monkeypatch):
 def test_after_a_run_it_offers_what_fits(project, monkeypatch):
     offered = lambda keys: [row[0] for row in keys.pages[-1]]   # noqa: E731
     monkeypatch.setitem(run.RESULTS, "fuzz", lambda _: ({"bugs": [{"what": "x", "file": "a.c", "line": 1}]}, "1 bug"))
-    for one, expected in ((made(project, "build"), "aob"), (made(project, "build"), "aocb"), (made(project, "fuzz", {"checks": "address", "program": "reader"}), "rgaob"), (made(project, "scan"), "ab")):
+    for one, expected in ((made(project, "build"), "aob"), (made(project, "build"), "aocb"), (made(project, "fuzz", {"checks": "address", "program": "reader"}), "rtgaob"), (made(project, "scan"), "ab")):
         keys = Keys(monkeypatch, "b")
         project_menu.after(project, one)
         assert "".join(offered(keys)) == expected

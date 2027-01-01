@@ -96,6 +96,8 @@ def build_record(
     reachability: dict[str, Any] | None = None,
     versions: dict[str, Any] | None = None,
     own_fix: dict[str, Any] | None = None,
+    program: dict[str, Any] | None = None,
+    access_bytes: int | None = None,
 ) -> dict[str, Any]:
     """A finding record from a crash_report finding. Blocks that other threads own start as unknown/empty.
 
@@ -144,6 +146,7 @@ def build_record(
             "memory": memory,
             "severity": finding.get("severity", "medium"),
             "access": (finding.get("raw") or {}).get("access"),
+            "access_bytes": access_bytes,
             "null_deref": bool((finding.get("raw") or {}).get("null_deref")),
             "fatal": (finding.get("raw") or {}).get("fatal"),
             "also_writes": bool((finding.get("raw") or {}).get("also_writes")),
@@ -174,6 +177,12 @@ def build_record(
         },
         "not_known": [],
     }
+    if record["what"]["callers"] and not record["what"]["callers"][0].get("source"):
+        # The mistake is often in the first caller.
+        caller = record["what"]["callers"][0]
+        record["what"]["callers"][0] = {**caller, "source": _read_source(source_root, caller, source_context)}
+    if program is not None:
+        record["program"] = program
     if own_fix is not None:
         record["own_fix"] = own_fix
     return score(record)
@@ -324,13 +333,44 @@ def input_facts(path: str) -> dict[str, Any]:
     return {"file": os.path.basename(path), "sha256": digest.hexdigest(), "bytes": size}
 
 
+_ACCESS = re.compile(r"\b(READ|WRITE|[Rr]ead|[Ww]rite) of size (\d{1,12})\b")
+
+
+def log_facts(path: str, finding: dict[str, Any]) -> dict[str, Any]:
+    """What the log of the crash says beyond the finding: the whole stack, and how many bytes were read or written at once."""
+    from pathlib import Path
+    commands_dir = str(Path(__file__).resolve().parent)
+    if commands_dir not in sys.path:
+        sys.path.insert(0, commands_dir)
+    import crash_report
+
+    try:
+        raw_log = crash_report.read_log(Path(path))[0].replace(b"\x00", b"?")
+        report, lines = crash_report.parse_log(raw_log), raw_log.decode("utf-8", "replace").split("\n")
+    except OSError as exc:
+        raise ValueError(f"cannot read the log {path}: {exc.strerror or exc}")
+    raw = finding.get("raw") or {}
+    event = next((one for one in report["events"] if (one["crash_key"] or {}).get("value") and one["crash_key"]["value"] == (raw.get("crash_key") or {}).get("value")), None)
+    if event is None:
+        return {"frames": report["frames"], "access_bytes": None}
+    # The line with the size follows the headline, before the first frame.
+    size = None
+    for line in lines[event["line"] - 1: event["line"] + 4]:
+        if line.lstrip().startswith("#"):
+            break
+        if found := _ACCESS.search(line):
+            size = int(found[2])
+            break
+    return {"frames": report["frames"][event["frame_start"]: event["frame_start"] + event["frame_count"]], "access_bytes": size}
+
+
 def _expected(finding: dict[str, Any], crash_key: dict[str, Any] | None) -> str | None:
     """What a colleague sees if the replay is right."""
     stack = _primary_funcs(finding)
     if not stack:
         return None
     text = f"a crash in {stack[0]}" + (f", called by {', '.join(stack[1:4])}" if stack[1:] else "")
-    return text + (f". Its crash key ({crash_key['version']}) is {crash_key['value']}" if crash_key else "")
+    return text + (f". Its crash key is {crash_key['value']} ({crash_key['version']}, a checksum of the kind of crash and its first functions)" if crash_key else "")
 
 
 def _missing_for_replay(proof: dict[str, Any]) -> list[str]:
@@ -602,6 +642,10 @@ def _crash_stack(finding: dict[str, Any], frames: list[str] | None) -> list[dict
     return []
 
 
+_SOURCE_FILES = {".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".h++", ".inc", ".inl", ".ipp", ".tcc", ".tpp", ".def", ".s", ".asm", ".y", ".yy", ".l", ".ll", ".m", ".mm",
+                 ".rs", ".go", ".py", ".java", ".f", ".f90"}
+
+
 def _read_source(root: str | None, location: dict[str, Any] | None, context: int) -> str | None:
     """A few lines around the crash site, numbered, with the line itself marked. None if root or file is missing."""
     if not root or not location or not location.get("file"):
@@ -613,7 +657,8 @@ def _read_source(root: str | None, location: dict[str, Any] | None, context: int
     rel = location["file"]
     candidates = [rel, rel[4:] if rel.startswith("src/") else None]
     path = next((Path(root) / c for c in candidates if c and (Path(root) / c).is_file()), None)
-    if path is None:
+    # A program writes its own log, and the report goes to other people. So no name in it may bring in another file than source code of this tree.
+    if path is None or path.suffix.lower() not in _SOURCE_FILES or not path.resolve().is_relative_to(Path(root).resolve()):
         return None
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -877,7 +922,16 @@ def _easy(record: dict[str, Any]) -> dict[str, Any]:
         # not be compared). That is no proof this bug is reachable, and it must not reassure.
         return _scale(1, "the product crashed, but it was not confirmed to be this bug, so whether this bug is "
                       "reachable is not known", "guess")
-    return _scale(1, "reachability not yet checked", "guess")
+    return _scale(1, "nobody checked whether input from outside gets there", "guess")
+
+
+def _advice(haste: str, versions: dict[str, Any], sure: bool) -> str:
+    """What to do. If a version is out in which the crash stops, that comes before a patch of one's own."""
+    releases = _fixed_releases(versions)[:4]
+    if haste not in ("emergency", "soon") or not releases or not sure or versions.get("newest") in ("same", "unclear", "other"):
+        return HASTE_WORDS[haste]
+    when = "Report it and update now" if haste == "emergency" else "Update this cycle"
+    return f"{when}: the crash stops at {', '.join(map(_plain, releases))}" + ("." if versions.get("verdict") == "fixed" else ", though the fix is not confirmed.")
 
 
 def _haste(record: dict[str, Any]) -> dict[str, Any]:
@@ -908,9 +962,9 @@ def _haste(record: dict[str, Any]) -> dict[str, Any]:
         if reach.get("verdict") in _UNCONFIRMED_VERDICTS:
             known = "how easy not known (the product crashed, but not confirmed to be this bug)"
         else:
-            known = "how easy not yet known (reachability unchecked)"
+            known = "how easy not yet known (nobody checked whether input from outside gets there)"
         line = (f"{_consequence(record)} How bad {bad}/3, {known} \u2014 "
-                f"{haste.capitalize()}. {HASTE_WORDS[haste]}")
+                f"{haste.capitalize()}. {_advice(haste, versions, sure)}")
         return {"haste": haste, "line": line, "basis": "guess"}
     bad, easy = record["scores"]["bad"]["score"], record["scores"]["easy"]["score"]
     if bad >= 3 and easy >= 2:
@@ -921,7 +975,7 @@ def _haste(record: dict[str, Any]) -> dict[str, Any]:
         haste = "normal"
     basis = "computed" if record["scores"]["bad"]["basis"] == "computed" and record["scores"]["easy"]["basis"] == "computed" else "guess"
     # The plain consequence first, then the scores and the verdict.
-    line = f"{_consequence(record)} How bad {bad}/3, how easy {easy}/3 \u2014 {haste.capitalize()}. {HASTE_WORDS[haste]}"
+    line = f"{_consequence(record)} How bad {bad}/3, how easy {easy}/3 \u2014 {haste.capitalize()}. {_advice(haste, versions, sure)}"
     return {"haste": haste, "line": line, "basis": basis}
 
 
@@ -955,7 +1009,7 @@ def _consequence(record: dict[str, Any]) -> str:
     kind = what["kind"]
     mem = what.get("memory") or {}
     insize = _input_bytes(record)
-    frm = f"A {_mib(insize)} file" if insize else "A crafted input"
+    frm = f"A file of {_mib(insize)}" if insize else "A crafted input"
     if kind == "huge-allocation":
         committed = mem.get("committed_bytes")
         if committed is not None and committed > COMMIT_MEDIUM:
@@ -1035,7 +1089,7 @@ def _gaps(record: dict[str, Any]) -> list[dict[str, Any]]:
     if reach["verdict"] == "unknown":
         gaps.append({"code": "REACHABILITY_UNKNOWN", "message": "whether untrusted input can reach this was not checked"})
     if reach["verdict"] == "no_path_found":
-        gaps.append({"code": "NO_PATH_FOUND", "message": "no path found from a real consumer; this is not a proof of safety"})
+        gaps.append({"code": "NO_PATH_FOUND", "message": "no path found from a real program that uses this code; this is not a proof of safety"})
     if reach["verdict"] in _UNCONFIRMED_VERDICTS:
         gaps.append({"code": "REACHABILITY_UNCONFIRMED",
                      "message": "the product crashed on replay but it was not confirmed to be this bug; whether this "
@@ -1101,6 +1155,7 @@ def render(record: dict[str, Any]) -> str:
     out.append("## Triage")
     where = triage["what"]["where"]
     kind_text = triage["what"]["kind"]
+    out.extend(_program_lines(record))
     article = "an" if kind_text[:1].lower() in "aeiou" else "a"
     out.append(f"- What it is: {article} {kind_text} bug in {where} code"
                + (f" ({triage['what']['component']})" if triage["what"].get("component") else ""))
@@ -1129,7 +1184,8 @@ def render(record: dict[str, Any]) -> str:
                    "Or name the bug with --find-fix-bug if you know that it is the same.")
     out.append("")
     if record.get("own_fix"):
-        out.append("## Your own fix")
+        out.append("## A fix that was tried")
+        out.append("The author of this report tried a change of their own. It is in no release. An input is a file with which the program crashed in this way.")
         out.extend(_own_fix_lines(record["own_fix"]))
         out.append("")
     out.append("## Known as")
@@ -1195,7 +1251,7 @@ def _mib(n: int) -> str:
         return f"{n / (1024 * 1024):.0f} MiB"
     if n >= 1024:
         return f"{n / 1024:.0f} KiB"
-    return f"{n} bytes"
+    return f"{n} byte{'' if n == 1 else 's'}"
 
 
 def _loc_text(loc: dict[str, Any] | None) -> str | None:
@@ -1203,6 +1259,25 @@ def _loc_text(loc: dict[str, Any] | None) -> str | None:
         return None
     line = loc.get("line", loc.get("line_start"))
     return f"{loc['file']}:{line}" if line else loc["file"]
+
+
+_TOOL_NAMES = {"asan": "AddressSanitizer", "ubsan": "UndefinedBehaviorSanitizer", "msan": "MemorySanitizer", "tsan": "ThreadSanitizer", "lsan": "LeakSanitizer",
+               "valgrind": "Valgrind", "gdb": "GDB"}
+
+
+def _program_lines(record: dict[str, Any]) -> list[str]:
+    """Which program it is, and how it was built: a check in the build can be all that stops it."""
+    program = record.get("program") or {}
+    lines = []
+    if program.get("name"):
+        lines.append(f"- Program: {_plain(program['name'])}" + (f", {_plain(program['version'])}" if program.get("version") else ". Its version is not in this report"))
+    if program.get("repository"):
+        lines.append(f"- Source: {_plain(program['repository'])}")
+    tool = next((one.get("tool", "") for one in record["proof"].get("logs") or []), "")
+    if tool in ("asan", "ubsan", "msan", "tsan"):
+        lines.append(f"- Build: a test build with {_TOOL_NAMES[tool]}, a check in the program that reports the error where it happens. "
+                     "A normal build was not tried: it can go on as if nothing was wrong, with the same error in it")
+    return lines
 
 
 def _what_lines(what: dict[str, Any]) -> list[str]:
@@ -1222,6 +1297,9 @@ def _what_lines(what: dict[str, Any]) -> list[str]:
             lines.append("Whether that memory is really committed was not measured.")
     else:
         lines.append(what.get("message") or what["title"])
+        if what.get("access") in ("read", "write") and what.get("access_bytes"):
+            size = what["access_bytes"]
+            lines.append(f"The program {'wrote' if what['access'] == 'write' else 'read'} {size} byte{'' if size == 1 else 's'} at once there.")
     if what.get("cwe"):
         lines.append(f"Kind: {what['kind']} ({', '.join(what['cwe'])}).")
     return lines
@@ -1246,7 +1324,7 @@ def _where_lines(what: dict[str, Any], reach: dict[str, Any], tool: str = "") ->
     verdict = reach["verdict"]
     if verdict == "reached":
         proven = any(p.get("proven") for p in reach.get("paths", []))
-        first = fix + (". A real consumer reaches it" + (" (replay confirmed)." if proven else " by a static path (possible, not proven)."))
+        first = fix + (". A real program reaches it" + (" with this input (tried)." if proven else " on a way that was read from the source (possible, not tried)."))
     elif verdict == "no_path_found":
         tried = "; ".join(reach.get("tried", [])) or "the usual open paths"
         first = fix + f". No path from untrusted input was found (tried: {tried}). Not proven safe."
@@ -1261,7 +1339,7 @@ def _where_lines(what: dict[str, Any], reach: dict[str, Any], tool: str = "") ->
                        "crash, or one that could not be compared), so whether this bug is reachable is not "
                        "known \u2014 the other crash is worth its own look.")
     else:
-        first = fix + ". Reachability not yet checked."
+        first = fix + ". Whether input from outside gets there was not checked."
     lines = [first]
     if is_alloc and func:
         choosers = what.get("size_choosers") or []
@@ -1291,6 +1369,8 @@ def _caller_lines(callers: list[dict[str, Any]], *, whole: bool) -> list[str]:
     shown = [f"- {_plain(_short(one['function']))} ({_plain(_loc_text(one) or 'file and line not recorded')})" for one in callers[:_CALLERS_SHOWN]]
     if more := len(callers) - len(shown):
         shown.append(f"- and {more} more, up to {_plain(_short(callers[-1]['function']))}")
+    if callers[0].get("source"):
+        shown += ["", f"The call in {_plain(_short(callers[0]['function']))}:", "", "```", callers[0]["source"].rstrip("\n"), "```"]
     if not whole:
         return ["", f"{said}. These are only the first callers, from the crash outwards. The stack in the log has the others:", *shown]
     return ["", f"{said}. The callers, from the crash outwards:", *shown]
@@ -1299,14 +1379,14 @@ def _caller_lines(callers: list[dict[str, Any]], *, whole: bool) -> list[str]:
 def _known_as(known_as: dict[str, Any]) -> str:
     if known_as.get("cve"):
         return ", ".join(known_as["cve"])
-    return known_as.get("note") or "No CVE matched (none was looked up, or there is none for first-party code)."
+    return known_as.get("note") or "Nobody looked for a CVE of it. SPT doesn't do that."
 
 
 # Gaps already spoken for by a dedicated section; not repeated under "Not known" in the human report.
 _GAPS_SHOWN_ELSEWHERE = {"NO_CVE_MATCH", "REACHABILITY_UNKNOWN", "NO_PATH_FOUND", "VERSIONS_UNKNOWN",
                          "VERSION_NOT_KNOWN", "FIXED_BUT_STILL_IN_NEWEST", "FIXED_NEWEST_UNCHECKED",
                          "GONE_WITHOUT_COMMIT", "RUNTIME_LOAD_NOT_COVERED", "FIX_MATCH_AMBIGUOUS",
-                         "FIX_NOT_TRIED_WITH_INPUT", "REPLAY_INCOMPLETE", "OWN_FIX_NOT_SURE"}
+                         "FIX_NOT_TRIED_WITH_INPUT", "BAD_IS_A_GUESS", "EASY_IS_A_GUESS", "REPLAY_INCOMPLETE", "OWN_FIX_NOT_SURE"}
 
 
 def _not_known_for_reader(record: dict[str, Any]) -> list[str]:
@@ -1382,7 +1462,7 @@ def _versions_line(versions: dict[str, Any]) -> str:
                  "Not known. The find-fix run has a bug in the same function, but its crash key, call stack or kind differs:"]
         lines += [f"- {_plain(one['id'])}, in {' < '.join(map(_plain, one['functions'][:4]))}: {_versions_line(one)}" for one in candidates]
         return "\n".join([*lines, "If you know that it is one of them, build the record again with --find-fix-bug and its name."])
-    return "Not worked out yet (the version check fills this in)."
+    return "It was not checked which versions have it."
 
 
 def _proof_lines(proof: dict[str, Any]) -> list[str]:
@@ -1396,7 +1476,8 @@ def _proof_lines(proof: dict[str, Any]) -> list[str]:
     for item in proof.get("logs", []):
         where = item.get("file")
         if where:
-            lines.append(f"- {item.get('tool', 'log')} report: {where}")
+            tool = item.get("tool", "log")
+            lines.append(f"- Log of {_TOOL_NAMES.get(tool, tool)}: {_plain(where)}" + ("" if item.get("attached") else ". It is not part of this report"))
     replay = proof.get("replay") or {}
     command = replay.get("spt_command")
     if replay.get("program"):
@@ -1408,8 +1489,14 @@ def _proof_lines(proof: dict[str, Any]) -> list[str]:
         # Names to replace, not a redirection such as `< in > out`. The summary of a job has FOLDER_AT_ names.
         if names := list(dict.fromkeys(re.findall(r"(?<![<\w])<[A-Za-z](?:[\w .:/-]*\w)?>(?![\w./])|\bFOLDER_AT_\w+", command))):
             lines.append(f"  (fill in {', '.join(names)} before running)")
+        if re.search(r"(?<![\w-])replay(?![\w-])", command) and "qa-native" in command:
+            lines.append("- It ends with exit code 1 if the crash comes back, so 1 is right here. The crash key is in `results/replay-runner/normalized/replay-result.json` of the output folder.")
         if replay.get("expect"):
             lines.append(f"- It is right if you see {_plain(replay['expect'])}.")
+    if replay.get("plain_command"):
+        command = replay["plain_command"]
+        fence = "  " + "`" * max(3, *(len(run) + 1 for run in re.findall("`+", command) or [""]))
+        lines += ["- Without SPT, on Linux of the same kind of processor. It prints what is in the log:", fence, *(f"  {line}".rstrip() for line in command.rstrip("\n").split("\n")), fence]
     if replay.get("ask"):
         lines.append(f"- Without SPT: {replay['ask']}")
     lines = lines or ["- No evidence attached."]
@@ -1516,6 +1603,16 @@ def _as_finding(data: Any) -> dict[str, Any]:
     return data
 
 
+def for_the_reader(finding: dict[str, Any], log: str | None, with_input: bool) -> dict[str, Any]:
+    """The finding with the names that its files have beside the report, and not those of the job that found it."""
+    message = finding.get("message") or ""
+    if log:
+        message = re.sub(r"(See line \d+ of )raw/[\w.-]+?(?=\.(?:\s|$))", lambda found: found[1] + os.path.basename(log), message)
+    if with_input:
+        message = re.sub(r" The input is evidence/\S+?\.(?=\s|$)", "", message)
+    return {**finding, "message": message}
+
+
 def check_record(record: Any) -> None:
     """Raise ValueError if this is not a record that `build` wrote, as far as its readers need it."""
     if not isinstance(record, dict) or record.get("schema") != SCHEMA:
@@ -1553,6 +1650,8 @@ def main(argv: list[str] | None = None) -> int:
                        choices=["fuzzing", "sanitizer-test", "valgrind", "protocol-fuzzing", "scan"])
     build.add_argument("--committed-bytes", type=int, default=None, dest="committed")
     build.add_argument("--measured-on", default=None, dest="measured_on")
+    build.add_argument("--log", default=None, metavar="FILE",
+                       help="the log of the crash, to go with the report; the whole stack and the size of the access are read from it")
     build.add_argument("--frames", default=None,
                        help="a file of crash-stack frames (crash_report's frames, one per line), to name the place of the crash and its callers")
     build.add_argument("--source-root", default=None, dest="source_root",
@@ -1578,7 +1677,10 @@ def main(argv: list[str] | None = None) -> int:
                        help="a project finding-rules.toml (beside spt.toml); names, rates or accepts a known "
                             "crash pattern. SPT's own rating is always kept too")
     build.add_argument("--program", default=None,
-                       help="the program this crash is in, for a rule scoped to a program (match.program)")
+                       help="the program this crash is in, for the report and for a rule scoped to a program (match.program)")
+    build.add_argument("--program-version", default=None, dest="program_version", metavar="TEXT", help="its version or commit")
+    build.add_argument("--repository", default=None, metavar="ADDRESS", help="where its source is (default: what the find-fix answer names)")
+    build.add_argument("--plain-command", default=None, dest="plain_command", metavar="TEXT", help="the command that shows the crash without SPT")
     for name in ("render", "answer"):
         sub.add_parser(name).add_argument("record")
     args = parser.parse_args(argv)
@@ -1596,18 +1698,22 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if args.find_fix_bug and fix_answer is None:
             parser.error("--find-fix-bug names a bug of the answer that --find-fix gives")
-        replay = {"spt_command": args.replay_command, "program": args.replay_program} if args.replay_command or args.replay_program else None
+        replay = {"spt_command": args.replay_command, "program": args.replay_program, "plain_command": args.plain_command} if args.replay_command or args.replay_program or args.plain_command else None
         value = next(iter((finding.get("partial_fingerprints") or {}).values()), None) or (
             (finding.get("raw") or {}).get("crash_key") or {}).get("value")
         try:
             inputs = [input_facts(path) for path in args.input]
+            facts = log_facts(args.log, finding) if args.log else {}
             own_fix = own_fix_from_replay(replayed, value) if args.fix_check else None
             versions = None if fix_answer is None else versions_from_answer(
                 fix_answer, bug_id=finding["id"], finding=finding, chosen=args.find_fix_bug, inputs=args.input)
         except ValueError as exc:
             print(_error("INVALID_ARGUMENTS", str(exc)))
             return 2
-        record = build_record(finding, where=args.where, found_by=args.found_by,
+        program = {"name": args.program, "version": args.program_version, "repository": args.repository or ((fix_answer or {}).get("data") or {}).get("repository")}
+        frames = frames or facts.get("frames")
+        record = build_record(for_the_reader(finding, args.log, bool(inputs)), program=program if any(program.values()) else None, access_bytes=facts.get("access_bytes"),
+                              logs=[{"tool": _tool(finding), "file": os.path.basename(args.log), "attached": True}] if args.log else None, where=args.where, found_by=args.found_by,
                               committed_bytes=args.committed, measured_on=args.measured_on, stack_frames=frames,
                               source_root=args.source_root, source_context=args.source_context,
                               inputs=inputs, replay=replay, versions=versions, own_fix=own_fix,

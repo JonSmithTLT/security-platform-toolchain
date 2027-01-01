@@ -80,6 +80,7 @@
             "measured_on": {"type": ["string", "null"], "description": "the build/version the committed reading came from"}
           }
         },
+        "access_bytes": {"type": ["integer", "null"], "description": "how many bytes were read or written at once, from the log"},
         "access": {"type": ["string", "null"], "enum": ["write", "read", null],
                    "description": "from crash_report's sanitizer parse. Drives how-bad for a memory-safety fault: a wild write (3) is worse than a wild read (2)."},
         "fatal": {"type": ["boolean", "null"], "description": "whether the error ended the program, from the log; null if that is not known"},
@@ -191,6 +192,7 @@
           "properties": {
             "spt_command": {"type": ["string", "null"], "description": "the whole command, as a person gave it"},
             "program": {"type": ["string", "null"], "description": "where to get the program of the command"},
+            "plain_command": {"type": ["string", "null"], "description": "the command that shows the crash without SPT"},
             "expect": {"type": ["string", "null"], "description": "what a right replay shows"}
           }}
       }
@@ -199,6 +201,15 @@
       "type": "array",
       "items": {"type": "object", "required": ["code", "message"]},
       "description": "The honest gaps. These also travel as the answer's gaps."
+    },
+    "program": {
+      "type": ["object", "null"],
+      "description": "Which program it is. Since 2.2",
+      "properties": {
+        "name": {"type": ["string", "null"]},
+        "version": {"type": ["string", "null"], "description": "its version or commit, for a person"},
+        "repository": {"type": ["string", "null"], "description": "the address of its source"}
+      }
     },
     "provenance": {
       "type": ["object", "null"],

@@ -26,6 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands")]
 import answer  # noqa: E402
+import origin  # noqa: E402
 import crash_report  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
@@ -1176,7 +1177,7 @@ def reply(hunt):
             "releases": bug["releases"], "alike": bug.get("alike", [])})
     versions = [{"name": hunt.name(commit), "commit": commit, "problem": result["problem"],
                  "bugs": {bug["id"]: state_of(result, bug["inputs"]) for bug in hunt.bugs}} for commit, result in shown_versions(hunt)]
-    return answer.found(SCHEMA, {"bad": {"name": hunt.bad_name, "commit": hunt.bad}, "newest": {"name": hunt.newest_name, "commit": hunt.newest},
+    return answer.found(SCHEMA, {"bad": {"name": hunt.bad_name, "commit": hunt.bad}, "newest": {"name": hunt.newest_name, "commit": hunt.newest}, "repository": origin.of(hunt.repository.folder),
                                  "bugs": bugs, "versions": versions}, gaps=gaps)
 
 

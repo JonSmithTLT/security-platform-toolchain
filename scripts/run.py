@@ -21,12 +21,13 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "common")]
 import run_jobs as jobs  # noqa: E402
 import run_record as records  # noqa: E402
 import run_repairs as repairs  # noqa: E402
+import run_ticket as tickets  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 from run_record import Problem  # noqa: E402
 
 from commands import answer, spt_settings  # noqa: E402
 
-RUN, RUNS, COMPARISON = "spt.run-result/1", "spt.runs/1", "spt.run-comparison/1"
+RUN, RUNS, COMPARISON, TICKETS = "spt.run-result/1", "spt.runs/1", "spt.run-comparison/1", "spt.run-tickets/1"
 HELP = """\
 usage: spt run COMMAND [OPTIONS]
 
@@ -43,6 +44,7 @@ Start a job in this folder's project
 Look at the runs so far
   spt run list                  All runs of this project, with how each ended
   spt run show build 3          One run: what it was done with, and where its results are
+  spt run ticket [fuzz 3]       Write each bug of a campaign as a page for a ticket, with the files that show it
   spt run stop                  End what runs now, such as a live page
   spt run again build 3         Do it again with the same image and options. Add an option to change one thing
   spt run compare build 3 build 4
@@ -188,11 +190,12 @@ def of_export(run):
 
 def found_by(run, tool):
     """The different bugs, each once, with the line that it is in."""
-    bugs = []
-    for row in jobs.loaded(run.output / "results" / tool / "tool-result.json")["findings"]:
-        place = row.get("location") or {}
-        bugs.append({"what": row["title"].removeprefix("Program error: "), "file": place.get("file"), "line": place.get("line_start")})
-    return bugs
+    return [named(row) for row in jobs.loaded(run.output / "results" / tool / "tool-result.json")["findings"]]
+
+
+def named(row):
+    place = row.get("location") or {}
+    return {"what": row["title"].removeprefix("Program error: "), "file": place.get("file"), "line": place.get("line_start")}
 
 
 def bug_list(bugs):
@@ -466,6 +469,42 @@ def stop(args):
     return 0
 
 
+def ticket(args):
+    """Write the bugs of a campaign for somebody who does not have SPT. Without a name it is the newest one with a bug."""
+    project = project_of(args)
+    if args.words:
+        run = jobs.campaign(records.find(args.words, project))
+        if run.kind != "fuzz":
+            raise Problem("NO_CAMPAIGN", f"{run.name.capitalize()} is no fuzzing. Name one that is, such as: spt run ticket fuzz 3")
+        found = tickets.bugs(run)
+    else:
+        campaigns = (one for one in reversed(records.every(project)) if one.kind == "fuzz" and not one.problem and not one.goes_inside)
+        run, found = next(((one, its) for one in campaigns if (its := tickets.bugs(one))), (None, []))
+    if not found:
+        raise Problem("NO_BUGS", f"{run.name.capitalize() if run else f'No campaign of {project}'} found a bug with an input that shows it, so there is nothing to write.")
+    gaps = []
+    if len(found) > 1 and not args.json:
+        names = [bug["what"] + f" in {bug['file'] or 'an unknown file'}:{bug['line'] or '?'}" for bug in map(named, (one[0] for one in found))]
+        names = [f"{name} ({number})" if names.count(name) > 1 else name for number, name in enumerate(names, 1)]
+        if sys.stdin.isatty() and sys.stderr.isatty():
+            chosen = pick("Which bug?", ["All of them", *names])
+            if chosen is None:
+                return 130
+            found = found if chosen == "All of them" else [found[names.index(chosen)]]
+    if len(found) > tickets.MOST:
+        gaps.append(answer.gap("NOT_ALL", f"{run.name.capitalize()} has {len(found)} different bugs. These are the first {tickets.MOST}"))
+    made = [tickets.write(run, one) for one in found[:tickets.MOST]]
+    if args.json:
+        print(json.dumps(answer.found(TICKETS, {"run": run.name, "tickets": made}, gaps=gaps)))
+        return 0
+    for one in made:
+        print(visible(f"\n  {ui.sign('good')} {one['title']}\n    {'Paste':<8} {one['page']}\n    {'Attach':<8} {one['files']}"))
+    for gap in gaps:
+        ui.note("warn", gap["message"])
+    print("\n  Who gets the ticket needs no SPT to see the crash. The files hold your program, so look at who can read the ticket.")
+    return 0
+
+
 def compare(args):
     project, words = project_of(args), args.words
     # "build 3 build 4", "build-3 build-4", "build 3 4" or two IDs.
@@ -534,6 +573,7 @@ def again(argv):
 LOOKS = {
     "list": ("Show all runs of the project, with how each ended.", RUNS, show_list, None),
     "show": ("Show what a run was done with, and where its results are.", RUN, show_one, "RUN"),
+    "ticket": ("Write each bug of a campaign as a page for a ticket, with an archive to attach: the input, the log and the program.", TICKETS, ticket, "[RUN]"),
     "stop": ("End a run that works now, such as a live page. Without a name it is the only one.", RUN, stop, "[RUN]"),
     "compare": ("Say what was different between two runs.", COMPARISON, compare, "RUN"),
     "which": ("Find the run that made a program.", RUNS, which, "PROGRAM"),

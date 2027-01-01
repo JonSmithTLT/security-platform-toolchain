@@ -47,7 +47,7 @@ start `spt` in that part.
    When it asks for a value, Enter alone takes the usual one again.
    For Ghidra you first choose a program: SPT lists those that your builds made, and says which are exported.
 2. The job runs as `spt run` does, and the menu shows that line. Ctrl+C stops the job and not the menu.
-3. After it, the menu offers what fits: run the crashes again after a fix, go on fuzzing, do it again with one change, or see what was
+3. After it, the menu offers what fits: run the crashes again after a fix, write a ticket for a bug, go on fuzzing, do it again with one change, or see what was
    different from the run before.
 
 `Runs so far` has the same for each earlier run. [Runs, and how an agent starts them](runs.md).

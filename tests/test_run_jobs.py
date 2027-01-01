@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import textwrap
 import time
 from pathlib import Path
@@ -769,3 +770,105 @@ def test_a_project_can_have_a_web_app_in_it(place, monkeypatch):
     assert run.project_of(args) == place.app and run.project_of(args, "web") == place.app / "site"
     run_record.begin("web", place.app / "site", options={}, images=[])
     assert [one["name"] for one in place.ask("list")["data"]["runs"]] == ["web 1"]
+
+
+# ---------------------------------------------------------------- a bug for somebody without SPT
+
+def crashed(place, data, source="reader.c", number="aaaa"):
+    """What the fuzzer's image leaves of one bug in a run: the finding, the input, the log and the program."""
+    folder = Path(data["folder"])
+    job = folder / "output/results/fuzzing"
+    log = (f"==7==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000160 at pc 0x40 bp 0x7f sp 0x7f\nWRITE of size 4 at 0x602000000160 thread T0\n"
+           f"    #0 0x4035d6 in level {place.app}/{source}:2\n    #1 0x40359a in parse {place.app}/reader.c:6\n    #2 0x4030bd in main {place.app}/reader.c:9\n").encode()
+    (job / "raw").mkdir(parents=True, exist_ok=True)
+    (job / f"raw/crash-{number}.log").write_bytes(log)
+    sys.path.insert(0, str(ROOT / "commands"))
+    import crash_report
+    case = f"evidence/crashes/crash-1-{number}"
+    (job / case).parent.mkdir(parents=True, exist_ok=True)
+    (job / case).write_bytes(number.encode())
+    findings = crash_report.log_findings(crash_report.parse_log(log), number, log=f"raw/crash-{number}.log", saved_input=case)
+    (job / "normalized").mkdir(exist_ok=True)
+    (job / "normalized/crashes.json").write_text(json.dumps({"crashes": [{"path": f"/artifacts/results/fuzzing/{case}", "sha256": number, "kind": "crash"}]}))
+    (job / "tool-result.json").write_text(json.dumps({"findings": findings}))
+    for name in ("bin/app", "lib/libx.so"):
+        (folder / "package" / name).parent.mkdir(exist_ok=True)
+        (folder / "package" / name).write_text(name)
+    (folder / "package/fuzz-package.json").write_text(json.dumps({"target": "bin/app", "built_on": {"glibc": "2.28"}, "files": [{"path": "bin/app"}, {"path": "lib/libx.so"}]}))
+
+
+READER = "int level(int *a) {\n    return a[1] = 7;\n}\n\nint parse(int *a) {\n    return level(a);\n}\n\nint main(void) { return parse(0); }\n"
+
+
+def test_a_ticket_has_all_that_somebody_without_spt_needs(place, campaigns):
+    (place.app / "reader.c").write_text(READER)
+    data = campaigns("fuzz")
+    subprocess.run(["git", "-C", str(place.app), "remote", "add", "origin", "https://me:Lindenblatt9@git.example.test/team/app.git"], check=True)
+    crashed(place, data)
+    said = place.ask("ticket")["data"]
+    one, = said["tickets"]
+    assert (said["run"], one["file"], one["line"]) == ("fuzz 1", "reader.c", 2)
+    page = Path(one["page"]).read_text()
+    for wanted in ("- Program: app, commit ", "- Source: https://git.example.test/team/app.git\n", "The program wrote 4 bytes at once there.", "- parse (reader.c:6)\n- main (reader.c:9)\n",
+                   "> 2      return a[1] = 7;", "> 6      return level(a);", "1 is right here", "spt-qa-native:9.9.9", "glibc 2.28 or newer",
+                   "  LD_LIBRARY_PATH=program/lib program/bin/app input/*\n", "See line 1 of log.txt.", "A normal build was not tried", "nobody checked"):
+        assert wanted.lower() in page.lower(), wanted
+    assert str(place.folder) not in page and "Lindenblatt9" not in page and "evidence/" not in page and "raw/" not in page
+    with tarfile.open(one["files"]) as archive:
+        assert sorted(archive.getnames()) == ["input/crash", "log.txt", "program/bin/app", "program/fuzz-package.json", "program/lib/libx.so"]
+        assert archive.extractfile("input/crash").read() == b"aaaa" and archive.getmember("program/bin/app").mode == 0o755
+    # Again it is the same one, and what a person wrote into it stays.
+    assert place.ask("ticket", "fuzz", "1")["data"]["tickets"] == [one]
+    Path(one["page"]).write_text("mine")
+    other, = place.ask("ticket")["data"]["tickets"]
+    assert Path(one["page"]).read_text() == "mine" and Path(other["page"]).read_text() == page and sorted(path.name for path in Path(one["page"]).parents[1].iterdir()) == [Path(one["page"]).parent.name, Path(other["page"]).parent.name]
+
+
+def test_a_ticket_brings_no_file_that_only_the_program_named(place, campaigns):
+    """The log and the package come from a container that runs the project's own code, and the ticket goes to other people."""
+    (place.app / "reader.c").write_text(READER)
+    (place.app / ".env").write_text("x\nkey=Lindenblatt9\n")
+    (place.folder / "secret.c").write_text("x\nLindenblatt9\n")
+    data = campaigns("fuzz")
+    for source in (".env", "../secret.c", "link.c"):
+        if source == "link.c":
+            (place.app / "link.c").symlink_to(place.folder / "secret.c")
+            data = campaigns("fuzz", "--new")
+        crashed(place, data, source)
+        one, = place.ask("ticket", *data["name"].split())["data"]["tickets"]
+        assert "Lindenblatt9" not in Path(one["page"]).read_text() and (one["file"] or "").endswith(source.rpartition("/")[2])
+    package = Path(data["folder"]) / "package"
+    (package / "bin/app").unlink()
+    (package / "bin/app").symlink_to(place.folder / "secret.c")
+    place.ask("ticket", *data["name"].split(), code=2)
+    (package / "bin/app").unlink()
+    (package / "bin").rmdir()
+    (place.folder / "app-bin").mkdir()
+    (place.folder / "app-bin/app").write_text("Lindenblatt9")
+    (package / "bin").symlink_to(place.folder / "app-bin")
+    assert place.ask("ticket", *data["name"].split(), code=2)["error"]["code"] == "NO_FILES"
+    assert not [path for path in (Path(data["folder"]) / "tickets").iterdir() if path.name.startswith(".")]
+
+
+def test_a_source_that_changed_is_not_shown_as_that_of_the_crash(place, campaigns):
+    (place.app / "reader.c").write_text(READER)
+    data = campaigns("fuzz")
+    crashed(place, data)
+    (place.app / "reader.c").write_text("/* new */\n" + READER)
+    page = Path(place.ask("ticket")["data"]["tickets"][0]["page"]).read_text()
+    assert "return a[1]" not in page and "reader.c:2" in page
+
+
+def test_a_campaign_without_a_bug_gets_no_ticket(place, campaigns):
+    assert place.ask("ticket", code=2)["error"]["code"] == "NO_BUGS"
+    campaigns("fuzz")
+    assert place.ask("ticket", "fuzz", "1", code=2)["error"]["code"] == "NO_BUGS"
+    place.ask("build")
+    assert place.ask("ticket", "build", "1", code=2)["error"]["code"] == "NO_CAMPAIGN"
+
+
+@pytest.mark.parametrize(("address", "told"), [
+    ("https://me:word@git.example.test/a/b.git?token=x#y", "https://git.example.test/a/b.git"), ("ssh://git@git.example.test:22/a.git", "ssh://git.example.test:22/a.git"),
+    ("git@git.example.test:a/b.git", "git@git.example.test:a/b.git"), ("/home/me/b.git", None), ("file:///srv/b.git", None), ("me:word@host:a/b", None), ("https://x y/", None), ("ext::sh -c x", None)])
+def test_the_address_of_a_repository_has_no_password(address, told):
+    assert run.tickets.origin.shown(address) == told

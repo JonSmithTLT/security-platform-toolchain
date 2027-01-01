@@ -293,7 +293,7 @@ def test_unchecked_reachability_never_reassures_a_serious_bug():
 
 
 def test_unchecked_reachability_keeps_a_low_bug_normal_but_flags_it():
-    # A clean low-impact crash stays "normal" even with reachability unchecked, but the line still says
+    # A clean low-impact crash stays "normal" even with nobody checked whether input from outside gets there, but the line still says
     # how easy it is is not known - it never hides the missing information.
     finding = _memory_safety()
     finding["raw"] = {"tool": "sample-checker", "kind": "bad-access", "crash_type": "SEGV",
@@ -301,7 +301,7 @@ def test_unchecked_reachability_keeps_a_low_bug_normal_but_flags_it():
     record = finding_report.build_record(finding, where="library")
     assert record["scores"]["bad"]["score"] == 1
     assert record["so_what"]["haste"] == "normal"
-    assert "reachability unchecked" in record["so_what"]["line"]
+    assert "nobody checked whether input from outside gets there" in record["so_what"]["line"]
 
 
 def test_an_old_v1_reached_is_read_as_unconfirmed_never_a_proven_path():
@@ -576,12 +576,41 @@ def test_a_colleague_can_replay_the_crash_from_the_ticket(tmp_path, capsys):
   docker run --rm -v "$PWD:/workspace:ro" spt-qa-native \\
     replay --package package --cases crash-author < /dev/null > log
   ```
-- It is right if you see a crash in copy_name, called by read_author, main. Its crash key (sptCrashKey/v1) is k-author.
+- It ends with exit code 1 if the crash comes back, so 1 is right here. The crash key is in `results/replay-runner/normalized/replay-result.json` of the output folder.
+- It is right if you see a crash in copy_name, called by read_author, main. Its crash key is k-author (sptCrashKey/v1, a checksum of the kind of crash and its first functions).
 """.replace("6c4f53bdbc75b71a0f4d5e2c1c6e5b2f", hashlib.sha256(b"name\n").hexdigest())
-    assert page.split("## Your own fix\n")[1].split("\n\n")[0] == f"""- The change: fix.diff (SHA-256 {'c' * 64})
+    assert page.split("## A fix that was tried\n")[1].split("\n\n")[0] == f"""The author of this report tried a change of their own. It is in no release. An input is a file with which the program crashed in this way.
+- The change: fix.diff (SHA-256 {'c' * 64})
 - It helped: the program no longer crashes with 3 of 3 inputs of this bug.
 - The changed lines ran with the inputs that were tried.
 - This is no proof that the bug is gone: other inputs can still reach it."""
+
+
+def test_a_ticket_names_the_program_the_log_and_a_command_without_spt(tmp_path, capsys):
+    (tmp_path / "finding.json").write_text(json.dumps({**_overflow("copy_name", "read_author", "step"), "message": "It wrote too far. See line 1 of raw/case-1.log. The input is evidence/crashes/a.b."}))
+    (tmp_path / "crash.log").write_text("==7==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1\nWRITE of size 8 at 0x1 thread T0\n"
+                                        "    #0 0x1 in copy_name src/a.c:1\n    #1 0x1 in read_author src/a.c:5\n    #2 0x1 in step src/a.c:6\n    #3 0x1 in main src/a.c:7\n")
+    (tmp_path / "in").write_bytes(b"x")
+    (tmp_path / "fixes.json").write_text(json.dumps({"data": {"bugs": [], "repository": "https://git.example.test/a.git"}}))
+    assert finding_report.main(["build", str(tmp_path / "finding.json"), "--log", str(tmp_path / "crash.log"), "--input", str(tmp_path / "in"), "--program", "sample", "--program-version", "v1.2",
+                                "--plain-command", "bin/sample in", "--find-fix", str(tmp_path / "fixes.json")]) == 0
+    record = json.loads(capsys.readouterr().out)
+    VALIDATOR.validate(record)
+    page = finding_report.render(record)
+    assert "- Program: sample, v1.2\n- Source: https://git.example.test/a.git\n" in page and "It wrote too far. See line 1 of crash.log.\n" in page
+    assert "- read_author (src/a.c:5)\n- step (src/a.c:6)\n- main (src/a.c:7)\n" in page and ": crash.log\n" in page and "  bin/sample in\n" in page
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["crash.log", "finding.json", "fixes.json", "in"]
+
+
+@pytest.mark.parametrize("fix, advice", [
+    ({"verdict": "stopped"}, "Update this cycle: the crash stops at v1.1, though the fix is not confirmed."),
+    ({"verdict": "fixed", "newest": "unknown"}, "Update this cycle: the crash stops at v1.1."),
+    ({"verdict": "fixed", "newest": "same"}, "Fix this cycle."),
+    ({"verdict": "stopped", "input_tried": False}, "Fix this cycle.")])
+def test_a_version_without_the_crash_comes_before_a_patch(fix, advice):
+    bug = {**_fixed_bug(1, *AUTHOR), "newest": "gone", **fix}
+    record = finding_report.build_record(_overflow(*AUTHOR), where="product", versions=bug)
+    assert record["so_what"]["line"].endswith(f"Soon. {advice}"), record["so_what"]["line"]
 
 
 def test_the_ticket_says_what_a_colleague_lacks(tmp_path, capsys):
@@ -1206,7 +1235,7 @@ def test_memory_is_one_unit_and_consequence_first():
     assert "MB" not in report and "GiB" not in report
     assert "900 MiB" in report                        # committed, once
     # So what leads with the plain consequence, then the scores.
-    assert record["so_what"]["line"].startswith("A 12 KiB file makes the program really take 900 MiB")
+    assert record["so_what"]["line"].startswith("A file of 12 KiB makes the program really take 900 MiB")
     assert "How bad 2/3, how easy 2/3 \u2014 Soon" in record["so_what"]["line"]
 
 
@@ -1244,22 +1273,22 @@ A sample parser wrote past the end of a buffer.
 Kind: memory-safety (CWE-787).
 
 ## Where
-The program crashes at lib/sample_parser.c:619. A real consumer reaches it (replay confirmed).
+The program crashes at lib/sample_parser.c:619. A real program reaches it with this input (tried).
 (No source or decompilation attached; see the file and line above.)
 
 The stack doesn't say where the mistake is. It can be at that place or in another one, such as a caller. No caller is recorded here, but the log can have them.
 
 ## Versions
-Not worked out yet (the version check fills this in).
+It was not checked which versions have it.
 
 ## Known as
-No CVE matched (none was looked up, or there is none for first-party code).
+Nobody looked for a CVE of it. SPT doesn't do that.
 
 ## Not known
-- how easy 2/3 is a guess: fires when the program opens a stranger's file (replay reached it); remote vs local exposure needs your environment
+- Nothing beyond the sections above.
 
 ## Proof
-- sample-checker report: findings/crashes/sample2.txt
+- Log of sample-checker: findings/crashes/sample2.txt. It is not part of this report
 - Someone else cannot replay it from this report alone. It lacks the input, the replay command, where to get the program.
 """
 

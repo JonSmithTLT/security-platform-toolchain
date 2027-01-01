@@ -10,7 +10,7 @@ ones for you. Checks that run in the real images are in
 | `first_run.py` | The guided setup behind `spt init`. It asks what you want to do, then loads or builds only that |
 | `menu.py`, `project_menu.py`, `check_up.py` | The menu that `spt` opens in a terminal, the jobs of a project in it, and its checks and repairs. [Guide](../docs/tasks/menu.md) |
 | `spt-init.sh` | Finds the downloaded files of a release, checks and unpacks them, and starts the setup of the pack. `spt init` runs it too, and it is on the release page |
-| `run.py`, `run_jobs.py`, `run_record.py`, `run_repairs.py`, `run_compiler.py` | Start a job with one command and keep a record of it: `spt run`. The first is the command, the second has the jobs, the third the records, the fourth removes what would stop a job, and the fifth takes the place of a compiler that the project names. [Guide](../docs/tasks/runs.md) |
+| `run.py`, `run_jobs.py`, `run_record.py`, `run_repairs.py`, `run_compiler.py`, `run_ticket.py` | Start a job with one command and keep a record of it: `spt run`. The first is the command, the second has the jobs, the third the records, the fourth removes what would stop a job, the fifth takes the place of a compiler that the project names, and the sixth writes a bug for somebody else. [Guide](../docs/tasks/runs.md) |
 | `replace_ghidra.py` | Puts your own Ghidra into the reader image, without internet: `spt replace-ghidra PACKAGE`. [Guide](../docs/tasks/ghidra-replace.md) |
 | `browser_tests.py` | Runs the browser tests of a web project in Chromium and Firefox: `spt browser-tests`. [Guide](../docs/tasks/frontend-images.md) |
 | `find_fix.py` | Finds the version and the commit that fixed a crash: `spt find-fix`. [Guide](../docs/tasks/find-fix.md) |

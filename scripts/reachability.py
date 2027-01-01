@@ -983,8 +983,8 @@ def _check(args, scratch):
         if args.function:
             static_gaps.append(answer.gap(
                 "INDIRECT_CALL",
-                f"The hop into {args.function} is chosen through a function pointer at run time, so the static trace "
-                "can only call a path possible. The replay below is what proves it.", at=[args.function]))
+                f"The hop into {args.function} is chosen through a function pointer at run time, so the source alone "
+                "can only show that a way is possible. Only a run of the program with the input proves it.", at=[args.function]))
 
     findings, gaps, counts = [], list(static_gaps), dict.fromkeys(VERDICTS, 0)
     total = len(inputs)

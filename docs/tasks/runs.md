@@ -17,6 +17,7 @@ Go to your project and type one of these:
 | `spt run scan` | Looks for secrets and known vulnerabilities, and lists the packages |
 | `spt run fuzz PROGRAM` | Builds the program for the fuzzer and runs it with odd inputs until it breaks. Without a name it takes the only program |
 | `spt run replay fuzz 3` | Runs the crashes that fuzz 3 found again, with your source of today |
+| `spt run ticket fuzz 3` | Writes each bug that fuzz 3 found as a page for a ticket, with the files that show it |
 | `spt run export PROGRAM` | Writes all that Ghidra sees in a program into files |
 
 `spt run fuzz --help` shows the options of a job with their defaults, such as `--time 2h`, `--cores all` or
@@ -88,6 +89,26 @@ A campaign that is done again takes the program that it had. With another compil
 the files of today. If your files or inputs are not those of that run any more, it says which ones. It can't bring old files back: check out the commit that
 `spt run show build 3` names.
 
+## Hand a bug to somebody else
+
+```bash
+spt run ticket
+```
+
+This writes two files for each different bug of the newest campaign that found one. With several bugs SPT asks which one you want, or takes all of them.
+The [menu](menu.md#do-a-job) offers it after a campaign.
+
+| File | What it is |
+|---|---|
+| `ticket.md` | The page to paste. It has the program and its commit, what went wrong and where with the callers up to `main`, how bad it is, and what nobody checked |
+| `files.tar.gz` | The archive to attach: the input, the log of the crash, and the program with its libraries |
+
+The page has two commands that show the crash: one with SPT's image, and one without SPT. Both work in the folder where the archive was unpacked.
+The lines of your source are in it only if the files are still those of the campaign. A page that you changed stays: the same command then writes another one beside it.
+
+The archive holds your program, and the page has names and lines of your source. So look at who can read the ticket.
+[More facts](finding-report.md), such as the versions that have the bug, need the command of that guide.
+
 ## Look at the runs
 
 ```bash
@@ -139,6 +160,7 @@ Everything of a run is in one folder, `results/PROJECT/KIND-NUMBER` in SPT's fol
 | The record | `run.json` |
 | What the job wrote | `output/`. An export is in `exports/`, where the search servers read it, and the record names the place |
 | What each step printed | `logs/` |
+| The tickets of a campaign | `tickets/` of fuzz 3 |
 | A campaign's program and its inputs so far | `package/` and `state/` of fuzz 3. Fuzz 3.2 and replay 3.1 are folders in it |
 
 The record has the facts that nothing else has: who started what with which image, commit, edited files, options and

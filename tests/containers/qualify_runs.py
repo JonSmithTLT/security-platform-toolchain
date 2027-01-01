@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import zipfile
 from pathlib import Path
@@ -210,6 +211,7 @@ def fuzz(place):
     need(bugs(first) == [("reader.c", 9), ("reader.c", 20)], f"the bugs: {first['data']['result']}")
     need(subprocess.run(["git", "-C", app, "status", "--porcelain"], capture_output=True, text=True).stdout == "", "the fuzzing build changed the project")
     need(not (Path(first["data"]["folder"]) / "source").exists(), "the copy of the source stayed")
+    ticket(place, app)
     again = place.spt(app, "again", "fuzz", "1")
     need(bugs(again) == bugs(first) and again["data"]["name"] == "fuzz 2", f"done again: {again['data']['name']} {again['data']['result']}")
     need((Path(again["data"]["folder"]) / "package/fuzz-package.json").read_bytes() == (Path(first["data"]["folder"]) / "package/fuzz-package.json").read_bytes(), "another program")
@@ -229,6 +231,23 @@ def fuzz(place):
     need(refused["code"] == "WHICH_PROGRAM" and [Path(one).name for one in refused["choices"]] == ["reader"], f"a wrong name: {refused}")
     newer = place.spt(app, "again", "fuzz", "1", "--compiler", "gcc16", "--time", "10s")
     need(newer["data"]["record"]["compiler"].startswith("gcc (GCC) 16") and any("(GNU) 16." in line for line in newer["data"]["record"]["made"][0]["compilers"]), f"not fuzzed as built by GCC 16: {newer['data']['record']['made']}")
+
+
+def ticket(place, app):
+    """Somebody with only the ticket: both commands of its page show the crash that it names."""
+    made = place.spt(app, "ticket")["data"]["tickets"]
+    need([(row["file"], row["line"]) for row in made] == [("reader.c", 9), ("reader.c", 20)], f"the tickets: {made}")
+    for row in made:
+        page = Path(row["page"]).read_text()
+        spt, plain = (part.split("  ```\n")[1] for part in page.split("- Replay (with SPT):\n")[1].split("- Without SPT"))
+        with tempfile.TemporaryDirectory(dir=place.home) as work:
+            subprocess.run(["tar", "-xzf", row["files"], "-C", work], check=True)
+            here = f"{row['file']}:{row['line']}"
+            for line, code in ((plain, None), (spt, 1)):
+                done = subprocess.run(["bash", "-c", textwrap.dedent(line)], cwd=work, capture_output=True, text=True, timeout=120)
+                need(here in done.stdout + done.stderr and (done.returncode if code is None else done.returncode == code), f"{line} ended with {done.returncode}: {(done.stdout + done.stderr)[-500:]}")
+            key = page.partition("Its crash key is ")[2].split(" ")[0]
+            need(key in (Path(work) / "out/results/replay-runner/normalized/replay-result.json").read_text(), "the crash key is another one")
 
 
 def scan(place):

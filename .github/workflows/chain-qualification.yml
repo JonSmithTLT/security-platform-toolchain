@@ -52,6 +52,7 @@ on:
       - commands/replay_command.py
       - common/emit-artifact-manifest.py
       - common/terminal_ui.py
+      - common/origin.py
       - common/result_screen.py
       - common/terminal_ui.py
       - examples/qa/native/**
@@ -93,6 +94,7 @@ on:
       - scripts/run_compiler.py
       - scripts/run_record.py
       - scripts/run_repairs.py
+      - scripts/run_ticket.py
       - scripts/spt_version.py
       - scripts/testing_pack.py
       - mcp-servers/spt_folder.py
