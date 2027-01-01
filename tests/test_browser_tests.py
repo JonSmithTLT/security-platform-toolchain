@@ -74,7 +74,7 @@ def test_the_menu_offers_it_in_a_web_project_only(tmp_path, monkeypatch, files, 
     monkeypatch.setattr(menu.first_run, "image_id", lambda _: "sha256:1")
     titles = [item[0] for item in menu.home_items() if not isinstance(item, str)]
     assert ("Build and test the web app" in titles) is is_one
-    monkeypatch.setattr(menu.first_run, "image_id", lambda name: None if "frontend-browser" in name else "sha256:1")
+    monkeypatch.setattr(menu.first_run, "image_id", lambda name: None if "frontend" in name else "sha256:1")
     assert "Build and test the web app" not in [item[0] for item in menu.home_items() if not isinstance(item, str)]
 
 

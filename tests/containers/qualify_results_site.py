@@ -4,7 +4,7 @@
 native-rocky8 builds tests/fixtures/results-site, which has five planted bugs. qa-native replays inputs on it, and
 finding_report.py and finding_store.py turn the crashes into bugs in a store. The Ghidra reader exports the program, and
 the search server gets the export, the source and a document. Then the frontend image builds examples/results-site and
-runs its server, and Chromium in the browser image writes down what a person sees there.
+runs its server, and Chromium in the frontend image writes down what a person sees there.
 
 What is right comes from nm, objdump, the source text and the table CASES below. Four things are compared with it: the
 SQLite file of the export, the bug store, the answers of the site's server, and the page. Only the title of a bug, its
@@ -216,7 +216,7 @@ class Site:
         self.client = httpx.Client(base_url=self.url, trust_env=False, timeout=120)
 
     def build(self):
-        run("docker", "run", *LIMITS, *self.mine, self.args.node_image, "sh", "-ec",
+        run("docker", "run", *LIMITS, *self.mine, self.args.web_image, "sh", "-ec",
             "npm ci --offline --ignore-scripts && npm run typecheck && npm run lint && npx prettier --check --print-width 130 "
             "src server.mjs vite.config.mts index.html browser.cjs && npm run build")
 
@@ -228,7 +228,7 @@ class Site:
             "-v", f"{self.exports}/parcel:/spt/export:ro", "-v", f"{self.work}/replay:/spt/replay:ro", "-v", f"{self.work}/state:/state",
             "-e", f"PORT={self.args.site_port}", "-e", "SPT_STORE=/spt/store/findings.db", "-e", "SPT_REPOSITORY=parcel",
             "-e", f"SPT_SOURCE_URL=http://127.0.0.1:{self.args.port}", "-e", f"SPT_SEARCH_URL=http://127.0.0.1:{self.args.port + 2}",
-            self.args.node_image, "node", "server.mjs")
+            self.args.web_image, "node", "server.mjs")
         end = time.monotonic() + 30
         while True:
             try:
@@ -252,7 +252,7 @@ class Site:
         """What a person sees after each step, as {step: {part: [text]}}, and the bugs in the order of the page."""
         folder = self.work / "seen"
         run("docker", "run", *[part for part in LIMITS if part != "--network=none"], "--network=host", "--shm-size=256m", *self.mine,
-            "-v", f"{folder}:/seen", self.args.browser_image, "node", "browser.cjs", self.url, "/seen", json.dumps(steps))
+            "-v", f"{folder}:/seen", self.args.web_image, "node", "browser.cjs", self.url, "/seen", json.dumps(steps))
         found = json.loads((folder / "seen.json").read_bytes())
         same("errors in the browser", found["errors"], [])
         pages = {}
@@ -419,7 +419,7 @@ def check_broken(site, compose, first):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("native", "qa", "reader", "search", "node", "browser"):
+    for name in ("native", "qa", "reader", "search", "web"):
         parser.add_argument(f"--{name}-image", required=True)
     parser.add_argument("--port", type=int, default=18821, help="of the source server; the search server gets this plus 2")
     parser.add_argument("--site-port", type=int, default=18831)

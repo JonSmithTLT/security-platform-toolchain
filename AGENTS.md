@@ -3,7 +3,7 @@
 For people and agents who change SPT. To use SPT, start at the
 [front page](README.md).
 
-- SPT is nine Docker images and the programs in them.
+- SPT is eight Docker images and the programs in them.
   [How the repository is arranged](docs/architecture/repository.md) says what
   each folder holds.
 - `make help` lists what you can build, check and pack. Before each push, commit

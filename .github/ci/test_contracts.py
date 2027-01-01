@@ -162,10 +162,9 @@ BUILDS = {
     "research-chain": [*COMPILERS, "ghidra-reader/Dockerfile", "native-rocky8/Dockerfile", "qa-native/Dockerfile",
                        "search/Dockerfile"],
     "results-site": [*COMPILERS, "tools-base/Dockerfile.node", "ghidra-reader/Dockerfile", "native-rocky8/Dockerfile",
-                     "qa-native/Dockerfile", "search/Dockerfile", "frontend-node-toolchain/Dockerfile",
-                     "frontend-browser/Dockerfile"],
+                     "qa-native/Dockerfile", "search/Dockerfile", "frontend/Dockerfile"],
     "scanners": ["tools-base/Dockerfile", "scanners/Dockerfile"],
-    "frontend": ["tools-base/Dockerfile", "tools-base/Dockerfile.node", "frontend-node-toolchain/Dockerfile", "frontend-browser/Dockerfile"],
+    "frontend": ["tools-base/Dockerfile", "tools-base/Dockerfile.node", "frontend/Dockerfile"],
 }
 SCRIPT = re.compile(r"(?:\.github/ci|scripts|tests/containers|mcp-servers)/[\w.-]+\.(?:sh|py)")
 

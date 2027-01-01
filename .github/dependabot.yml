@@ -25,7 +25,7 @@ updates:
     labels:
       - dependencies
     groups:
-      # On its own, because it also needs a new BROWSERS_SHA256 in images/frontend-browser/Dockerfile.
+      # On its own, because it also needs a new BROWSERS_SHA256 in images/frontend/Dockerfile.
       frontend-browser:
         patterns:
           - playwright

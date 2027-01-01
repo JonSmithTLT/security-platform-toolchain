@@ -122,7 +122,7 @@ def test_every_image_that_can_be_here_can_be_compared(monkeypatch):
     monkeypatch.setattr(check_up.first_run, "is_clone", lambda: True)
     monkeypatch.setattr(check_up.first_run, "output", lambda *_: None)
     line, = check_up.image_lines([*check_up.first_run.testing_pack.IMAGES])
-    assert line.role == "good" and "10 images" in line.text
+    assert line.role == "good" and "9 images" in line.text
 
 
 @pytest.mark.parametrize(("name", "code", "state", "found", "repair"), [

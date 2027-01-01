@@ -19,8 +19,7 @@ on:
       - data-bundles/fetch/fetch-frontend-npm-cache.sh
       - examples/qa/native/**
       - examples/results-site/**
-      - images/frontend-browser/**
-      - images/frontend-node-toolchain/**
+      - images/frontend/**
       - images/ghidra-reader/**
       - images/native-rocky8/**
       - images/qa-native/**
@@ -74,10 +73,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          make native-rocky8 qa-native search ghidra-reader frontend-node-toolchain frontend-browser REGISTRY=spt-ci TAG=check
+          make native-rocky8 qa-native search ghidra-reader frontend REGISTRY=spt-ci TAG=check
       - name: Fill the site and compare what it shows
         run: |
           "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_results_site.py \
             --native-image spt-ci/spt-native-rocky8:check --qa-image spt-ci/spt-qa-native:check \
             --reader-image spt-ci/spt-ghidra-reader:check --search-image spt-ci/spt-search:check \
-            --node-image spt-ci/spt-frontend-node-toolchain:check --browser-image spt-ci/spt-frontend-browser:check
+            --web-image spt-ci/spt-frontend:check

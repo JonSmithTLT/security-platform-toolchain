@@ -4,6 +4,9 @@ import type { Part } from "../src/parts";
 
 let parts: Part[];
 
+// A day must stay the same day where it is already tomorrow.
+test.use({ timezoneId: "Pacific/Auckland" });
+
 test.beforeEach(async ({ page }) => {
   parts = [
     { name: "Bolt", stock: 4 },
@@ -31,6 +34,7 @@ test("Tailwind styles the page", async ({ page }) => {
 });
 
 test("add a part and open its page", async ({ page }) => {
+  await page.clock.setFixedTime("2027-01-15T12:00:00+13:00");
   await page.goto("/");
   await page.getByRole("button", { name: "Add part" }).click();
   await page.getByLabel("Name").fill("Nut");
@@ -40,9 +44,19 @@ test("add a part and open its page", async ({ page }) => {
     await expect(page.getByRole("alert")).toHaveText("Give the stock as a whole number, 0 or more");
   }
   await page.getByLabel("Stock").fill("12");
+  // The day with the keyboard alone: from today one day on, one week on and one month on.
+  for (const key of ["Tab", "Enter"]) await page.keyboard.press(key);
+  await expect(page.getByRole("button", { name: "Friday, January 15" })).toBeFocused();
+  for (const key of ["ArrowRight", "ArrowDown", "PageDown"]) await page.keyboard.press(key);
+  await expect(page.getByRole("button", { name: "Tuesday, February 23" })).toBeFocused();
   await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "More arrive on: 2027-02-23" })).toBeFocused();
+  for (const key of ["Tab", "Enter"]) await page.keyboard.press(key);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("listitem")).toHaveText(["Bolt: 4", "Gear: 9", "Nut: 12"]);
+  await page.getByRole("link", { name: "Nut" }).click();
+  await expect(page.getByText("More arrive on 2027-02-23")).toBeVisible();
+  await page.goBack();
   await page.getByRole("link", { name: "Gear" }).click();
   await expect(page.getByRole("heading", { level: 2 })).toHaveText("Gear, 9 in stock");
   await page.reload();

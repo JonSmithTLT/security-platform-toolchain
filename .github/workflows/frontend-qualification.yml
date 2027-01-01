@@ -17,8 +17,7 @@ on:
       - commands/command_help.py
       - commands/job_answers.py
       - data-bundles/fetch/fetch-frontend-npm-cache.sh
-      - docs/images/frontend-browser.md
-      - docs/images/frontend-node-toolchain.md
+      - docs/images/frontend.md
       - docs/tasks/frontend-delivery.md
       - docs/tasks/frontend-develop.md
       - docs/tasks/frontend-images.md
@@ -26,8 +25,7 @@ on:
       - examples/evidence-app/**
       - examples/frontend-build/**
       - examples/react-app/**
-      - images/frontend-browser/**
-      - images/frontend-node-toolchain/Dockerfile
+      - images/frontend/**
       - images/tools-base/**
       - common/frontend/**
       - common/spt-packages.sh

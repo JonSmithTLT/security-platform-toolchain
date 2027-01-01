@@ -12,8 +12,7 @@ when it goes wrong.
 | Let agents search code, documents and exported programs | [search](search.md) |
 | Look inside a program with Ghidra | [ghidra-reader](ghidra-reader.md) |
 | Find secrets, known vulnerabilities and packages | [scanners](scanners.md) |
-| Build and test a web app | [frontend-node-toolchain](frontend-node-toolchain.md) |
-| Test a web page in Chromium and Firefox | [frontend-browser](frontend-browser.md) |
+| Build a web app, and test it in Chromium and Firefox | [frontend](frontend.md) |
 | Make a tool image of my own | [tools-base](tools-base.md) |
 
 Every first run is checked in CI, on Linux. In WSL on Windows, only fuzzing a

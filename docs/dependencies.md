@@ -20,7 +20,7 @@ Review publication times for indirect changes and hand-generated locks too.
 The schedule is separate from the merge gate.
 
 The frontend uses lockfile-only updates. Minor and patch updates come in two
-groups: Playwright, which also needs a [new browser image](../images/frontend-browser/README.md#change-the-version),
+groups: Playwright, which also needs a [new frontend image](../images/frontend/README.md#change-the-version),
 and everything else. A wildcard in the manifest can still admit a major
 release, which comes as its own PR. The CI Python group also combines minor
 and patch updates.
@@ -84,7 +84,7 @@ runs every Monday and by hand. It runs [`scripts/version_currency.py`](../script
   each with a reason and a review-by date, and flags any hold past that date;
 - writes the result to the job summary.
 
-Pins are read from the build input itself. The browser image has no
+Pins are read from the build input itself. The frontend image has no
 pin for Playwright: it takes that version from the npm lock. The Notes column of the report shows such limits for each pin.
 
 A hold with `below` caps the version: the report shows the pin as held
@@ -189,7 +189,7 @@ approve. A release that PyPI removed or yanked in the meantime is one possible r
    ```bash
    make frontend-npm-fetch
    make frontend-npm-verify
-   make frontend-node-toolchain
+   make frontend
    make frontend-npm-smoke
    git diff --exit-code -- requirements/frontend/
    ```
@@ -197,7 +197,7 @@ approve. A release that PyPI removed or yanked in the meantime is one possible r
    The build uses the fetched data in the Docker context. The smoke
    installs with networking disabled. Follow the [frontend guide](tasks/frontend-packages.md)
    and exercise the changed tool on a small application. When changing
-   Playwright, [rebuild the browser image](../images/frontend-browser/README.md#change-the-version).
+   Playwright, [change the browsers too](../images/frontend/README.md#change-the-version).
 4. After merge, verify the default-branch run and GitHub's current dependency
    graph. A green PR check alone does not establish the state of a release image.
 

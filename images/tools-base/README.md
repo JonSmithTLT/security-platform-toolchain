@@ -10,7 +10,7 @@ share. You never run what they build:
 |---|---|---|---|
 | [`Dockerfile`](Dockerfile) | `spt-tools-base` | The [contents](#contents) below | Every image |
 | [`Dockerfile.compilers`](Dockerfile.compilers) | `spt-compilers` | The compilers | `native-rocky8`, `qa-native` |
-| [`Dockerfile.node`](Dockerfile.node) | `spt-node` | Node 22 and npm | `frontend-node-toolchain`, `frontend-browser` |
+| [`Dockerfile.node`](Dockerfile.node) | `spt-node` | Node 22 and npm | `frontend` |
 
 Docker stores and downloads a layer once, however many images start with it. So put a
 package that two images need here, not in both recipes. The updated Rocky system is one

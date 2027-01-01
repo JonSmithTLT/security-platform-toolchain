@@ -666,7 +666,7 @@ files = [
 commands = ["scripts/version_currency.py"]
 
 [frontend-versions]
-fact = "Which packages and browsers the frontend images have"
+fact = "Which packages and browsers the frontend image has"
 is = "truth"
 read_by = "People and agents in the image, with its `version` and `packages` commands"
 files = [
@@ -675,7 +675,7 @@ files = [
     "common/frontend/no-browsers.cjs: no-browsers.txt",
     "common/frontend/npm.cjs: lists.json, version.json",
     "common/frontend/start.sh: no-browsers.txt",
-    "common/frontend/version.cjs: lists.json, version.json",
+    "common/frontend/version.cjs: lists.json, no-browsers.txt, version.json",
     "common/frontend/which-playwright.cjs: no-browsers.txt",
 ]
 commands = ["common/frontend/no-browser.sh", "common/frontend/browser.sh", "common/frontend/start.sh", "common/frontend/launch.sh"]
@@ -777,7 +777,7 @@ files = [
     "scripts/testing_pack.py: manifest.json",
     "scripts/image_config_id.py: manifest.json",
     "common/frontend/version.cjs: browsers.json",
-    "images/frontend-browser/check.cjs: browsers.json",
+    "images/frontend/check.cjs: browsers.json",
     "mcp-servers/clients.py: .claude.json, .config.json, config.toml",
     "mcp-servers/setup.py: config.toml",
     "mcp-servers/status.py: .mcp.json",

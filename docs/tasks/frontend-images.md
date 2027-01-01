@@ -1,11 +1,10 @@
-# Test a web project in both browsers, with the frontend images
+# Test a web project in both browsers
 
 **Bottom line:** in the folder of your web project, `spt browser-tests` installs, builds and tests it in Chromium
 and Firefox, without internet. Below are the same steps as one plain `docker` command for CI, and where
-everything is in the images. To start an app, or for its unit tests too, take [`spt run web`](frontend-develop.md).
+everything is in the image. To start an app, or for its unit tests too, take [`spt run web`](frontend-develop.md).
 
-It needs both [frontend-node-toolchain](../images/frontend-node-toolchain.md) and
-[frontend-browser](../images/frontend-browser.md).
+It needs the image [`frontend`](../images/frontend.md).
 
 ## One command
 
@@ -71,11 +70,11 @@ Then, in the folder of the project:
 
 ```bash
 docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" --shm-size 1g \
-    registry.internal/security-platform/spt-frontend-browser:latest \
+    registry.internal/security-platform/spt-frontend:latest \
     sh -ec 'npm ci --offline --ignore-scripts; npm test --if-present; npm run build; playwright test'
 ```
 
-Only this image can do all four. `frontend-node-toolchain` is smaller and has no browsers, so it can do the first three. An app without a script `build` takes `vite build` there.
+An app without a script `build` takes `vite build` in its place.
 
 To test a page that runs already with these settings, add `-e BASE_URL=http://localhost:3000` and
 `--network host`, or `--network NAME` with the network of the page's container and that container's name in the address.
@@ -84,13 +83,13 @@ In CI, pin a version of the image.
 
 ## What is where
 
-| What | In the image | Which image |
-|---|---|---|
-| `vite`, `vitest`, `playwright` | On the `PATH`: `/usr/local/bin` | Both |
-| Their packages, for a project without its own | `/node_modules` | Both |
-| The browsers | `/ms-playwright`, which `PLAYWRIGHT_BROWSERS_PATH` names | `frontend-browser` |
-| The npm cache | `/opt/spt-frontend/npm-cache`, which `npm_config_cache` names | Both |
-| The lockfile and its `package.json` | `/opt/spt-frontend/package/` | Both |
+| What | In the image |
+|---|---|
+| `vite`, `vitest`, `playwright` | On the `PATH`: `/usr/local/bin` |
+| Their packages, for a project without its own | `/node_modules` |
+| The browsers | `/ms-playwright`, which `PLAYWRIGHT_BROWSERS_PATH` names |
+| The npm cache | `/opt/spt-frontend/npm-cache`, which `npm_config_cache` names |
+| The lockfile and its `package.json` | `/opt/spt-frontend/package/` |
 
 | What | In your project |
 |---|---|
@@ -99,7 +98,7 @@ In CI, pin a version of the image.
 | Screenshots and traces | `test-results/`, or `outputDir` in your settings. Playwright empties it before each run |
 | The report | `playwright-report/index.html`, or `outputFolder` of the `html` reporter in your settings. `spt browser-tests` writes one and says where, unless you choose a reporter after `--`. Playwright alone writes it only with that reporter |
 
-**What must be writable:** the folder of your project, and `HOME`, for which `/tmp` is enough. The images run as any user.
+**What must be writable:** the folder of your project, and `HOME`, for which `/tmp` is enough. The image runs as any user.
 With `--read-only`, add `--tmpfs /tmp`: everything on this page works then.
 
 **Shared memory:** `--shm-size 1g` is a reserve. In the tests with large pictures neither browser used `/dev/shm`, and they
@@ -107,10 +106,10 @@ passed with the 64 MB that Docker gives. `--ipc host` is not needed.
 
 ## Which version runs
 
-`spt-frontend-version` in either image prints its versions, for a program. The same image always gives the same text:
+`spt-frontend-version` in the image prints its versions, for a program. The same image always gives the same text:
 
 ```bash
-docker run --rm registry.internal/security-platform/spt-frontend-browser:latest spt-frontend-version
+docker run --rm registry.internal/security-platform/spt-frontend:latest spt-frontend-version
 ```
 
 | Program | Version |
@@ -123,8 +122,6 @@ docker run --rm registry.internal/security-platform/spt-frontend-browser:latest 
 | Chromium | 161.0.8219.4 |
 | Firefox | 162.0.1 |
 
-Two images fit if `data.fits` is the same in both.
-
 **The project's own version goes first.** The tools of the image run only if the project has none. That is so for
 `npx playwright test`, an npm script and `playwright test`. Playwright must have the version of the browsers.
 `playwright test` and `spt browser-tests` say which copy runs, or stop and name both versions and the repair.
@@ -135,11 +132,11 @@ with the project's own `playwright`.
 
 ## Add a package without internet
 
-In both images, `npm install NAME` adds a package that the image has, to your `package.json` and lockfile too.
+`npm install NAME` adds a package that the image has, to your `package.json` and lockfile too.
 This lists all of them with their versions. `chosen` names those that an app asks for, and the others are there because these need them, so a later image can lack one:
 
 ```bash
-docker run --rm registry.internal/security-platform/spt-frontend-node-toolchain:latest spt-frontend-version --packages
+docker run --rm registry.internal/security-platform/spt-frontend:latest spt-frontend-version --packages
 ```
 
 npm says within five seconds if the image doesn't have one. If a registry answers, such as one that `.npmrc` in your
@@ -153,8 +150,8 @@ project names, npm asks that one, as it does everywhere.
 | `ENOTCACHED` | `package.json` or the lockfile names a package that the image doesn't have. npm's message names it. Or the lockfile is from SPT 2.1.1, which could write one with `@hookform/resolvers` and `eslint` that it then refused | The same. For such a lockfile, remove it and `node_modules`, and run `npm install --ignore-scripts` |
 | `The project has Playwright 1.50.0, and the browsers of this image fit ...` | Playwright and the browsers belong together | Run the command that it names |
 | `Executable doesn't exist at /ms-playwright/...` | The same, started with `npx` | `playwright test` says what to run |
-| `SPT: this image has no browsers` | The browser tests run in `frontend-node-toolchain`, which can't start a browser | Run the command that it names. It uses the image `frontend-browser` |
-| `SPT: this browser is from the image spt-frontend-browser`, `error while loading shared libraries`, or `Host system is missing dependencies` | The browsers were copied or mounted into another image, without the libraries that they need | Run the tests in the image `frontend-browser` itself |
+| `SPT: this image was built without browsers` | Someone built it [with `BROWSERS=no`](../../images/frontend/README.md#without-browsers) | Run the command that it names. It uses SPT's own image |
+| `SPT: this browser is from the image spt-frontend`, `error while loading shared libraries`, or `Host system is missing dependencies` | The browsers were copied or mounted into another image, without the libraries that they need | Run the tests in the image `frontend` itself |
 | `can only install with an existing package-lock.json` | `npm ci` needs that file | Make it [as above](#in-ci-without-spts-command) |
 | `node_modules is not what package-lock.json names`, or `package.json` | The file changed after the last install, such as with a `git pull` | Answer yes, or do what the message says |
 | The tests pass on an old state of the page | Only `playwright test` ran, which builds nothing | Build before it |

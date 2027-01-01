@@ -3,7 +3,7 @@
 //   spt-frontend-version             versions, places, and the commands to list and to add packages
 //   spt-frontend-version --packages  each package and the versions that can be installed without a network. `chosen` names
 //                                    those that an app asks for. The others are there because these need them
-//   spt-frontend-version --write IMAGE SPT_VERSION    for the recipe: ask each program and keep the answer
+//   spt-frontend-version --write SPT_VERSION    for the recipe: ask each program and keep the answer
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
@@ -11,7 +11,7 @@ const { execFileSync } = require("node:child_process");
 const HOME = "/opt/spt-frontend";
 const answer = (holds, data, error = null) =>
   JSON.stringify({ schema: "spt.answer/1", data_schema: holds, status: error ? "error" : "ok", gaps: [], next: null, data, error }, null, 2) + "\n";
-const [option, image, spt] = process.argv.slice(2);
+const [option, spt] = process.argv.slice(2);
 
 if (option === "--write") {
   const said = (...command) => execFileSync(command[0], [...command.slice(1), "--version"], { encoding: "utf8" }).match(/\d+\.\d+\.\d+\S*/)[0].replace(/,$/, "");
@@ -21,7 +21,7 @@ if (option === "--write") {
   const lockfile = crypto.createHash("sha256").update(fs.readFileSync(places.lockfile)).digest("hex");
   places.npm_cache = process.env.npm_config_cache;
   const commands = { list_packages: "spt-frontend-version --packages", add_package: "npm install NAME" };
-  if (image === "frontend-browser") {
+  if (!fs.existsSync(`${HOME}/no-browsers.txt`)) {
     // check.cjs starts both when the image is built, and compares what they say with this list.
     const { browsers } = require("/node_modules/playwright-core/browsers.json");
     for (const name of ["chromium", "firefox"]) versions[name] = browsers.find((one) => one.name === name).browserVersion;
@@ -29,7 +29,7 @@ if (option === "--write") {
     commands.test_in_browsers = "playwright test";
   }
   const fits = { node: versions.node, playwright: versions.playwright, lockfile_sha256: lockfile };
-  const data = { image, versions, fits, places, commands, packages_are_in: image, browsers_are_in: "frontend-browser" };
+  const data = { image: "frontend", versions, fits, places, commands, packages_are_in: "frontend", browsers_are_in: "frontend" };
   fs.writeFileSync(`${HOME}/version.json`, answer("spt.frontend-version/1", data));
 } else if (option === "--packages") {
   const lists = JSON.parse(fs.readFileSync(`${HOME}/lists.json`, "utf8"));
@@ -47,7 +47,7 @@ if (option === "--write") {
   process.stdout.write(answer("spt.frontend-packages/1", { count: Object.keys(packages).length, chosen, packages }));
 } else if (option === "--help") {
   const { data } = JSON.parse(fs.readFileSync(`${HOME}/version.json`, "utf8"));
-  const line = `docker run --rm --network none registry.internal/security-platform/spt-${data.image}:latest spt-frontend-version`;
+  const line = `docker run --rm --network none registry.internal/security-platform/spt-${data.image}:${data.versions.chromium ? "latest" : data.versions.spt} spt-frontend-version`;
   console.log(`usage: docker run [DOCKER'S OPTIONS] IMAGE spt-frontend-version [--packages]
 
 Tells a program what this image has. The answer is always the same for the same image.
@@ -63,7 +63,7 @@ Options
               these need them (default: the versions of the image)
 
 Guide: docs/tasks/frontend-images.md in SPT's folder
-Next:  Start a tool in the same way, in the folder of the app: vite build, vitest run${data.image === "frontend-browser" ? ", playwright test" : ", npm install NAME"}`);
+Next:  Start a tool in the same way, in the folder of the app: vite build, vitest run${data.versions.chromium ? ", playwright test" : ", npm install NAME"}`);
 } else if (option === undefined) {
   process.stdout.write(fs.readFileSync(`${HOME}/version.json`));
 } else {

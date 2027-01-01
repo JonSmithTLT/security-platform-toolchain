@@ -150,15 +150,27 @@ With 2.0 the script could copy `package.json`, which now names packages that 1.0
 **Since 2.1.1, Vite, Vitest and the Playwright runner are in the images.** Both images have them in `/node_modules`, for a project
 that has none of its own. Until 2.1, each project brought its own runner, `@playwright/test`. Such a project works as before,
 because its own version goes first. `npm install NAME` works without internet now, for the packages of the image.
-The build image `frontend-node-toolchain` still has no browsers. It says so when a test opens a page there, and names the command for
+In 2.1.1 to 2.2.0 `frontend-node-toolchain` has no browsers. It says so when a test opens a page there, and names the command for
 the right image. For that it sets `PLAYWRIGHT_BROWSERS_PATH`. If you build an image of your own on it, with browsers and their
 libraries, set that variable to your browsers. `playwright install` there needs it too, set to a folder that you can write to.
 Started without a command, an image still prints the version of Node, and now says on stderr what else it has.
 [What is where](docs/tasks/frontend-images.md#what-is-where).
 
-**Since 2.2.1, `frontend-browser` can install and build too.** It is `frontend-node-toolchain` with the browsers added, so a script
-that runs `npm ci`, the build and the browser tests needs only this image. It has the packages at the same place,
-`/opt/spt-frontend/npm-cache`, and `packages_are_in` of its `spt-frontend-version` names itself. Scripts that use both images work as before.
+**Since 2.2.1 there is one frontend image, `spt-frontend`,** in place of `frontend-node-toolchain` and `frontend-browser`. It
+installs, builds, and tests in both browsers, so a script needs only this one. Change nothing at first: **both old names lead to
+the new image,** in the pack, in Docker, in a `FROM` line and in `make`. They go in SPT 3.
+
+| What | Until 2.2.0 | Since 2.2.1 |
+|---|---|---|
+| Size of the image that only builds | 600 MB | 2 GB, because it has the browsers. To leave them out, [build it with `BROWSERS=no`](images/frontend/README.md#without-browsers) |
+| User of `frontend-browser` without `--user` | `spt` | root, as in the other one. Add `--user "$(id -u):$(id -g)"`, as in the guides, or your files belong to root |
+| `image` in the answer of `spt-frontend-version` | The name of one of the two | `frontend`. `packages_are_in` and `browsers_are_in` say that too |
+| List of the RPMs | `/opt/spt/frontend-browser-rpms.txt`, `/opt/spt/node-rpms.txt` | `/opt/spt/frontend-rpms.txt` |
+| Another image for `spt browser-tests` and `spt run web` | `SPT_FRONTEND_NODE_IMAGE`, `SPT_FRONTEND_BROWSER_IMAGE` | `SPT_FRONTEND_IMAGE` |
+
+It also has [the colors of more than 100 languages](docs/tasks/frontend-evidence-pages.md#the-code) for CodeMirror, and a date
+picker, `react-day-picker`.
+
 The sample app `examples/react-app/` has its own `package.json` now: don't copy the one of `requirements/frontend/` over it.
 
 | Package | 1.0 | 2.0 | Change in your app |
@@ -239,7 +251,7 @@ All of them now start from one updated Rocky Linux 8, [`tools-base`](images/tool
 | Build one image from its recipe | `docker build -f images/native-rocky8/Dockerfile .` | `make native-rocky8`. It first builds the images that this one starts from |
 | Another Rocky base for `native-rocky8` or `qa-native` | `--build-arg ROCKY_IMAGE=...` | `--build-arg COMPILERS_IMAGE=...`, with [the image `spt-compilers`](docs/tasks/offline-image-maintenance.md#put-the-compilers-in-the-local-registry) |
 | Image in the pack for rebuilding those two | `rockylinux` | `compilers` |
-| Base of `frontend-browser`, since 2.2.1 | `--build-arg NODE_IMAGE=...` | `--build-arg TOOLCHAIN_IMAGE=...`, with the image `frontend-node-toolchain` |
+| Frontend images, since 2.2.1 | `make frontend-node-toolchain`, `make frontend-browser` | `make frontend`. The old two build the same image |
 | Python that builds the Ghidra reader | `python3.11` | `python3.12`. Nothing needs 3.11 any more |
 | Python inside `ghidra-reader` and `qa-protocol` | 3.11 | 3.12. A protocol campaign from 1.0 goes on in 2.0, but not the other way round |
 | Base of the Ghidra reader | `images/ghidra-reader/Dockerfile.base` | `images/tools-base/Dockerfile`. `make ghidra-reader` builds it |

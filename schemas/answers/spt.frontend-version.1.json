@@ -14,9 +14,11 @@
   "properties": {
     "image": {
       "enum": [
+        "frontend",
         "frontend-node-toolchain",
         "frontend-browser"
-      ]
+      ],
+      "description": "Since 2.2.1 always frontend. The two others are from before"
     },
     "versions": {
       "type": "object",
@@ -30,7 +32,8 @@
       ],
       "properties": {
         "spt": {
-          "type": "string"
+          "type": "string",
+          "description": "The version of SPT. A build without browsers has -no-browsers at its end"
         },
         "node": {
           "type": "string"
@@ -49,11 +52,11 @@
         },
         "chromium": {
           "type": "string",
-          "description": "Only in frontend-browser"
+          "description": "Not in a build without browsers"
         },
         "firefox": {
           "type": "string",
-          "description": "Only in frontend-browser"
+          "description": "Not in a build without browsers"
         }
       }
     },
@@ -93,7 +96,7 @@
         },
         "browsers": {
           "type": "string",
-          "description": "Only in frontend-browser"
+          "description": "Not in a build without browsers"
         },
         "npm_cache": {
           "type": "string"
@@ -111,7 +114,7 @@
         },
         "test_in_browsers": {
           "type": "string",
-          "description": "Only in frontend-browser"
+          "description": "Not in a build without browsers"
         },
         "add_package": {
           "type": "string"
@@ -120,10 +123,11 @@
     },
     "packages_are_in": {
       "type": "string",
-      "description": "An image that has the packages for an app. Since 2.2.1 both have them, and each names itself"
+      "description": "The image that has the packages for an app"
     },
     "browsers_are_in": {
-      "type": "string"
+      "type": "string",
+      "description": "The image that has the browsers, as SPT releases it"
     }
   }
 }

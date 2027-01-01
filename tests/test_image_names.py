@@ -291,4 +291,4 @@ def test_the_workspace_shows_the_second_name_of_the_same_image(monkeypatch, tmp_
 
 def test_the_copies_agree():
     assert replay_command.NAME.pattern == spt_version.SECOND_NAME.pattern and replay_command.REGISTRY == spt_version.REGISTRY
-    assert set(spt_version.NAMES) == set(testing_pack.IMAGES) | {"node"}
+    assert set(spt_version.NAMES) == set(testing_pack.IMAGES) | {"node"} | {old for names in testing_pack.OLD_NAMES.values() for old in names}

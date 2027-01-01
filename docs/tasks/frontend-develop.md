@@ -1,16 +1,15 @@
 # Make, test and change a web app
 
 **Bottom line:** your machine needs no Node, npm or browser. In the folder of your app, `spt run web` installs its
-packages, runs its unit tests, builds it and tests it in Chromium and Firefox, in SPT's images and without internet.
+packages, runs its unit tests, builds it and tests it in Chromium and Firefox, in one SPT image and without internet.
 
 | You have | Do this |
 |---|---|
 | An app | [Check it](#i-have-an-app) |
 | Only an idea | [Copy the sample app](#i-start-a-new-one), which passes this check from the start |
-| A machine with Docker and the images, but without `spt`, such as a CI runner | [Use the plain `docker` command](frontend-images.md#in-ci-without-spts-command) |
+| A machine with Docker and the image, but without `spt`, such as a CI runner | [Use the plain `docker` command](frontend-images.md#in-ci-without-spts-command) |
 
-You need the images [`frontend-node-toolchain`](../images/frontend-node-toolchain.md) and
-[`frontend-browser`](../images/frontend-browser.md), and `spt` [set up](menu.md).
+You need the image [`frontend`](../images/frontend.md), and `spt` [set up](menu.md).
 
 ## I have an app
 
@@ -45,7 +44,7 @@ spt run web
 
 | In it | What to do with it |
 |---|---|
-| `src/`, `index.html` | The sample: a form, a table, a chart and a graph. Put your own pages there |
+| `src/`, `index.html` | The sample: a form with a date picker, a table, a chart and a graph. Put your own pages there |
 | `src/app.test.tsx` | Unit tests. Name yours `*.test.ts` or `*.test.tsx` |
 | `e2e/app.spec.ts` | Browser tests, which answer for the API. Name yours `*.spec.ts` |
 | `package.json` | Your packages. The first run writes `package-lock.json`: commit it too |
@@ -60,11 +59,11 @@ spt run web
 | A live page that shows each change that you save | `spt run web --live` |
 | Everything, before you commit | `spt run web` |
 
-For a single step, paste this in the folder of your app. It runs a command in the image, which can do all of them:
+For a single step, paste this in the folder of your app. It runs a command in the image:
 
 ```bash
 app=$PWD
-image=registry.internal/security-platform/spt-frontend-browser:latest
+image=registry.internal/security-platform/spt-frontend:latest
 web() {
     docker run --rm -i$([ -t 0 ] && echo t) --init --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$app:$app" -w "$app" "$@"
 }

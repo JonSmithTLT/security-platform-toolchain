@@ -13,7 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 FETCH = Path("data-bundles/fetch/fetch-frontend-npm-cache.sh")
-RECIPES = [Path("images", name) for name in ("tools-base/Dockerfile", "tools-base/Dockerfile.node", "frontend-node-toolchain/Dockerfile")]
+RECIPES = [Path("images", name) for name in ("tools-base/Dockerfile", "tools-base/Dockerfile.node", "frontend/Dockerfile")]
 INPUTS = ("package.json", "package-lock.json", "package-1.0.json", "package-lock-1.0.json")
 
 
@@ -74,22 +74,21 @@ def make(repo, goal):
     )
 
 
-@pytest.mark.parametrize("goal", ["frontend-node-toolchain", "frontend-npm-verify"])
+@pytest.mark.parametrize("goal", ["frontend", "frontend-npm-verify"])
 def test_matching_inputs_reach_docker(repo, goal):
     result = make(repo, goal)
     assert result.returncode == 0, result.stderr
-    expected = "build " if goal == "frontend-node-toolchain" else "--network none"
+    expected = "build " if goal == "frontend" else "--network none"
     assert expected in (repo / "calls").read_text()
 
 
 def test_make_passes_the_site_repositories_to_the_build(repo, monkeypatch):
     monkeypatch.setenv("SITE_REPOS", "/srv/site repos")
-    result = make(repo, "frontend-node-toolchain")
+    result = make(repo, "frontend")
     assert result.returncode == 0, result.stderr
     base, node, image = (repo / "calls").read_text().splitlines()
-    assert all("--build-context site-repos=/srv/site repos " in call for call in (base, node))
-    # The image itself installs no Rocky packages.
-    assert "site-repos" not in image and "NODE_IMAGE=registry.internal/security-platform/spt-node:latest " in image
+    assert all("--build-context site-repos=/srv/site repos " in call for call in (base, node, image))
+    assert "NODE_IMAGE=registry.internal/security-platform/spt-node:latest " in image
 
 
 def test_node_has_every_language_for_dates_and_numbers():
@@ -97,7 +96,7 @@ def test_node_has_every_language_for_dates_and_numbers():
     assert "\n        nodejs-full-i18n \\\n" in (ROOT / RECIPES[1]).read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("goal", ["frontend-node-toolchain", "frontend-npm-verify"])
+@pytest.mark.parametrize("goal", ["frontend", "frontend-npm-verify"])
 @pytest.mark.parametrize("name", INPUTS)
 def test_stale_cache_stops_before_docker(repo, goal, name):
     (repo / "requirements/frontend" / name).write_text('{"changed":true}\n')
@@ -121,7 +120,7 @@ def test_the_first_fetch_does_not_make_a_second_base(repo, monkeypatch):
     shutil.rmtree(repo / "data-bundles/sources/frontend-npm/node22")
     monkeypatch.setenv("NO_CACHE", "1")
     monkeypatch.setenv("FETCH_RESULT", "fail")
-    subprocess.run(["make", "-o", "tools-base", "-o", "node", "frontend-node-toolchain"], cwd=repo, capture_output=True, timeout=15)
+    subprocess.run(["make", "-o", "tools-base", "-o", "node", "frontend"], cwd=repo, capture_output=True, timeout=15)
     builds = [call for call in (repo / "calls").read_text().splitlines() if call.startswith("build ")]
     assert len(builds) == 2 and not [call for call in builds if "--no-cache" in call]
 

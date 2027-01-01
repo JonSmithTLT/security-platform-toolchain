@@ -1078,6 +1078,12 @@ def live_mounts(project):
     return [bind(project, project), *([bind(project / "node_modules", project / "node_modules", write=True)] if (project / "node_modules").is_dir() else [])]
 
 
+def web_image_of(job):
+    if job.again and job.same_images and not any(row["for"] == "web" for row in job.again.data["images"]):
+        raise Problem("IMAGE_GONE", f"{job.again.name.capitalize()} used the two frontend images of before 2.2.1, and now there is one. With --new-image it takes that one.")
+    return job.image("web", lambda: image("web", browser_tests.IMAGE))
+
+
 def live(job):
     """Show a web app while somebody works on it: each saved change is there at once. A person ends it with Ctrl+C. For a program it goes on."""
     project = job.project
@@ -1091,12 +1097,12 @@ def live(job):
         job.run = there
         job.say(f"{there.name.capitalize()} shows it already. Nothing new was started")
         return 0
-    node = job.image("web-build", lambda: image("web-build", browser_tests.NODE))
+    web_image = web_image_of(job)
     job.only(f"build-{records.hashlib.sha256(str(project).encode()).hexdigest()[:12]}", builds(project), f"{project} is built")
-    run = job.begin([node])
+    run = job.begin([web_image])
 
     def step(name, folder, _, command, *options):
-        return job.step(name, node, command, mounts=project_mounts(folder), env=["HOME=/tmp"], more=options, workdir=folder)
+        return job.step(name, web_image, command, mounts=project_mounts(folder), env=["HOME=/tmp"], more=options, workdir=folder)
     browser_tests.sealed = run_guard.guard.sealed if run_guard.strict() else browser_tests.sealed
 
     def lacks(gap):
@@ -1110,14 +1116,14 @@ def live(job):
     log, door = run.output / "live.log", run.folder / "door"
     door.mkdir()
     try:
-        job.step("Starting the live page", node, ["node", "-e", PAGE, str(log), str(LIVE), "vite", "--host", "127.0.0.1", "--port", str(LIVE), "--strictPort", "--clearScreen", "false"], detached=True, env=["HOME=/tmp"],
+        job.step("Starting the live page", web_image, ["node", "-e", PAGE, str(log), str(LIVE), "vite", "--host", "127.0.0.1", "--port", str(LIVE), "--strictPort", "--clearScreen", "false"], detached=True, env=["HOME=/tmp"],
                  mounts=[*live_mounts(project), bind(run.output, run.output, write=True), bind(door, "/door", write=True)], workdir=project)
         shown(job, log, lambda: LOCAL.search(said(run)))
         port = LIVE
         while True:
             port = free_port(port)
             try:   # Other machines can't reach 127.0.0.1.
-                job.step("Opening its port on this machine", node, ["node", "-e", DOOR, str(LIVE)], detached=True, mounts=[bind(door, "/door")], more=["--network", "bridge", "-p", f"127.0.0.1:{port}:{LIVE}"])
+                job.step("Opening its port on this machine", web_image, ["node", "-e", DOOR, str(LIVE)], detached=True, mounts=[bind(door, "/door")], more=["--network", "bridge", "-p", f"127.0.0.1:{port}:{LIVE}"])
                 break
             except Problem as problem:
                 # Docker can see a port in use that this user can't.
@@ -1233,17 +1239,17 @@ def web(job):
         raise Problem("NO_WEB_PROJECT", f"{project} is no web project: it has no index.html, no settings for Playwright, and its package.json names neither Vite nor Playwright.")
     if job.options.get("live"):
         return live(job)
-    node, browser = job.image("web-build", lambda: image("web-build", browser_tests.NODE)), job.image("web-test", lambda: image("web-test", browser_tests.BROWSER))
+    web_image = web_image_of(job)
     job.only(f"build-{records.hashlib.sha256(str(project).encode()).hexdigest()[:12]}", builds(project), f"{project} is built")
-    run, failed = job.begin([node, browser]), []
+    run, failed = job.begin([web_image]), []
     browser_tests.sealed = run_guard.guard.sealed if run_guard.strict() else browser_tests.sealed
 
-    def start(name, folder, name_of_image, command, *options):
-        return job.step(name, node if name_of_image == browser_tests.NODE else browser, command, mounts=project_mounts(folder), env=["HOME=/tmp"], more=options, workdir=folder)
+    def start(name, folder, _, command, *options):
+        return job.step(name, web_image, command, mounts=project_mounts(folder), env=["HOME=/tmp"], more=options, workdir=folder)
 
     def units(package):
         found = unit_tests(package)
-        if found and job.step("Running the unit tests", node, [*found[0], *([f"--outputFile.junit={run.output}/tests.xml"] if found[1] else [])], env=["HOME=/tmp", "CI=1"],
+        if found and job.step("Running the unit tests", web_image, [*found[0], *([f"--outputFile.junit={run.output}/tests.xml"] if found[1] else [])], env=["HOME=/tmp", "CI=1"],
                               mounts=[*project_mounts(project), bind(run.output, run.output, write=True)], workdir=project):
             failed.append("unit tests")
     try:

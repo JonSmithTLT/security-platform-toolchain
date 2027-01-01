@@ -130,9 +130,9 @@ built yet is in [Future Work](FUTURE_WORK.md).
   `location.file` is the absolute path in the scanner's container, and it has
   no `severity_known`. Use the image's file if you need those.
 
-## Browser Image
+## Browsers
 
-- Playwright does not support Rocky Linux 8. The [browser image](images/frontend-browser/README.md)
+- Playwright does not support Rocky Linux 8. The [frontend image](images/frontend/README.md)
   runs its Ubuntu builds of Chromium and Firefox. A later Playwright version
   can need a newer glibc, and then the image build stops.
 - There is no WebKit, so nothing checks Safari's engine.
@@ -193,7 +193,7 @@ built yet is in [Future Work](FUTURE_WORK.md).
 
 ## What the checks don't cover
 
-- CI builds all nine images and runs jobs in each, on Docker. A merge to `main`
+- CI builds all eight images and runs jobs in each, on Docker. A merge to `main`
   needs only the tests without an image. The image checks run on a pull request
   that changes their files, and every night. See [what CI checks](docs/ci.md).
 - CI installs the SPT pack on a bare Rocky Linux 8 container without a

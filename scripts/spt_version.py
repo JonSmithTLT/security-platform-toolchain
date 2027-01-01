@@ -47,8 +47,8 @@ VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?|testing-\d{8}-[0-9a-f]
 # An image with another name in a later version. The first is of 1.0.
 RENAMED = {"rockylinux": "compilers"}
 # Only an image with one of these names is SPT's when it comes from another registry.
-NAMES = ("native-rocky8", "qa-native", "qa-protocol", "ghidra-reader", "search", "scanners", "frontend-node-toolchain", "frontend-browser",
-         "tools-base", "compilers", "node")
+NAMES = ("native-rocky8", "qa-native", "qa-protocol", "ghidra-reader", "search", "scanners", "frontend", "frontend-node-toolchain",
+         "frontend-browser", "tools-base", "compilers", "node")
 # Images that only a rebuild needs. A pack can come without them.
 BASES = ("tools-base", "compilers")
 # What a version before the given one cannot use, once a later one made it.
@@ -976,6 +976,12 @@ def pack_images(pack):
     return {row[0]: (row[2], [*(row[3].split() if len(row) > 3 else []), row[0]]) for row in rows}
 
 
+def older_names(pack):
+    """{earlier name of an image: its name} from a pack. Who uses an earlier name gets that image by it."""
+    rows = [line.split("\t") for line in (pack / "images.tsv").read_text(encoding="utf-8").splitlines()]
+    return {old: row[0] for row in rows if len(row) > 4 for old in row[4].split()}
+
+
 def archive(pack, name):
     return sorted((pack / "images").glob(f"{name}.tar.gz*"))
 
@@ -1057,10 +1063,10 @@ def look(pack, now):
                                                         f"right, in the folder of this pack: bash spt-pack.sh load {' '.join(moved)}" if moved else ""))
     if order(target) and order(active) and order(target) < order(active):
         raise Problem(f"{active} is in use, and {target} is older. To go back to an earlier version: {called()} back")
-    names, left = [], []
+    names, left, renamed = [], [], RENAMED | older_names(pack)
     # Also what was added in the new version, before a way back.
     for name in dict.fromkeys([*(name for name in found if "latest" in found[name]), *now["versions"].get(target, {}).get("latest", [])]):
-        name = RENAMED.get(name, name) if name not in packed else name
+        name = renamed.get(name, name) if name not in packed else name
         if name not in packed:
             left.append(name)
         elif all(archive(pack, part) for part in packed[name][1]):
@@ -1195,10 +1201,13 @@ def upgrade_here(pack, yes, home, taken):
         # The new exports and results go where Docker can use the disk.
         write(FOLDER, f"{home / 'spt-data'}\n")
         taken.append(FOLDER)
+    earlier = [old for old, name in older_names(pack).items() if name in plan["names"]]
+    for old in earlier:
+        run("docker", "image", "tag", f"{REGISTRY}/spt-{older_names(pack)[old]}:{target}", f"{REGISTRY}/spt-{old}:{target}")
     found = images()
     keep_own(active, found)
     now["versions"][active] = as_it_is(active, found, now)
-    now["versions"][target] = {"latest": {name: found[name][target] for name in plan["names"]},
+    now["versions"][target] = {"latest": {name: found[name][target] for name in [*plan["names"], *earlier]},
                                "items": [item for item in ITEMS if (folder / item).exists()],
                                "setup": json.dumps({"pack": str(pack)}) + "\n"}
     now["active"] = active

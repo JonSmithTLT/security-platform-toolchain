@@ -38,7 +38,7 @@ before it is built. The order after 2.5 can change.
 | 2.11 | A person sees which bugs are open, what was tested, and what outside input can reach |
 | 2.12 | A Python program is fuzzed, and two different errors count as two |
 
-- **2.1, parts for a page.** The [frontend image](docs/images/frontend-node-toolchain.md) gets three more sets of
+- **2.1, parts for a page.** The [frontend image](docs/images/frontend.md) gets three more sets of
   packages: ELK to lay out graphs, CodeMirror to show and compare C code, and Tiptap to edit notes. Each comes
   with an example page. An app from 2.0 or 1.0 still installs and builds without internet.
 - **2.2, the rest of the menu.** Today [the menu](docs/tasks/menu.md) checks and repairs SPT, and only opens the guide of
@@ -114,7 +114,7 @@ before it is built. The order after 2.5 can change.
 
 ## Commands that need a fix
 
-- **`make container-structure-test`** fails on the frontend build image, which
+- **`make container-structure-test`** fails on the frontend image, which
   runs as root. It does not check files or their permissions.
 
 Never shown to work: a build that gives the same image twice, and signing. The

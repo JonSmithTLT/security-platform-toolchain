@@ -239,7 +239,7 @@ are at the end of `CONTENTS.md`. The images can have [the name of your own regis
 | Export a Ghidra program | `docs/images/ghidra-reader.md` | `ghidra-reader` |
 | Let agents search code and programs | `docs/images/search.md` | `search` |
 | Look for secrets and known vulnerabilities, list packages | `docs/images/scanners.md` | `scanners` |
-| Build and check a web frontend | `docs/images/frontend-node-toolchain.md`, `docs/images/frontend-browser.md` | both frontend images |
+| Build and check a web frontend | `docs/images/frontend.md` | `frontend` |
 
 For the agent servers, one command is enough once the images are loaded:
 
@@ -400,7 +400,7 @@ docker build --network=none --build-arg BASE_IMAGE="$spt/spt-tools-base:latest" 
 ## What is not in the pack
 
 - **The inputs to rebuild the other images:** the Ghidra reader, `qa-protocol`,
-  the scanners, both frontend images and `tools-base`. Their recipes download
+  the scanners, the frontend image and `tools-base`. Their recipes download
   from the internet. You can still build on top of them with `FROM`, for example
   to replace a script.
 - **Codex and Claude Code**, and any model.

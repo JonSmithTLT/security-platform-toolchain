@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline npm install and import smoke for spt-frontend-node-toolchain.
+# Offline npm install and import smoke for spt-frontend.
 
 set -euo pipefail
 umask 0000
@@ -8,7 +8,7 @@ REGISTRY="${1:-${REGISTRY:-registry.internal/security-platform}}"
 TAG="${2:-${TAG:-latest}}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT_DIR="${ROOT_DIR}/artifacts/frontend-npm-smoke"
-IMAGE="${REGISTRY}/spt-frontend-node-toolchain:${TAG}"
+IMAGE="${REGISTRY}/spt-frontend:${TAG}"
 
 fail() { printf 'frontend-npm-smoke failed: %s\n' "$*" >&2; exit 1; }
 pass() { printf '[PASS] %s\n' "$*"; }

@@ -363,7 +363,7 @@ def live(place, app):
     shown = place.spt(app, "web", "--live")["data"]
     address = shown["result"]["counts"]["address"]
     need(shown["state"] == "running" and place.spt(app, "web", "--live")["data"]["record"]["id"] == shown["record"]["id"], f"the live page: {shown['state']}, or a second one was started")
-    image = "registry.internal/security-platform/spt-frontend-browser:latest"
+    image = "registry.internal/security-platform/spt-frontend:latest"
     with subprocess.Popen(["docker", "run", "--rm", "--network", "host", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", image, "node", "-e", READS, address], stdout=subprocess.PIPE, text=True) as browser:
         need(browser.stdout.readline() == "Other\n", "the browser did not see the page")
         (app / "index.html").write_text("<h1>Changed</h1>")

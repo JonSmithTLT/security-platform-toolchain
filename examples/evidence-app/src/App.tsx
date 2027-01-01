@@ -42,13 +42,13 @@ function OneFile({ data }: { data: Code }) {
       <h2>
         {data.name}, line {line}
       </h2>
-      <CodeView text={data.text} line={line} />
+      <CodeView name={data.name} text={data.text} line={line} />
     </>
   );
 }
 
 function TwoVersions({ data }: { data: Code }) {
-  return <CompareView before={data.before ?? data.text} after={data.text} />;
+  return <CompareView name={data.name} before={data.before ?? data.text} after={data.text} />;
 }
 
 async function save(text: string) {
@@ -79,7 +79,7 @@ function Pages() {
           <Routes>
             <Route
               path="/"
-              element={<p>A graph, C code, two versions of it, and a note. Choose one above.</p>}
+              element={<p>A graph, code, two versions of it, and a note. Choose one above.</p>}
             />
             <Route path="/graph" element={<Load from="graph" show={Drawing} />} />
             <Route path="/code" element={<Load from="code" show={OneFile} />} />

@@ -307,6 +307,11 @@ init() {
     exec python3.12 -I "$repository/scripts/spt" init --pack "$pack" "$@"
 }
 
+# An image also has the names that it had in an earlier version. Column 5 lists them.
+name_now() {
+    awk -F'\t' -v name="$1" 'index(" " $5 " ", " " name " ") { name = $1 } END { print name }' "$pack/images.tsv"
+}
+
 row() {
     awk -F'\t' -v name="$1" '$1 == name { print $2, $3, $4; found = 1 } END { exit !found }' "$pack/images.tsv" ||
         fail "There is no image $1. CONTENTS.md lists them."
@@ -317,7 +322,7 @@ need_docker() {
 }
 
 load() {
-    local names all=0 only=0 name tag layers shared actual problem loaded=0 number=0 archive archives absent
+    local names all=0 only=0 name old tag layers shared actual problem loaded=0 number=0 archive archives absent
     # spt-version loads the images under their version alone, because the old version still uses `latest`.
     if [[ ${1:-} == --version-only ]]; then only=1; shift; fi
     names=("$@")
@@ -325,6 +330,8 @@ load() {
     if [[ $# == 0 ]]; then
         all=1
         mapfile -t names < <(cut -f1 "$pack/images.tsv")
+    else
+        mapfile -t names < <(for name; do name_now "$name"; done | awk '!seen[$0]++')
     fi
     for name in "${names[@]}"; do
         number=$((number + 1))
@@ -355,6 +362,11 @@ load() {
             sed '/^$/d' | sha256sum | cut -d' ' -f1)
         [[ $actual == "$layers" ]] || fail "$tag is not the image that the sender packed."
         [[ $only == 1 ]] || docker image tag "$tag" "${tag%:*}:latest"
+        # Whoever uses an earlier name gets this image by it.
+        for old in $(awk -F'\t' -v name="$name" '$1 == name { print $5 }' "$pack/images.tsv"); do
+            docker image tag "$tag" "${tag%/*}/spt-$old:${tag##*:}"
+            [[ $only == 1 ]] || docker image tag "$tag" "${tag%/*}/spt-$old:latest"
+        done
         say ok "       $tag"
         loaded=$((loaded + 1))
     done
@@ -403,9 +415,8 @@ test_image() {
             mounts=(-v "$work/in:/workspace:ro,z" -v "$work/out:/artifacts:z")
             try "$tag" run-secrets
             ;;
-        frontend-node-toolchain) try "$tag" node -e 'console.log("Node " + process.version)' ;;
-        frontend-browser)
-            try "$tag" bash -c 'export HOME=/tmp; set -- /ms-playwright/chromium-*/chrome-linux*/chrome
+        frontend)
+            try "$tag" bash -c 'export HOME=/tmp; echo "Node $(node --version)"; set -- /ms-playwright/chromium-*/chrome-linux*/chrome
                 "$1" --headless --no-sandbox --disable-gpu --dump-dom "data:text/html,<p>drawn</p>" | grep drawn &&
                 /ms-playwright/firefox-*/firefox/firefox --version'
             ;;
@@ -418,7 +429,11 @@ run_tests() {
     local names=("$@") name tag work tested=0 failed=() number=0
     need_docker
     [[ $(id -u) != 0 ]] || fail "Run the tests as yourself, not as root."
-    if [[ $# == 0 ]]; then mapfile -t names < <(cut -f1 "$pack/images.tsv"); fi
+    if [[ $# == 0 ]]; then
+        mapfile -t names < <(cut -f1 "$pack/images.tsv")
+    else
+        mapfile -t names < <(for name; do name_now "$name"; done | awk '!seen[$0]++')
+    fi
     work=$(mktemp -d "$HOME/spt-pack-test.XXXXXX")
     for name in "${names[@]}"; do
         number=$((number + 1))

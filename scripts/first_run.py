@@ -57,7 +57,7 @@ JOBS = {
     "search": ("Let Claude Code or Codex search code, documents and programs", ["search"],
                ["docker compose", "git", "jq", "curl"]),
     "scan": ("Find secrets, known vulnerabilities and packages", ["scanners"], []),
-    "web": ("Build and test a web app", ["frontend-node-toolchain", "frontend-browser"], []),
+    "web": ("Build and test a web app", ["frontend"], []),
 }
 # What `spt-pack.sh host` can install.
 IN_PACK = {"docker compose", "git", "jq", "make"}

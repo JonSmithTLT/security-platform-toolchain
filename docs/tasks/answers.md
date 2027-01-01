@@ -18,7 +18,7 @@ These answer in this form now:
 | The progress of fuzzing, replays and triage | [`heartbeat.json`](qa-rocky8.md#progress-for-a-program), and the lines of `--heartbeat-file` |
 | `spt status --json` and the other [install commands](component-setup.md#scripted-use), and `file_job_pack.py` | What is installed, what a delivery offers, and the plan before a change |
 | [`check_runtime_mounts.py`](linux-container-access.md), and the checks of a [frontend](frontend-delivery.md) and a [browser](frontend-browser-smoke.md) | Whether they passed |
-| `spt-frontend-version` in the two frontend images, and [`spt browser-tests --json`](frontend-images.md) | The versions and packages of an image, and whether the browser tests passed |
+| `spt-frontend-version` in the frontend image, and [`spt browser-tests --json`](frontend-images.md) | The versions and packages of an image, and whether the browser tests passed |
 | [`spt run ... --json`](runs.md#read-it-in-a-program) | One run with its record and result, the list of runs, or what was different between two. Experimental: the form can still change |
 | [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
 | [`spt replace-ghidra --json`](ghidra-replace.md#read-the-result) | The new image, and which of its parts work |
@@ -158,7 +158,7 @@ the seven keys. The tests check the real answers against them.
 | `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |
 | `spt.ghidra-replacement/1` | `spt replace-ghidra --json` |
 | `spt.browser-tests/1` | `spt browser-tests --json` |
-| `spt.frontend-version/1`, `spt.frontend-packages/1` | `spt-frontend-version` in the two frontend images, without an option and with `--packages` |
+| `spt.frontend-version/1`, `spt.frontend-packages/1` | `spt-frontend-version` in the frontend image, without an option and with `--packages` |
 | `spt.reachability/2` | `spt reachability --json` |
 | `spt.finding/1` | `finding_report.py answer`, and `get` and `put` of the finding store. `build` prints only the record itself, which the other commands read |
 | `spt.finding-store/1` | `finding_store.py init` |

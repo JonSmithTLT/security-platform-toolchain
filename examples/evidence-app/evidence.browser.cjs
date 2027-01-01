@@ -458,6 +458,54 @@ test("a line of 10,000 is shown and marked, and a word is found", async ({ page 
   await clean();
 });
 
+// [the name of the file, its text, a piece of it, the color of that piece in code.ts]
+const [comment, number, word] = ["rgb(102, 102, 102)", "rgb(11, 87, 164)", "rgb(138, 28, 156)"];
+const files = [
+  ["cargo.c", "int load; /* note */", "/* note */", comment],
+  ["hold.cpp", "class Hold {}; // note", "// note", comment],
+  ["src/tools/tool.py", "load = 1  # note", "# note", comment],
+  ["crate.json", '{ "load": 12 }', "12", number],
+  ["page.ts", "let load = 1; // note", "// note", comment],
+  ["page.html", "<p>load</p><!-- note -->", "<!-- note -->", comment],
+  ["page.css", "p { top: 0 } /* note */", "/* note */", comment],
+  ["build.yaml", "load: 1 # note", "# note", comment],
+  ["build.sh", "load=1 # note", "# note", comment],
+  ["ports.sql", "select load -- note", "select", word],
+  ["hold.rs", "let load = 1; // note", "// note", comment],
+  ["hold.go", "var load = 1 // note", "// note", comment],
+  ["Hold.java", "class Hold {} // note", "// note", comment],
+  ["docker/Dockerfile", "FROM base # note", "FROM", word],
+  ["CMakeLists.txt", "project(load) # note", "# note", comment],
+  ["Cargo.toml", "load = 1 # note", "# note", comment],
+];
+
+test("a file gets the colors of the language that its name says", async ({ page }) => {
+  const colors = (text) =>
+    page
+      .locator(".cm-line span")
+      .filter({ hasText: text })
+      .evaluateAll((all) => all.map((one) => `${one.textContent} ${getComputedStyle(one).color}`));
+  for (const [name, text, piece, color] of files) {
+    await answer(page, "code", { json: { name, text } });
+    await page.goto("/code");
+    await expect.poll(() => colors(piece), name).toEqual([`${piece} ${color}`]);
+    await page.unroute("**/api/code");
+  }
+  // The comparison colors both sides.
+  const [name, text, piece, color] = files[0];
+  await answer(page, "code", { json: { name, text, before: text } });
+  await page.goto("/compare");
+  await expect.poll(() => colors(piece)).toEqual([`${piece} ${color}`, `${piece} ${color}`]);
+  // A name without a language leaves the text as it is, and readable.
+  await page.unroute("**/api/code");
+  await answer(page, "code", { json: { name: "note.unknown", text } });
+  await page.goto("/code");
+  await expect(page.locator(".cm-line")).toHaveText([text]);
+  await page.waitForLoadState("networkidle");
+  expect(await colors(piece)).toEqual([]);
+  await clean();
+});
+
 test("the comparison marks exactly the planted lines", async ({ page }) => {
   const before = code.split("\n");
   const after = [...before];

@@ -1,6 +1,6 @@
 import { MergeView } from "@codemirror/merge";
 import { useEffect, useRef, useState } from "react";
-import { readCode } from "./code";
+import { color, readCode } from "./code";
 import { LIMIT, lineDiff } from "./line-diff";
 
 /** The lines of a file, each with its line break, and what the comparison of the lines does not show. */
@@ -16,8 +16,10 @@ function readFile(text: string) {
   };
 }
 
-/** Two versions side by side. What is the same in both is folded away, and a click opens it. */
-export default function CompareView({ before, after }: { before: string; after: string }) {
+type Versions = { name: string; before: string; after: string };
+
+/** Two versions of a file side by side. What is the same in both is folded away, and a click opens it. */
+export default function CompareView({ name, before, after }: Versions) {
   const parent = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState("…");
   useEffect(() => {
@@ -30,6 +32,7 @@ export default function CompareView({ before, after }: { before: string; after: 
       collapseUnchanged: { margin: 3 },
       diffConfig: { override: lineDiff },
     });
+    for (const side of [view.a, view.b]) color(side, name);
     const count = view.chunks.length;
     const parts = [count === 1 ? "1 change" : `${count} changes`];
     for (const kind of ["breaks", "end"] as const)
@@ -38,7 +41,7 @@ export default function CompareView({ before, after }: { before: string; after: 
       parts.push("The files differ so much that more is marked than has changed");
     setStatus(parts.join(". "));
     return () => view.destroy();
-  }, [before, after]);
+  }, [name, before, after]);
   return (
     <>
       <p role="status">{status}</p>

@@ -136,7 +136,7 @@ def home_items():
     if "ghidra-reader" in here:
         items.append(("Connect your Ghidra Server", "for agents, or change its login", connect_ghidra))
         items.append(("Replace Ghidra", "with a zip that you have, or back", replace_ghidra))
-    if here & {"native-rocky8", "qa-native", "scanners", "ghidra-reader", "frontend-node-toolchain"}:
+    if here & {"native-rocky8", "qa-native", "scanners", "ghidra-reader", "frontend"}:
         items.append(("Agents may start jobs", "take it back, or change the folder", agents) if run_guard.allowed() else
                      ("Let agents start jobs", "Claude Code and Codex, without a question each time", agents))
     items.append(("Add a job, or set up again", f"{len(jobs)} of {len(first_run.JOBS)} jobs are here", check_up.first_run_again))

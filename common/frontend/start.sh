@@ -2,10 +2,10 @@
 # What the image does without a command: the version of Node, as before, and for a person or an agent what else there is.
 runs='vite and vitest'
 if [ -e /opt/spt-frontend/no-browsers.txt ]; then
-    also='Browser tests run in the image spt-frontend-browser. This one has no browsers'
+    also='This one was built without browsers, so browser tests run in the image spt-frontend of an SPT release'
 else
     runs='vite, vitest and playwright test'
-    also='The browsers are here too, so one container can install, build and test a project'
+    also='Chromium and Firefox are here too, so one container can install, build and test a project'
 fi
 cat >&2 <<END
 SPT frontend image. $runs run as they are, also in a project without an install.

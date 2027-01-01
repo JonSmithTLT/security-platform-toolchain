@@ -259,17 +259,16 @@ The [frontend workflow](../.github/workflows/frontend-qualification.yml)
 runs on manual dispatch, [nightly](#nightly-qualification) and on relevant
 pull requests. Check **Offline frontend build and Chromium** alongside the
 required SPT CI gate. The workflow builds the
-[build image](images/frontend-node-toolchain.md) and the
-[browser image](images/frontend-browser.md), runs the first run of both pages
-and saves the images. A receiver with an empty Docker daemon loads the build
-image first, checks its configuration, tries it as another user and builds the
-[example](tasks/frontend-delivery.md) offline. The build image must not pass as a
-browser. Then the browser image arrives, and Chromium checks the site that was
+[frontend image](images/frontend.md) twice, without browsers and as SPT releases it, runs the first run of its page,
+builds an image of a user's own from each of its old names, and saves both builds. A receiver with an empty Docker daemon
+loads the build without browsers first, checks its configuration, tries it as another user and builds the
+[example](tasks/frontend-delivery.md) offline. This build must not pass as a
+browser. Then the one with browsers arrives, and Chromium checks the site that was
 built before. The build receipt must be the same, and both Chromium and Firefox
 must start. It publishes no images or archives.
 
-The sender also takes a [TypeScript and Tailwind app](../examples/react-app/) through both
-images: lint, types, unit tests, build, and browser tests in Chromium and Firefox. Another
+The sender also takes a [TypeScript and Tailwind app](../examples/react-app/) through the
+image: lint, types, unit tests, build, and browser tests in Chromium and Firefox. Another
 test loads every package that an app can import, so a package without types fails here. The browser tests also sort and
 filter a table, compare the bars of a chart, and drag a node of a graph. A small app with the lockfile of SPT 1.0 must
 still build. An app with settings from elsewhere stops where [the guide](tasks/frontend-develop.md#bring-an-app-from-elsewhere) says, and passes

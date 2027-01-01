@@ -187,11 +187,11 @@ def test_the_caller_can_name_no_other_docker_and_no_other_home(tmp_path, monkeyp
         run_guard.enter()
         assert run_guard.guard is None and dict(os.environ) == before   # Nobody allowed anything, so nothing changes.
         run_guard.write({"folder": str(tmp_path / "code"), "images": {}, "docker": {"DOCKER_HOST": "unix:///mine", "LD_PRELOAD": "x"}, "clients": {}}, run.jobs.spt_version)
-        os.environ.update(HOME="/elsewhere", DOCKER_HOST="tcp://theirs", SPT_FRONTEND_NODE_IMAGE="theirs", GIT_DIR="/x", PATH=f"{tmp_path}/code/app:.:/usr/bin")
+        os.environ.update(HOME="/elsewhere", DOCKER_HOST="tcp://theirs", SPT_FRONTEND_IMAGE="theirs", GIT_DIR="/x", PATH=f"{tmp_path}/code/app:.:/usr/bin")
         run_guard.enter()
         assert run_guard.guard.strict
-        assert {name: os.environ.get(name) for name in ("HOME", "DOCKER_HOST", "SPT_FRONTEND_NODE_IMAGE", "GIT_DIR", "PATH", "LD_PRELOAD")} == {
-            "HOME": str(tmp_path), "DOCKER_HOST": "unix:///mine", "SPT_FRONTEND_NODE_IMAGE": None, "GIT_DIR": None, "PATH": "/usr/bin", "LD_PRELOAD": None}
+        assert {name: os.environ.get(name) for name in ("HOME", "DOCKER_HOST", "SPT_FRONTEND_IMAGE", "GIT_DIR", "PATH", "LD_PRELOAD")} == {
+            "HOME": str(tmp_path), "DOCKER_HOST": "unix:///mine", "SPT_FRONTEND_IMAGE": None, "GIT_DIR": None, "PATH": "/usr/bin", "LD_PRELOAD": None}
     finally:
         os.environ.clear()
         os.environ.update(before)

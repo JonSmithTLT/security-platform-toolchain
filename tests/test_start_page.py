@@ -19,7 +19,7 @@ from tests import answers
 
 ROOT = Path(__file__).resolve().parents[1]
 DAILY = ["build", "fuzz", "replay", "scan", "export", "web"]
-FULL = ["native-rocky8", "qa-native", "qa-protocol", "ghidra-reader", "search", "scanners", "frontend-node-toolchain", "frontend-browser"]
+FULL = ["native-rocky8", "qa-native", "qa-protocol", "ghidra-reader", "search", "scanners", "frontend"]
 TOKEN = "t" * 43
 
 
@@ -70,14 +70,14 @@ def test_it_names_a_call_for_each_job_that_works_as_it_is_written(spt):
 
 
 def test_it_says_which_job_is_not_here_and_how_to_get_it(spt):
-    here = [name for name in FULL if name not in ("ghidra-reader", "frontend-browser")]
+    here = [name for name in FULL if name not in ("ghidra-reader", "frontend")]
     text = spt(images=here).stdout
     ready, missing = text.split("Not here yet")
     assert "spt run fuzz" in ready and "spt run export" not in ready and "spt run web" not in ready
     assert re.search(r"spt init --for export +adds export", missing) is None
     assert [call for call in calls(missing)] == ["spt init --for ghidra", "spt init --for web"]
     by_job = {one["job"]: one for one in data(spt("--json", images=here))["data"]["jobs"]}
-    assert by_job["web"]["missing"] == ["frontend-browser"] and by_job["web"]["ready"] is False
+    assert by_job["web"]["missing"] == ["frontend"] and by_job["web"]["ready"] is False
     assert by_job["export"]["add"] == "spt init --for ghidra" and by_job["scan"]["ready"] is True
 
 

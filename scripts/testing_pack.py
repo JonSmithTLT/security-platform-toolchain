@@ -36,8 +36,8 @@ SHARED_BYTES = 1_000_000  # a smaller layer that images share is not worth a fil
 AT_ONCE = 3  # steps that need nothing of each other. A compiler or packer in one of them can use every CPU by itself
 UNFINISHED = ".spt-pack-"  # and the version: the folder of a pack that is being made
 SEVERITIES = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
-# What more than one image starts from. Built first and only once, or the images would share no layers.
-BASES = ("tools-base", "compilers", "node", "frontend-node-toolchain")
+# What the images start from. Built first and only once, or those that start from the same one would share no layers.
+BASES = ("tools-base", "compilers", "node")
 RECIPE = "images/{}/Dockerfile"
 # Name: (Make target, or "reader", and what it is for).
 IMAGES = {
@@ -47,11 +47,12 @@ IMAGES = {
     "ghidra-reader": ("reader", "Read and export Ghidra programs"),
     "search": ("make search", "The always-running MCP servers"),
     "scanners": ("make scanners", "Find secrets and known vulnerabilities, list packages"),
-    "frontend-node-toolchain": ("make frontend-node-toolchain", "Build a web frontend"),
-    "frontend-browser": ("make frontend-browser", "Check a web frontend in Chromium and Firefox"),
+    "frontend": ("make frontend", "Build a web frontend, and test it in Chromium and Firefox"),
     "tools-base": ("make tools-base", "The base of every image. Only to rebuild the search image, or to build your own on it"),
     "compilers": ("make compilers", "Only to rebuild native-rocky8 and qa-native"),
 }
+# The names that an image had before. They lead to it until SPT 3: the pack names them, and the one who receives it gets them too.
+OLD_NAMES = {"frontend": ("frontend-node-toolchain", "frontend-browser")}
 # Packages for a project image, beyond those of the build images. A site mirror has them all. Without one, only these
 # can be installed.
 EXTRA_RPMS = """
@@ -433,7 +434,7 @@ def save_images(version, pack, work, split, steps):
         shutil.rmtree(scratch)
         # The layer list is the same in every image store. The image ID is not.
         listed = hashlib.sha256("\n".join(layers).encode() + b"\n").hexdigest()
-        return {"row": f"{name}\t{full}\t{listed}\t{' '.join(needs)}\n", "images": ids, "wrote": wrote}
+        return {"row": f"{name}\t{full}\t{listed}\t{' '.join(needs)}\t{' '.join(OLD_NAMES.get(name, ()))}\n", "images": ids, "wrote": wrote}
 
     rows = []
     for name in IMAGES:
@@ -667,7 +668,8 @@ def contents(version, commit, pack, data, scanned):
     everything = [path for path in pack.rglob("*") if path.is_file() and path.name not in ("CONTENTS.md", "SHA256SUMS")]
     text.append(f"| **Everything** | **{size(everything)}** | **{len(everything)}** | |\n")
     text += ["## Images\n", "`spt-pack.sh load` also gives each one the tag `latest`.\n",
-             *(f"- `{tag(name, version)}`" for name in IMAGES), "",
+             *(f"- `{tag(name, version)}`" + (f", also as {listing([f'`spt-{old}`' for old in OLD_NAMES[name]])}, its names before 2.2.1" if name in OLD_NAMES else "")
+               for name in IMAGES), "",
              "`reports/README.md` counts the packages of each image" +
              (f", and its known vulnerabilities as of {scanned}." if scanned else
               ". The pack was made without the Grype database, so the images were not scanned."), ""]

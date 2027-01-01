@@ -14,8 +14,7 @@ has one command that you can paste and the output that you should see.
 | Let Claude Code or Codex search code, documents and programs together | [search](docs/images/search.md) |
 | Look inside a program with Ghidra | [ghidra-reader](docs/images/ghidra-reader.md) |
 | Find secrets, known vulnerabilities and packages | [scanners](docs/images/scanners.md) |
-| Build and test a web app | [One command](docs/tasks/frontend-develop.md), or its image: [frontend-node-toolchain](docs/images/frontend-node-toolchain.md) |
-| Test a web page in Chromium and Firefox | [frontend-browser](docs/images/frontend-browser.md) |
+| Build a web app, and test it in Chromium and Firefox | [One command](docs/tasks/frontend-develop.md), or its image: [frontend](docs/images/frontend.md) |
 | Make a tool image of my own | [tools-base](docs/images/tools-base.md) |
 | Repair SPT, or see what I have | [The menu, `spt`](docs/tasks/menu.md) |
 | Check reports, compare folders or make a list of files, without an image | [File jobs](docs/tasks/file-jobs.md) |

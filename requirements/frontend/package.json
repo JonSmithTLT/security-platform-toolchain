@@ -12,6 +12,7 @@
   "dependencies": {
     "@codemirror/lang-cpp": "*",
     "@codemirror/language": "*",
+    "@codemirror/language-data": "*",
     "@codemirror/merge": "*",
     "@codemirror/search": "*",
     "@codemirror/state": "*",
@@ -58,6 +59,7 @@
     "papaparse": "*",
     "prismjs": "*",
     "react": "*",
+    "react-day-picker": "*",
     "react-dom": "*",
     "react-error-boundary": "*",
     "react-hook-form": "*",
@@ -179,6 +181,7 @@
       "@tanstack/react-table",
       "recharts",
       "date-fns",
+      "react-day-picker",
       "react-error-boundary"
     ],
     "frontend-forms": [
@@ -235,6 +238,7 @@
       "@codemirror/language",
       "@codemirror/search",
       "@codemirror/lang-cpp",
+      "@codemirror/language-data",
       "@codemirror/merge",
       "@lezer/highlight"
     ],

@@ -1,9 +1,9 @@
 #!/usr/bin/env -S python3.12 -I -B
 """Run the browser tests of a web project in Chromium and Firefox, without internet: `spt browser-tests [FOLDER]`.
 
-It installs with the one frontend image if that is needed, builds, and tests with the other. The page is started by the
+It installs the packages if that is needed, builds, and tests, all in the frontend image. The page is started by the
 tests themselves, or is one that runs already: --address with what you type in your own browser.
-docs/tasks/frontend-images.md says what the images promise, and has the plain docker command.
+docs/tasks/frontend-images.md says what the image promises, and has the plain docker command.
 """
 
 import json
@@ -25,7 +25,7 @@ import terminal_ui as ui  # noqa: E402
 
 SCHEMA = "spt.browser-tests/1"
 REGISTRY = "registry.internal/security-platform"
-NODE, BROWSER = (os.environ.get(f"SPT_FRONTEND_{kind}_IMAGE") or f"{REGISTRY}/spt-frontend-{name}:latest" for kind, name in (("NODE", "node-toolchain"), ("BROWSER", "browser")))
+IMAGE = os.environ.get("SPT_FRONTEND_IMAGE") or f"{REGISTRY}/spt-frontend:latest"
 # Docker gives a container 64 MB, and a browser keeps large pictures there.
 MEMORY = "1g"
 # A range of versions in package.json, and no tag, file or address.
@@ -274,8 +274,8 @@ def not_compared(folder, package):
 def asked_for(folder, package, doubted):
     """What package.json asks for and node_modules lacks, in the form of `install`, or None if npm can't say it.
     npm decides what fits a range. It knows a tag, a file or a Git address only by its own record, which a copied folder has no more, so what it says of an address goes into `doubted`, as from `not_compared`."""
-    line = container(folder, NODE, ["npm", "ls", "--json", "--depth=0", "--include=dev"], "--network", "none")
-    done = subprocess.run(sealed(line, line.index(NODE)), capture_output=True, text=True)
+    line = container(folder, IMAGE, ["npm", "ls", "--json", "--depth=0", "--include=dev"], "--network", "none")
+    done = subprocess.run(sealed(line, line.index(IMAGE)), capture_output=True, text=True)
     started(done.returncode, done.stderr)
     other = []
     try:
@@ -392,7 +392,7 @@ def ready(folder, step, say, ask, lacks):
     package = read(folder / "package.json")
     needed, (file, lock) = install(folder, package), lockfile(folder)
     wrong, changes, repair = file, "", "Remove node_modules and run this again to test with the right packages."
-    by_hand = f"`npm install --ignore-scripts` in the image {NODE}"
+    by_hand = f"`npm install --ignore-scripts` in the image {IMAGE}"
     others = file and not lock and file.partition("-")[0].partition(".")[0]  # pnpm, yarn or bun
     if needed and others:
         # The next run must still know whose project it is.
@@ -418,7 +418,7 @@ def ready(folder, step, say, ask, lacks):
                          (f"It reads only the lockfiles of npm. Now npm installs what fits package.json. Install with {others} for the versions of {file}." if needed else
                           f"It reads only the lockfiles of npm. Install with {others} if the file is newer." if others else
                           f"The file has the form of npm 6 or older. {by_hand} writes the new one.")))
-    if needed and step("Installing the packages of the project", folder, NODE, needed[0], "--network", "none"):
+    if needed and step("Installing the packages of the project", folder, IMAGE, needed[0], "--network", "none"):
         raise Problem("INSTALL_FAILED", f"The packages could not be installed. The lines above say why. {ELSEWHERE}" +
                       (f" If {file} doesn't fit package.json, {by_hand} changes it." if "ci" in needed[0] else ""))
     if unsure := sorted({**({} if needed else doubted), **dict(not_compared(folder, package))}.items()):
@@ -430,9 +430,8 @@ def ready(folder, step, say, ask, lacks):
 def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked: run(*asked), installed=lambda _package: None, kept=None):
     """Run the steps. What the answer will lack goes into `gaps`, also if a later step fails. `spt run web` uses this too: `start` then
     runs a step with its name, `installed` is called once the packages are there, and the folder `kept` gets the JSON report."""
-    for image in (NODE, BROWSER):
-        if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
-            raise Problem("NO_IMAGE", f"The image {image} is not here, or Docker doesn't answer. `spt` says which, and how to get it.")
+    if subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode:
+        raise Problem("NO_IMAGE", f"The image {IMAGE} is not here, or Docker doesn't answer. `spt` says which, and how to get it.")
     steps = []
 
     def step(name, *asked):
@@ -451,7 +450,7 @@ def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked:
     if not address:
         scripts = package.get("scripts")
         build = ["npm", "run", "build"] if isinstance(scripts, dict) and "build" in scripts else ["vite", "build"] if (folder / "index.html").is_file() else None
-        if build and step("Building the page", folder, NODE, build, "--network", "none"):
+        if build and step("Building the page", folder, IMAGE, build, "--network", "none"):
             raise Problem("BUILD_FAILED", f"The page could not be built. The lines above say why. {ELSEWHERE}")
         # A script of the project's own can build anything. Where Vite put its page, only its settings know.
         built = (folder / "dist").is_dir() or bool(build) and (build[0] == "vite" or any(folder.glob("vite.config.*")))
@@ -464,7 +463,7 @@ def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked:
         ours.write(text)
         ours.flush()
         begin = int(time.time())
-        code = step("Testing in the browsers", folder, BROWSER, ["playwright", "test", "--config", Path(ours.name).name, *with_count(more, str(count))],
+        code = step("Testing in the browsers", folder, IMAGE, ["playwright", "test", "--config", Path(ours.name).name, *with_count(more, str(count))],
                     *(network(address) if address else ["--network", "none"]), "--shm-size", MEMORY, "-e", "PLAYWRIGHT_HTML_OPEN=never", *mount(notes), *(mount(kept) if kept else []))
         wrote, tests = read(places), read(counts)
     if code == 3:

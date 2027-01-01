@@ -27,6 +27,8 @@ pytestmark = [pytest.mark.skipif(sys.platform != "linux", reason="SPT runs on Li
               pytest.mark.skipif(os.getuid() == 0, reason="spt-version refuses root")]
 BASE = "registry.internal/security-platform/spt-"
 OLD, NEW = "1.0.0", "2.0.0-rc.1"
+# Two images of the old version that are one in the new one. Only the first is on the machine.
+ONE = {"web": ("web-build", "web-browser")}
 
 DOCKER = """#!/usr/bin/env -S python3 -I -S
 import fcntl, gzip, hashlib, json, os, sys
@@ -174,7 +176,7 @@ def make_pack(folder, version, index, names):
         number = f"{name}@{version}"
         with gzip.open(pack / f"images/{name}.tar.gz", "wt") as stream:
             stream.write(json.dumps({f"{BASE}{name}:{version}": number}) + "\n")
-        rows.append(f"{name}\t{BASE}{name}:{version}\t{hashlib.sha256(f'sha256:{number}{chr(10)}'.encode()).hexdigest()}\t\n")
+        rows.append(f"{name}\t{BASE}{name}:{version}\t{hashlib.sha256(f'sha256:{number}{chr(10)}'.encode()).hexdigest()}\t\t{' '.join(ONE.get(name, ()))}\n")
     (pack / "images.tsv").write_text("".join(rows))
     testing_pack.checksums(pack)
     return pack
@@ -213,8 +215,8 @@ def made(tmp_path_factory, port):
     """Two packs, and a home folder in which the older one is set up with every kind of thing that a move must keep."""
     folder = tmp_path_factory.mktemp("made")
     # The retired one is only in the old version.
-    old = make_pack(folder, OLD, 1, ["build", "search", "ghidra-reader", "retired", "rockylinux"])
-    new = make_pack(folder, NEW, 2, ["build", "search", "ghidra-reader", "compilers", "scanners"])
+    old = make_pack(folder, OLD, 1, ["build", "search", "ghidra-reader", "retired", "rockylinux", *ONE["web"]])
+    new = make_pack(folder, NEW, 2, ["build", "search", "ghidra-reader", "compilers", "scanners", "web"])
     home = folder / "home"
     (home / "spt-pack").mkdir(parents=True)
     git(folder, "clone", "-q", "-b", "spt-testing-pack", folder / f"tools-{OLD}/tools/spt.bundle", home / "spt")
@@ -256,7 +258,7 @@ class World:
         (folder / "bin").mkdir()
         (folder / "bin/docker").write_text(DOCKER)
         (folder / "bin/docker").chmod(0o755)
-        self.images = {f"{BASE}{name}:{tag}": f"{name}@{OLD}" for name in ("build", "search", "ghidra-reader", "retired", "rockylinux")
+        self.images = {f"{BASE}{name}:{tag}": f"{name}@{OLD}" for name in ("build", "search", "ghidra-reader", "retired", "rockylinux", "web-build")
                        for tag in (OLD, "latest")} | {"mine/tool:latest": "mine"}
         server = {"project": "spt-mcp-1", "running": True, "health": "healthy"}
         self.write(images=self.images, stuck=[], containers={
@@ -301,8 +303,9 @@ class World:
         state = self.state()
         latest = {name.removeprefix(BASE).split(":")[0]: number for name, number in state["images"].items()
                   if name.startswith(BASE) and name.endswith(":latest")}
-        names = {OLD: ("build", "search", "ghidra-reader", "retired", "rockylinux"), NEW: ("build", "search", "ghidra-reader", "compilers")}
-        assert latest == {name: f"{name}@{version}" for name in names[version]}
+        names = {OLD: ("build", "search", "ghidra-reader", "retired", "rockylinux", "web-build"), NEW: ("build", "search", "ghidra-reader", "compilers", "web")}
+        # In the new version, both earlier names lead to the one image.
+        assert latest == {name: f"{name}@{version}" for name in names[version]} | ({old: f"web@{NEW}" for old in ONE["web"]} if version == NEW else {})
         assert {name: number for name, number in self.images.items() if not name.endswith("latest")}.items() <= state["images"].items()
         assert state["images"]["mine/tool:latest"] == "mine"
         assert {box["image"] for box in state["containers"].values()} == {f"search@{version}", f"ghidra-reader@{version}"}

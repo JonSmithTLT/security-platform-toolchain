@@ -1,6 +1,6 @@
 # The npm packages of the frontend image, and how to update them
 
-The [frontend image](../images/frontend-node-toolchain.md) carries Node 22 and a
+The [frontend image](../images/frontend.md) carries Node 22 and a
 cache of npm packages, so that `npm ci` works without internet. This page says
 which packages it has, how to build the cache, and how to change it.
 
@@ -20,14 +20,14 @@ packages are the same. It is never updated. It goes when SPT 3 may break things.
 ```bash
 make frontend-npm-fetch DATA_DIR=data-bundles/sources
 make frontend-npm-verify DATA_DIR=data-bundles/sources
-make frontend-node-toolchain DATA_DIR=data-bundles/sources
+make frontend DATA_DIR=data-bundles/sources
 make frontend-npm-smoke
 ```
 
 These four targets default to Docker. For native rootless Podman on Linux,
 run `export FRONTEND_ENGINE=podman` before the commands above. Use the
 default `REGISTRY_CACHE=0` with Podman. The variable is only for the frontend
-targets and `make frontend-browser`. Every other image is built with Docker, and
+targets. Every other image is built with Docker, and
 `make build-all` refuses another engine. The fetcher also recognizes a Docker
 compatibility command that reports `Podman Engine` in `docker version`.
 It uses `--userns=keep-id` for Podman and runs the fetch with the caller's
@@ -51,11 +51,11 @@ data-bundles/sources/frontend-npm/node22/
 
 `make frontend-npm-fetch` uses `npm ci` with lifecycle scripts disabled. It
 requires the four files in `requirements/frontend/` and mounts copies read-only.
-The fetch and both frontend images use the image `spt-node`, which Make builds from
+The fetch and the frontend image use the image `spt-node`, which Make builds from
 [`Dockerfile.node`](../../images/tools-base/Dockerfile.node): Rocky Linux 8.10 with Rocky's
 own `nodejs` and `npm` packages. To take those packages from your site's
 repository, set `SITE_REPOS` to the folder with the `.repo` files for the
-fetch and for `make frontend-node-toolchain`. See
+fetch and for `make frontend`. See
 [Maintain the images offline](offline-image-maintenance.md).
 It stages a fresh cache and replaces the generated `node22/` directory only
 after the fetch succeeds. Keep personal files outside that directory.
@@ -95,7 +95,7 @@ other platforms. Measure the generated directory with `du -sh` on the build host
 
 ## Use it without internet
 
-[The image page](../images/frontend-node-toolchain.md) has a first run and the
+[The image page](../images/frontend.md) has a first run and the
 command for your own project. Keep your project's manifest and lockfile
 together. If the lockfile needs a package that is not in the cache, the
 install fails: add the package here first.

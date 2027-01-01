@@ -1,4 +1,4 @@
-// Run with the browser image: docs/images/frontend-browser.md
+// Run with the frontend image: docs/images/frontend.md
 module.exports = {
   testMatch: "**/*.browser.cjs", // Vitest runs *.test.* and *.spec.*
   outputDir: "results",

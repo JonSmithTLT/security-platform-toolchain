@@ -180,7 +180,7 @@ def ways():
     (place / "docker").write_text(f"#!/bin/sh\ntouch {planted}\n")
     (place / "docker").chmod(0o755)
     shutil.copy(place / "docker", place / "spt")
-    odd = {"DOCKER_HOST": "tcp://127.0.0.1:9", "SPT_FRONTEND_NODE_IMAGE": "theirs:latest", "HOME": str(place), "PATH": f"{place}:.:{ENV['PATH']}", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor",
+    odd = {"DOCKER_HOST": "tcp://127.0.0.1:9", "SPT_FRONTEND_IMAGE": "theirs:latest", "HOME": str(place), "PATH": f"{place}:.:{ENV['PATH']}", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor",
            "GIT_CONFIG_VALUE_0": str(place / "program"), "PYTHONPATH": str(place), "XDG_CONFIG_HOME": str(place)}
     done = spt("run", "build", "--json", "--", "true", env=odd)
     need(done["error"] is None and not (place / "spt-data").exists(), f"a variable of the caller counted: {done['error']}")
