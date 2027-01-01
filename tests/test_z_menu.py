@@ -347,7 +347,7 @@ def test_a_drive_that_hangs_is_named_soon_and_ctrl_c_works(servers, tmp_path, mo
     assert [line.code for line in bad] == ["FOLDER_HANGS"] * 2 and f"{tmp_path}/hangs/projects does not answer. Its network drive hangs" in bad[0].text
     monkeypatch.setattr(check_up.first_run, "FOLDER", tmp_path / "hangs/spt-data")
     assert [(line.code, f"{tmp_path}/hangs/spt-data" in line.text) for line in check_up.look()] == [("FOLDER_HANGS", True)]
-    assert check_up.time.monotonic() - began < 4
+    assert check_up.time.monotonic() - began < 20   # It took 5 s on a busy machine. The program would hang for 60 s each time.
     monkeypatch.setattr(check_up, "SECONDS", 60)
     check_up.HUNG.clear()
     threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT)).start()
