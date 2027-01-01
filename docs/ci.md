@@ -339,7 +339,8 @@ Write a short plan before the work starts. A release with only fixes needs no pl
 - The branch has all fixes from `main`, and its last checks are green.
 - From now on only fixes go in. After a fix, repeat the checks of the parts that it touches.
 - The next release can start now, on [its own branch](architecture/repository.md#which-branch-a-change-goes-to) from
-  this commit. Only one release is built at a time. If a test finds something serious, the new one waits.
+  this commit, and so can the one after it, if the two change different parts. Only one release is tested and published
+  at a time. If a test finds something serious, the new ones wait.
 
 **Write it down**
 
@@ -359,6 +360,12 @@ Write a short plan before the work starts. A release with only fixes needs no pl
 - One reader understands the answers of every server and job, as [the one form](tasks/answers.md) promises.
 - [The regression test](../tests/regression/README.md) ran on the frozen commit and was compared with every stored version, not only the last.
   Each difference is a fault to repair, or meant, with the reason or the requirement of the plan behind it. No score got worse.
+- Someone looks for wasted work: a command that reads far more than its answer needs, or the same thing again and again.
+  Look at what is new, and at what has no read limit yet. What you find gets
+  [a limit](../tests/regression/README.md#limits-for-what-an-answer-reads) in the regression test, with `waits_for` until
+  it is repaired. A question for the search or the source server needs only a row there. Anything else first needs a part
+  that counts. A limit counts reads, not time, so a fast disk does not hide the waste. The release waits only for
+  something serious.
 - [The lived-in workplace](#lived-in-workplace) passes with the files of this commit, without `FAILED` or `BROKEN`. Every
   fault of this kind that somebody reports becomes a check there.
 - Each new requirement has its question in the regression test. What the test calls right changes only with proof that it was wrong.
