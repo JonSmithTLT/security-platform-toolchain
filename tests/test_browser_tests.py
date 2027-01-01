@@ -435,3 +435,12 @@ def test_a_folder_that_cannot_be_written_gets_an_answer(tmp_path, capsys, monkey
     monkeypatch.setattr(browser_tests.tempfile, "NamedTemporaryFile", refused)
     ended, answer, _ = answered(capsys, monkeypatch, tmp_path)
     assert ended == 2 and answer["error"]["code"] == "NOT_POSSIBLE" and "Permission denied" in answer["error"]["message"]
+
+
+def test_results_that_the_project_names_outside_of_itself_do_not_count(tmp_path):
+    """Its own code writes the names of the folders, and `spt run web` copies them."""
+    (tmp_path / "app/test-results").mkdir(parents=True)
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "app/way").symlink_to(tmp_path / "keys")
+    for named, there in (("test-results", True), (str(tmp_path / "app/test-results"), True), ("../keys", False), (str(tmp_path / "keys"), False), ("way", False)):
+        assert bool(browser_tests.written(tmp_path / "app", named, 0)) == there, named

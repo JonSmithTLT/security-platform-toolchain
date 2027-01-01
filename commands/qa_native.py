@@ -294,6 +294,8 @@ def _engine_of(args: argparse.Namespace, workspace: Path) -> str:
         program = _open_package(_resolve_input_path(args.package, workspace))[0].target
     elif args.target is not None:
         program = _resolve_input_path(args.target, workspace)
+        if not program.is_file():
+            raise qa_tools.QAToolError("TARGET_MISSING", f"Fuzz target not found: {program}")
     try:
         engine = fuzz_package.describe(program)["instrumentation"] if program else "libfuzzer"
     except (OSError, ValueError, IndexError, struct.error, fuzz_package.PackageError):

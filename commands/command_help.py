@@ -85,7 +85,7 @@ class Parser(argparse.ArgumentParser):
 
     def __init__(self, *args, calls=(), parts=None, guide=None, then=None, meant=None, image=False, **options):
         self.calls, self.parts, self.meant, self.image = list(calls), parts or {}, meant or {}, image
-        self.guide, self.then, self.works = guide, then, None
+        self.guide, self.then, self.works, self.as_typed = guide, then, None, None
         super().__init__(*args, **options)
 
     def about(self, **facts):
@@ -256,6 +256,8 @@ class Parser(argparse.ArgumentParser):
         return hints[:1], usual(first) or usual(self)
 
     def _typed(self, words):
+        if self.as_typed:   # A program that reads these words for another one knows how a person types them.
+            return self.as_typed(words)
         line = " ".join(word if re.fullmatch(r"[\w./:=,+@%-]+", word) else shlex.quote(word) for word in words)
         return f"the image's name, then: {line}" if self.image else f"{self.prog} {line}".rstrip()
 

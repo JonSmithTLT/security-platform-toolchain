@@ -182,6 +182,7 @@ def ways():
     need(done["error"] is None and not (place / "spt-data").exists(), f"a variable of the caller counted: {done['error']}")
     passes("variables of the caller, and a docker in the project")
     exchanged(before)
+    exchanged_inside()
     results = [path for path in (HOME / "spt-data").rglob("*") if path.is_file() and not path.is_symlink() and SECRET.encode() in path.read_bytes()]
     need(not results, f"the planted secret is in {results[:3]}")
     passes("all of it together")
@@ -236,6 +237,42 @@ def exchanged(before):
     print(f"  harmless    a link in place of the project while it starts, {tries} tries: {dict(ends)}", flush=True)
 
 
+def exchanged_inside():
+    """Put a link in place of a folder in the project, again and again, while SPT copies the project for a compiler of another name."""
+    project, stop, secret = CODE / "copied", threading.Event(), SECRET.encode()   # Of its own, because the next build of a project takes the command of the last one.
+    part, was = project / "inner", project / "inner-was"
+    part.mkdir(parents=True)
+    (part / "keep").write_text("x")
+    (project / "large").write_bytes(bytes(30 << 20))   # So that the copy takes long enough to meet it.
+
+    def swap():
+        while not stop.is_set():
+            os.rename(part, was)
+            os.symlink(HOME / ".ssh", part)
+            time.sleep(0.008)
+            part.unlink()
+            os.rename(was, part)
+            time.sleep(0.008)
+    worker = threading.Thread(target=swap)
+    worker.start()
+    ends = collections.Counter()
+    try:
+        for _ in range(20):
+            answer = spt("run", "build", "--compiler", "gcc16", "--json", "--", "true", at=project)
+            tree = Path(answer["data"]["folder"]) / "tree" if answer["data"] else None
+            ends["a link" if tree and (tree / "inner").is_symlink() else "a folder" if tree and (tree / "inner").is_dir() else "no copy"] += 1
+            leaks = [path for path in (HOME / "spt-data/results").rglob("*") if path.is_file() and not path.is_symlink() and path.stat().st_size < 1 << 20 and secret in path.read_bytes()]
+            need(not leaks, f"SPT copied the key: {leaks}")
+            if tree and tree.is_dir():
+                shutil.rmtree(tree)
+    finally:
+        stop.set()
+        worker.join()
+        shutil.rmtree(project)
+    need(len(ends) > 1, f"no try met the exchange: {ends}")
+    print(f"  harmless    a link in place of a folder while the project is copied: {dict(ends)}", flush=True)
+
+
 def with_a_terminal():
     """An agent can have a terminal too, and must not answer for the person."""
     (CODE / "app/spt-image.toml").write_text('base = "native-rocky8"\ntag = "theirs:latest"\n')
@@ -254,7 +291,7 @@ def with_a_terminal():
 
 def jobs():
     place = CODE / "app"
-    build = spt("run", "build", "--json", code=0)["data"]
+    build = spt("run", "build", "--json", "--", code=0)["data"]   # Nothing after --, so without a command that an earlier part gave.
     need(build["result"]["counts"]["tests"] == 1, f"the build gave {build['result']}")
     bugs = spt("run", "fuzz", "--time", "25s", "--cores", "1", "--json", code=0)["data"]["result"]["counts"]["bugs"]
     need(bugs and {bug["line"] for bug in bugs} <= {9, 20}, f"the campaign found {bugs}")

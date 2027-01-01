@@ -768,13 +768,13 @@ class Kept:
         self.before = {path.resolve(): self.read(path) for path in repair.files}
         self.images = {name: first_run.image_id(name) for name in repair.images}
         self.running = {Path(home): running(home) for home in repair.setups}
-        self.identity, self.note = self.which(self.place), None
+        self.identity, self.note, self.version = self.which(self.place), None, spt_version.state()["active"]
 
     # The note for the next start, if this one is killed
 
     def __enter__(self):
         """Write down what was there before. The note is locked until this program and all that it started have ended."""
-        told = {"title": self.title, "servers": self.servers, "place": str(self.place), "folder": str(self.folder), "identity": self.identity,
+        told = {"title": self.title, "version": self.version, "servers": self.servers, "place": str(self.place), "folder": str(self.folder), "identity": self.identity,
                 "files": {str(path): None if data is None else base64.b64encode(data).decode("ascii") for path, data in self.before.items()},
                 "images": self.images, "running": {str(home): found for home, found in self.running.items()}}
         folder = unfinished()
@@ -805,6 +805,7 @@ class Kept:
         self.before = {Path(path): None if data is None else base64.b64decode(data) for path, data in told["files"].items()}
         self.images, self.running = told["images"], {Path(home): found for home, found in told["running"].items()}
         self.identity = told["identity"] and tuple(told["identity"])
+        self.version = told.get("version")
         return self
 
     @staticmethod
@@ -926,6 +927,10 @@ def unfinished():
 
 def finish():
     """Put back what a killed repair left half done. Return [(role, text)] about it."""
+    for path in unfinished().glob("*.new"):   # Written by halves, before anything was changed.
+        with contextlib.suppress(OSError):
+            if time.time() - path.stat().st_mtime > 3600:
+                path.unlink()
     said, notes = [], sorted(unfinished().glob("*.json"), reverse=True)   # One that ran within another comes back first.
     if notes and (first_run.docker_problem() or folder_away()):
         return [("warn", "A change to SPT was cut off in the middle. What was there before comes back at the first start of SPT with Docker and SPT's folder there.")]
@@ -941,6 +946,10 @@ def finish():
                 if not path.exists():
                     continue   # It ended just now.
                 kept = Kept.noted(stream.read())
+                if kept.version != spt_version.state()["active"]:
+                    path.unlink()   # An upgrade wrote the settings and named the images since, and these are of the version before.
+                    said.append(("warn", f"\"{kept.title}\" was cut off in the middle before SPT moved to another version. \"Is everything OK?\" finds what is broken."))
+                    continue
                 left = kept.back(killed=True)
                 path.unlink()
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -951,6 +960,13 @@ def finish():
         said.append(("warn" if left else "good", f"\"{kept.title}\" was cut off in the middle. " + (
             "What was there before is back." if not left else "Not all could be put back:\n" + "\n".join(left))))
     return said
+
+
+def settle():
+    """Before another command changes the setup: put back what was cut off, or a later start of SPT would do it over the new one."""
+    for role, text in finish():
+        if "still going on" not in text:   # That is the change that this one is a part of.
+            ui.note(role, text)
 
 
 def repairs(line):

@@ -95,10 +95,10 @@ def build_image(project):
     return found
 
 
-def copied(source, target):
+def copied(source, target, within):
     """Copy a file that a container wrote. It can have put a link there, which would lead out of its folder."""
-    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+    with run_guard.held(source, within) as handle, open(handle, "rb", closefd=False) as stream:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
             raise OSError(f"{source} is no file")
         with open(target, "xb") as new:
             shutil.copyfileobj(stream, new)
@@ -467,7 +467,7 @@ def build(job):
         # Also of a build that failed or was stopped: what it made is there.
         for number, path in enumerate(records.test_logs(source, began) if options.get("command") else (), 1):
             with contextlib.suppress(OSError):
-                copied(path, run.output / f"tests{f'-{number}' if number > 1 else ''}.log")
+                copied(path, run.output / f"tests{f'-{number}' if number > 1 else ''}.log", run_guard.place(source))
         run.data["made"] = records.made_since(source, before)
         run.save()
     if options["in_tree"] and not any(compiled(path) and path.lstat().st_mtime != 1 for path in source.rglob("*") if not path.is_symlink()):
@@ -591,19 +591,19 @@ def scan(job):
 def settings(job, name):
     """The settings of the project as they are now, kept in the run so that it can be done again with them."""
     own = job.project / spt_settings.FILE_NAME
-    was = job.again.folder / "spt.toml" if job.again else own
+    was, within = (job.again.folder / "spt.toml", job.again.folder.resolve()) if job.again else (own, job.project)
     if not was.is_file():
         return None, {}
     if not job.again:
-        was = own.resolve()
-        if not was.is_relative_to((records.checkout(job.project) or job.project).resolve()):
+        was, within = own.resolve(), run_guard.place(records.checkout(job.project) or job.project)
+        if not was.is_relative_to(within):
             raise Problem("BAD_SETTINGS", f"{own} is a link to {was}, outside of the project. Put the file itself there.")
-    with contextlib.suppress(FileExistsError):
-        copied(was, job.run.folder / "spt.toml")
-    job.used(was, own)
     try:
-        return job.run.folder / "spt.toml", tomllib.loads(was.read_text(encoding="utf-8")).get(name, {})
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        with contextlib.suppress(FileExistsError):
+            copied(was, job.run.folder / "spt.toml", within)
+        job.used(was, own)
+        return job.run.folder / "spt.toml", tomllib.loads((job.run.folder / "spt.toml").read_text(encoding="utf-8")).get(name, {})
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise Problem("BAD_SETTINGS", f"{was}: {error}") from None
 
 
@@ -714,7 +714,7 @@ def copy_source(project, target):
                 skipped.add(name)   # A socket or a pipe cannot be copied.
         return skipped
     try:
-        shutil.copytree(project, target, symlinks=True, ignore=left)
+        run_guard.copy_tree(run_guard.place(project), target, run_guard.place(project), left)
         aged(target)
     except BaseException as error:
         removed(target)   # Nothing was built in it, and on a full disk it is what fills it.
@@ -984,7 +984,7 @@ def replay(job):
     cases = run.folder / "cases"
     cases.mkdir()
     for number, path in enumerate(crashes, 1):
-        copied(path, cases / f"{number:04d}-{path.name}"[:200])
+        copied(path, cases / f"{number:04d}-{path.name}"[:200], path.parent.resolve())
     job.used(cases)
     code = job.step("Replaying the crashes", fuzzer, ["replay", "--package", "/workspace/package", "--cases", "/cases", "--settings", "none"], env=[f"JOB_ID={run.id}"], more=["--ulimit", "core=1"], screen=True,
                     mounts=[bind(package, "/workspace/package"), bind(cases, "/cases"), bind(run.output, "/artifacts", write=True)])
@@ -1052,7 +1052,7 @@ def answers_now(address):
         link = http.client.HTTPSConnection(place.hostname, place.port, timeout=5, context=ssl._create_unverified_context()) if place.scheme == "https" else http.client.HTTPConnection(place.hostname, place.port, timeout=5)   # noqa: S323 - its own certificate, on this machine
         with contextlib.closing(link):
             link.request("GET", place.path)
-            return link.getresponse().status < 500
+            return bool(link.getresponse().status)
     except (OSError, http.client.HTTPException):
         return False
 
@@ -1080,7 +1080,7 @@ def live(job):
     if not any((project / name).is_file() for name in ("index.html", *VITE)):
         raise Problem("NO_PAGE", f"{project} has no index.html and no settings for Vite, so there is no page to show.")
     there = next((run for run in reversed(records.every(project)) if is_live(run, project) and address_of(run)), None)
-    if there and not answers_now(address_of(there)):
+    if there and not any(answers_now(address_of(there)) or time.sleep(1) for _ in range(3)):
         job.say(f"{there.name.capitalize()} does not answer any more, so it is ended")
         stop(there, lambda _: None)
     elif there:
@@ -1251,7 +1251,7 @@ def web(job):
     for name, place in (("report", data["report"] and Path(data["report"]).parent), ("screenshots", data["results"])):
         if place:
             # The next run writes over these in the project.
-            shutil.copytree(place, run.output / name, symlinks=True)
+            run_guard.copy_tree(Path(place).resolve(), run.output / name, run_guard.place(project))
     if code:
         failed.append("browser tests")
     run.end(*(("failed", code or 1, f"The {' and the '.join(failed)} failed") if failed else ("finished", 0, None if data["passed"] else "No browser test ran")))

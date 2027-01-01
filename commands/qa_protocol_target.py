@@ -33,7 +33,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -1139,16 +1139,33 @@ def fuzzer_settings(command: str, path: Path, values: dict[str, Any], words: lis
     return section.words(chosen), spt_settings.note_text(path, chosen, [option for option in chosen if option in given])
 
 
+def _own_words(words: list[str], others: list[str]) -> list[str]:
+    """What is left of the words without the others, which are in the same order."""
+    left = list(others)
+    return [word for word in words if not (left and word == left[0] and left.pop(0) is not None)]
+
+
+def _told_here(args: argparse.Namespace, line_words: list[str], added: int) -> Callable[[argparse.ArgumentParser], None]:
+    """Let the fuzzer's parser name this command in what it says about a mistake, and not the words that SPT `added`."""
+    def about(parser: Any) -> None:
+        commands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+        for one, prog in ((parser, command_help.typed()), (commands.choices[args.command], f"{command_help.typed()} {args.command}")):
+            one.image, one.prog, one.calls = False, prog, USE[args.command]["calls"]
+        parser.as_typed = (lambda words: command_help.typed() + " " + shlex.join([*args.own, *(word for word in words[1 + added:] if word != f"--settings={spt_settings.NO_FILE}"),
+                                                    "--", *(without_values(line_words)[0] or ["docker", "run", "our-server:latest"])]))
+    return about
+
+
 def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]) -> int:
     if args.command == "replay":
-        fuzzer_words = _replay_words(args, fuzzer_words)
+        typed, fuzzer_words = len(fuzzer_words), _replay_words(args, fuzzer_words)
         # Only read here: the fuzzer gets these paths as it sees them.
         seen = ["--from-job", str(args.from_job), "--target-container", "/target"]
-        fuzzer = qa_protocol._parse_args(["replay", *seen, *fuzzer_words])
+        fuzzer = qa_protocol._parse_args(["replay", *seen, *fuzzer_words], _told_here(args, line_words, len(seen) + len(fuzzer_words) - typed))
         fuzzer.target_container = None
     else:
         # main() has read the settings. The folder that this process has as its workspace is not the campaign's.
-        fuzzer = qa_protocol._parse_args(["run", *fuzzer_words, f"--settings={spt_settings.NO_FILE}"])
+        fuzzer = qa_protocol._parse_args(["run", *fuzzer_words, f"--settings={spt_settings.NO_FILE}"], _told_here(args, line_words, 0))
     runner = Runner(args, fuzzer, fuzzer_words)
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         if signal.getsignal(number) is not signal.SIG_IGN:  # as nohup and a shell's & set it
@@ -1216,7 +1233,7 @@ def new_folder(args: argparse.Namespace) -> Path:
         names = (f"{first.name}-replay{f'-{number}' * (number > 1)}" for number in itertools.count(1))
         parent = first.parent
     else:
-        parent = own_results(args.workspace or Path.cwd())
+        parent = own_results(Path.cwd())   # Where newest_job() looks, wherever the script is.
         parent.mkdir(parents=True, exist_ok=True)
         names = (f"protocol-{number}" for number in itertools.count(1))
     return next(parent / name for name in names if not os.path.lexists(parent / name) and not os.path.lexists(parent / f"{name}.target"))
@@ -1298,7 +1315,7 @@ def main(argv: list[str] | None = None) -> int:
 
     def _read(argv: Sequence[str] | None) -> argparse.Namespace:
         known, others = parser.parse_known_args(argv)
-        known.rest = with_campaign(known, others)
+        known.own, known.rest = _own_words(list(argv or []), others), with_campaign(known, others)
         return known
 
     args = spt_settings.parse(parser, words, {"run": target_settings}, folder=lambda found: found.workspace, read=_read)

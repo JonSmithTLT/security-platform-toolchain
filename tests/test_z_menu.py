@@ -869,6 +869,33 @@ def test_a_note_stays_until_docker_and_the_folder_are_there(tmp_path, notes, mon
     assert check_up.finish() and path.read_text() == "before"
 
 
+def test_a_change_that_was_done_again_stays(tmp_path, notes, capsys):
+    """Another command does it after the kill. Without settle(), the next start of SPT would undo its good work."""
+    path = tmp_path / "file"
+    path.write_text("before")
+    killed(repair(path), lambda: path.write_text("half"))
+    check_up.settle()
+    assert "is back" in capsys.readouterr().out and path.read_text() == "before"
+    with check_up.Kept(repair(path)):
+        check_up.settle()   # As the setup of the servers does within another change.
+        path.write_text("good")
+    assert not capsys.readouterr().out and check_up.finish() == [] and path.read_text() == "good"
+
+
+@pytest.mark.parametrize("program, calls", [("scripts/first_run.py", "use_folder(args.work)"), ("scripts/replace_ghidra.py", "now = number(USED)"), ("mcp-servers/setup.py", 'in_the_way = free_ports(home, args)')])
+def test_each_command_that_changes_the_setup_puts_back_first(program, calls):
+    text = (Path(check_up.ROOT) / program).read_text(encoding="utf-8")
+    assert 0 < text.find("check_up.settle()") < text.index(calls)
+
+
+def test_a_note_of_the_version_before_an_upgrade_undoes_nothing(tmp_path, notes, monkeypatch):
+    path = tmp_path / "file"
+    path.write_text("before")
+    killed(repair(path), lambda: path.write_text("of the new version"))
+    monkeypatch.setattr(check_up.spt_version, "state", lambda: {"active": "9.0.0"})
+    assert "moved to another version" in check_up.finish()[0][1] and check_up.finish() == [] and path.read_text() == "of the new version"
+
+
 def test_a_damaged_note_does_not_stop_the_menu(notes):
     notes.mkdir(parents=True)
     (notes / "1.json").write_text("{")

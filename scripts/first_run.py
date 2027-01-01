@@ -754,7 +754,7 @@ def choose_folder(question, default, check, skip=True):
             continue
         try:
             return check(answer or str(default))
-        except (OSError, RuntimeError, Problem, server_setup().Failure) as exc:
+        except (OSError, RuntimeError, Problem, spt_version.Problem, server_setup().Failure) as exc:
             say(f"  {exc}")
 
 
@@ -1354,13 +1354,17 @@ def open_job(job):
 def let_agents(states):
     """Offer once more what each client would ask for every job."""
     import allow_agents   # It uses this file.
-    if run_guard.allowed() or not any(states.get(name) for name in ("build", "fuzz", "scan", "ghidra", "web")) or not allow_agents.found_clients():
+    if run_guard.allowed() or recall().get("agents") is False or not any(states.get(name) for name in ("build", "fuzz", "scan", "ghidra", "web")) or not allow_agents.found_clients():
         return
-    if ask("\nLet Claude Code and Codex start SPT's jobs in your projects without a question each time? You see first what that writes. [y/N]: ").lower() in ("y", "yes"):
-        try:
-            allow_agents.on(ask=ask)
-        except (spt_version.Problem, allow_agents.first_run.Problem, OSError) as problem:
-            status("note", str(problem))
+    if ask("\nLet Claude Code and Codex start SPT's jobs in your projects without a question each time? You see first what that writes. [y/N]: ").lower() not in ("y", "yes"):
+        remember(agents=False)   # The menu of `spt` has it for later.
+        return
+    try:
+        allow_agents.on(ask=ask)
+    except Stopped:
+        say("  Nothing was allowed.")   # All that was set up before is done.
+    except (spt_version.Problem, Problem, OSError) as problem:
+        status("note", str(problem))
 
 
 def workspace(states, interactive):
@@ -1384,10 +1388,10 @@ def workspace(states, interactive):
             say("  Enter a number from the list.")
 
 
-def remember(pack):
-    """Keep the pack for the next visit."""
+def remember(pack=None, **more):
+    """Keep the pack, and what a person said, for the next visit."""
     before = recall()
-    saved = {**before, **({"pack": str(pack)} if pack else {})}
+    saved = {**before, **({"pack": str(pack)} if pack else {}), **more}
     if saved != before:
         spt_version.write(SAVED, json.dumps(saved) + "\n")
 
@@ -1474,6 +1478,8 @@ def main(argv=None):
         if not args.build and (found or not pack) and use_nearby(args, options, found):
             # The pack of an earlier visit does not count either.
             pack, args.build = None, True
+        import check_up   # It uses this file.
+        check_up.settle()
         if args.work:
             use_folder(args.work)
         elif why := spt_folder.newer(FOLDER):
@@ -1520,4 +1526,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    sys.modules["first_run"] = sys.modules[__name__]   # The files that it uses import it too, and there has to be only one.
     sys.exit(main())

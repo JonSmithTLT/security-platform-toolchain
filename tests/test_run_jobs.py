@@ -1,5 +1,6 @@
 """`spt run` with a stand-in for Docker: what it starts, what it refuses and what it says. tests/containers/qualify_runs.py does the jobs for real."""
 
+import http.server
 import json
 import os
 import re
@@ -7,8 +8,10 @@ import subprocess
 import sys
 import tarfile
 import textwrap
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import answers
 import jsonschema
@@ -916,3 +919,37 @@ def test_a_bug_that_a_campaign_finds_again_is_not_told_as_new(place, campaigns):
     said = [run.of_fuzz(run.records.read(Path(data["folder"]))) for data in (first, again, last)]
     assert [text for _, text in said] == ["1 bug: out-of-bounds in reader.c:2", "nothing new since fuzz 1", "1 bug: out-of-bounds in other.c:2"]
     assert all(len(counts["bugs"]) == 1 for counts, _ in said)
+
+
+def test_the_help_word_of_a_build_command_is_its_own(place):
+    (place.app / "build.sh").write_text("true\n")
+    place.acts()
+    place.ask("build")
+    before = len(place.calls())
+    about = place.ask("again", "build", "1", "--", "ls", "-h")["data"]
+    assert len(place.calls()) == before + 1 and about["record"]["options"]["command"] == "ls -h"
+    assert run.works("build", ["--", "ls", "-h"]) and not run.works("build", ["--nothing", "--", "ls", "-h"])
+
+
+def test_a_live_page_that_still_starts_is_not_closed(monkeypatch):
+    page = SimpleNamespace(name="web 1", kind="web", problem=None, data={"options": {"live": True}, "ended": None, "project": "p", "steps": []})
+    for state, said in (("running", "the live page is starting"), ("killed", "the live page is closed")):
+        monkeypatch.setattr(run_record, "state", lambda _, state=state: state)
+        assert run.of_web(page) == ({}, said)
+
+
+def test_a_page_with_a_fault_of_its_own_still_answers():
+    """Vite says 500 for a file with a mistake in it, and then the page must not be ended."""
+    class Fault(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_error(500)
+
+        def log_message(self, *_):
+            pass
+    server = http.server.HTTPServer(("127.0.0.1", 0), Fault)
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    try:
+        assert run_jobs.answers_now(f"http://127.0.0.1:{server.server_port}/")
+    finally:
+        server.server_close()
+    assert not run_jobs.answers_now(f"http://127.0.0.1:{server.server_port}/")

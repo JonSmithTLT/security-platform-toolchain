@@ -1306,8 +1306,12 @@ def test_the_campaign_needs_no_folder_and_a_replay_no_job(tmp_path, monkeypatch)
     for words, workspace in ((["--campaign", "/opt/spt/examples/x.py"], None), (["--campaign", "no.py"], None), (["--campaign"], None), (["--campaign", "scripts/campaign.py"], other)):
         assert seen(*words, workspace=workspace) == (words, workspace)
 
-    jobs = tmp_path / "jobs"
-    monkeypatch.setattr(qpt, "own_results", lambda folder: jobs)
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import run_record
+    monkeypatch.setattr(run_record, "results", lambda: tmp_path / "results")
+    jobs = tmp_path / "results/here"
+    # A campaign puts its job where a replay from the same folder looks, wherever its script is.
+    assert qpt.new_folder(argparse.Namespace(command="run", workspace=other)) == jobs / "protocol-1"
     for name, findings in (("protocol-2", 1), ("protocol-10", 2), ("protocol-11", 0), ("protocol-2-replay", 5)):
         (jobs / name).mkdir(parents=True)
         (jobs / name / "job-report.json").write_text(json.dumps({"schema": "spt.answer/1", "data_schema": "spt.protocol-fuzzing/1", "status": "ok", "gaps": [], "next": None, "error": None, "data": {

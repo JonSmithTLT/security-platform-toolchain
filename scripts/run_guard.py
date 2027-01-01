@@ -11,6 +11,7 @@ scripts/allow_agents.py asks the person and writes NOTE, the one place that says
 """
 
 import contextlib
+import errno
 import json
 import os
 import pwd
@@ -36,7 +37,65 @@ PLAIN = re.compile(r"\s*(?:$|[#;]|\[(?:core|user|advice|(?:remote|branch|submodu
 # Runs as the first program in a container: the numbers of each mounted file have to be those that were looked at.
 SEAL = ('n=$1; shift; while [ "$n" -gt 0 ]; do if [ "$(stat -c %d:%i -- "$1")" != "$2" ]; then echo "SPT: $1 is not what it was a moment ago, so nothing was started" >&2; exit 126; fi; '
         'shift 2; n=$((n - 1)); done; exec "$@"')
+TRIES = 20   # How often a project is looked through that somebody changes meanwhile.
 guard = None
+
+
+@contextlib.contextmanager
+def held(path, within, flags=os.O_RDONLY):
+    """Open a file or folder of a project, and keep it. Somebody can put a link there or on the way to it at any moment, so what was opened has to lie in `within`, which is a path without links as place() gives it."""
+    handle = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not Path(os.readlink(f"/proc/self/fd/{handle}")).is_relative_to(within):
+            raise OSError(errno.ELOOP, f"this leads out of {within}", str(path))
+        yield handle
+    finally:
+        os.close(handle)
+
+
+def place(folder):
+    """Where a folder really is. An agent's project was looked at before the job began, and nobody follows a link that took its place since."""
+    folder = Path(folder)
+    return folder if strict() and (folder.is_relative_to(guard.project_folder) or guard.project_folder.is_relative_to(folder)) else folder.resolve()
+
+
+def copy_tree(source, target, within, left=lambda place, names: ()):
+    """Copy a folder as shutil.copytree does, with links as links. That one takes what was a folder a moment ago for one, and would follow a link that took its place."""
+    wrong = []
+
+    def one(handle, name, place, to):
+        about = os.stat(name, dir_fd=handle, follow_symlinks=False)
+        if stat.S_ISLNK(about.st_mode):
+            os.symlink(os.readlink(name, dir_fd=handle), to)
+            os.utime(to, ns=(about.st_atime_ns, about.st_mtime_ns), follow_symlinks=False)
+            return
+        inner = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=handle)
+        try:
+            kind = os.fstat(inner).st_mode
+            if stat.S_ISDIR(kind):
+                folder(inner, place, to)
+            elif stat.S_ISREG(kind):
+                with open(inner, "rb", closefd=False) as stream, open(to, "xb") as new:
+                    shutil.copyfileobj(stream, new, 1 << 20)
+                shutil.copystat(f"/proc/self/fd/{inner}", to)
+            else:
+                raise OSError(errno.EINVAL, "this is no file", str(place))
+        finally:
+            os.close(inner)
+
+    def folder(handle, place, to):
+        os.mkdir(to, 0o700)
+        names = os.listdir(handle)
+        for name in sorted(set(names) - set(left(str(place), names))):
+            try:
+                one(handle, name, place / name, to / name)
+            except OSError as error:
+                wrong.append((str(place / name), str(to / name), str(error)))
+        shutil.copystat(f"/proc/self/fd/{handle}", to)
+    with held(source, within, os.O_RDONLY | os.O_DIRECTORY) as handle:
+        folder(handle, Path(source), Path(target))
+    if wrong:
+        raise shutil.Error(wrong)
 
 
 def home():
@@ -271,14 +330,25 @@ def protected(project):
 
 
 def set_aside(project, before, folder):
-    """Move what a job brought that would start a program here into the folder of the run. Gives back what it was."""
-    moved, project, shut = [], Path(project), []
+    """Move what a job brought that would start a program here into the folder of the run. Gives back what it was. Somebody can change
+    the project in between, so each step holds the folder that it works in, and is done once more if that was another one."""
+    moved, project = [], Path(project)
+    for _ in range(TRIES):
+        if not aside(project, before, folder, moved):
+            break
+    return moved
+
+
+def aside(project, before, folder, moved):
+    """One look at the whole project for set_aside(). Gives back whether something changed on the way."""
+    shut, changed = [], False
     starters(project, lambda error: shut.append(error.filename))
     while shut:   # A job can have closed a folder, so that nobody looks into it.
         place = shut.pop()
-        if stat.S_ISDIR(os.lstat(place).st_mode) and not os.access(place, os.R_OK | os.X_OK):
-            os.chmod(place, 0o700)
-            starters(place, lambda error: shut.append(error.filename))
+        with contextlib.suppress(OSError), held(place, project, os.O_PATH | os.O_DIRECTORY) as handle:
+            if not os.access(f"/proc/self/fd/{handle}", os.R_OK | os.X_OK):
+                os.chmod(f"/proc/self/fd/{handle}", 0o700)
+                starters(place, lambda error: shut.append(error.filename))
     for name, now in sorted(starters(project).items()):
         known = before.get(name) == now
         is_git = Path(name).name == ".git" or Path(name).name not in STARTERS
@@ -286,12 +356,32 @@ def set_aside(project, before, folder):
             continue
         place = Path(folder) / "set-aside"
         place.mkdir(exist_ok=True)
-        shutil.move(project / name, place / f"{len(os.listdir(place)) + 1}-{Path(name).name.lstrip('.')}")
-        moved.append(name)
+        try:
+            with held((project / name).parent, project, os.O_PATH | os.O_DIRECTORY) as handle:
+                move(f"/proc/self/fd/{handle}", Path(name).name, place / f"{len(os.listdir(place)) + 1}-{Path(name).name.lstrip('.')}")
+            moved.append(name)
+        except OSError:
+            changed = True
     for name, was in before.items():
-        if isinstance(was, str) and not os.path.lexists(project / name) and (project / name).parent.is_dir():
-            os.symlink(was, project / name)   # A link of yours that the job took away.
-    return moved
+        if isinstance(was, str) and not os.path.lexists(project / name):
+            with contextlib.suppress(OSError), held((project / name).parent, project, os.O_PATH | os.O_DIRECTORY) as handle:
+                os.symlink(was, f"/proc/self/fd/{handle}/{Path(name).name}")   # A link of yours that the job took away.
+    return changed
+
+
+def move(parent, name, target):
+    try:
+        os.rename(f"{parent}/{name}", target)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        if not os.path.islink(f"{parent}/{name}") and os.path.isdir(f"{parent}/{name}"):
+            real = os.path.realpath(parent)
+            copy_tree(f"{real}/{name}", target, real)
+            shutil.rmtree(f"{parent}/{name}")
+        else:
+            shutil.copy2(f"{parent}/{name}", target, follow_symlinks=False)
+            os.unlink(f"{parent}/{name}")
 
 
 @contextlib.contextmanager

@@ -91,10 +91,10 @@ def test_each_command_says_what_it_is_for_how_to_call_it_and_what_comes_next():
         lacks += [f"text for {option['name']}" for option in about["options"] if not option["help"]]
         for option in about["options"]:
             if option["default"] is not None and option["takes"]:
-                text = option["help"].replace("%(default)s", option["default"])
-                # The parser adds the default itself if the text has none. A text that has one names the right one.
-                if "default" in text.lower() and not re.search(r"default", about["help"], re.I):
-                    lacks.append(f"default of {option['name']}")
+                # The parser adds the default itself if the text has none. A text that has one as a number names the right one.
+                named = re.search(r"\(default:? (\d+)([smhd]?)[),.; ]", option["help"])
+                if named and option["default"].replace(".", "", 1).isdigit() and float(named[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[named[2]] != float(option["default"]):
+                    lacks.append(f"default of {option['name']}: {named[0]} and not {option['default']}")
             if option["name"].startswith("-") and option["name"] not in about["help"]:
                 lacks.append(f"{option['name']} in the help")
         text = about["help"]
@@ -176,6 +176,7 @@ WRONG = [
     ("commands/qa_native.py", "fuzz --package fuzz-package --seeds seeds", "--seeds", "the image's name, then: fuzz --package fuzz-package --corpus seeds"),
     ("commands/qa_native.py", "fuzz --package fuzz-package --cores many", "many", None),
     ("commands/qa_protocol.py", "run --campain campaign.py --target-script server.py", "--campain", "the image's name, then: run --campaign campaign.py --target-script server.py"),
+    ("commands/qa_protocol_target.py", "run --campaing campaign.py --port 9 --state-dir s -- docker run x", "--campaing", "python3.12 FILE run --state-dir s --campaign campaign.py --port 9 -- docker run x"),
     ("commands/native_ci.py", "debug --expct-tests 1", "--expct-tests", "the image's name, then: debug --expect-tests 1"),
     ("commands.ghidra_reader", "exprt-verbose /sample/rev --output /artifacts/rev", "exprt-verbose", "the image's name, then: export-verbose /sample/rev --output /artifacts/rev"),
     ("commands.ghidra_reader", "export-verbose /sample/rev --output /artifacts/rev --jobs-number 2", "--jobs-number", None),

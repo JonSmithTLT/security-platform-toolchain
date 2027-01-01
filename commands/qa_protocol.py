@@ -1464,8 +1464,9 @@ def _workspace(args: argparse.Namespace) -> Path:
     return args.workspace if args.workspace is not None else Path(os.environ.get("WORKSPACE", "/workspace"))
 
 
-def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+def _parse_args(argv: list[str] | None = None, about: Callable[[argparse.ArgumentParser], None] = lambda parser: None) -> argparse.Namespace:
     parser, sections = parser_and_settings()
+    about(parser)
     args = spt_settings.parse(parser, argv, {"run": sections["run"]}, folder=_workspace)
     args.job_id = job_folder.job_id()
     return args

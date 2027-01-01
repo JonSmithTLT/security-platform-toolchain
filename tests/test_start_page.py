@@ -1,5 +1,6 @@
 """What `spt` says to somebody without a terminal: a script or an agent that knows nothing else of SPT."""
 
+import base64
 import http.server
 import json
 import os
@@ -124,11 +125,15 @@ def test_a_server_that_stopped_is_named(spt, tmp_path):
 
 def test_a_change_that_was_cut_off_is_put_back(spt, tmp_path):
     """The menu does it for a person. A script has to get a whole SPT too."""
-    notes = tmp_path / ".config/spt/unfinished"
+    notes, changed = tmp_path / ".config/spt/unfinished", tmp_path / "changed"
     notes.mkdir(parents=True)
-    (notes / "broken.json").write_text("{")
+    changed.write_text("half")
+    (notes / "1.json").write_text(json.dumps({"title": "Stop those", "version": None, "servers": False, "place": str(tmp_path / ".config/spt-mcp"), "folder": str(tmp_path), "identity": None,
+                                              "files": {str(changed): base64.b64encode(b"before").decode()}, "images": {}, "running": {}}))
     said = data(spt("--json"))
-    assert said["data"]["put_back"] or [gap["code"] for gap in said["gaps"]] == ["CHANGE_CUT_OFF"]
+    assert said["data"]["put_back"] == ['"Stop those" was cut off in the middle. What was there before is back.'] and changed.read_text() == "before"
+    (notes / "2.json").write_text("{")
+    assert "CHANGE_CUT_OFF" in [gap["code"] for gap in data(spt("--json"))["gaps"]] and data(spt("--json"))["data"]["put_back"] == []
 
 
 @pytest.mark.parametrize("words, right", [

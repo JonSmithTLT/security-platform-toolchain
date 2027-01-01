@@ -1005,6 +1005,9 @@ def main(argv=None):
                 raise Failure("Docker is not installed, or not on your PATH. --clients-only repairs the clients without it.")
             if why := spt_folder.newer(spt_folder.current()):
                 raise Failure(why)
+            sys.path.append(str(Path(__file__).resolve().parents[1] / "scripts"))
+            import check_up  # It uses this file.
+            check_up.settle()
             folder_of(home, args, "projects")
             in_the_way = free_ports(home, args)
             kept(home, args)   # A wrong value is refused before anyone types a password.

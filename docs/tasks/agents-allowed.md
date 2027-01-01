@@ -79,5 +79,7 @@ If nobody changed the settings since, they are to the letter what they were. Oth
 - It holds for `spt run` only. What else your agent may do is up to its own settings.
 - If SPT's own folder is in the folder of your projects, an agent that you start in SPT's folder or above it can change SPT, and
   with it this guard. The question says so.
-- An agent can read what its client lets it read. SPT keeps jobs from writing outside, and from mounting what is outside.
+- An agent can read what its client lets it read. SPT keeps jobs from writing outside, and from copying or mounting what is outside.
+- A hard link is the file itself, so a job can read and change a file that has a second name in the project. The sandboxes of
+  Claude Code and Codex don't let an agent make one to a file outside. Without a sandbox, they ask before `ln`.
 - Tried with Claude Code 2.1.358, with and without its sandbox, and Codex 0.180.0 on Linux. Not tried with Podman, or on a machine that enforces SELinux.

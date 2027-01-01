@@ -116,3 +116,34 @@ def test_only_a_person_in_a_terminal_can_allow_it(tmp_path):
     assert done.returncode == 1 and "Only a person" in done.stderr
     done = subprocess.run([*line, "--json"], env=env, capture_output=True, text=True)
     assert answers.check(json.loads(done.stdout))["data"]["clients"] == {}
+
+
+def test_it_asks_again_after_a_folder_that_is_not_there(home, monkeypatch, capsys):
+    typed = iter([str(home / "nowhere"), str(home), str(home / "code"), "y"])
+    monkeypatch.setattr(allow.first_run, "ask", lambda question: next(typed))
+    assert allow.on(ask=allow.first_run.ask) and guard.allowed()["folder"] == str(home / "code")
+    said = capsys.readouterr().out
+    assert f"There is no folder {home / 'nowhere'}." in said and "your own settings and keys" in said
+
+
+@pytest.mark.parametrize("answers", [["n"], ["y", "q"]])
+def test_the_setup_ends_well_without_it_and_asks_only_once(home, monkeypatch, answers):
+    """Everything that a person wanted is done before this question."""
+    setup, typed = allow.first_run, iter(answers)
+
+    def ask(question):
+        if (word := next(typed)) == "q":
+            raise setup.Stopped
+        return word
+    monkeypatch.setattr(setup, "ask", ask)
+    monkeypatch.setattr(setup, "SAVED", home / "saved.json")
+    setup.let_agents({"build": True})
+    assert not guard.note().exists() and setup.recall().get("agents") is (None if len(answers) > 1 else False)
+    if len(answers) == 1:
+        setup.let_agents({"build": True})   # The next setup asks nothing, or next() would stop here.
+
+
+def test_the_setup_is_one_module_for_all_that_it_uses():
+    """It starts as a program. With a second copy of it, nobody caught what that one raised."""
+    text = (Path(allow.__file__).parent / "first_run.py").read_text(encoding="utf-8")
+    assert text.index('sys.modules["first_run"] = sys.modules[__name__]') < text.index("sys.exit(main())")

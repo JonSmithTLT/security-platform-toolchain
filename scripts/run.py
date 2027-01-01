@@ -283,8 +283,8 @@ def of_replay(run):
 def of_web(run):
     """The unit tests, and the browser tests by their outcome. A test that failed first and then passed is flaky."""
     if run.data["options"].get("live"):
-        address = jobs.address_of(run) if jobs.is_live(run, run.data["project"]) else None
-        return ({"address": address, "stop": f"spt run stop {run.name} --project {shlex.quote(run.data['project'])}"}, f"live at {address}") if address else ({}, "the live page is closed")
+        address = jobs.address_of(run) if (there := jobs.is_live(run, run.data["project"])) else None
+        return ({"address": address, "stop": f"spt run stop {run.name} --project {shlex.quote(run.data['project'])}"}, f"live at {address}") if address else ({}, "the live page is starting" if there else "the live page is closed")
     counts, said = {}, []
     with contextlib.suppress(FileNotFoundError):
         units = ElementTree.fromstring(jobs.text_of(run.output / "tests.xml"))
@@ -635,17 +635,18 @@ def which(args):
 
 def again(argv):
     words, rest = split(argv)
-    as_json = "--json" in rest
+    before = rest[:rest.index("--")] if "--" in rest else rest   # After it comes a build command, whose -h is its own.
+    as_json, asks = "--json" in before, bool({"-h", "--help"} & set(before))
     where = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     where.add_argument("--project", type=folder)
-    known = where.parse_known_args(rest[:rest.index("--")] if "--" in rest else rest)[0]
-    if not words or {"-h", "--help"} & set(rest) and not (words[0] in OPTIONS and len(words) == 2):
+    known = where.parse_known_args(before)[0]
+    if not words or asks and not (words[0] in OPTIONS and len(words) == 2):
         print("usage: spt run again RUN [OPTIONS]\n\nDo a run again with the same image, options and inputs, such as: spt run again build 3\n"
               "Options of its job change one thing, such as: spt run again build 3 --compiler gcc16\n--new-image takes SPT's image of today.")
-        return 0 if {"-h", "--help"} & set(rest) else 2
+        return 0 if asks else 2
 
-    if {"-h", "--help"} & set(rest):
-        parser(words[0], rest, changes=True).parse_args(["--help"])
+    if asks:
+        parser(words[0], before, changes=True).parse_args(["--help"])
 
     def work():
         run = records.find(words, project_of(known))
@@ -676,7 +677,7 @@ def works(name, rest):
         try:
             made.parse_args(rest[:rest.index("--")] if "--" in rest else rest)
         except SystemExit:
-            return bool({"-h", "--help"} & set(rest))
+            return bool({"-h", "--help"} & set(rest[:rest.index("--")] if "--" in rest else rest))
     return True
 
 

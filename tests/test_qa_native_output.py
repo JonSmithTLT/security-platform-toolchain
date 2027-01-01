@@ -497,6 +497,7 @@ def test_the_heartbeat_file_holds_the_last_state_while_the_job_runs(tmp_path, jo
     (["replay", "--target", "app", "--cases", "cases"], "completed", None),
     (["replay", "--target", "missing", "--cases", "cases"], "error", "TARGET_MISSING"),
     (["fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", "missing", "--allow-default-seed"], "error", "TARGET_MISSING"),
+    (["fuzz", "--cores", "1", "--target", "missing", "--allow-default-seed"], "error", "TARGET_MISSING"),
 ])
 def test_every_job_ends_its_heartbeat_file(tmp_path, job, words, state, code):  # noqa: F811
     _cases(tmp_path, "fuzz/HOF")

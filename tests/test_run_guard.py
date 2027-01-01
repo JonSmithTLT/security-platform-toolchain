@@ -210,3 +210,78 @@ def test_an_agent_with_a_terminal_is_no_person(monkeypatch, name):
     monkeypatch.setattr(run_guard, "above", lambda process: [])
     monkeypatch.setenv(name, "1")
     assert not run_guard.person()
+
+
+def test_a_folder_that_becomes_a_link_is_not_followed_when_the_project_is_copied(place, tmp_path):
+    """shutil.copytree lists a folder first, and goes into what is there by then."""
+    (tmp_path / "secret").mkdir()
+    (tmp_path / "secret/key").write_text("planted")
+    (place.app / "sub").mkdir()
+    (place.app / "sub/own").write_text("own")
+    (place.app / "sub").chmod(0o750)
+    os.utime(place.app / "build.sh", ns=(5, 7))
+    (place.app / "way").symlink_to("sub/own")
+
+    def swaps(folder, names):
+        if folder == str(place.app) and (place.app / "sub").is_dir() and not (place.app / "was").exists():
+            (place.app / "sub").rename(place.app / "was")
+            (place.app / "sub").symlink_to(tmp_path / "secret")
+        return ()
+    guard.copy_tree(place.app, tmp_path / "plain", place.app)
+    assert (tmp_path / "plain/sub/own").read_text() == "own" and (tmp_path / "plain/sub").stat().st_mode & 0o777 == 0o750
+    assert (tmp_path / "plain/build.sh").stat().st_mtime_ns == 7 and os.readlink(tmp_path / "plain/way") == "sub/own"
+    guard.copy_tree(place.app, tmp_path / "copy", place.app, swaps)
+    assert (tmp_path / "copy/sub").is_symlink() and not any("planted" in path.read_text() for path in (tmp_path / "copy").rglob("*") if path.is_file() and not path.is_symlink())
+    # And if the whole project is another folder by now.
+    guard.job("build", place.app, {})
+    place.app.rename(place.folder / "was")
+    (place.app).symlink_to(tmp_path / "secret")
+    with pytest.raises(OSError, match="Not a directory|leads out of"):
+        guard.copy_tree(guard.place(place.app), tmp_path / "third", guard.place(place.app))
+    with pytest.raises(OSError, match="leads out of"):
+        jobs.copied(place.app / "key", tmp_path / "file", guard.place(place.app))
+    assert not (tmp_path / "third").exists() and not (tmp_path / "file").exists()
+
+
+def test_a_file_on_the_way_through_a_link_is_not_copied(place, tmp_path):
+    (tmp_path / "secret").mkdir()
+    (tmp_path / "secret/key").write_text("planted")
+    (place.app / "sub").symlink_to(tmp_path / "secret")
+    with pytest.raises(OSError, match="leads out of"):
+        jobs.copied(place.app / "sub/key", tmp_path / "copy", place.app)
+    assert not (tmp_path / "copy").exists()
+    jobs.copied(place.app / "build.sh", tmp_path / "copy", place.app)
+    assert (tmp_path / "copy").read_text() == "true\n"
+
+
+def test_nothing_of_another_folder_is_moved_aside(place, tmp_path, monkeypatch):
+    """The folder is exchanged between the look at the project and the move."""
+    other = tmp_path / "other"
+    (other / ".claude").mkdir(parents=True)
+    (place.app / "sub/.claude").mkdir(parents=True)
+    look, times = guard.starters, []
+
+    def swapped(project, closed=lambda error: None):
+        found = look(project, closed)
+        times.append(1)
+        if len(times) == 2:
+            (place.app / "sub").rename(place.app / "was")
+            (place.app / "sub").symlink_to(other)
+        return found
+    monkeypatch.setattr(guard, "starters", swapped)
+    (tmp_path / "run").mkdir()
+    assert guard.set_aside(place.app, {}, tmp_path / "run") == ["was/.claude"]
+    assert (other / ".claude").is_dir() and not (place.app / "was/.claude").exists()
+
+
+def test_what_lies_on_another_disk_than_the_results_is_moved_too(place, tmp_path, monkeypatch):
+    (place.app / ".claude").mkdir()
+    (place.app / ".claude/x").write_text("planted")
+    (place.app / ".envrc").write_text("planted")
+    (tmp_path / "run").mkdir()
+
+    def other_disk(*_):
+        raise OSError(guard.errno.EXDEV, "another disk")
+    monkeypatch.setattr(guard.os, "rename", other_disk)
+    assert sorted(guard.set_aside(place.app, {}, tmp_path / "run")) == [".claude", ".envrc"]
+    assert sum(path.is_file() for path in (tmp_path / "run").rglob("*")) == 2 and not (place.app / ".claude").exists() and not (place.app / ".envrc").exists()

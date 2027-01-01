@@ -343,9 +343,6 @@ _ACCESS = re.compile(r"\b(READ|WRITE|[Rr]ead|[Ww]rite) of size (\d{1,12})\b")
 
 def log_facts(path: str, finding: dict[str, Any]) -> dict[str, Any]:
     """What the log of the crash says beyond the finding: the whole stack, and how many bytes were read or written at once."""
-    commands_dir = str(Path(__file__).resolve().parent)
-    if commands_dir not in sys.path:
-        sys.path.insert(0, commands_dir)
     import crash_report
 
     try:
@@ -613,9 +610,6 @@ def _crash_stack(finding: dict[str, Any], frames: list[str] | None) -> list[dict
     funcs = [_norm(func) for func in _primary_funcs(finding)]
     if not funcs or not frames:
         return []
-    commands_dir = str(Path(__file__).resolve().parent)     # not on the path under `python -I`
-    if commands_dir not in sys.path:
-        sys.path.insert(0, commands_dir)
     import crash_report
 
     stack: list[dict[str, Any]] = []
@@ -1530,13 +1524,8 @@ def apply_project_rules(record: dict[str, Any], path: str, *, frames: list[str] 
     build is one finding, and a rule that does not match this finding is not unused. A caller that processes a
     whole run calls finding_rules.unused_gaps once, over every finding, instead.
 
-    finding_rules is imported here, not at module load, so build/render/answer stay pure standard library
-    and run under `python -I` (which drops the script's directory from sys.path); the directory is restored
-    only when a project actually passes --rules."""
-    commands_dir = str(Path(__file__).resolve().parent)
-    if commands_dir not in sys.path:
-        sys.path.insert(0, commands_dir)
-    import finding_rules  # noqa: E402  (sibling module; needs the line above under `python -I`)
+    finding_rules is imported here, because only a project that passes --rules needs it."""
+    import finding_rules
     if not Path(path).exists():
         record["not_known"].append({
             "code": "RULES_FILE_MISSING",
