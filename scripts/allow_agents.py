@@ -137,12 +137,15 @@ def on(folder=None, ask=first_run.ask):
         raise Problem("Neither Claude Code nor Codex is on this machine.")
     proposed = folder or before["folder"] or first_run.server_settings().get("SPT_PROJECTS")
     folder = good_folder(folder) if folder else Path(first_run.choose_folder("Which folder has the projects that agents may work on?", proposed, good_folder, skip=False))
-    new, kept = {}, dict(before["clients"])
+    new, kept, left = {}, dict(before["clients"]), {}
     for name, file in here.items():
         text = read(file)
-        # What was there before the first time stays the one to go back to.
-        was = kept[name]["before"] if name in kept and kept[name]["file"] == str(file) and without_line(name, file, text, kept[name]["before"]) == kept[name]["before"] else \
-            without_line(name, file, text, None) if name == "codex" else text
+        if name in kept and kept[name]["file"] != str(file):
+            # A client has one line, where it looks now. In a file that the note no longer names, --off would leave it, without the guard.
+            old = Path(kept[name]["file"])
+            left[name] = old, without_line(name, old, read(old), kept.pop(name)["before"])
+        # What was there without the line stays the one to go back to, also if somebody changed the rest since.
+        was = without_line(name, file, text, kept[name]["before"] if name in kept else None) if name in kept or name == "codex" else text
         new[name] = (file, with_line(name, file, text))
         kept[name] = {"file": str(file), "before": was}
     ui.heading("JOBS FROM AGENTS")
@@ -156,15 +159,23 @@ def on(folder=None, ask=first_run.ask):
         say(f"  {clients.TITLES[name]}   {file}")
         for line in ([f'permissions.allow: "{RULE}"', f'sandbox.excludedCommands: "{OUTSIDE}"   because Docker does not work in its sandbox'] if name == "claude" else RULES.splitlines()[1:]):
             say(f"      {line}")
+        if name in left:
+            say(f"      Here it goes away, because {clients.TITLES[name]} reads another file now: {left[name][0]}")
     if ROOT.is_relative_to(folder):
         say()
         ui.note("warn", f"SPT itself is in that folder: {ROOT}. An agent that you start there, or in a folder above it, can change SPT, and with it this guard.")
+    if (pack := run_guard.pack()) and pack.is_relative_to(folder):
+        say()
+        ui.note("warn", f"Your SPT pack is in that folder: {pack}. So a job of an agent never loads an image from it.")
     say()
     if ask("Write this? [y/N]: ").lower() not in ("y", "yes"):
         say("  Nothing was changed.")
         return False
     docker = {name: value for name, value in os.environ.items() if run_guard.OF_DOCKER.fullmatch(name)}
     # First what guards, and then what lets them in.
+    for file, text in left.values():
+        if read(file) != text:
+            put(file, text)
     run_guard.write({**before, "folder": str(folder), "docker": docker, "clients": kept}, spt_version)
     for file, text in new.values():
         put(file, text)
@@ -187,6 +198,18 @@ def off():
     return True
 
 
+def taken_back():
+    """Take it back, and say what is true after that."""
+    about = (run_guard.allowed() or {"clients": {}})["clients"].get("claude")
+    if not off():
+        ui.note("good", "Nothing was allowed, so nothing was changed.")
+    elif about and RULE in settings(about["file"], read(Path(about["file"]))).get("permissions", {}).get("allow", []):
+        ui.note("warn", f'{about["file"]} had "{RULE}" before SPT wrote there, so it has it still. Agents can start `spt run` without a question, and nothing looks at what they start any more. '
+                "To change that, take the line out of permissions.allow.")
+    else:
+        ui.note("good", "Agents have to ask you again, from their next session on.")
+
+
 def say(text=""):
     print(text, flush=True)
 
@@ -205,11 +228,11 @@ def main(argv=None):
             print(json.dumps(answer.found(FORM, state())))
             return 0
         if args.off:
-            was = off()
             if args.json:
+                off()
                 print(json.dumps(answer.found(FORM, state())))
             else:
-                ui.note("good", "Agents have to ask you again, from their next session on." if was else "Nothing was allowed, so nothing was changed.")
+                taken_back()
             return 0
         if not run_guard.person() or not sys.stdout.isatty():
             raise Problem("Only a person can allow this, in a terminal: spt allow-agents")

@@ -75,6 +75,11 @@
                 "failed": {
                   "type": "integer"
                 },
+                "skipped": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The tests that did not run. They are not in tests."
+                },
                 "secrets": {
                   "type": "integer"
                 },
@@ -130,7 +135,8 @@
                   "additionalProperties": false,
                   "required": [
                     "tests",
-                    "failed"
+                    "failed",
+                    "skipped"
                   ],
                   "properties": {
                     "tests": {
@@ -141,6 +147,11 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "skipped": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "The tests that did not run. They are not in tests."
                     }
                   }
                 },

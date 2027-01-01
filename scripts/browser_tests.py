@@ -19,8 +19,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands")]
+sys.path[:0] = [str(ROOT / part) for part in ("common", "commands", "scripts")]
 import answer  # noqa: E402
+import spt_version  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
 SCHEMA = "spt.browser-tests/1"
@@ -70,7 +71,8 @@ def is_project(folder):
 
 def read(path):
     try:
-        found = json.loads(path.read_text(encoding="utf-8"))
+        with spt_version.opened(path) as stream:   # A container can put a pipe there, and that would never answer.
+            found = json.loads(stream.read().decode("utf-8"))
     except (FileNotFoundError, NotADirectoryError):
         return {}
     except (OSError, ValueError) as error:
@@ -271,7 +273,9 @@ def not_compared(folder, package):
 def asked_for(folder, package, doubted):
     """What package.json asks for and node_modules lacks, in the form of `install`, or None if npm can't say it.
     npm decides what fits a range. It knows a tag, a file or a Git address only by its own record, which a copied folder has no more, so what it says of an address goes into `doubted`, as from `not_compared`."""
-    line = container(folder, NODE, ["npm", "ls", "--json", "--depth=0", "--include=dev"], "--network", "none")
+    # It only reads, so it gets the project without the right to write.
+    line = [f"{word},readonly" if word.startswith("type=bind,") else word
+            for word in container(folder, NODE, ["npm", "ls", "--json", "--depth=0", "--include=dev"], "--network", "none", "--cap-drop=ALL", "--security-opt=no-new-privileges")]
     done = subprocess.run(sealed(line, line.index(NODE)), capture_output=True, text=True)
     started(done.returncode, done.stderr)
     other = []
@@ -464,6 +468,10 @@ def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked:
         code = step("Testing in the browsers", folder, BROWSER, ["playwright", "test", "--config", Path(ours.name).name, *with_count(more, str(count))],
                     *(network(address) if address else ["--network", "none"]), "--shm-size", MEMORY, "-e", "PLAYWRIGHT_HTML_OPEN=never", *mount(notes), *(mount(kept) if kept else []))
         wrote, tests = read(places), read(counts)
+        # The code of the project could write there too.
+        if wrote and not (isinstance(wrote.get("html"), str) and isinstance(wrote.get("results", []), list) and all(isinstance(one, str) for one in wrote.get("results", []))) or \
+                tests and not all(isinstance(tests.get(name), int) for name in ("ran", "skipped")):
+            raise Problem("UNREADABLE", "What the browser tests wrote about themselves is not in the form that SPT knows. Something in the project changed it.")
     if code == 3:
         raise Problem("OTHER_PLAYWRIGHT", "The Playwright of the project doesn't fit the browsers. The lines above say what to run.")
     if code == 0 and not tests:

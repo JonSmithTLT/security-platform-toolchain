@@ -204,6 +204,15 @@ def many(count, word):
     return f"{count:,} {word}{'' if count == 1 else 's'}"
 
 
+def skipped(suite):
+    """The tests of a report in JUnit's form that did not run. Its own count of tests has them too."""
+    return sum(case.find("skipped") is not None or case.get("status") in ("notrun", "disabled") for case in suite.iter("testcase") if case.find("failure") is None)
+
+
+def not_run(count):
+    return f", {count} did not run" if count else ""
+
+
 def of_build(run):
     made, counts, said = len(run.data["made"]), {}, []
     if made:
@@ -211,10 +220,11 @@ def of_build(run):
         said.append(f"{many(made, 'program')} made")
     with contextlib.suppress(FileNotFoundError):
         suite = ElementTree.fromstring(jobs.text_of(run.output / "tests.xml"))
-        counts["tests"], counts["failed"] = int(suite.get("tests", 0)), int(suite.get("failures", 0))
         failed = [case.get("name", "") for case in suite.iter("testcase") if case.find("failure") is not None]
-        if counts["tests"]:
-            said.append(f"{counts['failed']} of {many(counts['tests'], 'test')} failed: {', '.join(failed[:5])}" if failed else f"{many(counts['tests'], 'test')} passed")
+        counts["skipped"] = skipped(suite)
+        counts["tests"], counts["failed"] = int(suite.get("tests", 0)) - counts["skipped"], int(suite.get("failures", 0))
+        if counts["tests"] or counts["skipped"]:
+            said.append((f"{counts['failed']} of {many(counts['tests'], 'test')} failed: {', '.join(failed[:5])}" if failed else f"{many(counts['tests'], 'test')} passed") + not_run(counts["skipped"]))
     return counts, ", ".join(said)
 
 
@@ -318,8 +328,8 @@ def of_web(run):
     with contextlib.suppress(FileNotFoundError):
         units = ElementTree.fromstring(jobs.text_of(run.output / "tests.xml"))
         failed = [f"{case.get('classname')}: {case.get('name')}" for case in units.iter("testcase") if case.find("failure") is not None]
-        counts["unit"] = {"tests": int(units.get("tests", 0)), "failed": failed}
-        said.append(f"unit tests: {outcome(counts['unit'])}")
+        counts["unit"] = {"tests": int(units.get("tests", 0)) - (left := skipped(units)), "failed": failed, "skipped": left}
+        said.append(f"unit tests: {outcome(counts['unit'])}{not_run(left)}")
     found = {"expected": 0, "flaky": [], "unexpected": [], "skipped": 0}
 
     def walk(suite, file):
@@ -338,7 +348,7 @@ def of_web(run):
     if report:
         total = found["expected"] + len(found["flaky"]) + len(found["unexpected"])
         counts["browser"] = {"tests": total, "failed": found["unexpected"], "flaky": found["flaky"], "skipped": found["skipped"]}
-        said.append(f"browser tests: {outcome(counts['browser'])}" + (f", {len(found['flaky'])} only at another try: {', '.join(found['flaky'][:3])}" if found["flaky"] else ""))
+        said.append(f"browser tests: {outcome(counts['browser'])}{not_run(found['skipped'])}" + (f", {len(found['flaky'])} only at another try: {', '.join(found['flaky'][:3])}" if found["flaky"] else ""))
     return counts, ", ".join(said)
 
 

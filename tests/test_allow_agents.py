@@ -67,6 +67,47 @@ def test_what_somebody_changed_in_between_stays(home):
     assert json.loads(file.read_text()) == {"permissions": {"allow": ["Bash(ls *)", "Bash(make *)"]}, "model": "y"}
 
 
+@pytest.mark.parametrize("before", ['{"model": "x"}\n', None])
+def test_a_second_yes_after_a_change_does_not_take_the_line_for_what_was_there(home, capsys, before):
+    """It took the settings with the line for those of before. So --off left the line, and took the guard away."""
+    file = home / ".claude/settings.json"
+    if before:
+        file.write_text(before)
+    say_yes(home)
+    now = json.loads(file.read_text())
+    now["model"] = "y"
+    file.write_text(json.dumps(now, indent=2) + "\n")
+    say_yes(home)
+    allow.taken_back()
+    assert json.loads(file.read_text()) == {"model": "y"} and not guard.note().exists() and "have to ask you again" in capsys.readouterr().out
+
+
+def test_the_line_goes_from_the_file_that_a_client_no_longer_reads(home, monkeypatch, capsys):
+    say_yes(home)
+    (home / "other").mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / "other"))
+    assert not allow.on(str(home / "code"), ask=lambda question: "") and "spt run" in (home / ".claude/settings.json").read_text()
+    say_yes(home)
+    assert f"reads another file now: {home / '.claude/settings.json'}" in capsys.readouterr().out
+    assert not (home / ".claude/settings.json").exists() and "spt run" in (home / "other/settings.json").read_text()
+    allow.off()
+    assert not (home / "other/settings.json").exists()
+
+
+def test_a_line_that_a_person_had_before_is_named_when_the_guard_goes(home, capsys):
+    (home / ".claude/settings.json").write_text('{"permissions": {"allow": ["Bash(spt run *)"]}}')
+    say_yes(home)
+    allow.taken_back()
+    said = capsys.readouterr().out
+    assert "so it has it still" in said and "have to ask you again" not in said
+
+
+def test_a_pack_in_the_folder_of_the_projects_is_named(home, monkeypatch, capsys):
+    monkeypatch.setattr(allow.first_run, "recall", lambda: {"pack": str(home / "code/pack")})
+    say_yes(home)
+    assert "never loads an image from it" in " ".join(capsys.readouterr().out.split())
+
+
 def test_no_changes_nothing(home):
     assert not allow.on(str(home / "code"), ask=lambda question: "")
     assert not guard.note().exists() and not (home / ".claude/settings.json").exists() and not (home / ".codex/rules").exists()

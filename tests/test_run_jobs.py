@@ -1,5 +1,6 @@
 """`spt run` with a stand-in for Docker: what it starts, what it refuses and what it says. tests/containers/qualify_runs.py does the jobs for real."""
 
+import contextlib
 import http.server
 import json
 import os
@@ -988,3 +989,129 @@ def test_a_page_that_misses_one_question_is_not_ended(place, monkeypatch):
     first = place.ask("web", "--live")["data"]
     before = len(place.calls())
     assert place.ask("web", "--live")["data"]["name"] == first["name"] and len(place.calls()) == before
+
+
+# ---------------------------------------------------------------- what the reader of the whole change found
+
+@pytest.fixture(params=["person", "agent"])
+def who(request, place, monkeypatch):
+    if request.param == "agent":
+        monkeypatch.setattr(run.run_guard, "guard", run.run_guard.Guard({"folder": str(place.folder), "images": {}, "docker": {}, "clients": {}}, strict=True))
+    return place
+
+
+def test_a_link_in_the_place_of_the_crashes_gives_nothing_from_outside(who, monkeypatch):
+    """The program that is fuzzed can write there. A link to ~/.ssh gave its files to the next container."""
+    (who.app / "Makefile").write_text("all:\n")
+    checkout(who.app)
+    (who.folder / "keys").mkdir()
+    (who.folder / "keys/id").write_text("PRIVATE")
+
+    def built(job, of, folder):
+        (folder / "package").mkdir()
+        (folder / "package" / run_jobs.fuzz_package.MANIFEST).write_text("{}")
+        job.options["program"] = job.run.data["options"]["program"] = "app"
+        return folder / "package"
+    monkeypatch.setattr(run_jobs, "fuzz_build", built)
+    who.acts(**{"/state": f'cd "$IN/../output" && mkdir -p results/fuzzing/evidence && ln -s {who.folder}/keys results/fuzzing/evidence/crashes'})
+    who.ask("fuzz")
+    who.acts()
+    assert who.ask("replay", "fuzz", "1", code=2)["error"]["code"] == "NO_FILES"
+    assert not [path for path in who.spt.rglob("*") if path.is_file() and not path.is_symlink() and "PRIVATE" in path.read_text(errors="replace")]
+
+
+@pytest.mark.parametrize(("secrets", "code"), [(0, 137), (10, 10)])
+def test_a_scan_that_was_killed_is_a_gap(place, secrets, code):
+    for folder in ("vulnerability-data/osv/x", "grype-db"):
+        (place.spt / folder).mkdir(parents=True)
+    (place.spt / "vulnerability-data/osv/x/all.zip").write_text("x")
+    (place.spt / "grype-db/grype-db-manifest.json").write_text(json.dumps({"archive_sha256": "a" * 64, "built": "b"}))
+    clean = json.dumps({"error": None, "data": {"finding_count": 1, "component_count": 0, "results": {"summary": {"total": 0}, "findings": []}}})
+    place.acts(**{"run-image-scanner": "exit 137", "run-secrets": f"echo '{clean}' > $IN/job-report.json; exit {secrets}",
+                  "run-osv-scanner": f"echo '{clean}' > $IN/job-report.json", "run-sbom": f"echo '{clean}' > $IN/job-report.json"})
+    answer = place.ask("scan", code=code)
+    assert answer["status"] == "partial" and [(gap["code"], gap["at"]) for gap in answer["gaps"]] == [("NOT_SCANNED", ["packages"])] and "137" in answer["gaps"][0]["message"]
+
+
+def test_a_test_that_was_skipped_did_not_pass(place):
+    (place.app / "CMakeLists.txt").write_text("x")
+    report = ('<testsuite name="Linux" tests="4" failures="1" disabled="0" skipped="2"><testcase name="a" status="run"/><testcase name="b" status="notrun"><skipped message="x"/></testcase>'
+              '<testcase name="c" status="notrun"><skipped/></testcase><testcase name="d" status="fail"><failure/></testcase></testsuite>')
+    place.acts(ctest=f"echo '{report}' > {place.spt}/results/app/build-1/output/tests.xml; exit 8")
+    found = place.ask("build", code=1)["data"]["result"]
+    assert found["counts"] == {"tests": 2, "failed": 1, "skipped": 2} and found["text"] == "1 of 2 tests failed: d, 2 did not run"
+    one = run_record.every(place.app)[0]
+    (one.output / "tests.xml").write_text('<testsuites tests="3" failures="0"><testsuite><testcase classname="x" name="a"/><testcase name="b"><skipped/></testcase><testcase name="c"/></testsuite></testsuites>')
+    counts, text = run.of_web(one)
+    assert counts["unit"] == {"tests": 2, "failed": [], "skipped": 1} and text == "unit tests: 2 passed, 1 did not run"
+
+
+DONE = json.dumps({"state": "complete", "counts": {"function": {"total": 2}}, "timeouts": [], "errors": [], "decompile_errors": []})
+
+
+def export_acts(place, program, more=""):
+    target = place.spt / "exports" / program.name / run_record.checksum(program)[:12]
+    place.acts(**{"export-verbose": f"mkdir -p {target}; echo '{DONE}' > {target}/manifest.json{more}"})
+    return target
+
+
+def test_an_export_of_another_project_gets_a_run_of_its_own_here(who):
+    other = who.folder / "private"
+    other.mkdir()
+    for folder in (who.app, other):
+        (folder / "lib.so").write_bytes(b"\x7fELF" + bytes(100))
+    target = export_acts(who, other / "lib.so")
+    who.ask("export", str(other / "lib.so"), "--project", str(other))
+    for _ in range(2):   # And the second time it is that one.
+        found = who.ask("export", "lib.so")["data"]
+        assert (found["name"], found["record"]["project"], found["record"]["results"]) == ("export 1", str(who.app), str(target))
+    assert len(who.calls()) == 1 and len(run_record.every(who.app)) == 1
+
+
+def test_an_export_that_was_ended_when_all_was_written_is_complete(place):
+    (place.app / "tool").write_bytes(b"\x7fELF" + bytes(100))
+    export_acts(place, place.app / "tool", "; exit 137")
+    place.ask("export", "tool", code=1)
+    answer = place.ask("export", "tool")
+    assert answer["status"] == "ok" and answer["data"]["state"] == "finished" and answer["data"]["result"]["counts"]["functions"] == 2
+    assert place.ask("export", "tool")["data"]["name"] == answer["data"]["name"] and len(place.calls()) == 1
+
+
+def test_a_pack_that_an_agent_can_change_starts_nothing_here(place, monkeypatch):
+    pack = place.folder / "pack"
+    pack.mkdir()
+    (pack / "spt-pack.sh").write_text("")
+    first_run, started = run.repairs.first_run, []
+    monkeypatch.setattr(first_run, "recall", lambda: {"pack": str(pack)})
+    monkeypatch.setattr(first_run, "pack_images", lambda _: ["scanners"])
+    monkeypatch.setattr(run.repairs, "shown", lambda line, _, **more: started.append(line))
+    place.acts(no_image="scanners")
+    place.ask("scan", code=2)
+    assert len(started) == 1
+    for folder, count in ((place.folder, 1), (place.app.parent / "elsewhere", 2)):
+        monkeypatch.setattr(run.run_guard, "guard", run.run_guard.Guard({"folder": str(folder), "images": {}, "docker": {}, "clients": {}}, strict=True))
+        monkeypatch.setattr(run.run_guard.guard, "project", lambda _: None)
+        job = run_jobs.Job("scan", place.app, {}, say=print)
+        run.repairs.image(job, run_jobs.own("scanners"))
+        assert len(started) == count
+    assert pack in run.run_guard.spt_places()
+
+
+@pytest.mark.parametrize("written", ["echo '{\"a\": 1}' > $P/tests.json", "echo '{\"html\": [1]}' > $P/places.json", "mkfifo $P/places.json"])
+def test_what_a_web_app_writes_about_its_tests_ends_nothing_with_a_traceback(place, written):
+    (place.app / "package.json").write_text('{"name": "x"}')
+    (place.app / "index.html").write_text("x")
+    find = f"P=$(tail -n 1 {place.folder}/calls | grep -o '/[^\"\\]*spt-browser-tests-[^\"\\]*' | head -n 1); rm -f $P/*.json; "
+    place.acts(playwright=find + written)
+    assert place.ask("web", code=2)["error"]["code"] == "UNREADABLE"
+
+
+def test_npm_looks_at_the_packages_without_the_right_to_write(place):
+    (place.app / "package.json").write_text('{"name": "x", "dependencies": {"x": "1"}}')
+    (place.app / "index.html").write_text("x")
+    (place.app / "node_modules/x").mkdir(parents=True)
+    (place.app / "node_modules/x/package.json").write_text('{"version": "1.0.0"}')
+    with contextlib.suppress(AssertionError):
+        place.ask("web")
+    words = next(words for words in map(json.loads, (place.folder / "calls").read_text().splitlines()) if words[-4:-2] == ["npm", "ls"] or "ls" in words and "npm" in words)
+    assert {"--cap-drop=ALL", "--security-opt=no-new-privileges"} <= set(words) and all(word.endswith(",readonly") for word in words if word.startswith("type=bind,"))

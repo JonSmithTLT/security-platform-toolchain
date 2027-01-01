@@ -558,7 +558,7 @@ def scan(job):
     of = job.image("scan", lambda: image("scan", own("scanners")))
     places = {"libraries": (spt_folder.part(home, "vulnerability-data") / "osv", "/osv-db", osv_data), "packages": (spt_folder.part(home, "grype-db"), "/grype-db", grype_data)}
     run = job.begin([of])
-    codes = []
+    codes, ended = [], {}
     for part, command in SCANS.items():
         mounts = [bind(project, "/workspace")]
         if part in places:
@@ -574,13 +574,16 @@ def scan(job):
             run.data["data"].append(row)
             mounts.append(bind(folder, target))
         (run.output / part).mkdir()
-        codes.append(job.step(f"Scanning: {part}", of, [command], mounts=[*mounts, bind(run.output / part, "/artifacts", write=True)], env=[f"JOB_ID={run.id}", "HOME=/tmp"], screen=True, init=False))   # This image brings its own init.
+        ended[part] = job.step(f"Scanning: {part}", of, [command], mounts=[*mounts, bind(run.output / part, "/artifacts", write=True)], env=[f"JOB_ID={run.id}", "HOME=/tmp"], screen=True, init=False)   # This image brings its own init.
+        codes.append(ended[part])
         if (loaded(run.output / part / "job-report.json").get("error") or {}).get("code") == "STOPPED":
             raise Stopped   # In a terminal, Ctrl+C reaches the scan and not this program.
     for part in SCANS:
         report = loaded(run.output / part / "job-report.json")
         if report.get("error"):
             job.gaps.append(answer.gap("NOT_SCANNED", f"{part}: {report['error'].get('message')}", at=[part]))
+        elif not report and part in ended:
+            job.lacks("NOT_SCANNED", f"{part}: the scan ended with {ended[part]} and wrote no report. Maybe the machine had too little memory.", at=[part])
     # Something found says more than a part that was not scanned, and that says more than nothing found.
     code = next((code for code in (10, 20, 30) if code in codes), next((code for code in codes if code), 0))
     done = any(code in (0, 10, 30) for code in codes)
@@ -631,13 +634,16 @@ def export(job):
     job.only(f"export-{digest[:12]}", [run for run in records.every() if run.kind == "export" and (run.data.get("results") or "").startswith(f"{place}/{digest[:12]}")], f"{program} is exported")
     there = exports_of(program, digest)[1]
     newest = there[-1] if there and not options.get("new") and not job.again else None
-    before = next((run for run in reversed(records.every()) if newest and run.kind == "export" and run.data.get("results") == str(newest)), None)
+    # Two projects can have the same program, and so the same export. Each has a run of its own.
+    before = next((run for run in reversed(records.every()) if newest and run.kind == "export" and run.data.get("results") == str(newest) and run.data.get("project") == str(job.project)), None)
     complete = bool(newest and loaded(newest / "manifest.json"))
     fill = wanting(of, newest) if complete else None
     if complete and not fill:
         job.say(f"This program is exported already, in {newest}. --new makes another export and keeps this one.")
-        job.run = before
-        job.there = newest
+        if before and (before.data["ended"] or {}).get("how") == "finished":
+            job.run = before
+        else:   # Another project made it, or that run was ended when all was written.
+            job.begin([of], on=before, results=str(newest)).end("finished", 0)
         return 0
     last = re.fullmatch(r"[0-9a-f]{12}(?:-(\d+))?", there[-1].name) if there else None
     target = newest or place / (digest[:12] + (f"-{int(last[1] or 1) + 1}" if last else ""))
@@ -971,7 +977,13 @@ def replay(job):
     if found.kind != "fuzz":
         raise Problem("NO_CAMPAIGN", f"{found.name.capitalize()} is no fuzzing. Name one that is, such as: spt run replay fuzz 3")
     first = campaign(found)
-    crashes = [path for part in parts(first) for path in sorted((part.output / "results/fuzzing/evidence/crashes").glob("*")) if path.is_file() and not path.is_symlink()]
+    # The program that was fuzzed could write there, also a link in the place of a folder.
+    crashes = []
+    for root in [part.output.resolve() for part in parts(first)]:
+        folder = root / "results/fuzzing/evidence/crashes"
+        if folder.resolve() != folder:
+            raise Problem("NO_FILES", f"{folder} leads to another place, {folder.resolve()}, so nothing is taken from there.")
+        crashes += [(path, root) for path in sorted(folder.glob("*")) if path.is_file() and not path.is_symlink()]
     if not crashes:
         raise Problem("NO_CRASHES", f"{first.name.capitalize()} found no crash, so there is nothing to replay.")
     builder, fuzzer = job.image("build", lambda: build_image(project)), job.image("fuzz", lambda: image("fuzz", own("qa-native")))
@@ -987,8 +999,8 @@ def replay(job):
         package = fuzz_build(job, builder, run.folder)
     cases = run.folder / "cases"
     cases.mkdir()
-    for number, path in enumerate(crashes, 1):
-        copied(path, cases / f"{number:04d}-{path.name}"[:200], path.parent.resolve())
+    for number, (path, root) in enumerate(crashes, 1):
+        copied(path, cases / f"{number:04d}-{path.name}"[:200], root)
     job.used(cases)
     code = job.step("Replaying the crashes", fuzzer, ["replay", "--package", "/workspace/package", "--cases", "/cases", "--settings", "none"], env=[f"JOB_ID={run.id}"], more=["--ulimit", "core=1"], screen=True,
                     mounts=[bind(package, "/workspace/package"), bind(cases, "/cases"), bind(run.output, "/artifacts", write=True)])

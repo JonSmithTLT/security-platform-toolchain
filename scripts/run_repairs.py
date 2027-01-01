@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "mcp-servers")]
 import first_run  # noqa: E402
 import project_image  # noqa: E402
+import run_guard  # noqa: E402
 import run_record as records  # noqa: E402
 import spt_folder  # noqa: E402
 import spt_version  # noqa: E402
@@ -202,7 +203,9 @@ def image(job, name):
         return False
     with contextlib.suppress(first_run.Problem, OSError, ValueError):
         place = Path(first_run.recall().get("pack") or "/nowhere")
-        if (place / "spt-pack.sh").is_file() and short in first_run.pack_images(place):
+        # An agent could have changed what is in the folder of its projects, and this starts here, outside of a container.
+        safe = not run_guard.strict() or not place.resolve().is_relative_to(run_guard.guard.folder)
+        if safe and (place / "spt-pack.sh").is_file() and short in first_run.pack_images(place):
             job.say(f"Loading the image {short} from your pack in {place}. This takes about a minute")
             return shown(["bash", place / "spt-pack.sh", "check", "--once"], job) and shown(["bash", place / "spt-pack.sh", "load", short], job)
     if (ROOT / "Makefile").is_file() and sure(job, f"The image {short} is not here. Build it now? That needs internet, and takes from some minutes to an hour."):
