@@ -49,9 +49,9 @@ Some things stop a job although SPT can remove them. It does that before the job
 
 | What is wrong | What happens |
 |---|---|
-| The build lacks a program, a header or a library | In a terminal SPT asks, adds it to an image of the project's own, and builds again. It looks first in the other images on this machine for a library that is no package, and then asks your package source. The earlier image stays, as `NAME-build:before-...`. A program gets the gap `MISSING_IN_IMAGE` with the line that adds it |
+| The build lacks a program, a header or a library | In a terminal SPT asks, adds it to an image of the project's own, and builds again. It looks first in the other images on this machine for a library that came with no package there, and then asks your package source. What it added is in `spt-image.toml` in your project. The earlier image stays, as `NAME-build:before-...`. A program gets the gap `MISSING_IN_IMAGE` with the line that adds it |
 | An image of SPT is not here | It is loaded from the pack of your setup. Without a pack SPT asks whether to build it, which needs internet |
-| The image of the project is not here | SPT asks, and makes it from `spt-image.toml` |
+| The image of the project is not here | SPT asks, and makes it from `spt-image.toml`. The question names what that file takes from outside of the project |
 | Files of root are in the project or in SPT's folder | SPT asks, and gives them to you |
 | The data of known vulnerabilities is not prepared | SPT prepares it. If it is still packed, SPT asks first, because it can set off antivirus programs |
 | Ghidra runs out of memory | The export goes on with up to three quarters of the machine's memory. A `heap-mb` of your own in `spt.toml` stays |
@@ -135,7 +135,7 @@ Everything of a run is in one folder, `results/PROJECT/KIND-NUMBER` in SPT's fol
 
 The record has the facts that nothing else has: who started what with which image, commit, edited files, options and
 inputs, how it ended, and the checksum and build ID of each program it made. [Its form](../../schemas/answers/spt.run.1.json) explains each
-field. What a job found stays in the job's own files and is not copied into it. The container of a job can't write to the record.
+field. What a job found stays in the job's own files and is not copied into it. The project's own commands can't write to the record.
 
 **Passwords** in a build command are replaced by `***` in the record and the logs, when they look like one:
 `--password ...`, `API_TOKEN=...`, `https://name:secret@host`, `curl -u name:secret`. One without such a name before it can't be told from

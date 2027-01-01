@@ -396,6 +396,16 @@ def is_inner(root, name):
     return (place / ".git").exists() and place.resolve() == place != root.resolve() and root.resolve() in place.parents
 
 
+def end_of(path, most):
+    """The last bytes of a file as text. A container can have put a link or a pipe there, which would lead out of its folder or never answer."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        about = os.fstat(stream.fileno())
+        if not stat.S_ISREG(about.st_mode):
+            raise OSError(f"{path} is no file")
+        stream.seek(max(0, about.st_size - most))
+        return stream.read(most).decode("utf-8", "replace")
+
+
 def text_of(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         return stream.read(MAX_RECORD).decode("utf-8", "replace")

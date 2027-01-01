@@ -13,11 +13,11 @@ named = run.jobs.run_compiler
 @pytest.fixture
 def machine(tmp_path):
     """A stand-in script whose compilers only say who they are."""
-    def make(fuzzer=False):
+    def make(plain=None):
         for name in ("gcc", "g++", "chosen", "chosen++"):
             (tmp_path / f"real-{name}").write_text(f'#!/bin/sh\necho {name} "$@"\n')
             (tmp_path / f"real-{name}").chmod(0o755)
-        mounts, log = named.stand_in(tmp_path, str(tmp_path / "real-chosen"), str(tmp_path / "real-chosen++"), fuzzer)
+        mounts, log = named.stand_in(tmp_path, str(tmp_path / "real-chosen"), str(tmp_path / "real-chosen++"), plain)
         text = (tmp_path / ".compiler").read_text().replace(named.GCC, str(tmp_path / "real-gcc")).replace(named.GXX, str(tmp_path / "real-g++"))
         for name in ("gcc", "g++", "cc"):
             (tmp_path / name).write_text(text)
@@ -26,13 +26,13 @@ def machine(tmp_path):
     return make
 
 
-def test_it_compiles_and_links_with_the_chosen_one_and_answers_questions_as_the_real_one(machine):
+def test_it_compiles_links_and_answers_with_the_chosen_one(machine):
     mounts, log, call = machine()
     assert call("gcc", "-c", "a b.c") == "chosen -c a b.c" and call("g++", "-o", "x", "x.o") == "chosen++ -o x x.o" and call("cc", "b.c") == "chosen b.c"
     for words in (["--version"], ["-dumpversion"], ["-E", "a.c"], ["-print-prog-name=ld"], ["-v"], []):
-        assert call("gcc", *words) == " ".join(["gcc", *words])
+        assert call("gcc", *words) == " ".join(["chosen", *words])   # Or a header would be read for one compiler and compiled by the other.
     assert call("gcc", "-fplugin=/opt/afl.so", "-c", "a.c").startswith("gcc ")   # AFL++ calls the real one, or this would never end.
-    assert [files for _, files in named.compiled_by(log)] == [["b.c"], ["b.c"]]
+    assert [files for _, files in named.compiled_by(log)] == [["a b.c"], ["b.c"]]
     assert all("readonly" in mount for _, mount in mounts) and len(mounts) == len(named.NAMES)
     named.forget(log)
     assert not log.exists() and not log.with_name(".compiler").exists()
@@ -41,14 +41,14 @@ def test_it_compiles_and_links_with_the_chosen_one_and_answers_questions_as_the_
 def test_the_fuzzers_own_wrapper_is_passed_over(tmp_path):
     """It names /usr/bin/gcc as the real compiler, which is the stand-in now."""
     bins = "/opt/spt/afl/gcc8/bin"
-    named.stand_in(tmp_path, f"{bins}/afl-gcc-fast", f"{bins}/afl-g++-fast", True)
+    named.stand_in(tmp_path, f"{bins}/afl-gcc-fast", f"{bins}/afl-g++-fast", ("/usr/bin/gcc", "/usr/bin/g++"))
     text = (tmp_path / ".compiler").read_text()
     assert "/opt/spt/afl/gcc8/lib/afl/afl-gcc-fast" in text and bins not in text and f"AFL_CC={named.GCC}" in text
 
 
 def test_a_drive_from_which_nothing_starts_gets_no_stand_in(tmp_path, monkeypatch):
     monkeypatch.setattr(named.os, "statvfs", lambda _: os.statvfs_result((1,) * 8 + (os.ST_NOEXEC, 255)))
-    assert named.stand_in(tmp_path, "a", "b", True)[0] == [] and not (tmp_path / ".compiler").exists()
+    assert named.stand_in(tmp_path, "a", "b")[0] == [] and not (tmp_path / ".compiler").exists()
 
 
 @pytest.mark.parametrize(("files", "places"), [
@@ -62,6 +62,22 @@ def test_it_names_the_line(tmp_path, files, places):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text)
     assert named.named_in(tmp_path, ("build-spt",)) == places
+
+
+def test_a_question_goes_past_the_fuzzers_compiler_to_the_one_below_it(tmp_path):
+    bins = "/opt/spt/afl/gcc16/bin"
+    named.stand_in(tmp_path, f"{bins}/afl-gcc-fast", f"{bins}/afl-g++-fast", ("/new/gcc", "/new/g++"))
+    text = (tmp_path / ".compiler").read_text()
+    assert f"chosen={bins}/afl-gcc-fast" in text and "plain=/new/gcc" in text and "AFL_CC=/new/gcc" in text
+
+
+def test_a_pipe_or_a_link_of_the_project_stops_nothing(tmp_path):
+    """A build can put them where SPT reads a file, and a pipe would never answer."""
+    (tmp_path / "secret").write_text("gcc\n")
+    os.mkfifo(tmp_path / "Makefile.pipe")
+    os.mkfifo(tmp_path / ".compiler-used")
+    (tmp_path / "Makefile").symlink_to(tmp_path / "secret")
+    assert named.named_in(tmp_path) == [] and named.compiled_by(tmp_path / ".compiler-used") == []
 
 
 @pytest.mark.parametrize("line", ["clang -c a.c", "/usr/bin/clang++ a.cpp", "/opt/rh/gcc-toolset-16/root/usr/bin/gcc a.c"])

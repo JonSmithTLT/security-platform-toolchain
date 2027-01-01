@@ -263,7 +263,13 @@ def described(run, alive=...):
 ROLES = {"finished": "good", "running": "accent", "failed": "bad", "damaged": "bad", "killed": "warn", "stopped": "warn", "unknown": "warn"}
 
 
+def visible(text):
+    """Text for a terminal. The name of a file can have characters that would change what stands there."""
+    return "".join(one if one.isprintable() or one == "\n" else "?" for one in text)
+
+
 def say(text):
+    text = visible(text)
     with contextlib.suppress(OSError):   # The terminal can be gone, and a job that is being ended has still to write that down.
         print(ui.paint(f"  {text}", "accent", stream=sys.stderr) if ui.styled(sys.stderr) else f"  {text}", file=sys.stderr, flush=True)
 
@@ -272,10 +278,11 @@ def pick(question, choices):
     """Let a person choose, or return None if nobody is there."""
     if not (sys.stdin.isatty() and sys.stderr.isatty()):
         return None
+    question = visible(question)
     if choices == ["Yes", "No"]:
         print(f"\n  {question} [y/N]: ", end="", file=sys.stderr, flush=True)
         return "Yes" if sys.stdin.readline().strip().lower() in ("y", "yes") else "No"
-    print("\n" + "\n".join(f"  {number}  {text}" for number, text in enumerate(choices, 1)), file=sys.stderr)
+    print("\n" + "\n".join(f"  {number}  {text}" for number, text in enumerate(map(visible, choices), 1)), file=sys.stderr)
     while True:
         print(f"  {question} Its number, or Enter to stop: ", end="", file=sys.stderr, flush=True)
         typed = sys.stdin.readline().strip()

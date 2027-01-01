@@ -147,6 +147,14 @@ def load(path):
     return found
 
 
+def mark(path):
+    """What tells one state of the file from another."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return "none"
+
+
 def text(choices):
     lines = [HEADER]
     for key in KEYS:
@@ -637,6 +645,8 @@ def default_tag(folder):
 
 def make(args, folder):
     path = folder / FILE
+    if args.part and mark(path) != args.part:
+        raise Problem(f"{path} changed after you said yes. Start again to see what is in it now.")
     before = load(path)
     given = {key: value for key in KEYS if (value := getattr(args, key.replace("-", "_")))}
     if before is None and not any(given.get(key) for key in LISTS):
@@ -716,7 +726,7 @@ def main(argv=None):
     parser.add_argument("--fresh", action="store_true", help="install the packages again, to get the newest ones")
     parser.add_argument("--compare", metavar="IMAGE", help="only look at an image that you build in today, and print what SPT's image lacks")
     parser.add_argument("--show", action="store_true", help="only print the Dockerfile")
-    parser.add_argument("--part", action="store_true", help=argparse.SUPPRESS)   # `spt run` goes on with the build itself.
+    parser.add_argument("--part", metavar="MARK", help=argparse.SUPPRESS)   # `spt run` goes on with the build itself. A person said yes to the file with this mark.
     args = parser.parse_args(argv)
     try:
         folder = args.folder.expanduser().resolve()

@@ -39,7 +39,7 @@ TOOLSET = "/opt/rh/gcc-toolset-16/root/usr/bin"
 COMPILERS = {"gcc": ("/usr/bin/gcc", "/usr/bin/g++", "gcc8"), "gcc16": (f"{TOOLSET}/gcc", f"{TOOLSET}/g++", "gcc16"), "clang": ("/usr/bin/clang", "/usr/bin/clang++", None)}
 CHECKS = ("address", "none")
 TREE = "build-spt"     # SPT's own build folder in a CMake project, so that it never touches yours
-READ_ONLY = (".git", ".claude", ".codex", ".mcp.json")   # A build must not change what starts programs on this machine.
+READ_ONLY = (".git", ".claude", ".codex", ".mcp.json", project_image.FILE)   # A build must not change what starts programs on this machine.
 SOURCES = (".c", ".cc", ".cpp", ".cxx", ".C", ".c++", ".s", ".S", ".f", ".f90")
 SEEDS = ("seeds", "corpus", "fuzz/seeds", "fuzz/corpus", "tests/seeds", "tests/corpus")
 SCANS = {"secrets": "run-secrets", "libraries": "run-osv-scanner", "packages": "run-image-scanner", "package-list": "run-sbom"}
@@ -121,7 +121,7 @@ class Job:
         self.again, self.same_images = again, same_images
         self.run, self.secrets, self.gaps, self.count, self.locks = None, [], [], 0, []
         self.looked = {}   # What other images have.
-        self.of, self.log, self.tried = None, None, []   # The image that was looked up last, what the last step printed, and what was missing and was looked for.
+        self.of, self.log, self.tried = None, None, {}   # The image that was looked up last, what the last step printed, and what was missing and was looked for.
 
     def lacks(self, code, message, **more):
         self.gaps.append(answer.gap(code, message, **more))
@@ -411,7 +411,7 @@ def build(job):
     mounts = [*project_mounts(project, source), bind(mounted(run.output, project, source), run.output, write=True)]
     log = None
     if chosen:
-        stand_in, log = run_compiler.stand_in(run.output, c, cxx, False)
+        stand_in, log = run_compiler.stand_in(run.output, c, cxx)
         mounts += stand_in
     before = records.files_in(source)
     try:
@@ -426,6 +426,8 @@ def build(job):
                 elif folders and name == "Building":
                     job.lacks("CMAKE_FOLDER", f"{folders[0]} is not in that tree, because CMake made it for one compiler. If the command needs it, give the whole command, such as: "
                                               f"spt run build --compiler {options['compiler']} -- 'cmake -S . -B {folders[0]} && cmake --build {folders[0]}'", at=folders)
+                if log and name == "Building" and (taken := run_compiler.compiled_by(log)):
+                    job.lacks("COMPILER_TAKEN", f"The project names {' and '.join(name for name, _ in taken)} on its own{place_of(project, run_compiler.BY_PATH)}, and {options['compiler']} took that place. If the code is only for GCC 8, build it without --compiler.")
                 run.end("failed", code, "The tests failed" if name == "Testing" else "The build failed")
                 return 1
     finally:
@@ -698,6 +700,7 @@ def fuzz_build(job, of, folder):
         _, objects = copy_source(project, source)
         return packed(job, of, folder, source, objects, c, cxx)
     finally:
+        removed(folder / "work")
         if not removed(source):   # The package has all that a campaign needs.
             job.lacks("COPY_LEFT", f"The copy of the project in {source} could not be removed.")
 
@@ -716,8 +719,11 @@ def packed(job, of, folder, source, objects, c, cxx):
     line = line or detected(source, f"{TREE}/fuzz", source)[0][1]
     before = records.files_in(source)
     env = [f"CC={c}", f"CXX={cxx}", f"MAKEFLAGS=CC={c} CXX={cxx}", "ASAN_OPTIONS=detect_leaks=0", "AFL_QUIET=1", *(["AFL_USE_ASAN=1"] if options["checks"] == "address" else [])]
-    place = {"mounts": [*project_mounts(project, source), bind(mounted(folder, project, source), folder, write=True)], "env": env, "workdir": project}
-    stand_in, log = run_compiler.stand_in(folder, c, cxx, True)
+    # The record and the logs beside it are not for the container.
+    work = folder / "work"
+    work.mkdir()
+    place = {"mounts": [*project_mounts(project, source), bind(mounted(work, project, source), work, write=True)], "env": env, "workdir": project}
+    stand_in, log = run_compiler.stand_in(work, c, cxx, COMPILERS[options["compiler"]][:2])
     try:
         code = job.step("Building it for the fuzzer", of, ["build", "--", "bash", "-c", line], **{**place, "mounts": [*place["mounts"], *stand_in]})
     finally:
@@ -738,13 +744,16 @@ def packed(job, of, folder, source, objects, c, cxx):
     run.data["options"]["program"] = wanted
     run.data["made"] = [row for row in made if row["path"] == wanted]
     run.save()
-    if job.step("Packing the program with its libraries", of, ["build", "--", "spt-fuzz-package", "--target", str(project / wanted), "--output", str(folder / "package")], **place):
+    if job.step("Packing the program with its libraries", of, ["build", "--", "spt-fuzz-package", "--target", str(project / wanted), "--output", str(work / "package")], **place):
         raise Problem("NOT_PACKED", "The program could not be packed for the fuzzer. The lines above say why.")
+    if (work / "package").is_symlink():
+        raise Problem("NOT_PACKED", "The build put a link in the place of the package.")
+    (work / "package").rename(folder / "package")
     return folder / "package"
 
 
-def place_of(project):
-    found = run_compiler.named_in(project, (TREE,), run_compiler.ANY)
+def place_of(project, pattern=run_compiler.ANY):
+    found = run_compiler.named_in(project, (TREE,), pattern)
     return f", in {', '.join(found[:5])}" if found else ""
 
 
@@ -999,28 +1008,33 @@ JOBS = {"web": web, "build": build, "scan": scan, "export": export, "fuzz": fuzz
 
 def start(kind, project, options, *, say, again=None, **more):
     """Do a job to its end. Gives back (job, exit code). `job.run` is its record, and `job.gaps` what its result lacks."""
-    tried, looked = [], {}
+    tried, looked = {}, {}
     while True:
         job = Job(kind, project, options, say=say, again=again, **more)
         job.tried, job.looked = tried, looked
         try:
             done = once(job)
         except Problem as problem:
-            if problem.code != "BUILD_FAILED" or not completed(job):
+            added = problem.code == "BUILD_FAILED" and completed(job)
+            if added is None:
+                return job, 130
+            if not added:
                 raise
         else:
-            if kind != "build" or done != 1 or not completed(job):
-                return job, done
+            added = kind == "build" and done == 1 and completed(job)
+            if not added:
+                return job, 130 if added is None else done
         more["same_images"] = False   # The image has more now.
         say(f"Once more, with the new image: {kind}")
 
 
 def completed(job):
+    """Whether the image has more now, or None if a person stopped it."""
     try:
         with caught():
             return repairs.complete(job)
     except (Stopped, KeyboardInterrupt):
-        return False   # The image of before is still the one of the project.
+        return None   # The image of before is still the one of the project.
 
 
 def once(job):

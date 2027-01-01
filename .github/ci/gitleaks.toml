@@ -30,9 +30,9 @@ regexes = ['''^s3cret-argument$''']
 targetRules = ["generic-api-key"]
 description = "The keys that choose an item in the menu, not a credential"
 condition = "AND"
-paths = ['''^scripts/menu\.py$''']
+paths = ['''^scripts/(?:project_)?menu\.py$''']
 regexTarget = "secret"
-regexes = ['''^123456789abcdefg$''']
+regexes = ['''^123456789abcdefg(?:hilmnprtuvwxyz)?$''']
 
 [[allowlists]]
 targetRules = ["generic-api-key"]

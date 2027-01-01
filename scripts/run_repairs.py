@@ -94,14 +94,23 @@ def owned_by_root(folder):
     return found
 
 
+def own_image(of):
+    """The ID of an image of SPT. One of a project could do anything with the rights of root."""
+    ours = [f"{project_image.REGISTRY}/spt-{name}:latest" for name in testing_pack.IMAGES]
+    if (of or {}).get("name") in ours:
+        return of["id"]
+    return next((found for name in sorted(ours, key=lambda name: "native-rocky8" not in name) if (found := spt_version.attempt("docker", "image", "inspect", "--format", "{{.Id}}", name))), None)
+
+
 def give_back(job, folder, of):
     """Let a person have the files in their folder that belong to root. Gives back those that are still root's."""
-    if not (found := owned_by_root(folder)):
-        return []
+    if not (found := owned_by_root(folder)) or not (with_image := own_image(of)):
+        return found
     many, names = f"{len(found)} {'file or folder' if len(found) == 1 else 'files and folders'}", os.path.relpath(found[0], folder) if len(found) > 1 or found[0] != str(folder) else str(folder)
     if sure(job, f"{many} in {folder} belong{'s' * (len(found) == 1)} to root, such as {names}, and that can stop the job. Give {'it' if len(found) == 1 else 'them'} to you?"):
+        # Without DAC_READ_SEARCH, root can't look into the folders that are closed for everybody but this user.
         subprocess.run(["docker", "run", "--rm", "--pull=never", "--network", "none", "--user", "0:0", "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=DAC_READ_SEARCH", "--security-opt=no-new-privileges",
-                        *(["--security-opt=label=disable"] if enforcing() else []), *bind(folder, "/folder", write=True), "--entrypoint", "find", of["id"],
+                        *(["--security-opt=label=disable"] if enforcing() else []), *bind(folder, "/folder", write=True), "--entrypoint", "find", with_image,
                         "/folder", "-xdev", "-uid", "0", "-exec", "chown", "-h", f"{os.getuid()}:{os.getgid()}", "{}", "+"], capture_output=True)
         found = owned_by_root(folder)
         if not found:
@@ -109,33 +118,62 @@ def give_back(job, folder, of):
     return found
 
 
-def to_own(folder):
-    return f"sudo chown -R --from=root {os.getuid()}:{os.getgid()} {shlex.quote(str(folder))}"
+def to_own(folder, *below):
+    """The line that lets root give a folder to this user, with what root owns in it, or only the folders `below`, which root makes."""
+    who = f"{os.getuid()}:{os.getgid()}"
+    if below:
+        return f"sudo install -d -o {os.getuid()} -g {os.getgid()} {shlex.join(map(str, below))}"
+    return f"sudo chown -R --from=root {who} {shlex.quote(str(folder))}"
+
+
+def owner(folder):
+    number = folder.stat().st_uid
+    try:
+        return pwd.getpwuid(number).pw_name
+    except KeyError:
+        return f"user {number}"
 
 
 def results(job, of):
-    """Make sure that this user can write where SPT keeps its results."""
-    place = records.results()
+    """Make sure that this user can write where SPT keeps its results. A line for an administrator names only SPT's own folders."""
+    place, other = records.results(), f"To keep them in another folder: {SPT} init --work FOLDER"
     with contextlib.suppress(OSError):
         place.mkdir(parents=True, exist_ok=True)
-    here = first_run.existing(place)
-    own = here / records.place_of(job.project)
-    for folder in (here, own):
+    if not place.is_dir():
+        above = first_run.existing(place)
+        if not above.is_dir():
+            raise Problem("RESULTS_CLOSED", f"{above} is no folder, so SPT can't keep the results in {place}. {other}")
+        if os.statvfs(above).f_flag & os.ST_RDONLY:
+            raise Problem("RESULTS_CLOSED", f"{above} is on a drive that can only be read now, so nothing can be kept there. Connect it again so that you can write. {other}")
+        missing_ones = [one for one in (*reversed(place.parents), place) if one != above and one.is_relative_to(above)]
+        raise Problem("RESULTS_CLOSED", f"SPT keeps the results in {place}, and you may not make that folder. This line makes it for you:\n    {to_own(None, *missing_ones)}\n{other}")
+    for folder in (place, place / records.place_of(job.project)):
         if not folder.is_dir() or os.access(folder, os.W_OK | os.X_OK):
             continue
-        about = folder.stat()
-        if about.st_uid == 0 and (folder.is_relative_to(Path.home()) or folder.is_relative_to(spt_folder.current())) and not give_back(job, folder, of):
-            continue
+        number = folder.stat().st_uid
         if os.statvfs(folder).f_flag & os.ST_RDONLY:
-            raise Problem("RESULTS_CLOSED", f"{folder} is on a drive that can only be read now, so nothing can be kept there. Connect it again so that you can write, or choose another folder: {SPT} init --work FOLDER")
-        raise Problem("RESULTS_CLOSED", f"You may not write into {folder}, where SPT keeps the results. This line gives it to you:\n    {to_own(folder) if about.st_uid == 0 else f'sudo chown -R {os.getuid()}:{os.getgid()} {shlex.quote(str(folder))}'}")
+            raise Problem("RESULTS_CLOSED", f"{folder} is on a drive that can only be read now, so nothing can be kept there. Connect it again so that you can write. {other}")
+        if number == os.getuid():
+            if sure(job, f"{folder} is yours, but closed for writing, and SPT keeps the results there. Open it?"):
+                folder.chmod(folder.stat().st_mode | 0o700)
+                continue
+            raise Problem("RESULTS_CLOSED", f"{folder} is yours, but closed for writing, and SPT keeps the results there. This opens it:\n    chmod u+rwx {shlex.quote(str(folder))}\n{other}")
+        if number:
+            raise Problem("RESULTS_CLOSED", f"{folder}, where SPT keeps the results, belongs to {owner(folder)}, and you may not write there. Ask {owner(folder)} for access. {other}")
+        if (folder.is_relative_to(Path.home()) or folder.is_relative_to(spt_folder.current())) and not give_back(job, folder, of):
+            continue
+        # The folder can be one that a person chose for more than SPT, so only it changes hands, and not what is in it.
+        line = to_own(folder) if folder != place else f"sudo chown {os.getuid()}:{os.getgid()} {shlex.quote(str(folder))}"
+        raise Problem("RESULTS_CLOSED", f"{folder}, where SPT keeps the results, belongs to root, and you may not write there. This line gives it to you:\n    {line}\n{other}")
 
 
 def project(job, of):
     """Files of root in the project can stop a build that writes there."""
-    left = give_back(job, job.project, of)
+    mine = job.project.stat().st_uid == os.getuid()
+    left = give_back(job, job.project, of) if mine or job.project.is_relative_to(Path.home()) else owned_by_root(job.project)
     if left:
-        job.lacks("FILES_OF_ROOT", f"{len(left)} files or folders of the project belong to root, such as {os.path.relpath(left[0], job.project)}. If the build can't write there, this gives them to you: {to_own(job.project)}", count=len(left), at=left[:50])
+        who = f"this gives them to you: {to_own(job.project)}" if mine else f"ask {owner(job.project)}, who owns the folder"
+        job.lacks("FILES_OF_ROOT", f"{len(left)} files or folders of the project belong to root, such as {os.path.relpath(left[0], job.project)}. If the build can't write there, {who}", count=len(left), at=left[:50])
 
 
 def why_not_mounted(mounts, said):
@@ -175,10 +213,64 @@ def image(job, name):
     return False
 
 
+def chosen(project):
+    """(the mark of the project's file, what it has SPT take from outside of the project). Whoever wrote the project wrote this file too."""
+    try:
+        return described(project)
+    except spt_version.Problem as problem:
+        raise Problem("BAD_PROJECT_IMAGE", str(problem)) from None
+
+
+def described(project):
+    path, outside = project / project_image.FILE, []
+    if path.is_symlink():
+        raise Problem("BAD_PROJECT_IMAGE", f"{path} is a link, and SPT changes only files of the project. Put the file itself there.")
+    choices = project_image.load(path) or {}
+    here = project.resolve()
+
+    def local(name, what):
+        place = (project / Path(name).expanduser()).resolve()
+        if not place.is_relative_to(here):
+            outside.append(f"{what} {place}")
+        return place
+    if (base := choices.get("base") or "native-rocky8") not in [short for short, _ in project_image.BASES.values()]:
+        outside.append(f"the image {base} to start from")
+    for entry in choices.get("repo", []):
+        if "://" in entry:
+            outside.append(f"packages from {project_image.without_login(entry)}")
+            continue
+        place = local(entry, "the package source in")
+        for one in sorted(place.glob("*.repo")) if place.is_dir() else [place]:
+            lines = project_image.contents(one, "--repo")
+            outside += [f"packages from {project_image.without_login(address)}" for address in re.findall(r"^\s*(?:baseurl|mirrorlist|metalink)\s*=\s*(\S+)", lines.decode("utf-8", "replace"), re.MULTILINE)]
+            outside += [f"the key {key}" for key in sorted(project_image.with_files(lines, one, {})[1]) if not key.is_relative_to(here)]
+    for entry in choices.get("ca", []):
+        local(entry, "the certificate")
+    for entry in choices.get("dnf", []):
+        if "://" in entry:
+            outside.append(f"the package {project_image.without_login(entry)}")
+        elif entry.endswith(".rpm") and entry.startswith((".", "~", "/")):
+            local(entry, "the package")
+    for entry in choices.get("copy", []):
+        source, place, from_image = project_image.split(entry, project)
+        if from_image:
+            outside.append(f"{place} of the image {source}")
+        else:
+            local(source, "a copy of")
+    if choices.get("allow-unsigned"):
+        outside.append("packages without a signature")
+    return project_image.mark(path), list(dict.fromkeys(outside))
+
+
+def with_these(outside):
+    return f" {project_image.FILE} of the project has it take from outside of the project: {'; '.join(outside)}." if outside else ""
+
+
 def project_image_of(job, name):
     """Make the project's own image, which its file describes, if a person wants that."""
-    if sure(job, f"The image of this project, {name}, is not here. Make it now from {project_image.FILE}? That needs your package source or internet, and takes some minutes."):
-        if add(job, []):
+    mark, outside = chosen(job.project)
+    if sure(job, f"The image of this project, {name}, is not here.{with_these(outside)} Make it now from {project_image.FILE}? That needs your package source or internet, and takes some minutes."):
+        if add(job, [], mark):
             return True
         raise Problem("NO_PROJECT_IMAGE", "The image of the project could not be made. The lines above say why.")
     return False
@@ -257,9 +349,12 @@ def missing(text, project):
     rows = dict.fromkeys((kind, name) for _, kind, name in sorted(found))
     have = None
     for kind, name in list(rows):
-        if kind == "header":
-            have = have if have is not None else {file for _, _, files in os.walk(project) for file in files}
-            if Path(name).name in have:
+        if name.endswith("-NOTFOUND") or not name.isprintable():
+            del rows[kind, name]   # CMake's word for a library that it did not find and told of before.
+        elif kind == "header":
+            if have is None:
+                have = [f"/{os.path.relpath(os.path.join(place, file), project)}" for place, _, files in os.walk(project) for file in files]
+            if any(path.endswith(f"/{name}") for path in have):
                 del rows[kind, name]
         elif kind == "file" and Path(name).is_relative_to(project):
             del rows[kind, name]   # The build itself should have made it.
@@ -273,11 +368,12 @@ def words(kind, name):
             "cmake": f"{name}", "either": f"{name}", "file": name}[kind]
 
 
-def packages(kind, name):
-    """What to ask dnf for, the likeliest first. It takes the path of a file for the package that has it."""
-    return {"header": [f"/usr/include/{name}", f"/usr/include/*/{name}"], "program": [f"/usr/bin/{name}", f"/usr/sbin/{name}"],
+def packages(kind, name, static=False):
+    """What to ask dnf for, the likeliest first. It takes the path of a file for the package that has it. A `static` program needs the .a of a library."""
+    found = {"header": [f"/usr/include/{name}", f"/usr/include/*/{name}"], "program": [f"/usr/bin/{name}", f"/usr/sbin/{name}"],
             "library": [f"/usr/lib64/lib{name}.so", f"/usr/lib64/lib{name}.a"], "loaded": [f"{name}()(64bit)"], "pkgconfig": [f"pkgconfig({name})"],
             "cmake": [MODULES[name]] if name in MODULES else [f"cmake({name})", f"cmake({name.lower()})"], "either": [f"/usr/lib64/lib{name}.so", f"/usr/bin/{name}"], "file": [name]}[kind]
+    return found[::-1] if static and kind == "library" else found
 
 
 def files(kind, name):
@@ -291,16 +387,16 @@ def line_for(job, options):
     return f"cd {shlex.quote(str(job.project))} && {shlex.join([str(SPT), 'project-image', *options])}"
 
 
-def add(job, options):
-    """Make the image of the project with these added. The earlier image stays, under a name of its own."""
+def add(job, options, mark):
+    """Make the image of the project with these added, if its file is still the one with this mark. The first image before all repairs stays, under a name of its own."""
     choices = project_image.load(job.project / project_image.FILE) or {}
     name = project_image.full(choices.get("tag") or project_image.default_tag(job.project))
-    before = project_image.spt_version.attempt("docker", "image", "inspect", "--format", "{{.Id}}", name)
+    before = spt_version.attempt("docker", "image", "inspect", "--format", "{{.Id}}", name)
     kept = f"{name.rpartition(':')[0]}:before-{before.strip()[7:19]}" if before else None
     if kept:
         subprocess.run(["docker", "tag", before.strip(), kept], check=True, capture_output=True)
-    made = shown([sys.executable, "-I", "-B", ROOT / "scripts/project_image.py", "--part", *options], job, cwd=job.project)
-    after = project_image.spt_version.attempt("docker", "image", "inspect", "--format", "{{.Id}}", name)
+    made = shown([sys.executable, "-I", "-B", ROOT / "scripts/project_image.py", "--part", mark, *options], job, cwd=job.project)
+    after = spt_version.attempt("docker", "image", "inspect", "--format", "{{.Id}}", name)
     if kept and before == after:
         subprocess.run(["docker", "rmi", "--no-prune", kept], capture_output=True)   # Only the second name of the same image.
     elif kept:
@@ -326,7 +422,9 @@ def in_images(job, kind, name):
                 job.looked[other] = [line.split("\t", 1) for line in project_image.inside(other, project_image.LOOK).splitlines() if "\t" in line]
         rows = job.looked[other]
         owned = {value for key, value in rows if key == "owned"} | {"/etc/ld.so.conf.d"}
-        path = next((value for key, value in rows if key == "loose" and value.endswith(files(kind, name))), None)
+        # Without rpm nobody knows what belongs to the system there, and a library of another system does not fit.
+        foreign = not any(key == "package" for key, _ in rows)
+        path = next((value for key, value in rows if key == "loose" and value.isprintable() and value.endswith(files(kind, name)) and not (foreign and re.match(r"/(?:usr/)?(?:include|s?bin|lib(?:32|64|exec)?)/", value))), None)
         if path:
             place = project_image.place_of(path, owned)
             found.append((other, place, [entry for entry in project_image.inspect(other, "Env") or [] if place in entry.partition("=")[2] and not entry.startswith("PATH=")]))
@@ -342,44 +440,73 @@ def can_add(project):
 
 
 def complete(job):
-    """After a build that failed: add what it lacks to the image of the project. True: try the build again."""
+    """After a build that failed: add what it lacks to the image of the project. True: try the build again. `job.tried` has the ways that were tried for each part."""
     if not job.log or not can_add(job.project):
         return False
     try:
-        lacking = missing(job.log.read_text(encoding="utf-8", errors="replace")[-400_000:], job.project)
+        text = records.end_of(job.log, 400_000)
+        mark, outside = chosen(job.project)
     except OSError:
         return False
-    lacking = [one for one in lacking if one not in job.tried]
-    if not lacking:
+    static, ways = re.search(r"(?<!\S)-static(?!\S)", text), {}
+    for kind, name in missing(text, job.project):
+        done = job.tried.setdefault((kind, name), {})
+        ways[kind, name] = [way for way in (["--dnf", spec] for spec in packages(kind, name, static)) if tuple(way) not in done]
+        if not done and kind != "program":
+            ways[kind, name][:0] = from_image(job, kind, name)
+    if not ways:
         return False
-    what = ", ".join(words(*one) for one in lacking[:5])
-    said = sure(job, f"The image of the build lacks {what}. Add {'it' if len(lacking) == 1 else 'them'} and build again? The earlier image stays.")
+    for one in [one for one in ways if not ways[one]]:
+        worked = [way[1] for way, made in job.tried[one].items() if made]
+        job.lacks("MISSING_IN_IMAGE", f"SPT added {' and '.join(worked)} to the image, and the build still does not find {words(*one)}. Maybe it looks in another place or for another version." if worked else
+                  f"SPT could not add {words(*one)}: the lines above say why. With another package source: {line_for(job, ['--repo', 'FILE_OR_ADDRESS', *list(job.tried[one])[0]])}", at=[one[1]])
+        del ways[one]
+    if not ways:
+        return False
+    it, first = "it" if len(ways) == 1 else "them", {one: found[0] for one, found in ways.items()}
+    what = ", ".join(words(*one) + (f" ({way[1]})" if way[0] == "--copy" else "") for one, way in list(first.items())[:5]) + (f" and {len(ways) - 5} more" if len(ways) > 5 else "")
+    everything = list(dict.fromkeys(tuple(way) for way in first.values()))
+    line = line_for(job, [word for way in everything for word in way])
+
+    def not_added():
+        job.lacks("MISSING_IN_IMAGE", f"The image of the build lacks {what}. This adds {it}, if your package source has {it}: {line}", at=[name for _, name in ways])
+    again = " The last one did not help." if any(job.tried[one] for one in ways) else ""
+    try:
+        said = sure(job, f"The image of the build lacks {what}.{again}{with_these(outside)} Add {it} and build again? The earlier image stays.")
+    except BaseException:
+        not_added()
+        raise
     if not said:
-        options = ["--dnf", *(packages(*one)[0] for one in lacking)]
-        job.lacks("MISSING_IN_IMAGE", f"The image of the build lacks {what}. This adds {'it' if len(lacking) == 1 else 'them'}, if your package source has {'it' if len(lacking) == 1 else 'them'}: {line_for(job, options)}\n"
-                                      "To take it from an image that has it: spt project-image --copy IMAGE:/FOLDER", at=[name for _, name in lacking])
+        not_added()
         return False
-    job.tried += lacking
-    options = []
-    for kind, name in lacking:
-        found = in_images(job, kind, name)
-        if len(found) > 1:
-            picked = job.pick(f"{words(kind, name).capitalize()} is in more than one image. Which one?", [f"{other}: {place}" for other, place, _ in found])
-            found = [row for row in found if f"{row[0]}: {row[1]}" == picked]
-        if found:
-            other, place, variables = found[0]
-            job.say(f"Taking {place} from {other}")
-            options += ["--copy", f"{other}:{place}", *(part for entry in variables for part in ("--env", entry))]
-            continue
-        options += ["--dnf", packages(kind, name)[0]]
-    if add(job, options):
+
+    def put(options):
+        nonlocal mark
+        made = add(job, options, mark)
+        mark = project_image.mark(job.project / project_image.FILE)
+        return made
+    if len(everything) > 1 and put([word for way in everything for word in way]):
+        for one, way in first.items():
+            job.tried[one][tuple(way)] = True
         return True
-    # A second way for each, such as a header that is in a folder of its own.
-    for kind, name in lacking:
-        for spec in packages(kind, name)[1:]:
-            if packages(kind, name)[0] in options:
-                options[options.index(packages(kind, name)[0])] = spec
-                if add(job, options):
-                    return True
-    job.lacks("MISSING_IN_IMAGE", f"SPT could not add {what}: the lines above say why. With another package source: {line_for(job, ['--repo', 'FILE_OR_ADDRESS', *options])}", at=[name for _, name in lacking])
+    # One that no source has must not keep the others out, so each goes alone, in all of its ways.
+    added = False
+    for one, found in ways.items():
+        for way in found:
+            job.tried[one][tuple(way)] = made = put(way)
+            if made:
+                added = True
+                break
+    if added:
+        return True
+    job.lacks("MISSING_IN_IMAGE", f"SPT could not add {what}: the lines above say why. With another package source: {line_for(job, ['--repo', 'FILE_OR_ADDRESS', *(word for way in everything for word in way)])}", at=[name for _, name in ways])
     return False
+
+
+def from_image(job, kind, name):
+    """[the options that take it from another image here], or []. If more than one has it, a person chooses."""
+    found = in_images(job, kind, name)
+    if len(found) > 1:
+        picked = job.pick(f"{words(kind, name).capitalize()} is in more than one image. Which one?", [f"{other}: {place}" for other, place, _ in found])
+        found = [row for row in found if f"{row[0]}: {row[1]}" == picked]
+    return [["--copy", f"{other}:{place}", *(part for entry in variables for part in ("--env", entry))] for other, place, variables in found]

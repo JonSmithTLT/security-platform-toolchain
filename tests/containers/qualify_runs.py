@@ -392,8 +392,8 @@ def compiler(place):
     for name, build_file, text, line, files in (("cmake", "CMakeLists.txt", cmake, 2, ("main.c", "tag.c")), ("script", "build.sh", script, 4, ("tag.c",))):
         app = place.project(name, **{build_file: text}, **parts)
         done = subprocess.run(place.line("fuzz", "--time", "15s"), cwd=app, env=place.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
-        need(done.returncode == 0 and f"{build_file}:{line}" in done.stderr and "/usr/bin/gcc itself" in done.stderr, f"{name}: {done.stderr[-3000:]}")
-        said = next(text for text in done.stderr.splitlines() if "/usr/bin/gcc itself" in text)
+        need(done.returncode == 0 and f"{build_file}:{line}" in done.stderr and "/usr/bin/gcc on its own" in done.stderr, f"{name}: {done.stderr[-3000:]}")
+        said = next(text for text in done.stderr.splitlines() if "/usr/bin/gcc on its own" in text)
         need(all((file in said) == (file in files) for file in ("main.c", "tag.c")), f"the files of {name}: {said}")
         answer = json.loads(done.stdout)
         need(len(bugs(answer)) == 2 and answer["gaps"] == [], f"{name}: {answer['data']['result']} {answer['gaps']}")

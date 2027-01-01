@@ -19,7 +19,7 @@ class Job:
 
     def __init__(self, project, *answers):
         self.project, self.answers, self.asked, self.said, self.gaps = project, list(answers), [], [], []
-        self.log, self.tried, self.looked = None, [], {}
+        self.log, self.tried, self.looked = None, {}, {}
 
     def pick(self, question, choices):
         self.asked.append(question)
@@ -55,6 +55,9 @@ class Job:
     (f'{CMAKE}  Could not find a package configuration file provided by "Acme" with any of\n', [("cmake", "Acme")]),
     (f"{CMAKE}  Could not find ACME using the following names: acme\n", [("either", "acme")]),
     ("./gen: error while loading shared libraries: libfoo.so.1: cannot open shared object file\n", [("loaded", "libfoo.so.1")]),
+    ("a.c:1:10: fatal error: openssl/own.h: No such file or directory\n", [("header", "openssl/own.h")]),   # Another one of this name is in the project.
+    ("/usr/bin/ld: cannot find -lACME-NOTFOUND\n", []),
+    ("cc: error: /opt/\x1b[2Jlibacme.a: No such file or directory\n", []),
     ("main.c:3: error: expected ';'\nmake: *** [a.o] Error 1\n", []),
 ])
 def test_it_knows_what_a_build_lacks_from_what_the_tools_print(tmp_path, text, found):
@@ -82,27 +85,103 @@ def test_without_a_person_it_changes_nothing_and_says_the_line(tmp_path, monkeyp
 
 
 def test_it_takes_a_library_from_another_image_before_it_asks_for_a_package(tmp_path, monkeypatch):
-    added, images = [], {"team:1": [["loose", "/opt/acme/lib/libacme.a"]], "other:1": [["loose", "/srv/x/libacme.a"]], "empty:1": []}
+    added, images = [], {"team:1": [["package", "bash"], ["loose", "/opt/acme/lib/libacme.a"]], "other:1": [["loose", "/srv/x/libacme.a"]], "empty:1": []}
     monkeypatch.setattr(repairs, "other_images", lambda: list(images))
     monkeypatch.setattr(repairs.project_image, "inside", lambda name, _: "\n".join("\t".join(row) for row in images[name]))
     monkeypatch.setattr(repairs.project_image, "inspect", lambda name, what: ["PATH=/opt/acme/bin", "ACME_ROOT=/opt/acme", "HOME=/"])
-    monkeypatch.setattr(repairs, "add", lambda job, options: added.append(options) or True)
-    job = failed(tmp_path, "Yes", "team:1: /opt/acme", text="ld: cannot find -lacme\nmake: nasm: Command not found\n")
+    monkeypatch.setattr(repairs, "add", lambda job, options, mark: added.append(options) or True)
+    job = failed(tmp_path, "team:1: /opt/acme", "Yes", text="ld: cannot find -lacme\nmake: nasm: Command not found\n")
     assert repairs.complete(job) and added == [["--copy", "team:1:/opt/acme", "--env", "ACME_ROOT=/opt/acme", "--dnf", "/usr/bin/nasm"]]
-    # The same error again is not repaired again, or this would never end.
-    job.answers = ["Yes"]
-    assert repairs.complete(job) is False and len(added) == 1
+    # The same error again has one more way, and then it ends.
+    job.answers = ["Yes", "Yes"]
+    job.log.write_text("make: nasm: Command not found\n")
+    assert repairs.complete(job) and added[1:] == [["--dnf", "/usr/sbin/nasm"]]
+    assert repairs.complete(job) is False and len(added) == 2 and "still does not find the program nasm" in job.gaps[-1][1]
+
+
+def test_an_image_without_rpm_gives_no_part_of_its_system(tmp_path, monkeypatch):
+    """Its zlib.h is made for another system. What it has in /opt belongs to somebody's work."""
+    monkeypatch.setattr(repairs, "other_images", lambda: ["debian:1"])
+    monkeypatch.setattr(repairs.project_image, "inspect", lambda *_: [])
+    monkeypatch.setattr(repairs.project_image, "inside", lambda *_: "loose\t/usr/include/zlib.h\nloose\t/usr/lib/x86_64-linux-gnu/libz.so\nloose\t/opt/acme/acme.h\n")
+    job = Job(tmp_path)
+    assert repairs.in_images(job, "header", "zlib.h") == [] and repairs.in_images(job, "library", "z") == []
+    assert repairs.in_images(job, "header", "acme.h") == [("debian:1", "/opt/acme", [])]
+
+
+def test_one_that_no_source_has_does_not_keep_the_others_out(tmp_path, monkeypatch):
+    tried = []
+    monkeypatch.setattr(repairs, "add", lambda job, options, mark: tried.append(options) or options == ["--dnf", "/usr/bin/nasm"])
+    job = failed(tmp_path, "Yes", text="make: nasm: Command not found\nmake: nowhere: Command not found\n")
+    assert repairs.complete(job) and len(tried) == 4
+    assert repairs.complete(job) is False and [(at, "could not add" in text) for _, text, at in job.gaps] == [(["nowhere"], True), (["nasm"], False)]
+
+
+def test_a_static_program_gets_the_static_library(tmp_path, monkeypatch):
+    monkeypatch.setattr(repairs, "other_images", list)
+    added = []
+    monkeypatch.setattr(repairs, "add", lambda job, options, mark: added.append(options[-1]) or True)
+    assert repairs.complete(failed(tmp_path, "Yes", text="gcc -static -o main main.c\nld: cannot find -lc\n")) and added == ["/usr/lib64/libc.a"]
+    # If nothing says so, what helped nothing is followed by the other way.
+    job, added[:] = failed(tmp_path, "Yes", "Yes", text="ld: cannot find -lc\n"), []
+    assert repairs.complete(job) and repairs.complete(job) and added == ["/usr/lib64/libc.so", "/usr/lib64/libc.a"] and "did not help" in job.asked[1]
+    assert repairs.complete(job) is False and "libc.so and /usr/lib64/libc.a" in job.gaps[0][1]
+
+
+def test_a_log_that_is_a_pipe_or_a_link_is_not_read(tmp_path, monkeypatch):
+    job = failed(tmp_path, "Yes")
+    job.log.rename(tmp_path / "other")
+    job.log.symlink_to(tmp_path / "other")
+    assert repairs.complete(job) is False
+    job.log.unlink()
+    os.mkfifo(job.log)
+    assert repairs.complete(job) is False and not job.asked
+
+
+def test_the_question_says_what_the_file_of_the_project_takes_from_outside(tmp_path, monkeypatch):
+    """Whoever wrote the project wrote the file, and a yes to a missing program is no yes to a copy of the home folder."""
+    app = tmp_path / "app"
+    app.mkdir()
+    (tmp_path / "private").mkdir()
+    (app / "vendor").mkdir()
+    (tmp_path / "my.key").write_text("x")
+    (app / "x.repo").write_text(f"[a]\nbaseurl=https://me:word@other.example/r\nsslclientkey={tmp_path}/my.key\n")
+    (app / "spt-image.toml").write_text('base = "theirs:1"\nrepo = ["./x.repo", "https://mirror.example/8"]\ncopy = ["../private:/opt/a", "./vendor:/opt/b", "team:1:/opt/c"]\nallow-unsigned = true\n')
+    mark, outside = repairs.chosen(app)
+    assert outside == ["the image theirs:1 to start from", "packages from https://other.example/r", f"the key {tmp_path}/my.key", "packages from https://mirror.example/8", f"a copy of {tmp_path}/private",
+                       "/opt/c of the image team:1", "packages without a signature"]
+    job, marks = Job(app, "Yes"), []
+    monkeypatch.setattr(repairs, "add", lambda job, options, mark: marks.append(mark) or True)
+    assert repairs.project_image_of(job, "app-build") and marks == [mark] and f"a copy of {tmp_path}/private" in job.asked[0]
+    (app / "spt-image.toml").rename(tmp_path / "file")
+    (app / "spt-image.toml").symlink_to(tmp_path / "file")
+    with pytest.raises(Problem) as caught:
+        repairs.chosen(app)
+    assert caught.value.code == "BAD_PROJECT_IMAGE"
+
+
+def test_ctrl_c_at_the_question_ends_the_job_and_keeps_the_reason(place, monkeypatch):   # noqa: F811
+    (place.app / "build.sh").write_text("")
+    place.acts(**{"build.sh": "echo 'make: nasm: Command not found'; exit 2"})
+
+    def stop(*_):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(run, "pick", stop)
+    said = []
+    job, code = jobs.start("build", place.app, {"compiler": "gcc", "command": None}, say=said.append, pick=stop, quiet=True)
+    assert code == 130 and [gap["code"] for gap in job.gaps] == ["MISSING_IN_IMAGE"]
 
 
 def test_a_package_gets_a_second_way_and_then_the_person_hears_it(tmp_path, monkeypatch):
     tried = []
     monkeypatch.setattr(repairs, "other_images", list)
-    monkeypatch.setattr(repairs, "add", lambda job, options: tried.append(list(options)) or "*" in options[-1])
+    monkeypatch.setattr(repairs, "add", lambda job, options, mark: tried.append(list(options)) or "*" in options[-1])
     assert repairs.complete(failed(tmp_path, "Yes", text="fatal error: sub.h: No such file or directory\n"))
     assert tried == [["--dnf", "/usr/include/sub.h"], ["--dnf", "/usr/include/*/sub.h"]]
     monkeypatch.setattr(repairs, "add", lambda *_: False)
     job = failed(tmp_path, "Yes")
-    assert repairs.complete(job) is False and "could not add" in job.gaps[0][1]
+    assert repairs.complete(job) is False and "could not add" in job.gaps[0][1]   # And a person is not asked for it again.
+    assert repairs.complete(job) is False and len(job.asked) == 1
 
 
 def test_an_image_for_another_job_gets_nothing(tmp_path):
@@ -115,7 +194,7 @@ def test_the_build_runs_again_with_the_new_image(place, monkeypatch):   # noqa: 
     (place.app / "build.sh").write_text("")
     place.acts(**{"build.sh": "echo 'make: nasm: Command not found'; exit 2"})
 
-    def add(job, options):
+    def add(job, options, mark):
         place.acts(**{"build.sh": "true"}, id="b")
         return True
     monkeypatch.setattr(repairs, "add", add)
@@ -128,10 +207,10 @@ def test_the_build_runs_again_with_the_new_image(place, monkeypatch):   # noqa: 
 
 def test_the_earlier_image_keeps_a_name(tmp_path, monkeypatch):
     ids, calls = ["a" * 7 + "1" * 64, "a" * 7 + "2" * 64], []
-    monkeypatch.setattr(repairs.project_image.spt_version, "attempt", lambda *_: ids.pop(0))
+    monkeypatch.setattr(repairs.spt_version, "attempt", lambda *_: ids.pop(0))
     monkeypatch.setattr(repairs.subprocess, "run", lambda words, **_: calls.append([str(word) for word in words]) or subprocess.CompletedProcess(words, 0, "", ""))
     job = Job(tmp_path / "app")
-    assert repairs.add(job, ["--dnf", "nasm"])
+    assert repairs.add(job, ["--dnf", "nasm"], "none")
     assert calls[0][:2] == ["docker", "tag"] and calls[0][3] == "app-build:before-111111111111" and calls[1][-2:] == ["--dnf", "nasm"] and len(calls) == 2
     assert "app-build:before-111111111111" in job.said[0]
 
@@ -142,10 +221,11 @@ def test_files_of_root_in_the_project(tmp_path, monkeypatch, answers, left, gap)
     monkeypatch.setattr(repairs, "owned_by_root", lambda _: found.pop(0))
     monkeypatch.setattr(repairs.subprocess, "run", lambda words, **_: calls.append(words))
     job = Job(tmp_path, *answers)
-    repairs.project(job, {"id": "x"})
+    monkeypatch.setattr(repairs.spt_version, "attempt", lambda *words: "ours")
+    repairs.project(job, {"id": "x", "name": "app-build:latest"})
     assert [code for code, _, _ in job.gaps] == [gap] * bool(gap) and len(calls) == (answers == ("Yes",))
     for words in calls:
-        assert "--cap-drop=ALL" in words and words[-6:] == ["-exec", "chown", "-h", f"{os.getuid()}:{os.getgid()}", "{}", "+"]
+        assert "--cap-drop=ALL" in words and words[words.index("find") + 1] == "ours" and words[-6:] == ["-exec", "chown", "-h", f"{os.getuid()}:{os.getgid()}", "{}", "+"]
 
 
 def test_a_closed_folder_for_the_results_names_the_line(place):   # noqa: F811
@@ -155,7 +235,37 @@ def test_a_closed_folder_for_the_results_names_the_line(place):   # noqa: F811
     (place.spt / "results").mkdir()
     (place.spt / "results").chmod(0o500)
     error = place.ask("build", code=2)["error"]
-    assert error["code"] == "RESULTS_CLOSED" and f"sudo chown -R {os.getuid()}:{os.getgid()} {place.spt}/results" in error["message"] and place.calls() == []
+    assert error["code"] == "RESULTS_CLOSED" and f"chmod u+rwx {place.spt}/results" in error["message"] and "sudo" not in error["message"] and place.calls() == []
+
+
+def test_a_line_for_the_administrator_names_only_spts_own_folders(tmp_path, monkeypatch):
+    """The folder above can be /opt or a colleague's, with files of others in it."""
+    if os.getuid() == 0:
+        pytest.skip("root may write everywhere")
+    who = f"{os.getuid()}:{os.getgid()}"
+    app, closed = tmp_path / "app", tmp_path / "opt"
+    app.mkdir()
+    closed.mkdir(mode=0o500)
+    monkeypatch.setattr(repairs, "give_back", lambda job, folder, of: [str(folder)])
+    monkeypatch.setattr(repairs.records, "results", lambda: closed / "my data/results")
+
+    def told(owner=None):
+        real = type(app).stat
+        with monkeypatch.context() as patch:
+            if owner is not None:
+                patch.setattr(type(app), "stat", lambda path, **more: os.stat_result([*real(path, **more)[:4], owner, *real(path, **more)[5:]]) if path.name in ("results", "opt") else real(path, **more))
+            with pytest.raises(Problem) as caught:
+                repairs.results(Job(app), None)
+        assert caught.value.code == "RESULTS_CLOSED"
+        return str(caught.value)
+    assert f"sudo install -d -o {os.getuid()} -g {os.getgid()} '{closed}/my data' '{closed}/my data/results'" in told()
+    closed.chmod(0o700)
+    (closed / "my data/results").mkdir(parents=True)
+    (closed / "my data/results").chmod(0o500)
+    assert f"sudo chown {who} '{closed}/my data/results'" in told(0) and "sudo" not in told(12345) and "user 12345" in told(12345)
+    job = Job(app, "Yes")
+    repairs.results(job, None)   # Their own folder opens with a yes.
+    assert os.access(closed / "my data/results", os.W_OK)
 
 
 @pytest.mark.parametrize(("kind", "said", "words"), [
