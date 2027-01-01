@@ -23,6 +23,7 @@ ERROR = "ERROR REPORT SCRIPT ERROR:  (HeadlessAnalyzer) java.lang.IllegalStateEx
 def made(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("COLUMNS", "100")
     monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(verbose_export.runtime, "build_id", lambda: "b" * 64)
     # Without the thread, only what a test asks for is drawn.
     monkeypatch.setattr(threading.Thread, "start", lambda _self: None)
     monkeypatch.setattr(threading.Thread, "join", lambda _self: None)
