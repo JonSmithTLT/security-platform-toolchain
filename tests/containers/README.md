@@ -21,6 +21,7 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `qualify_mcp_servers.py` | The always-running search servers: each tool, several clients, a restart |
 | `terminal.py` | Part of the checks of the menu: a terminal, and the keys that a person presses |
 | `archives_inside.py` | Parts of the checks of the scans in `.github/ci`: archives that a scan can't read, inside one that it opens |
+| `mixed_image.py` | Writes a saved image with one plain and one compressed layer, for the two checks of the scans that read images |
 | `check_ghidra_login.py` | The hidden password of a Ghidra Server, and that a program of the same user cannot read it without Docker |
 | `qualify_menu.py` | [The menu](../../docs/tasks/menu.md) repairs a stopped server, old entries, a wrong token, a taken port and a missing or refused Ghidra login, each with one key. A repair that fails or is stopped leaves what worked |
 | `check_newest_revision.py` | A program opens without its revision, before and after somebody saves a newer one |
