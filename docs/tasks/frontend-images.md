@@ -63,7 +63,7 @@ And what the `package.json` of a workspace asks for beyond the lockfile.
 
 Two files must be in the project:
 
-- **`package-lock.json`.** The first `spt run web` writes it. Without SPT's command, run `npm install --ignore-scripts` once in the image, and commit the file.
+- **`package-lock.json`.** The first `spt run web` writes it. Without SPT's command, run the command below once with `npm install` in place of `npm ci`. Commit the file.
 - **Settings for Playwright.** Alone, it starts no page, knows no address and uses one browser. Take those of the
   [sample app](../../examples/react-app/playwright.config.mjs), and name the folder of your tests in `testDir`.
 

@@ -38,7 +38,7 @@ Copy the [sample app](../../examples/react-app/), in the repository folder. It i
 [SPT pack](testing-pack.md#load-it).
 
 ```bash
-cp -R --no-clobber examples/react-app ~/my-app
+mkdir ~/my-app && cp -R examples/react-app/. ~/my-app
 cd ~/my-app
 spt run web
 ```
@@ -72,12 +72,14 @@ web() {
 
 | Step | Command |
 |---|---|
-| Add a package, or remove one | `web $image npm install NAME`, `web $image npm uninstall NAME` |
+| Add a package, or remove one | `web --network none $image npm install NAME`, or `uninstall` in place of `install` |
 | Install again after a change of the lockfile | `web $image npm ci --offline --ignore-scripts` |
 | Unit tests that run again on each save | `web $image npx vitest` |
 | Lint | `web $image npm run lint` |
 | Build | `web $image npm run build` |
 | Browser tests of the built app | `web $image npx playwright test` |
+
+`--network none` keeps npm from a registry on the internet, which could give a version that the image lacks.
 
 **The live page shows no change?** If the project is on a Windows drive, such as `/mnt/c` in WSL, Vite does not hear of
 changes there. Keep the project in the Linux home folder. Not tested here: Vite's setting `server.watch.usePolling`.
@@ -113,10 +115,14 @@ sudo chown -R "$(id -u):$(id -g)" dist node_modules
 ## Bring an app from elsewhere
 
 **First its packages.** The image has one or two versions of each. If yours asks for others, npm stops with `ETARGET`, `ERESOLVE` or
-`ENOTCACHED`. This takes the versions of the image. Commit `package.json` before, so that you can go back:
+`ENOTCACHED`. This takes the versions of the image. Commit `package.json` before, so that you can go back. `web` and `$image` here and below are [from this block](#every-day):
 
 ```bash
-sed -i -E '/"(dependencies|devDependencies)": *\{/,/\}/ s/(": ")[~^]?[0-9][^"]*"/\1*"/g' package.json
+web $image node -e '
+  const app = JSON.parse(fs.readFileSync("package.json"));
+  for (const list of [app.dependencies, app.devDependencies])
+    for (const name in list) if (/^[~^<>= ]*\d/.test(list[name])) list[name] = "*";
+  fs.writeFileSync("package.json", JSON.stringify(app, null, 2) + "\n");'
 rm -rf node_modules package-lock.json
 spt run web
 ```
@@ -127,7 +133,7 @@ spt run web
 
 | You see | Change |
 |---|---|
-| `directly as a PostCSS plugin` | It was made for Tailwind 3. Remove `postcss.config` and `tailwind.config`, run `web $image npm install -D @tailwindcss/vite`, add `tailwindcss()` of `@tailwindcss/vite` to the plugins in [the Vite settings](../../examples/react-app/vite.config.mts), and put `@import "tailwindcss";` in place of the three `@tailwind` lines. Own colors go into the CSS: `@theme { --color-brand: #36a; }` |
+| `directly as a PostCSS plugin` | It was made for Tailwind 3. Remove `postcss.config` and `tailwind.config`, run `web --network none $image npm install -D @tailwindcss/vite`, add `tailwindcss()` of `@tailwindcss/vite` to the plugins in [the Vite settings](../../examples/react-app/vite.config.mts), and put `@import "tailwindcss";` in place of the three `@tailwind` lines. Own colors go into the CSS: `@theme { --color-brand: #36a; }` |
 | `Playwright Test did not expect test() to be called here` | Vitest took the browser tests. Name the unit tests in the Vite settings: `test: { include: ["src/**/*.test.{ts,tsx}"] }` |
 | `Chromium distribution 'chrome' is not found` | Remove `channel: "chrome"` from the Playwright settings. The image has Chromium |
 | `Executable doesn't exist at /ms-playwright/webkit-...` | Remove the project `webkit`. The image has no WebKit |
@@ -147,7 +153,7 @@ A vulnerability scan of `package-lock-1.0.json`, or of an app that uses it, name
 Only the lint tools use them, and no built page has them. They stay, because that lockfile promises the versions of 1.0. The current lockfile
 has repaired versions.
 
-To move, take the new lockfile, install, and then [change what the new versions ask for](../../MIGRATING-2.0.md#frontend-packages):
+To move, take the new lockfile with [`web` and `$image`](#every-day), install, and then [change what the new versions ask for](../../MIGRATING-2.0.md#frontend-packages):
 
 ```bash
 cp package-lock.json package-lock.before.json

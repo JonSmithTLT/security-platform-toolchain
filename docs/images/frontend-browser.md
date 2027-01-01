@@ -9,7 +9,7 @@ app too, so one script in one container does it all.
 | **Image** | `registry.internal/security-platform/spt-frontend-browser:latest` |
 | **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. |
 | **Network** | None to run it. Building the image needs internet |
-| **Size** | 1.9 GB, or 800 MB to transfer |
+| **Size** | 2 GB, or 900 MB to transfer. In a pack it shares the layers of `frontend-node-toolchain` |
 
 ## Use it for
 

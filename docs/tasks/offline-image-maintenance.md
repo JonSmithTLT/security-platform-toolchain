@@ -62,7 +62,7 @@ These builds still need the internet for other things:
 |---|---|
 | [`tools-base`](../../images/tools-base/README.md) | tini and the jsonschema wheels |
 | `qa-protocol` | Boofuzz, Scapy and what they need, see [the fuzzing reference](qa-rocky8.md#building) |
-| [`frontend-browser`](../../images/frontend-browser/README.md) | The browsers, npm packages and two libraries |
+| [`frontend-browser`](../../images/frontend-browser/README.md) | The browsers and two libraries |
 | `frontend-node-toolchain` | [The npm packages](frontend-packages.md#updating-the-cache) |
 | `ghidra-reader` | Ghidra, Java and Python packages |
 

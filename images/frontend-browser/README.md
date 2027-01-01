@@ -73,7 +73,7 @@ build prints, with the [Chrome release notes](https://chromereleases.googleblog.
 
 ## Change the version
 
-1. Change Playwright in the npm lock.
+1. Change Playwright in the npm lock, and run `make frontend-npm-fetch`.
 2. Run `make frontend-browser`. It stops and prints the new value of
    `BROWSERS_SHA256`.
 3. Check that the new Playwright version is the one you meant, put the value in

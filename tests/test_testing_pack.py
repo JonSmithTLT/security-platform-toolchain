@@ -381,6 +381,14 @@ def test_a_severity_that_is_not_known_comes_last():
     assert [row[0] for row in testing_pack.findings(found)] == ["High", "Unknown", "", "New"]
 
 
+def test_no_image_of_a_pack_builds_another_one_again():
+    """Two builds of one image at the same time would give it layers that its own user does not have."""
+    asked = {name: how.removeprefix("make ") for name, (how, _) in testing_pack.IMAGES.items() if how != "reader" and name not in testing_pack.BASES}
+    for name, target in asked.items():
+        line = subprocess.run(["make", "-n", *(word for base in testing_pack.BASES for word in ("-o", base)), target, "SEARCH_WHEELS=."], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        assert re.findall(r" -t \S+/spt-([\w-]+):", line) == [name]
+
+
 @pytest.fixture
 def maker(tmp_path, monkeypatch):
     """The whole of make(), with small stand-ins for what needs Docker or the internet. `calls` has the slow steps."""

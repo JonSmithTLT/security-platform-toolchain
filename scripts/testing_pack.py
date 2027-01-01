@@ -37,7 +37,7 @@ AT_ONCE = 3  # steps that need nothing of each other. A compiler or packer in on
 UNFINISHED = ".spt-pack-"  # and the version: the folder of a pack that is being made
 SEVERITIES = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
 # What more than one image starts from. Built first and only once, or the images would share no layers.
-BASES = ("tools-base", "compilers", "node")
+BASES = ("tools-base", "compilers", "node", "frontend-node-toolchain")
 RECIPE = "images/{}/Dockerfile"
 # Name: (Make target, or "reader", and what it is for).
 IMAGES = {
