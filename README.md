@@ -22,7 +22,7 @@ has one command that you can paste and the output that you should see.
 
 ## Get it
 
-The newest finished version is [v1.0.0](docs/releases/v1.0.0.md). [v2.1.1-rc.1](docs/releases/v2.1.1-rc.1.md) is the
+The newest finished version is [v1.0.0](docs/releases/v1.0.0.md). [v2.1.2-rc.1](docs/releases/v2.1.2-rc.1.md) is the
 newest candidate. Each page has the known faults or limits. The files are on the
 [releases page](https://github.com/JonSmithTLT/security-platform-toolchain/releases). Do not take a
 0.1 version: those hold [other, older images](MIGRATING-1.0.md).
