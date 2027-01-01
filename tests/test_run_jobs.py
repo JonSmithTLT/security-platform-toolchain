@@ -447,6 +447,11 @@ def test_parts_of_another_compiler_are_named(place):
 def test_your_own_command_never_builds_with_another_compiler_in_the_project(place):
     (place.app / "Makefile").write_text("all:\n")
     assert place.ask("build", "--compiler", "gcc16", "--", "make; mkdir -p build-spt")["data"]["record"]["options"]["in_tree"]
+    (place.app / "build-spt/gcc").mkdir(parents=True)
+    place.acts(**{"--build build-spt": "exit 1"})
+    for words in (["--", "cmake --build build-spt/gcc"], []):   # Given, and then taken from the run before.
+        gaps = place.ask("build", "--compiler", "gcc16", *words, code=1)["gaps"]
+        assert [(gap["code"], gap["at"]) for gap in gaps if gap["code"] == "CMAKE_FOLDER"] == [("CMAKE_FOLDER", ["build-spt"])], "nothing says why the folder is missing"
 
 
 def test_a_copy_that_was_cut_off_does_not_stay(place, monkeypatch):

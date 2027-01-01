@@ -404,7 +404,10 @@ def build(job):
             if code:
                 if objects:
                     without(job, objects)
-                if folders and name == "Building":
+                if options["in_tree"] and TREE in line and (project / TREE).is_dir():
+                    job.lacks("CMAKE_FOLDER", f"{TREE} is not in that tree, because SPT made it for its own builds in the project. To build with {options['compiler']} there, leave the command out: "
+                                              f"spt run build --compiler {options['compiler']} --", at=[TREE])
+                elif folders and name == "Building":
                     job.lacks("CMAKE_FOLDER", f"{folders[0]} is not in that tree, because CMake made it for one compiler. If the command needs it, give the whole command, such as: "
                                               f"spt run build --compiler {options['compiler']} -- 'cmake -S . -B {folders[0]} && cmake --build {folders[0]}'", at=folders)
                 run.end("failed", code, "The tests failed" if name == "Testing" else "The build failed")
