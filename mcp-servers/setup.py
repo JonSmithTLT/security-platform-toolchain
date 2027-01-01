@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import secrets
 import shutil
 import stat
@@ -101,7 +102,7 @@ def ghidra_storage(args):
     if subprocess.run(["docker", "image", "inspect", args.ghidra_image], capture_output=True).returncode:
         raise Failure(f"There is no image {args.ghidra_image} on this machine. Build it, load it from a bundle, or name the one "
                       "that you have with --ghidra-image.")
-    volume, user = ghidra_login.storage(), owner()[0]
+    volume, user = ghidra_login.storage(), owner(args.ghidra_image)[0]
     if args.ghidra is True:
         if ghidra_login.before(args.ghidra_image, volume):
             return volume
@@ -198,15 +199,17 @@ def target(folder):
     return str(folder) if os.name == "posix" and len(parts) > 2 and parts[1] not in SYSTEM else TARGET
 
 
-def owner():
+def owner(image):
     """The user of the container: yours, so that it can read your checkouts and nothing else."""
     if os.name != "posix":
         return 1001, 1001
     options = subprocess.run(["docker", "info", "--format", "{{.SecurityOptions}}"], capture_output=True, text=True)
     if options.returncode:
         raise Failure("Docker does not answer. Start Docker, or ask for access to it, then run this again.")
-    # Rootless Docker shows your user as root inside the container.
-    return (0, 0) if "name=rootless" in options.stdout else (os.getuid(), os.getgid())
+    try:
+        return (0, 0) if ghidra_login.owner(image) == 0 else (os.getuid(), os.getgid())
+    except ghidra_login.Failure as exc:
+        raise Failure(str(exc)) from None
 
 
 def kept(home, args):
@@ -265,7 +268,7 @@ def configure(home, args):
     folder = folder_of(home, args, "projects")
     ghidra = args.ghidra
     remembered = kept(home, args)
-    uid, gid = owner()
+    uid, gid = owner(args.image)
     exports, documents = folder_of(home, args, "exports"), folder_of(home, args, "documents")
     compose = (HERE / "compose.yml").read_text(encoding="utf-8")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -322,7 +325,13 @@ class Taken(Failure):
 
 def confirmed(question):
     """Ask yes or no. Without a person at the terminal, the answer is no."""
-    return sys.stdin.isatty() and sys.stdout.isatty() and input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    return sys.stdin.isatty() and sys.stdout.isatty() and input(person.question(f"{question} [y/N] ")).strip().lower() in ("y", "yes")
+
+
+def stopping(home):
+    """The whole command that keeps only this setup. Another command can have started this one, and has no such option."""
+    usual = (Path.home() / ".config/spt-mcp").resolve()
+    return f"python3.12 {HERE / 'setup.py'}{'' if home == usual else f' --home {shlex.quote(str(home))}'} --stop-others"
 
 
 def free_ports(home, args):
@@ -339,7 +348,7 @@ def free_ports(home, args):
         return taken
     use = f"To go on with the servers that run, add --home {taken[0]['folder']} . " if (taken[0]["folder"] / ".env").is_file() else ""
     raise Taken("Nothing was changed. Do not take other ports: two setups have two tokens, and a client can end up with the wrong one. "
-                f"{use}To replace them with the ones of {home}, add --stop-others .")
+                f"{use}To replace them with the ones of {home}:\n    {stopping(home)}")
 
 
 def can_start(args):
@@ -371,7 +380,7 @@ def look_at_others(home, args):
         if args.stop_others or confirmed(f"Stop the servers of {one['folder']}? A folder with its settings stays."):
             stop_other(one)
         else:
-            say(f"The servers of {one['folder']} go on. One setup is enough: to stop the others, run this again with --stop-others.")
+            say(f"The servers of {one['folder']} go on. One setup is enough. To stop the others:\n    {stopping(home)}")
 
 
 def looked_at_others(home, args):

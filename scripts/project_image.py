@@ -463,8 +463,9 @@ def explain(output, tail):
         why = ""
         if "Curl error (77)" in output:
             why = "\nThe .repo file names a certificate that is not on this machine. Correct its path, or give the certificate with --ca."
-        elif "Curl error (60)" in output or "SSL certificate problem" in output:
-            why = "\nThe certificate of this address is not trusted. Give your company's CA file with --ca."
+        elif re.search(r"Curl error \(60\)|SSL certificate problem|Curl error \(35\).*(?:rsa routines|certificate)", output):
+            # 35: this machine trusts an authority of the same name with another key, such as one that was renewed.
+            why = "\nThe certificate of this address is not trusted. Give your company's CA file of now with --ca."
         elif "Status code: 401" in output or "Status code: 403" in output:
             why = "\nThe server wants a login. Write username= and password= into a .repo file that only you can read, and give it with --repo."
         elif "Status code: 404" in output:
@@ -472,6 +473,8 @@ def explain(output, tail):
                    "PowerTools/x86_64/os/ below it. If your mirror is arranged in another way, give its .repo file.")
         elif re.search(r"Curl error \((6|7|28)\)", output):
             why = "\nThe address does not answer from inside a container. Try it with curl on this machine first."
+        else:
+            why = f"\ndnf says: {failed[2].strip(' :') or 'no reason'}"
         address = re.search(r"for (https?://\S+)", output)
         return f"dnf could not read the repository {failed[1]}{f' at {address[1]}' if address else ''}.{why}"
     unsigned = sorted(set(re.findall(r"Package (\S+) is not signed", output)))

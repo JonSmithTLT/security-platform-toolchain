@@ -262,6 +262,103 @@ def test_codex_gets_its_entries_back(tmp_path, servers, own):
         assert path.read_text() == CODEX
 
 
+CLAUDE = {"first": 1, "mcpServers": {"spt-source": {"url": "old"}}, "projects": {"/code": {"mcpServers": None, "history": [1]}}, "last": "é"}
+
+
+def claude_changed(path):
+    told = json.loads(path.read_text())
+    told["mcpServers"] |= {"spt-source": {"command": "new"}, "spt-search": {"command": "new"}}
+    path.write_text(json.dumps(told))
+
+
+def codex_changed(path):
+    text = check_up.setup.codex_text(path.read_bytes().decode().replace("\r\n", "\n"), "spt-source", "http://127.0.0.1:8801/mcp", "python", ["connect.py", "spt-source"], replace=True)
+    path.write_bytes(text.replace("\n", "\r\n").encode())
+
+
+@pytest.mark.parametrize("name, before, change", [
+    (".claude.json", json.dumps(CLAUDE | {"projects": {}}, indent=4), Path.unlink), (".claude.json", json.dumps(CLAUDE, ensure_ascii=False), claude_changed),
+    (".claude.json", '{"mcpServers": null, "starts": 7}\n', lambda path: path.write_text('{"mcpServers": {"spt-source": {"command": "new"}}, "starts": 7}')),
+    ("config.toml", "CODEX", Path.unlink), ("config.toml", "CODEX", codex_changed)], ids=["claude gone", "no servers in a project", "no servers", "codex gone", "windows lines"])
+def test_the_settings_of_a_client_come_back_with_the_same_bytes(tmp_path, servers, name, before, change):
+    path, before = tmp_path / name, (CODEX.replace("\n", "\r\n") if before == "CODEX" else before).encode()
+    path.write_bytes(before)
+    kept = check_up.Kept(repair(path))
+    change(path)
+    assert not path.exists() or path.read_bytes() != before
+    assert kept.back() == [] and path.read_bytes() == before
+
+
+def test_what_codex_got_meanwhile_keeps_its_windows_lines(tmp_path, servers):
+    path = tmp_path / "config.toml"
+    path.write_bytes(CODEX.replace("\n", "\r\n").encode())
+    kept = check_up.Kept(repair(path))
+    codex_changed(path)
+    path.write_bytes(path.read_bytes() + b'\r\n[tui]\r\ntheme = "dark"\r\n')
+    assert kept.back() == []
+    data = path.read_bytes()
+    assert data.count(b"\n") == data.count(b"\r\n") and tomllib.loads(data.decode()) == tomllib.loads(CODEX) | {"tui": {"theme": "dark"}}
+
+
+@pytest.mark.parametrize("profile, goes", [("", True), ("ghidra", False)])
+def test_a_first_connection_that_failed_leaves_no_server(servers, monkeypatch, profile, goes):
+    (servers[0] / ".env").write_text(ENV.replace("PROFILES='ghidra'", f"PROFILES='{profile}'"))
+    said = []
+    monkeypatch.setattr(check_up, "containers", lambda home: {"spt-source": ("running", "i", "1"), "spt-ghidra": ("running", "i", "2")})
+    monkeypatch.setattr(check_up, "docker", lambda *words: said.append([str(word) for word in words]))
+    monkeypatch.setattr(check_up, "settled", lambda *_, **__: None)
+    assert check_up.Kept.servers_back(servers[0]) is None
+    assert (["rm", "--force", "2"] in said) is goes and said[-1][0] == "compose" and ["rm", "--force", "1"] not in said
+
+
+@pytest.mark.parametrize("answer, replaced, failed", [(3, True, None), (3, False, "the same Ghidra"), (1, True, check_up.ABOVE)])
+def test_a_server_of_another_version_leads_to_another_ghidra(servers, monkeypatch, answer, replaced, failed):
+    """The login was typed once. The setup of the server follows when the Ghidra is there."""
+    done, ids = [], ["old"]
+    monkeypatch.setattr(check_up.ghidra_login, "stored", lambda volume: False)
+    monkeypatch.setattr(check_up.first_run, "image_id", lambda image: ids[-1])
+    monkeypatch.setattr(check_up, "run_and_wait", lambda command, **_: done.append("login") or answer)
+    monkeypatch.setattr(check_up, "again", lambda home, *options: done.append("setup"))
+    monkeypatch.setattr(check_up, "containers", lambda home: {})
+    one = check_up.login_again(servers[0], connect=True)
+    one.replace = lambda: (done.append("replace"), ids.append("new") if replaced else None)
+    if failed:
+        with pytest.raises(check_up.Failed, match=failed):
+            one.run()
+        assert done == ["login", "replace"][:1 + (answer == 3)] and bool(one.stays) == (answer == 3)
+    else:
+        one.run()
+        assert done == ["login", "replace", "setup"]
+
+
+def test_a_drive_that_hangs_is_named_soon_and_ctrl_c_works(servers, tmp_path, monkeypatch):
+    """The program that looks is one that never ends, as with a file server that is gone. Killing it does not help at once there."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/stat").write_text("#!/bin/sh\ncase $3 in */hangs*) exec sleep 60 ;; esac\n")
+    (tmp_path / "bin/stat").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}/bin:{os.environ['PATH']}")
+    monkeypatch.setattr(check_up, "SECONDS", 0.5)
+    monkeypatch.setattr(check_up, "HUNG", {})
+    monkeypatch.setattr(check_up.first_run, "docker_problem", lambda: None)
+    monkeypatch.setattr(check_up, "here", lambda: ["search"])
+    monkeypatch.setattr(check_up, "containers", lambda home: pytest.fail("it went on"))
+    for name in ("projects", "documents"):
+        (tmp_path / f"hangs/{name}").mkdir(parents=True)
+    (servers[0] / ".env").write_text(ENV + f"SPT_PROJECTS='{tmp_path}/hangs/projects'\nSPT_EXPORTS='{tmp_path}'\nSPT_DOCUMENTS='{tmp_path}/hangs/documents'\n")
+    monkeypatch.setattr(check_up.first_run, "FOLDER", tmp_path)
+    began = check_up.time.monotonic()
+    bad = [line for line in check_up.look(whole=False) if line.role == "bad"]
+    assert [line.code for line in bad] == ["FOLDER_HANGS"] * 2 and f"{tmp_path}/hangs/projects does not answer. Its network drive hangs" in bad[0].text
+    monkeypatch.setattr(check_up.first_run, "FOLDER", tmp_path / "hangs/spt-data")
+    assert [(line.code, f"{tmp_path}/hangs/spt-data" in line.text) for line in check_up.look()] == [("FOLDER_HANGS", True)]
+    assert check_up.time.monotonic() - began < 4
+    monkeypatch.setattr(check_up, "SECONDS", 60)
+    check_up.HUNG.clear()
+    threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT)).start()
+    with pytest.raises(KeyboardInterrupt):
+        check_up.folder_away()
+
+
 def test_the_setup_that_was_used_instead_is_left_as_it_was(tmp_path, servers, monkeypatch):
     mine, other = servers[0], tmp_path / "other/spt-mcp"
     other.mkdir(parents=True)
@@ -554,6 +651,20 @@ def test_a_ghidra_that_breaks_the_server_goes_again(ghidra, answer):
     assert used(ghidra) == "a" and replace_ghidra.before() is None
 
 
+def test_a_ghidra_is_named_by_its_version(ghidra):
+    replace_ghidra.use("12.0.4")
+    assert used(ghidra) == "b"
+    with pytest.raises(replace_ghidra.Problem, match="no image .*ghidra-9.9 "):
+        replace_ghidra.use("9.9")
+
+
+def test_no_ghidra_is_used_while_the_drive_of_spts_folder_is_missing(ghidra, monkeypatch, tmp_path):
+    monkeypatch.setattr(check_up, "folder_away", lambda: tmp_path / "drive/spt-data")
+    with pytest.raises(replace_ghidra.Problem, match="(?s)drive/spt-data, is not there. Nothing has changed.*network drive"):
+        replace_ghidra.use("12.0.4")
+    assert used(ghidra) == "a" and not (tmp_path / "drive").exists()
+
+
 def test_a_way_back_that_fails_is_no_success(ghidra):
     ghidra[1].update({"b" * 12: "no answer"})
     first = replace_ghidra.lead
@@ -642,6 +753,11 @@ def test_a_folder_of_the_servers_whose_drive_is_missing(servers, tmp_path, monke
     values = {"SPT_PROJECTS": drive / "code", "SPT_EXPORTS": own / "exports", "SPT_DOCUMENTS": drive / "documents"}
     (servers[0] / ".env").write_text(ENV + "".join(f"{key}='{value}'\n" for key, value in values.items()))
     assert check_up.folders_away(servers[0]) == {"projects": drive / "code", "documents": drive / "documents"}   # The setup makes the other one.
+    # A home folder that is a link gives the same folder two names.
+    (tmp_path / "link").symlink_to(tmp_path)
+    monkeypatch.setattr(check_up.first_run, "FOLDER", tmp_path / "link/spt-data")
+    assert "exports" not in check_up.folders_away(servers[0])
+    monkeypatch.setattr(check_up.first_run, "FOLDER", own)
     lines = [line for line in check_up.server_lines(servers[0]) if line.role == "bad"]
     assert [line.code for line in lines[:2]] == ["FOLDER_AWAY"] * 2 and str(drive / "code") in lines[0].text
     told = {line.about: line for line in lines[2:]}

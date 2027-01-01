@@ -44,7 +44,7 @@ def installed(tmp_path, monkeypatch):
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.setattr(setup, "owner", lambda: (1234, 5678))
+    monkeypatch.setattr(setup, "owner", lambda image: (1234, 5678))
     (tmp_path / "code/app/.git").mkdir(parents=True)
     return tmp_path / "settings"
 

@@ -66,9 +66,10 @@ entry of each client. A line with `✗` has its repair as the first key:
 | Another setup of yours has the ports | Uses that one, or stops it. You choose |
 | Claude Code or Codex has an old entry, a wrong one or none | Writes the entries `spt-source`, `spt-search` and `spt-ghidra` again. All others stay |
 | The login of the Ghidra Server is gone or refused | Asks for the username and the password, and tries them. If no login is left, it also asks for the server |
-| The Ghidra in the image does not fit the version of the server | Opens `Replace Ghidra` |
+| The Ghidra in the image does not fit the version of the server | Opens `Replace Ghidra`. If you find out while you give the login, Enter keeps the login and opens it |
 | SPT's folder, or one that the servers read, is not there, such as a network drive after a restart | Nothing, and it makes no empty folder. Connect the drive and look again: then a key starts the servers |
 | `spt-search` sees an empty exports folder although yours has files, such as when its drive came after the server started | Restarts the servers |
+| A network drive hangs, because its file server does not answer | Nothing. It names the folder after 5 seconds. No program on this machine can read it until the file server answers |
 | Docker does not run, or your user may not use it | Nothing. It shows the line that you or your administrator can run |
 
 After a repair SPT looks again. If it is no better, or if you press Ctrl+C, it puts back what was

@@ -283,7 +283,7 @@ def ask_server(before, image, ghidra):
     with ui.Progress("Sign in to the server") as work:
         work.text = f"{server['host']}, port {server['port']}"
         try:
-            server |= {"signed_in": True, "repositories": len(ghidra_login.sign_in(image, volume, ghidra_login.owner(), "bridge"))}
+            server |= {"signed_in": True, "repositories": len(ghidra_login.sign_in(image, volume, ghidra_login.owner(image), "bridge"))}
         except ghidra_login.Refused as exc:
             server |= {"code": exc.code, "problem": why_not(exc.code, ghidra)}
         except ghidra_login.Failure as exc:
@@ -346,8 +346,9 @@ def check_age(package):
     """Refuse a Ghidra that cannot work before anything is made."""
     ghidra = version_in(package)
     if ghidra and too_old(ghidra):
-        raise Problem(f"Don't use this one. Ghidra {ghidra} is too old for this SPT, which can't analyze or export with it. Nothing has "
-                      "changed.\nTake the zip of Ghidra 12.0.4 instead. It also connects to a Ghidra Server from 9.0 on.")
+        now = ghidra_in(USED) if number(USED) else None
+        raise Problem(f"Don't use this one. Ghidra {ghidra} is too old for this SPT, which can't analyze or export with it. "
+                      f"{f'SPT keeps Ghidra {now}' if now else 'Nothing has changed'}.\nTake the zip of Ghidra 12.0.4 instead. It also connects to a Ghidra Server from 9.0 on.")
 
 
 def advise(name, ghidra):
@@ -422,7 +423,13 @@ def works_now():
 def use(image, former=None):
     """Take an image into use. The one of before keeps a name, and comes back when this does not work or is stopped.
     `former` is what before() says, on the way back."""
+    import check_up
+    if folder := check_up.folder_away():
+        # The setup of the servers would make an empty one in its place.
+        raise Problem(f"SPT's folder, {folder}, {check_up.absent(folder) or 'has no settings of the servers'}. Nothing has changed. {check_up.NOT_CONNECTED}")
     now = number(USED)
+    if re.fullmatch(r"\d[\w.-]*", image) and not number(image):
+        image = f"{READER}:ghidra-{image}"   # A person names the version.
     if not number(image):
         raise Problem(f"There is no image {image} on this machine.")
     ghidra = ghidra_in(image)
@@ -485,16 +492,16 @@ def offer(name, ghidra, good):
     print()
     ui.forget_typed()
     try:
-        typed = input(f"  {ui.paint(ui.sign('point'), 'accent', 'bold')} " + (
+        typed = input(f"  {ui.paint(ui.sign('point'), 'accent', 'bold')} " + ui.question(
             f"Use Ghidra {ghidra} from now on? Nothing has changed yet. [Y/n]: " if good else
-            f"Not everything works with it. Use Ghidra {ghidra} anyway? [y/N]: ")).strip().lower()
+            f"Not everything works with it. Use Ghidra {ghidra} anyway? [y/N]: ", 4)).strip().lower()
     except EOFError:
         typed = "n"
     if typed in ("y", "yes") or good and not typed:
         use(name)
     else:
-        ui.note("dim", f"Nothing has changed. The new image stays here as {name}. To use it later:\n    {COMMAND} --use {name}\n"
-                       f"To remove it:\n    docker image rm {name}")
+        ui.note("dim", f"Nothing has changed: SPT uses Ghidra {ghidra_in(USED)}. Ghidra {ghidra} stays on this machine. To use it "
+                       f"later:\n    {COMMAND} --use {ghidra}\nTo remove it:\n    docker image rm {name}")
 
 
 def main():
@@ -507,7 +514,7 @@ def main():
     parser.add_argument("--without-server", action="store_true",
                         help="do not sign in to your Ghidra Server with the login that SPT keeps")
     parser.add_argument("--json", action="store_true", help="print the result as JSON, and the progress on stderr")
-    parser.add_argument("--use", metavar="IMAGE", help="let all SPT commands and servers use an image that this command made. In a "
+    parser.add_argument("--use", metavar="IMAGE", help="let all SPT commands and servers use a Ghidra that this command put into an image: its version, or the image. In a "
                         "terminal, the command asks for that itself")
     parser.add_argument("--back", action="store_true", help="use the image from before the last change again")
     args = parser.parse_args()
@@ -556,7 +563,8 @@ def main():
         good = good and (server is None or server["signed_in"])
         show(result, tried, why_without, server, args.without_server)
         if earlier and earlier != number(name):
-            ui.note("dim", f"An earlier image had this name. It is still there as {earlier}.")
+            ui.note("dim", f"You put a Ghidra {result['ghidra']} in before. It is still on this machine. If you don't need it, this frees its space:\n"
+                           f"    docker image rm {earlier}")
         if args.image == USED and not args.json and sys.stdin.isatty() and sys.stdout.isatty() and not too_old(result["ghidra"]):
             offer(name, result["ghidra"], good)
         else:

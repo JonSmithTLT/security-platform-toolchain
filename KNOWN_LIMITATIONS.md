@@ -96,11 +96,10 @@ built yet is in [Future Work](FUTURE_WORK.md).
 
 ## Always-running servers
 
-- When Docker says that it runs rootless, the setup runs the servers as user 0,
-  which is then your own user. On a machine where Docker says so but keeps the
-  user numbers as they are, `spt-source` cannot read its token and `spt-search`
-  cannot open its index, so the setup stops there. No option
-  changes this yet.
+- When Docker says that it runs rootless, the setup tries which user of a
+  container may read a file that only you may read, user 0 or your own number, and
+  runs the servers as that one. This was tried with a Docker that only says so,
+  and not with a rootless Docker.
 
 ## OSV Offline Matching
 

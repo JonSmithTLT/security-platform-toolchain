@@ -49,6 +49,57 @@ def test_the_password_goes_only_through_standard_input(monkeypatch):
     assert [json.loads(text)["password"] for _, text in calls if text] == [PASSWORD]
 
 
+@pytest.mark.parametrize("answer, result", [("", login.OTHER_GHIDRA), ("y", login.OTHER_GHIDRA), ("n", False)])
+def test_a_server_of_another_version_keeps_the_login_for_another_ghidra(monkeypatch, tmp_path, answers, capsys, answer, result):
+    """What was typed is right. So one Enter keeps it, and nobody is asked for it again."""
+    kept = []
+
+    def sign_in(*_):
+        raise login.Refused("SERVER_VERSION_UNSUPPORTED")
+    for name, value in {"before": lambda *_: None, "certificate": lambda *_: "certificate", "clean": lambda *_: None, "sign_in": sign_in,
+                        "keep": lambda image, volume, data, *_: kept.append((volume, data["password"])), "restart": lambda volume: pytest.fail("it cannot sign in")}.items():
+        monkeypatch.setattr(login, name, value)
+    monkeypatch.setattr(login.Path, "home", lambda: tmp_path)
+    answers += ["ghidra.example.com", "", "", "viewer", "", answer, *["n"] * (result is False)]
+    assert login.ask_until_it_works("image", "volume", 1) is result and not answers
+    assert (("volume", PASSWORD) in kept) is bool(result)
+    said = capsys.readouterr().out
+    assert said.count("cannot connect to a server of this version") == 1 and ("keeps the login" in said) is bool(result)
+
+
+def test_q_leaves_the_questions_about_a_login(answers):
+    answers += ["ghidra.example.com", "Q"]
+    with pytest.raises(KeyboardInterrupt):
+        login.ask()
+    assert not answers
+
+
+@pytest.mark.parametrize("word, reads, expected", [
+    ("name=seccomp", (), 1234), ("name=rootless", (0,), 0), ("name=rootless", (1234,), 1234), ("name=rootless", (), None)])
+def test_the_user_in_a_container_is_tried_where_docker_says_rootless(monkeypatch, tmp_path, word, reads, expected):
+    """It can say so and keep the user numbers. Then root there is not you, and could not read the token."""
+    tried = []
+
+    def docker(*arguments, **_):
+        if arguments[0] == "run":
+            mount, user = next(part for part in arguments if str(part).endswith(":/mine:ro")), next(part for part in arguments if str(part).startswith("--user="))
+            tried.append(int(user.partition("=")[2].partition(":")[0]))
+            assert "--cap-drop=ALL" in arguments and (Path(mount.removesuffix(":/mine:ro")) / "mine").stat().st_mode & 0o777 == 0o600
+            return subprocess.CompletedProcess(arguments, int(tried[-1] not in reads), "", "cat: Permission denied")
+        return subprocess.CompletedProcess(arguments, 0, word, "")
+
+    monkeypatch.setattr(login, "docker", docker)
+    monkeypatch.setattr(login.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(login.os, "getuid", lambda: 1234)
+    login.tried_owner.cache_clear()
+    if expected is None:
+        with pytest.raises(login.Failure, match="(?s)neither root nor your own number, 1234.*Permission denied"):
+            login.owner("image")
+    else:
+        assert login.owner("image") == expected
+    assert tried == ([] if word == "name=seccomp" else [0] if reads == (0,) else [0, 1234]) and not list(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize("code, keep, kept", [(None, False, True), ("LOGIN_REFUSED", True, False),
                                               ("CERTIFICATE_NOT_TRUSTED", True, False), ("CONNECTION_FAILED", False, False),
                                               ("CONNECTION_FAILED", True, True), ("SERVER_VERSION_UNSUPPORTED", True, True)])

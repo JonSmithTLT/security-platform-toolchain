@@ -148,8 +148,8 @@ def warnings(app, extension, java, config, home, added):
     """What can go wrong with this Ghidra. Nothing here stops the replacement."""
     found = []
     if extension["version"] != app["application.version"]:
-        found.append(f"The MCP extension {config['mcp']['version']} in this image was made for Ghidra {extension['version']}, "
-                     f"not {app['application.version']}.")
+        found.append(f"SPT's own part for agents was made for Ghidra {extension['version']}. Whether it works with {app['application.version']} "
+                     "was tried just now, and the lines above say so.")
     most = app.get("application.java.max")
     if most and java > int(most):
         found.append(f"Ghidra {app['application.version']} is meant for Java {most} or older. This image has Java {java}.")

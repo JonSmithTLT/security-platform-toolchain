@@ -4,6 +4,7 @@
 import argparse
 import contextlib
 import ctypes
+import functools
 import getpass
 import hashlib
 import json
@@ -15,12 +16,13 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import uuid
 import warnings
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from person import say  # noqa: E402
+from person import question as asked, say  # noqa: E402
 
 IMAGE = "registry.internal/security-platform/spt-ghidra-reader:latest"
 # The group that may read the stored login. commands/ghidra_reader/config.py says why it is this one.
@@ -40,6 +42,10 @@ REASONS = {
     "CONNECTION_FAILED": "The container cannot connect to the server. Check the name, the port and the network.",
     "TIMEOUT": "The server did not answer in time.",
 }
+
+
+# The exit code when the login is kept and SPT's own Ghidra is the one that has to change.
+OTHER_GHIDRA = 3
 
 
 class Failure(Exception):
@@ -280,7 +286,10 @@ def ask(before=None, same_server=False):
     old = json.loads(before["server.json"]) if before else {}
 
     def question(text, default=""):
-        return input(f"{text}{f' [{default}]' if default else ''}: ").strip() or str(default)
+        typed = input(asked(f"{text}{f' [{default}]' if default else ''}: ")).strip()
+        if typed.lower() == "q":   # As everywhere in SPT. Not in the password.
+            raise KeyboardInterrupt
+        return typed or str(default)
 
     if same_server and old and "ca.crt" in before:
         print(f"Ghidra Server {old['host']}, port {old['port']}")
@@ -338,8 +347,18 @@ def before(image, volume):
 
 
 def ask_until_it_works(image, volume, user, network="bridge", same_server=False):
-    """Ask, sign in and store. Return whether there is a login now."""
-    old = before(image, volume)
+    """Ask, sign in and store. Return whether there is a login now, and OTHER_GHIDRA when it waits for another Ghidra in SPT."""
+    old, other = before(image, volume), []
+
+    def unchecked(exc):
+        if exc.code == "SERVER_VERSION_UNSUPPORTED":
+            # Nothing is wrong with what was typed, and no second try can help.
+            say(str(exc), "bad")
+            if input(asked("Keep this login, and put another Ghidra into SPT next? [Y/n]: ")).strip().lower() in ("", "y", "yes"):
+                other.append(exc.code)
+            return bool(other)
+        return input(asked(f"{exc}\nStore the login without a check? [y/N]: ")).strip().lower() == "y"
+
     while True:
         answers = None
         try:
@@ -348,11 +367,11 @@ def ask_until_it_works(image, volume, user, network="bridge", same_server=False)
                 return False
             # After a mistake, Enter keeps what was right. A certificate that failed is asked for again.
             answers = login | {"password": None}
-            found = check_and_keep(image, volume, login, user, network, lambda exc: input(
-                f"{exc}\nStore the login without a check? [y/N]: ").strip().lower() == "y")
+            found = check_and_keep(image, volume, login, user, network, unchecked)
         except Failure as exc:
             print()
-            say(str(exc), "bad")
+            if getattr(exc, "code", None) != "SERVER_VERSION_UNSUPPORTED":   # That one was said.
+                say(str(exc), "bad")
             # Without an answer about the account, the server is not known to be the right one.
             same_server = same_server and getattr(exc, "code", None) in (None, "LOGIN_REFUSED")
             if answers:
@@ -360,9 +379,12 @@ def ask_until_it_works(image, volume, user, network="bridge", same_server=False)
                 if getattr(exc, "code", None) == "CERTIFICATE_NOT_TRUSTED":
                     del old["ca.crt"]
             # Never by itself: a server can lock an account after some wrong passwords.
-            if input("Try again? [Y/n]: ").strip().lower() == "n":
+            if input("Try again? [Y/n]: ").strip().lower() in ("n", "no", "q"):
                 return False
             continue
+        if other:
+            say("SPT keeps the login. It was not checked, because that needs the other Ghidra.", "warn")
+            return OTHER_GHIDRA
         report(found)
         restart(volume)
         return True
@@ -445,11 +467,31 @@ def restart(volume):
         say("spt-ghidra was started again with the new login.", "good")
 
 
-def owner():
-    """The user of the reader's containers. Rootless Docker shows yours as root."""
+def owner(image=IMAGE):
+    """The user of the containers that read and write files of yours: you. Rootless Docker usually shows you as root inside a
+    container. It can also keep the numbers as they are, so then this tries which one may read a file that only you may."""
     if os.name != "posix":
         return 1001
-    return 0 if "name=rootless" in docker("info", "--format", "{{.SecurityOptions}}").stdout else os.getuid()
+    if "name=rootless" not in docker("info", "--format", "{{.SecurityOptions}}").stdout:
+        return os.getuid()
+    if docker("image", "inspect", image).returncode:
+        return 0   # Nothing to try it with yet.
+    return tried_owner(image)
+
+
+@functools.cache
+def tried_owner(image):
+    with tempfile.TemporaryDirectory(prefix="spt-who-", dir=Path.home()) as folder:   # Docker may not see /tmp of here.
+        (Path(folder) / "mine").touch(mode=0o600)
+        for user in (0, os.getuid()):
+            done = docker("run", *LIMITS, "--network=none", f"--user={user}:{user and os.getgid()}", "--volume", f"{folder}:/mine:ro",
+                          "--entrypoint=/bin/cat", image, "/mine/mine")
+            if done.returncode == 0:
+                return user
+    raise Failure("Docker says that it runs rootless, and no user in its containers may read a file that only you may: neither root nor your "
+                  f"own number, {os.getuid()}. So SPT's servers could not read their token. Use Docker with the usual numbers of a rootless one, "
+                  "where root in a container is you, or a Docker that is not rootless. If your home folder is on a network drive, that can be the "
+                  f"reason too. Docker said: {(done.stderr.strip().splitlines() or ['nothing'])[-1]}")
 
 
 def main(argv=None):
@@ -461,6 +503,7 @@ def main(argv=None):
                         help="take server.json, password and ca.crt from this folder and do not ask")
     parser.add_argument("--network", default="bridge", help="Docker network to sign in from, default: %(default)s")
     parser.add_argument("--same-server", action="store_true", help="ask only for the name and the password, and keep the server of the stored login")
+    parser.add_argument("--from-menu", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--remove", action="store_true", help="delete the stored login")
     args = parser.parse_args(argv)
     protect()
@@ -484,15 +527,21 @@ def main(argv=None):
             raise Failure(f"There is no image {args.image} here. Build it or load it, or name yours with --image.")
         if args.folder:
             folder = args.folder.expanduser().resolve()
-            checked = take_over(folder, args.image, args.name, owner(), args.network)
+            checked = take_over(folder, args.image, args.name, owner(args.image), args.network)
             if checked is None:
                 return 1
             offer_to_delete(folder, checked)
         elif not sys.stdin.isatty():
             raise Failure("Run this in a terminal, because it asks for the password. Without one, use --from.")
-        elif not ask_until_it_works(args.image, args.name, owner(), args.network, args.same_server):
-            say("Nothing was changed.")
-            return 1
+        else:
+            done = ask_until_it_works(args.image, args.name, owner(args.image), args.network, args.same_server)
+            if done is OTHER_GHIDRA:
+                if not args.from_menu:
+                    say("Next, give SPT the zip of Ghidra 12.0.4, in the menu of spt or with: spt replace-ghidra FILE")
+                return OTHER_GHIDRA
+            if not done:
+                say("Nothing was changed.")
+                return 1
     except (Failure, OSError) as exc:
         say(f"Stopped: {exc}", "bad", sys.stderr)
         return 1

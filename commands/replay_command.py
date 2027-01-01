@@ -55,8 +55,15 @@ def mount_of(path: str, mounts: Sequence[Mount]) -> Mount | None:
     return max(reversed(holds), key=lambda mount: len(mount.place)) if holds else None
 
 
+def variable(place: str) -> str:
+    return re.sub("[^A-Z0-9]+", "_", place.upper()).strip("_")
+
+
 def host_folder(mount: Mount, mounts: Sequence[Mount]) -> str:
-    """The folder of the host behind a mount, or "" when that is not certain."""
+    """The folder of the host behind a mount, or "" when that is not certain. HOST_ARTIFACTS, for /artifacts, and the like can name it."""
+    named = os.environ.get(f"HOST_{variable(mount.place)}", "")
+    if named.startswith("/") and not UNFIT.search(named):
+        return named
     shown = any(other.place == "/etc/hostname" and other.device == mount.device and other.source.startswith(ENGINE_FOLDERS)
                 for other in mounts)
     return mount.source if shown and not UNFIT.search(mount.source) else ""
@@ -70,6 +77,9 @@ def lines(
 
     timeout is the one for each input in spt.toml, which the replay itself can't see.
     """
+    if own := os.environ.get("SPT_REPLAY"):   # SPT started this job and knows its folders, so one short command does it.
+        return ["", "## Replay the crashes", "", "This builds the program from the source of now, runs each crash again, and says how many different bugs there are and where:",
+                "", "```bash", own, "```"]
     if mounts is None:
         try:
             mounts = read_mounts(MOUNTINFO.read_text(encoding="utf-8", errors="surrogateescape"))
@@ -86,7 +96,7 @@ def lines(
     else:
         holder = mount_of(str(program), mounts)
         if holder is not None:
-            folders.append((host_folder(holder, mounts), f"FOLDER_AT_{re.sub('[^A-Z0-9]+', '_', holder.place.upper()).strip('_')}", f"{holder.place}:ro"))
+            folders.append((host_folder(holder, mounts), f"FOLDER_AT_{variable(holder.place)}", f"{holder.place}:ro"))
     fuzzed, name = host_folder(output, mounts), "FOLDER_AT_ARTIFACTS"
     folders += [(fuzzed, name, f"{FUZZED}:ro"), (fuzzed and f"{fuzzed}-replay", f"{name}-replay", "/artifacts")]
     # Without its own quotes a placeholder would be a name with a dash for the shell, which is fine too.
@@ -111,7 +121,8 @@ def lines(
     unknown = [placeholder for folder, placeholder, _ in folders if not folder and not placeholder.endswith("-replay")]
     note = (["", "Replace " + " and ".join(
         f"{placeholder} with the full path of the folder that you mounted at {place.removesuffix(':ro') if place != f'{FUZZED}:ro' else '/artifacts'}"
-        for folder, placeholder, place in folders if placeholder in unknown) + ". This container can't see it."] if unknown else [])
+        for folder, placeholder, place in folders if placeholder in unknown) + ". This container can't see it. " + "To have it filled in next time, start the job with " + " and ".join(
+        f'-e HOST_{placeholder.removeprefix("FOLDER_AT_")}="FOLDER"' for placeholder in unknown) + "."] if unknown else [])
     text = ["", "## Replay the crashes", "", "This runs each crash again, and says how many different bugs there are and where. "
             "If your image has another name, put it in:",
             "", "```bash", *command, "```", *note]

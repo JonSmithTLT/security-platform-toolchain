@@ -936,7 +936,7 @@ def fuzz(job):
     for name, option in (("time", "--timeout"), ("cores", "--cores")):
         if options.get(name):
             line += [option, str(options[name])]
-    code = job.step("Fuzzing", fuzzer, line, mounts=mounts, env=[f"JOB_ID={run.id}"], more=["--ulimit", "core=1"], screen=True)
+    code = job.step("Fuzzing", fuzzer, line, mounts=mounts, env=[f"JOB_ID={run.id}", f"SPT_REPLAY=cd {shlex.quote(str(job.project))} && spt run replay {run.name}"], more=["--ulimit", "core=1"], screen=True)
     run.end(*(("finished", 0) if code == 0 else ("failed", code, (loaded(run.output / "job-report.json").get("error") or {}).get("message") or "The campaign failed")))
     return 0 if code == 0 else 1
 

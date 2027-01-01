@@ -122,7 +122,7 @@ def ask(question):
         above = "".join(f"  {part}".rstrip() + "\n" for part in above.splitlines()) if above.strip() else line
         question = f"{above}  {terminal_ui.paint(terminal_ui.sign('point'), 'accent', 'bold')} {last.lstrip()}"
     try:
-        answer = input(question).strip()
+        answer = input(terminal_ui.question(question, 0)).strip()
     except EOFError:
         raise Stopped from None
     if answer.lower() == "q":
@@ -428,10 +428,28 @@ def work_folder(value):
     if why := spt_folder.newer(folder):
         raise Problem(why)
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        make(folder)
     except OSError as exc:
         raise Problem(f"{folder} cannot be made: {exc.strerror}.") from None
     return folder.resolve()
+
+
+# The folders that this made and that no example has used yet.
+MADE = []
+
+
+def make(folder):
+    """Make a folder, and note each one that was not there."""
+    new = [place for place in (folder, *folder.parents) if not os.path.lexists(place)]
+    folder.mkdir(parents=True, exist_ok=True)
+    MADE.extend(reversed(new))
+
+
+def unmake():
+    """Take the folders away that were made only to try them. One with something in it stays."""
+    while MADE:
+        with contextlib.suppress(OSError):
+            MADE.pop().rmdir()
 
 
 def existing(folder):
@@ -451,10 +469,45 @@ def filesystem(folder):
     return kind
 
 
+def on_share(folder):
+    """The kind of the network drive that a folder is on, or None. Docker often can't open such a folder, and sometimes can."""
+    kind = filesystem(existing(folder))
+    return kind if kind.startswith((*SHARES, "fuse", "autofs")) else None
+
+
+def local_places():
+    """Places on disks of this machine where this user can write, with the most free space first. The home folder is none."""
+    user, found = getpass.getuser(), {}
+    roots = [Path(place) for place in ("/scratch", "/data", "/local", "/work", "/srv")]
+    for line in Path("/proc/self/mounts").read_text(encoding="utf-8", errors="replace").splitlines():
+        device, place, *_ = line.split(" ")
+        if device.startswith("/dev/") and "\\" not in place:
+            roots.append(Path(place))
+    for root in roots:
+        # What a restart or the system itself empties is no place to keep something. A Windows drive is slow.
+        if root == Path("/") or root.parts[1] in ("boot", "dev", "etc", "mnt", "proc", "run", "sys", "tmp", "usr", "var") or Path.home().is_relative_to(root):
+            continue
+        for place in (root / user, root):
+            if place.is_dir() and os.access(place, os.W_OK | os.X_OK) and not on_share(place):
+                found.setdefault(place if place.name == user else place / user, free_space(place) or 0)
+                break
+    return sorted(found, key=found.get, reverse=True)
+
+
+def trial_image():
+    """One of SPT's images that is here already, to try a folder with, or None."""
+    return next((tag(name) for name in testing_pack.IMAGES if image_id(tag(name))), None)
+
+
+def cannot_read(folder, image):
+    """Why Docker can't show a container what is in a folder, or None when it can, or when no image is here to try it."""
+    return container(image, f"{folder}:/check:ro", "ls /check") if image else None
+
+
 def container(image, mount, command):
     """Run a command as you in a container with this folder. Return what Docker or the command said, or None if it worked."""
     done = subprocess.run(["docker", "run", "--rm", "--pull=never", "--network=none",
-                           "--user", ":".join(map(str, server_setup().owner())), "-v", mount, "--entrypoint", "/bin/sh", image, "-c", command], capture_output=True, text=True)
+                           "--user", ":".join(map(str, server_setup().owner(image))), "-v", mount, "--entrypoint", "/bin/sh", image, "-c", command], capture_output=True, text=True)
     if done.returncode == 0:
         return None
     said = [line for line in done.stderr.splitlines() if line.strip() and "docker run --help" not in line.lower()]
@@ -508,7 +561,7 @@ if opened().execute("SELECT count(*) FROM t").fetchone()[0] != 50 or db.execute(
 def refused(folder, image, private=False):
     """Try what every example does: a container of yours reads and writes a file there. Return what went wrong, or None."""
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        make(folder)
         with tempfile.TemporaryDirectory(prefix=".spt-check-", dir=folder) as place:
             # The servers keep files in a folder that only you may enter. This one is too, so they need a look inside it.
             inside = Path(place) / "inside" if private else Path(place)
@@ -543,6 +596,7 @@ def why_refused(folder):
 
 def settle():
     """Keep SPT's folder for the next visits and the guides, now that it is known to work."""
+    MADE.clear()
     spt_folder.adopt(FOLDER)
     spt_folder.record(FOLDER)
 
@@ -552,20 +606,39 @@ def ask_for_folder():
     heading("2  SPT's folder", 2)
     say(f"  SPT makes one folder, {spt_folder.NAME}, for its exports, results, search index and examples.\n"
         "  Choose a place on a disk of this machine with room. A network drive often does not work with Docker.")
-    choose_folder("Where should it be?", FOLDER.parent, use_folder)
+    image, proposed = trial_image(), FOLDER.parent
+
+    def tried(place):
+        use_folder(place)
+        if image and (problem := refused(FOLDER, image)):
+            why = why_refused(FOLDER)
+            unmake()
+            raise Problem(f"Docker cannot use {FOLDER}. {problem}\n  {why}")
+
+    kind = on_share(proposed)
+    if kind and not (image and not refused(FOLDER, image)):
+        unmake()
+        home, proposed = proposed, next(iter(local_places()), None)
+        say(f"  {home} is on a network drive ({kind}), " + ("and Docker cannot use it." if image else "which Docker often cannot use.") + (
+            " So SPT proposes a folder on a disk of this machine." if proposed else
+            " SPT found no other place where you may write, so it proposes none.\n  Type a folder on a disk of this machine. Your administrator can make "
+            f"you one, such as /scratch/{getpass.getuser()}.") + ("" if image else f"\n  If Docker can use your network drive, type {home}."))
+    choose_folder("Where should it be?", proposed, tried, skip=False)
 
 
 def find_work(image, ask_for_one, servers=False):
     """Make sure that containers can use SPT's folder, or ask for another one. Return the problem that is left, or None."""
     while problem := refused(FOLDER, image, servers):
         where = FOLDER
+        unmake()
         status("PROBLEM", f"Docker cannot use {where}, so {'the servers cannot' if servers else 'no example can'} work there.\n{problem}\n{why_refused(where)}")
         if not ask_for_one:
             return (f"No example was tried, because Docker cannot use {where}. The reason is above. Fix it there, or run this again with "
                     "--work and a folder that Docker can use, on a disk of this machine.")
+        other = next((place for place in local_places() if spt_folder.inside(place) != where), None)
         while True:
             answer = ask(f"In which place can SPT make its folder, {spt_folder.NAME}, instead? It needs a few GB.\n"
-                         "  [Enter to try the same one again]: ")
+                         f"  [{other or 'Enter to try the same one again'}]: ") or other
             try:
                 if answer:
                     use_folder(answer)
@@ -646,27 +719,41 @@ def server_settings():
     return dict(re.findall(r"^(\w+)='(.*)'$", text, re.MULTILINE))
 
 
-def checkouts():
-    """The first folder in your home folder that contains Git checkouts."""
-    for name in ("code", "projects", "src", "repos", "git", "work", "dev"):
-        folder = Path.home() / name
+def checkouts(image=None):
+    """The first folder with Git checkouts that Docker can use, in your home folder or on a disk of this machine. And the first one
+    on a network drive that it could not use, or that nothing was here to try with."""
+    names, left_out = ("code", "projects", "src", "repos", "git", "work", "dev"), None
+    for folder in (*(Path.home() / name for name in names), *(place / name for place in local_places() for name in ("", *names))):
         try:
-            if not (folder / ".git").exists() and next(git_checkouts.find(folder), None):
-                return folder
+            if (folder / ".git").exists() or not next(git_checkouts.find(folder), None):
+                continue
         except OSError:
             continue
-    return None
+        if not on_share(folder) or image and not cannot_read(folder, image):
+            return folder, left_out
+        left_out = left_out or folder
+    return None, left_out
 
 
-def choose_folder(question, default, check):
-    """Ask for a folder until it is right. Enter takes the default, or skips when there is none."""
+def projects_folder(value, image):
+    """The folder with your checkouts, which Docker can use as far as this can be tried now."""
+    folder = server_setup().projects_folder(value)
+    if problem := cannot_read(folder, image):
+        raise Problem(f"Docker cannot use {folder}. {problem}\n  {why_refused(folder)}")
+    return folder
+
+
+def choose_folder(question, default, check, skip=True):
+    """Ask for a folder until it is right. Enter takes the default. When there is none, it skips, or asks again without `skip`."""
     while True:
-        answer = ask(f"{question}\n  [{default or 'Enter to skip'}]: ")
+        answer = ask(f"{question}\n  [{default or ('Enter to skip' if skip else 'type a folder')}]: ")
         if not answer and not default:
-            return None
+            if skip:
+                return None
+            continue
         try:
             return check(answer or str(default))
-        except (OSError, RuntimeError, server_setup().Failure) as exc:
+        except (OSError, RuntimeError, Problem, server_setup().Failure) as exc:
             say(f"  {exc}")
 
 
@@ -718,8 +805,13 @@ def choose_servers(args, chosen):
     else:
         heading("3  Your code", 2)
         say("  Agents can read every commit of every Git checkout in the folder that you name.")
-        result["projects"] = choose_folder("Which folder contains your checkouts?",
-                                           args.projects or old.get("SPT_PROJECTS") or checkouts(), setup.projects_folder)
+        image, proposed = trial_image(), args.projects or old.get("SPT_PROJECTS")
+        if not proposed:
+            proposed, left_out = checkouts(image)
+            if left_out:
+                say(f"  {left_out} is on a network drive ({on_share(left_out)}), " + ("and Docker cannot use it." if image else
+                    "which Docker often cannot use. If it can, type it.") + " A copy of your checkouts on a disk of this machine works.")
+        result["projects"] = choose_folder("Which folder contains your checkouts?", proposed, lambda value: projects_folder(value, image))
     if old.get("COMPOSE_PROFILES") == "ghidra":
         # Before SPT kept the login itself, it was in a folder. The setup of the servers takes it over from there.
         folder, login = Path(old.get("SPT_GHIDRA_SETTINGS", "")), setup.ghidra_login
@@ -1139,7 +1231,14 @@ def set_up(chosen, pack, packed, lost, load, build, data, servers, ask_for_work)
         heading("STARTING the servers for agents", 4)
         problem = None
         try:
-            if problem := container(tag("search"), f"{servers['projects']}:/check:ro", "ls /check"):
+            problem = cannot_read(servers["projects"], tag("search"))
+            if problem and ask_for_work:
+                status("PROBLEM", f"Docker cannot use {servers['projects']}. {problem}\n{why_refused(Path(servers['projects']))}")
+                # Enter leaves the servers out, and the line below says so.
+                if other := choose_folder("Which other folder contains your checkouts? A copy on a disk of this machine works.", None,
+                                          lambda value: projects_folder(value, tag("search"))):
+                    servers["projects"], problem = other, None
+            if problem:
                 raise Problem(problem)
             start_servers(servers)
             servers["started"] = True
@@ -1382,9 +1481,11 @@ def main(argv=None):
         workspace(states, not args.jobs)
         return int(bool(problems))
     except (Stopped, KeyboardInterrupt):
+        unmake()
         say("\nStopped. Run it again at any time: what is done stays done.")
         return 130
     except (Problem, testing_pack.Problem) as exc:
+        unmake()
         print(f"\n{terminal_ui.paint('Setup stopped:', 'bad', stream=sys.stderr)} {exc}", file=sys.stderr)
         return 1
 

@@ -176,6 +176,13 @@ def test_the_build_gets_everything_and_links_stay_links(folder):
     ("Error: Failed to download metadata for repo 'x': Curl error (60): SSL peer for https://m.example/repodata/repomd.xml [", "--ca"),
     ("Error: Failed to download metadata for repo 'x': Status code: 404 for https://m.example/repodata/repomd.xml (IP: 1)", "arranged in another way"),
     ("Error: Failed to download metadata for repo 'x': Status code: 401 for https://m.example/repodata/repomd.xml (IP: 1)", "wants a login"),
+    ("Error: Failed to download metadata for repo 'x': Cannot download repomd.xml: Curl error (35): SSL connect error for https://m.example/repodata/repomd.xml "
+     "[error:04067084:rsa routines:rsa_ossl_public_decrypt:data too large for modulus]", "is not trusted.*--ca"),
+    ("Error: Failed to download metadata for repo 'x': Curl error (35): SSL connect error for https://m.example/repodata/repomd.xml [OpenSSL SSL_connect: "
+     "SSL_ERROR_SYSCALL in connection to m.example:443 ]", r"dnf says: Curl error \(35\).*SSL_ERROR_SYSCALL"),
+    ("Error: Failed to download metadata for repo 'x': Cannot download repomd.xml: Status code: 503 for https://m.example/repodata/repomd.xml (IP: 1)",
+     "could not read the repository x at https://m.example/repodata/repomd.xml.*Status code: 503"),
+    ("Error: Failed to download metadata for repo 'x'", "dnf says: no reason"),
     ("Package acme-1.rpm is not signed\nError: GPG check FAILED", "acme-1.rpm.*--allow-unsigned"),
     ("Public key for acme-1.rpm is not installed\nError: GPG check FAILED", "gpgkey="),
 ])

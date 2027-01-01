@@ -63,7 +63,7 @@ def ask(question):
     """Ask, and return "" when the person goes back."""
     ui.forget_typed()
     try:
-        return input(f"  {ui.paint(ui.sign('point'), 'accent', 'bold')} {question}").strip()
+        return input(f"  {ui.paint(ui.sign('point'), 'accent', 'bold')} {ui.question(question, 4)}").strip()
     except STOPPED:
         print()
         return ""
@@ -264,6 +264,7 @@ def repaired(repair, before):
     global repairing
     ui.heading(repair.title.upper())
     kept, lines, told, failed = check_up.Kept(repair), before, None, None
+    repair.replace = replace_ghidra
     repairing = True
     try:
         try:

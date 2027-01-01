@@ -2779,7 +2779,8 @@ def sqlite_note(result: dict) -> str | None:
     moved = f" The {SQLITE} that was there can't be brought up to date, and is now {shown(made['moved'])}." if made["moved"] else ""
     if made["state"] == "done":
         warning = f" {made['message']}" if made["message"] else ""
-        return f"{SQLITE} has all of the export in one file that you can search and ask in SQL. It is experimental.{moved}{warning}"
+        return (f"{SQLITE} has all of the export in one file that you can search and ask in SQL, in its folder for example with: "
+                f"python3.12 -m sqlite3 {SQLITE} \"SELECT name FROM function LIMIT 5\". It is experimental.{moved}{warning}")
     old = f" The {SQLITE} that is there is older than the export." if made["old_file"] else ""
     if made["state"] == "off":
         return old.strip() or None

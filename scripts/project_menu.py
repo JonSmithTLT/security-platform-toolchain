@@ -48,7 +48,7 @@ def ask(question):
     """Ask, and return None when the person presses Ctrl+C."""
     ui.forget_typed()
     try:
-        return input(f"  {ui.paint(ui.sign('point'), 'accent', 'bold')} {question}").strip()
+        return input(f"  {ui.paint(ui.sign('point'), 'accent', 'bold')} {ui.question(question, 4)}").strip()
     except Leave:
         raise
     except (KeyboardInterrupt, EOFError):

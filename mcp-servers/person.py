@@ -27,6 +27,11 @@ def say(text, role="dim", stream=None):
         print(text, file=stream, flush=True)
 
 
+def question(text):
+    """A question for input(), which breaks its lines between words."""
+    return ui.question(text, 0) if ui else text
+
+
 # What Docker Compose prints for each part that it makes: "Container spt-mcp-1234-source-1 Waiting".
 # Before version 5 it has two spaces before the state.
 PART = re.compile(r"(?:Network|Volume|Container) (?:\S+-(source|search|ghidra)-\d+|\S+) +(\w+)")

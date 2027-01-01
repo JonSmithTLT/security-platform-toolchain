@@ -260,7 +260,7 @@ def test_a_home_folder_that_docker_cannot_use_is_found_before_the_examples(machi
     assert not first_run.spt_folder.NOTE.exists()
     monkeypatch.setattr(first_run, "FOLDER", home / "spt-data")
     # With a question, asked until the folder is right. The next visit remembers it.
-    answers += ["1", "", "", "", str(tmp_path / "a b"), str(home / "other"), str(disk), ""]
+    answers += ["1", "", str(tmp_path / "a b"), str(home / "other"), str(disk), "", ""]
     assert first_run.main([]) == 0
     assert answers == [] and (disk / "spt-data/examples/native-rocky8.log").is_file()
     assert "without spaces" in capfd.readouterr().out
@@ -269,6 +269,101 @@ def test_a_home_folder_that_docker_cannot_use_is_found_before_the_examples(machi
     assert first_run.main(["--for", "build"]) == 0
     assert json.loads(first_run.SAVED.read_text()) == {"pack": str(pack)}
     assert not list(disk.rglob(".spt-check-*"))
+
+
+@pytest.fixture
+def share(machine, tmp_path, monkeypatch):
+    """A home folder on a network drive that gives root no access, and a disk of this machine."""
+    home, disk = tmp_path / "home", tmp_path / "scratch"
+    disk.mkdir()
+    monkeypatch.setattr(first_run, "filesystem", lambda folder: "nfs4" if Path(folder).is_relative_to(home) else "xfs")
+    monkeypatch.setattr(first_run, "local_places", lambda: [disk / "someone"])
+    monkeypatch.setattr(first_run, "FOLDER", home / "spt-data")
+    (machine / "closed").write_text(str(home))
+    return home, disk
+
+
+@pytest.mark.parametrize("before", [False, True], ids=["first visit", "images are here"])
+def test_enter_at_each_question_works_with_a_home_folder_that_docker_cannot_use(share, pack, answers, capfd, before):
+    home, disk = share
+    if before:
+        first_run.load_image("native-rocky8", pack)
+    answers += ["1", "", "", ""]
+    assert first_run.main(["--pack", str(pack)]) == 0 and answers == []
+    said = capfd.readouterr().out
+    assert f"{home} is on a network drive (nfs4), " + ("and Docker cannot use it." if before else "which Docker often cannot use.") in said
+    assert f"[{disk}/someone]" in said and (disk / "someone/spt-data/examples/native-rocky8.log").is_file()
+    assert not (home / "spt-data").exists()
+
+
+def test_a_network_drive_that_docker_can_use_is_taken_when_it_is_typed(share, machine, pack, answers, capfd):
+    home, _ = share
+    (machine / "closed").unlink()
+    answers += ["1", str(home), "", ""]
+    assert first_run.main(["--pack", str(pack)]) == 0 and answers == []
+    assert f"If Docker can use your network drive, type {home}." in capfd.readouterr().out
+    assert first_run.spt_folder.NOTE.read_text() == f"{home}/spt-data\n"
+
+
+def test_a_folder_that_was_made_and_refused_is_gone_again(share, pack, answers, monkeypatch, tmp_path):
+    home, _ = share
+    monkeypatch.setattr(first_run, "local_places", lambda: [])
+    answers += ["1", str(home / "new/place"), "q", "q"]
+    assert first_run.main(["--pack", str(pack)]) == 130 and answers == ["q"]
+    assert not (home / "new").exists() and not (home / "spt-data").exists()
+    # What was there before stays, also when it is empty.
+    (home / "spt-data").mkdir()
+    assert first_run.main(["--for", "build", "--pack", str(pack)]) == 1
+    assert (home / "spt-data").is_dir() and not list((home / "spt-data").iterdir())
+
+
+@pytest.mark.parametrize("image", [None, "an:image"])
+def test_checkouts_on_a_network_drive_that_docker_cannot_use_are_not_proposed(share, machine, image):
+    home, disk = share
+    (home / "code/acme/.git").mkdir(parents=True)
+    assert first_run.checkouts(image) == (None, home / "code")
+    (disk / "someone/acme/.git").mkdir(parents=True)
+    assert first_run.checkouts(image) == (disk / "someone", home / "code")
+    if image:
+        (machine / "closed").unlink()
+        assert first_run.checkouts(image) == (home / "code", None)
+
+
+def test_checkouts_that_docker_cannot_open_get_the_question_again(share, machine, answers, monkeypatch, capfd):
+    home, disk = share
+    for folder in (home / "code", disk / "code"):
+        (folder / "acme/.git").mkdir(parents=True)
+    (machine / "registry.internal/security-platform").mkdir(parents=True)
+    (machine / first_run.tag("search")).write_text("search")
+    started = []
+    monkeypatch.setattr(first_run, "FOLDER", disk / "spt-data")
+    monkeypatch.setattr(first_run, "example", lambda name: True)
+    monkeypatch.setattr(first_run, "find_work", lambda *_: None)
+    monkeypatch.setattr(first_run, "start_servers", lambda servers: started.append(str(servers["projects"])))
+    given = {"projects": home / "code", "ghidra": None}
+    answers += [str(home / "code"), str(disk / "code")]
+    assert first_run.set_up(["search"], None, {}, None, [], [], False, given, True) == [] and answers == []
+    assert started == [str(disk / "code")] and capfd.readouterr().out.count("Docker cannot use") == 2
+    # Without a person to ask, or with no answer, it says that there are no servers and why.
+    for ask in (False, True):
+        answers += [""] * ask
+        problem, = first_run.set_up(["search"], None, {}, None, [], [], False, {"projects": home / "code", "ghidra": None}, ask)
+        assert "servers for agents were not started" in problem and "network drive (nfs4)" in problem and answers == []
+
+
+def test_a_place_on_this_machine_is_one_to_write_and_keep_something_in(tmp_path, monkeypatch):
+    real = Path.read_text
+    mounts = "/dev/sda1 / xfs rw\n/dev/sdb1 {0}/a xfs rw\n/dev/sdb2 {0}/b xfs rw\nserver:/x {0}/c nfs4 rw\n/dev/sdc1 {0}/closed xfs rw\n/dev/sdd1 /tmp xfs rw\n"
+    for name in ("a", "b/someone", "c", "closed", "home"):
+        (tmp_path / name).mkdir(parents=True)
+    monkeypatch.setattr(Path, "read_text", lambda path, **more: mounts.format("/disks") if str(path) == "/proc/self/mounts" else real(path, **more))
+    monkeypatch.setattr(Path, "is_dir", lambda path: os.path.exists(tmp_path / str(path).removeprefix("/disks/")) if str(path).startswith("/disks/") else False)
+    monkeypatch.setattr(Path, "exists", lambda path: True)
+    monkeypatch.setattr(Path, "resolve", lambda path: path)
+    monkeypatch.setattr(first_run.os, "access", lambda path, _: "closed" not in str(path))
+    monkeypatch.setattr(first_run.getpass, "getuser", lambda: "someone")
+    monkeypatch.setattr(first_run, "free_space", lambda place: {"a": 5, "someone": 9}[place.name])
+    assert first_run.local_places() == [Path("/disks/b/someone"), Path("/disks/a/someone")]
 
 
 def test_the_servers_follow_to_the_other_folder(machine, tmp_path, monkeypatch):
