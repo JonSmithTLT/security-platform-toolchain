@@ -150,8 +150,8 @@ def arguments(commands) -> spt_settings.Section:
                              "its names, types and comments; the project is only read")
     export.add_argument("--path", help="the program's path in the repository, or in the local project if that has several")
     export.add_argument("--revision", type=int, help="with --repository: the saved revision to export (default: the newest, or with --resume the one that was begun)")
-    export.add_argument("--output", type=Path, required=True,
-                        help="new export directory, or an existing one with --resume")
+    export.add_argument("--output", type=Path,
+                        help="new export directory, or an existing one with --resume (default: /artifacts/PROGRAM)")
     export.add_argument("--resume", action="store_true",
                         help="continue an interrupted export in --output from its last checkpoint")
     export.add_argument("--export-now", action="store_true",
@@ -201,8 +201,18 @@ def arguments(commands) -> spt_settings.Section:
         "heartbeat-interval", "part-mib", "retry-slow", "no-sqlite"), {"heap-mb": "8192"})
 
 
+def name_output(args):
+    """Without --output, the export gets the name of its program in the folder for results."""
+    if args.output is None:
+        program = Path(args.file or args.path or args.local_project or "").name
+        args.output = Path("/artifacts", program or "export")
+        if program:
+            say(f"The export is in {escape(str(args.output))}.")
+
+
 def settings_folder(args) -> Path:
     """Where spt.toml is: next to the program, or for a program of a server or project next to the export."""
+    name_output(args)
     return (args.file if args.file is not None else args.output).parent
 
 

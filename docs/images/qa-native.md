@@ -90,7 +90,7 @@ docker run --rm -it --network none --user "$(id -u):$(id -g)" \
     -v "$PWD:/workspace:ro" -v "$results/fuzz:/artifacts" \
     -v "$results/state:/state" \
     registry.internal/security-platform/spt-qa-native:latest \
-    fuzz --engine afl --package fuzz-package --corpus seeds \
+    fuzz --package fuzz-package --corpus seeds \
     --state-dir /state
 ```
 

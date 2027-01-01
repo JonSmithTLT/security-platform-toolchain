@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import re
+import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -441,13 +443,38 @@ class Each(argparse.Action):
         setattr(namespace, self.dest, [*getattr(namespace, self.dest, []), values])
 
 
+def add_source(parser, action=Once):
+    """Where to look. Each part that is not given is found in the folder that the command starts in."""
+    parser.add_argument("--repo", action=action, help="root of the selected local checkout (default: the one that you are in)")
+    parser.add_argument("--repository", action=action, help="stable repository ID in the answer (default: the name of its folder)")
+    parser.add_argument("--commit", action=action, help="full lowercase commit object ID (default: the one that is checked out)")
+
+
+def find_source(args):
+    """Fill in what add_source() did not get, and say what that is, on stderr."""
+    found = not {"repo", "commit"} <= set(args)
+    if "repo" not in args:
+        here = Path.cwd()
+        args["repo"] = str(next((folder for folder in (here, *here.parents) if os.path.lexists(folder / ".git")), here))
+    if "repository" not in args:
+        args["repository"] = re.sub(r"[^A-Za-z0-9._-]", "-", Path(args["repo"]).resolve().name).lstrip("._-")[:64] or "local"
+    if "commit" not in args:
+        done = subprocess.run(["git", "-C", args["repo"], "-c", "core.fsmonitor=false", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              env={name: value for name, value in os.environ.items() if not name.startswith("GIT_")})
+        check(not done.returncode or os.path.lexists(Path(args["repo"]) / ".git"), "REPOSITORY_UNAVAILABLE")
+        check(not done.returncode, "COMMIT_UNAVAILABLE")
+        args["commit"] = done.stdout.strip()
+    if found:
+        print(f"Reading {args['repository']} in {args['repo']}, as it is in commit {args['commit']}.", file=sys.stderr)
+    return args
+
+
 def main():
     from commands import source_answer   # It uses this module.
 
     parser = Parser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
-    parser.add_argument("--repo", required=True, action=Once, help="root of the selected local checkout")
-    parser.add_argument("--repository", required=True, action=Once, help="stable repository ID")
-    parser.add_argument("--commit", required=True, action=Once, help="full lowercase commit object ID")
+    add_source(parser)
     parser.add_argument("--query", required=True, action=Each,
                         help=f"single-line text, case-sensitive by default; repeat up to {MAX_QUERIES} times")
     parser.add_argument("--mode", action=Once, help="literal (default) or regex, a POSIX extended pattern")
@@ -458,7 +485,7 @@ def main():
     parser.add_argument("--limit", type=int, action=Once, help="1 to 20 matching lines, default 5")
     parser.add_argument("--cursor", action=Once, help="cursor in next of the page before")
     try:
-        args = vars(parser.parse_args())
+        args = find_source(vars(parser.parse_args()))
         if len(args["query"]) == 1:
             args["query"], = args["query"]
         asked = {key: value for key, value in args.items() if key != "repo"}

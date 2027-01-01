@@ -13,6 +13,7 @@ import platform
 import runpy
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -80,7 +81,7 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
     doc.add_argument("--artifacts-dir", type=Path, default=None)
 
     fuzz = subparsers.add_parser("fuzz", help="Run a bounded offline native fuzzing campaign")
-    fuzz.add_argument("--engine", required=True, help="Fuzz engine (libfuzzer, afl; honggfuzz is deferred)")
+    fuzz.add_argument("--engine", help="Fuzz engine: afl or libfuzzer (default: the one that the program or the package was built for)")
     fuzz.add_argument("--target", type=Path, default=None, help="Prebuilt executable target path")
     fuzz.add_argument("--package", type=Path, default=None, metavar="DIR", help=PACKAGE_HELP)
     fuzz.add_argument(
@@ -223,6 +224,25 @@ def _resolve_input_path(path: Path | None, workspace: Path) -> Path | None:
     if path.is_absolute():
         return path
     return workspace / path
+
+
+def _engine_of(args: argparse.Namespace, workspace: Path) -> str:
+    """The engine that a program was built for, when nobody names one. A source file is built for libFuzzer."""
+    program = None
+    if args.package is not None:
+        program = _open_package(_resolve_input_path(args.package, workspace))[0].target
+    elif args.target is not None:
+        program = _resolve_input_path(args.target, workspace)
+    try:
+        engine = fuzz_package.describe(program)["instrumentation"] if program else "libfuzzer"
+    except (OSError, ValueError, IndexError, struct.error, fuzz_package.PackageError):
+        engine = "none"
+    if engine == "none":
+        raise qa_tools.QAToolError("PACKAGE_NOT_INSTRUMENTED" if args.package is not None else "ENGINE_UNKNOWN", f"{program} was not built for a fuzzer that SPT knows, so "
+                                   "it can be replayed and not fuzzed. For AFL++, compile and link it with afl-gcc-fast or afl-g++-fast. To fuzz it all "
+                                   "the same, name the --engine")
+    print(f"Fuzzing with {'AFL++' if engine == 'afl' else 'libFuzzer'}, which {'this file is built for' if program is None else 'the program was built for'}.", file=sys.stderr)
+    return engine
 
 
 def _open_package(path: Path, *, engine: str | None = None) -> tuple[fuzz_package.Package, dict[str, Any]]:
@@ -401,6 +421,8 @@ def _run_job(args: argparse.Namespace) -> int:
             try:
                 writer = _sarif_writer() if args.command != "fixtures" else None
                 package = None
+                if args.command == "fuzz" and args.engine is None:
+                    args.engine = _engine_of(args, workspace)
                 if args.package is not None:
                     engine = qa_tools.get_engine_spec(args.engine).name if args.command == "fuzz" else None
                     if args.command == "fixtures" and args.mode == "minimise":

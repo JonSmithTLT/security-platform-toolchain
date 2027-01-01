@@ -1453,9 +1453,7 @@ def main():
 
     once = source_search.Once
     parser = source_search.Parser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
-    parser.add_argument("--repo", required=True, action=once, help="root of the selected local checkout")
-    parser.add_argument("--repository", required=True, action=once, help="stable repository ID")
-    parser.add_argument("--commit", required=True, action=once, help="full lowercase commit object ID")
+    source_search.add_source(parser)
     parser.add_argument("--name", action=once, help="a field or global, such as g_stats.tcp.drop, or a printed key")
     parser.add_argument("--function", action=once, help="a function: its callers, calls and field uses")
     parser.add_argument("--at", action=once, help="path:line, for every condition there and where its values come from")
@@ -1467,7 +1465,7 @@ def main():
     parser.add_argument("--compile-commands", action=once,
                         help="a compile_commands.json; one in the checkout or its build folder is found without this")
     try:
-        args = vars(parser.parse_args())
+        args = source_search.find_source(vars(parser.parse_args()))
         reply = trace_source(**args)
         while reply["status"] == "error" and reply["error"]["code"] == "TRACE_NOT_READY":
             # One process answers one question here, so read on instead of asking for another call.

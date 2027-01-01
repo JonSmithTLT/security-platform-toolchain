@@ -70,7 +70,7 @@ spt-fuzz-package --target "$SPT_BUILD/parser" --output "$SPT_PACKAGE"
 ```bash
 python3.12 scripts/spt find-fix --repo MY_PROJECT --cases MY_CRASHES --bad v1.0 --releases 'v*' \
     --build ./fuzz-build.sh --build-image registry.internal/security-platform/spt-native-rocky8:latest \
-    --output find-fix-result
+    --output find-fix-result   # without it, a folder in SPT's own
 ```
 
 `--cases` is one input or a folder, such as `results/fuzzing/evidence/crashes` of a [campaign](qa-rocky8.md). Inputs with the

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import itertools
 import json
 import mmap
 import os
@@ -385,13 +386,18 @@ def verify(folder: Path) -> Package:
     return Package(*builds.pop(""), manifest, hashlib.sha256(raw).hexdigest(), builds)
 
 
+def free(path: Path) -> Path:
+    """The path, or the first one with a number behind it that is not there."""
+    return next(place for number in itertools.count(1) if not os.path.lexists(place := path if number == 1 else path.with_name(f"{path.name}-{number}")))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="spt-fuzz-package", allow_abbrev=False,
         description="Pack a fuzz build with its shared libraries and a manifest, for qa-native's --package.",
     )
     parser.add_argument("--target", type=Path, required=True, help="the program to fuzz or replay")
-    parser.add_argument("--output", type=Path, required=True, help="new directory for the package")
+    parser.add_argument("--output", type=Path, help="new directory for the package (default: NAME-package in this folder, with a number if that is taken)")
     parser.add_argument("--library", type=Path, action="append", default=[],
                         help="a shared library that the program opens later (dlopen). Repeat it for more")
     parser.add_argument("--plain", type=Path, default=None, metavar="PACKAGE",
@@ -401,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="a package of the same program, built like --plain and with AFL_LLVM_CMPLOG=1. One or two cores "
                              "use it to get past comparisons with long values")
     args = parser.parse_args(argv)
+    if args.output is None:
+        args.output = free(Path(f"{args.target.name}-package"))
     variants = {name: path for name in VARIANTS if (path := getattr(args, name)) is not None}
     try:
         manifest = create(args.target, args.output, args.library, variants)

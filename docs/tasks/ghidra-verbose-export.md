@@ -148,6 +148,7 @@ Several exports can share that one, so after a kill, delete the `spt-verbose-…
 | `--cores` | `half` | [CPU cores](#cpu-cores) to use: a number, `half` or `all`. |
 | `--max-file-mib` | 0 | Refuse a larger program. 0 means no limit. |
 | `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. A resume that needs no copy makes no file. |
+| `--output` | `/artifacts/PROGRAM` | The folder of the export. |
 | `--resume` | off | Continue the export in `--output`. |
 | `--export-now` | off | With `--resume`: [export a stopped analysis as it is](#stop-an-analysis-and-go-on). |
 | `--fill-gaps` | off | [Export only the missing items](#fill-the-gaps-of-an-export) of a finished export again. |

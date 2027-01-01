@@ -80,7 +80,7 @@ def arguments(commands):
     selection(export)
     backend_log(export)
     # --o was an unambiguous abbreviation before --operation-id was added.
-    export.add_argument("--output", "--o", type=Path, required=True)
+    export.add_argument("--output", "--o", type=Path, help="default: /artifacts/PROGRAM")
     export.add_argument("--checkpoint", type=Path, action=_Once, help="private page directory under /artifacts, enables progress")
     export.add_argument("--resume-sha256", action=_Once, help="trusted checkpoint digest from an earlier run")
     export.add_argument("--timeout-seconds", type=int, action=_Once, help=f"checkpointed server session budget, 1-{MAX_EXPORT_SECONDS}, default {MAX_EXPORT_SECONDS} (14 days)")
@@ -290,6 +290,9 @@ def execute(home, args):
     if log_path is not None:
         snapshot.destination(log_path, new=True)
     if args.task == "export":
+        if args.output is None:
+            args.output = snapshot.ROOT / (re.sub(r"[^A-Za-z0-9._-]", "-", args.path.rpartition("/")[2]).lstrip("._-")[:128] or "listing")
+            print(f"The listing goes to {args.output}", file=sys.stderr)
         target = snapshot.destination(args.output, new=True)
         directory = getattr(args, "checkpoint", None)
         report_path = getattr(args, "diagnostics", None)

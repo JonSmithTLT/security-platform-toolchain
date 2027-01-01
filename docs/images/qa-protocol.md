@@ -84,7 +84,6 @@ spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
 results=$spt/results/MY_PROJECT
 mkdir -p "$results"
 python3.12 commands/qa_protocol_target.py run \
-    --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
     --artifacts-dir "$results/fuzz" --state-dir "$results/state" \
     --workspace $spt/scripts --campaign MY_CAMPAIGN.py \
     --port 9000 \
@@ -96,7 +95,8 @@ your program listens. It runs until you press Ctrl+C or no case is
 left. `--timeout 12h` sets an end, also in
 [a settings file](../tasks/settings.md). For UDP or TLS, add
 `--transport udp` or `--transport tls`. After a crash, your program gets
-a new container. To go on, run it again with `--resume`. The older
+a new container. Without `--artifacts-dir`, the results get a new folder, and
+the command names it. To go on, run it again with `--resume`. The older
 results [move to `earlier/1`](../tasks/qa-rocky8.md#run-a-job-again).
 
 **3. Send the findings again.** This says which are `reproduced`. A job with
@@ -106,9 +106,8 @@ findings ends with this command, filled in:
 spt=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)
 results=$spt/results/MY_PROJECT
 python3.12 commands/qa_protocol_target.py replay \
-    --fuzzer-image registry.internal/security-platform/spt-qa-protocol:latest \
     --from-job "$results/fuzz" --from-state-dir "$results/state" \
-    --artifacts-dir "$results/replay" -- docker run MY_IMAGE
+    -- docker run MY_IMAGE
 ```
 
 ## Read the result

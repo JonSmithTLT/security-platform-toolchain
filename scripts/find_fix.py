@@ -24,10 +24,11 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands")]
+sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands"), str(ROOT / "scripts")]
 import answer  # noqa: E402
 import origin  # noqa: E402
 import crash_report  # noqa: E402
+import run_record  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
 SCHEMA = "spt.find-fix/1"
@@ -1244,7 +1245,7 @@ def arguments(argv=None):
     parser.add_argument("--bad", required=True, metavar="VERSION", help="the version that crashes: a tag, branch or commit")
     parser.add_argument("--build", type=Path, required=True, metavar="SCRIPT", help="your script that builds the fuzz target in the folder where it starts, and packs it with spt-fuzz-package --output \"$SPT_PACKAGE\"")
     parser.add_argument("--build-image", metavar="IMAGE", help="run the script in this build image, without a network. Otherwise it runs on this machine, and can start its own containers")
-    parser.add_argument("--output", type=Path, required=True, metavar="FOLDER", help="where the results go. Give the same one again to go on")
+    parser.add_argument("--output", type=Path, metavar="FOLDER", help="where the results go. The same one again goes on (default: a folder of its own for these inputs and this version, in SPT's folder)")
     parser.add_argument("--releases", action="append", default=[], metavar="PATTERN", help="tags that are releases, such as 'v*'. Tries the last one of each line, and says which are affected. Can be repeated")
     parser.add_argument("--skip", action="append", default=[], metavar="PATTERN", help="tags to leave out of --releases, such as '*-rc*'. Can be repeated")
     parser.add_argument("--version", action="append", default=[], metavar="VERSION", dest="versions", help="one more version to try. Can be repeated")
@@ -1262,10 +1263,21 @@ def arguments(argv=None):
     return parser.parse_args(argv)
 
 
+def own_folder(args):
+    """The results folder when nobody names one: the same again for the same inputs and version, so that the same command goes on."""
+    files = sorted(path for path in ([args.cases] if args.cases.is_file() else args.cases.rglob("*")) if path.is_file())
+    sums = sorted(hashlib.sha256(path.read_bytes()).hexdigest() for path in files)
+    mark = hashlib.sha256("\n".join([str(args.repo.resolve()), args.bad, *sums]).encode()).hexdigest()[:8]
+    folder = run_record.results() / run_record.place_of(args.repo) / f"find-fix-{mark}"
+    ui.note("dim", f"The results go to {folder}")
+    return folder
+
+
 def prepare(args):
     if not os.getuid():
         raise Problem("ROOT", "Run this as an ordinary user who may use Docker, not as root. The images don't work as root.")
-    args.repo, args.cases, args.build, args.output = (path.expanduser().absolute() for path in (args.repo, args.cases, args.build, args.output))
+    args.repo, args.cases, args.build = (path.expanduser().absolute() for path in (args.repo, args.cases, args.build))
+    args.output = args.output.expanduser().absolute() if args.output else own_folder(args)
     if not args.build.is_file():
         raise Problem("BUILD_SCRIPT", f"There is no build script {args.build}")
     if ":" in str(args.output):

@@ -204,11 +204,6 @@ def test_wrong_options_of_the_command_give_one_answer(project, wrong):
     assert (reply["status"], reply["error"]["code"], reply["data"], reply["next"]) == ("error", "INVALID_ARGUMENTS", None, None)
 
 
-def test_the_command_says_that_it_needs_a_commit(project):
-    reply = command("--repo", project.folder, "--text", "table", code=1)
-    assert reply["error"]["code"] == "INVALID_ARGUMENTS" and "--commit" in reply["error"]["message"]
-
-
 LONG = "".join(f"int v{n};\n" for n in range(30))
 
 

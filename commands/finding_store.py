@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import getpass
 import json
+import os
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -289,6 +291,14 @@ def _crash_key(text: str) -> tuple[str, str]:
     return version, value
 
 
+def _user() -> str:
+    """Who stores something when nobody says it: the user of this machine. A container can have one without a name."""
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):   # Python 3.12 and 3.13.
+        return f"user {os.getuid()}"
+
+
 def _tell(reply: dict[str, Any]) -> int:
     print(json.dumps(reply))
     return 1 if reply["status"] == answer.ERROR else 0
@@ -301,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     p_put = sub.add_parser("put")
     p_put.add_argument("db")
     p_put.add_argument("record")
-    p_put.add_argument("--who", required=True)
+    p_put.add_argument("--who", help="who stores it (default: your user name on this machine)")
     p_put.add_argument("--why")
     p_put.add_argument("--label")
     p_put.add_argument("--crash-key", action="append", type=_crash_key, default=[], dest="crash_keys")
@@ -326,9 +336,12 @@ def main(argv: list[str] | None = None) -> int:
     p_merge.add_argument("db")
     p_merge.add_argument("source")
     p_merge.add_argument("--into", required=True)
-    p_merge.add_argument("--who", required=True)
+    p_merge.add_argument("--who", help="who says so (default: your user name on this machine)")
     p_merge.add_argument("--why")
     args = parser.parse_args(argv)
+    if args.cmd in ("put", "merge") and args.who is None:
+        args.who = _user()
+        print(f"Stored as {args.who}. Another name: --who NAME", file=sys.stderr)
 
     try:
         return _run(args)
