@@ -29,13 +29,17 @@ def _strict(rule):
     return {**{key: _strict(value) for key, value in rule.items()}, **more}
 
 
+def strict(name):
+    """The promised form, where a field that it does not name is a mistake."""
+    return _strict(schema(name))
+
+
 def check(answer):
     """Fail if it lacks one of the seven keys, or a field that its data_schema promises. Return the answer."""
     # An error can say more than the form names, such as choices.
     Draft7Validator(schema("spt.answer/1")).validate(answer)
     if answer["data"] is not None:
-        rule = _strict(schema(answer["data_schema"]))
-        Draft7Validator(rule).validate(answer["data"])
+        Draft7Validator(strict(answer["data_schema"])).validate(answer["data"])
     one_reader.read(answer)
     return answer
 

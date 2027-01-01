@@ -16,7 +16,8 @@ python3.12 tests/regression/regress.py --results RESULTS run 2.0.0-rc.1 \
 ```
 
 - `2.0.0-rc.1` after `run` is the name of the result, and `--tag` the tag of the images. All nine must be loaded.
-- `CHECKOUT` is a checkout of that version, because `spt find-fix`, the bug reports and protocol fuzzing are programs outside the images.
+- `CHECKOUT` is a checkout of that version, because `spt run`, `spt find-fix`, the bug reports and protocol fuzzing are programs outside the images.
+  `spt run` takes the images by the tag `latest`, which loading a pack gives them too. The part `runs` stops if that is another image.
 - `--private FOLDER` adds inputs that must not be published. Without it, `fuzz-private` is left out. Then compare
   only with results that were made without it too.
 - `--version 2.0.0` is needed if the tag is no version, such as `trial-3`. The entries of `explained.json` go by it.

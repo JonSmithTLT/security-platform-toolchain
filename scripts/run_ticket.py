@@ -126,7 +126,7 @@ def write(first, bug):
             program={"name": Path(about["target"]).name, "version": version(first), "repository": origin.of(root) if root.is_dir() else None},
             replay={"spt_command": spt, "plain_command": plain,
                     "program": f"the folder program in {FILES}, which belongs to this report. It is for Linux on {platform.machine()}{f' with glibc {glibc} or newer' if glibc else ''}. "
-                               f"Unpack {FILES} in an empty folder, and run the command there. The image belongs to SPT {image['version'] or ''}".rstrip() + ". Who doesn't have it can take the command without SPT"})
+                               f"Unpack {FILES} in an empty folder, and run the command there. The image belongs to SPT {image['version'] or ''}".rstrip() + ", the tools that wrote this report. Who doesn't have it can take the command without SPT"})
         (work / PAGE).write_text(finding_report.render(said), encoding="utf-8")
         (work / name).unlink()
         if log:

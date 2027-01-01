@@ -19,9 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import answers  # noqa: E402
 import finding_report  # noqa: E402
 
-SCHEMA = json.loads((ROOT / "schemas/answers/spt.finding.1.json").read_text())
+SCHEMA = answers.strict("spt.finding/1")   # A field that the form does not name fails here
 VALIDATOR = Draft7Validator(SCHEMA)
 
 

@@ -16,7 +16,7 @@ sys.path.insert(0, str(KIT))
 
 import job  # noqa: E402
 import regress  # noqa: E402
-from areas import bugs, ghidra, source, web  # noqa: E402
+from areas import bugs, ghidra, runs, source, web  # noqa: E402
 
 MACHINE = {"cpu": "one", "cores": 4}
 
@@ -471,6 +471,24 @@ def test_a_version_without_the_evidence_pages_is_not_asked(tmp_path):
     web.PARTS["web-evidence"](kit)
     assert (kit.facts, kit.scores, kit.about) == ({}, {}, {})
     assert [regress.Kit(argparse.Namespace(version=None, tag=tag, keep=None), tmp_path, tmp_path, None).has("2.1") for tag in ("2.0.3", "2.1.0-rc.1", "2.10")] == [False, True, True]
+
+
+def test_runs_are_asked_only_of_a_version_with_them_and_only_with_its_own_images(tmp_path, monkeypatch):
+    """`spt run` takes the images with the tag `latest`. Answers of another version's images must not get this name."""
+    monkeypatch.setattr(runs.job, "docker", lambda *words: argparse.Namespace(stdout=words[-1].rpartition(":")[2]))
+    older, this = (regress.Kit(argparse.Namespace(version=version, tag="x", registry="x", keep=None), tmp_path, tmp_path, None) for version in ("2.1.2", "2.2"))
+    runs.runs(older)
+    assert (older.facts, older.scores, older.about) == ({}, {}, {})
+    with pytest.raises(job.Failed, match="native-rocky8:latest is not the image with the tag x"):
+        runs.runs(this)
+
+
+def test_what_a_record_says_of_this_machine_is_left_out():
+    record = {"project": "/home/a/app", "ended": None, "compiler": "gcc", "source": {"edits": [{"path": "new.h"}]}, "options": {"program": "/home/a/app/build-spt/gcc-0123456789ab/reader"},
+              "images": [], "inputs": [{"files": 1, "bytes": 2, "sha256": "x"}], "data": [], "steps": [], "made": [{"path": "build-spt/gcc16-0123456789ab/reader", "compilers": ["a"], "build_id": None}]}
+    said = runs.told({"data": {"name": "build 1", "record": record}, "gaps": ["B", "A"]})
+    assert said["options"] == {"program": "PROJECT/build-spt/gcc-IMAGE/reader"}
+    assert (said["made"], said["gaps"], said["edits"], said["inputs"]) == ([["build-spt/gcc16-IMAGE/reader", 1, False]], ["A", "B"], ["new.h"], [[1, 2]])
 
 
 def test_the_two_parts_of_the_frontend_can_run_in_one_result(tmp_path, monkeypatch):

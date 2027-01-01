@@ -993,7 +993,7 @@ def _confidence(record: dict[str, Any], reach: dict[str, Any]) -> str:
         line = f"{measured} was measured. What can come of it, and so how bad it is, comes from a fixed rule of SPT and was not measured."
     else:
         line = ("The severity is a cautious estimate, not certain \u2014 where SPT could not be sure from the log it "
-                "assumes the worse case; see Not known.")
+                "assumes the worse case.")
     if reach.get("verdict") in ("unknown", None):
         line += " How easy it is to abuse has not been checked yet."
     elif reach.get("verdict") in _UNCONFIRMED_VERDICTS:
@@ -1494,7 +1494,7 @@ def _proof_lines(proof: dict[str, Any]) -> list[str]:
     if replay.get("plain_command"):
         command = replay["plain_command"]
         fence = "  " + "`" * max(3, *(len(run) + 1 for run in re.findall("`+", command) or [""]))
-        lines += ["- Without SPT, on Linux of the same kind of processor. It prints what is in the log:", fence, *(f"  {line}".rstrip() for line in command.rstrip("\n").split("\n")), fence]
+        lines += ["- Without SPT, on Linux of the same kind of processor. It prints what is in the log, with other folders before the names of the source files:", fence, *(f"  {line}".rstrip() for line in command.rstrip("\n").split("\n")), fence]
     if replay.get("ask"):
         lines.append(f"- Without SPT: {replay['ask']}")
     lines = lines or ["- No evidence attached."]

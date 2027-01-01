@@ -426,6 +426,7 @@ def main():
     for name in sys.argv[1:] or PARTS:
         print(name, flush=True)
         PARTS[name]()
+    spt("allow-agents", "--off")   # The tests that this user runs next are no agents.
     print("An agent gets what the person allowed, and no more.")
 
 
