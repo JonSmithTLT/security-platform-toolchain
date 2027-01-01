@@ -10,6 +10,7 @@ import errno
 import contextlib
 import json
 import os
+import shlex
 import sys
 import textwrap
 from pathlib import Path
@@ -33,6 +34,7 @@ Start a job in this folder's project
   spt run build                 Build it and run its tests
   spt run build -- COMMAND      The same with a command of your own. The next builds take it too
   spt run web                   Build a web app, and run its unit tests and its browser tests
+  spt run web --live            Show it while you work on it. Each change that you save is there at once
   spt run scan                  Look for secrets and known vulnerabilities, and list the packages
   spt run fuzz [PROGRAM]        Build a program for the fuzzer, and run it with odd inputs until it breaks
   spt run replay [fuzz 3]       Run the crashes of a campaign again, with the source of today
@@ -41,6 +43,7 @@ Start a job in this folder's project
 Look at the runs so far
   spt run list                  All runs of this project, with how each ended
   spt run show build 3          One run: what it was done with, and where its results are
+  spt run stop                  End what runs now, such as a live page
   spt run again build 3         Do it again with the same image and options. Add an option to change one thing
   spt run compare build 3 build 4
                                 What was different between two runs
@@ -82,7 +85,8 @@ OPTIONS = {
         "checks": ("--checks", {"choices": jobs.CHECKS, "help": "address finds memory errors that do not crash by themselves (default), none is faster"}, "address"),
         "compiler": ("--compiler", {**COMPILER[1], "choices": [name for name, about in jobs.COMPILERS.items() if about[2]]}, "gcc"),
         "new": ("--new", {"action": "store_true", "help": "start from nothing, and keep the campaign that is there"}, False)}),
-    "web": ("Install the packages of a web app, run its unit tests, build it, and test it in Chromium and Firefox.", {}),
+    "web": ("Install the packages of a web app, run its unit tests, build it, and test it in Chromium and Firefox.", {
+        "live": ("--live", {"action": "store_true", "help": "only show it on this machine while you work on it. Without a person it goes on, and `spt run stop` ends it"}, False)}),
     "replay": ("Run each crash that a campaign found again, with the source of today.", {
         "of": ("of", {"nargs": "*", "metavar": "RUN", "help": "the campaign, such as: fuzz 3 (default: the newest)"}, None)}),
 }
@@ -211,6 +215,9 @@ def of_replay(run):
 
 def of_web(run):
     """The unit tests, and the browser tests by their outcome. A test that failed first and then passed is flaky."""
+    if run.data["options"].get("live"):
+        address = None if run.data["ended"] else jobs.address_of(run)
+        return ({"address": address, "stop": f"spt run stop {run.name} --project {shlex.quote(run.data['project'])}"}, f"live at {address}") if address else ({}, "the live page is closed" if run.data["ended"] else "")
     counts, said = {}, []
     with contextlib.suppress(FileNotFoundError):
         units = ElementTree.fromstring(jobs.text_of(run.output / "tests.xml"))
@@ -397,7 +404,7 @@ def split(argv):
 def looked(name, about, argv, schema, work, words=None):
     made = answer.parser(argv, prog=f"spt run {name}", description=about, allow_abbrev=False)
     if words:
-        made.add_argument("words", nargs="+", metavar=words)
+        made.add_argument("words", nargs="*" if words.startswith("[") else "+", metavar=words.strip("[]"))
     common(made)
     args = made.parse_args(argv)
     return answered(args.json, schema, lambda: work(args))
@@ -430,6 +437,32 @@ def progress(args):
 def show_one(args):
     about = described(records.find(args.words, project_of(args)))
     print(json.dumps(answer.found(RUN, about))) if args.json else page(about)
+    return 0
+
+
+def stop(args):
+    """End a run. Without a name it is the only one that works now."""
+    project = project_of(args)
+    if args.words:
+        run = records.find(args.words, project)
+    else:
+        alive = records.living()
+        now = [one for one in records.every(project) if not one.problem and records.state(one, alive) == "running"]
+        if not now:
+            raise Problem("NOTHING_RUNS", f"Nothing of {project} runs now.")
+        names = [one.name for one in now]
+        name = names[0] if len(now) == 1 else None if args.json else pick("More than one runs. Which one should end?", [f"{one.name}, since {one.data['started'][11:16]} UTC" for one in now])
+        if name is None:
+            raise Problem("WHICH_RUN", f"More than one runs: {', '.join(names)}. Name one, such as: spt run stop {names[-1]}", choices=names)
+        run = now[names.index(name.partition(",")[0])]
+    was = jobs.stop(run, say)
+    about = described(records.read(run.folder))
+    if args.json:
+        print(json.dumps(answer.found(RUN, about)))
+    else:
+        if not was:
+            say(f"{run.name.capitalize()} did not run any more")
+        page(about)
     return 0
 
 
@@ -501,6 +534,7 @@ def again(argv):
 LOOKS = {
     "list": ("Show all runs of the project, with how each ended.", RUNS, show_list, None),
     "show": ("Show what a run was done with, and where its results are.", RUN, show_one, "RUN"),
+    "stop": ("End a run that works now, such as a live page. Without a name it is the only one.", RUN, stop, "[RUN]"),
     "compare": ("Say what was different between two runs.", COMPARISON, compare, "RUN"),
     "which": ("Find the run that made a program.", RUNS, which, "PROGRAM"),
 }

@@ -13,6 +13,7 @@ Go to your project and type one of these:
 |---|---|
 | `spt run build` | Builds the project and runs its tests |
 | `spt run web` | Installs a web app's packages, builds it, and runs its unit tests and its tests in Chromium and Firefox |
+| `spt run web --live` | Shows a web app while you work on it: each change that you save is in your browser at once |
 | `spt run scan` | Looks for secrets and known vulnerabilities, and lists the packages |
 | `spt run fuzz PROGRAM` | Builds the program for the fuzzer and runs it with odd inputs until it breaks. Without a name it takes the only program |
 | `spt run replay fuzz 3` | Runs the crashes that fuzz 3 found again, with your source of today |
@@ -41,7 +42,11 @@ Go to your project and type one of these:
 
 One build or web test works in a project at a time. A second one says so and ends.
 
-The jobs have no network, no added rights, and cannot change `.git` or the settings of Claude Code and Codex in your project.
+The live page is open only on this machine, at an address such as `http://127.0.0.1:5173`. In a terminal Ctrl+C ends it. A program gets the address
+as soon as the page answers, and the page goes on until `spt run stop`. You can build and test the app meanwhile. If your page needs an API on this
+machine, [start it by hand](frontend-develop.md#with-your-own-api).
+
+The jobs have no network, apart from the live page, no added rights, and cannot change `.git` or the settings of Claude Code and Codex in your project.
 
 ## What SPT does by itself
 
@@ -89,7 +94,10 @@ the files of today. If your files or inputs are not those of that run any more, 
 spt run list
 spt run show fuzz 3
 spt run which ~/Downloads/some-program
+spt run stop
 ```
+
+`stop` ends what runs now, also if the command that started it is gone. If more than one runs, name it: `spt run stop fuzz 3`.
 
 `which` finds the run that made a program, also if it was copied and renamed, and mostly if it was stripped: that needs a build ID,
 which `gcc` in SPT's image adds by itself.

@@ -26,9 +26,10 @@ KEYS = "123456789abcdefghilmnprtuvwxyz"   # without q, which goes back, j and k,
 # Kind: (title, the job of the setup that brings its images).
 JOBS = {"build": ("Build it and run its tests", "build"), "web": ("Build and test the web app", "web"), "fuzz": ("Find bugs by fuzzing it", "fuzz"),
         "scan": ("Look for secrets and known vulnerabilities", "scan"), "export": ("Look inside a program with Ghidra", "ghidra")}
+LIVE = "See it live while you work on it"   # The option --live is a line of its own here.
 # What a person reads for an option, and for the value that it has if nobody chose one.
 LABELS = {"compiler": ("Compiler", ""), "time": ("Stop after", "no limit. Ctrl+C stops it"), "cores": ("Processor cores", "half"), "inputs": ("Files to start with", "the folder seeds or corpus of the project"),
-          "checks": ("Extra checks", ""), "new": ("Start anew, and keep the earlier one", ""), "program": ("Program", "the only one that the build makes"), "of": ("Campaign", "the newest")}
+          "checks": ("Extra checks", ""), "new": ("Start anew, and keep the earlier one", ""), "program": ("Program", "the only one that the build makes"), "of": ("Campaign", "the newest"), "live": (LIVE, "")}
 EXAMPLES = {"time": "such as 30m, 12h or 3d", "cores": "all, half or a number", "inputs": "a folder", "program": "its name", "of": "such as fuzz 3"}
 SHOWN = 20   # runs in the list
 picked = None   # The folder that somebody chose as the project, also if nothing in it says so.
@@ -144,8 +145,11 @@ def items(jobs_here):
     for kind, (title, needs) in JOBS.items():
         if fits[kind] and needs in jobs_here:
             where = web if kind == "web" else project
-            last = next((one for one in reversed(runs) if one.kind == kind and not one.problem and one.data["project"] == str(where)), None)
+            last = next((one for one in reversed(runs) if one.kind == kind and not one.problem and one.data["project"] == str(where) and not one.data["options"].get("live")), None)
             rows.append((title, note(last) if last else "" if where == project else f"in {where.relative_to(project)}", lambda kind=kind, where=where: start_page(kind)(where, kind)))
+        if kind == "web" and web and needs in jobs_here:
+            now = next((one for one in reversed(runs) if jobs.is_live(one, web)), None)
+            rows.append((LIVE, note(now) if now else "each change that you save shows in your browser at once", lambda now=now: after(project, now) if now else start(web, "web", ["web", "--live"])))
     if runs:
         rows.append(("Runs so far", records_note(len(runs)), lambda: past(project)))
     return [*rows, ("Another project", "", choose_project)]
@@ -159,6 +163,11 @@ def note(one):
     """A run in a few words."""
     about = run.described(one)
     return f"{one.name} {about['state']}" + (f": {about['result']['text']}" if about["result"] and about["result"]["text"] else "")
+
+
+def asked(kind):
+    """The options that the page of a job shows, with what each is."""
+    return {name: about for name, about in run.OPTIONS[kind][1].items() if name != "live"}
 
 
 def start_page(kind):
@@ -218,7 +227,7 @@ def page(project, kind, chosen=None, of=None):
     given = {name: of.data["options"].get(name) for name in run.OPTIONS[kind][1]} if of else {}
     while True:
         rows = [("s", "Start", f"as {of.name} was done" if of else "")]
-        names = [name for name, (flag, _, _) in run.OPTIONS[kind][1].items() if (not of or name != "new") and (flag.startswith("--") or not of and kind != "export")]   # Done again is always anew, and an export has its program already.
+        names = [name for name, (flag, _, _) in asked(kind).items() if (not of or name != "new") and (flag.startswith("--") or not of and kind != "export")]   # Done again is always anew, and an export has its program already.
         for key, name in zip(KEYS, names):
             _, how, default = run.OPTIONS[kind][1][name]
             rows.append((key, LABELS[name][0], value_of(name, how, given.get(name, default), chosen)))
@@ -318,7 +327,7 @@ def after(project, one, new=False):
             return
         about = run.described(one)
         bugs = ((about["result"] or {}).get("counts") or {}).get("bugs")
-        earlier = [other for other in records.every(project) if other.kind == one.kind and other.data.get("project") == str(project) and other.id != one.id and records.order(other) < records.order(one) and not other.problem]
+        earlier = [other for other in records.every(project) if other.kind == one.kind and other.data.get("project") == str(project) and other.id != one.id and bool(other.data["options"].get("live")) == bool(one.data["options"].get("live")) and records.order(other) < records.order(one) and not other.problem]
         rows = []
         if one.kind == "fuzz" and bugs:
             rows.append(("r", "Try a fix: run its crashes again", "with the source of today", lambda: start(project, "replay", ["replay", *one.name.split()])))
@@ -326,7 +335,9 @@ def after(project, one, new=False):
             rows.append(("g", "Go on fuzzing", "with what it has found so far", lambda choices=choices: page(project, "fuzz", choices)))
         if about["state"] != "running":
             rows += [("a", "Do it again", "with the same image and options", lambda: start(project, one.kind, ["again", *one.name.split()])),
-                     *([("o", "Do it again with one change", "", lambda: page(project, one.kind, of=one))] if any(flag.startswith("--") for flag, _, _ in run.OPTIONS[one.kind][1].values()) else [])]
+                     *([("o", "Do it again with one change", "", lambda: page(project, one.kind, of=one))] if any(flag.startswith("--") for flag, _, _ in asked(one.kind).values()) else [])]
+        else:
+            rows.append(("e", "End it", "", lambda: ended(project, one)))
         if earlier:
             rows.append(("c", f"What was different from {earlier[-1].name}", "", lambda: compared(project, earlier[-1], one)))
         rows.append(("b", "Back", "", None))
@@ -348,6 +359,12 @@ def goes_on(project, one):
     newest = next((other for other in reversed(records.every(project)) if other.kind == "fuzz" and not other.problem and not other.goes_inside
                    and other.data["project"] == str(project) and other.data["options"].get("program") == was.get("program")), None)
     return {name: was[name] for name in ("program", "compiler", "checks") if was.get(name)} if newest and newest.id == first.id and was.get("program") else None
+
+
+def ended(project, one):
+    alone([sys.executable, "-I", "-B", str(ROOT / "scripts/run.py"), "stop", *one.name.split(), "--project", str(project)])
+    print()
+    return False
 
 
 def compared(project, one, other):

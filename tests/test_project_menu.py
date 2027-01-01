@@ -73,7 +73,7 @@ def test_it_offers_what_fits_the_project_and_the_images(project, files, here, of
     (project / "CMakeLists.txt").unlink()
     for name, text in files.items():
         (project / name).write_text(text)
-    assert titles(project_menu.items(here)) == ["weather", *(project_menu.JOBS[kind][0] for kind in offered), "Another project"]
+    assert titles(project_menu.items(here)) == ["weather", *(title for kind in offered for title in [project_menu.JOBS[kind][0], *([project_menu.LIVE] if kind == "web" else [])]), "Another project"]
 
 
 def test_outside_of_a_project_it_asks_for_one(project, tmp_path, monkeypatch):
@@ -232,6 +232,21 @@ def test_going_back_from_a_page_leads_to_the_run(project, monkeypatch):
     keys = Keys(monkeypatch, ["o", None, "b"])
     project_menu.after(project, made(project, "build"))
     assert len(keys.pages) == 3
+
+
+def test_a_live_page_has_a_line_of_its_own(project, monkeypatch):
+    (project / "index.html").write_text("")
+    started = []
+    monkeypatch.setattr(project_menu, "start", lambda *words: started.append(words))
+    line = next(row for row in project_menu.items(ALL) if row[0] == project_menu.LIVE)
+    line[2]()
+    assert started == [(project, "web", ["web", "--live"])]
+    one = records.begin("web", project, options={"live": True}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": []})
+    keys, ends = Keys(monkeypatch, "eb"), []
+    monkeypatch.setattr(project_menu, "alone", lambda words: ends.append(words[4:]) or one.end("finished", 0))
+    next(row for row in project_menu.items(ALL) if row[0] == project_menu.LIVE)[2]()
+    assert ends == [["stop", "web", "1", "--project", str(project)]] and [row[0] for row in keys.pages[0]] == ["e", "b"] and "e" not in [row[0] for row in keys.pages[1]]
+    assert project_menu.LIVE not in [row[1] for row in keys.pages[1]] and len([row for row in keys.pages[1] if row[0] == "o"]) == 0
 
 
 def test_a_web_app_in_a_part_of_a_repository_is_offered_there(project, monkeypatch):

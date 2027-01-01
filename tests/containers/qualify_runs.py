@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -324,6 +325,44 @@ def web(place):
     need(place.spt(app, "again", "web", "1", code=1)["gaps"][0]["code"] == "SOURCE_CHANGED", "it did not say that the page is another one")
     _, then, after = place.killed(app, "Testing in the browsers", "web")
     need((then, after) == ("running", "killed"), f"a killed web run is {then}, then {after}")
+    live(place, app)
+
+
+# It opens the page, and waits for what somebody changes in it meanwhile.
+READS = """const { chromium } = require("playwright");
+(async () => { const page = await (await chromium.launch()).newPage(); await page.goto(process.argv[1]);
+  for (const text of ["Other", "Changed"]) { await page.locator("h1", { hasText: text }).waitFor({ timeout: 30000 }); console.log(text); }
+  process.exit(0); })();"""
+
+
+def live(place, app):
+    """The page for a program and for a person: an edit shows without a new start, no other machine reaches it, and nothing is left after the stop."""
+    shown = place.spt(app, "web", "--live")["data"]
+    address = shown["result"]["counts"]["address"]
+    need(shown["state"] == "running" and place.spt(app, "web", "--live")["data"]["record"]["id"] == shown["record"]["id"], f"the live page: {shown['state']}, or a second one was started")
+    image = "registry.internal/security-platform/spt-frontend-browser:latest"
+    with subprocess.Popen(["docker", "run", "--rm", "--network", "host", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", image, "node", "-e", READS, address], stdout=subprocess.PIPE, text=True) as browser:
+        need(browser.stdout.readline() == "Other\n", "the browser did not see the page")
+        (app / "index.html").write_text("<h1>Changed</h1>")
+        need(browser.stdout.readline() == "Changed\n", "the change did not show by itself")
+    port = int(address.split(":")[2].split("/")[0])
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as way:   # Nothing is sent. It names this machine's address in its network.
+        way.connect(("192.0.2.1", 9))
+        with socket.socket() as other:
+            other.settimeout(5)
+            need(other.connect_ex((way.getsockname()[0], port)) != 0, "the page answers at the address that other machines use")
+    place.spt(app, "stop")
+    need(place.boxes(app, shown["name"]) == [] and place.spt(app, "list")["data"]["runs"][-1]["state"] == "finished", "a container is left, or the list does not say that it ended")
+    os.environ.update(place.env)
+    terminal = Terminal("python3.12", "-I", "-B", str(ROOT / "scripts/spt"), "run", "web", "--live", folder=app, size=(50, 150))
+    try:
+        terminal.until("Ctrl+C ends it")
+        terminal.press("\x03")
+        terminal.until("the live page is closed", seconds=60)
+    finally:
+        terminal.close()
+    last = place.spt(app, "list")["data"]["runs"][-1]
+    need(last["state"] == "finished" and place.boxes(app, last["name"]) == [], f"after Ctrl+C: {last['state']}")
 
 
 NEEDS = """#include <acme.h>

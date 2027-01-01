@@ -378,25 +378,9 @@ def written(folder, named, begin):
     return str(place) if place.exists() and place.stat().st_mtime >= begin else None
 
 
-def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked: run(*asked), installed=lambda _package: None, kept=None):
-    """Run the steps. What the answer will lack goes into `gaps`, also if a later step fails. `spt run web` uses this too: `start` then
-    runs a step with its name, `installed` is called once the packages are there, and the folder `kept` gets the JSON report."""
+def ready(folder, step, say, ask, lacks):
+    """Bring the packages of the project, or say what differs. Gives back its package.json. `step(name, folder, image, command, *options)` runs a container."""
     package = read(folder / "package.json")
-    for image in (NODE, BROWSER):
-        if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
-            raise Problem("NO_IMAGE", f"The image {image} is not here, or Docker doesn't answer. `spt` says which, and how to get it.")
-    steps = []
-
-    def step(name, *asked):
-        say(name)
-        code = start(name, *asked)
-        steps.append({"step": name, "exit_code": code})
-        return code
-
-    def lacks(gap):
-        gaps.append(gap)
-        say(gap["message"])
-
     needed, (file, lock) = install(folder, package), lockfile(folder)
     wrong, changes, repair = file, "", "Remove node_modules and run this again to test with the right packages."
     by_hand = f"`npm install --ignore-scripts` in the image {NODE}"
@@ -431,6 +415,28 @@ def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked:
     if unsure := sorted({**({} if needed else doubted), **dict(not_compared(folder, package))}.items()):
         lacks(answer.gap("PACKAGES_NOT_COMPARED", f"SPT can't say whether node_modules has the right packages: {unsure[0][1]}{f', and {len(unsure) - 1} more' if len(unsure) > 1 else ''}. "
                          f"The result is about what is installed. To be sure, remove node_modules and run {by_hand}.", count=len(unsure), at=[place for place, _ in unsure]))
+    return package
+
+
+def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked: run(*asked), installed=lambda _package: None, kept=None):
+    """Run the steps. What the answer will lack goes into `gaps`, also if a later step fails. `spt run web` uses this too: `start` then
+    runs a step with its name, `installed` is called once the packages are there, and the folder `kept` gets the JSON report."""
+    for image in (NODE, BROWSER):
+        if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
+            raise Problem("NO_IMAGE", f"The image {image} is not here, or Docker doesn't answer. `spt` says which, and how to get it.")
+    steps = []
+
+    def step(name, *asked):
+        say(name)
+        code = start(name, *asked)
+        steps.append({"step": name, "exit_code": code})
+        return code
+
+    def lacks(gap):
+        gaps.append(gap)
+        say(gap["message"])
+
+    package = ready(folder, step, say, ask, lacks)
     installed(package)
     built = False
     if not address:

@@ -6,18 +6,23 @@ scripts/run.py is the command, and run_record.py has the record. docs/tasks/runs
 """
 
 import contextlib
+import http.client
 import json
 import os
 import re
 import shlex
 import shutil
 import signal
+import socket
+import ssl
 import stat
 import subprocess
 import sys
 import threading
+import time
 import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "mcp-servers")]
@@ -163,8 +168,7 @@ class Job:
             raise Problem("BUSY", f"{text} now. Wait for its end, or stop it first.", retry=answer.SAME)
         # A container can go on after its command was killed, and then nobody has the lock.
         if other := next((run for run in others if not run.problem and not run.data["ended"] and records.state(run) == "running"), None):
-            raise Problem("BUSY", f"{text} now, as {other.name}. Wait for its end. If the command that started it is gone, this ends it: "
-                                  f"docker stop $(docker ps -q --filter label={records.LABEL}={other.id})", retry=answer.SAME)
+            raise Problem("BUSY", f"{text} now, as {other.name}. Wait for its end, or end it: spt run stop {other.name}", retry=answer.SAME)
 
     def begin(self, images, on=None, **facts):
         shown = dict(self.options)
@@ -191,14 +195,14 @@ class Job:
                 self.lacks("INPUT_CHANGED", f"{row['path']} is not what it was for {self.again.name}.")
         return row
 
-    def step(self, name, of, command, *, mounts=(), env=(), more=(), entrypoint=None, workdir=None, screen=False, init=True):
+    def step(self, name, of, command, *, mounts=(), env=(), more=(), entrypoint=None, workdir=None, screen=False, init=True, detached=False):
         """Run one container and give back its exit code. What it prints goes to the person and into logs/. With `screen`
-        the program in it gets the terminal, if there is one, because it has a dashboard or a summary of its own. `more` has options for Docker."""
+        the program in it gets the terminal, if there is one, because it has a dashboard or a summary of its own. `more` has options for Docker. A `detached` one goes on after this, and its name is in self.box."""
         self.count += 1
         label = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
-        box = f"spt-{self.run.id[:8]}-{self.count}"
+        box = self.box = f"spt-{self.run.id[:8]}-{self.count}"
         tty = screen and not self.quiet and sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()
-        line = ["docker", "run", "--rm", *(["--init"] if init else []), "--pull=never", "--name", box, "--label", f"{records.LABEL}={self.run.id}", *([] if "--network" in more else ["--network", "none"]),
+        line = ["docker", "run", *(["-d"] if detached else []), "--rm", *(["--init"] if init else []), "--pull=never", "--name", box, "--label", f"{records.LABEL}={self.run.id}", *([] if "--network" in more else ["--network", "none"]),
                 "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", "--security-opt=no-new-privileges", *(["--security-opt=label=disable"] if enforcing() else []),
                 *(["-it"] if tty else []), *(["--entrypoint", entrypoint] if entrypoint else []), *(["-w", str(workdir)] if workdir else []),
                 *(part for pair in env for part in ("-e", pair)), *(part for one in mounts for part in one), *more, of["id"], *command]
@@ -206,6 +210,13 @@ class Job:
         self.run.data["steps"].append(row)
         self.run.save()
         self.say(name)
+        if detached:
+            done = subprocess.run(line, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            if done.returncode:
+                row["exit_code"] = done.returncode
+                self.run.save()
+                raise Problem("DOCKER_FAILED", repairs.why_not_mounted(line, done.stderr) or f"Docker could not start the container: {done.stderr.strip()[-500:]}")
+            return 0
         logs = self.run.folder / "logs"
         logs.mkdir(exist_ok=True)
         self.log = logs / f"{self.count}-{label}.log"
@@ -501,7 +512,7 @@ def mounted(place, project, source):
 
 def builds(project):
     """The runs that write into the folders of the project itself."""
-    return [run for run in records.every(project) if run.kind in ("build", "web") and (run.problem or run.data["project"] == str(project))]
+    return [run for run in records.every(project) if run.kind in ("build", "web") and not (run.data or {"options": {}})["options"].get("live") and (run.problem or run.data["project"] == str(project))]
 
 
 # Scan
@@ -975,11 +986,193 @@ def unit_tests(package):
     return ["npm", "test"], False
 
 
+LIVE = 5173   # Vite's own port, in the container. On this machine it is this one or the next free one.
+LIVE_SECONDS = 120   # until the first answer
+VITE = ("vite.config.js", "vite.config.mjs", "vite.config.ts", "vite.config.mts", "vite.config.cjs", "vite.config.cts")
+
+
+def is_live(run, project):
+    """Whether this run shows the project now."""
+    return run.kind == "web" and not run.problem and not run.data["ended"] and bool(run.data["options"].get("live")) and run.data["project"] == str(project) and records.state(run) == "running"
+
+
+def address_of(run):
+    """Where the live page of a run is, by the command that started it and by what Vite said, or None."""
+    words = run.data["steps"][-1]["command"] if run.data["steps"] else []
+    port = next((match[1] for word in words if (match := re.fullmatch(rf"127\.0\.0\.1:(\d+):{LIVE}", word))), None)
+    try:
+        with spt_version.opened(run.output / "live.log", links=False) as stream:
+            text = re.sub(r"\x1b\[[\d;]*m", "", stream.read(1 << 16).decode("utf-8", "replace"))
+    except OSError:
+        return None
+    said = re.search(rf"Local:\s+(https?)://[^\s/]+:{LIVE}(/[\w./~%-]*)", text) if port else None
+    return f"{said[1]}://127.0.0.1:{port}{said[2]}" if said else None
+
+
+def answers_now(address):
+    """Whether something answers at an address of this machine, whatever it says. No proxy of the person is asked."""
+    place = urlsplit(address)
+    try:
+        link = http.client.HTTPSConnection(place.hostname, place.port, timeout=5, context=ssl._create_unverified_context()) if place.scheme == "https" else http.client.HTTPConnection(place.hostname, place.port, timeout=5)   # noqa: S323 - its own certificate, on this machine
+        with contextlib.closing(link):
+            link.request("GET", place.path)
+            return link.getresponse().status < 500
+    except (OSError, http.client.HTTPException):
+        return False
+
+
+def free_port(first):
+    for port in range(first, first + 100):
+        with socket.socket() as one:
+            one.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            with contextlib.suppress(OSError):
+                one.bind(("127.0.0.1", port))
+                return port
+    raise Problem("NO_PORT", f"The ports {first} to {first + 99} of this machine are all in use, so the page has no place. `spt run list` shows live pages that are still there.")
+
+
+def live(job):
+    """Show a web app while somebody works on it: each saved change is there at once. A person ends it with Ctrl+C. For a program it goes on."""
+    project = job.project
+    if not any((project / name).is_file() for name in ("index.html", *VITE)):
+        raise Problem("NO_PAGE", f"{project} has no index.html and no settings for Vite, so there is no page to show.")
+    there = next((run for run in reversed(records.every(project)) if is_live(run, project) and address_of(run)), None)
+    if there:
+        job.run = there
+        job.say(f"{there.name.capitalize()} shows it already. Nothing new was started")
+        return 0
+    node = job.image("web-build", lambda: image("web-build", browser_tests.NODE))
+    job.only(f"build-{records.hashlib.sha256(str(project).encode()).hexdigest()[:12]}", builds(project), f"{project} is built")
+    run = job.begin([node])
+
+    def step(name, folder, _, command, *options):
+        return job.step(name, node, command, mounts=project_mounts(folder), env=["HOME=/tmp"], more=options, workdir=folder)
+
+    def lacks(gap):
+        job.gaps.append(gap)
+        job.say(gap["message"])
+    try:
+        browser_tests.ready(project, step, job.say, lambda question: job.pick(question, ["Yes", "No"]) == "Yes", lacks)
+    except browser_tests.Problem as problem:
+        raise Problem(problem.code, str(problem)) from None
+    job.locks.pop().__exit__(None, None, None)   # It can be built and tested while it is shown.
+    log, port = run.output / "live.log", LIVE
+    while True:
+        port = free_port(port)
+        try:
+            # Other machines can't reach 127.0.0.1. The page has a network, because without one Docker opens no port.
+            job.step("Starting the live page", node, ["bash", "-c", f'exec vite --host 0.0.0.0 --port {LIVE} --strictPort --clearScreen false > "$0" 2>&1', str(log)], detached=True, env=["HOME=/tmp"],
+                     mounts=[*project_mounts(project), bind(run.output, run.output, write=True)], more=["--network", "bridge", "-p", f"127.0.0.1:{port}:{LIVE}"], workdir=project)
+            break
+        except Problem as problem:
+            # Docker can see a port in use that this user can't.
+            if not re.search(r"port is already allocated|address already in use", str(problem)) or port >= LIVE + 99:
+                raise
+            port += 1
+    try:
+        shown(job, log)
+        address = address_of(run)
+        job.say(f"The page is at {address}")
+        if job.quiet or not (sys.stdin.isatty() and sys.stderr.isatty()):
+            job.say(f"It stays there until you end it: spt run stop {run.name}")
+            return 0
+        job.say("Each change that you save shows there at once. Ctrl+C ends it")
+        watched(job, log)
+    except (Stopped, KeyboardInterrupt):
+        job.say("Ending the live page")
+        ended(run, *(("finished", 0) if address_of(run) else ("stopped", 130, "It was stopped before the page was there")))
+        return run.data["ended"]["exit_code"]
+    except BaseException as error:
+        ended(run, "failed", 1, str(error))
+        raise
+    return 0
+
+
+def told(job, log, at):
+    """Pass on what the page said since `at`, and give back where that ends."""
+    with contextlib.suppress(OSError), spt_version.opened(log, links=False) as stream:
+        stream.seek(at)
+        new = stream.read(1 << 20)
+        if new and not job.quiet:
+            print(new.decode("utf-8", "replace"), end="", file=sys.stderr, flush=True)
+        return at + len(new)
+    return at
+
+
+def shown(job, log):
+    """Wait until the page answers."""
+    began = time.monotonic()
+    while True:
+        alive = records.living()
+        if (address := address_of(job.run)) and answers_now(address):
+            return
+        if alive is not None and job.run.id not in alive:
+            told(job, log, 0)
+            try:
+                why = records.end_of(log, 2000).strip().splitlines()[-1:]
+            except OSError:
+                why = []
+            raise Problem("NO_LIVE_PAGE", f"The live page did not start{': ' + why[0].strip() if why else ''}. {log} has all that it said.")
+        if time.monotonic() - began > LIVE_SECONDS:
+            raise Problem("NO_LIVE_PAGE", f"The live page did not answer within {LIVE_SECONDS} seconds. {log} has what it said.")
+        time.sleep(0.3)
+
+
+def watched(job, log):
+    """Show what the page says until somebody ends it."""
+    at, run = 0, job.run
+    while True:
+        for _ in range(10):
+            at = told(job, log, at)
+            time.sleep(0.3)
+        alive = records.living()
+        if alive is not None and run.id not in alive:
+            run.data = records.read(run.folder).data or run.data
+            if not run.data["ended"]:
+                raise Problem("LIVE_PAGE_ENDED", f"The live page ended by itself. {log} has what it said.")
+            return
+
+
+def ended(run, how="finished", code=0, message=None):
+    """End what a run still has in Docker, and write down how it ended."""
+    found = subprocess.run(["docker", "ps", "-q", "--filter", f"label={records.LABEL}={run.id}"], capture_output=True, text=True, start_new_session=True)
+    if found.returncode:
+        raise Problem("NO_DOCKER", repairs.first_run.docker_problem() or f"Docker does not answer: {found.stderr.strip()[-300:]}")
+    if boxes := found.stdout.split():
+        subprocess.run(["docker", "stop", "--time", str(5 if run.data["options"].get("live") else STOP_SECONDS), *boxes], capture_output=True, start_new_session=True)
+    run.data = records.read(run.folder).data or run.data
+    if not run.data["ended"]:
+        run.end(how, code, message)
+
+
+def stop(run, say):
+    """End a run that works now, also one of a command that is gone. Gives back whether it was still at work."""
+    state = records.state(run)
+    if state == "unknown":
+        raise Problem("NOT_HERE", f"{run.name} runs on {run.data['machine']['name']}, or Docker does not answer, so it can't be ended from here.")
+    if state != "running":
+        return False
+    say(f"Ending {run.name}")
+    live, owner = run.data["options"].get("live"), run.data["process"]
+    if records.process(owner["pid"]) == owner:
+        try:
+            os.kill(owner["pid"], signal.SIGTERM)   # It ends its container itself, and saves what it has.
+        except PermissionError:
+            raise Problem("NOT_YOURS", f"{run.name} belongs to another user.") from None
+        until = time.monotonic() + STOP_SECONDS + 60
+        while time.monotonic() < until and records.process(owner["pid"]) == owner:
+            time.sleep(0.2)
+    ended(run, *(("finished", 0) if live else ("stopped", 130, "It was stopped")))
+    return True
+
+
 def web(job):
     """Install, run the unit tests, build, and test in both browsers. `spt browser-tests` has the same steps without a record."""
     project = job.project
     if not browser_tests.is_project(project):
         raise Problem("NO_WEB_PROJECT", f"{project} is no web project: it has no index.html, no settings for Playwright, and its package.json names neither Vite nor Playwright.")
+    if job.options.get("live"):
+        return live(job)
     node, browser = job.image("web-build", lambda: image("web-build", browser_tests.NODE)), job.image("web-test", lambda: image("web-test", browser_tests.BROWSER))
     job.only(f"build-{records.hashlib.sha256(str(project).encode()).hexdigest()[:12]}", builds(project), f"{project} is built")
     run, failed = job.begin([node, browser]), []

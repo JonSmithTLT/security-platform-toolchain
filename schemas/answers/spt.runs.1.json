@@ -190,6 +190,14 @@
                           }
                         }
                       },
+                      "address": {
+                        "type": "string",
+                        "description": "Where the live page is. Only while it is there."
+                      },
+                      "stop": {
+                        "type": "string",
+                        "description": "The command that ends the live page."
+                      },
                       "doubts": {
                         "type": "array",
                         "description": "What the export says about itself that nobody should trust in full.",

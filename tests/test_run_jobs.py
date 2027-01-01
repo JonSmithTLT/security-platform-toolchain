@@ -33,10 +33,14 @@ if words[:2] == ["image", "inspect"]:
     form = words[words.index("--format") + 1] if "--format" in words else ""
     print(json.dumps(next((part for name, part in about["Config"].items() if name in form), about)))
 elif words[0] == "ps":
-    print("")
+    print("".join(open(place + "/boxes")) if os.path.exists(place + "/boxes") else "")
+elif words[0] == "stop":
+    os.unlink(place + "/boxes")
 elif words[-1] == "--version":
     print("cc 1.0")
 elif words[0] == "run":
+    if "-d" in words:
+        open(place + "/boxes", "w").write(words[words.index("--label") + 1].partition("=")[2])
     for word, script in acts.items():
         if word in words[-1] or word in words:
             project = [word.split('"')[1].removeprefix("source=") for word in words if word.startswith("type=bind,") and "readonly" not in word]
@@ -726,6 +730,34 @@ def test_every_word_of_the_overview_is_a_command_and_has_help(capsys):
         except SystemExit as stop:
             assert stop.code == 0
         assert f"spt run {name}" in capsys.readouterr().out
+
+
+def test_a_live_page_goes_on_for_a_program_until_it_is_stopped(place, monkeypatch):
+    (place.app / "index.html").write_text("")
+    asked = []
+    monkeypatch.setattr(run_jobs, "answers_now", lambda address: asked.append(address) or True)
+    place.acts(**{"live.log": f"printf '\\033[32m  Local:   http://localhost:5173/app/\\n' > {place.spt}/results/app/web-1/output/live.log"})
+    about = place.ask("web", "--live")["data"]
+    monkeypatch.setattr(run_record, "process", lambda pid=None: {"pid": 2, "started": 1} if pid is None else None)   # The command is gone.
+    port = re.search(r"127\.0\.0\.1:(\d+):5173", " ".join(place.calls()[-1]))[1]
+    assert about["state"] == "running" and about["result"]["counts"] == {"address": f"http://127.0.0.1:{port}/app/", "stop": f"spt run stop web 1 --project {place.app}"} and asked[0].endswith("/app/")
+    assert "none" not in place.calls()[-1] and place.ask("list")["data"]["runs"][0]["state"] == "running"
+    # A second one shows the same page, and the project can be built and tested meanwhile.
+    assert place.ask("web", "--live")["data"]["name"] == "web 1" and len(place.calls()) == 1
+    place.ask("build", "--", "true")
+    done = place.ask("stop")["data"]
+    assert (done["name"], done["state"], done["result"]["counts"]) == ("web 1", "finished", {})
+    assert place.ask("stop", "web", "1")["data"]["state"] == "finished" and place.ask("stop", code=2)["error"]["code"] == "NOTHING_RUNS"
+
+
+def test_a_live_page_that_does_not_start_says_why(place):
+    (place.app / "index.html").write_text("")
+    place.acts(**{"live.log": f"echo 'Error: no such plugin' > {place.spt}/results/app/web-1/output/live.log; rm {place.folder}/boxes"})
+    answer = place.ask("web", "--live", code=2)
+    assert answer["error"]["code"] == "NO_LIVE_PAGE" and "no such plugin" in answer["error"]["message"] and answer["data"]["state"] == "failed"
+    (place.app / "index.html").unlink()
+    (place.app / "playwright.config.js").write_text("")
+    assert place.ask("web", "--live", code=2)["error"]["code"] == "NO_PAGE"
 
 
 def test_a_project_can_have_a_web_app_in_it(place, monkeypatch):

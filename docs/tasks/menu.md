@@ -40,7 +40,7 @@ A script or a pipe never gets the menu: there, `spt` without anything after it a
 ## Do a job
 
 Start `spt` in the folder of your project, or choose `Choose a project`. A folder that you choose there counts as a
-project, also if nothing in it says how to build it. A web project has the line `Build and test the web app`. If it is a part of a repository,
+project, also if nothing in it says how to build it. A web project has the lines `Build and test the web app` and `See it live while you work on it`. If it is a part of a repository,
 start `spt` in that part.
 
 1. Choose a job. Its page shows each choice with the value that it has now. Enter starts it, and the key of a line changes that one.
