@@ -127,11 +127,16 @@ def good_folder(value):
     return folder
 
 
+def with_lines(found):
+    """{client: its settings file, and what was there before} for those with SPT's lines now. A lost or damaged note names none, and the lines still count for the client."""
+    known = {name: {"file": str(file), "before": None} for name, file in found_clients().items()} | (found["clients"] if found else {})
+    return {name: about for name, about in known.items() if (text := read(Path(about["file"]))) and (RULE in text or OUTSIDE in text or text.startswith(MARK))}
+
+
 def state():
     """What is allowed now, for a program."""
     found = run_guard.allowed()
-    have = {name: about for name, about in (found["clients"] if found else {}).items() if (text := read(Path(about["file"]))) and (RULE in text or text.startswith(MARK))}
-    return {"allowed": bool(found and found["folder"]), "folder": found and found["folder"], "clients": {name: about["file"] for name, about in have.items()},
+    return {"allowed": bool(found and found["folder"]), "folder": found and found["folder"], "clients": {name: about["file"] for name, about in with_lines(found).items()},
             "images": sorted(name for name in found["images"].values() if name) if found else []}
 
 
@@ -190,17 +195,15 @@ def on(folder=None, ask=first_run.ask):
 
 def off():
     """Take the lines back, and then the note."""
-    found = run_guard.allowed()
-    if not found:
-        return False
-    # A note that can't be read does not say which files there are.
-    known = found["clients"] or {name: {"file": str(file), "before": None} for name, file in found_clients().items()}
-    for name, about in known.items():
+    found, changed = run_guard.allowed(), False
+    for name, about in with_lines(found).items():
         file = Path(about["file"])
         if (text := read(file)) != (new := without_line(name, file, text, about["before"])):
             put(file, new)
-    run_guard.note().unlink()
-    return True
+            changed = True
+    if found:
+        run_guard.note().unlink()
+    return bool(found) or changed
 
 
 def say(text=""):

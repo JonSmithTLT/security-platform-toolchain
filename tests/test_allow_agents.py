@@ -147,6 +147,17 @@ def test_a_note_that_is_damaged_allows_nothing_and_can_be_taken_back(home):
     assert not (home / ".claude/settings.json").exists() and not (home / ".codex/rules").exists()
 
 
+def test_it_is_taken_back_also_without_a_note(home):
+    """It said that nothing was allowed, and the clients went on without a question and without the guard."""
+    (home / ".claude/settings.json").write_text('{"model": "x"}\n')
+    assert not allow.off() and (home / ".claude/settings.json").read_text() == '{"model": "x"}\n'
+    say_yes(home)
+    guard.note().unlink()
+    assert set(allow.state()["clients"]) == {"claude", "codex"} and not allow.state()["allowed"]
+    assert allow.off() and allow.state()["clients"] == {}
+    assert json.loads((home / ".claude/settings.json").read_text()) == {"model": "x"} and not (home / ".codex/rules").exists()
+
+
 def test_it_keeps_the_docker_that_the_person_uses_and_closes_its_note(home, monkeypatch):
     monkeypatch.setenv("DOCKER_HOST", "unix:///run/user/1/docker.sock")
     say_yes(home)
