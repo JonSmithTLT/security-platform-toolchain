@@ -296,6 +296,33 @@ def test_only_programs_with_an_export_of_their_name_are_read(project, tmp_path, 
     assert f"{len(project_menu.KEYS)} newest of 40" in said[0]
 
 
+def test_an_export_keeps_its_program_and_back_leads_to_the_list(project, monkeypatch):
+    (project / "reader").write_text("x")
+    made(project, "build", made=[{"path": "reader", "sha256": "x", "build_id": None}])
+    monkeypatch.setattr(jobs, "exports_of", lambda program, digest: (project / "none", []))
+    started = []
+    monkeypatch.setattr(project_menu, "start", lambda _, kind, words: started.append(words))
+    keys = Keys(monkeypatch, ["1", None, "1", "s"])
+    project_menu.programs(project, "export")
+    assert "Program" not in [row[1] for row in keys.pages[1]] and keys.pages[2] == keys.pages[0]
+    assert started == [["export", str(project / "reader")]]
+
+
+@pytest.mark.parametrize("number_is_used_again", [False, True])
+def test_only_the_run_that_was_started_is_shown(project, monkeypatch, number_is_used_again):
+    old, shown = made(project, "build"), []
+    monkeypatch.setattr(project_menu, "after", lambda _, one, new: shown.append(one.name))
+    monkeypatch.setattr(project_menu, "ask", lambda _: "")
+
+    def alone(_):
+        if not number_is_used_again:
+            made(project, "build")
+        return 2, old.data["process"]["pid"]
+    monkeypatch.setattr(project_menu, "alone", alone)
+    project_menu.start(project, "build", ["build"])
+    assert shown == ([] if number_is_used_again else ["build 2"])
+
+
 def test_the_end_of_the_menu_ends_a_question(monkeypatch):
     def gone(_):
         raise project_menu.Leave

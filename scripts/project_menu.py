@@ -218,7 +218,7 @@ def page(project, kind, chosen=None, of=None):
     given = {name: of.data["options"].get(name) for name in run.OPTIONS[kind][1]} if of else {}
     while True:
         rows = [("s", "Start", f"as {of.name} was done" if of else "")]
-        names = [name for name, (flag, _, _) in run.OPTIONS[kind][1].items() if not of or flag.startswith("--") and name != "new"]   # Done again is always anew.
+        names = [name for name, (flag, _, _) in run.OPTIONS[kind][1].items() if (not of or name != "new") and (flag.startswith("--") or not of and kind != "export")]   # Done again is always anew, and an export has its program already.
         for key, name in zip(KEYS, names):
             _, how, default = run.OPTIONS[kind][1][name]
             rows.append((key, LABELS[name][0], value_of(name, how, given.get(name, default), chosen)))
@@ -227,7 +227,7 @@ def page(project, kind, chosen=None, of=None):
 
         def above():
             say((JOBS[kind][0] if kind in JOBS else "Run its crashes again").upper(), "bold")
-            say(short(project), "dim")
+            say(short(chosen["program"] if kind == "export" and "program" in chosen else project), "dim")
         at = ui.choose(rows, above)
         if at is None:
             return False
@@ -268,13 +268,14 @@ def build_command(project, command, of):
 
 def start(project, kind, line):
     """Run `spt run` and wait. Ctrl+C goes to it, and it ends its container itself."""
+    before = {one.id for one in records.every(project)}
     at = line.index("--") if "--" in line else len(line)
     line = [*line[:at], "--project", str(project), *line[at:]]
     print()
     say(ui.paint(f"spt run {shlex.join(line)}", "dim"))
     code, child = alone([sys.executable, "-I", "-B", str(ROOT / "scripts/run.py"), *line])
     # Another one can have started elsewhere at the same time.
-    made = next((one for one in reversed(records.every(project)) if not one.problem and one.data["process"]["pid"] == child and one.data["machine"] == records.machine()), None)
+    made = next((one for one in reversed(records.every(project)) if not one.problem and one.id not in before and one.data["process"]["pid"] == child and one.data["machine"] == records.machine()), None)
     print()
     ask("Enter goes on ")
     if made:
@@ -321,7 +322,7 @@ def after(project, one, new=False):
         rows = []
         if one.kind == "fuzz" and bugs:
             rows.append(("r", "Try a fix: run its crashes again", "with the source of today", lambda: start(project, "replay", ["replay", *one.name.split()])))
-        if choices := goes_on(project, one):
+        if about["state"] != "running" and (choices := goes_on(project, one)):
             rows.append(("g", "Go on fuzzing", "with what it has found so far", lambda choices=choices: page(project, "fuzz", choices)))
         if about["state"] != "running":
             rows += [("a", "Do it again", "with the same image and options", lambda: start(project, one.kind, ["again", *one.name.split()])),
@@ -424,4 +425,5 @@ def programs(project, kind):
             say(f"{path} is no file", "bad")
             ask("Enter goes back ")
         return
-    page(project, kind, {"program": str(path)})
+    if not page(project, kind, {"program": str(path)}):
+        programs(project, kind)   # Back from there is another choice.
