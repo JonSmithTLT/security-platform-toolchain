@@ -1,5 +1,6 @@
 # The first path is where the test was until December 2026: old commits are scanned too.
-# Only exact values: the intentionally invalid three-line control in the scanner smoke test, one version label, one made-up argument, and the keys of a menu.
+# Only exact values: the intentionally invalid three-line control in the scanner smoke test, one version label, one made-up argument, the keys of a menu,
+# and the made-up passwords that the tests of `spt run` look for in its records.
 [extend]
 useDefault = true
 
@@ -32,3 +33,27 @@ condition = "AND"
 paths = ['''^scripts/menu\.py$''']
 regexTarget = "secret"
 regexes = ['''^123456789abcdefg$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Made-up password that a run's record must not keep, not a credential"
+condition = "AND"
+paths = ['''^tests/containers/qualify_runs\.py$''']
+regexTarget = "secret"
+regexes = ['''^Lindenblatt-9417$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Made-up password that a run's record must not keep, not a credential"
+condition = "AND"
+paths = ['''^tests/test_run_jobs\.py$''']
+regexTarget = "secret"
+regexes = ['''^tok-987654321$''']
+
+[[allowlists]]
+targetRules = ["curl-auth-user"]
+description = "Made-up password that a run's record must not keep, not a credential"
+condition = "AND"
+paths = ['''^tests/test_run_record\.py$''']
+regexTarget = "secret"
+regexes = ['''^me:\{P\}$''']
