@@ -1024,7 +1024,7 @@ class Watch:
                     "Make room, and it goes on by itself")
         if name == "analyze" and detail:
             # Ghidra decides on the way which steps follow, so there is no percentage of the whole analysis.
-            parts = [f"analysis step {shown(detail)}{share}"]
+            parts = [f"analysis step {steps.analysis(shown(detail))}{share}"]
             if seconds >= 60:
                 parts.append(f"for {clock(seconds)}")
             if functions:

@@ -43,6 +43,8 @@ STEPS = {
 }
 # What the steps of a program that was not analyzed here are called: nothing has added its missed functions yet.
 OPEN_AND_ADD = "Open it and add missed functions"
+# Steps of Ghidra's own analysis that decompile functions, without a word of it in their names.
+DECOMPILING = {"Call Convention ID", "Objective-C Message Analyzer", "Variadic Function Signature Override"}
 
 # What is done for a function that takes long.
 WORK = {
@@ -73,6 +75,11 @@ def names() -> set[str]:
 def key(name: str, detail: str | None) -> str:
     """The row of a step. `detail` is the kind of record."""
     return "records:function" if (name, detail) == ("records", "function") else name
+
+
+def analysis(name: str) -> str:
+    """What a step of Ghidra's analysis is called. The name can come from any plugin, so it is made harmless elsewhere."""
+    return name + (", which decompiles functions" if name.removesuffix(" - One Time") in DECOMPILING else "")
 
 
 def size(count: int) -> str:

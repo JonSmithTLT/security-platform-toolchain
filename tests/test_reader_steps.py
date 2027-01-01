@@ -59,6 +59,15 @@ def test_save_and_write_mean_only_that():
     assert "ecompil" in steps.STEPS["records:function"].screen and "ecompil" in steps.STEPS["records:function"].text
 
 
+@pytest.mark.parametrize("name, told", [
+    ("Stack", "analysis step Stack (40%)"), ("Decompiler Switch Analysis", "analysis step Decompiler Switch Analysis (40%)"),
+    ("Call Convention ID", "analysis step Call Convention ID, which decompiles functions (40%)"),
+    ("Variadic Function Signature Override - One Time", "analysis step Variadic Function Signature Override - One Time, which decompiles functions (40%)")])
+def test_a_step_of_the_analysis_that_decompiles_says_so(name, told):
+    step = verbose_export.Watch(None)._step("analysis", None, {"step": "analyze", "detail": name, "done": 4, "total": 10})
+    assert step["text"] == told and step["detail"] == name
+
+
 def step_of(progress, watch=None):
     return (watch or verbose_export.Watch(None))._step("export", progress, None)
 

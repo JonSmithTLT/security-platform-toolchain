@@ -271,7 +271,7 @@ class GhidraScreen(Live):
         if name == "analyze" and detail:
             # Ghidra decides on the way which of these follow, so nobody knows how far the whole analysis is.
             share = "" if step["percent"] is None else f", {step['percent']} % of this part"
-            return f"{verbose_export.shown(detail)}{share}" + (f", for {took(step['step_seconds'])}" if step["step_seconds"] >= 60 else "")
+            return f"{table.analysis(verbose_export.shown(detail))}{share}" + (f", for {took(step['step_seconds'])}" if step["step_seconds"] >= 60 else "")
         if name == "sqlite":
             return (detail or "")[:1].upper() + (detail or "")[1:]
         if name == "room" or name in ("duplicate", "added", "switches"):

@@ -88,7 +88,9 @@ missing. A terminal without control codes (`TERM=dumb`) gets plain lines and a t
 
 The percentage of an analysis step is Ghidra's own. Ghidra decides on the
 way which steps follow, so there is no percentage of the whole analysis. A
-step can also run more than once, and not every step has a percentage.
+step can also run more than once, and not every step has a percentage. Some of
+these steps use the decompiler too, and SPT says so where Ghidra's name does not:
+`Call Convention ID, which decompiles functions`.
 
 **The time left** comes from an earlier export in the same folder as this one:
 of a program with the same name, or else of about the same size. It compares step
