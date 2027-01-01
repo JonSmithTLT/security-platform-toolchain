@@ -599,6 +599,15 @@ def program(path):
         return None
 
 
+def compilers_of(path):
+    """The compilers that wrote their name into an object file."""
+    with open(path, "rb") as stream:
+        if stream.read(4) != b"\x7fELF" or os.fstat(stream.fileno()).st_size < 64:
+            return []
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            return elf(data)[2]
+
+
 def elf(data):
     """(type, build ID, compilers) of a program. What a damaged one does not tell is left out."""
     order, wide = "<" if data[5] == 1 else ">", data[4] == 2

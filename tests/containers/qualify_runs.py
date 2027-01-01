@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Do each job of `spt run` in the real images, as an ordinary user, and compare the answers with known right ones.
 
-    qualify_runs.py menu repairs build fuzz scan export web
+    qualify_runs.py menu repairs compiler build fuzz scan export web
 
 Each part needs its images under the names that SPT gives them, and `repairs` needs internet. All projects here are made up, with planted bugs.
 """
@@ -382,7 +382,31 @@ def repairs(place):
         subprocess.run(["docker", "rmi", "-f", *names], capture_output=True)
 
 
-PARTS = {"menu": menu, "repairs": repairs, "build": build, "fuzz": fuzz, "scan": scan, "export": export, "web": web}
+def compiler(place):
+    """Projects that name a compiler themselves. SPT's takes its place, so the fuzzer sees both bugs, and the files stay as they are."""
+    half = READER.partition("static int level")
+    parts = {"tag.c": half[0].replace("static int tag", "int tag"), "main.c": READER.replace(half[0].partition("static")[2], " int tag(const unsigned char *data, size_t size);\n\n", 1).replace("static int tag", "int tag", 1),
+             "seeds/one": b"T\1a", "seeds/two": b"L\1"}
+    cmake = CMAKE.replace("project(", "set(CMAKE_C_COMPILER /usr/bin/gcc)\nproject(").replace("reader.c", "main.c tag.c")
+    script = "set -e\n$CC -g -c main.c\n# one of its own\n/usr/bin/gcc -g -c tag.c\n$CC -o reader main.o tag.o\n"
+    for name, build_file, text, line, files in (("cmake", "CMakeLists.txt", cmake, 2, ("main.c", "tag.c")), ("script", "build.sh", script, 4, ("tag.c",))):
+        app = place.project(name, **{build_file: text}, **parts)
+        done = subprocess.run(place.line("fuzz", "--time", "15s"), cwd=app, env=place.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+        need(done.returncode == 0 and f"{build_file}:{line}" in done.stderr and "/usr/bin/gcc itself" in done.stderr, f"{name}: {done.stderr[-3000:]}")
+        said = next(text for text in done.stderr.splitlines() if "/usr/bin/gcc itself" in text)
+        need(all((file in said) == (file in files) for file in ("main.c", "tag.c")), f"the files of {name}: {said}")
+        answer = json.loads(done.stdout)
+        need(len(bugs(answer)) == 2 and answer["gaps"] == [], f"{name}: {answer['data']['result']} {answer['gaps']}")
+        need(subprocess.run(["git", "-C", app, "status", "--porcelain"], capture_output=True, text=True).stdout == "", f"{name}: a file changed")
+        newer = place.spt(app, "build", "--compiler", "gcc16")
+        need(newer["gaps"] == [] and "(GNU) 16." in " ".join(newer["data"]["record"]["made"][0]["compilers"]), f"{name}, not built by GCC 16: {newer['gaps']}")
+    # Nothing takes the place of clang, so its file is named.
+    app = place.project("clang", **{"build.sh": script.replace("/usr/bin/gcc", "clang")}, **parts)
+    gap, = place.spt(app, "fuzz", "--time", "5s")["gaps"]
+    need(gap["code"] == "FUZZER_BLIND" and gap["at"] == ["tag.o"] and "build.sh:4" in gap["message"], f"a part by clang: {gap}")
+
+
+PARTS = {"menu": menu, "compiler": compiler, "repairs": repairs, "build": build, "fuzz": fuzz, "scan": scan, "export": export, "web": web}
 
 
 def main():

@@ -146,7 +146,9 @@ What your own programs print under another name stays in the logs as it is.
 
 - `spt run fuzz` is for a program that reads one file and ends. For a harness, program options or a network program, use
   [qa-native](../images/qa-native.md) and [qa-protocol](../images/qa-protocol.md).
-- If something in your project names a compiler by itself, such as `/usr/bin/gcc`, the fuzzer can't see the program. SPT then says so.
+- A project that names GCC itself, such as `/usr/bin/gcc` in a `CMakeLists.txt`, is built by the compiler of the run all the same: it takes
+  that place in the container, and SPT says where the project names it. Nothing takes the place of `clang` or of a GCC 16 that the project
+  names, so SPT names the files that the fuzzer can't see into.
 - Without Git, SPT doesn't know which files you edited, and says so when you compare. It notices a file over 32 MB, or one that can hold a
   password, by its size and time.
 - It builds for fuzzing in a copy of the project, so it needs room for one more while it builds.

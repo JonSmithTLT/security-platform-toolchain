@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "mcp-servers")]
 import browser_tests  # noqa: E402
 import project_image  # noqa: E402
+import run_compiler  # noqa: E402
 import run_record as records  # noqa: E402
 import run_repairs as repairs  # noqa: E402
 import spt_folder  # noqa: E402
@@ -408,6 +409,10 @@ def build(job):
         folders, objects = copy_source(project, source)
     # Before the first step, because the project's own commands can put a link where one of these folders was.
     mounts = [*project_mounts(project, source), bind(mounted(run.output, project, source), run.output, write=True)]
+    log = None
+    if chosen:
+        stand_in, log = run_compiler.stand_in(run.output, c, cxx, False)
+        mounts += stand_in
     before = records.files_in(source)
     try:
         for name, line in steps:
@@ -424,6 +429,8 @@ def build(job):
                 run.end("failed", code, "The tests failed" if name == "Testing" else "The build failed")
                 return 1
     finally:
+        if log:
+            run_compiler.told(job, log, options["compiler"])
         # Also of a build that failed or was stopped: what it made is there.
         run.data["made"] = records.made_since(source, before)
         run.save()
@@ -434,7 +441,7 @@ def build(job):
     version = re.search(r"\d+\.\d+\.\d+", run.data["compiler"] or "")
     other = [row["path"] for row in run.data["made"] if version and row["compilers"] and not any(version[0] in text for text in row["compilers"])]
     if other:
-        job.lacks("OTHER_COMPILER", f"{', '.join(other[:5])} {'was' if len(other) == 1 else 'were'} made by another compiler than {run.data['compiler']}: {'; '.join(run.data['made'][[row['path'] for row in run.data['made']].index(other[0])]['compilers'][:3])}. The project names its compiler itself.", at=other)
+        job.lacks("OTHER_COMPILER", f"{', '.join(other[:5])} {'was' if len(other) == 1 else 'were'} made by another compiler than {run.data['compiler']}: {'; '.join(run.data['made'][[row['path'] for row in run.data['made']].index(other[0])]['compilers'][:3])}. The project names its compiler itself{place_of(project)}.", at=other)
     run.end("finished", 0)
     return 0
 
@@ -710,12 +717,21 @@ def packed(job, of, folder, source, objects, c, cxx):
     before = records.files_in(source)
     env = [f"CC={c}", f"CXX={cxx}", f"MAKEFLAGS=CC={c} CXX={cxx}", "ASAN_OPTIONS=detect_leaks=0", "AFL_QUIET=1", *(["AFL_USE_ASAN=1"] if options["checks"] == "address" else [])]
     place = {"mounts": [*project_mounts(project, source), bind(mounted(folder, project, source), folder, write=True)], "env": env, "workdir": project}
-    if code := job.step("Building it for the fuzzer", of, ["build", "--", "bash", "-c", line], **place):
+    stand_in, log = run_compiler.stand_in(folder, c, cxx, True)
+    try:
+        code = job.step("Building it for the fuzzer", of, ["build", "--", "bash", "-c", line], **{**place, "mounts": [*place["mounts"], *stand_in]})
+    finally:
+        run_compiler.told(job, log, "The fuzzer's compiler")
+    if code:
         if objects:
             without(job, objects)
         raise Problem("BUILD_FAILED", f"The build for the fuzzer failed with exit code {code}. The lines above say why.")
     made = records.made_since(source, before)
     mixed(job, source, "the fuzzer's compiler")
+    version = re.search(r"\d+\.\d+\.\d+", run.data["compiler"] or "")
+    if version and (blind := run_compiler.others(source, version[0])):
+        job.lacks("FUZZER_BLIND", f"The fuzzer can't see into {', '.join(list(blind)[:5])}{f' and {len(blind) - 5} more' if len(blind) > 5 else ''}: {next(iter(blind.values()))} made {'it' if len(blind) == 1 else 'them'}. "
+                                  f"The project names that compiler itself{place_of(project)}.", at=list(blind)[:50])
     able = [row["path"] for row in made if fuzzable(source / row["path"])]
     wanted = choose(job, able, [row["path"] for row in made], project)
     options["program"] = wanted
@@ -725,6 +741,11 @@ def packed(job, of, folder, source, objects, c, cxx):
     if job.step("Packing the program with its libraries", of, ["build", "--", "spt-fuzz-package", "--target", str(project / wanted), "--output", str(folder / "package")], **place):
         raise Problem("NOT_PACKED", "The program could not be packed for the fuzzer. The lines above say why.")
     return folder / "package"
+
+
+def place_of(project):
+    found = run_compiler.named_in(project, (TREE,), run_compiler.ANY)
+    return f", in {', '.join(found[:5])}" if found else ""
 
 
 def fuzzable(path):
@@ -754,7 +775,7 @@ def choose(job, able, made, project):
         job.say(f"The program is {able[0]}")
         return able[0]
     if not able:
-        raise Problem("NOT_FOR_FUZZER", f"The build made {len(made)} programs, and none with the fuzzer's compiler. Something in the project names another one, such as gcc, by itself." if made else
+        raise Problem("NOT_FOR_FUZZER", f"The build made {len(made)} programs, and none with the fuzzer's compiler. The project names another one itself{place_of(Path(project))}." if made else
                       "The build made no program.", made=made[:50])
     if (picked := job.pick("Which program?", able)) is not None:
         return picked
