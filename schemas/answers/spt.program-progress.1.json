@@ -33,12 +33,19 @@
       "type": "integer",
       "minimum": 0
     },
+    "facts": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "export-verbose: what the program file says about itself, as program.facts of the manifest. Null until it is known"
+    },
     "records": {
       "type": [
         "object",
         "null"
       ],
-      "description": "The counts that Ghidra's script keeps: done and totals for each kind, and the current item. In checking: checked and records"
+      "description": "The counts that Ghidra's script keeps: done (saved), finished and totals for each kind, and the current item. In checking: checked and records"
     },
     "progress": {
       "type": [
@@ -115,6 +122,86 @@
             "null"
           ],
           "minimum": 0
+        },
+        "saved": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "In records: the items that are in the files already. done counts all that are done"
+        },
+        "slow": {
+          "type": "array",
+          "description": "In records: the items that take over 5 seconds, the longest first",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "elapsed_ms",
+              "limit_ms",
+              "doing",
+              "tries",
+              "try",
+              "text"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "elapsed_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "limit_ms": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "When SPT gives up on it, counted from its start"
+              },
+              "doing": {
+                "type": "string",
+                "description": "decompile: Ghidra works on it. read, copy, result or memory: SPT does. New ones can come"
+              },
+              "tries": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "How often the decompiler was asked"
+              },
+              "try": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The kind of the last try. New ones can come"
+              },
+              "try_elapsed_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "try_limit_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          }
         }
       },
       "description": "The step. Null when the run has ended"

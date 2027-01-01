@@ -325,6 +325,9 @@ def _fill(args, output: Path, watch, only: set | None = None) -> dict:
     _from_file(output)
     manifest = _read(output / "manifest.json")
     data = _checked(output, manifest)
+    watch.facts = manifest["program"].get("facts")
+    if ve.SCREEN is not None and only is None:
+        ve.SCREEN.facts(watch.facts)
     items = [key for key in listed(manifest) if only is None or key in only]
     if not items:
         raise ve.ExportError("ALREADY_COMPLETE", f"nothing is left that another try could fill. {ve.last_headline(output)}{ve.half_sqlite(output)}")
@@ -650,7 +653,9 @@ def _put_in_place(args, output: Path, watch) -> dict:
             os.replace(folder / "new" / part["path"], output / part["path"])
     ve._replace(output / "checkpoint.json", ve.canonical(ready) + b"\n")
     program = {"name": old["program"]["file_name"], "size": old["program"]["size"], "sha256": old["program"]["sha256"],
-               "source": old.get("source"), "project": old.get("project")}
+               "source": old.get("source"), "project": old.get("project"), "facts": old["program"].get("facts") or watch.facts,
+               # Who made the export. The entry of this run says who filled it. Before 2.1.2 nobody noted it.
+               "spt": old["tools"].get("spt")}
     result = ve._finish(output, args, expected=old["identity"], options=ready["runs"][-1]["options"], program=program, watch=watch,
                         tidy=False)
     # The export is complete. What is left takes a moment. A stop is noted if --retry-slow comes after it.

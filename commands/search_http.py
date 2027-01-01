@@ -54,7 +54,7 @@ OTHER = {
 DESCRIPTIONS = {
     STATUS: (
         "List what search covers: compiled programs with their saved revision or build, Git repositories with their commit, "
-        "and the documents folder. It says what each one is missing, for a program in check: which functions Ghidra did not find or gave no usable C, and which imports still run or failed. gaps names what the index lacks. Call it first, "
+        "and the documents folder. facts tells two builds with one file name apart: build ID, language, debug info, stripped or not. It says what each one is missing, for a program in check: which functions Ghidra did not find or gave no usable C, and which imports still run or failed. gaps names what the index lacks. Call it first, "
         "and when a search finds nothing."),
     SEARCH: (
         "Search compiled programs, source and documents at once, for a function, type, string, number, address or topic, and see what "

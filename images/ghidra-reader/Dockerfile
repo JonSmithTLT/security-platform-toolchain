@@ -31,6 +31,9 @@ RUN --mount=type=bind,from=inputs,source=/,target=/stage,ro \
 WORKDIR /opt/spt
 COPY app/ /opt/spt/
 RUN /opt/reader/bin/python -B -c 'from commands.ghidra_reader import runtime; runtime.make_classes()'
+# Not part of the fingerprint: the same sources can belong to a candidate and to the release after it.
+ARG SPT_VERSION=
+RUN printf '%s\n' "$SPT_VERSION" > /opt/spt/spt-version && chmod 644 /opt/spt/spt-version
 ENV HOME=/tmp/spt
 USER 1001:1001
 ENTRYPOINT ["/opt/reader/bin/python", "-m", "commands.ghidra_reader"]

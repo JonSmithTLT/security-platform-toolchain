@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from commands.ghidra_reader import steps, verbose_export  # isort: skip
+from commands.ghidra_reader import runtime, steps, verbose_export  # isort: skip
 
 ROOT = Path(__file__).resolve().parents[1]
 READER = ROOT / "commands/ghidra_reader"
@@ -138,3 +138,23 @@ def test_ghidras_run_is_looked_at_every_second(tmp_path, monkeypatch):
     looks.clear()
     verbose_export._run_ghidra(["sleep", "2.5"], None, tmp_path, tmp_path / "log", watch=watch, phase="analysis", heartbeat_seconds=30)
     assert looks == []
+
+
+def test_the_facts_of_a_saved_program_are_read_once_ghidra_has_written_its_file(tmp_path, monkeypatch, capfd):
+    watch = verbose_export.Watch(tmp_path)
+    original = watch.original = tmp_path / "original"
+    assert watch.beat("export")["facts"] is None
+    original.write_bytes(b"\x7fELF")
+    watch.look("export")
+    assert watch.facts["format"] == "ELF" and not original.exists() and watch.original is None
+    watch.beat("export")
+    assert json.loads((tmp_path / "heartbeat.json").read_bytes())["data"]["facts"] == watch.facts
+
+
+@pytest.mark.parametrize("text, told", [("2.1.2\n", "2.1.2"), ("2.1.2-rc.1\n", "2.1.2-rc.1"), ("latest\n", "build " + "a" * 12), ("\n", "build " + "a" * 12), (None, "build " + "a" * 12)])
+def test_an_image_says_which_spt_it_belongs_to(tmp_path, monkeypatch, text, told):
+    monkeypatch.setattr(runtime.profile, "ROOT", tmp_path)
+    monkeypatch.setattr(runtime, "build_id", lambda: "a" * 64)
+    if text:
+        (tmp_path / "spt-version").write_text(text)
+    assert runtime.spt_version() == told

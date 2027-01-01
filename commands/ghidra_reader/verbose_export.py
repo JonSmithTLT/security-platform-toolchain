@@ -44,7 +44,7 @@ from jsonschema.exceptions import best_match
 from commands import spt_settings
 
 from . import config as server_config
-from . import batch, cores, earlier, export_source, global_access, job_answers, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, steps, trust
+from . import batch, cores, earlier, export_source, facts, global_access, job_answers, local_batch, local_mcp, local_project, pointer_access, profile, routes, runtime, steps, trust
 from .research import escape
 
 
@@ -543,8 +543,9 @@ def _properties(values: dict) -> bytes:
 
 
 def script_config(*, output: Path, status: Path, kinds, args, deadline_ms: int, expected: dict, runs: list,
-                  analysis: dict, sequence: int, resume: dict | None, step: Path, only=(), large=(), fingerprint: str = "") -> dict:
+                  analysis: dict, sequence: int, resume: dict | None, step: Path, only=(), large=(), fingerprint: str = "", original: Path | None = None) -> dict:
     values = {
+        "original": "" if original is None else str(original),
         "mode": "export",
         "output": str(output),
         "status": str(status),
@@ -669,6 +670,18 @@ class Screen:
         """What else to know about the run, before its first step."""
         say(text)
 
+    known = False
+
+    def facts(self, told: dict | None) -> None:
+        """What the program file says about itself, and who exports it. None: it is a saved program, and Ghidra has to open it first."""
+        if told:
+            say(f"Program: {facts.about(told)}" + (f" ({steps.size(told['size'])})." if told["size"] else "."))
+            for name, text, more, _ in facts.lines(told):
+                say(f"{name}: {shown_text(text)}" + (f" ({shown_text(more)})" if more else "") + ".")
+        if not self.known:
+            say(f"{exported_by()} exports it.")
+        self.known = True
+
     def __init__(self, args):
         what = shown(args.path or (args.file.name if args.file else "the program"))
         self.starts = {
@@ -788,6 +801,9 @@ class Watch:
         self.doubts = {"unusable": 0, "partial": 0}
         # When a count last changed, to notice a copy that stands still.
         self.moved, self.last = started, None
+        # Where the script puts the file that a saved program came from, and what that file says about itself.
+        self.original: Path | None = None
+        self.facts: dict | None = None
         # The slow items that heartbeat.json tells of, and what is done for each.
         self.slow = []
         self.finished = False
@@ -834,6 +850,7 @@ class Watch:
             if isinstance(progress, dict):
                 # Not only at the end: that can be days away.
                 progress = {**progress, "untrusted_c": self.judge()}
+        self.know()
         beat, told = self._make(phase, progress, step, result, error)
         self._keep(told)
         if SCREEN is not None:
@@ -845,8 +862,20 @@ class Watch:
         self.finished = phase == "finished"
         return beat
 
+    def know(self) -> None:
+        """Read what the file says about itself, once the script has put it there."""
+        if self.original is None or not self.original.exists():
+            return
+        told, self.original = self.original, None
+        self.facts = facts.read(told)
+        with suppress(OSError):
+            told.unlink()
+        if SCREEN is not None:
+            SCREEN.facts(self.facts)
+
     def look(self, phase: str) -> None:
         """Between two heartbeats: write the file again if other items are slow now, or if something else is done for one."""
+        self.know()
         progress = _read_json(self.counts / ".progress.json") if self.output is not None else None
         if isinstance(progress, dict) and self._slow(progress) != self.slow:
             _, told = self._make(phase, {**progress, "untrusted_c": dict(self.doubts)}, None, None, None)
@@ -866,6 +895,7 @@ class Watch:
             "elapsed_seconds": int(time.monotonic() - self.started),
             "progress": progress,
             "step": None,
+            "facts": self.facts,
         }
         # Another program may have written these files. What they say must not end the export.
         with suppress(Exception):
@@ -1014,6 +1044,23 @@ def beat_seconds(args) -> int:
     return args.heartbeat_seconds if SCREEN is None else min(args.heartbeat_seconds, SCREEN.SECONDS)
 
 
+def exported_by() -> str:
+    """The programs that make this export, by their versions."""
+    return f"SPT {runtime.spt_version()} with Ghidra {_ghidra_version()}"
+
+
+def debug_info_note(manifest: dict) -> tuple[str, bool]:
+    """Whether Ghidra took anything from the debug info of the program, and whether to warn. Empty where there is none."""
+    debug = ((manifest.get("program") or {}).get("facts") or {}).get("debug_info") or {}
+    if not debug.get("in_file") or debug.get("used") is None or manifest["identity"]["analysis"] == "disabled":
+        return "", False
+    if debug["used"]:
+        return "Ghidra used the debug info of the program.", False
+    return ("The program has debug info, but Ghidra took nothing from it, so names and types are its guesses. "
+            + ("Most of it is in other files (split DWARF), which Ghidra doesn't read." if debug["elsewhere"] else
+               "logs/analyzeHeadless.log can say why.")), True
+
+
 def repair_notes(manifest: dict) -> list[str]:
     """What a person must know about the step that adds what the analysis left out."""
     repair, lines = (manifest.get("analysis") or {}).get("repair") or {"state": "done"}, []
@@ -1142,7 +1189,7 @@ def summary(result: dict) -> str:
             limit = manifest["identity"]["analysis_seconds"]
             lines.append(f"Ghidra's analysis was cut after {span(limit)}, so functions and types can be missing. "
                          "For all of it, start a new export with a higher --analysis-timeout.")
-    lines += repair_notes(manifest)
+    lines += filter(None, [debug_info_note(manifest)[0], *repair_notes(manifest)])
     for failed in manifest["derived_errors"]:
         lines.append(f"Missing: {NAMES.get(failed['kind'], 'the functions that Ghidra leaves out')}, because that step failed.")
     from . import gaps  # It uses this module.
@@ -1436,6 +1483,10 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
                 derived.append(_write_rows(output, module, kind, made))
     if options.get("analysis") != "disabled" and not _functions_added(output):
         derived_errors.append({"kind": "found_by_reader", "type": "ScriptFailed"})
+    said = program.get("facts")
+    if said:
+        # The file has debug info or not. Whether Ghidra took anything from it is known only after the analysis.
+        said = {**said, "debug_info": {**said["debug_info"], "used": data["program"].get("debug_info_used")}}
     profile_sha = None
     with suppress(Exception):
         profile_sha = profile.profile_id(profile.load(profile.DEFAULT))
@@ -1443,12 +1494,14 @@ def finalize(output: Path, *, expected: dict, options: dict, program: dict, beat
         "format": FORMAT,
         "state": "complete",
         "created": now_text(),
-        "program": {**data["program"], "file_name": program["name"], "size": program["size"],
+        "program": {**{key: value for key, value in data["program"].items() if key != "debug_info_used"}, "file_name": program["name"], "size": program["size"],
                     # Of a server program, only what Ghidra noted about its binary when it was imported.
-                    "sha256": program["sha256"] or batch.noted(data["program"]["sha256"])},
+                    "sha256": program["sha256"] or batch.noted(data["program"]["sha256"]),
+                    "facts": said},
         "source": program.get("source"),
         "project": program.get("project"),
         "tools": {
+            "spt": program["spt"] if "spt" in program else runtime.spt_version(),
             "reader": runtime.VERSION,
             "reader_candidate": expected["reader"]["candidate"],
             "build_sha256": expected["reader"]["build_sha256"],
@@ -1709,6 +1762,10 @@ def run(args) -> dict:
                 name = args.file.stem
                 program = {"name": name, "sha256": None, "size": None,
                            "project": {"name": args.file.name, "program_path": f"/{name}", "sha256": sha256}}
+            else:
+                watch.facts = facts.read(target)
+        if SCREEN is not None:
+            SCREEN.facts(watch.facts)
         expected = identity(program=program, kinds=kinds, function_seconds=args.function_seconds,
                             analysis=not args.no_analysis, analysis_seconds=args.analysis_seconds,
                             build_sha256=runtime.build_id(), ghidra=_ghidra_version(),
@@ -2294,12 +2351,14 @@ def launch_export(args, *, root: Path, env: dict, output: Path, watch: Watch, pr
     live = root / "export-step.json"
     log = output / "logs" / "analyzeHeadless.log"
     watch.counts = records or output
+    # The file is here only if Ghidra did not have to say what it is.
+    watch.original = root / "original" if watch.facts is None else None
     began = time.monotonic()
     deadline_ms = int(time.time() * 1000) + args.total_seconds * 1000 if args.total_seconds else NEVER_MS
     config.write_bytes(_properties(script_config(
         output=(records or output).resolve(), status=status, kinds=kinds, args=args, deadline_ms=deadline_ms,
         expected=expected, runs=runs, analysis=analysis, sequence=sequence, resume=resume,
-        step=live, only=only, large=large, fingerprint=fingerprint)))
+        step=live, only=only, large=large, fingerprint=fingerprint, original=watch.original)))
     # The project of a server program holds only that one, and -process would read a * in its name as a pattern.
     names = [] if program is None else [program]
     command = [local_batch.ANALYZE_HEADLESS, str(project), PROJECT_NAME, "-process", *names,
@@ -2317,6 +2376,7 @@ def launch_export(args, *, root: Path, env: dict, output: Path, watch: Watch, pr
                        late=ExportError("TIME_LIMIT", "the run passed --timeout and did not stop by itself; what "
                                                       "it wrote up to the last checkpoint is kept; rerun with --resume "
                                                       "to continue"))
+    watch.know()
     watch.exported += time.monotonic() - began
     outcome = _outcome(status)
     return code, offset, outcome[0] if outcome else None
@@ -2333,6 +2393,7 @@ def _run_locked(args, *, root: Path, target: Path | None, taken, settings, outpu
     if data["state"] == "complete":
         # Stopped after the last checkpoint but before the manifest: only finish.
         # The options are those of the run that wrote the records.
+        program = {**program, "facts": watch.facts}
         result = _finish(output, args, expected=expected, options=data["runs"][-1].get("options") or options, program=program,
                          watch=watch)
         return conclude(output, args, result, watch)
@@ -2449,6 +2510,7 @@ def _run_locked(args, *, root: Path, target: Path | None, taken, settings, outpu
         args, root=root, env=env, output=output, watch=watch, program=None if saved else program["name"],
         find=not args.no_analysis, expected=expected, kinds=kinds, runs=runs, analysis=analysis, sequence=sequence,
         resume=data if data["state"] in ("running", "stopped") else None)
+    program = {**program, "facts": watch.facts}
     if state == "complete":
         result = _finish(output, args, expected=expected, options=options, program=program, watch=watch)
         return conclude(output, args, result, watch)

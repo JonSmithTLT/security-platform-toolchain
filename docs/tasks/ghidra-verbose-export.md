@@ -40,7 +40,15 @@ would do now. During the analysis:
 
 ```text
 ── GHIDRA EXPORT  /home/me/sample/temperature ──────────────────────────────────
-  temperature  ·  up to 8,043 MiB of memory
+  temperature
+  Program      x86-64 program  16.7 KiB
+  Language     C  1 C source file with debug info
+  Debug info   DWARF 5  in the file
+  Names        not stripped  11 functions have one
+  Compiler     GCC 13.3.0
+  Build ID     4a30df80435d2670b0616b2c3c2795f74487baca
+  Exported by  SPT 2.1.2 with Ghidra 12.2  up to 8,043 MiB of memory
+
   ✓ Load the program into Ghidra                                           12 s
   ⠹ Analyze the program      12,345 functions                              1:06
     ├─ Decompiler Switch Analysis, 62 % of this part
@@ -57,7 +65,7 @@ would do now. During the analysis:
   · Decompile the functions
 ```
 
-Each step is named after the work that takes its time, and "save" or "write" means only that. All
+[What the lines at the top mean](#what-the-program-file-says) has a section of its own. Each step is named after the work that takes its time, and "save" or "write" means only that. All
 names are in [the table of steps](#heartbeat).
 
 A function that takes over 5 seconds gets a line of its own: how long it has taken, whether
@@ -837,6 +845,25 @@ Press Ctrl+C once, or use `docker stop -t 600`, since saving a large program can
 An analysis that was stopped and went on is almost the same as one without a stop, but not to the last
 function: in a test with `bash`, 6 to 8 of 3,018 functions differed. Two runs without a stop had no difference. For
 two exports that you want to compare, let the analysis run through.
+
+## What the program file says
+
+Before Ghidra starts, SPT reads the headers of an ELF file, which takes less than a second. For a program from a
+Ghidra Server, a local project or a `.gzf` file it does so once Ghidra has opened it. What the file doesn't say is
+`not known`, and a guess says `probably`.
+
+- **Language** comes from the debug info, so it covers only the source files that have some. Without debug info, only marks of C++, Rust
+  or Go lead to a guess.
+- **Debug info** says what is in the file. Whether Ghidra took anything from it stands at the end of the export. With split DWARF
+  (`-gsplit-dwarf`) most of it is in other files, and Ghidra 12.2 takes nothing from it.
+- **Names** says whether the table of names was removed (stripped). Then most functions get a made-up name, such as `FUN_00102c46`.
+- **Compiler** can name several, because the parts of a program can come from different ones.
+- **Build ID** is a number that the linker makes from the content. It tells two builds with one file name apart.
+- **Damaged** is there only if something is wrong, such as a missing end. The export goes on.
+
+`manifest.json` keeps all of it in `program.facts`, and the version of SPT in `tools.spt`. `heartbeat.json` has the same in
+`data.facts`, and the [list of collections](answers.md) of the search server has the main points. `program.compiler` is something else: Ghidra's
+setting for how functions are called.
 
 ## Heartbeat
 

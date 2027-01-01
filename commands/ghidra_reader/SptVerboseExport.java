@@ -11,6 +11,7 @@ import ghidra.app.util.headless.HeadlessScript;
 import ghidra.app.util.opinion.ElfLoader;
 import ghidra.framework.Application;
 import ghidra.framework.cmd.Command;
+import ghidra.app.plugin.core.analysis.DWARFAnalyzer;
 import ghidra.framework.data.DomainObjectAdapterDB;
 import ghidra.framework.model.DomainFile;
 import ghidra.program.database.function.OverlappingFunctionException;
@@ -19,6 +20,7 @@ import ghidra.program.model.address.AddressIterator;
 import ghidra.program.model.address.AddressRange;
 import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.address.AddressSetView;
+import ghidra.program.database.mem.FileBytes;
 import ghidra.program.model.data.AbstractFloatDataType;
 import ghidra.program.model.data.AbstractIntegerDataType;
 import ghidra.program.model.data.Array;
@@ -26,6 +28,8 @@ import ghidra.program.model.data.ArrayDataType;
 import ghidra.program.model.data.BitFieldDataType;
 import ghidra.program.model.data.BooleanDataType;
 import ghidra.program.model.data.BuiltInDataType;
+import ghidra.program.model.data.Category;
+import ghidra.program.model.data.CategoryPath;
 import ghidra.program.model.data.CharDataType;
 import ghidra.program.model.data.Composite;
 import ghidra.program.model.data.DataType;
@@ -270,6 +274,7 @@ public class SptVerboseExport extends HeadlessScript {
     final Map<String, Long> totals = new ConcurrentSkipListMap<>();
     // Like done, but with the items that wait for a slow one before them to be saved.
     final Map<String, Long> ready = new ConcurrentSkipListMap<>();
+    boolean debugInfoUsed;
     // Progress, read by the heartbeat thread.
     volatile String progressKind;
     volatile long progressIndex;
@@ -666,6 +671,8 @@ public class SptVerboseExport extends HeadlessScript {
         records = output.resolve("records");
         Files.createDirectories(records, PRIVATE_DIR);
         listing = currentProgram.getListing();
+        debugInfoUsed = usedDebugInfo();
+        original(config.getProperty("original", ""));
         functionMs = Long.parseLong(config.getProperty("function_ms"));
         deadline = Long.parseLong(config.getProperty("deadline_ms"));
         checkpointEvery = Integer.parseInt(config.getProperty("checkpoint_every"));
@@ -4722,6 +4729,48 @@ public class SptVerboseExport extends HeadlessScript {
         replace(output.resolve("checkpoint.json"), json(c) + "\n");
     }
 
+    /** Whether Ghidra took anything from the debug info. It marks the program after it has read it, also when nothing was in it. */
+    boolean usedDebugInfo() {
+        if (!DWARFAnalyzer.isAlreadyImported(currentProgram)) {
+            return false;
+        }
+        Category made = currentProgram.getDataTypeManager().getCategory(new CategoryPath("/DWARF"));
+        return made != null && (made.getCategories().length > 0 || made.getDataTypes().length > 0);
+    }
+
+    /** Write the file that this program came from, as Ghidra keeps it, for the facts at the top of the screen. */
+    void original(String target) {
+        if (target.isEmpty()) {
+            return;
+        }
+        Path file = Path.of(target), temporary = Path.of(target + ".tmp");
+        try {
+            List<FileBytes> kept = currentProgram.getMemory().getAllFileBytes();
+            // A program can have other files added to it. The first one is its own, and it starts at the first byte.
+            if (kept.isEmpty() || kept.get(0).getFileOffset() != 0
+                    || Files.getFileStore(file.getParent()).getUsableSpace() < 2 * kept.get(0).getSize()) {
+                Files.createFile(file);
+                return;
+            }
+            FileBytes bytes = kept.get(0);
+            byte[] part = new byte[1 << 20];
+            try (OutputStream out = Files.newOutputStream(temporary)) {
+                for (long at = 0; at < bytes.getSize();) {
+                    int count = bytes.getOriginalBytes(at, part, 0, (int) Math.min(part.length, bytes.getSize() - at));
+                    if (count <= 0) {
+                        break;
+                    }
+                    out.write(part, 0, count);
+                    at += count;
+                }
+            }
+            Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException | RuntimeException error) {
+            // Only for people. The export goes on without it.
+            printerr("The facts of the original file are not known: " + error);
+        }
+    }
+
     Map<String, Object> program() {
         Program p = currentProgram;
         Map<String, Object> info = new TreeMap<>();
@@ -4750,6 +4799,7 @@ public class SptVerboseExport extends HeadlessScript {
         }
         info.put("memory_blocks", blocks);
         info.put("function_count", p.getFunctionManager().getFunctionCount());
+        info.put("debug_info_used", debugInfoUsed);
         info.put("analyzed", p.getOptions(Program.PROGRAM_INFO).getBoolean(Program.ANALYZED_OPTION_NAME, false));
         // Recorded by the analysis launch; this launch opens the saved program without analysis.
         info.put("analysis_timed_out", Boolean.parseBoolean(config.getProperty("analysis_timed_out")));
@@ -4771,6 +4821,7 @@ public class SptVerboseExport extends HeadlessScript {
             p.put("timed_out_this_run", runTimedOut);
             p.put("errors_this_run", runErrors);
             p.put("finished", new TreeMap<>(ready));
+            p.put("debug_info_used", debugInfoUsed);
             // Of the items at hand, the one that has taken longest, and all that take long.
             long now = System.currentTimeMillis();
             List<Stage> open = new ArrayList<>();

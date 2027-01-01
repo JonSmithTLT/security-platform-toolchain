@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -47,6 +48,7 @@ SOURCES = (
     "commands/ghidra_reader/verbose_export.py",
     "commands/ghidra_reader/screen.py",
     "commands/ghidra_reader/steps.py",
+    "commands/ghidra_reader/facts.py",
     "commands/ghidra_reader/gaps.py",
     "commands/ghidra_reader/config.py",
     "commands/ghidra_reader/cores.py",
@@ -145,7 +147,9 @@ def stage(config, directory, context, *, base_image_id=None):
     return "localhost/spt-ghidra-reader:" + identity[:24]
 
 
-def build(config, directory, engine, *, base_image=None):
+def build(config, directory, engine, *, base_image=None, spt_version=""):
+    if not re.fullmatch(r"[\w.+-]{0,80}", spt_version):
+        raise profile.Incompatible("invalid --spt-version")
     if base_image is not None:
         if not base_image or base_image.startswith("-") or any(ch.isspace() for ch in base_image):
             raise profile.Incompatible("invalid --base-image reference")
@@ -170,6 +174,7 @@ def build(config, directory, engine, *, base_image=None):
         subprocess.run([
             engine, "build", "--network=none", "--pull=never" if engine == "podman" else "--pull=false",
             "--build-arg", "READER_BASE=" + base, "--build-arg", "PROFILE_SHA256=" + digest,
+            "--build-arg", "SPT_VERSION=" + spt_version,
             "--iidfile", str(result), "--tag", tag, str(context),
         ], check=True, stdout=sys.stderr)
         return {"profile_sha256": digest, "tag": tag, "image_id": result.read_text().strip()}
@@ -180,10 +185,11 @@ def main():
     parser.add_argument("--profile", type=Path, default=profile.DEFAULT)
     parser.add_argument("--engine", choices=("podman", "docker"), default="docker")
     parser.add_argument("--base-image", default=None, help="pre-built local base image (required for Rocky 8 profiles)")
+    parser.add_argument("--spt-version", default="", help="the version of SPT that the image says it belongs to")
     parser.add_argument("assets", type=Path)
     args = parser.parse_args()
     try:
-        result = build(profile.load(args.profile), args.assets, args.engine, base_image=args.base_image)
+        result = build(profile.load(args.profile), args.assets, args.engine, base_image=args.base_image, spt_version=args.spt_version)
     except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Reader build failed: {exc}\n")
     print(json.dumps(result))

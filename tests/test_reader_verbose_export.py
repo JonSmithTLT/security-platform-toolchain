@@ -2106,7 +2106,10 @@ def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd
     code, out, lines = watched(monkeypatch, capfd, env)
     assert {e["GHIDRA_HEADLESS_MAXMEM"] for e in env.environments} == {"6000M"}
     assert code == 0 and re.fullmatch(r"It uses [12] of [0-9]+ CPU cores \(--cores\)(, .*)?\.", lines.pop(0))
-    assert lines == [
+    # The stand-in for the program is no ELF file, and SPT says so before Ghidra starts.
+    assert lines[:3] == [f"Program: a kind of file that SPT doesn't know ({len(DATA)} bytes).", "Facts: not known (SPT reads them only from ELF files).",
+                         f"{ve.exported_by()} exports it."]
+    assert lines[3:] == [
         "Part 1 of 3. Ghidra analyzes sample with up to 6000 MiB of memory (--heap-mb). A large program can take hours or "
         "days. Ctrl+C saves what is done, and the same command with --resume goes on with it. There is no time limit.",
         "Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "

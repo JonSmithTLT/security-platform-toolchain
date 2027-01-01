@@ -19,7 +19,7 @@ for folder in ("common", "commands"):
 import terminal_ui as ui  # noqa: E402
 from result_screen import SCREEN, Live, band, cut, fact, held, host_path, many, note, out, paint, sign, title, took, width  # noqa: E402
 
-from . import batch, earlier, gaps, local_batch, trust, verbose_export  # noqa: E402
+from . import batch, earlier, facts, gaps, local_batch, trust, verbose_export  # noqa: E402
 from . import steps as table  # noqa: E402
 
 NAMES = {"analyze": "Ghidra Analysis", "run-script": "Ghidra Script", "export-verbose": "Ghidra Export"}
@@ -66,7 +66,8 @@ class GhidraScreen(Live):
         about = f"{self.what}{f', revision {args.revision}' if args.revision else ''}, from the Ghidra Server" if server else self.what
         if self.fills:
             about = f"{self.what}, only what is missing"
-        super().__init__(NAMES[self.task], f"{about}  {sign('dot')}  up to {args.heap_mb or local_batch.default_heap_mb():,} MiB of memory")
+        self.memory = f"up to {args.heap_mb or local_batch.default_heap_mb():,} MiB of memory"
+        super().__init__(NAMES[self.task], about if self.task == "export-verbose" else f"{about}  {sign('dot')}  {self.memory}")
         packed = self.task == "export-verbose" and args.file and batch.is_packed(args.file)
         steps = ["connect", "copy"] if server else ["take", "copy"] if project else ["unpack"] if packed else ["import", *(() if args.no_analysis else ("analyze", "script", "save"))]
         if self.fills:
@@ -102,6 +103,7 @@ class GhidraScreen(Live):
             # Nothing has looked for its missed functions yet.
             self.names["open"] = table.OPEN_AND_ADD
         self.step, self.functions, self.whole, self.adds = "", None, "", False
+        self.known = False  # whether the versions stand there
         self.pending = False  # whether --retry-slow follows
         self.retries, self.each = 0, ""  # how many items --retry-slow tries, and for how long
         self._plan(self.names[step] for step in steps)
@@ -112,6 +114,27 @@ class GhidraScreen(Live):
         """What else to know about the run, before its first step."""
         for line in textwrap.wrap(text, width() - 3):
             out(f"  {paint(cut(line, width() - 3), 'dim')}")
+
+    def facts(self, told: dict | None) -> None:
+        """What the program file says about itself, and who exports it. None: it is a saved program, and Ghidra has to open it first."""
+        with self.lock:
+            if self.progress.drawn:
+                # The step at work is drawn again below this.
+                out("\r\x1b[J", end="")
+                self.progress.drawn = False
+            rows = []
+            if told:
+                size = "" if told["size"] is None else table.size(told["size"])
+                rows = [("Program", facts.about(told), size, False), *facts.lines(told)]
+            if not self.known:
+                rows.append(("Filled by" if self.fills else "Exported by", verbose_export.exported_by(), self.memory, False))
+            self.known = True
+            for name, text, more, warns in rows:
+                text = cut(verbose_export.shown_text(text), width() - 16)
+                more = cut(verbose_export.shown_text(more), max(width() - 18 - len(text), 0)) if width() - 18 - len(text) > 12 else ""
+                out(f"  {paint(f'{name:<13}', 'accent')}{paint(text, 'warn') if warns else text}" + (f"  {paint(more, 'dim')}" if more else ""))
+            if not self.step:
+                out()
 
     def _plan(self, names) -> None:
         self.progress.plan = list(dict.fromkeys(names))
@@ -169,7 +192,7 @@ class GhidraScreen(Live):
                 self.whole = f"{step['total']:,} {verbose_export.UNITS.get(name, 'records')}"
             # Not a list comprehension with an `if`: in Python 3.13 a stop inside of one would leave the lock taken.
             whole = step.get("analysis") if not self.adds else None
-            self.progress.below = list(filter(None, (self._detail(step), *self._slow(step), self._bad(beat["progress"]), *self._whole(whole or NO_WHOLE),
+            self.progress.below = list(filter(None, (self._detail(step), *self._slow(step), self._unused(beat), self._bad(beat["progress"]), *self._whole(whole or NO_WHOLE),
                                                     *self._stop(phase, name, bool(step.get("stopping"))))))
 
     @staticmethod
@@ -197,6 +220,12 @@ class GhidraScreen(Live):
         if slow and step["saved"] < step["done"]:
             lines.append(f"{step['saved']:,} are saved. The rest is saved right after the slow one, to keep the order")
         return lines
+
+    def _unused(self, beat: dict) -> str:
+        """A warning, once the program is open, if Ghidra took nothing from its debug info."""
+        debug = (beat.get("facts") or {}).get("debug_info") or {}
+        used = beat["progress"].get("debug_info_used") if isinstance(beat["progress"], dict) else None
+        return "Ghidra took nothing from the debug info, so names and types are its guesses" if self.analyzed and debug.get("in_file") and used is False else ""
 
     @staticmethod
     def _bad(progress) -> str:
@@ -474,6 +503,7 @@ class GhidraScreen(Live):
         total = sum(count["total"] for count in counts.values())
         left, unusable = len(gaps.listed(manifest)), verbose_export.unusable(result)
         notes = verbose_export.repair_notes(manifest)
+        debug, _ = verbose_export.debug_info_note(manifest)
         whole = not (lacks or left or result["analysis_timed_out"] or notes)
         if again:
             # Not again["filled"]: that also counts a function that has everything but its C now, which is still a gap. And C that
@@ -558,7 +588,7 @@ class GhidraScreen(Live):
             why = "because Java had almost no memory left" if memory else "because you stopped it, and exported as it was" if stopped else f"after {verbose_export.span(manifest['identity']['analysis_seconds'])}"
             fact("Note", f"Ghidra's analysis was cut {why}, so functions and types can be missing. "
                          f"For all of it, start a new export{'' if stopped else ' with a higher ' + ('--heap-mb' if memory else '--analysis-timeout')}.")
-        for text in notes:
+        for text in filter(None, [debug, *notes]):
             fact("Note", text)
         if why := verbose_export.why_kept(result):
             fact("Note", why)

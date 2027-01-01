@@ -435,8 +435,7 @@ def listed(names: list[str]) -> str:
 
 def about(told: dict) -> str:
     """The kind of the file in a few words."""
-    what = " ".join(filter(None, (told["machine"], told["kind"] or (f"{told['format']} file" if told["format"] else "file"))))
-    return what if told["kind"] else what + ", nothing more is known"
+    return " ".join(filter(None, (told["machine"], told["kind"] or (f"{told['format']} file" if told["format"] else "a kind of file that SPT doesn't know"))))
 
 
 SIGNS = {"C++": "it uses the shared C++ library", "Go": "it has Go's tables", "Rust": "it names the Rust compiler"}
@@ -448,6 +447,8 @@ def lines(told: dict) -> list[tuple[str, str, str, bool]]:
     out = []
     if told["damaged"]:
         out.append(("Damaged", told["damaged"], "", True))
+    if told["format"] != "ELF":
+        return [*out, ("Facts", "not known", "SPT reads them only from ELF files", False)]
     likely = found["likely"]
     if names:
         counts = found["source_files"]
@@ -458,7 +459,9 @@ def lines(told: dict) -> list[tuple[str, str, str, bool]]:
     elif likely:
         out.append(("Language", "probably " + listed(likely), listed([SIGNS[name] for name in likely]), False))
     else:
-        out.append(("Language", "not known", "nothing in the file points to C++, Rust or Go" if told["stripped"] is not None else "", False))
+        why = "its debug info is in other files" if debug["elsewhere"] else "its debug info can't be read in full" if debug["in_file"] else \
+            "nothing in the file points to C++, Rust or Go" if told["stripped"] is not None else ""
+        out.append(("Language", "not known", why, False))
     beside = f"{debug['separate']} has it, and Ghidra doesn't get that file" if debug["separate"] else ""
     if debug["in_file"]:
         versions = "DWARF" + (f" {listed([str(version) for version in debug['versions']])}" if debug["versions"] else "")

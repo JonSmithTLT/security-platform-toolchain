@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from commands.ghidra_reader import screen, verbose_export  # isort: skip
+from commands.ghidra_reader import facts, screen, verbose_export  # isort: skip
 import result_screen
 import terminal_ui as ui
 
@@ -717,3 +717,55 @@ def test_no_name_of_a_step_is_cut(made):
     shown = made("export-verbose")
     for name in shown.names.values():
         assert len(name) + 2 <= max(shown.progress.column, 38) <= 40
+
+
+FACTS = facts.nothing(98_248) | {
+    "format": "ELF", "kind": "program", "machine": "x86-64", "stripped": False, "named_functions": 252, "compilers": ["GCC 13.3.0"], "build_id": "ab" * 20,
+    "languages": {"names": ["C++", "C"], "source_files": {"C++": 13, "C": 7}, "likely": []},
+    "debug_info": {"in_file": True, "versions": [5], "elsewhere": False, "separate": None}}
+
+
+def test_the_facts_and_the_versions_stand_above_the_steps(made, monkeypatch):
+    monkeypatch.setattr(verbose_export.runtime, "spt_version", lambda: "2.1.2")
+    shown = made("export-verbose")
+    shown.facts(FACTS)
+    shown.show(beat("analysis", "import"))
+    text = made.read()
+    for line in ("Program x86-64 program 95.9 KiB", "Language C++ and C 13 C++ and 7 C source files with debug info", "Debug info DWARF 5 in the file",
+                 "Names not stripped 252 functions have one", "Compiler GCC 13.3.0", f"Build ID {'ab' * 20}", "up to 4,096 MiB of memory"):
+        assert line in text
+    assert re.search(r"Exported by SPT 2\.1\.2 with Ghidra \d", text)
+    # What a file says can't draw on the terminal, and a long text stays in its line.
+    shown = made("export-verbose")
+    shown.facts(FACTS | {"version": "evil\x1b[2J" + "x" * 300, "compilers": ["GCC 1.1"] * 30})
+    text = made.read()
+    assert "\\u{1b}[2J" in text and max(map(len, text.splitlines())) <= 100
+
+
+def test_a_saved_program_says_its_facts_once_it_is_open(made):
+    shown = made("export-verbose", local_project="/p.gpr", path="/app", file=None)
+    shown.facts(None)
+    assert "Exported by" in (text := made.read()) and "Language" not in text
+    shown.show(beat("export", "open"))
+    shown.facts(FACTS)
+    text = made.read()
+    assert "Language C++ and C" in text and "Exported by" not in text
+    assert shown.progress.name == "Open it and add missed functions"
+
+
+def test_debug_info_that_ghidra_did_not_use_gives_a_warning(made, tmp_path):
+    totals = {"totals": {"function": 9}}
+    warning = "Ghidra took nothing from the debug info, so names and types are its guesses"
+    for used, options, facts_, warns in ((False, {}, FACTS, True), (True, {}, FACTS, False), (None, {}, FACTS, False), (False, {"no_analysis": True}, FACTS, False),
+                                         (False, {}, FACTS | {"debug_info": FACTS["debug_info"] | {"in_file": False}}, False), (False, {}, None, False)):
+        shown = made("export-verbose", **options)
+        shown.show(beat("export", "records", totals | {"debug_info_used": used}, detail="function", done=1, total=9) | {"facts": facts_})
+        assert (warning in shown.progress.below) is warns
+    manifest = {"program": {"file_name": "app", "facts": FACTS}, "identity": {"analysis": "enabled"}}
+
+    def note(**debug):
+        return verbose_export.debug_info_note({**manifest, "program": {"facts": FACTS | {"debug_info": FACTS["debug_info"] | debug}}})
+    assert note(used=True) == ("Ghidra used the debug info of the program.", False)
+    assert note(used=False, elsewhere=True)[1] and "split DWARF" in note(used=False, elsewhere=True)[0]
+    assert note(used=False)[1] and note(used=None) == note(in_file=False, used=False) == ("", False)
+    assert verbose_export.debug_info_note({"program": {}, "identity": {"analysis": "enabled"}}) == ("", False)

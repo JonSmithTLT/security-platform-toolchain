@@ -233,7 +233,7 @@ def build_reader(version, work):
     # The reader's wheels are for Python 3.12, and pip picks them with the Python that runs it.
     run("python3.12", "-B", "-m", "commands.ghidra_reader.profile", "fetch", assets, stdout=subprocess.DEVNULL)
     built = output("python3.12", "-B", "-m", "commands.ghidra_reader.build", "--engine", "docker",
-                   "--base-image", tag("tools-base", version), assets)
+                   "--base-image", tag("tools-base", version), "--spt-version", version, assets)
     run("docker", "tag", json.loads(built)["tag"], tag("ghidra-reader", version))
     shutil.rmtree(assets)
 
