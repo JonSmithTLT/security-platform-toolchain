@@ -16,7 +16,8 @@ that can't reach the npm registry.
 - Installing, testing and building a web app with React, Vite, TypeScript, Tailwind and Vitest
 - Looking at the built app in your own browser
 
-To test the app in Chromium and Firefox, take [frontend-browser](frontend-browser.md).
+To test the app in Chromium and Firefox, take [frontend-browser](frontend-browser.md). It has all of this image and the
+browsers too, so one container can do everything.
 
 ## Get it
 
@@ -75,36 +76,15 @@ docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp \
 
 ## Use it on your own work
 
-**In a project that you have,** `vite`, `vitest` and `npm install NAME` work at once.
-[What is where in the images](../tasks/frontend-images.md) lists the rest, and tests the project in both browsers with one command.
+**[Make, test and change a web app](../tasks/frontend-develop.md)** has it all: the check of an app that you have, a
+sample app to copy, and a live page while you work. Your machine needs no Node or npm.
+
+`vite`, `vitest` and `npm install NAME` also work at once in any project, with the `docker run` of the first run and your folder in `try`.
+[What is where in the images](../tasks/frontend-images.md) lists the rest.
 
 **Without internet, your app can use only the packages and versions in the
 image.** [Which package to use for what](../tasks/frontend-choose-packages.md)
-lists them all. For a new app with all of them, start from the two files that came with it. In the repository folder:
-
-```bash
-mkdir -p MY_APP
-cp requirements/frontend/package.json requirements/frontend/package-lock.json MY_APP
-```
-
-For an app with TypeScript, Tailwind, Radix, forms, unit tests and tests in both
-browsers, copy `examples/react-app/` too. Its `vite.config.mts` shows the two plugins
-that React and Tailwind need, and its `playwright.config.cjs` tests the built app.
-
-For a graph, C code or an editor for notes, start from the
-[evidence pages](../tasks/frontend-evidence-pages.md).
-
-**To develop,** with a page that changes as you save, follow [work on a web app every day](../tasks/frontend-develop.md).
-
-Then run your own npm scripts with the `docker run` of the first run, with
-`try=$PWD/MY_APP` before it. To remove a package that you don't use, run this in
-place of its last line, and then `npm ci` again:
-
-```bash
-    npm uninstall --package-lock-only --offline PACKAGE
-```
-
-To add a package that the image has, run `npm install --ignore-scripts NAME` there. For another one, [update the lockfile and the image](../tasks/frontend-packages.md#updating-the-cache)
+lists them all. For another one, [update the lockfile and the image](../tasks/frontend-packages.md#updating-the-cache)
 on a machine with internet, and transfer the new image.
 
 ## Read the result
@@ -135,10 +115,10 @@ before. Your files, `node_modules` included, belong to you.
 
 ## More
 
-- [Work on a web app every day](../tasks/frontend-develop.md), and move it to newer packages
+- [Move an app to newer packages](../tasks/frontend-develop.md#move-an-app-to-newer-packages)
 - [Which package to use for what](../tasks/frontend-choose-packages.md), with versions and examples
 - [Show a graph, C code and notes](../tasks/frontend-evidence-pages.md)
 - [How to update the packages](../tasks/frontend-packages.md)
-- [Move and check it as a verified delivery](../tasks/frontend-build.md)
+- [Check that a transferred image is the one that was sent](../tasks/frontend-delivery.md)
 - [Test the app in a browser](frontend-browser.md)
 - [The recipe](../../images/frontend-node-toolchain/README.md)

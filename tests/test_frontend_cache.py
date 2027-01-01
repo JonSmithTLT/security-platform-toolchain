@@ -1,7 +1,9 @@
 """Small cache controls with stand-ins for Docker and Podman."""
 
 import fcntl
+import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -234,3 +236,12 @@ def test_fetch_refuses_to_replace_unrelated_files(repo):
     assert result.returncode != 0
     assert other.read_text() == "keep\n"
     assert not (repo / "calls").exists()
+
+
+def test_the_sample_app_asks_for_what_the_image_has():
+    """People copy its package.json. A new major version in the lockfile needs a look at the app, and then a new number here."""
+    sample = json.loads((ROOT / "examples/react-app/package.json").read_text(encoding="utf-8"))
+    lock = json.loads((ROOT / "requirements/frontend/package-lock.json").read_text(encoding="utf-8"))["packages"]
+    for name, wanted in {**sample["dependencies"], **sample["devDependencies"]}.items():
+        version = lock[f"node_modules/{name}"]["version"]
+        assert re.fullmatch(r"\^[1-9]\d*|\^0\.\d+", wanted) and f"{version}.".startswith(f"{wanted[1:]}."), f"{name} {wanted}, and the image has {version}"

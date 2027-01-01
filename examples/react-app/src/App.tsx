@@ -4,14 +4,14 @@ import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/reac
 import { lazy, Suspense, useState } from "react";
 import { useForm } from "react-hook-form";
 import { BrowserRouter, Link, Route, Routes, useParams } from "react-router-dom";
-import { Part, useParts } from "./parts";
+import { NewPart, useParts } from "./parts";
 
 const Overview = lazy(() => import("./Overview"));
 
 function AddPart() {
   const [open, setOpen] = useState(false);
   const client = useQueryClient();
-  const form = useForm({ resolver: zodResolver(Part), defaultValues: { name: "", stock: 0 } });
+  const form = useForm({ resolver: zodResolver(NewPart), defaultValues: { name: "", stock: "" } });
   const save = form.handleSubmit(async (part) => {
     const reply = await fetch("/api/parts", { method: "POST", body: JSON.stringify(part) });
     if (!reply.ok) return form.setError("name", { message: `Not saved: ${reply.status}` });

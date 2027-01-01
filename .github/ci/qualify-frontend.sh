@@ -42,7 +42,7 @@ if [[ $1 == send ]]; then
     save node "$carrier"
     # The build starts Chromium and Firefox once each. The receiver starts both
     # again and checks the saved UI with Chromium.
-    docker build -t "$browser" --build-arg NODE_IMAGE="$node" -f "$stage/images/frontend-browser/Dockerfile" "$stage"
+    docker build -t "$browser" --build-arg TOOLCHAIN_IMAGE="$carrier" -f "$stage/images/frontend-browser/Dockerfile" "$stage"
     save browser "$browser"
     # The image pages use the public names. Run their first command as it is written.
     docker tag "$carrier" registry.internal/security-platform/spt-frontend-node-toolchain:latest

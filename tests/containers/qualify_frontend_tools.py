@@ -6,7 +6,7 @@ T2  the project's own version goes first, however the tests start, and one that 
 T3  each package of the image is installed by its name, and what the image lacks is refused at once
 T4  spt-frontend-version says the same as the programs, and says which images fit
 T5  spt browser-tests needs only the folder, and the address of a page that runs already
-T6  the page that says what is where in the images says what is true
+T6  an app that was made elsewhere passes after the repairs of the guide, and the page that says what is where in the images says what is true
 
 Usage: qualify_frontend_tools.py NODE_IMAGE BROWSER_IMAGE [CASE ...]
 """
@@ -438,8 +438,6 @@ def one_command(case):
     need("6 passed" in said and Path(reading.data["report"]).is_file(), f"not 6 passed, or no report:\n{said[-2000:]}")
     app = case.work / "app"
     shutil.copytree(ROOT / "examples/react-app", app)
-    for name in ("package.json", "package-lock.json"):
-        shutil.copy(ROOT / "requirements/frontend" / name, app)
     reading, said = spt(case, app)
     need("6 passed" in said and [step["step"][:5] for step in reading.data["steps"]] == ["Insta", "Build", "Testi"], f"the sample app:\n{said[-2000:]}")
     need(len(spt(case, app)[0].data["steps"]) == 2, "it installed again")
@@ -448,6 +446,17 @@ def one_command(case):
     reading, said = spt(case, bare)
     need("6 passed" in said, f"without settings:\n{said[-2000:]}")
     need(not list(case.work.glob("*/.spt-*")), "its settings stayed behind")
+
+
+def one_script_in_the_browser_image(case):
+    """All of it in one container. Agents wrote their check like this, and the install failed because only the other image had the packages."""
+    app = case.work / "app"
+    shutil.copytree(ROOT / "examples/react-app", app)
+    for install in ("npm install --ignore-scripts", "npm ci --offline --ignore-scripts"):   # The first one writes the lockfile for the second one.
+        said = case.good("browser", f"set -e; {install}; npm run lint; npm test; npm run build; npx playwright test --reporter=list", app).said
+        need("6 passed" in said, f"{install}: not 6 passed:\n{said[-2000:]}")
+    done = case.run("browser", "npm install left-pad", app)
+    need(done.returncode and done.seconds < QUICK and "This image does not have left-pad" in done.stderr, f"a package that is not there: {done.said}")
 
 
 def packages_older_than_the_lockfile(case):
@@ -639,17 +648,83 @@ def page_is_true(case):
         for image in where[images]:
             places += 1
             case.good(image, f'test -d {path} && [ -n "$(ls {path})" ]' + (f' && [ "${named[1]}" = {path} ]' if named else ""), folder)
-    need(places == 7, f"{places} places were checked, not 7")
-    # The two commands for CI, as they stand on the page, with its settings.
-    ci = page[page.index("## In CI"):]
-    commands, settings = (re.search(rf"```{kind}\n(.*?)```", ci, re.DOTALL)[1] for kind in ("bash", "js"))
-    project = case.project("ci", {"devDependencies": {"vite": version_in_lock("vite")}})
-    (project / "playwright.config.mjs").write_text(settings)
-    case.good("node", "npm install --ignore-scripts", project)
-    for image, name in (("node", "node-toolchain"), ("browser", "browser")):
-        commands = commands.replace(f"registry.internal/security-platform/spt-frontend-{name}:latest", case.images[image])
-    done = subprocess.run(["bash", "-ec", commands], cwd=project, capture_output=True, text=True, timeout=300)
-    need(done.returncode == 0 and "6 passed" in done.stdout, f"the commands for CI: {done.returncode}\n{(done.stdout + done.stderr)[-2000:]}")
+    need(places == 9, f"{places} places were checked, not 9")
+    # The command for CI, as it stands on the page, with the settings that it names.
+    command = re.search(r"```bash\n(.*?)```", page[page.index("## In CI"):], re.DOTALL)[1]
+    project = case.project("ci", {"scripts": {"test": "vitest run", "build": "vite build"}, "devDependencies": {"vite": version_in_lock("vite")}})
+    shutil.copy(ROOT / "examples/react-app/playwright.config.mjs", project)
+    case.good("browser", "npm install --ignore-scripts", project)
+    command = command.replace("registry.internal/security-platform/spt-frontend-browser:latest", case.images["browser"])
+    done = subprocess.run(["bash", "-ec", command], cwd=project, capture_output=True, text=True, timeout=300)
+    need(done.returncode == 0 and "6 passed" in done.stdout, f"the command for CI: {done.returncode}\n{(done.stdout + done.stderr)[-2000:]}")
+
+
+ELSEWHERE = {
+    "package.json": """{
+  "name": "board", "private": true, "type": "module",
+  "scripts": { "build": "vite build", "test": "vitest run", "e2e": "playwright install && playwright test" },
+  "dependencies": { "react": "^18.3.1", "react-dom": "^18.3.1" },
+  "devDependencies": {
+    "@playwright/test": "^1.48.0", "@vitejs/plugin-react": "^4.3.0", "autoprefixer": "^10.4.0", "jsdom": "^25.0.0",
+    "postcss": "^8.4.0", "tailwindcss": "^3.4.0", "vite": "^5.4.0", "vitest": "^2.1.0"
+  }
+}
+""",
+    "index.html": '<!doctype html><title>Board</title><div id="root"></div><script type="module" src="/src/main.jsx"></script>\n',
+    "src/main.jsx": 'import { createRoot } from "react-dom/client";\nimport "./index.css";\ncreateRoot(document.getElementById("root")).render(<h1 className="text-brand">Board</h1>);\n',
+    "src/index.css": "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n",
+    "src/one.test.js": 'import { expect, test } from "vitest";\ntest("one", () => expect(1).toBe(1));\n',
+    "e2e/board.spec.js": 'import { expect, test } from "@playwright/test";\ntest("board", async ({ page }) => {\n  await page.goto("/");\n'
+                         '  await expect(page.locator("h1")).toHaveCSS("color", "rgb(51, 102, 170)");\n});\n',
+    "postcss.config.js": "export default { plugins: { tailwindcss: {}, autoprefixer: {} } };\n",
+    "tailwind.config.js": 'export default { content: ["./src/**/*.jsx"], theme: { extend: { colors: { brand: "#3366aa" } } } };\n',
+    "vite.config.js": 'import react from "@vitejs/plugin-react";\nimport { defineConfig } from "vitest/config";\nexport default defineConfig({ plugins: [react()], test: { environment: "jsdom" } });\n',
+    "playwright.config.js": 'export default {\n  testDir: "e2e",\n  projects: [\n    { name: "chromium", use: { channel: "chrome" } },\n    { name: "firefox", use: { browserName: "firefox" } },\n'
+                            '    { name: "webkit", use: { browserName: "webkit" } },\n  ],\n};\n',
+}
+
+
+def an_app_from_elsewhere(case):
+    """It stops where the guide says, with the words that the guide has, and passes after the repairs of the guide."""
+    guide = (ROOT / "docs/tasks/frontend-develop.md").read_text()
+    guide = guide[guide.index("## Bring an app"):guide.index("## Move an app")]
+    repairs = dict(re.findall(r"^\| `([^`]+)` \| (.+) \|$", guide, re.MULTILINE))
+    folder = case.work / "board"
+    for name, text in ELSEWHERE.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text)
+
+    def stops(words, code=1, command="npm run build"):
+        done = case.run("browser", command, folder)
+        need(done.returncode == code and words in done.said, f"{command} does not stop with {words}: {done.said[-2500:]}")
+        return repairs.get(words, "")
+
+    done = case.run("browser", "npm install --ignore-scripts", folder)
+    need(done.returncode and any(f"`{word}`" in guide and word in done.said for word in ("ETARGET", "ERESOLVE", "ENOTCACHED")), f"the old versions: {done.said[-2000:]}")
+    take = re.search(r"```bash\n(.*?)spt run web\n```", guide, re.DOTALL)[1]
+    subprocess.run(["bash", "-ec", take], cwd=folder, check=True)
+    package = json.loads((folder / "package.json").read_text())
+    need({*package["dependencies"].values(), *package["devDependencies"].values()} == {"*"} and package["scripts"] == json.loads(ELSEWHERE["package.json"])["scripts"], f"the line of the guide left {package}")
+    case.good("browser", "npm install --ignore-scripts", folder)
+    need("include: [" in stops("Playwright Test did not expect test() to be called here", command="npm test"), "no repair for the unit tests")
+    told = stops("directly as a PostCSS plugin")
+    for name in ("postcss.config.js", "tailwind.config.js"):
+        need(name.partition(".js")[0] in told, f"the guide does not remove {name}")
+        (folder / name).unlink()
+    case.good("browser", re.search(r"`web \$image (npm install [^`]+)`", told)[1], folder)
+    (folder / "src/index.css").write_text(f'{re.search(r"`(@import [^`]+)`", told)[1]}\n{re.search(r"`(@theme [^`]+)`", told)[1]}\n')
+    inside = re.search(r"`test: (\{[^`]+\})`", repairs["Playwright Test did not expect test() to be called here"])[1].replace("{ts,tsx}", "{js,jsx}")
+    (folder / "vite.config.js").write_text('import tailwindcss from "@tailwindcss/vite";\nimport react from "@vitejs/plugin-react";\nimport { defineConfig } from "vitest/config";\n'
+                                           f"export default defineConfig({{ plugins: [react(), tailwindcss()], test: {inside} }});\n")
+    case.good("browser", "npm test && npm run build", folder)
+    served = ('export default {\n', 'export default {\n  webServer: { command: "vite preview --port 4173", url: "http://localhost:4173" }, use: { baseURL: "http://localhost:4173" },\n')
+    settings = folder / "playwright.config.js"
+    settings.write_text(settings.read_text().replace(*served))
+    stops("Failed to install browsers", command="npm run e2e")
+    stops("Chromium distribution 'chrome' is not found", command="playwright test")
+    need("Remove the project `webkit`" in next(text for words, text in repairs.items() if "webkit" in words) and "webkit-" in case.run("browser", "playwright test", folder).said, "no word of webkit")
+    settings.write_text(re.sub(r'channel: "chrome"', "", re.sub(r".*webkit.*\n", "", settings.read_text())))
+    need("2 passed" in case.good("browser", "playwright test", folder).stdout, "the repaired app")
 
 
 REGISTRY = """const { createServer } = require("node:http");
@@ -737,8 +812,6 @@ def words_of_npm(case):
     for told in ("in left-pad", "view left-pad version", "pack left-pad", "install @emnapi/core"):
         done = case.run("node", f"npm {told}", folder / "in")
         need(done.returncode and done.seconds < QUICK and ("Nothing was installed" in done.stderr) == (told[0] == "i") and "does not have" in done.stderr, f"npm {told}: {done.said}")
-    for command in ("npm exec -- vite --version", "npm install"):
-        need("SPT" not in case.good("browser", command, folder / "in").stderr, f"{command}: a message in the browser image, which has no packages")
 
 
 # More of T5
@@ -825,7 +898,7 @@ spt-frontend-version --write frontend-browser other && spt-frontend-version"""
 
 CASES = {name.__name__: name for name in (
     nothing_installed, a_wrong_expectation_fails, own_complete_runner, only_playwright, imports_from_playwright, own_older_runner, another_version_named,
-    lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, a_container_that_is_read_only, absent_is_refused, versions, quiet_start, one_command, packages_older_than_the_lockfile, packages_that_package_json_asks_for,
+    lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, a_container_that_is_read_only, absent_is_refused, versions, quiet_start, one_command, one_script_in_the_browser_image, an_app_from_elsewhere, packages_older_than_the_lockfile, packages_that_package_json_asks_for,
     lockfile_of_another_program, a_healthy_project_has_no_gap, a_run_without_a_test, a_failed_test_leaves_its_picture, pages_that_run_already, a_large_canvas,
     page_is_true, a_registry_that_answers, words_of_npm, other_projects, its_program_is_elsewhere, small_and_fitting,
     no_browser_in_the_build_image)}

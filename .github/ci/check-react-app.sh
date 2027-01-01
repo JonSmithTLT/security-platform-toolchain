@@ -1,23 +1,32 @@
 #!/usr/bin/env bash
 # Take a TypeScript and Tailwind app through both frontend images without a network,
-# as docs/images/frontend-node-toolchain.md says. Build an app with the package versions of SPT 1.0 too.
+# as docs/tasks/frontend-develop.md says. Load and type-check every package that an app can take, and build an app with the
+# package versions of SPT 1.0 too.
 # Then leave out Tailwind's plugin, which still builds, and check that the browser tests notice.
 # Usage: check-react-app.sh NODE_IMAGE BROWSER_IMAGE
 set -euo pipefail
 node_image=$1 browser_image=$2
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/react-app.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-cp -R examples/react-app/. requirements/frontend/package{,-lock}.json "$work"
+cp -R examples/react-app/. "$work"
 
 in_image() {
     docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
         -v "$work:$work" -w "$work" "$1" bash -ec "$2"
 }
 
-in_image "$node_image" 'npm ci --offline --ignore-scripts
-npm run typecheck && npm run lint && npx prettier --check --print-width 110 . && npm test && npm run build'
+in_image "$node_image" 'npm install --ignore-scripts
+npm run lint && npx prettier --check --print-width 110 . && npm test && npm run build'
 in_image "$browser_image" 'npx playwright test --reporter=list' | tee "$work/browsers.log"
 grep -q '^ *6 passed' "$work/browsers.log"
+
+# Each package of the image loads, and has types.
+mkdir -p "$work/all/src"
+cp examples/react-app/{tsconfig.json,vite.config.mts} requirements/frontend/package{,-lock}.json "$work/all"
+cp tests/fixtures/frontend-packages/* "$work/all/src"
+in_image "$node_image" 'cd all
+npm ci --offline --ignore-scripts
+npm run typecheck && npm test'
 
 # An app that keeps the lockfile of SPT 1.0 gets the versions of 1.0.
 mkdir "$work/old"

@@ -1,4 +1,4 @@
-// Every package that an app can import, so that "tsc" fails for one that has no types.
+// Every package that an app can import, so that "tsc" fails for one that has no types. .github/ci/check-react-app.sh runs it.
 // packages.test.tsx loads them all, and fails for a package that this list leaves out.
 import * as codemirrorLangCpp from "@codemirror/lang-cpp";
 import * as codemirrorLanguage from "@codemirror/language";

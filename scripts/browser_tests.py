@@ -45,6 +45,9 @@ module.exports = class {
 """
 
 
+ELSEWHERE = "docs/tasks/frontend-develop.md has the usual repairs for an app that was made elsewhere."
+
+
 class Problem(Exception):
     """A message for the person, with a code for a program."""
 
@@ -416,7 +419,7 @@ def ready(folder, step, say, ask, lacks):
                           f"It reads only the lockfiles of npm. Install with {others} if the file is newer." if others else
                           f"The file has the form of npm 6 or older. {by_hand} writes the new one.")))
     if needed and step("Installing the packages of the project", folder, NODE, needed[0], "--network", "none"):
-        raise Problem("INSTALL_FAILED", "The packages could not be installed. The lines above say why." +
+        raise Problem("INSTALL_FAILED", f"The packages could not be installed. The lines above say why. {ELSEWHERE}" +
                       (f" If {file} doesn't fit package.json, {by_hand} changes it." if "ci" in needed[0] else ""))
     if unsure := sorted({**({} if needed else doubted), **dict(not_compared(folder, package))}.items()):
         lacks(answer.gap("PACKAGES_NOT_COMPARED", f"SPT can't say whether node_modules has the right packages: {unsure[0][1]}{f', and {len(unsure) - 1} more' if len(unsure) > 1 else ''}. "
@@ -449,7 +452,7 @@ def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked:
         scripts = package.get("scripts")
         build = ["npm", "run", "build"] if isinstance(scripts, dict) and "build" in scripts else ["vite", "build"] if (folder / "index.html").is_file() else None
         if build and step("Building the page", folder, NODE, build, "--network", "none"):
-            raise Problem("BUILD_FAILED", "The page could not be built. The lines above say why.")
+            raise Problem("BUILD_FAILED", f"The page could not be built. The lines above say why. {ELSEWHERE}")
         # A script of the project's own can build anything. Where Vite put its page, only its settings know.
         built = (folder / "dist").is_dir() or bool(build) and (build[0] == "vite" or any(folder.glob("vite.config.*")))
     # Beside the project's own settings, so that every relative path in them stays right. A new file, whatever is there.

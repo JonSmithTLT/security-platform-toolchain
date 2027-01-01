@@ -25,6 +25,19 @@ for (const [i, lockfile] of lockfiles.entries()) {
   }
 }
 
+// A package can name an optional neighbor in versions that the image lacks, while another package brings another version of it.
+// npm installs that, and then refuses the lockfile that it wrote: it looks for the version that is not here. So the lists leave it out.
+const semver = require("/usr/lib/node_modules/npm/node_modules/semver");
+for (const list of lists.values()) {
+  for (const about of Object.values(list.versions)) {
+    const left = Object.entries(about.peerDependencies ?? {}).filter(([name, range]) => {
+      const here = lists.get(name);
+      return !about.peerDependenciesMeta?.[name]?.optional || !here || semver.maxSatisfying(Object.keys(here.versions), range);
+    });
+    if (about.peerDependencies) about.peerDependencies = Object.fromEntries(left);
+  }
+}
+
 const parts = (version) => version.split(/[.-]/).map(Number);
 const later = (a, b) => parts(a).reduce((found, part, i) => found || part - (parts(b)[i] ?? 0), 0);
 

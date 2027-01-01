@@ -59,7 +59,7 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 | `@radix-ui/react-select` or `@radix-ui/react-dropdown-menu` | The user chooses a value, such as a severity | The user starts an action, such as "Copy" or "Delete" |
 | `clsx` or `tailwind-merge` | A class depends on a condition | A component takes classes from outside, and those must win over its own |
 | `clsx` or `class-variance-authority` | There are one or two conditions | A component has named looks, such as a small, a large and a red button |
-| `msw` or `page.route` of `@playwright/test` | Unit tests, or the live page while you work, need the API | Only browser tests need it, as in [the sample](../../examples/react-app/app.browser.cjs) |
+| `msw` or `page.route` of `@playwright/test` | Unit tests, or the live page while you work, need the API | Only browser tests need it, as in [the sample](../../examples/react-app/e2e/app.spec.ts) |
 | `prismjs` or `react-json-view-lite` | It is code, or a short piece of JSON | It is JSON with parts to open and close |
 | `elkjs` or `dagre` | Lines must not run through other boxes, boxes have groups, or a line ends at a field | The graph is small and simple. It loads a sixth of the code, and needs no worker |
 | CodeMirror or `prismjs` | The code is long, or the reader searches in it, or a line has to be marked | It is a short piece in a text |
@@ -215,7 +215,7 @@ Tailwind. The [sample app](../../examples/react-app/src/App.tsx) has a dialog.
 | `@testing-library/user-event` | 14.6.15 | Typing and clicking in such a test | |
 | `@testing-library/jest-dom` | 8.0.0 | Checks such as `toBeVisible()` | |
 | `msw` | 3.0.12 | Playing the API in tests, or while the real one is missing | In a browser it needs HTTPS or localhost, and the file that `npx msw init public --no-save` makes |
-| `@playwright/test` | 1.66.1 | Tests in Chromium and Firefox | [Example](../../examples/react-app/app.browser.cjs). The browsers are in [their own image](../images/frontend-browser.md) |
+| `@playwright/test` | 1.66.1 | Tests in Chromium and Firefox | [Example](../../examples/react-app/e2e/app.spec.ts). The browsers are in [their own image](../images/frontend-browser.md) |
 | `playwright` | 1.66.1 | Driving a browser from a script, such as for screenshots | For tests, take `@playwright/test` |
 | `eslint` | 9.39.5 | Finding mistakes, with `npm run lint` | [Example](../../examples/react-app/eslint.config.mjs), with all the parts below |
 | `@eslint/js` | 9.39.5 | ESLint's own rules | |

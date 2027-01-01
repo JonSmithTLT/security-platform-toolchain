@@ -19,7 +19,8 @@ on:
       - data-bundles/fetch/fetch-frontend-npm-cache.sh
       - docs/images/frontend-browser.md
       - docs/images/frontend-node-toolchain.md
-      - docs/tasks/frontend-build.md
+      - docs/tasks/frontend-delivery.md
+      - docs/tasks/frontend-develop.md
       - docs/tasks/frontend-images.md
       - examples/browser-tests/**
       - examples/evidence-app/**
@@ -38,6 +39,7 @@ on:
       - requirements/frontend/**
       - scripts/browser_tests.py
       - scripts/check_docs.py
+      - tests/fixtures/frontend-packages/**
       - tests/one_reader.py
       - scripts/image_config_id.py
       - scripts/spt

@@ -263,16 +263,17 @@ required SPT CI gate. The workflow builds the
 [browser image](images/frontend-browser.md), runs the first run of both pages
 and saves the images. A receiver with an empty Docker daemon loads the build
 image first, checks its configuration, tries it as another user and builds the
-[example](tasks/frontend-build.md) offline. The build image must not pass as a
+[example](tasks/frontend-delivery.md) offline. The build image must not pass as a
 browser. Then the browser image arrives, and Chromium checks the site that was
 built before. The build receipt must be the same, and both Chromium and Firefox
 must start. It publishes no images or archives.
 
 The sender also takes a [TypeScript and Tailwind app](../examples/react-app/) through both
-images: types, lint, unit tests, build, and browser tests in Chromium and Firefox. One of its
-tests loads every package that an app can import, so a package without types fails here. The browser tests also sort and
+images: lint, types, unit tests, build, and browser tests in Chromium and Firefox. Another
+test loads every package that an app can import, so a package without types fails here. The browser tests also sort and
 filter a table, compare the bars of a chart, and drag a node of a graph. A small app with the lockfile of SPT 1.0 must
-still build. The first app is then built without the Tailwind plugin, and the browser tests must notice.
+still build. An app with settings from elsewhere stops where [the guide](tasks/frontend-develop.md#bring-an-app-from-elsewhere) says, and passes
+after its repairs. The first app is then built without the Tailwind plugin, and the browser tests must notice.
 
 Last come the [evidence pages](../examples/evidence-app/). Their browser tests know each answer before. They read from what
 the browser drew that no line of a graph goes through a foreign box or behind a group, that a comparison of 10,000 lines
@@ -283,7 +284,7 @@ what arrives there: nothing may.
 To repeat, select **Actions → Frontend qualification → Run workflow**.
 The CI helper needs `RUNNER_TEMP` shared between its `send` and `receive`
 steps and a fresh `spt-frontend-receiver` Docker context. For your own
-Linux Docker or rootless Podman host, follow the [frontend guide](tasks/frontend-build.md).
+Linux Docker or rootless Podman host, follow the [frontend guide](tasks/frontend-delivery.md).
 Check the actual application and target user separately.
 
 ## Lived-in workplace

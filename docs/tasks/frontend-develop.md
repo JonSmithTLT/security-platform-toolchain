@@ -1,42 +1,83 @@
-# Work on a web app every day
+# Make, test and change a web app
 
-**Bottom line:** one shell function runs every npm command of your app in the
-[frontend image](../images/frontend-node-toolchain.md), without internet. A saved change shows in
-your browser at once, and the finished app is an ordinary folder in your project.
+**Bottom line:** your machine needs no Node, npm or browser. In the folder of your app, `spt run web` installs its
+packages, runs its unit tests, builds it and tests it in Chromium and Firefox, in SPT's images and without internet.
 
-You need the images `frontend-node-toolchain` and, for browser tests,
-[`frontend-browser`](../images/frontend-browser.md).
+| You have | Do this |
+|---|---|
+| An app | [Check it](#i-have-an-app) |
+| Only an idea | [Copy the sample app](#i-start-a-new-one), which passes this check from the start |
+| A machine with Docker and the images, but without `spt`, such as a CI runner | [Use the plain `docker` command](frontend-images.md#in-ci-without-spts-command) |
 
-**Only the live page?** `spt run web --live` in the folder of your app shows it, and brings the packages first. `spt run web` builds and tests the app.
-Neither needs the function below. [All about these two](runs.md).
+You need the images [`frontend-node-toolchain`](../images/frontend-node-toolchain.md) and
+[`frontend-browser`](../images/frontend-browser.md), and `spt` [set up](menu.md).
 
-## Start
+## I have an app
 
-Paste this in the folder of your app. It holds the app's `package.json` and
-`package-lock.json`. For a new app, [start from the files in this repository](../images/frontend-node-toolchain.md#use-it-on-your-own-work).
+In its folder:
+
+```bash
+spt run web
+```
+
+A good run ends like this, and takes about half a minute:
+
+```text
+  ✓ web 1        finished  2027-01-01 16:41  unit tests: 2 passed, browser tests: 6 passed
+```
+
+If it stops, the lines above its last one say why. For an app that was made with other versions, see
+[the usual places](#bring-an-app-from-elsewhere). No tests yet? [Where they go](frontend-images.md#one-command).
+
+**A script of your own that checks the app** needs only that line: its exit code is 0 if all passed. Call no `npm` there,
+because that runs on your machine and not in the image.
+
+## I start a new one
+
+Copy the [sample app](../../examples/react-app/), in the repository folder. It is `~/spt` if you used the
+[SPT pack](testing-pack.md#load-it).
+
+```bash
+cp -R --no-clobber examples/react-app ~/my-app
+cd ~/my-app
+spt run web
+```
+
+| In it | What to do with it |
+|---|---|
+| `src/`, `index.html` | The sample: a form, a table, a chart and a graph. Put your own pages there |
+| `src/app.test.tsx` | Unit tests. Name yours `*.test.ts` or `*.test.tsx` |
+| `e2e/app.spec.ts` | Browser tests, which answer for the API. Name yours `*.spec.ts` |
+| `package.json` | Your packages. The first run writes `package-lock.json`: commit it too |
+| The other files | Settings for Vite with Tailwind, TypeScript, Playwright and ESLint. They can stay as they are |
+
+[Which package to use for what](frontend-choose-packages.md) lists what you can add.
+
+## Every day
+
+| Step | Command |
+|---|---|
+| A live page that shows each change that you save | `spt run web --live` |
+| Everything, before you commit | `spt run web` |
+
+For a single step, paste this in the folder of your app. It runs a command in the image, which can do all of them:
 
 ```bash
 app=$PWD
-node=registry.internal/security-platform/spt-frontend-node-toolchain:latest
-browser=registry.internal/security-platform/spt-frontend-browser:latest
+image=registry.internal/security-platform/spt-frontend-browser:latest
 web() {
     docker run --rm -i$([ -t 0 ] && echo t) --init --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$app:$app" -w "$app" "$@"
 }
 ```
 
-## The routine
-
 | Step | Command |
 |---|---|
-| Install, once and after each change of the lockfile | `web $node npm ci --offline --ignore-scripts` |
-| Work, with a live page at http://127.0.0.1:5173 | `web -p 127.0.0.1:5173:5173 $node npx vite --host 0.0.0.0` |
-| Unit tests that run again on each save | `web $node npx vitest` |
-| Types and lint | `web $node bash -c 'npm run typecheck && npm run lint'` |
-| Build | `web $node npm run build` |
-| Browser tests of the built app | `web $browser npx playwright test` |
-
-Ctrl-C stops the live page and the tests that wait for a save. The install takes about 15 seconds, and the others a few
-seconds in [the sample app](../../examples/react-app/).
+| Add a package, or remove one | `web $image npm install NAME`, `web $image npm uninstall NAME` |
+| Install again after a change of the lockfile | `web $image npm ci --offline --ignore-scripts` |
+| Unit tests that run again on each save | `web $image npx vitest` |
+| Lint | `web $image npm run lint` |
+| Build | `web $image npm run build` |
+| Browser tests of the built app | `web $image npx playwright test` |
 
 **The live page shows no change?** If the project is on a Windows drive, such as `/mnt/c` in WSL, Vite does not hear of
 changes there. Keep the project in the Linux home folder. Not tested here: Vite's setting `server.watch.usePolling`.
@@ -52,7 +93,7 @@ Let Vite pass the requests on. If the API listens on port 8000 of the same machi
 A container has its own `127.0.0.1`, so share the machine's network with it:
 
 ```bash
-web --network host $node npx vite --host 127.0.0.1
+web --network host $image npx vite --host 127.0.0.1
 ```
 
 ## Serve the finished app
@@ -71,11 +112,22 @@ sudo chown -R "$(id -u):$(id -g)" dist node_modules
 
 ## Bring an app from elsewhere
 
-An app that was made with other versions stops at its old settings after it has SPT's packages. These are the usual places:
+**First its packages.** The image has one or two versions of each. If yours asks for others, npm stops with `ETARGET`, `ERESOLVE` or
+`ENOTCACHED`. This takes the versions of the image. Commit `package.json` before, so that you can go back:
+
+```bash
+sed -i -E '/"(dependencies|devDependencies)": *\{/,/\}/ s/(": ")[~^]?[0-9][^"]*"/\1*"/g' package.json
+rm -rf node_modules package-lock.json
+spt run web
+```
+
+`This image does not have NAME` names a package that it lacks: [take another one](frontend-choose-packages.md#find-it-by-job).
+
+**Then its settings.** These are the usual places where it stops next:
 
 | You see | Change |
 |---|---|
-| `directly as a PostCSS plugin` | It was made for Tailwind 3. Remove `postcss.config` and `tailwind.config`, add `tailwindcss()` of `@tailwindcss/vite` to the plugins in [the Vite settings](../../examples/react-app/vite.config.mts), and put `@import "tailwindcss";` in place of the three `@tailwind` lines. Own colors go into the CSS: `@theme { --color-brand: #36a; }` |
+| `directly as a PostCSS plugin` | It was made for Tailwind 3. Remove `postcss.config` and `tailwind.config`, run `web $image npm install -D @tailwindcss/vite`, add `tailwindcss()` of `@tailwindcss/vite` to the plugins in [the Vite settings](../../examples/react-app/vite.config.mts), and put `@import "tailwindcss";` in place of the three `@tailwind` lines. Own colors go into the CSS: `@theme { --color-brand: #36a; }` |
 | `Playwright Test did not expect test() to be called here` | Vitest took the browser tests. Name the unit tests in the Vite settings: `test: { include: ["src/**/*.test.{ts,tsx}"] }` |
 | `Chromium distribution 'chrome' is not found` | Remove `channel: "chrome"` from the Playwright settings. The image has Chromium |
 | `Executable doesn't exist at /ms-playwright/webkit-...` | Remove the project `webkit`. The image has no WebKit |
@@ -99,8 +151,8 @@ To move, take the new lockfile, install, and then [change what the new versions 
 
 ```bash
 cp package-lock.json package-lock.before.json
-web $node cp /opt/spt-frontend/package/package-lock.json .
-web $node npm ci --offline --ignore-scripts
+web $image cp /opt/spt-frontend/package/package-lock.json .
+web $image npm ci --offline --ignore-scripts
 ```
 
 To go back, copy `package-lock.before.json` over `package-lock.json` and install again.
@@ -115,7 +167,7 @@ packages along. This copies them to `~/old-npm-cache` and installs from there:
 old=$(docker create OLD_IMAGE)
 docker cp "$old:/opt/spt-frontend/npm-cache" ~/old-npm-cache
 docker rm "$old"
-web -v ~/old-npm-cache:/old-cache -e npm_config_cache=/old-cache $node npm ci --offline --ignore-scripts
+web -v ~/old-npm-cache:/old-cache -e npm_config_cache=/old-cache $image npm ci --offline --ignore-scripts
 ```
 
 Loading a new image takes the name `:latest` away from the old one. To keep the old one, give it a name of its own first,

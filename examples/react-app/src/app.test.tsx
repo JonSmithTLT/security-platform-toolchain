@@ -24,7 +24,6 @@ test("a new part is checked, sent and shown", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Give the part a name");
   expect(parts).toHaveLength(1);
   await user.type(screen.getByLabelText("Name"), "Nut");
-  await user.clear(screen.getByLabelText("Stock"));
   await user.type(screen.getByLabelText("Stock"), "12");
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("Nut")).toBeInTheDocument();

@@ -156,6 +156,11 @@ libraries, set that variable to your browsers. `playwright install` there needs 
 Started without a command, an image still prints the version of Node, and now says on stderr what else it has.
 [What is where](docs/tasks/frontend-images.md#what-is-where).
 
+**Since 2.2.1, `frontend-browser` can install and build too.** It is `frontend-node-toolchain` with the browsers added, so a script
+that runs `npm ci`, the build and the browser tests needs only this image. It has the packages at the same place,
+`/opt/spt-frontend/npm-cache`, and `packages_are_in` of its `spt-frontend-version` names itself. Scripts that use both images work as before.
+The sample app `examples/react-app/` has its own `package.json` now: don't copy the one of `requirements/frontend/` over it.
+
 | Package | 1.0 | 2.0 | Change in your app |
 |---|---|---|---|
 | `@xyflow/react` (React Flow) | 12.10.2 | 13.1.0 | [Yes](#react-flow-13) |
@@ -234,6 +239,7 @@ All of them now start from one updated Rocky Linux 8, [`tools-base`](images/tool
 | Build one image from its recipe | `docker build -f images/native-rocky8/Dockerfile .` | `make native-rocky8`. It first builds the images that this one starts from |
 | Another Rocky base for `native-rocky8` or `qa-native` | `--build-arg ROCKY_IMAGE=...` | `--build-arg COMPILERS_IMAGE=...`, with [the image `spt-compilers`](docs/tasks/offline-image-maintenance.md#put-the-compilers-in-the-local-registry) |
 | Image in the pack for rebuilding those two | `rockylinux` | `compilers` |
+| Base of `frontend-browser`, since 2.2.1 | `--build-arg NODE_IMAGE=...` | `--build-arg TOOLCHAIN_IMAGE=...`, with the image `frontend-node-toolchain` |
 | Python that builds the Ghidra reader | `python3.11` | `python3.12`. Nothing needs 3.11 any more |
 | Python inside `ghidra-reader` and `qa-protocol` | 3.11 | 3.12. A protocol campaign from 1.0 goes on in 2.0, but not the other way round |
 | Base of the Ghidra reader | `images/ghidra-reader/Dockerfile.base` | `images/tools-base/Dockerfile`. `make ghidra-reader` builds it |

@@ -12,7 +12,7 @@ const path = require("node:path");
 
 const NPM = "/usr/lib/node_modules/npm";
 const HOME = "/opt/spt-frontend";
-const CACHE = process.env.SPT_FRONTEND_NPM_CACHE; // The browser image has no packages to install.
+const CACHE = process.env.SPT_FRONTEND_NPM_CACHE;
 const from = (name) => require(`${NPM}/node_modules/${name}`);
 const add = (...options) => {
   const end = process.argv.indexOf("--");

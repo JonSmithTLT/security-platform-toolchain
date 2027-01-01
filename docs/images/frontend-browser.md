@@ -1,12 +1,13 @@
 # frontend-browser
 
 **Bottom line:** runs your Playwright tests in real Chromium and Firefox without
-internet, and gives you a report with screenshots.
+internet, and gives you a report with screenshots. It can install and build the
+app too, so one script in one container does it all.
 
 | | |
 |---|---|
 | **Image** | `registry.internal/security-platform/spt-frontend-browser:latest` |
-| **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. [frontend-node-toolchain](frontend-node-toolchain.md), if your project has packages to install |
+| **Needs** | Docker on Linux x86-64, or in WSL on Windows. Access to Docker for your own user. |
 | **Network** | None to run it. Building the image needs internet |
 | **Size** | 1.9 GB, or 800 MB to transfer |
 
@@ -14,40 +15,33 @@ internet, and gives you a report with screenshots.
 
 - Testing a web page or a built web app in Chromium and Firefox
 - Taking screenshots of it
-
-To build the app first, take [frontend-node-toolchain](frontend-node-toolchain.md).
+- Installing, building and testing an app in one go: this image is [frontend-node-toolchain](frontend-node-toolchain.md) with the browsers added
 
 ## Get it
 
-From the [SPT pack](../tasks/testing-pack.md), in the pack's folder. The first run needs both images:
+From the [SPT pack](../tasks/testing-pack.md), in the pack's folder:
 
 ```bash
-bash spt-pack.sh load frontend-browser frontend-node-toolchain
+bash spt-pack.sh load frontend-browser
 ```
 
 Or build it, which takes a few minutes and needs internet:
 
 ```bash
-make frontend-node-toolchain frontend-browser
+make frontend-browser
 ```
 
 `docker image ls | grep frontend-browser` shows it when it is there.
 
 ## First run
 
-This installs Playwright with the first image, and tests a small page in both
-browsers with the second. It takes about 30 seconds. Paste it in the repository folder, which is
+This tests a small page in both browsers. It takes about 10 seconds. Paste it in the repository folder, which is
 `~/spt` if you used the [SPT pack](../tasks/testing-pack.md#load-it).
 
 ```bash
 try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/frontend-browser
 mkdir -p $try
-cp -Ru --backup=numbered examples/browser-tests/. requirements/frontend/package.json \
-    requirements/frontend/package-lock.json $try
-docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
-    -v "$try:$try" -w "$try" \
-    registry.internal/security-platform/spt-frontend-node-toolchain:latest \
-    npm ci --offline --ignore-scripts
+cp -Ru --backup=numbered examples/browser-tests/. $try
 docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$try:$try" -w "$try" \
     registry.internal/security-platform/spt-frontend-browser:latest \
@@ -82,23 +76,13 @@ In the folder of your web project, this installs, builds and tests it in both br
 spt browser-tests
 ```
 
-[Test a web project in both browsers](../tasks/frontend-images.md) has the same as plain `docker` commands for CI, a page
+[Test a web project in both browsers](../tasks/frontend-images.md) has the same as one plain `docker` command for CI, a page
 that runs already, and where everything is in the image.
 
 Your project doesn't need Playwright itself. If it has one, that one runs, and it must have the version of the browsers.
 
-To write the first test, copy [the sample's configuration](../../examples/browser-tests/playwright.config.cjs) and
-[test](../../examples/browser-tests/page.browser.cjs) into your project: open a page, click, and say what must appear. End its name with
-`.browser.cjs`, so that Vitest and Playwright don't pick up each other's tests.
-
-**To test a built app** and not a single file, let Playwright start its server.
-Replace the `use` line of the configuration with these two, and use
-`page.goto("/")` in the tests:
-
-```js
-  webServer: { command: "vite preview --port 4173", url: "http://localhost:4173" },
-  use: { screenshot: "on", trace: "retain-on-failure", baseURL: "http://localhost:4173" },
-```
+To write the first test, copy `playwright.config.mjs` and `e2e/` from the [sample app](../../examples/react-app/): open a
+page, click, and say what must appear. [Start an app from that sample](../tasks/frontend-develop.md#i-start-a-new-one).
 
 ## Read the result
 
@@ -140,6 +124,6 @@ report shows the trace too: the page before and after every step.
 
 ## More
 
-- [Check a delivered web app](../tasks/frontend-build.md#add-or-replace-the-browser) with saved proof
+- [Check a delivered web app](../tasks/frontend-delivery.md#add-or-replace-the-browser) with saved proof
 - [Detect a page that shows old data](../tasks/frontend-browser-smoke.md)
 - [The recipe](../../images/frontend-browser/README.md), and how to change the browser version

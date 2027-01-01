@@ -96,8 +96,7 @@
           "description": "Only in frontend-browser"
         },
         "npm_cache": {
-          "type": "string",
-          "description": "Only in frontend-node-toolchain"
+          "type": "string"
         }
       }
     },
@@ -115,14 +114,13 @@
           "description": "Only in frontend-browser"
         },
         "add_package": {
-          "type": "string",
-          "description": "Only in frontend-node-toolchain"
+          "type": "string"
         }
       }
     },
     "packages_are_in": {
       "type": "string",
-      "description": "The image that has the packages for an app"
+      "description": "An image that has the packages for an app. Since 2.2.1 both have them, and each names itself"
     },
     "browsers_are_in": {
       "type": "string"

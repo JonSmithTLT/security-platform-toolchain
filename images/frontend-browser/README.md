@@ -13,8 +13,8 @@ The image has:
 - the libraries and fonts they need, and Node 22, from Rocky's packages
 - the installed RPMs in `/opt/spt/frontend-browser-rpms.txt`
 - the user `spt` (1001:1001). Another numeric `--user` works too.
-- Playwright's runner, Vite and Vitest in `/node_modules`, and the same npm
-  lockfiles as the build image in `/opt/spt-frontend/package`
+- all of [frontend-node-toolchain](../frontend-node-toolchain/README.md), which it starts from: npm's packages, and
+  Playwright's runner, Vite and Vitest in `/node_modules`
 
 If your project has its own Playwright, that one runs. It must be the same
 version. The image has no WebKit, which needs a newer glibc than Rocky 8 has.
@@ -29,11 +29,11 @@ make frontend-browser
 
 The build starts both browsers without a network and as an ordinary user. If
 one does not start, the build stops. To take the RPMs from your site's
-repository, set `SITE_REPOS` to the folder with its `.repo` files. The npm
-packages, the browsers and two libraries still come from the internet.
+repository, set `SITE_REPOS` to the folder with its `.repo` files. The
+browsers and two libraries still come from the internet.
 
 To send it to an offline machine, use the [SPT pack](../../docs/tasks/testing-pack.md),
-or [move the build image and this one by hand](../../docs/tasks/frontend-build.md#on-the-connected-builder).
+or [move the build image and this one by hand](../../docs/tasks/frontend-delivery.md#on-the-connected-builder).
 
 ## Use
 

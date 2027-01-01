@@ -67,7 +67,7 @@ Prints the ID of a saved image, so that two machines can compare it. Docker is n
 Most often
   python3.12 {sys.argv[0]} < my-image.tar    after: docker save -o my-image.tar MY_IMAGE
 
-Guide: docs/tasks/frontend-build.md in SPT's folder
+Guide: docs/tasks/frontend-delivery.md in SPT's folder
 Next:  Compare the line with the one from the other machine.
 """
 

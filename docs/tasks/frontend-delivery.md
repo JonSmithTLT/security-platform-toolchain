@@ -1,4 +1,6 @@
-# Build and check a frontend after transfer
+# Check that transferred frontend images are the ones that were sent
+
+**Your own app is not the matter here.** To build and test it, see [make, test and change a web app](frontend-develop.md).
 
 A developer can check the [Node carrier](../../images/frontend-node-toolchain/README.md)
 by compiling a [React and Vite example](../../examples/frontend-build/).
@@ -40,7 +42,7 @@ python3.12 scripts/image_config_id.py < "$delivery/node.tar" > "$delivery/node.i
 git archive -o "$delivery/receiver.tar" HEAD -- tests/containers/qualify_frontend.py \
     scripts/check_runtime_mounts.py scripts/image_config_id.py examples/frontend-build requirements/frontend \
     images/frontend-node-toolchain images/tools-base docs/tasks/frontend-packages.md \
-    docs/tasks/{frontend-build,frontend-browser-smoke,linux-container-access}.md
+    docs/tasks/{frontend-delivery,frontend-browser-smoke,linux-container-access}.md
 (cd "$delivery" && sha256sum node.tar node.id receiver.tar > node.sha256)
 ```
 

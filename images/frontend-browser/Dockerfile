@@ -1,20 +1,20 @@
 # images/frontend-browser/Dockerfile
 # Chromium and Firefox for Playwright, on Rocky Linux 8.10, for offline checks of a built UI.
-# The browsers match the Playwright version in requirements/frontend/package-lock.json. Its runner is in the image too, for
-# a project that brings none, and so is Vite, which serves the built page.
+# It is frontend-node-toolchain with the browsers added, so one container can install, build and test a project: a script
+# that runs all of it in this image works. The browsers match the Playwright of that image.
 
 # Playwright publishes no build for Rocky Linux 8. Its Ubuntu 22.04 Chromium runs with Rocky's libraries. Its Firefox
 # also needs a newer libstdc++, which is added below for Firefox only. Its WebKit needs a newer glibc, so it is absent.
 # Linux x86-64 only. Build with the repository root as context, connected. Needs BuildKit (Docker 23 or later) or podman build.
 
-# Node and npm come from this image, which frontend-node-toolchain starts from too: images/tools-base/Dockerfile.node.
-ARG NODE_IMAGE=registry.internal/security-platform/spt-node:latest
+# Node, npm, the packages and the programs of SPT come from this image. A pack carries its layers once for both.
+ARG TOOLCHAIN_IMAGE=registry.internal/security-platform/spt-frontend-node-toolchain:latest
 
 # The site's dnf repository files, given with --build-context site-repos=DIR. Empty by default: dnf then uses the
 # repository files of the base. They are mounted only while dnf runs, so they never become part of the image.
 FROM scratch AS site-repos
 
-FROM ${NODE_IMAGE} AS runtime
+FROM ${TOOLCHAIN_IMAGE} AS runtime
 
 # frontend-browser-rpms.txt lists what is really installed.
 RUN --mount=type=bind,from=site-repos,target=/run/site-repos --mount=type=tmpfs,target=/run/site-dnf \
@@ -67,7 +67,7 @@ ARG LIBGCC_SHA256=b189a4f7dd003385208989f49a81ffe94b38c3aec91f7c51b1cc9b3cd10259
 
 WORKDIR /runner
 COPY requirements/frontend/package.json requirements/frontend/package-lock.json ./
-RUN npm ci --ignore-scripts --no-audit --no-fund \
+RUN npm ci --offline --ignore-scripts \
     && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu22.04-x64 \
         PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1 node node_modules/playwright/cli.js install chromium firefox \
     && rm -rf /ms-playwright/.links \
@@ -107,8 +107,6 @@ RUN mkdir /tmp/libs \
     && chmod -R a+rX /ms-playwright
 
 COPY --chmod=0644 images/frontend-browser/check.cjs ./
-COPY common/frontend/ /programs/
-RUN node /programs/pick-tools.cjs package-lock.json /runner/node_modules /tools
 
 FROM runtime
 
@@ -118,17 +116,11 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu22.04-x64
 
 COPY --from=browsers /ms-playwright/ /ms-playwright/
-COPY --from=browsers /tools/ /node_modules/
-COPY --chmod=0755 common/frontend/ /opt/spt-frontend/programs/
-COPY --chmod=0644 requirements/frontend/package-lock.json requirements/frontend/package-lock-1.0.json /opt/spt-frontend/package/
 ARG SPT_VERSION=unknown
-RUN --network=none cd /opt/spt-frontend \
-    && for name in vite vitest playwright; do ln -s /opt/spt-frontend/programs/launch.sh "/usr/local/bin/$name"; done \
-    && ln -s /opt/spt-frontend/programs/npm.cjs /usr/local/bin/npm \
-    && ln -s /opt/spt-frontend/programs/version.cjs /usr/local/bin/spt-frontend-version \
-    && node programs/npm-lists.cjs lists.json package/package-lock.json package/package-lock-1.0.json \
+# What says that there are no browsers goes, or the programs still say it.
+RUN --network=none rm -rf /opt/spt-frontend/no-browsers* \
     && spt-frontend-version --write frontend-browser "$SPT_VERSION" \
-    && chmod -R a+rX,go-w /node_modules /opt/spt-frontend
+    && chmod a+r /opt/spt-frontend/version.json
 
 USER spt
 

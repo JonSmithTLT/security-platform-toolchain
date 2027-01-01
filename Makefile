@@ -211,8 +211,8 @@ frontend-node-toolchain: frontend-npm-cache node ## Build spt-frontend-node-tool
 	    -f images/frontend-node-toolchain/Dockerfile .
 	$(FOLLOW)
 
-frontend-browser: node ## Build spt-frontend-browser, Chromium and Firefox for Playwright on Rocky 8 (needs internet)
-	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) --build-arg NODE_IMAGE=$(NODE_IMAGE) --build-arg SPT_VERSION=$(TAG) \
+frontend-browser: frontend-node-toolchain ## Build spt-frontend-browser, Chromium and Firefox for Playwright on Rocky 8 (needs internet)
+	$(FRONTEND_BUILD) $(SITE_REPOS_ARG) --build-arg TOOLCHAIN_IMAGE=$(FRONTEND_NODE_IMAGE) --build-arg SPT_VERSION=$(TAG) \
 	    -t $(REGISTRY)/spt-frontend-browser:$(TAG) \
 	    -f images/frontend-browser/Dockerfile .
 	$(FOLLOW)
