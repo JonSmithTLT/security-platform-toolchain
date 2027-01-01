@@ -130,7 +130,11 @@ class Job:
         self.of, self.log, self.tried = None, None, {}   # The image that was looked up last, what the last step printed, and what was missing and was looked for.
 
     def lacks(self, code, message, **more):
-        self.gaps.append(answer.gap(code, message, **more))
+        """Say what the result lacks, and keep that with the run: who looks at it tomorrow needs it too."""
+        self.gaps.append(answer.gap(code, records.scrubbed(message, self.secrets), **more))
+        if self.run and self.run.data.get("gaps") is self.gaps:   # Else it is an earlier run, which did the job already.
+            with contextlib.suppress(OSError):   # A full disk is often what there is to say. The end of the run asks the disk again.
+                self.run.save()
         self.say(message)
 
     def image(self, purpose, find):
@@ -179,7 +183,7 @@ class Job:
         if shown.get("command"):
             shown["command"], self.secrets = records.without_secrets(shown["command"])
         repairs.results(self, images[0])
-        self.run = records.begin(self.kind, self.project, options=shown, images=images, on=on, same_as=self.again, **facts)
+        self.run = records.begin(self.kind, self.project, options=shown, images=images, on=on, same_as=self.again, gaps=self.gaps, **facts)
         self.say(f"{self.run.name.capitalize()} in {self.run.folder}")
         if self.again and "source" not in facts:
             changed = records.changed_since(self.again)
@@ -562,8 +566,9 @@ def osv_data(folder):
 
 
 def scan(job):
-    project, home = job.project, spt_folder.current()
+    project = job.project
     of = job.image("scan", lambda: image("scan", own("scanners")))
+    home = spt_folder.current()   # After the image: until then, SPT's folder can go to another place.
     repairs.project(job, of, os.R_OK)
     places = {"libraries": (spt_folder.part(home, "vulnerability-data") / "osv", "/osv-db", osv_data), "packages": (spt_folder.part(home, "grype-db"), "/grype-db", grype_data)}
     run = job.begin([of])
@@ -752,7 +757,8 @@ def copy_source(job, target):
             raise
         raise Problem("NOT_COPIED", f"{len(error.args[0])} files of the project can't be copied, such as {error.args[0][0][0]}: {error.args[0][0][2]}") from None
     if closed:
-        job.lacks("NOT_COPIED", f"{len(closed)} files or folders of the project are not in the copy, because you can't read them, such as {min(closed)}. The build goes without them.", count=len(closed), at=sorted(closed))
+        what = f"{min(closed)} is" if len(closed) == 1 else f"{len(closed):,} files and folders of the project, such as {min(closed)}, are"
+        job.lacks("NOT_COPIED", f"{what} not in the copy, because you can't read {'it' if len(closed) == 1 else 'them'}. The build goes on without.", count=len(closed), at=sorted(closed))
     return sorted(folders), sorted(objects)
 
 
@@ -894,6 +900,17 @@ def package_of(first):
     return folder
 
 
+# What a program lacks since its build, also in each later run that takes it as it is.
+OF_PROGRAM = ("NOT_COPIED", "NOT_BUILT_AGAIN", "FUZZER_BLIND")
+
+
+def taken(job, first):
+    """The program of an earlier campaign for this run, with what it lacks."""
+    package = package_of(first)
+    job.gaps += [gap for gap in first.data["gaps"] if gap["code"] in OF_PROGRAM]
+    return package
+
+
 def parts(first):
     """A campaign and the runs that went on with it."""
     return [first, *(records.read(folder) for folder in records.folders(first.folder) if folder.name.startswith("fuzz-"))]
@@ -929,7 +946,7 @@ def fuzz(job):
             options.update(command=was["options"].get("command") or "", command_from=first.name)   # "": by what SPT finds, as that one
         # Another compiler, check or command is another program. Otherwise it is the one of that campaign, with the source that it was built from.
         if all((was["options"].get(name) or "") == (options.get(name) or "") for name in ("compiler", "checks", "command")) and built_in == builder["id"]:
-            package, made, facts = package_of(first), was["made"], {"source": was["source"]}
+            package, made, facts = taken(job, first), was["made"], {"source": was["source"]}
         if was["goes_on_from"]:
             before = next((run for run in records.every(project) if run.id == was["goes_on_from"] and (run.folder / "state").is_dir()), None)
             if before is None:
@@ -949,6 +966,7 @@ def fuzz(job):
         job.say(f"The source is the same, so this goes on with {before.name}")
         first, options["program"] = before, before.data["options"]["program"]
         run.data["options"]["program"] = options["program"]
+        taken(job, first)
     else:
         first = run
         if package:
@@ -1018,7 +1036,7 @@ def replay(job):
         options["command"] = first.data["options"].get("command") or ""   # Built as the campaign was.
     run = job.begin([builder, fuzzer], on=first, compiler=first.data["compiler"])
     if not given and records.changed_since(first) == []:
-        package = package_of(first)
+        package = taken(job, first)
     else:
         job.say("Building with the command that you gave" if given else f"The source is not that of {first.name}, so this builds it")
         package = fuzz_build(job, builder, run.folder)
@@ -1335,6 +1353,8 @@ def completed(job):
 
 
 def once(job):
+    mask = os.umask(0o077)
+    os.umask(mask)
     try:
         with caught():
             return JOBS[job.kind](job)
@@ -1348,5 +1368,6 @@ def once(job):
         error.job = job  # ty: ignore[unresolved-attribute] - the caller shows the run with the reason
         raise
     finally:
+        os.umask(mask)   # See repairs.reach().
         for lock in job.locks:
             lock.__exit__(None, None, None)

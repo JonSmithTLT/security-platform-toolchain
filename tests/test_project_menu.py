@@ -436,6 +436,17 @@ def test_only_the_run_that_was_started_is_shown(project, monkeypatch, number_is_
     assert shown == ([] if number_is_used_again else ["build 2"])
 
 
+def test_the_menu_goes_on_where_a_job_put_spts_folder(project, monkeypatch):
+    """A job can ask for another place. The menu looked for its servers and settings in the old one, and had no line that led out."""
+    folder = [project.parent / "old"]
+    monkeypatch.setattr(project_menu.first_run, "FOLDER", folder[0])
+    monkeypatch.setattr(project_menu.first_run.spt_folder, "current", lambda: folder[0])
+    monkeypatch.setattr(project_menu, "ask", lambda _: "")
+    monkeypatch.setattr(project_menu, "alone", lambda _: folder.__setitem__(0, project.parent / "new") or (2, 0))
+    project_menu.start(project, "build", ["build"])
+    assert project_menu.first_run.FOLDER == project.parent / "new"
+
+
 def test_the_end_of_the_menu_ends_a_question(monkeypatch):
     def gone(_):
         raise project_menu.Leave

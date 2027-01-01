@@ -101,18 +101,13 @@ def _contents(history, asked):
 
 
 def _parts(path, raw):
-    """The functions, types, macros and variables of a C or C++ file, by what they are and are called."""
+    """The functions, types, macros and variables of a C or C++ file, by what they are and are called. A file that nobody can cut raises one of search_text.ODD."""
     found, count = {}, {}
-    if raw is None or search_text.kind_of(path) != "c":
-        return found
-    try:
-        for record in search_text.records(path, raw):
-            if record["kind"] in KINDS:
-                name = record["kind"], record["name"]
-                count[name] = count.get(name, 0) + 1
-                found[(*name, count[name])] = record
-    except search_text.ODD:
-        return {}
+    for record in search_text.records(path, raw) if raw is not None and search_text.kind_of(path) == "c" else ():
+        if record["kind"] in KINDS:
+            name = record["kind"], record["name"]
+            count[name] = count.get(name, 0) + 1
+            found[(*name, count[name])] = record
     return found
 
 
@@ -159,7 +154,12 @@ def _callers(history, checkout, repository, commit, names):
         if time.monotonic() > history.deadline - 1:
             whole = False
             break
-        for (kind, name, _), record in _parts(path, raw).items():
+        try:
+            inside = _parts(path, raw)
+        except search_text.ODD:
+            whole = False
+            continue
+        for (kind, name, _), record in inside.items():
             for called in hits[path] & set(record.get("calls") or ()):
                 if (kind, name) != ("source_function", called):
                     line = next((record["first"] + at for at, text in enumerate(record["text"]) if re.search(rf"\b{re.escape(called)}\s*\(", text)
@@ -209,7 +209,10 @@ def changes(checkout, version, base=None, *, repository, path=None, limit=20, sk
                 if old is None and row["status"] != "added" or new is None and row["status"] != "removed":
                     unread.append(row["path"])
                     continue
-                parts += _compared(row, old, new)
+                try:
+                    parts += _compared(row, old, new)
+                except search_text.ODD:   # Without this, all that is in the other version would look removed or added.
+                    unread.append(row["path"])
             if unread:
                 gaps.append({"why": "unread", "at": unread})
             # Something that moved to another file is not gone.

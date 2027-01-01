@@ -25,7 +25,8 @@
     "same_as",
     "results",
     "steps",
-    "made"
+    "made",
+    "gaps"
   ],
   "properties": {
     "schema": {
@@ -457,6 +458,17 @@
         }
       },
       "description": "The programs that the run made, by their path in the project."
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ]
+      },
+      "description": "What SPT did not do for this run, such as files that it could not copy, in the form of the gaps in spt.answer.1.json. What a tool in an image did not do is in that tool's own report."
     }
   }
 }

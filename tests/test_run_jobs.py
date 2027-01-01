@@ -386,6 +386,54 @@ def test_two_programs_of_one_name_have_their_own_campaigns(place, campaigns):
     assert campaigns("fuzz", "a/app")["name"] == "fuzz 1.2" and campaigns("fuzz", "app")["name"] == "fuzz 2.2"
 
 
+def test_what_a_run_lacks_stays_with_it_and_with_its_program(place, campaigns, monkeypatch):
+    """The gap was in the one answer that started the run. Who looked the next day read that an input crashes it no more, and not that a file of the build was missing."""
+    build = run_jobs.fuzz_build
+
+    def without_a_file(job, of, folder):
+        job.lacks("NOT_COPIED", "x.c of --token=hunter2 is not in the copy", count=1, at=["x.c"])
+        return build(job, of, folder)
+    monkeypatch.setattr(run_jobs, "fuzz_build", without_a_file)
+    campaigns("fuzz", "--", "make --token=hunter2")
+    assert [gap["code"] for gap in place.ask("show", "fuzz", "1")["gaps"]] == ["NOT_COPIED", "NO_INPUTS"]
+    for words, name, others in ((["fuzz"], "fuzz 1.2", []), (["replay"], "replay 1.1", []), (["again", "fuzz", "1"], "fuzz 2", ["NO_INPUTS"])):
+        said = place.ask(*words)
+        report = Path(said["data"]["folder"]) / "output/results" / ("replay-runner" if name.startswith("replay") else "fuzzing") / "tool-result.json"
+        report.parent.mkdir(parents=True)
+        report.write_text('{"findings": []}')
+        shown = place.ask("show", *name.split())
+        assert [gap["code"] for gap in said["gaps"]] == ["NOT_COPIED", *others] and shown["gaps"] == said["gaps"] and shown["status"] == "partial", name
+        assert shown["data"]["result"]["text"].endswith(". Files that you can't read were not in the build"), name
+    assert campaigns.built == ["make --token=hunter2"], "another build could have all files"
+    assert not [path for path in place.spt.rglob(run_record.FILE) if "hunter2" in path.read_text()], "a gap has the secret of the command"
+    place.capsys.readouterr()
+    run.main(["show", "replay", "1.1"])
+    assert "x.c of --token=*** is not in the copy" in " ".join(place.capsys.readouterr().out.split())
+
+
+def test_what_is_missing_after_the_end_of_a_run_stays_with_it_too(place, monkeypatch):
+    (place.app / "build.sh").write_text("")
+    place.acts(build="exit 1")
+    monkeypatch.setattr(run.repairs, "complete", lambda job: job.lacks("MISSING_IN_IMAGE", "nasm is missing", at=["nasm"]) or False)
+    assert [gap["code"] for gap in place.ask("build", code=1)["gaps"]] == [gap["code"] for gap in place.ask("show", "build", "1")["gaps"]] == ["MISSING_IN_IMAGE"]
+
+
+def test_a_gap_of_a_full_disk_ends_no_job(place, monkeypatch):
+    (place.app / "build.sh").write_text("")
+    save = run_record.Run.save
+
+    def full(one):
+        if one.data["gaps"] and not one.data["ended"]:
+            raise OSError(28, "No space left on device")
+        save(one)
+    monkeypatch.setattr(run_record.Run, "save", full)
+    job = run_jobs.Job("build", place.app, {}, say=lambda _: None)
+    job.run = run_record.begin("build", place.app, options={"compiler": "gcc"}, images=[], gaps=job.gaps)
+    job.lacks("LOG_CUT", "the log is not complete")
+    job.run.end("finished", 0)
+    assert [gap["code"] for gap in run_record.every(place.app)[0].data["gaps"]] == ["LOG_CUT"]
+
+
 def test_a_replay_belongs_to_its_campaign(place, campaigns):
     campaigns("fuzz", "--", "./first.sh")
     assert campaigns("replay")["name"] == "replay 1.1"
@@ -724,27 +772,48 @@ def test_the_result_of_a_scan_counts_as_its_screens_do_and_names_what_it_found(p
     assert run.of_scan(one)[0]["secrets"] == 5
 
 
+def test_a_scan_takes_the_data_of_the_folder_that_spt_moved_to(place, monkeypatch):
+    """SPT's folder can go to another place before a job. The scan then looked for its data in the old one."""
+    old, new = place.spt, place.folder / "disk/spt-data"
+    (new / "grype-db").mkdir(parents=True)
+    (new / "grype-db/grype-db-manifest.json").write_text(json.dumps({"built": "2026-01-01T00:00:00Z", "archive_sha256": "b" * 64}))
+    monkeypatch.setattr(run.repairs, "reach", lambda job, of: setattr(place, "spt", new))
+    said = place.ask("scan", code=20)
+    assert [row["path"] for row in said["data"]["record"]["data"]] == [str(new / "grype-db")] and str(old) not in json.dumps(said)
+    assert [gap["at"] for gap in said["gaps"] if gap["code"] == "NO_DATA"] == [["libraries"]]
+
+
+@pytest.mark.parametrize(("kind", "message", "said"), [
+    ("replay", "These inputs did not finish in time. For more time, set --timeout", "These inputs did not finish in time"),
+    ("replay", "The middle is not kept. For more, set --max-output-mb", "The middle is not kept"), ("scan", "Files that this user cannot read. Run with --user as their owner", "Files that this user cannot read"),
+    ("fuzz", "It gets nowhere. Give it valid inputs with --corpus, such as those of your tests. Leave out a checksum", "It gets nowhere. Give it valid inputs with --inputs, such as those of your tests. Leave out a checksum"),
+    ("fuzz", "It used 2 of 8 cores. --cores all takes more", "It used 2 of 8 cores. --cores all takes more"), ("scan", "See --help", "See --help")])
+def test_a_tool_gives_no_advice_that_this_command_can_not_follow(kind, message, said):
+    assert run.without_advice(kind, message) == said
+
+
 def test_a_result_says_what_its_tools_did_not_read(place):
     """Each tool knew of it, and the answer of the run said only how many secrets there are."""
     def part(*gaps):
         report = {"data": {"finding_count": 0, "component_count": 1, "results": {"summary": {"total": 0}, "findings": []}}, "error": None, "gaps": gaps}
         return f"echo {shlex.quote(json.dumps(report))} > $IN/job-report.json"
-    closed = {"code": "NOT_READABLE", "message": "Run with --user as their owner", "count": 2, "at": ["old", "key"]}
+    closed = {"code": "NOT_READABLE", "message": "Files or folders that this user cannot read. Run with --user as their owner", "count": 2, "at": ["old", "key"]}
     left, whole = {"code": "NOT_OPENED", "message": "Not opened", "count": 1, "at": ["x.whl"]}, {"code": "ARCHIVE_NOT_READ", "message": "Archives that were not read", "count": 1, "at": ["\x1b[2Ja.zip"]}
     place.acts(**{"run-secrets": part(closed, whole), "run-sbom": part(closed, left)})
     asked = place.ask("scan", code=20)
     for answer in (asked, place.ask("show", "scan", "1")):
         assert answer["status"] == "partial" and answer["data"]["result"]["text"].endswith(", 1 package listed. Not all could be read")
         said = {gap["code"]: gap["message"] for gap in answer["gaps"] if gap["code"] != "NO_DATA"}
-        assert said == {"NOT_READABLE": "secrets, package-list: Files or folders that you can't read (2, such as old)", "ARCHIVE_NOT_READ": "secrets: Archives that were not read (\x1b[2Ja.zip)", "NOT_OPENED": "package-list: Not opened (x.whl)"}
+        assert said == {"NOT_READABLE": "secrets, package-list: Files or folders that this user cannot read (2, such as old)", "ARCHIVE_NOT_READ": "secrets: Archives that were not read (\x1b[2Ja.zip)", "NOT_OPENED": "package-list: Not opened (x.whl)"}
     place.capsys.readouterr()
     run.main(["show", "scan", "1"])
     shown = " ".join(place.capsys.readouterr().out.split())
-    assert "Files or folders that you can't read (2, such as old)" in shown and "\x1b[2J" not in shown, "the name of a file reached the terminal as it is"
+    assert "Files or folders that this user cannot read (2, such as old)" in shown and "\x1b[2J" not in shown, "the name of a file reached the terminal as it is"
     place.acts(**{"run-sbom": part(left)})
     assert not place.ask("scan", code=20)["data"]["result"]["text"].endswith("read"), "what a scan never opens was taken for a gap of this one"
-    place.acts(**{"run-sbom": "echo '{\"gaps\": [3, {}, {\"code\": 1}], \"data\": {}, \"error\": null}' > $IN/job-report.json"})
-    assert [(gap["code"], gap["at"]) for gap in place.ask("scan", code=20)["gaps"]] == [("NO_DATA", ["libraries"]), ("NO_DATA", ["packages"]), ("NOT_SCANNED", ["secrets"])], "a damaged report ended it"
+    for damaged in ('[3, {}, {"code": 1}]', "5", "true", '"text"', '{"code": "X"}', "null"):
+        place.acts(**{"run-sbom": f"echo '{{\"gaps\": {damaged}, \"data\": {{}}, \"error\": null}}' > $IN/job-report.json"})
+        assert [(gap["code"], gap["at"]) for gap in place.ask("scan", code=20)["gaps"]] == [("NO_DATA", ["libraries"]), ("NO_DATA", ["packages"]), ("NOT_SCANNED", ["secrets"])], f"a damaged report ended it: {damaged}"
 
 
 @pytest.mark.parametrize(("secrets", "sbom", "code"), [(10, 0, 10), (0, 30, 20), (1, 0, 20)])

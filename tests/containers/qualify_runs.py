@@ -244,20 +244,38 @@ def fuzz(place):
 
 
 def own_library(place):
-    """CMake names the folder of a project's own library in the program, and root left a folder that nobody else may look into."""
+    """CMake names the folder of a project's own library in the program, and root left a folder that nobody else may look into, beside a program that runs as root."""
     main = READER.partition("static int tag")[0] + "int level(const unsigned char *, unsigned long);\n" + READER[READER.index("int main("):].replace("tag(data, size) + ", "")
     app = place.project("own-library", **{"lib/level.c": LEVEL, "reader.c": main, "seeds/one": b"L\1", "CMakeLists.txt": CMAKE.replace(
         "add_executable(reader reader.c)", "add_library(level SHARED lib/level.c)\nadd_executable(reader reader.c)\ntarget_link_libraries(reader level)")})
-    subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "0:0", "-v", f"{app}:/app", "--entrypoint", "install", "registry.internal/security-platform/spt-native-rocky8:latest", "-d", "-m", "700", "/app/left"], check=True)
+    as_root = ["docker", "run", "--rm", "--network", "none", "--user", "0:0", "-v", f"{app}:/app", "--entrypoint", "sh", "registry.internal/security-platform/spt-native-rocky8:latest", "-c"]
+    subprocess.run([*as_root, "install -d -m 700 /app/left && touch /app/left/inside && install -m 4755 /usr/bin/true /app/helper"], check=True)
     try:
         found = place.spt(app, "fuzz", "--time", "10s")
         need(bugs(found) == [("level.c", 4)], f"the bug in the library: {found['data']['result']}")
         need((Path(found["data"]["folder"]) / "package/lib/liblevel.so").is_file(), "the library is not in the package")
         need([(gap["code"], gap["count"]) for gap in found["gaps"]] == [("FILES_OF_ROOT", 1), ("NOT_COPIED", 1)], f"the folder of root: {found['gaps']}")
+        shown = place.spt(app, "show", "fuzz", "1")
+        need(shown["gaps"] == found["gaps"] and shown["data"]["result"]["text"].endswith("Files that you can't read were not in the build"), f"the campaign says that only once: {shown}")
         scanned = place.spt(app, "scan", code=20)
         need(scanned["data"]["result"]["text"].endswith("Not all could be read") and ["left"] in [gap.get("at") for gap in scanned["gaps"] if gap["code"] == "NOT_READABLE"], f"the scan: {scanned}")
+        os.environ.update(place.env)
+        terminal = Terminal("python3.12", "-I", "-B", str(ROOT / "scripts/spt"), "run", "scan", folder=app, size=(50, 200))
+        try:
+            terminal.until("left belongs to root")
+            terminal.until("[y/N]")
+            terminal.press("y\r")
+            terminal.until("It belongs to you now", seconds=60)
+            terminal.until("scan 2", seconds=300)
+            terminal.until("finished", seconds=60)
+        finally:
+            terminal.close()
+        need({path.owner() for path in (app / "left", app / "left/inside")} == {app.owner()}, "a yes did not give the folder with what is in it")
+        need((app / "helper").owner() == "root" and (app / "helper").stat().st_mode & 0o4000, "the yes for a folder took the rights of a program beside it")
+        text = place.spt(app, "show", "scan", "2")["data"]["result"]["text"]
+        need("Not all could be read" not in text, f"the scan after the yes: {text}")
     finally:
-        (app / "left").rmdir()
+        subprocess.run([*as_root, "rm -rf /app/left /app/helper"], check=True)
 
 
 def ticket(place, app):

@@ -314,8 +314,11 @@ def let_package_win(path: Path) -> None:
     """Turn the old form of a run path (DT_RPATH), which wins over LD_LIBRARY_PATH, into the newer one (DT_RUNPATH), which doesn't.
 
     CMake writes a run path into a program for each of its own shared libraries, and for those outside of the system's folders. The linker
-    that comes with GCC 8 takes the old form. Only the number of its kind changes, so nothing moves in the file."""
-    with path.open("r+b") as stream, mmap.mmap(stream.fileno(), 0) as data:
+    that comes with GCC 8 takes the old form. Only the number of its kind changes, so nothing moves in the file. What is no whole program or
+    library stays as it is, because the loader can't use it either."""
+    if not path.stat().st_size:
+        return
+    with contextlib.suppress(struct.error), path.open("r+b") as stream, mmap.mmap(stream.fileno(), 0) as data:
         if data[:6] != b"\x7fELF\x02\x01":
             return
         table, = struct.unpack_from("<Q", data, 32)

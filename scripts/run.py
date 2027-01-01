@@ -11,6 +11,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 import sys
 import textwrap
@@ -197,6 +198,8 @@ def result(run):
         counts, text = RESULTS[run.kind](run)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ElementTree.ParseError):
         counts, text = {}, ""   # A job that was killed has left only a part of its files.
+    if text and any(gap["code"] == "NOT_COPIED" for gap in run.data["gaps"]):
+        text += ". Files that you can't read were not in the build"
     return {"text": text, "counts": counts}
 
 
@@ -250,22 +253,32 @@ def secrets_in(rows):
 
 
 def lacking(run):
-    """What the tools in the images say that they did not do, each once, with the parts of the job that it is about. A count alone looks whole."""
+    """What a run lacks: what its record says, and what the tools in the images did not do. A count alone looks whole."""
+    return [*run.data.get("gaps", ()), *undone(run)]
+
+
+def undone(run):
+    """What the tools in the images say that they did not do, each once, with the parts of the job that it is about."""
     found, gaps = {}, []
     for part in jobs.SCANS if run.kind == "scan" else ("",) if run.kind in ("fuzz", "replay") else ():
-        for gap in jobs.loaded(run.output / part / "job-report.json").get("gaps") or ():
+        told = jobs.loaded(run.output / part / "job-report.json").get("gaps")
+        for gap in told if isinstance(told, list) else ():   # A program of the project can have written there.
             found.setdefault(json.dumps(gap, sort_keys=True), (gap, []))[1].append(part)
     for gap, parts in found.values():
-        with contextlib.suppress(KeyError, TypeError, AttributeError, ValueError):   # A program of the project can have written there.
+        with contextlib.suppress(KeyError, TypeError, AttributeError, ValueError):
             count, at = gap.get("count"), gap.get("at")
             where = at[0] if count == 1 and at else f"{count:,}, such as {at[0]}" if count and at else f"{count:,}" if count else ""
-            said = UNREAD if gap["code"] == "NOT_READABLE" else gap["message"]
-            gaps.append({**gap, "message": f"{', '.join(parts)}{': ' if parts[0] else ''}{said}{f' ({where})' if where else ''}"})
+            gaps.append({**gap, "message": f"{', '.join(parts)}{': ' if parts[0] else ''}{without_advice(run.kind, gap['message'])}{f' ({where})' if where else ''}"})
     return gaps
 
 
-UNREAD = "Files or folders that you can't read"   # The tool itself speaks of an option of Docker.
-NO_MATTER = {"NOT_OPENED", "LEFT_OUT"}            # A scan that has only these has read all that it can. Its exit code says so too.
+def without_advice(kind, text):
+    """The message of a tool without the sentences that name an option of the tool which `spt run` does not have."""
+    text, has = text.replace("--corpus", "--inputs"), {flag for flag, *_ in OPTIONS[kind][1].values()}
+    return ". ".join(part for part in text.split(". ") if set(re.findall(r"--[a-z][a-z-]*", part)) <= has) or text
+
+
+NO_MATTER = {"NOT_OPENED", "LEFT_OUT"}   # A scan that has only these has read all that it can. Its exit code says so too.
 
 
 def of_scan(run):
@@ -285,7 +298,7 @@ def of_scan(run):
     names = {"secrets": ("possible secret", "possible secrets"), "libraries": ("vulnerability in lockfiles (OSV)", "vulnerabilities in lockfiles (OSV)"),
              "packages": ("vulnerability in packages (Grype)", "vulnerabilities in packages (Grype)"), "package-list": ("package listed", "packages listed")}
     text = ", ".join(f"{counts[part]} {name[counts[part] != 1]}{more.get(part, '')}" if part in counts else f"{part} not scanned" for part, name in names.items())
-    return counts, text + (". Not all could be read" if {gap["code"] for gap in lacking(run)} - NO_MATTER else "")
+    return counts, text + (". Not all could be read" if {gap["code"] for gap in undone(run)} - NO_MATTER else "")
 
 
 # Ghidra goes on with the half of an analysis that it has, and can find less than in one go.
@@ -509,9 +522,9 @@ def job(kind, argv, project=None, again=None):
                                     same_images=not getattr(args, "new_image", False))
         except (Problem, OSError) as problem:
             if (made := getattr(problem, "job", None)) and made.run:
-                problem.data, problem.gaps = described(made.run), made.gaps
+                problem.data, problem.gaps = described(made.run), lacking(made.run)
             raise
-        about, gaps = (described(done.run), [*done.gaps, *lacking(done.run)]) if done.run else (None, done.gaps)
+        about, gaps = (described(done.run), lacking(done.run)) if done.run else (None, done.gaps)
         if args.json:
             if code == 130 and not about:
                 print(json.dumps(answer.failed(RUN, "STOPPED", "It was stopped before it began", gaps=gaps)))

@@ -192,6 +192,18 @@ def test_a_library_that_is_opened_later_can_be_added(build, tmp_path, monkeypatc
     assert "lib/plugin.so" in [entry["path"] for entry in manifest["files"]]
 
 
+def test_a_library_that_is_cut_off_is_packed_as_it_is(build, tmp_path, monkeypatch):
+    """A program says itself what it can't open later. The package has what was asked for."""
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(build))
+    gcc(build, "-shared", "-fPIC", "mark.c", "-o", "plugin.so")
+    whole, sizes = (build / "plugin.so").read_bytes(), (0, 3, 40, 100, 4000)
+    for size in sizes:
+        (build / f"cut{size}.so").write_bytes(whole[:size])
+    manifest = fuzz_package.create(build / "target", tmp_path / "package", [build / f"cut{size}.so" for size in sizes])
+    assert {entry["path"]: entry["size_bytes"] for entry in manifest["files"]}.items() >= {f"lib/cut{size}.so": size for size in sizes}.items()
+    assert fuzz_package.verify(tmp_path / "package")
+
+
 def test_a_program_without_debug_information_names_no_flags(build):
     gcc(build, "main.c", "libparse.so.1", "-s", "-o", "bare")
     said = fuzz_package.describe(build / "bare")

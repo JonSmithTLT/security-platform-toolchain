@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from commands import answer, mcp_http, search_files, search_http, search_index, search_jobs, source_git, source_http, source_version
+from commands import answer, mcp_http, search_files, search_http, search_index, search_jobs, search_text, source_git, source_http, source_version
 from containers.source_sample import git
 from tests import answers
 
@@ -443,6 +443,23 @@ def test_what_a_branch_changed_and_who_calls_it(projects):
     assert {name: part["change"] for name, part in parts.items()} == {"helper": "changed", "other": "removed", "fresh": "added"}
     assert parts["helper"]["callers"] == [{"function": "user", "at": "a.c:2"}, {"function": "far", "at": "b.c:2"}]
     assert parts["fresh"]["callers"] == [] and parts["other"]["callers_total"] == 0
+
+
+@pytest.mark.parametrize("error", [IndexError("pop from empty list"), search_text.TooMuch(), ValueError()])
+def test_a_file_that_nobody_can_cut_is_named_and_not_taken_for_empty(projects, monkeypatch, error):
+    """All functions of its other version looked removed, and no caller in such a file was missed."""
+    records = search_text.records
+
+    def odd(path, raw, *more):
+        if b"ODD" in raw:
+            raise error
+        return records(path, raw, *more)
+    monkeypatch.setattr(search_text, "records", odd)
+    (projects / "demo/b.c").write_text("int helper(int a);\nint far(void) { return helper(2); } // ODD\n")
+    (projects / "demo/a.c").write_text(MAIN.replace("return a;", "return a + 1;"))
+    reply = ask(projects, "list_changes", base="HEAD")
+    assert [(part["name"], part["change"], part["callers"]) for part in reply["data"]["parts"]] == [("helper", "changed", [{"function": "user", "at": "a.c:2"}])]
+    assert {gap["code"]: gap.get("at") for gap in reply["gaps"]} == {"FILES_NOT_COMPARED": ["b.c"], "CALLERS_NOT_COMPLETE": None} and reply["status"] == answer.PARTIAL
 
 
 def test_a_function_that_is_gone_but_still_called(projects):

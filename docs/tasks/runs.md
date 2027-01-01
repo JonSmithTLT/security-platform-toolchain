@@ -62,11 +62,11 @@ Some things stop a job although SPT can remove them. It does that before the job
 | The build lacks a program, a header or a library | In a terminal SPT asks, adds it to an image of the project's own, and builds again. It looks first in the other images on this machine for a library that came with no package there, and then asks your package source. What it added is in `spt-image.toml` in your project. The earlier image stays, as `NAME-build:before-...`. A program gets the gap `MISSING_IN_IMAGE` with the line that adds it |
 | An image of SPT is not here | It is loaded from the pack of your setup. Without a pack SPT asks whether to build it, which needs internet |
 | The image of the project is not here | SPT asks, and makes it from `spt-image.toml`. The question names what that file takes from outside of the project |
-| Files of root are in the project or in SPT's folder | SPT asks, and gives them to you |
+| Files of root in your project or in SPT's folder stop the job, or you can't read them | SPT asks, and gives you those. Other files of root stay as they are |
 | The data of known vulnerabilities is not prepared | SPT prepares it. If it is still packed, SPT asks first, because it can set off antivirus programs |
 | Ghidra runs out of memory | The export goes on with up to three quarters of the machine's memory. A `heap-mb` of your own in `spt.toml` stays |
 | You typed `sudo` | SPT goes on as you, so that the results are yours |
-| Docker can't open SPT's folder, because it is on a network drive that keeps root out | SPT asks for another place, if no finished run is in it yet |
+| Docker can't open SPT's folder, because it is on a network drive that keeps root out | SPT asks for another place, if no run has worked there yet and no server reads it |
 | Docker does not run or can't open your project, or a folder is not yours | SPT says the line that you or your administrator can run |
 
 Packages come from Rocky's servers. For a mirror of your company, give it once: `spt project-image --repo ADDRESS --dnf PACKAGE`.
@@ -171,7 +171,7 @@ Everything of a run is in one folder, `results/PROJECT/KIND-NUMBER` in SPT's fol
 | A campaign's program and its inputs so far | `package/` and `state/` of fuzz 3. Fuzz 3.2 and replay 3.1 are folders in it |
 
 The record has the facts that nothing else has: who started what with which image, commit, edited files, options and
-inputs, how it ended, and the checksum and build ID of each program it made. [Its form](../../schemas/answers/spt.run.1.json) explains each
+inputs, how it ended, what was missing, such as a file that SPT could not read, and the checksum and build ID of each program it made. [Its form](../../schemas/answers/spt.run.1.json) explains each
 field. What a job found stays in the job's own files and is not copied into it. The project's own commands can't write to the record.
 
 **Passwords** in a build command are replaced by `***` in the record and the logs, when they look like one:

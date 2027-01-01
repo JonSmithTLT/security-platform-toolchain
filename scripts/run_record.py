@@ -159,7 +159,7 @@ def begin(kind, project, *, options, images, on=None, same_as=None, **facts):
         "schema": SCHEMA, "id": str(uuid.uuid4()), "kind": kind, "number": "", "started": now(), "ended": None,
         "spt": spt(), "machine": machine(), "process": process(), "project": str(project), "source": facts.pop("source", None) or source(project), "images": images,
         "options": options, "compiler": None, "inputs": [], "data": [], "goes_on_from": on.id if on else None, "same_as": same_as.id if same_as else None,
-        "results": None, "steps": [], "made": [], **facts}
+        "results": None, "steps": [], "made": [], "gaps": [], **facts}
     if on is None:
         return claim(results() / place_of(project), kind, data)
     first = on.folder.parent if FOLDER.fullmatch(on.folder.parent.name) else on.folder
@@ -215,7 +215,7 @@ FIELDS = {"id": str, "kind": KINDS, "number": str, "started": str, "ended": (Non
           "source": {"commit": TEXT, "files": TEXT, "unknown": TEXT, "edits": [{"path": str, "sha256": TEXT}], "edits_total": int, "left_out": [{"path": str, "bytes": (int, type(None)), "modified": TEXT}]},
           "images": [{"for": str, "name": str, "id": str}], "options": {}, "compiler": TEXT, "inputs": [{"path": str, "sha256": str, "files": int}],
           "data": [{"for": str, "version": TEXT, "sha256": str}], "goes_on_from": TEXT, "same_as": TEXT, "results": str,
-          "steps": [{"name": str, "command": [str]}], "made": [{"path": str, "sha256": str, "build_id": TEXT}]}
+          "steps": [{"name": str, "command": [str]}], "made": [{"path": str, "sha256": str, "build_id": TEXT}], "gaps": [{"code": str, "message": str}]}
 
 
 BUILT = {"compiler": ("gcc", "gcc16", "clang")}

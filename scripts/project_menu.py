@@ -291,6 +291,7 @@ def start(project, kind, line):
     print()
     say(ui.paint(f"spt run {shlex.join(line)}", "dim"))
     code, child = alone([sys.executable, "-I", "-B", str(ROOT / "scripts/run.py"), *line])
+    first_run.FOLDER = first_run.spt_folder.current()   # It can have recorded another place.
     # Another one can have started elsewhere at the same time.
     made = next((one for one in reversed(records.every(project)) if not one.problem and one.id not in before and one.data["process"]["pid"] == child and one.data["machine"] == records.machine()), None)
     print()
