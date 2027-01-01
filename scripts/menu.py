@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3.12 -I -B
 """The menu of SPT, for a person: `spt` without anything after it, in a terminal and from any folder.
 
-It opens the guide of each job, checks and repairs SPT, and replaces its Ghidra. Whatever it does, SPT works out the folders,
+It starts the jobs of a project (scripts/project_menu.py), opens guides, checks and repairs SPT, and replaces its Ghidra. Whatever it does, SPT works out the folders,
 ports, names and tokens itself. scripts/check_up.py has the checks and the repairs.
 """
 
@@ -10,7 +10,6 @@ import os
 import re
 import shlex
 import signal
-import subprocess
 import sys
 import textwrap
 import threading
@@ -18,9 +17,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / part) for part in ("scripts", "common", "mcp-servers")]
-import browser_tests  # noqa: E402
 import check_up  # noqa: E402
 import first_run  # noqa: E402
+import project_menu  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
 KEYS = "123456789abcdefg"
@@ -119,13 +118,6 @@ def place():
     return str(Path("~") / here.relative_to(home)) if here.is_relative_to(home) else str(here)
 
 
-def folder_here():
-    try:
-        return Path.cwd()
-    except OSError:
-        return None
-
-
 # The menu
 
 def home_items():
@@ -138,11 +130,7 @@ def home_items():
         return [("Set up SPT", "asks what you want to do", check_up.first_run_again),
                 ("Is everything OK?", "checks this machine", everything_ok)]
     jobs = [job for job, (_, names, _) in first_run.JOBS.items() if here.issuperset(names)]
-    items = ["What do you want to do?"]
-    items += [(first_run.JOBS[job][0], "", lambda job=job: open_job(job)) for job in jobs]
-    if "web" in jobs and (where := folder_here()) and browser_tests.is_project(where):
-        items.append(("Run the browser tests of this folder", "in Chromium and Firefox", test_in_browsers))
-    items += ["SPT itself", ("Is everything OK?", "checks, and repairs what is not", everything_ok)]
+    items = [*project_menu.items(jobs), "SPT itself", ("What else SPT can do", "the guide of each job, with examples", lambda: guides(jobs)), ("Is everything OK?", "checks, and repairs what is not", everything_ok)]
     if "ghidra-reader" in here:
         items.append(("Connect your Ghidra Server", "for agents, or change its login", connect_ghidra))
         items.append(("Replace Ghidra", "with a zip that you have, or back", replace_ghidra))
@@ -177,9 +165,12 @@ def menu():
         state = State()
 
 
-def test_in_browsers():
-    subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/browser_tests.py")], check=False)
-    wait()
+def guides(jobs):
+    while True:
+        chosen = ui.choose([(key, first_run.JOBS[job][0], "") for key, job in zip(KEYS, jobs)], lambda: say("WHAT ELSE SPT CAN DO", "bold"))
+        if chosen is None:
+            return
+        open_job(jobs[chosen])
 
 
 def open_job(job):

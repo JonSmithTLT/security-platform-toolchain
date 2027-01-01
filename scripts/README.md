@@ -8,7 +8,7 @@ ones for you. Checks that run in the real images are in
 |---|---|
 | **Set SPT up** | |
 | `first_run.py` | The guided setup behind `spt init`. It asks what you want to do, then loads or builds only that |
-| `menu.py`, `check_up.py` | The menu that `spt` opens in a terminal, and its checks and repairs. [Guide](../docs/tasks/menu.md) |
+| `menu.py`, `project_menu.py`, `check_up.py` | The menu that `spt` opens in a terminal, the jobs of a project in it, and its checks and repairs. [Guide](../docs/tasks/menu.md) |
 | `spt-init.sh` | Finds the downloaded files of a release, checks and unpacks them, and starts the setup of the pack. `spt init` runs it too, and it is on the release page |
 | `run.py`, `run_jobs.py`, `run_record.py` | Start a job with one command and keep a record of it: `spt run`. The first is the command, the second has the jobs, the third the records. [Guide](../docs/tasks/runs.md) |
 | `replace_ghidra.py` | Puts your own Ghidra into the reader image, without internet: `spt replace-ghidra PACKAGE`. [Guide](../docs/tasks/ghidra-replace.md) |

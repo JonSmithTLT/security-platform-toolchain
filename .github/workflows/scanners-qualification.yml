@@ -51,6 +51,7 @@ on:
       - commands/source_version.py
       - commands/spt_settings.py
       - tests/containers/qualify_runs.py
+      - tests/containers/terminal.py
 
 permissions: {}
 

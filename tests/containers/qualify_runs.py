@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 import answers  # noqa: E402
 from jsonschema import Draft7Validator  # noqa: E402
+from containers.terminal import Terminal  # noqa: E402
 
 FORM = Draft7Validator(json.loads((ROOT / "schemas/answers/spt.run.1.json").read_text()))
 SECRET = "Lindenblatt-9417"
@@ -279,6 +280,32 @@ def export(place):
     need(cut or whole["result"] == first["result"], f"{first['result']}, and in one go {whole['result']}")
 
 
+def menu(place):
+    """A person with the keys alone: build, fuzz with a time, run the crashes again, stop a job, and compare."""
+    app = place.project("app", **{"reader.c": READER, "CMakeLists.txt": CMAKE, "seeds/one": b"T\1a", "seeds/two": b"L\1"})
+    os.environ.update(place.env)
+    terminal = Terminal("python3.12", "-I", "-B", str(ROOT / "scripts/spt"), folder=app, size=(50, 150))
+
+    def go(*pairs, seconds=300):
+        """Press a key, and wait for what comes."""
+        for key, text in pairs:
+            terminal.press(key)
+            terminal.until(text, seconds=seconds)
+    try:
+        terminal.until("Is everything OK?")
+        go(("1", "s Start"), ("s", "Enter goes on"), ("\r", "b Back"), ("b", "build 1 finished: 1 program made, 1 test passed"))
+        go(("2", "s Start"), ("2", "Stop after"), ("10s\r", "10s"), ("s", "Enter goes on"), ("\r", "Try a fix"))
+        (app / "reader.c").write_text(READER.replace("size > 2 && data[0]", "size > 2 && data[1] <= 8 && data[0]"))
+        go(("r", "Enter goes on"), ("\r", "1 bug: out-of-bounds in reader.c:20"), ("b", "Runs so far"))
+        go(("2", "s Start"), ("s", "Fuzzing reader"), ("\x03", "Enter goes on"), ("\r", "b Back"), ("b", "Runs so far"))
+        go(("1", "s Start"), ("1", "gcc16"), ("s", "Enter goes on"), ("\r", "What was different from build 1"), ("c", "gcc (GCC) 16"), ("\r", "b Back"), ("b", "Runs so far"))
+    finally:
+        terminal.close()
+    runs = place.spt(app, "list")["data"]["runs"]
+    need([(run["name"], run["state"]) for run in runs if run["record"]["kind"] != "fuzz"] == [("build 1", "finished"), ("replay 1.1", "finished"), ("build 2", "finished")], f"the runs: {[(run['name'], run['state']) for run in runs]}")
+    need([len(bugs({"data": run})) for run in runs if run["record"]["kind"] == "fuzz"][0] == 2, "the first campaign did not find both bugs")
+
+
 def web(place):
     page = {"index.html": "<!doctype html><title>Sample</title><h1>Hello</h1>\n", "package.json": '{"name": "sample", "private": true, "type": "module", "scripts": {"test": "node --test src/*.test.js"}}\n',
             "src/sum.test.js": 'import test from "node:test";\ntest("adds", () => {});\n', "playwright.config.js": 'export default { testDir: "e2e", retries: 1 };\n',
@@ -299,7 +326,7 @@ def web(place):
     need((then, after) == ("running", "killed"), f"a killed web run is {then}, then {after}")
 
 
-PARTS = {"build": build, "fuzz": fuzz, "scan": scan, "export": export, "web": web}
+PARTS = {"menu": menu, "build": build, "fuzz": fuzz, "scan": scan, "export": export, "web": web}
 
 
 def main():

@@ -109,6 +109,7 @@ on:
       - commands/source_http.py
       - commands/source_version.py
       - tests/containers/qualify_runs.py
+      - tests/containers/terminal.py
 
 permissions: {}
 

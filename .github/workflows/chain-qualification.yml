@@ -83,7 +83,11 @@ on:
       - tests/jobs.py
       - scripts/spt
       - scripts/browser_tests.py
+      - scripts/check_up.py
+      - scripts/first_run.py
+      - scripts/menu.py
       - scripts/project_image.py
+      - scripts/project_menu.py
       - scripts/run.py
       - scripts/run_jobs.py
       - scripts/run_record.py
@@ -94,6 +98,7 @@ on:
       - commands/source_http.py
       - commands/source_version.py
       - tests/containers/qualify_runs.py
+      - tests/containers/terminal.py
 
 permissions: {}
 
@@ -147,7 +152,7 @@ jobs:
           for name in native-rocky8 qa-native; do
             docker tag "spt-ci/spt-$name:latest" "registry.internal/security-platform/spt-$name:latest"
           done
-          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py build fuzz
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py build fuzz menu
       - name: Find the known fix in a small project with a history
         shell: bash
         run: |

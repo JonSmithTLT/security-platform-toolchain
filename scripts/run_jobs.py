@@ -934,8 +934,8 @@ def web(job):
                               mounts=[*project_mounts(project), bind(run.output, run.output, write=True)], workdir=project):
             failed.append("unit tests")
     try:
-        # Nobody is asked before packages are replaced: what is there stays, and the answer says what differs.
-        data, code = browser_tests.tested(project, None, [], lambda text: None if text == (run.data["steps"] or [{}])[-1].get("name") else job.say(text), lambda _: False, job.gaps,
+        # Without a person, the packages that are there stay, and the answer says what differs.
+        data, code = browser_tests.tested(project, None, [], lambda text: None if text == (run.data["steps"] or [{}])[-1].get("name") else job.say(text), lambda question: job.pick(question, ["Yes", "No"]) == "Yes", job.gaps,
                                           start=start, installed=units, kept=run.output)
     except browser_tests.Problem as problem:
         raise Problem(problem.code, str(problem)) from None

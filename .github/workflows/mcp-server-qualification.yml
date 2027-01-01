@@ -65,6 +65,7 @@ on:
       - tests/client_stand_ins.py
       - tests/containers/qualify_mcp_servers.py
       - tests/containers/qualify_menu.py
+      - tests/containers/terminal.py
       - tests/containers/source_sample.py
 
 permissions: {}

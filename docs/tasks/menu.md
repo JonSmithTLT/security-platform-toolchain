@@ -12,15 +12,20 @@ spt
 ```text
   SPT   ~/code/weather   ✓ the servers and their clients work
 
-  What do you want to do?
-  › 1 Build and test C or C++
-    2 Fuzz a function, or a program that reads files
-...
+  weather
+  › 1 Build it and run its tests                  build 3 finished: 2 programs made, 14 tests passed
+    2 Find bugs by fuzzing it
+    3 Look for secrets and known vulnerabilities
+    4 Look inside a program with Ghidra
+    5 Runs so far                                 3, with their results
+    6 Another project
+
   SPT itself
-    8 Is everything OK?                  checks, and repairs what is not
-    9 Connect your Ghidra Server         for agents, or change its login
-    a Replace Ghidra                     with a zip that you have, or back
-    b Add a job, or set up again         7 of 7 jobs are here
+    7 What else SPT can do                        the guide of each job, with examples
+    8 Is everything OK?                           checks, and repairs what is not
+    9 Connect your Ghidra Server                  for agents, or change its login
+    a Replace Ghidra                              with a zip that you have, or back
+    b Add a job, or set up again                  7 of 7 jobs are here
 ```
 
 Press the key in front of a line, or use the arrow keys and Enter. `q` or Escape goes back. The menu shows only the
@@ -32,9 +37,17 @@ terminal after that. If another program there is called `spt`, the setup leaves 
 
 A script or a pipe never gets the menu: there, `spt` without anything after it answers as `spt status` does.
 
-A job opens its guide, with commands that have your folders filled in.
+## Do a job
 
-In the folder of a web project there is one line more: it [runs the browser tests](frontend-images.md) of that project.
+Start `spt` in the folder of your project, or choose `Choose a project`. A web project has the line `Build and test the web app`.
+
+1. Choose a job. Its page shows each choice with the value that it has now. Enter starts it, and the key of a line changes that one.
+   For Ghidra you first choose a program: SPT lists those that your builds made, and says which are exported.
+2. The job runs as `spt run` does, and the menu shows that line. Ctrl+C stops the job and not the menu.
+3. After it, the menu offers what fits: run the crashes again after a fix, go on fuzzing, do it again with one change, or see what was
+   different from the run before.
+
+`Runs so far` has the same for each earlier run. [Runs, and how an agent starts them](runs.md).
 
 ## Repair SPT
 
@@ -70,6 +83,6 @@ same screen then has a key to go back to the Ghidra before. [What works with whi
 
 ## Limits
 
-- The menu does not start jobs. Its guides have the commands.
+- Fuzzing a network protocol does not start from the menu. `What else SPT can do` has its guide.
 - In a small window, or in a terminal that cannot move its cursor, you type the key and press Enter.
 - It repairs only the setup of the user who starts it.
