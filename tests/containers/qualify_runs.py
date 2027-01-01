@@ -6,6 +6,7 @@
 Each part needs its images under the names that SPT gives them, and `repairs` needs internet. All projects here are made up, with planted bugs.
 """
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -476,10 +477,16 @@ def api(place):
         for name in ("here", "late", "other", "box", "tls"):
             subprocess.run(["docker", "rm", "-f", f"{box}-{name}"], check=False, capture_output=True)
         subprocess.run(["docker", "network", "rm", box], check=False, capture_output=True)
-        # The person's yes is in the real home folder, whatever HOME says. Only this project's goes away again.
+        # The person's yes is in the real home folder, whatever HOME says. What this test left there goes away again, and nothing else.
         said = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config/spt/live-apis.json"
         if said.is_file():
-            said.write_text(json.dumps({folder: found for folder, found in json.loads(said.read_text()).items() if folder != str(app)}))
+            others = {folder: found for folder, found in json.loads(said.read_text()).items() if folder != str(app)}
+            if others:
+                said.write_text(json.dumps(others))
+            else:
+                said.unlink()
+                with contextlib.suppress(OSError):   # It has something else in it.
+                    said.parent.rmdir()
 
 
 # It opens the page, and waits for what somebody changes in it meanwhile.

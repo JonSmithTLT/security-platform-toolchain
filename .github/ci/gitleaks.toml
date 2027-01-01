@@ -1,6 +1,6 @@
 # The first path is where the test was until December 2026: old commits are scanned too.
 # Only exact values: the intentionally invalid three-line control in the scanner smoke test, one version label, one made-up argument, the keys of a menu,
-# and the made-up passwords that the tests of `spt run` look for in its records.
+# the sample key of the WebSocket standard, and the made-up passwords that the tests of `spt run` look for in its records.
 [extend]
 useDefault = true
 
@@ -33,6 +33,14 @@ condition = "AND"
 paths = ['''^scripts/(?:project_)?menu\.py$''']
 regexTarget = "secret"
 regexes = ['''^123456789abcdefg(?:hilmnprtuvwxyz)?$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "The sample key of the WebSocket standard, RFC 6455 section 1.3, not a credential"
+condition = "AND"
+paths = ['''^tests/containers/qualify_runs\.py$''']
+regexTarget = "secret"
+regexes = ['''^dGhlIHNhbXBsZSBub25jZQ==$''']
 
 [[allowlists]]
 targetRules = ["generic-api-key"]
