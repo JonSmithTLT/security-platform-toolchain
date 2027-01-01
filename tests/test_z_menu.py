@@ -884,7 +884,7 @@ def test_a_change_that_was_done_again_stays(tmp_path, notes, capsys):
     assert not capsys.readouterr().out and check_up.finish() == [] and path.read_text() == "good"
 
 
-@pytest.mark.parametrize("program, calls", [("scripts/first_run.py", "use_folder(args.work)"), ("scripts/replace_ghidra.py", "now = number(USED)"), ("mcp-servers/setup.py", 'in_the_way = free_ports(home, args)')])
+@pytest.mark.parametrize("program, calls", [("scripts/first_run.py", "use_folder(args.work)"), ("scripts/replace_ghidra.py", "now = number(USED)"), ("mcp-servers/setup.py", 'remember(home, args)\n        given')])
 def test_each_command_that_changes_the_setup_puts_back_first(program, calls):
     text = (Path(check_up.ROOT) / program).read_text(encoding="utf-8")
     assert 0 < text.find("check_up.settle(") < text.index(calls)
@@ -906,6 +906,23 @@ def test_no_other_change_begins_before_it_is_put_back(tmp_path, notes, monkeypat
             check_up.settle(ValueError)
     check_up.settle(ValueError)
     assert path.read_text() == "before" and check_up.finish() == []
+
+
+def test_a_repair_of_the_open_menu_waits_for_it_too(tmp_path, notes, monkeypatch):
+    path = tmp_path / "file"
+    path.write_text("before")
+    killed(repair(path), lambda: path.write_text("half"))
+    looked = [check_up.Line("good", "looked again")]
+    monkeypatch.setattr(menu, "checked", lambda: looked)
+    good = check_up.Repair("port", "Ports", "", lambda: path.write_text("good"), [path])
+    with monkeypatch.context() as patch:
+        patch.setattr(check_up, "folder_away", lambda: Path("/gone"))
+        lines, said = menu.repaired(good, ["as it was"])
+        assert lines == ["as it was"] and said[1].endswith("Nothing has changed.") and path.read_text() == "half"
+    assert menu.repaired(good, []) == (looked, None) and path.read_text() == "before"
+    monkeypatch.setattr(check_up, "better", lambda *_: True)
+    menu.repaired(good, [])
+    assert check_up.finish() == [] and path.read_text() == "good"
 
 
 def test_a_note_that_was_never_whole_goes_after_an_hour(notes):

@@ -233,28 +233,30 @@ class Job:
         self.log = logs / f"{self.count}-{label}.log"
         said, moved = [], []
         writes = run_guard.strict() and any(one == bind(self.project, self.project, write=True) for one in mounts)
-        with caught(), run_guard.watched(self.project, self.run.folder, box, moved) if writes else contextlib.nullcontext():
-            # A dashboard needs the terminal. Everything else gets a group of its own, so that Ctrl+C reaches only this program, which then ends the container.
-            work = subprocess.Popen(line) if tty else subprocess.Popen(
-                line, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-            reader = None
-            try:
-                if not tty:
-                    reader = threading.Thread(target=self.follow, args=(work.stdout, self.log, said), daemon=True)
-                    reader.start()
-                code = work.wait()
-            except (KeyboardInterrupt, Stopped):
-                self.say("Stopping. Ctrl+C once more ends it at once.")
-                end(work, box)
-                row["exit_code"] = work.returncode
-                raise Stopped from None
-            finally:
-                if reader:
-                    reader.join(timeout=30)
+        try:
+            with caught(), run_guard.watched(self.project, self.run.folder, box, moved) if writes else contextlib.nullcontext():
+                # A dashboard needs the terminal. Everything else gets a group of its own, so that Ctrl+C reaches only this program, which then ends the container.
+                work = subprocess.Popen(line) if tty else subprocess.Popen(
+                    line, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+                reader = None
+                try:
+                    if not tty:
+                        reader = threading.Thread(target=self.follow, args=(work.stdout, self.log, said), daemon=True)
+                        reader.start()
+                    code = work.wait()
+                except (KeyboardInterrupt, Stopped):
+                    self.say("Stopping. Ctrl+C once more ends it at once.")
+                    end(work, box)
+                    row["exit_code"] = work.returncode
+                    raise Stopped from None
+                finally:
+                    if reader:
+                        reader.join(timeout=30)
+        finally:
+            if moved:
+                self.lacks("SET_ASIDE", f"The job brought {', '.join(moved[:5])}{f' and {len(moved) - 5} more' if len(moved) > 5 else ''} into the project, which could start programs on this machine. So SPT moved that to {self.run.folder / 'set-aside'}.", at=moved[:50])
         row["exit_code"] = code
         self.run.save()
-        if moved:
-            self.lacks("SET_ASIDE", f"The job brought {', '.join(moved[:5])}{f' and {len(moved) - 5} more' if len(moved) > 5 else ''} into the project, which could start programs on this machine. So SPT moved that to {self.run.folder / 'set-aside'}.", at=moved[:50])
         if code == 125:
             told = " ".join(said[-3:]).strip()
             raise Problem("DOCKER_FAILED", repairs.why_not_mounted(line, told) or f"Docker could not start the container: {told or 'the lines above say why'}")

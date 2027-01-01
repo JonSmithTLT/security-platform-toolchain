@@ -337,10 +337,10 @@ def protected(project):
     return [*(name for name, one in found.items() if not isinstance(one, str) and not built(name)), *(name for name in dict.fromkeys(led) if name not in found)]
 
 
-def set_aside(project, before, folder):
+def set_aside(project, before, folder, moved=None):
     """Move what a job brought that would start a program here into the folder of the run. Gives back what it was. Somebody can change
     the project in between, so each step holds the folder that it works in, and is done once more if that was another one."""
-    moved, project = [], Path(project)
+    moved, project = [] if moved is None else moved, Path(project)   # The caller's own list has what was moved also if the rest fails.
     for _ in range(TRIES):
         left = aside(project, before, folder, moved)
         if not left:
@@ -403,7 +403,14 @@ def move(parent, name, target):
             raise
         if not os.path.islink(f"{parent}/{name}") and os.path.isdir(f"{parent}/{name}"):
             real = os.path.realpath(parent)
-            copy_tree(f"{real}/{name}", target, real)
+            for place, _, _ in os.walk(f"{real}/{name}"):   # Also those in it can be closed.
+                with held(place, real, os.O_PATH | os.O_DIRECTORY) as handle:
+                    os.chmod(f"/proc/self/fd/{handle}", 0o700)
+            try:
+                copy_tree(f"{real}/{name}", target, real)
+            except OSError:   # shutil.Error is one too.
+                shutil.rmtree(target, ignore_errors=True)
+                raise
             shutil.rmtree(f"{parent}/{name}")
         else:
             shutil.copy2(f"{parent}/{name}", target, follow_symlinks=False)
@@ -426,7 +433,7 @@ def watched(project, folder, box, moved):
             try:
                 yield
             finally:
-                moved += set_aside(project, before, folder)
+                set_aside(project, before, folder, moved)
                 told.write("done\n")
     finally:
         if reading is not None:

@@ -275,8 +275,9 @@ def test_nothing_of_another_folder_is_moved_aside(place, tmp_path, monkeypatch):
 
 
 def test_what_lies_on_another_disk_than_the_results_is_moved_too(place, tmp_path, monkeypatch):
-    (place.app / ".claude").mkdir()
-    (place.app / ".claude/x").write_text("planted")
+    (place.app / ".claude/agents").mkdir(parents=True)
+    (place.app / ".claude/agents/x").write_text("planted")
+    (place.app / ".claude/agents").chmod(0o500)
     (place.app / ".envrc").write_text("planted")
     (tmp_path / "run").mkdir()
 
@@ -320,12 +321,18 @@ def test_a_folder_that_is_closed_for_writing_is_moved_too(place, tmp_path, close
 
 
 def test_what_cannot_be_moved_is_named_and_the_job_fails(place, monkeypatch):
-    def fails(*_):
-        raise PermissionError("no")
+    move = guard.move
+
+    def fails(parent, name, target):
+        if name == ".codex":
+            raise PermissionError("no")
+        move(parent, name, target)
     monkeypatch.setattr(guard, "move", fails)
-    place.acts(**{"build.sh": "cd $IN; mkdir .codex"})
+    place.acts(**{"build.sh": "cd $IN; mkdir .codex .claude"})
     assert run.main(["build", "--json"]) != 0
-    error = json.loads(place.capsys.readouterr().out)["error"]
+    said = json.loads(place.capsys.readouterr().out)
+    error, gap = said["error"], next(gap for gap in said["gaps"] if gap["code"] == "SET_ASIDE")
+    assert gap["at"] == [".claude"]
     assert error["code"] == "NOT_SET_ASIDE" and ".codex" in error["message"]
 
 

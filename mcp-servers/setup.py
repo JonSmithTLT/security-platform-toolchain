@@ -994,14 +994,14 @@ def main(argv=None):
             say(f"Your servers run from {other}, which a setup with another HOME made. This setup uses that one, with its token, so that "
                 "there is only one.")
             home = other.resolve()
+        if os.environ.get("SPT_SETTINGS_REPEATED") != "1":   # An upgrade and `spt init` look at it themselves.
+            sys.path.append(str(Path(__file__).resolve().parents[1] / "scripts"))
+            import check_up  # It uses this file.
+            check_up.settle(Failure)   # Before the settings are read.
         if args.clients_only and not (home / ".env").is_file():
             raise Failure(f"There is no setup in {home}. Run this without --clients-only first.")
         remember(home, args)
         given = {name: clients.checked(name, getattr(args, name)) for name in clients.TITLES if getattr(args, name) is not None}
-        if os.environ.get("SPT_SETTINGS_REPEATED") != "1":   # An upgrade and `spt init` look at it themselves.
-            sys.path.append(str(Path(__file__).resolve().parents[1] / "scripts"))
-            import check_up  # It uses this file.
-            check_up.settle(Failure)
         if args.clients_only:
             program_files(home)
         else:

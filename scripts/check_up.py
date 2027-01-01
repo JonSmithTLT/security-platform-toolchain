@@ -980,10 +980,10 @@ def put_back(said):
 
 def settle(problem):
     """Before another command changes the setup: put back what was cut off, or a later start of SPT would do it over the new one. If that
-    can't be done now, it raises this `problem`. A command that is a part of a change has WITHIN, and leaves the note of that one alone."""
+    can't be done now, it raises this `problem`. A command that is a part of a change has WITHIN, and leaves the note of that one alone. Gives back what was put back."""
     said = []
     if os.environ.get(WITHIN):
-        return
+        return said
     try:
         put_back(said)
     except Waits as why:
@@ -991,6 +991,7 @@ def settle(problem):
     finally:
         for role, text in said:
             ui.note(role, text)
+    return said
 
 
 def repairs(line):

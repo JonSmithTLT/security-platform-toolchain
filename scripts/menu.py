@@ -273,6 +273,14 @@ def repaired(repair, before):
         replace_ghidra()
         return again()
     ui.heading(repair.title.upper())
+    try:
+        # The menu did that when it opened, if it could. Docker can be there only since then.
+        if check_up.settle(check_up.Failed):
+            return again()   # So this repair may not be needed any more.
+    except check_up.Failed as why:
+        said = "warn", f"{why} Nothing has changed."
+        show(check_up.Line(*said))
+        return before, said
     with check_up.Kept(repair) as kept:
         return tried(repair, kept, before)
 
