@@ -690,7 +690,7 @@ def watch(index, root, pause=PAUSE, projects=None, documents=None, parent=None):
             except Problem as exc:   # The exports go on when the documents cannot be read.
                 server_state.log("error", f"A look at the projects and documents failed: {exc.code}", "failure")
                 lost.append(LOOK_FAILED)
-            if not os.access(root, os.R_OK | os.X_OK):
+            if not os.access(root, os.R_OK | os.X_OK) or not os.listdir(root) and any(row["type"] == "program" for row in search_index.collections(index)):
                 lost.append("exports")
             Path(index).with_name("missing").write_text(json.dumps(lost), encoding="ascii")
             scan(index, root)

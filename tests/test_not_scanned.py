@@ -1,8 +1,10 @@
 """What the four scans say about things that they could not read."""
 
+import io
 import json
 import re
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -53,6 +55,28 @@ def test_an_archive_that_syft_does_not_open_is_named(tmp_path):
     others = ["a.jar", "a.war", "a.rpm", "a.deb", "page.1.gz", "a.tar.gz.sig", "a.tar.md", "tar", "zip", "a.whl/x.py", "main.c"]
     assert unopened(tmp_path, [f"/{name}" for name in named + others]) == named
     assert unopened(tmp_path, ["/a.whl"], kind="SymbolicLink") == []
+
+
+def packed(files):
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return raw.getvalue()
+
+
+def test_what_syft_passes_over_in_an_archive_is_named(tmp_path):
+    good = packed({"META-INF/MANIFEST.MF": "x", "deep/broken.jar": b"PK no", "web/tool.whl": b"PK"})
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "app.zip").write_bytes(packed({"good.jar": good, "broken.jar": b"PK\3\4 cut", "more.tar.gz": b"x", "disk.iso": b"x", "read.me": b"x"}))
+    (tree / "fat.war").write_bytes(packed({"WEB-INF/lib/a.jar": good[:-30]}))
+    (tree / "alone.jar").write_bytes(b"cut")      # Syft names this one by itself.
+    (tree / "disk.iso").write_bytes(b"x")
+    for target in (str(tree), f"dir:{tree}"):
+        found = unopened(tmp_path, ["/app.zip", "/fat.war", "/alone.jar", "/disk.iso"], target=target)
+        assert sorted(found) == ["app.zip", "app.zip!broken.jar", "app.zip!disk.iso", "app.zip!good.jar!deep/broken.jar", "app.zip!good.jar!web/tool.whl", "app.zip!more.tar.gz",
+                                 "disk.iso", "fat.war!WEB-INF/lib/a.jar"]
 
 
 def test_an_archive_that_is_accounted_for_is_not_named(tmp_path):

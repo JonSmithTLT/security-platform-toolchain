@@ -2305,6 +2305,65 @@ def test_the_command_turns_core_dumps_off_for_its_target(tmp_path, hard, expecte
     assert printed.startswith(expected + " ") and "disable_coredump=0" in printed
 
 
+@pytest.mark.parametrize("full", ["job-report.json", "manifest.json", "early", None])
+def test_a_job_that_cannot_keep_its_report_never_says_that_it_ended_well(tmp_path, monkeypatch, full):
+    latest, lines, real, seen = tmp_path / "heartbeat.json", tmp_path / "lines", qa_tools.write_json_atomic, []
+
+    def write(path, payload):
+        if Path(path).name == full:
+            raise OSError(28, "No space left on device")
+        real(path, payload)
+        if Path(path) == latest:
+            seen.append(json.loads(latest.read_text())["status"])
+
+    monkeypatch.setattr(qa_tools, "write_json_atomic", write)
+    if full == "manifest.json":
+        monkeypatch.setattr(qa_tools, "emit_manifest", lambda folder, _: write(folder / full, {}))
+
+    def job():
+        with qa_tools.Ending() as ending:
+            beats = qa_tools.HeartbeatWriter(lines, {}, latest=latest, ending=ending)
+            beats.emit(state="running", exec_count=1)
+            beats.emit(state="completed", exec_count=2)
+            held = json.loads(latest.read_text())
+            assert held["data"]["state"] == "running" and len(lines.read_text().splitlines()) == 1
+            if full == "early":
+                raise OSError(28, "No space left on device")
+            ending.save(tmp_path, {"status": "ok"}, "job")
+
+    if full:
+        with pytest.raises(OSError, match="No space"):
+            job()
+    else:
+        job()
+    beat, told = json.loads(latest.read_text()), [json.loads(line)["status"] for line in lines.read_text().splitlines()]
+    if full:
+        assert beat["status"] == "error" and beat["error"]["code"] == "REPORT_NOT_WRITTEN" and told[-1] == "error"
+        assert not (tmp_path / "job-report.json").exists() and not (tmp_path / "manifest.json").exists()
+    else:
+        assert beat["status"] == told[-1] == "ok" and beat["data"]["exec_count"] == 2
+        assert (tmp_path / "job-report.json").exists() and (tmp_path / "manifest.json").exists()
+    assert full != "job-report.json" or "ok" not in seen
+
+
+def test_a_last_heartbeat_that_does_not_fit_leaves_none_that_says_ok(tmp_path, monkeypatch):
+    latest, real, calls = tmp_path / "heartbeat.json", qa_tools.write_json_atomic, []
+
+    def write(path, payload):
+        calls.append(Path(path).name)
+        # There is room for an error only once the older file is gone.
+        if calls.count("heartbeat.json") > 1 and latest.exists():
+            raise OSError(28, "No space left on device")
+        real(path, payload)
+
+    monkeypatch.setattr(qa_tools, "write_json_atomic", write)
+    with pytest.raises(ValueError, match="later"), qa_tools.Ending() as ending:
+        beats = qa_tools.HeartbeatWriter(None, {}, latest=latest, ending=ending)
+        beats.emit(state="completed")
+        raise ValueError("later")
+    assert json.loads(latest.read_text())["error"]["code"] == "REPORT_NOT_WRITTEN"
+
+
 def test_the_last_heartbeat_is_written_after_a_failure(tmp_path, monkeypatch):
     log, latest, real, full = io.StringIO(), tmp_path / "heartbeat.json", qa_tools.write_json_atomic, []
 

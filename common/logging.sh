@@ -77,7 +77,8 @@ log_watch_start() {
         set +eu +o pipefail
         started=${SECONDS} next=10 me=${BASHPID}
         # Its parent, and not kill -0: whoever reads this output to the end may not have collected the script yet.
-        while sleep 1 && grep -q "^PPid:[[:space:]]*${script}\$" "/proc/${me}/status"; do
+        # The sleep must not hold the output open: it outlives log_watch_stop by up to a second.
+        while sleep 1 > /dev/null 2>&1 && grep -q "^PPid:[[:space:]]*${script}\$" "/proc/${me}/status"; do
             passed=$(( SECONDS - started ))
             if [[ -n "${SPT_STEPS:-}" ]]; then
                 log_step_note "$("${step}" 2> /dev/null)"
@@ -93,7 +94,8 @@ log_watch_start() {
 
 log_watch_stop() {
     [[ -n "${_SPT_WATCH}" ]] || return 0
-    kill "${_SPT_WATCH}" 2> /dev/null || true
+    # Not SIGTERM: a loop that has only just started can still have the traps of this script, and would miss it.
+    kill -KILL "${_SPT_WATCH}" 2> /dev/null || true
     wait "${_SPT_WATCH}" 2> /dev/null || true
     _SPT_WATCH=""
 }

@@ -8,6 +8,7 @@ docs/tasks/frontend-images.md says what the images promise, and has the plain do
 
 import json
 import os
+import platform
 import re
 import socket
 import subprocess
@@ -27,6 +28,8 @@ REGISTRY = "registry.internal/security-platform"
 NODE, BROWSER = (os.environ.get(f"SPT_FRONTEND_{kind}_IMAGE") or f"{REGISTRY}/spt-frontend-{name}:latest" for kind, name in (("NODE", "node-toolchain"), ("BROWSER", "browser")))
 # Docker gives a container 64 MB, and a browser keeps large pictures there.
 MEMORY = "1g"
+# A range of versions in package.json, and no tag, file or address.
+RANGE = re.compile(r"\s*|[\^~<>=v\s]*(\d|[xX*](?![a-zA-Z]))[^:/]*")
 CONFIGS = [f"playwright.config.{end}" for end in ("ts", "mts", "cts", "js", "mjs", "cjs")]
 
 # Playwright ends well if each test was skipped. It gives the number of tests only to a reporter.
@@ -101,22 +104,128 @@ def install(folder, package):
         return command, []
     record, other = listed(read(installed / ".package-lock.json")) or {}, []
     for place, about in (listed(lock) or {}).items():
-        if "node_modules/" not in place or about.get("optional"):
+        if "node_modules/" not in place:
             continue
         if about.get("link"):
             if not (folder / place).exists():
                 other.append((place, about.get("resolved"), None))
             continue
         # npm keeps no record of what is in the folder of a workspace, and other programs keep none at all.
-        now = (record.get(place) or read(folder / place / "package.json")).get("version")
-        if now != about.get("version"):
-            other.append((place, about.get("version"), now))
+        has = record.get(place) or read(folder / place / "package.json")
+        now, wanted = has.get("version"), about.get("version")
+        if now is None and about.get("optional"):
+            continue
+        # Another copy from Git or an archive often has the same version.
+        if now == wanted and str(about.get("resolved")).startswith(("git", "file:")) and has.get("resolved"):
+            now, wanted = has["resolved"], about["resolved"]
+        if now == wanted and has.get("integrity") and about.get("integrity") and has["integrity"].partition("-")[0] == about["integrity"].partition("-")[0]:
+            now, wanted = (f"{now} ({one['integrity'][:16]}...)" if has["integrity"] != about["integrity"] else now for one in (has, about))
+        if now != wanted:
+            other.append((place, wanted, now))
     return (command, other) if other else None
+
+
+def is_range(wanted):
+    """Does package.json ask for versions, and not for a tag, a file or an address?"""
+    wanted = str(wanted)
+    return bool(RANGE.fullmatch(wanted.rpartition("@")[2] if wanted.startswith("npm:") else wanted))
+
+
+def upwards(place, name):
+    """Where the package at `place` looks for `name`: in its own node_modules, and then further up."""
+    while place:
+        yield f"{place}/node_modules/{name}"
+        place = place.rpartition("/node_modules/")[0]
+    yield f"node_modules/{name}"
+
+
+def found_from(folder, place, name):
+    return next((here for here in upwards(place, name) if (folder / here).exists()), None)
+
+
+def runs_here(place, about):
+    """Is an optional package made for the system of the image? Not every lockfile says it, so the name counts too."""
+    machine = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
+    for kind, ours in (("os", "linux"), ("cpu", machine), ("libc", "glibc")):
+        named = about.get(kind) or []
+        named = [named] if isinstance(named, str) else named
+        if f"!{ours}" in named or any(not one.startswith("!") for one in named) and not {ours, "any"} & set(named):
+            return False
+    return not re.search("musl|wasm32", place)
+
+
+def asks(package, *kinds):
+    """(name, what is asked for) in these parts of a package.json."""
+    return [pair for kind in kinds if isinstance(package.get(kind), dict) for pair in package[kind].items()]
+
+
+def workspaces(folder, package):
+    """The folders of the workspaces that package.json names, as places."""
+    named = package.get("workspaces")
+    named = named.get("packages") if isinstance(named, dict) else named
+    found = set()
+    for pattern in named if isinstance(named, list) else []:
+        # Path.glob refuses an absolute or an empty pattern, and such a one is no workspace.
+        if isinstance(pattern, str) and (plain := pattern.removeprefix("./").strip("/")) and not plain.startswith("!"):
+            found |= {one.parent.relative_to(folder).as_posix() for one in folder.glob(f"{plain}/package.json") if "node_modules" not in one.parts}
+    return sorted(found)
+
+
+def not_compared(folder, package):
+    """The packages of which SPT can't say whether they are the right ones, as (place, why). Nothing if the lockfile is not in npm's form: that is said as a whole."""
+    file, lock = lockfile(folder)
+    places, every = listed(lock), ("dependencies", "devDependencies", "optionalDependencies")
+    if file and places is None:
+        return []
+    places, record, unsure = places or {}, listed(read(folder / "node_modules/.package-lock.json")) or {}, {}
+
+    def asked(place, pairs, known):
+        """What a package.json asks for, where no lockfile says what is right."""
+        for name, wanted in pairs:
+            here = found_from(folder, place, name)
+            by = f" by {place}" if place else ""
+            if here is None:
+                unsure.setdefault(f"{place}/node_modules/{name}".lstrip("/"), f"{name} {wanted}, which is asked for{by}, is not installed")
+            elif name in known:
+                unsure.setdefault(here, f"{name} {wanted} is asked for{by}, and {file} has {known[name]}")
+            elif place and lock:
+                unsure.setdefault(here, f"{name} {wanted} is asked for{by}, and {file} doesn't say so")
+            elif not is_range(wanted) and not (folder / here).is_symlink():
+                unsure.setdefault(here, f"{name} comes from {wanted}, and no lockfile says which copy is right")
+            elif place and str(wanted).strip() not in ("", "*") and not (folder / here).is_symlink():
+                unsure.setdefault(here, f"{name} {wanted} is asked for{by}, and no lockfile says which version is right")
+
+    # npm compares what the package.json of the project asks for, but for an optional package it says nothing.
+    for place in ("", *workspaces(folder, package)):
+        now, known = package if not place else read(folder / place / "package.json"), places.get(place, {})
+        kinds = every if place or not lock else every[2:]
+        was = dict(asks(known, *every))
+        pairs = [(name, wanted) for name, wanted in asks(now, *kinds) if not lock or was.get(name) != wanted]
+        if not place and not lock:
+            # Those that npm names as missing are in a gap of their own.
+            pairs = [(name, wanted) for name, wanted in pairs if name not in packages(package) or found_from(folder, "", name)]
+        asked(place, pairs, was)
+    for place, about in places.items():
+        if "node_modules/" not in place or about.get("link"):
+            continue
+        name, here = place.rpartition("node_modules/")[2], (folder / place).exists()
+        if here and place not in record and str(about.get("resolved")).startswith(("git", "file:")):
+            unsure.setdefault(place, f"{name} comes from {about['resolved']}, and npm's own record of the install is gone")
+    # An optional package may be missing because it is for another system. So may what only such a package needs.
+    for place, about in places.items():
+        if place and not about.get("link") and not (folder / place).exists():
+            continue
+        for name, _ in asks(about, *every):
+            wanted = next((one for one in upwards(place, name) if one in places), None)
+            needs = places.get(wanted, {})
+            if needs.get("optional") and not (folder / wanted).exists() and runs_here(wanted, needs):
+                unsure.setdefault(wanted, f"{name} {needs.get('version')} is optional and not installed, though it is made for this system")
+    return sorted(unsure.items())
 
 
 def asked_for(folder, package):
     """What package.json asks for and node_modules lacks, in the form of `install`, or None if npm can't say it.
-    npm decides what fits a range. It knows a tag, a file or a Git address only by its own record, which a copied folder has no more, so those are left out."""
+    npm decides what fits a range. It knows a tag, a file or a Git address only by its own record, which a copied folder has no more: `not_compared` names those."""
     done = subprocess.run(container(folder, NODE, ["npm", "ls", "--json", "--depth=0", "--include=dev"], "--network", "none"), capture_output=True, text=True)
     started(done.returncode, done.stderr)
     other = []
@@ -124,8 +233,7 @@ def asked_for(folder, package):
         found = json.loads(done.stdout)["dependencies"]
         for name, wanted in sorted(packages(package).items()):
             about = found.get(name, {})
-            spec = str(wanted).rpartition("@")[2] if str(wanted).startswith("npm:") else str(wanted)
-            if about.get("missing") or about.get("invalid") and re.fullmatch(r"[\^~<>=v\s]*(\d|[xX*](?![a-zA-Z]))[^:/]*", spec):
+            if about.get("missing") or about.get("invalid") and is_range(wanted):
                 other.append((f"node_modules/{name}", wanted, about.get("version")))
     except (ValueError, KeyError, AttributeError):
         print(done.stderr, file=sys.stderr)
@@ -272,6 +380,9 @@ def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked:
     if needed and step("Installing the packages of the project", folder, NODE, needed[0], "--network", "none"):
         raise Problem("INSTALL_FAILED", "The packages could not be installed. The lines above say why." +
                       (f" If {file} doesn't fit package.json, {by_hand} changes it." if "ci" in needed[0] else ""))
+    if unsure := not_compared(folder, package):
+        lacks(answer.gap("PACKAGES_NOT_COMPARED", f"SPT can't say whether node_modules has the right packages: {unsure[0][1]}{f', and {len(unsure) - 1} more' if len(unsure) > 1 else ''}. "
+                         f"The result is about what is installed. To be sure, remove node_modules and run {by_hand}.", count=len(unsure), at=[place for place, _ in unsure]))
     installed(package)
     built = False
     if not address:

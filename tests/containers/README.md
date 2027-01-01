@@ -19,6 +19,7 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `qualify_research_chain.py` | One program goes through build, crash, Ghidra, search and source |
 | `qualify_results_site.py` | [A web site](../../examples/results-site/README.md) shows the bugs, the export and the search of one program with planted bugs, and shows them right |
 | `qualify_mcp_servers.py` | The always-running search servers: each tool, several clients, a restart |
+| `archives_inside.py` | Parts of the checks of the scans in `.github/ci`: archives that a scan can't read, inside one that it opens |
 | `check_ghidra_login.py` | The hidden password of a Ghidra Server, and that a program of the same user cannot read it without Docker |
 | `qualify_menu.py` | [The menu](../../docs/tasks/menu.md) repairs a stopped server, old entries, a wrong token, a taken port and a missing or refused Ghidra login, each with one key. A repair that fails or is stopped leaves what worked |
 | `check_newest_revision.py` | A program opens without its revision, before and after somebody saves a newer one |

@@ -379,7 +379,8 @@ def _run_job(args: argparse.Namespace) -> int:
     findings: list[dict[str, Any]] = []
     log_path = logs_dir / f"{tool_name}.log"
     latest_file = artifacts_dir / qa_tools.HEARTBEAT_NAME
-    heartbeat = qa_tools.HeartbeatWriter(None, {"job_id": args.job_id, "tool": tool_name}, latest=latest_file)
+    ending = qa_tools.Ending()
+    heartbeat = qa_tools.HeartbeatWriter(None, {"job_id": args.job_id, "tool": tool_name}, latest=latest_file, ending=ending)
     heartbeat.emit(state="starting", elapsed_seconds=0.0)
     progress = (qa_tools.campaign_progress() if args.command == "fuzz" else
                 qa_tools.replay_progress() if args.command == "replay" else qa_tools.Progress())
@@ -451,6 +452,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         max_allocation_mb=args.max_allocation_mb,
                         progress=progress,
                         latest_file=latest_file,
+                        ending=ending,
                         replay_lines=_replay_lines,
                         cores=args.cores,
                         stop_at_crash=args.stop_at_crash,
@@ -640,7 +642,7 @@ def _run_job(args: argparse.Namespace) -> int:
         if late:
             counts = {name: report["campaign"][name] for name in ("engine", "exec_count", "crash_count", "hang_count", "planned_seconds")
                       if name in report["campaign"]}
-            heartbeat = qa_tools.HeartbeatWriter(args.heartbeat_file, {**heartbeat.base, **counts}, latest=latest_file)
+            heartbeat = qa_tools.HeartbeatWriter(args.heartbeat_file, {**heartbeat.base, **counts}, latest=latest_file, ending=ending)
         if "campaign" not in report or late:
             heartbeat.emit(
                 state="error" if failed else "cancelled" if report.get("cancelled") else "completed",
@@ -650,9 +652,9 @@ def _run_job(args: argparse.Namespace) -> int:
         report["duration_seconds"] = int(time.monotonic() - started)
         tool_result["status"] = report["status"]
         tool_result["stage"] = report["stage"]
-        qa_tools.write_json(results_dir / "tool-result.json", tool_result)
-        qa_tools.write_json(artifacts_dir / "job-report.json", job_answers.of(report))
-        qa_tools.emit_manifest(artifacts_dir, args.job_id)
+        with ending:
+            qa_tools.write_json(results_dir / "tool-result.json", tool_result)
+            ending.save(artifacts_dir, job_answers.of(report), args.job_id)
         if report.get("campaign", {}).get("engine") == "afl" and args.state_dir is not None:
             _share_inputs(args.state_dir / "afl-state", cancel_event)
     finally:

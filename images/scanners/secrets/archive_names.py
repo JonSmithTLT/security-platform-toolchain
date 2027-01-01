@@ -42,7 +42,7 @@ import not_scanned  # noqa: E402 - Python -I does not look beside this file
 NAME = re.compile(r"\.(7z|br|bz2|gz|lz4|rar|s2|sz|tar|xz|zip|zst|zz|(?:lz|mz)$)", re.IGNORECASE)
 ENDING = re.compile(rf"(?:{NAME.pattern})$", re.IGNORECASE)
 # Archives that gitleaks does not open, because it does not know the ending.
-UNOPENED = re.compile(r"\.(tgz|taz|tbz2?|txz|tlz|tzst|cpio|jar|war|ear|hpi|jpi|whl|egg|pyz|pex|gem|crate|nupkg|conda|apk|aar|vsix|xpi)$", re.IGNORECASE)
+UNOPENED = re.compile(r"\.(tgz|taz|tbz2?|txz|tlz|tzst|cpio|jar|war|ear|hpi|jpi|whl|egg|pyz|pex|gem|crate|nupkg|conda|apk|aar|vsix|xpi|iso|img|dmg|cab|msi|deb|rpm|squashfs|sqsh|snap|appimage|arj|lha|lzh)$", re.IGNORECASE)
 MAGIC = (
     (b"PK\3\4", "zip"), (b"PK\5\6", "zip"), (b"\x1f\x8b", "gz"), (b"BZh", "bz2"), (b"\xfd7zXZ\0", "xz"),
     (b"\x28\xb5\x2f\xfd", "zst"), (b"\x04\x22\x4d\x18", "lz4"), (b"LZIP", "lz"), (b"7z\xbc\xaf\x27\x1c", "7z"),

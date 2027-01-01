@@ -216,6 +216,7 @@ lines as you ask for with `limit`, or fewer if the answer would get larger than 
 | `FILES_LEFT_OUT` | Uncommitted files that are too large or too many |
 | `FILES_NOT_COMPARED`, `CALLERS_NOT_COMPLETE`, `CALLERS_NOT_LOOKED_FOR` | In `list_changes`: files whose functions were not compared, and callers that were not all found |
 | `REPOSITORY_NOT_READABLE` | Folders that cannot be searched, in the list of repositories |
+| `PROJECTS_MAY_BE_AWAY` | The list of repositories is empty. The folder may be away, or its drive came after the server started |
 
 The [command line](source-search.md#read-a-page) gives the same form without a server.
 

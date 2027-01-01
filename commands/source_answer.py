@@ -166,5 +166,8 @@ def listed(reply):
     skipped = reply["skipped"]
     gaps = [answer.gap("REPOSITORY_NOT_READABLE", "These folders cannot be searched. skipped says why.", count=len(skipped),
                        at=[row["folder"] for row in skipped])] if skipped else []
+    if not reply["repositories"]:
+        gaps.append(answer.gap("PROJECTS_MAY_BE_AWAY", "No repository is here. If there should be some, their folder can be away, or its drive came after this server started, "
+                                                       "which then sees an empty folder. Tell the person to check the folder, and then to run spt, which restarts the servers."))
     return answer.found(REPOSITORIES, {"repositories": reply["repositories"], "skipped": skipped}, gaps=gaps,
                         anything=bool(reply["repositories"]))

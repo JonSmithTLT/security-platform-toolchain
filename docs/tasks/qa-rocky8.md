@@ -259,7 +259,7 @@ Other codes are of one option or file, such as `BAD_MAX_RUNS`. Their `message` s
 
 A site or a script that watches a job reads `heartbeat.json` in the output folder. Every `fuzz`, `replay`, `triage-log`, `fixtures` and protocol job writes it. It always holds the last state in the [form of every SPT answer](answers.md), and is replaced in one step, so a reader never sees half of it.
 
-While the job runs, `status` is `running`. After that it is `ok`, or `error` with the reason. The job still writes its reports then: they are complete when the container has ended. If the disk is full then, the last heartbeat can say `ok` although there is no report, so check the exit code too. The gaps are only in `job-report.json`. These fields are in `data`:
+While the job runs, `status` is `running`. After that it is `ok`, or `error` with the reason. It says how the job ended only once `job-report.json` is in its place, and `saving` is true until then. If a report does not fit on a full disk, there is none, and the heartbeat ends with `REPORT_NOT_WRITTEN`. The gaps are only in `job-report.json`. These fields are in `data`:
 
 | Field | What it says |
 | --- | --- |
@@ -275,7 +275,7 @@ While the job runs, `status` is `running`. After that it is `ok`, or `error` wit
 | `corpus_waiting`, `rounds_done`, `timeout_count`, `stability_percent` | More from AFL++: the inputs that wait for their first turn, the full rounds, the runs that took too long, and the stability |
 | `test_case_count`, `failure_count`, `cases_per_second`, `changing`, `target_deaths` | The columns of a protocol campaign. `changing` is a list |
 | `problem_count`, `problems` | The different problems of a protocol campaign so far, and the last 10 of them: the `check` that failed, the `message` and the `field` that was changed, how many `times`, and whether it is `known` from an earlier job of the campaign. The last heartbeat has only the count |
-| `saving` | True in a protocol campaign once its fuzzer has ended and the job saves the results |
+| `saving` | True once the work is done and the job saves the results |
 | `findings_done`, `replay_reproduced`, `replay_flaky`, `replay_changed`, `replay_not_reproduced`, `replay_not_replayable`, `replay_not_run` | How far a `replay` of `qa-protocol` is, and how many findings had each result. `replay_not_run` are those that it did not try, for example because its time was up |
 | `passed_over`, `resumes_at` | Only at the start of a protocol campaign that goes on: how far it is on the way to its next case. This took 50 seconds after 3.4 million cases, and it counts towards `--timeout` |
 | `cores`, `workers` | How many processes `fuzz` has, and a list of them. Each has `name`, `job`, `state` (`starting`, `running` or `ended`) and, once known, its own `execs_per_second`, `crash_count`, `corpus_count`, `seconds_since_new_input` and `cpu_percent` (100 is one core) |

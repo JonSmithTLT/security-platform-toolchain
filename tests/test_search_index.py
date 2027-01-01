@@ -1043,6 +1043,20 @@ def test_the_indexing_process_ends_when_its_server_is_already_gone(tmp_path):
     search_jobs.watch(tmp_path / "index.sqlite", tmp_path / "exports", 0.1, parent=2 ** 30)
 
 
+@pytest.mark.parametrize(("has_program", "lost"), [(True, ["exports"]), (False, [])])
+def test_an_empty_folder_of_exports_counts_as_away_if_the_index_has_programs(tmp_path, monkeypatch, has_program, lost):
+    """A drive that is not mounted leaves an empty folder."""
+    index, exports = tmp_path / "index.sqlite", tmp_path / "exports"
+    exports.mkdir()
+    if has_program:
+        search_index.add(index, export(tmp_path / "e", [function("run", "00100000", "  step();")]))
+    parents = iter([1, 2])
+    monkeypatch.setattr(search_jobs, "time", types.SimpleNamespace(**{**vars(time), "sleep": lambda _: None}))
+    monkeypatch.setattr(search_jobs.os, "getppid", lambda: next(parents, 2))
+    search_jobs.watch(index, exports, 0, parent=1)
+    assert json.loads((tmp_path / "missing").read_text()) == lost
+
+
 def test_the_short_answer_for_agents_names_what_it_leaves_out(tmp_path):
     index = tmp_path / "index.sqlite"
     calls = [{"call_site": f"0010000{n}", "is_external": False, "is_thunk": False, "name": "step", "target": "00200000"} for n in range(3)]

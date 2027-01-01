@@ -376,7 +376,7 @@ def test_a_file_that_is_not_read_counts_only_if_it_can_matter(clean, tmp_path):
     commit({"config.h.in": b"#define other 1\n"})
     assert ask("lever") == ask("8000") == ("empty",)
     status = call(service, "collection_status", {})
-    assert gaps(status) == {"COLLECTION_IN_DOUBT": (1, ["valve"])} and status["data"]["collections"][0]["missing"]["closed_count"] == 0
+    assert gaps(status) == {"COLLECTION_IN_DOUBT": (1, ["valve"]), "EXPORTS_MAY_BE_AWAY": (None, None)} and status["data"]["collections"][0]["missing"]["closed_count"] == 0
 
 
 def test_the_text_of_any_file_counts_or_the_file_is_in_doubt():

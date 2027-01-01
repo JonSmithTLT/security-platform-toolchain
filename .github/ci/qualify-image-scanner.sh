@@ -223,6 +223,13 @@ rm "$work/unopened/lib/cut.jar"
 printf 'lib/*.whl\nlib/*.tar.gz\n' > "$work/unopened/.spt-scan-exclude"
 run unopened-left-out 0 "$work/unopened" '[.gaps[].code] == ["LEFT_OUT"]'
 
+# What lies in an archive is named too. Syft says nothing of it.
+mkdir "$work/inside"
+python3 -I tests/containers/archives_inside.py "$work/inside"
+run inside 30 "$work/inside" '[.gaps[] | [.code, .count]] == [["PACKAGES_NOT_READ", 1], ["NOT_OPENED", 4]]'
+diff <(printf '%s\n' 'NOT_OPENED disk.iso' 'NOT_OPENED tools.zip' 'NOT_OPENED tools.zip!disk.iso' 'NOT_OPENED tools.zip!tool.whl' 'PACKAGES_NOT_READ tools.zip!lib/bad.jar') \
+    <(jq -r '"\(.code) \(.path)"' "$work/out/inside/results/image-scanner/not-scanned.jsonl" | LC_ALL=C sort) || fail "inside: the list of what was not read is wrong"
+
 # A folder that nobody can open does not stop the scan, and does not make it clean.
 for case in clean findings; do
     cp -R "${!case}" "$work/locked-$case"

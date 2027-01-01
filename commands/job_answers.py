@@ -136,10 +136,10 @@ def beat(fields: dict[str, Any]) -> dict[str, Any]:
     """A heartbeat of a job. `state` says how it ended, or that it goes on, and the other fields are its numbers."""
     state = fields["state"]
     data = {key: value for key, value in fields.items() if key not in ("finished", "error_code", "message")}
-    if state in RUNNING_STATES:
-        return answer.running(PROGRESS, data, *_step(fields))
     if data.get("planned_seconds", 0) < 0:  # a job that was refused for this time limit
         del data["planned_seconds"]
+    if state in RUNNING_STATES:
+        return answer.running(PROGRESS, data, *_step(fields))
     data["progress"] = None
     if state in GOOD_ENDS:
         return answer.found(PROGRESS, data)

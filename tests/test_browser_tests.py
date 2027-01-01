@@ -150,11 +150,8 @@ def test_what_package_json_asks_for_is_compared_too(tmp_path, capsys, monkeypatc
 @pytest.mark.parametrize(("asks", "about"), [
     ("^8", {"version": "8.0.0"}),
     ("^8", {"version": "8.0.0", "extraneous": True}),
-    ("npm:vite@latest", {"version": "8.0.0", "invalid": "x"}),
-    # npm compares these with its own record of the install, and that is gone after a copy of the folder.
-    ("github:some/vite#main", {"version": "8.0.0", "invalid": '"github:some/vite#main" from the root project'}),
-    ("file:vite.tgz", {"version": "8.0.0", "invalid": '"file:vite.tgz" from the root project'}),
-    ("latest", {"version": "8.0.0", "invalid": '"latest" from the root project'}),
+    ("", {"version": "8.0.0"}),
+    (">=7 <9 || 9.x", {"version": "8.0.0"}),
 ])
 def test_a_healthy_project_has_no_gap(tmp_path, capsys, monkeypatch, asks, about):
     project(tmp_path, {"devDependencies": {"vite": asks}}, None, {})
@@ -162,6 +159,91 @@ def test_a_healthy_project_has_no_gap(tmp_path, capsys, monkeypatch, asks, about
     tree = {"vite": about, "react": {"required": "*", "missing": True}, "fsevents": {}}
     _, answer, _ = answered(capsys, monkeypatch, tmp_path, tree=tree)
     assert (answer["status"], answer["gaps"]) == ("ok", [])
+
+
+def tree(folder, files):
+    """A project from the texts of its files, each given as an object."""
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(json.dumps(text))
+
+
+@pytest.mark.parametrize("asks", ["npm:vite@latest", "github:some/vite#main", "file:vite.tgz", "https://pages.example.test/vite.tgz", "latest"])
+def test_a_package_of_which_no_file_says_the_right_copy_is_named(tmp_path, capsys, monkeypatch, asks):
+    """npm compares these with its own record of the install. That is gone after a copy of the folder, and it never says whether the copy is the newest."""
+    project(tmp_path, {"devDependencies": {"vite": asks}}, None, {})
+    _, answer, _ = answered(capsys, monkeypatch, tmp_path, tree={"vite": {"version": "8.0.0", "invalid": f'"{asks}" from the root project'}})
+    [gap] = answer["gaps"]
+    assert (answer["status"], gap["code"], gap["at"]) == ("partial", "PACKAGES_NOT_COMPARED", ["node_modules/vite"])
+    assert f"vite comes from {asks}" in gap["message"] and "remove node_modules" in gap["message"]
+
+
+GIT = "git+ssh://git@pages.example.test/some/a.git#"
+
+
+@pytest.mark.parametrize(("lock", "now", "differs"), [
+    ({"resolved": GIT + "1111"}, {"resolved": GIT + "1111"}, []),
+    ({"resolved": GIT + "2222"}, {"resolved": GIT + "1111"}, [("node_modules/a", GIT + "2222", GIT + "1111")]),
+    ({"resolved": "file:a.tgz", "integrity": "sha512-new"}, {"resolved": "file:a.tgz", "integrity": "sha512-old"}, [("node_modules/a", "file:a.tgz (sha512-new...)", "file:a.tgz (sha512-old...)")]),
+    # The same package from a mirror, which names another sum.
+    ({"resolved": "https://a.example.test/a", "integrity": "sha512-x"}, {"resolved": "https://b.example.test/a", "integrity": "sha1-y"}, []),
+    ({"optional": True, "version": "2.0.0"}, {}, [("node_modules/a", "2.0.0", "1.0.0")]),
+])
+def test_another_copy_of_the_same_version_is_noticed(tmp_path, lock, now, differs):
+    tree(tmp_path, {"package-lock.json": {"packages": {"node_modules/a": {"version": "1.0.0", **lock}}}, "node_modules/a/package.json": {"version": "1.0.0"},
+                    "node_modules/.package-lock.json": {"packages": {"node_modules/a": {"version": "1.0.0", **now}}}})
+    found = browser_tests.install(tmp_path, {"dependencies": {"a": "x"}})
+    assert (found[1] if found else []) == differs
+
+
+def sure(tmp_path, package, lock, *installed, record=None, **files):
+    """What `not_compared` names. `installed` are the places that are there."""
+    tree(tmp_path, {"package.json": package, **{f"{place}/package.json": {"version": "1.0.0"} for place in installed}, **files})
+    if lock is not None:
+        tree(tmp_path, {"package-lock.json": {"packages": lock}, "node_modules/.package-lock.json": {"packages": lock if record is None else record}})
+    return dict(browser_tests.not_compared(tmp_path, package))
+
+
+def test_a_package_from_git_without_the_record_of_npm_is_named(tmp_path):
+    package, lock = {"dependencies": {"a": "x/a"}}, {"": {"dependencies": {"a": "x/a"}}, "node_modules/a": {"version": "1.0.0", "resolved": GIT + "1"}}
+    assert not sure(tmp_path, package, lock, "node_modules/a")
+    assert f"a comes from {GIT}1" in sure(tmp_path, package, lock, "node_modules/a", record={})["node_modules/a"]
+
+
+@pytest.mark.parametrize(("about", "is_named"), [
+    ({}, True), ({"os": ["linux"]}, True), ({"os": ["!win32"]}, True), ({"libc": ["glibc"]}, True), ({"cpu": "any"}, True),
+    ({"os": ["darwin"]}, False), ({"os": ["!linux"]}, False), ({"cpu": ["none"]}, False), ({"libc": ["musl"]}, False),
+])
+def test_an_optional_package_that_is_missing_is_named_only_if_it_is_for_this_system(tmp_path, about, is_named):
+    optional = {"version": "1.0.0", "optional": True}
+    lock = {"": {"dependencies": {"a": "1"}}, "node_modules/a": {"version": "1.0.0", "optionalDependencies": {"fast": "1"}},
+            # What only a missing package needs is missing as well, and says nothing.
+            "node_modules/fast": {**optional, **about, "dependencies": {"inner": "1"}}, "node_modules/inner": optional}
+    assert list(sure(tmp_path, {"dependencies": {"a": "1"}}, lock, "node_modules/a")) == (["node_modules/fast"] if is_named else [])
+
+
+def test_an_optional_package_that_the_lockfile_lacks_is_named(tmp_path):
+    package = {"optionalDependencies": {"fast": "^2"}}
+    assert "fast ^2" in sure(tmp_path, package, {"": {}, "node_modules/a": {"version": "1"}}, "node_modules/a")["node_modules/fast"]
+    assert "package-lock.json has ^1" in sure(tmp_path, package, {"": {"optionalDependencies": {"fast": "^1"}}}, "node_modules/fast")["node_modules/fast"]
+
+
+@pytest.mark.parametrize("named", [["packages/*"], {"packages": ["./packages/a/"]}])
+def test_what_a_workspace_asks_for_beyond_the_lockfile_is_named(tmp_path, named):
+    package = {"workspaces": named}
+    lock = {"": package, "packages/a": {"version": "1.0.0", "dependencies": {"x": "^1"}}, "node_modules/a": {"link": True, "resolved": "packages/a"}, "node_modules/x": {"version": "1.0.0"}}
+
+    def asks(**wanted):
+        return sure(tmp_path, package, lock, "node_modules/x", **{"packages/a/package.json": {"dependencies": wanted}})
+    assert not asks(x="^1")
+    assert asks(x="^2") == {"node_modules/x": "x ^2 is asked for by packages/a, and package-lock.json has ^1"}
+    assert list(asks(x="^1", y="*")) == ["packages/a/node_modules/y"]
+    (tmp_path / "package-lock.json").unlink()
+    assert "no lockfile says which version" in sure(tmp_path, package, None)["node_modules/x"]
+
+
+def test_patterns_of_workspaces_that_npm_never_takes_do_not_stop_it(tmp_path):
+    assert sure(tmp_path, {"workspaces": ["", "/", "!x", 3, None]}, {}) == {} == sure(tmp_path, {"workspaces": 7}, {})
 
 
 @pytest.mark.parametrize(("lock", "installed", "differs"), [

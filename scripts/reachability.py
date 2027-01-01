@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -120,11 +121,7 @@ def symbolizer():
 
 
 def _which(name):
-    for folder in os.environ.get("PATH", "").split(os.pathsep):
-        candidate = Path(folder) / name
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return ""
+    return shutil.which(name) or ""   # It passes over folders that the user may not enter.
 
 
 def run_recipe(recipe, input_path, work, env, timeout, log_path, recipe_cwd):

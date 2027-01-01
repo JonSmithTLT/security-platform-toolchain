@@ -877,6 +877,64 @@ def replay_progress() -> Progress:
 HEARTBEAT_NAME = "heartbeat.json"  # in the output folder of a job. The Ghidra export has one too
 
 
+class Ending:
+    """Keeps back how a job ended until its report is in place, because the report decides that. Until then the heartbeat says that
+    the results are being saved. A job that can't write its report ends its heartbeat with an error."""
+
+    def __init__(self) -> None:
+        self.writer: HeartbeatWriter | None = None
+        self.fields: dict[str, Any] = {}
+        self.report: Path | None = None
+        self.saved = False
+
+    def keep(self, writer: HeartbeatWriter, fields: dict[str, Any]) -> None:
+        self.writer, self.fields = writer, fields
+
+    def __enter__(self) -> Ending:
+        return self
+
+    def __exit__(self, kind: Any, exc: BaseException | None, trace: Any) -> None:
+        if exc is None or self.saved:
+            return
+        # A list of files that is missing must not leave a report that says that all is well.
+        for path in (self.report, self.report.with_name("manifest.json")) if self.report is not None else ():
+            with contextlib.suppress(OSError):
+                path.unlink()
+        if self.writer is None:
+            return
+        failed = {**self.fields, "state": "error", "error_code": job_answers.NOT_WRITTEN, "message": f"{type(exc).__name__}: {exc}"[:300]}
+        self._tell(failed)
+        if self.writer.latest_failed and self.writer.latest is not None:
+            # What is left there can say that the job ended well. Without it there is also room for the new one.
+            with contextlib.suppress(OSError):
+                self.writer.latest.unlink()
+            self._tell(failed, lines=False)
+
+    def save(self, artifacts_dir: Path, answer: dict[str, Any], job_id: str) -> None:
+        """Write the report, then the last heartbeat, and then the list of files, which has the checksums of both."""
+        path = artifacts_dir / "job-report.json"
+        if os.path.lexists(path):
+            raise FileExistsError(f"{path} is there already")
+        write_json_atomic(path, answer)
+        self.report = path
+        if self.writer is not None:
+            self._tell(self.fields)
+        emit_manifest(artifacts_dir, job_id)
+        self.saved = True
+
+    def _tell(self, fields: dict[str, Any], *, lines: bool = True) -> None:
+        writer = self.writer
+        assert writer is not None
+        writer.ending = writer.log_stream = None  # The log is closed by now.
+        if not lines:
+            writer.path = None
+        progress, writer.progress = writer.progress, None  # The person has seen it.
+        try:
+            writer.emit(**fields)
+        finally:
+            writer.progress = progress
+
+
 class HeartbeatWriter:
     """Best-effort JSONL heartbeat: a failed write is logged once and disables
     further heartbeats instead of aborting the supervised campaign.
@@ -887,9 +945,10 @@ class HeartbeatWriter:
 
     def __init__(
         self, path: Path | None, base: dict[str, Any], log_stream: Any = None, progress: Progress | None = None,
-        latest: Path | None = None,
+        latest: Path | None = None, ending: Ending | None = None,
     ) -> None:
         self.path = path
+        self.ending = ending
         self.latest = latest
         self.base = dict(base)
         self.log_stream = log_stream
@@ -935,6 +994,11 @@ class HeartbeatWriter:
             if self.progress.live and state == self.written_state == "running" and now - self.written_at < self.interval and not fields.get("saving"):
                 return
             self.written_at, self.written_state = now, state
+        held = self.ending is not None and fields.get("state") not in job_answers.RUNNING_STATES
+        if held:
+            assert self.ending is not None
+            self.ending.keep(self, fields)
+            fields = {**fields, "state": "running", "saving": True}
         payload = job_answers.beat({"timestamp": utc_now(), **self.base, "interval_seconds": self.interval or 5, **fields})
         # A job can have asked for its lines in a file of the same name. That file stays as it was asked for.
         if self.latest is not None and (self.path is None or os.path.realpath(self.path) != os.path.realpath(self.latest)):
@@ -949,7 +1013,7 @@ class HeartbeatWriter:
             if news and self.log_stream is not None:
                 with contextlib.suppress(OSError):  # the log can be on the same disk
                     print(news, file=self.log_stream, flush=True)
-        if self.path is None or self.error:
+        if self.path is None or self.error or held:  # Its last line says how the job ended, and comes then.
             return
         try:
             append_heartbeat(self.path, payload)
@@ -2158,6 +2222,7 @@ def run_fuzz_native(
     max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
     progress: Progress | None = None,
     latest_file: Path | None = None,
+    ending: Ending | None = None,
     replay_lines: Callable[[Path, Sequence[str]], list[str]] | None = None,
     cores: str = "1",
     stop_at_crash: bool = False,
@@ -2173,7 +2238,8 @@ def run_fuzz_native(
     library_dir and package belong to a target from a checked fuzz package: where its shared libraries are, and what
     the package's manifest says about the build.
     A target with AddressSanitizer that asks for more than max_allocation_mb at once ends there, which is a crash.
-    progress, if given, tells the person who waits what happens. latest_file always holds the last heartbeat.
+    progress, if given, tells the person who waits what happens. latest_file always holds the last heartbeat, and ending
+    keeps the last one back.
     replay_lines, if given, gets the target and its arguments, and says in the summary how to replay the crashes.
     cores is "half", "all" or a number: the campaign runs one engine process on each. See fuzz_cores.plan.
     options are the engine_options.EngineOptions: what the person tells the engine beyond that.
@@ -2258,7 +2324,7 @@ def run_fuzz_native(
         heartbeat_file,
         {"job_id": job_id, "tool": "fuzzing", "engine": spec.name, "planned_seconds": timeout_seconds,
          **({"planned_runs": max_runs} if max_runs is not None else {})},
-        log_stream, progress, latest_file,
+        log_stream, progress, latest_file, ending,
     )
 
     def emit_hb(

@@ -175,21 +175,22 @@ def test_a_question_decides_and_not_the_health(servers):
 # Putting things back
 
 @pytest.mark.parametrize("here, seen, told", [("one", "", True), ("one", "one", False), (None, "", False), ("one", None, False)])
-def test_an_exports_folder_that_the_server_does_not_see_is_no_success(servers, tmp_path, monkeypatch, here, seen, told):
+@pytest.mark.parametrize(("name", "what", "inside"), [("spt-search", "EXPORTS", "/exports"), ("spt-source", "PROJECTS", "/in/there")])
+def test_a_folder_that_the_server_does_not_see_is_no_success(servers, name, what, inside, tmp_path, monkeypatch, here, seen, told):
     """A drive that was mounted on the folder after the server started. An empty folder of yours, or no answer of Docker, is no fault."""
-    exports = tmp_path / "exports"
-    exports.mkdir()
+    folder = tmp_path / "folder"
+    folder.mkdir()
     if here:
-        (exports / here).mkdir()
-    (servers[0] / ".env").write_text(f"SPT_EXPORTS='{exports}'\n")
+        (folder / here).mkdir()
+    (servers[0] / ".env").write_text(f"SPT_{what}='{folder}'\nSPT_PROJECTS_TARGET='/in/there'\n")
     asked = []
     monkeypatch.setattr(check_up.first_run, "output", lambda *command: asked.append(command) or seen)
     monkeypatch.setattr(check_up.first_run, "image_id", lambda name: None)
     monkeypatch.setattr(check_up, "folders_away", lambda home: {})
-    monkeypatch.setattr(check_up.status, "settings", lambda home: ("t", {"spt-search": 8803}))
-    monkeypatch.setattr(check_up.status, "look", lambda home: {"spt-search": {"state": "ready", "details": {}, "problem": None}})
-    monkeypatch.setattr(check_up, "containers", lambda home: {"spt-search": ("running", None, "number")})
-    monkeypatch.setattr(check_up, "question", lambda home, name: None)
+    monkeypatch.setattr(check_up.status, "settings", lambda home: ("t", {name: 8803}))
+    monkeypatch.setattr(check_up.status, "look", lambda home: {name: {"state": "ready", "details": {}, "problem": None}})
+    monkeypatch.setattr(check_up, "containers", lambda home: {name: ("running", None, "number")})
+    monkeypatch.setattr(check_up, "question", lambda home, _: None)
     monkeypatch.setattr(check_up, "client_lines", lambda *_: [])
     restarted = []
     monkeypatch.setattr(check_up, "restarted", restarted.append)
@@ -197,7 +198,7 @@ def test_an_exports_folder_that_the_server_does_not_see_is_no_success(servers, t
     assert (line.role, line.code) == (("bad", "FOLDER_NOT_SEEN") if told else ("good", None))
     if told:
         check_up.repairs(line)[0].run()
-        assert restarted == [servers[0]] and asked == [("docker", "exec", "number", "ls", "-A", "/exports")]
+        assert restarted == [servers[0]] and asked == [("docker", "exec", "number", "ls", "-A", inside)]
 
 
 @pytest.mark.parametrize("order", [(True, False), (False, True)])

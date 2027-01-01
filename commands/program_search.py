@@ -67,6 +67,9 @@ def lacks(known, collections):
 
     add("FOLDER_MISSING", "These folders are missing, empty or not readable. The index keeps what it had from there, which can be old.",
         known.get("missing_folders"))
+    if known.get("no_exports"):
+        gaps.append(answer.gap("EXPORTS_MAY_BE_AWAY", "The folder for exports is empty. If there should be some, the folder can be away, or its drive came after this server "
+                                                      "started, which then sees an empty folder. Tell the person to check the folder, and then to run spt, which restarts the servers."))
     if known.get("doubted"):
         gaps.append(answer.gap("INDEX_BEING_CHECKED", "The machine stopped suddenly or the index seems damaged, so it is checked now. Until that ends, an answer can "
                                                       "be wrong or lack something. Ask again in a while."))

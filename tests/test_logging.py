@@ -43,6 +43,16 @@ def test_a_quick_tool_gets_no_lines():
     assert (run.returncode, run.stdout, run.stderr) == (0, "done\n", "")
 
 
+def test_a_tool_that_ends_at_once_never_leaves_the_script_waiting():
+    # The scanners trap signals. A loop that is stopped while it starts must end all the same, and hold no output open.
+    run = subprocess.run(_script("trap 'exit 143' HUP INT TERM\nfor _ in {1..1500}; do log_watch_start step; log_watch_stop; done; echo done"),
+                         capture_output=True, text=True, timeout=60)
+    assert (run.returncode, run.stdout, run.stderr) == (0, "done\n", "")
+    started = time.monotonic()
+    subprocess.run(_script("log_watch_start step; sleep 0.1; log_watch_stop"), capture_output=True, timeout=20)
+    assert time.monotonic() - started < 0.8
+
+
 # A tool that ignores Ctrl+C, in a pipe, as in the scanners.
 STOPPABLE = """#!/usr/bin/env bash
 set -euo pipefail

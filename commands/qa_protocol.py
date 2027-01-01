@@ -1553,6 +1553,7 @@ class _JobHeartbeat:
              **({"planned_cases": args.max_cases} if getattr(args, "max_cases", 0) else {})},
             progress=qa_tools.campaign_progress() if args.command == "run" else qa_tools.Progress(),
         )
+        self.ending = self.writer.ending = qa_tools.Ending()
         self.started = time.monotonic()
         self.resumed = False
         self.final_sent = False
@@ -1710,10 +1711,12 @@ def _report_after_an_error(
 def _run_campaign(args: argparse.Namespace) -> int:
     hb = _JobHeartbeat(args)
     try:
-        return _run_campaign_body(args, hb)
+        with hb.ending:
+            return _run_campaign_body(args, hb)
     except BaseException as exc:
         # An error outside the job's own handling, such as a non-empty ARTIFACTS_DIR, still ends the
-        # heartbeat with an error line.
+        # heartbeat with an error line. If the job had its last line already, `ending` has told the error.
+        hb.writer.ending = None
         hb.final("error", error_code=str(getattr(exc, "code", "") or ""),
                  message=f"{type(exc).__name__}: {exc}"[:300])
         raise
@@ -2372,10 +2375,12 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
       tool_result["status"] = report["status"]
       tool_result["stage"] = report["stage"]
       qa_tools.write_json(results_dir / "tool-result.json", tool_result)
-      qa_tools.write_json(artifacts_dir / "job-report.json", job_answers.of(report))
-      qa_tools.emit_manifest(artifacts_dir, args.job_id)
+      hb.ending.save(artifacts_dir, job_answers.of(report), args.job_id)
       if state is not None and state_ended and report["status"] == "success":
-          state.reported()
+          try:
+              state.reported()
+          except (qa_tools.QAToolError, OSError) as exc:
+              qa_tools.say(f"The state folder does not know that these findings were reported ({exc}). The next job reports them again.")
     finally:
         hb.writer.progress.close()
         if state is not None:

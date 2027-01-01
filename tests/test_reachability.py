@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -927,3 +928,18 @@ def test_an_output_folder_that_cannot_be_made_is_an_answer(tmp_path, capsys):
     (tmp_path / "file").write_text("x")
     assert rc.main(["--cases", str(tmp_path / "file"), "--run", "cat {input}", "--output", str(tmp_path / "file"), "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "OUTPUT"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may enter every folder")
+def test_a_folder_in_path_that_the_user_may_not_enter_is_passed_over(monkeypatch, tmp_path):
+    closed, tools = tmp_path / "closed", tmp_path / "tools"
+    for folder in (closed, tools):
+        folder.mkdir()
+        (folder / "a-tool").write_text("#!/bin/sh\n")
+        (folder / "a-tool").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{closed}{os.pathsep}{tools}")
+    closed.chmod(0)
+    try:
+        assert rc._which("a-tool") == str(tools / "a-tool") and rc._which("another") == ""
+    finally:
+        closed.chmod(0o755)

@@ -19,11 +19,17 @@ COPIES has the copies that gitleaks read in place of files, and their names, see
 SPT_EXCLUDES in the environment is the user's list of what to leave out, and SPT_EXCLUDES_FOR is gitleaks, syft or osv. Each scanner has its own way for that, see `patterns`.
 """
 
+import contextlib
 import functools
 import json
+import lzma
 import os
 import re
+import shutil
 import sys
+import tempfile
+import zipfile
+import zlib
 from pathlib import Path
 
 MESSAGES = {
@@ -44,7 +50,10 @@ PLACES_SIZE = 10_000  # The gaps go through a command line, which has a limit.
 NOT_PACKAGES = re.compile(r"^[^:]*(binary|executable|elf)[^:]*-cataloger: |archive not cataloged|no package identified", re.IGNORECASE)
 
 # Files that can hold packages and that Syft does not open, or a .zip only to look for .jar files.
-UNOPENED = re.compile(r"\.(tar(\.(gz|bz2?|xz|zst|lz4?|lzma|z|br))?|tgz|taz|tbz2?|txz|tlz|tzst|zip|7z|cpio|whl|egg|pyz|pex|gem|crate|nupkg|conda|apk|aar|vsix|xpi)$", re.IGNORECASE)
+UNOPENED = re.compile(r"\.(tar(\.(gz|bz2?|xz|zst|lz4?|lzma|z|br))?|tgz|taz|tbz2?|txz|tlz|tzst|zip|7z|cpio|whl|egg|pyz|pex|gem|crate|nupkg|conda|apk|aar|vsix|xpi|iso|img|dmg|cab|msi|squashfs|sqsh|snap|appimage|arj|lha|lzh)$", re.IGNORECASE)
+# What Syft opens wherever it is. A .zip it opens only if it lies in the folder itself.
+JAVA = re.compile(r"\.(jar|war|ear|par|sar|nar|jpi|hpi|kar|lpkg)$", re.IGNORECASE)
+MOST_INSIDE = 8  # archives in archives
 
 
 @functools.lru_cache
@@ -336,6 +345,40 @@ def unopened(files, packages, target, rows):
     for path in found:
         if UNOPENED.search(path) and path not in known:
             yield row("NOT_OPENED", path, "Syft only looks for .jar files in it" if path.lower().endswith(".zip") else "Syft does not open this kind of file")
+        # The files of an image are not here to look at.
+        if path not in known and (JAVA.search(path) or path.lower().endswith(".zip")):
+            whole = target.removeprefix("dir:").removeprefix("file:")
+            with contextlib.suppress(OSError), open(whole if os.path.isfile(whole) else os.path.join(whole, path), "rb") as handle:
+                yield from inside(handle, path)
+
+
+def inside(handle, path, depth=1):
+    """What Syft passes over without a word in an archive that it opens: archives of other kinds, and Java packages that are damaged."""
+    try:
+        archive = zipfile.ZipFile(handle)
+        items = archive.infolist()
+    except (OSError, ValueError, NotImplementedError, zipfile.BadZipFile):
+        if depth > 1:  # Syft names one that is in no archive.
+            yield row("PACKAGES_NOT_READ", path, "It is damaged")
+        return
+    for item in items:
+        place = f"{path}!{item.filename}"
+        if item.is_dir():
+            continue
+        if not JAVA.search(item.filename):
+            if UNOPENED.search(item.filename):
+                yield row("NOT_OPENED", place, "Syft does not open this kind of file in an archive")
+        elif item.flag_bits & 1:
+            yield row("PACKAGES_NOT_READ", place, "It has a password")
+        elif depth == MOST_INSIDE or item.file_size > shutil.disk_usage(tempfile.gettempdir()).free // 2:
+            yield row("NOT_OPENED", place, "too deep or too large to see what it holds")
+        else:
+            try:
+                with archive.open(item) as stream, tempfile.SpooledTemporaryFile(1 << 26) as copy:
+                    shutil.copyfileobj(stream, copy, 1 << 20)
+                    yield from inside(copy, place, depth + 1)
+            except (OSError, EOFError, ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile, zlib.error, lzma.LZMAError):
+                yield row("PACKAGES_NOT_READ", place, "It is damaged")
 
 
 def osv(log, target):
