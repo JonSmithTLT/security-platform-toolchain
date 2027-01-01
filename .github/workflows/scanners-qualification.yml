@@ -29,6 +29,7 @@ on:
       - schemas/**
       - scripts/check_docs.py
       - tests/containers/archives_inside.py
+      - tests/containers/mixed_image.py
       - tests/containers/export_sample.py
       - tests/containers/qualify_answers.py
       - tests/containers/source_sample.py

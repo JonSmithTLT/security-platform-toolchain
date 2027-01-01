@@ -10,8 +10,10 @@ from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.path.insert(0, str(Path(__file__).parents[1] / "images" / "scanners"))
 import not_scanned  # noqa: E402
+from tests.containers import mixed_image  # noqa: E402
 
 
 @pytest.mark.parametrize("written, name", [
@@ -22,6 +24,20 @@ import not_scanned  # noqa: E402
 ])
 def test_names_in_the_log_of_gitleaks_are_read_as_go_writes_them(written, name):
     assert not_scanned.quoted(written) == name
+
+
+def test_an_image_with_plain_and_compressed_layers_is_read_by_its_other_form(tmp_path):
+    files, place = mixed_image.image(), tmp_path / "i.tar"
+    place.write_bytes(mixed_image.packed(files))
+    assert not_scanned.image(f"docker-archive:{place}") == f"oci-archive:{place}"
+    for other in (str(place), "registry.example/one:1", f"docker-archive:{tmp_path}/none.tar"):
+        assert not_scanned.image(other) == other
+    # All of one kind, without the other form, and damaged: as the person said it.
+    layers = json.loads(files["manifest.json"])
+    layers[0]["Layers"].pop()
+    for changed in ({**files, "manifest.json": json.dumps(layers).encode()}, {name: data for name, data in files.items() if name != "index.json"}, {**files, "manifest.json": b"[1]"}):
+        place.write_bytes(mixed_image.packed(changed))
+        assert not_scanned.image(f"docker-archive:{place}") == f"docker-archive:{place}"
 
 
 def test_the_gaps_fit_a_command_line(tmp_path):

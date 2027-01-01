@@ -184,6 +184,12 @@ docker save --output "$saved/target/image.tar" "$saved_image"
 run saved-image-good-jar 10 "$saved/target" '.gaps == []' IMAGE_SCAN_TARGET=docker-archive:/workspace/image.tar
 run saved-image-all-layers 10 "$saved/target" 'any(.gaps[]; .code == "PACKAGES_NOT_READ")' \
     IMAGE_SCAN_TARGET=docker-archive:/workspace/image.tar GRYPE_SEARCH_SCOPE=all-layers
+# Docker 29 compresses only the layers that were built on the machine.
+mkdir "$saved/mixed"
+python3 -I tests/containers/mixed_image.py "$saved/mixed/image.tar"
+run mixed-layers 10 "$saved/mixed" '.gaps == [] and .results.target == "docker-archive:/workspace/image.tar"' IMAGE_SCAN_TARGET=docker-archive:/workspace/image.tar
+jq -e '[.matches[].artifact | "\(.name) \(.version)"] | unique == ["requests 2.31.0", "urllib3 1.26.0"]' "$work/out/mixed-layers/results/image-scanner/raw/grype.json" > /dev/null \
+    || fail "mixed-layers: the matches are not those of both layers"
 head -c 2048 "$saved/target/image.tar" > "$saved/cut.tar"
 mv "$saved/cut.tar" "$saved/target/image.tar"
 run cut-image 20 "$saved/target" '(.reason | test("^grype failed")) and (has("finding_count") | not)' \

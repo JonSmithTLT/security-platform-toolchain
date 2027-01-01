@@ -65,6 +65,23 @@ def test_answer_schemas_are_valid_and_named_after_their_form():
         assert f"`{form}`" in page or form.startswith("spt.ghidra-"), f"{form} is not in docs/tasks/answers.md"
 
 
+# Forms that SPT writes for itself, or into files that have a description of their own. No answer has them.
+INTERNAL = {
+    "spt.capture-diagnostic/1", "spt.capture-progress/1", "spt.components/1", "spt.file-inventory/1", "spt.fuzz-package/1", "spt.ghidra-reader/1", "spt.grype-db/1",
+    "spt.reader-checkpoint/1", "spt.reader-compatibility/1", "spt.search-text/1", "spt.selection/1", "spt.tool-result/2", "spt.version-holds/1", "spt.version-pins/1", "spt.wheel-profile/1",
+    "spt.server-health/1"}   # of SPT 1, which status.py still recognizes
+
+
+def test_every_form_that_the_code_writes_is_published():
+    """Or a program could not know what an answer holds. The page and the file go together, as the test above says."""
+    written = set()
+    for path in subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], check=True, capture_output=True, text=True).stdout.split("\0"):
+        if path and not path.startswith(("docs/", "schemas/", "tests/", ".github/ci/test_")) and (ROOT / path).is_file():
+            written |= set(re.findall(r"""["'](spt\.[a-z][a-z-]*/[1-9][0-9]*)["']""", (ROOT / path).read_text(encoding="utf-8", errors="ignore")))
+    published = {re.sub(r"\.([1-9][0-9]*)\.json$", r"/\1", path.name) for path in (SCHEMAS / "answers").iterdir()}
+    assert written - published - INTERNAL == set() and INTERNAL <= written and not INTERNAL & published
+
+
 @pytest.mark.parametrize("status", ["success", "failure", "error"])
 def test_report_preserves_job_and_status(tmp_path, status):
     output = tmp_path / "report.json"

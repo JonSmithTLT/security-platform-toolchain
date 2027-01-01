@@ -326,6 +326,9 @@ def web(place):
     _, then, after = place.killed(app, "Testing in the browsers", "web")
     need((then, after) == ("running", "killed"), f"a killed web run is {then}, then {after}")
     live(place, app)
+    for image, option in (("node-toolchain", ()), ("browser", ()), ("node-toolchain", ("--packages",))):   # What the two images say of themselves has the form that SPT promises.
+        said = subprocess.run(["docker", "run", "--rm", "--network", "none", f"registry.internal/security-platform/spt-frontend-{image}:latest", "spt-frontend-version", *option], capture_output=True, text=True, check=True)
+        answers.check(json.loads(said.stdout))
 
 
 # It opens the page, and waits for what somebody changes in it meanwhile.

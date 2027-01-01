@@ -153,6 +153,8 @@ the seven keys. The tests check the real answers against them.
 | `spt.snapshot/1` | `common/spt_export.py`, for the [draft export](../contributing/evidence-export.md) |
 | `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |
 | `spt.ghidra-replacement/1` | `spt replace-ghidra --json` |
+| `spt.browser-tests/1` | `spt browser-tests --json` |
+| `spt.frontend-version/1`, `spt.frontend-packages/1` | `spt-frontend-version` in the two frontend images, without an option and with `--packages` |
 | `spt.reachability/2` | `spt reachability --json` |
 | `spt.finding/1` | `finding_report.py answer`, and `get` and `put` of the finding store. `build` prints only the record itself, which the other commands read |
 | `spt.finding-store/1` | `finding_store.py init` |

@@ -12,6 +12,7 @@ Each command adds lines to ROWS, a file of JSON lines with `code`, `path`, `why`
     not_scanned.py patterns                                    print the list as this scanner wants it
     not_scanned.py lockfiles TARGET REPORT LOG                 take what the list names out of OSV Scanner's result
     not_scanned.py compared TARGET REPORT                      print how many packages OSV Scanner compared, without those
+    not_scanned.py image TARGET                                print the target as Syft and Grype can read it
     not_scanned.py report ROWS FILE                            write each once to FILE. Print the gaps as one JSON list
 
 KNOWN has names that are looked at in another way, or are named already: each `COMMIT`, a tab, the path and a NUL.
@@ -448,6 +449,24 @@ def within(path, target):
     return path.lstrip("/").removeprefix(target.strip("/") + "/")
 
 
+def image(target):
+    """An image that `docker save` wrote, in the form that Syft and Grype can read. Docker 29 saves the layers of a loaded image as they were, and compresses those
+    that were built on the machine. The two tools take all layers for the same kind, by the first one, and stop at the others. Such a file also has the form of OCI, which says
+    the kind of each layer."""
+    place = target.removeprefix("docker-archive:")
+    if place == target:
+        return target
+    try:
+        with tarfile.open(place) as saved:
+            names = set(saved.getnames())
+            if not {"manifest.json", "index.json", "oci-layout"} <= names:
+                return target
+            kinds = {saved.extractfile(layer).read(2) == b"\x1f\x8b" for one in json.load(saved.extractfile("manifest.json")) for layer in one["Layers"]}
+    except (*UNREADABLE, KeyError, TypeError, AttributeError):
+        return target   # The tool says what is wrong with it.
+    return f"oci-archive:{place}" if len(kinds) > 1 else target
+
+
 def report(place, file):
     rows, lines = {}, [json.loads(line) for line in Path(place).read_text(encoding="utf-8").splitlines()]
     named = {item["path"] for item in lines if item["code"] == ASKED}
@@ -485,6 +504,8 @@ def main(command, *given):
         lockfiles(*given)
     elif command == "compared":
         print(compared(*given))
+    elif command == "image":
+        print(image(*given))
     elif command == "paths":
         add(given[1], paths(given[0], *given[2:]))
     elif command == "gitleaks":

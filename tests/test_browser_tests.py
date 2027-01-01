@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import answers
 import pytest
 
 from scripts import browser_tests, menu
@@ -97,7 +98,7 @@ def without_docker(monkeypatch, folder, *options, code=0, tree=None, tests=(2, 0
 
 def answered(capsys, monkeypatch, folder, code=0, **more):
     ended, ran = without_docker(monkeypatch, folder, "--json", code=code, **more)
-    return ended, json.loads(capsys.readouterr().out), ran
+    return ended, answers.check(json.loads(capsys.readouterr().out)), ran
 
 
 OLD = {"devDependencies": {"vite": "^8"}}, {"vite": "8.1.0", "rolldown": "1.1.0"}, {"vite": "8.0.0"}
@@ -109,7 +110,7 @@ def test_a_program_hears_that_other_packages_were_tested(tmp_path, capsys, monke
     project(tmp_path, *OLD)
     was, _ = without_docker(monkeypatch, tmp_path, "--json", code=code)
     said = capsys.readouterr()
-    answer = json.loads(said.out)
+    answer = answers.check(json.loads(said.out))
     assert (was, answer["status"]) == (ended, status)
     [gap] = answer["gaps"]
     assert (gap["code"], gap["count"], gap["at"]) == ("OTHER_PACKAGES", 2, ["node_modules/vite", "node_modules/rolldown"])
@@ -352,7 +353,7 @@ def test_what_cannot_be_compared_is_said(tmp_path, capsys, monkeypatch, lock, tr
         (tmp_path / "package-lock.json").write_text(json.dumps(lock))
     was, _ = without_docker(monkeypatch, tmp_path, "--json", tree=tree)
     said = capsys.readouterr()
-    answer = json.loads(said.out)
+    answer = answers.check(json.loads(said.out))
     [gap] = answer["gaps"]
     assert (was, answer["status"], gap["code"]) == (0, "partial", "PACKAGES_NOT_COMPARED")
     assert says in gap["message"] and gap["message"] in said.err

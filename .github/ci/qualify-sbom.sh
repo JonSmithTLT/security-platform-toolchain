@@ -106,6 +106,12 @@ diff <(printf '%s\n' 'NOT_OPENED disk.iso' 'NOT_OPENED tools.zip' 'NOT_OPENED to
     <(jq -r '"\(.code) \(.path)"' "$work/out/inside/results/sbom/not-scanned.jsonl" | LC_ALL=C sort) || fail "inside: the list of what was not read is wrong"
 # Syft opens a single archive as if it were a folder.
 run inside-alone 30 '[.gaps[] | [.code, .count]] == [["PACKAGES_NOT_READ", 1], ["NOT_OPENED", 2]]' -v "$inside:/mnt:ro" -e TARGET_REPO=/mnt/tools.zip
+# Docker 29 compresses only the layers that were built on the machine.
+mkdir "$work/mixed"
+python3 -I tests/containers/mixed_image.py "$work/mixed/image.tar"
+run mixed-layers 0 '.gaps == []' -v "$work/mixed:/mnt:ro" -e TARGET_REPO=docker-archive:/mnt/image.tar
+jq -e '[.components[] | select(.type == "library") | "\(.name) \(.version)"] | sort == ["requests 2.31.0", "urllib3 1.26.0"]' "$work/out/mixed-layers/sbom/sbom.cyclonedx.json" > /dev/null \
+    || fail "mixed-layers: the list does not have both packages"
 run empty 20 '.reason | test("target folder is empty")' -e TARGET_REPO=/mnt
 # Offline, an image name cannot be read. The job must say so and leave no list.
 run no-such-target 20 '.reason | test("^syft failed")' -e TARGET_REPO=registry.invalid/none:1

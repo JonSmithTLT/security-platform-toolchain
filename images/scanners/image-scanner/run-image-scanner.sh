@@ -268,9 +268,10 @@ grype_step() {
 }
 
 log_step "Read and compare the packages"
+SCANNED_TARGET=$(unread image "${IMAGE_SCAN_TARGET}")
 set +e
 log_watch_start grype_step
-grype "${IMAGE_SCAN_TARGET}" \
+grype "${SCANNED_TARGET}" \
     -v \
     -o json \
     "${EXCLUDE_ARGS[@]}" \
@@ -345,7 +346,7 @@ unread_packages() (
     # All files, to see which archives it did not open.
     export SYFT_CHECK_FOR_APP_UPDATE=false SYFT_FILE_METADATA_SELECTION=all SYFT_FILE_METADATA_DIGESTS=""
     mkdir "${SYFT_WORK}" && printf '{}\n' > "${SYFT_WORK}/config.yaml" || exit 1
-    syft "${IMAGE_SCAN_TARGET}" --config "${SYFT_WORK}/config.yaml" --output "syft-json=${SYFT_WORK}/files.json" "${EXCLUDE_ARGS[@]}" \
+    syft "${SCANNED_TARGET}" --config "${SYFT_WORK}/config.yaml" --output "syft-json=${SYFT_WORK}/files.json" "${EXCLUDE_ARGS[@]}" \
         > "${SYFT_WORK}/log" 2>&1 || exit 1
     unread syft "${SYFT_WORK}/log" "${SYFT_WORK}/files.json" "${FOLDER}" "${NOT_SCANNED_ROWS}" || exit 1
     unread unopened "${SYFT_WORK}/files.json" "${SYFT_WORK}/files.json" "${FOLDER}" "${NOT_SCANNED_ROWS}"
