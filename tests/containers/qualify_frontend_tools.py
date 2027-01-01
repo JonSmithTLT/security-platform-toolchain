@@ -482,9 +482,9 @@ def packages_that_package_json_asks_for(case):
         file = folder / "package.json"
         file.write_text(json.dumps({**json.loads(file.read_text()), "devDependencies": names}))
 
-    def lacks(folder, code, *says):
+    def lacks(folder, code, count, *says):
         reading, said = spt(case, folder)
-        need(reading.status == "partial" and reading.lacks == {code: 1 if code == "OTHER_PACKAGES" else None}, f"{folder.name}: {reading}")
+        need(reading.status == "partial" and reading.lacks == {code: count}, f"{folder.name}: {reading}")
         need(all(text in said for text in says), f"{folder.name}: the reason is not on standard error:\n{said[-2000:]}")
 
     clsx, lock = version_in_lock("clsx"), "package-lock.json"
@@ -492,22 +492,23 @@ def packages_that_package_json_asks_for(case):
     folder = installed(case, "no-lockfile", {"devDependencies": {"clsx": clsx}})
     (folder / lock).unlink()
     asks(folder, clsx="^99.0.0")
-    lacks(folder, "OTHER_PACKAGES", f"clsx {clsx} instead of ^99.0.0", "Remove node_modules")
-    asks(folder, clsx=clsx, zustand="*")
-    lacks(folder, "OTHER_PACKAGES", "zustand * is missing")
+    lacks(folder, "OTHER_PACKAGES", 1, f"clsx {clsx} instead of ^99.0.0", "Remove node_modules")
+    # npm says less about each package if several are missing.
+    asks(folder, clsx=clsx, zustand="*", zod="*")
+    lacks(folder, "OTHER_PACKAGES", 2, "zod * is missing, and 1 more")
     shutil.rmtree(folder / "node_modules")
     need(spt(case, folder)[0].status == "ok", "without a lockfile, after what the message says")
     # The lockfile and node_modules agree.
     folder = installed(case, "lockfile-lacks-one", {"devDependencies": {"clsx": clsx}})
     asks(folder, clsx=clsx, zustand="*")
-    lacks(folder, "OTHER_PACKAGES", "zustand * is missing", "npm install --ignore-scripts")
+    lacks(folder, "OTHER_PACKAGES", 1, "zustand * is missing", "npm install --ignore-scripts")
     case.good("node", "npm install --ignore-scripts", folder)
     need(spt(case, folder)[0].status == "ok", "with a lockfile, after what the message says")
     # As npm 6 wrote it.
     (folder / lock).write_text(json.dumps({"name": "old", "lockfileVersion": 1, "requires": True, "dependencies": {
         name: {"version": version_in_lock(name), "resolved": LOCK[f"node_modules/{name}"]["resolved"], "integrity": LOCK[f"node_modules/{name}"]["integrity"], "dev": True}
         for name in ("clsx", "zustand")}}))
-    lacks(folder, "PACKAGES_NOT_COMPARED", "npm 6", "npm install --ignore-scripts")
+    lacks(folder, "PACKAGES_NOT_COMPARED", None, "npm 6", "npm install --ignore-scripts")
     case.good("node", "npm install --ignore-scripts", folder)
     need(spt(case, folder)[0].status == "ok", "with the old lockfile, after what the message says")
 
@@ -521,7 +522,7 @@ def a_healthy_project_has_no_gap(case):
     case.good("node", "cd packed && npm pack --silent && mv packed-1.0.0.tgz ..", folder)
     file = folder / "package.json"
     package = {**json.loads(file.read_text()), "workspaces": ["packages/*"], "optionalDependencies": {"fsevents": "*"},
-               "devDependencies": {"lib": "file:lib", "packed": "file:packed-1.0.0.tgz", "other": "npm:clsx@*", "zustand": "latest", "vite": "^8.0.0"}}
+               "devDependencies": {"lib": "file:lib", "packed": "file:packed-1.0.0.tgz", "other": "npm:clsx@*", "zustand": "latest", "vite": "^8.0.0", "alias": "npm:clsx@^2.0.0"}}
     file.write_text(json.dumps(package))
     case.good("node", "npm install --ignore-scripts", folder)
     reading, said = spt(case, folder)
@@ -540,6 +541,9 @@ def a_healthy_project_has_no_gap(case):
 def a_run_without_a_test(case):
     folder = case.project("skipped")
     need(spt(case, folder, "--", "--reporter", "dot")[0].status == "ok", "with another reporter")
+    (folder / "own.config.mjs").write_text((folder / "playwright.config.mjs").read_text())
+    case.build(folder)
+    need(spt(case, folder, "--", "--config", "own.config.mjs")[0].lacks == {"TESTS_NOT_COUNTED": None}, "with other settings")
     need(spt(case, folder, "--", "--list")[0].lacks == {"NO_TEST_RAN": None}, "a list of the tests is called a pass")
     for number, file in enumerate(sorted((folder / "e2e").iterdir())):
         file.write_text(file.read_text().replace('test("page"', 'test.skip("page"'))

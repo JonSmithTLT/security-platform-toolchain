@@ -51,8 +51,8 @@ class Problem(Exception):
 
 
 def packages(package):
-    """The names that package.json asks for. A person may have written anything there."""
-    return {name for kind in ("dependencies", "devDependencies") if isinstance(package.get(kind), dict) for name in package[kind]}
+    """The names that package.json asks for, with their ranges. A person may have written anything there."""
+    return {name: wanted for kind in ("devDependencies", "dependencies") if isinstance(package.get(kind), dict) for name, wanted in package[kind].items()}
 
 
 def is_project(folder):
@@ -62,7 +62,7 @@ def is_project(folder):
     except Problem:
         return False
     named = packages(package)
-    return any((folder / name).is_file() for name in ("index.html", *CONFIGS)) or not named.isdisjoint(("@playwright/test", "playwright", "vite"))
+    return any((folder / name).is_file() for name in ("index.html", *CONFIGS)) or not named.keys().isdisjoint(("@playwright/test", "playwright", "vite"))
 
 
 def read(path):
@@ -75,43 +75,58 @@ def read(path):
     return found if isinstance(found, dict) else {}
 
 
-def comparable(lock):
-    """npm 6 and older wrote another form, which says nothing about places."""
-    return isinstance(lock.get("packages"), dict)
+def lockfile(folder):
+    """The name of the lockfile, and what it has. npm takes the first of its own two."""
+    for name in ("npm-shrinkwrap.json", "package-lock.json"):
+        if found := read(folder / name):
+            return name, found
+    return next(((name, {}) for name in ("pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb") if (folder / name).is_file()), (None, {}))
+
+
+def listed(lock):
+    """The packages of a lockfile of npm by their places. npm 6 and older wrote another form, without places, which gives None."""
+    found = lock.get("packages")
+    return {name: about for name, about in found.items() if isinstance(about, dict)} if isinstance(found, dict) else None
 
 
 def install(folder, package):
     """What brings the packages of the project into node_modules, as (command, what it replaces), or None.
-    What is replaced is (place, version in package-lock.json, installed version) for each package that differs."""
+    What is replaced is (place, version in the lockfile, installed version) for each package that differs."""
     if not packages(package) and not package.get("workspaces"):
         return None
-    lock, installed = read(folder / "package-lock.json"), folder / "node_modules"
+    lock, installed = lockfile(folder)[1], folder / "node_modules"
     command = ["npm", "ci" if lock else "install", "--ignore-scripts"]
     # Vite and Vitest leave a folder with a dot there, also without an install.
     if not installed.is_dir() or not any(not one.name.startswith(".") for one in installed.iterdir()):
         return command, []
-    if not lock:
-        return None
-    have = read(installed / ".package-lock.json").get("packages", {})
-    wanted = {name: about.get("version") for name, about in (lock["packages"] if comparable(lock) else {}).items()
-              if name.startswith("node_modules/") and not about.get("optional") and not about.get("link")}
-    other = [(name, version, now) for name, version in wanted.items() if (now := have.get(name, {}).get("version")) != version]
+    record, other = listed(read(installed / ".package-lock.json")) or {}, []
+    for place, about in (listed(lock) or {}).items():
+        if "node_modules/" not in place or about.get("optional"):
+            continue
+        if about.get("link"):
+            if not (folder / place).exists():
+                other.append((place, about.get("resolved"), None))
+            continue
+        # npm keeps no record of what is in the folder of a workspace, and other programs keep none at all.
+        now = (record.get(place) or read(folder / place / "package.json")).get("version")
+        if now != about.get("version"):
+            other.append((place, about.get("version"), now))
     return (command, other) if other else None
 
 
 def asked_for(folder, package):
     """What package.json asks for and node_modules lacks, in the form of `install`, or None if npm can't say it.
     npm decides what fits a range. It knows a tag, a file or a Git address only by its own record, which a copied folder has no more, so those are left out."""
-    done = subprocess.run(container(folder, NODE, ["npm", "ls", "--json", "--depth=0"], "--network", "none"), capture_output=True, text=True)
+    done = subprocess.run(container(folder, NODE, ["npm", "ls", "--json", "--depth=0", "--include=dev"], "--network", "none"), capture_output=True, text=True)
     started(done.returncode, done.stderr)
+    other = []
     try:
-        found = json.loads(done.stdout)["dependencies"] if packages(package) else {}
-        about = {name: found.get(name, {}) for name in sorted(packages(package))}
-        other = [(f"node_modules/{name}", one["required"], None) for name, one in about.items() if one.get("missing")]
-        for name, one in about.items():
-            wanted = (one.get("invalid") or "").partition('"')[2].partition('"')[0]
-            if re.fullmatch(r"[\^~<>=v\s]*(\d|[xX*](?![a-zA-Z]))[^:/]*", wanted):
-                other.append((f"node_modules/{name}", wanted, one.get("version")))
+        found = json.loads(done.stdout)["dependencies"]
+        for name, wanted in sorted(packages(package).items()):
+            about = found.get(name, {})
+            spec = str(wanted).rpartition("@")[2] if str(wanted).startswith("npm:") else str(wanted)
+            if about.get("missing") or about.get("invalid") and re.fullmatch(r"[\^~<>=v\s]*(\d|[xX*](?![a-zA-Z]))[^:/]*", spec):
+                other.append((f"node_modules/{name}", wanted, about.get("version")))
     except (ValueError, KeyError, AttributeError):
         print(done.stderr, file=sys.stderr)
         return None
@@ -121,8 +136,8 @@ def asked_for(folder, package):
 def other_packages(file, other, repair):
     """What the answer lacks if the tests ran with other packages than `file` names."""
     place, version, now = other[0]
-    name = place.partition("node_modules/")[2]
-    first = f"{name} {now} instead of {version}" if now else f"{name} {version} is missing" if file == "package.json" else f"npm has no record of {name} {version} there"
+    name = place.removeprefix("node_modules/")
+    first = f"{name} {now} instead of {version}" if now else f"{name} {version} is missing"
     return answer.gap("OTHER_PACKAGES", f"node_modules is not what {file} names: {first}{f', and {len(other) - 1} more' if len(other) > 1 else ''}. "
                       f"The result is about what is installed. {repair}", count=len(other), at=[place for place, _, _ in other])
 
@@ -226,27 +241,32 @@ def tested(folder, address, more, say, ask, gaps):
         gaps.append(gap)
         say(gap["message"])
 
-    needed, lock = install(folder, package), read(folder / "package-lock.json")
-    file, more_changes, repair = "package-lock.json", "", "Remove node_modules and run this again to test with the right packages."
+    needed, (file, lock) = install(folder, package), lockfile(folder)
+    wrong, changes, repair = file, "", "Remove node_modules and run this again to test with the right packages."
+    by_hand = f"`npm install --ignore-scripts` in the image {NODE}"
+    others = file and not lock and file.partition("-")[0].partition(".")[0]  # pnpm, yarn or bun
     if not needed and packages(package):
         say("Comparing the installed packages with package.json")
         other = asked_for(folder, package)
         if other is None:
             lacks(answer.gap("PACKAGES_NOT_COMPARED", "npm could not say whether node_modules has what package.json asks for, so the result can be about other packages."))
         elif other:
-            needed, file = (["npm", "install", "--ignore-scripts"], other), "package.json"
+            needed, wrong = (["npm", "install", "--ignore-scripts"], other), "package.json"
             if lock:
                 # An install from the lockfile alone is refused if it lacks what package.json asks for.
-                more_changes = " This changes package-lock.json too."
-                repair = "Run `npm install --ignore-scripts` in the project, which changes package-lock.json too, and then this again."
-    if needed and needed[1] and not ask(f"node_modules in {folder} is not what {file} names. Replace it?{more_changes}"):
-        lacks(other_packages(file, needed[1], repair))
+                changes, repair = f" This changes {file} too.", f"Run this in a terminal and answer yes, or run {by_hand}. Both change {file} too."
+            if others:
+                repair = f"Install with {others}, and then run this again."
+    if needed and needed[1] and (others or not ask(f"node_modules in {folder} is not what {wrong} names. Replace it?{changes}")):
+        lacks(other_packages(wrong, needed[1], repair))
         needed = None
-    if not needed and lock and not comparable(lock) and packages(package):
-        lacks(answer.gap("PACKAGES_NOT_COMPARED", "package-lock.json has the form of npm 6 or older, which SPT can't compare with node_modules, so the result can be about "
-                         "other packages. `npm install --ignore-scripts` in the project writes the new form."))
+    if not needed and file and listed(lock) is None and (packages(package) or package.get("workspaces")):
+        lacks(answer.gap("PACKAGES_NOT_COMPARED", f"SPT can't compare {file} with node_modules, so the result can be about other packages. " +
+                         (f"It reads only the lockfiles of npm. Install with {others} if the file is newer." if others else
+                          f"The file has the form of npm 6 or older. {by_hand} writes the new one.")))
     if needed and step("Installing the packages of the project", folder, NODE, needed[0], "--network", "none"):
-        raise Problem("INSTALL_FAILED", "The packages could not be installed. The lines above say why.")
+        raise Problem("INSTALL_FAILED", "The packages could not be installed. The lines above say why." +
+                      (f" If {file} doesn't fit package.json, {by_hand} changes it." if "ci" in needed[0] else ""))
     built = False
     if not address:
         scripts = package.get("scripts")
@@ -269,11 +289,13 @@ def tested(folder, address, more, say, ask, gaps):
         wrote, tests = read(places), read(counts)
     if code == 3:
         raise Problem("OTHER_PLAYWRIGHT", "The Playwright of the project doesn't fit the browsers. The lines above say what to run.")
-    if code == 0 and not tests.get("ran"):
-        lacks(answer.gap("NO_TEST_RAN", f"No test ran: all {tests['skipped']} were skipped." if tests.get("skipped") else "Playwright ended well, and no test ran."))
+    if code == 0 and not tests:
+        lacks(answer.gap("TESTS_NOT_COUNTED", "Playwright ended well, and SPT can't say whether a test ran, because an option after -- took the place of its settings."))
+    elif code == 0 and not tests["ran"]:
+        lacks(answer.gap("NO_TEST_RAN", f"No test ran: all {tests['skipped']} were skipped." if tests["skipped"] else "Playwright ended well, and no test ran."))
     report = written(folder, f"{wrote['html']}/index.html", begin) if wrote else None
     results = [place for named in dict.fromkeys(wrote.get("results", [])) if (place := written(folder, named, begin))]
-    return {"folder": str(folder), "passed": code == 0 and bool(tests.get("ran")), "steps": steps, "address": address, "settings": own, "report": report,
+    return {"folder": str(folder), "passed": code == 0 and tests.get("ran") != 0, "steps": steps, "address": address, "settings": own, "report": report,
             "results": results[0] if results else None}, code
 
 

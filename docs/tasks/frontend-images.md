@@ -43,16 +43,18 @@ Options for Playwright go after `--`, such as `spt browser-tests -- --project fi
 
 **`ok` means that tests ran, and with the right packages as far as SPT can compare them.** A program can't be asked, and neither
 can a script without a terminal, so SPT replaces nothing then. These answers are `partial`, also if no test failed, and the exit
-code stays 0. Each gap says what to do:
+code stays 0. Each gap says why:
 
 | Gap | Meaning |
 |---|---|
-| `OTHER_PACKAGES` | `node_modules` is not what `package-lock.json` or `package.json` names. `at` has the packages |
-| `PACKAGES_NOT_COMPARED` | The lockfile is from npm 6 or older, or npm could not say what is installed |
-| `NO_TEST_RAN` | Every test was skipped, or there was none to run. `data.passed` is false then |
+| `OTHER_PACKAGES` | `node_modules` is not what the lockfile or `package.json` names. `at` has the packages, and the message how to repair it |
+| `PACKAGES_NOT_COMPARED` | The lockfile is from npm 6 or older, or from pnpm, yarn or bun. Or npm could not say what is installed |
+| `NO_TEST_RAN` | Every test was skipped. `data.passed` is false then. If Playwright finds no test at all, the answer is an `error` |
+| `TESTS_NOT_COUNTED` | An option after `--`, such as `--config`, took the place of SPT's settings |
 
-SPT doesn't compare which commit of a Git package is installed, optional packages, and what the `package.json` of a workspace asks for
-beyond the lockfile.
+**What SPT doesn't notice:** another copy of a package that is asked for by a tag, a file or a Git address, a difference in an optional package,
+and what the `package.json` of a workspace asks for beyond the lockfile. Without a lockfile, it compares only what your
+`package.json` names, and not what those packages need. A setup project of Playwright counts as a test.
 
 ## In CI, without SPT's command
 
