@@ -332,7 +332,7 @@ def test_an_old_version_without_the_bug_commands_is_not_asked(tmp_path):
     kit = regress.Kit(argparse.Namespace(version="1.0.0-rc.1", tag="1.0.0-rc.1", keep=None), tmp_path, tmp_path, None)
     bugs.bugs(kit)
     assert not kit.facts and not kit.scores
-    assert set(kit.about) == {"find-fix", "how-bad", "store"}
+    assert set(kit.about) == {"find-fix", "how-bad", "store", "ticket"}
 
 
 def test_a_large_project_is_asked_again_until_it_is_read(monkeypatch):
@@ -504,3 +504,66 @@ def test_the_two_parts_of_the_frontend_can_run_in_one_result(tmp_path, monkeypat
         (tmp_path / part).mkdir()
         web.PARTS[part](regress.Kit(argparse.Namespace(version="2.1", tag="x", registry="x", keep=None, inputs=tmp_path / "in"), tmp_path, tmp_path / part, None))
     assert {"browser-tests.txt.gz", "evidence-tests.txt.gz"} <= {path.name for path in (tmp_path / "lines").iterdir()}
+
+
+def kit_for(version, folder):
+    return regress.Kit(argparse.Namespace(version=version, tag=version, keep=None), folder, folder, None)
+
+
+def test_a_version_without_the_facts_or_the_one_command_is_not_asked(tmp_path):
+    kit = kit_for("2.1.0", tmp_path)
+    web.one_command(kit)
+    ghidra.kinds(kit)
+    assert not kit.facts and not kit.scores
+
+
+RIGHT = {"kind": "program", "damaged": None, "named_functions": 3, "languages": {"C": 1}, "likely": [], "debug_info": {"in_file": True, "versions": [4], "separate": None}}
+TOLD = {"kind": "program", "damaged": None, "named_functions": 3, "languages": {"names": ["C"], "source_files": {"C": 1}, "likely": []},
+        "debug_info": {"in_file": True, "versions": [4], "separate": None, "elsewhere": False, "used": True}}
+
+
+@pytest.mark.parametrize(("change", "missing"), [
+    ({}, 0), ({"named_functions": 4}, 1), ({"kind": None}, 1), ({"languages": {"names": ["C++"], "source_files": {"C": 1}, "likely": []}}, 1),
+    ({"debug_info": {**TOLD["debug_info"], "used": False}}, 1), ({"debug_info": {**TOLD["debug_info"], "versions": []}}, 1)])
+def test_a_wrong_fact_about_a_program_is_counted(tmp_path, change, missing):
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"program": {"facts": {**TOLD, **change}}}))
+    kit = kit_for("2.1.2", tmp_path)
+    ghidra.facts_of(kit, {"id": "x", "right": RIGHT}, manifest)
+    given, wanted = kit.scores["facts/x"]
+    assert wanted - given == missing
+
+
+def test_an_export_without_facts_has_none_right(tmp_path):
+    """Also not those whose right answer is none, such as `damaged`."""
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"program": {}}))
+    kit = kit_for("2.1.2", tmp_path)
+    ghidra.facts_of(kit, {"id": "x", "right": RIGHT}, manifest)
+    assert kit.scores["facts/x"] == [0, 11]
+
+
+def test_a_step_that_was_not_seen_or_says_something_else_is_not_right(tmp_path):
+    rows = json.loads((KIT / "questions/steps.json").read_text())
+    said = [{"name": row["id"], "detail": row["detail"], "text": row["right"] + ": 3 of 9"} for row in rows[1:]]
+    said.append({**said[-1], "text": "writing the records"})
+    kit = kit_for("2.1.2", tmp_path)
+    ghidra.steps_of(kit, "a line\n" + "".join(json.dumps({"data": {"progress": one}}) + "\n" for one in [None, *said]))
+    assert list(kit.scores.values()) == [[0, 1], [1, 1], [1, 1], [0, 1]]
+
+
+@pytest.mark.parametrize(("change", "right"), [({}, 4), ({"tried": ["larger_limits"]}, 3), ({"c": None}, 1), ({"c": "first_part(value + 0x425d4)"}, 3)])
+def test_the_c_of_a_very_large_function(tmp_path, change, right):
+    (tmp_path / "records").mkdir()
+    code = {"c": "x = first_part(value + 0x425d4); return last_part(x ^ 0x4cb2f);", **change}
+    (tmp_path / "records/function-1.jsonl").write_text(json.dumps({"name": "giant", "body_size": 165024, "decompiled": code}) + "\n")
+    kit = kit_for("2.1.2", tmp_path)
+    ghidra.giant_of(kit, tmp_path)
+    assert kit.scores["giant"] == [right, 4]
+
+
+def test_the_place_of_a_call_comes_from_the_source(tmp_path):
+    (tmp_path / "x.c").write_text("one();\ntwo();\ntwo(1);\n")
+    assert bugs.place(tmp_path / "x.c", "one()") == "x.c:1"
+    with pytest.raises(job.Failed):
+        bugs.place(tmp_path / "x.c", "two(")

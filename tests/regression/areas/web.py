@@ -1,9 +1,11 @@
 """The two frontend images: two React apps are installed, checked, tested and built without a network, and then opened in both browsers."""
 
+import json
 import re
 import shutil
 
 import job
+from areas import bugs
 
 ROOM = ["-e", "HOME=/tmp", "--shm-size=256m"]
 STEPS = (("install", "npm ci --offline --ignore-scripts"), ("types", "npm run typecheck"), ("lint", "npm run lint"),
@@ -89,4 +91,77 @@ def evidence(kit):
     kit.score("lines not compared first", [int(ended["failed"]), 2])
 
 
-PARTS = {"web": web, "web-evidence": evidence}
+PAGE = """<!doctype html>
+<title>Twice</title>
+<h1 id="twice"></h1><p id="react"></p>
+<script type="module">
+  import { version } from "react";
+  document.querySelector("#twice").textContent = 2 * 21;
+  document.querySelector("#react").textContent = version;
+</script>
+"""
+TESTS = """import { expect, test } from "@playwright/test";
+
+test("calculates", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("#twice")).toHaveText("42");
+});
+test("shows a version", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("#react")).toHaveText(/^[0-9]+[.]/);
+});
+"""
+OLD = "1.0.0"
+
+
+def one_command(kit):
+    """`spt browser-tests` for a small page with one package: as it is, with one wrong test, and with an older package than its lockfile names."""
+    if not kit.has("2.1.1"):
+        return
+    kit.about["one command"] = {"since": "2.1.1"}
+    app = kit.work / "twice"
+    app.mkdir()
+    (app / "index.html").write_text(PAGE)
+    test = app / "page.spec.mjs"
+    test.write_text(TESTS)
+    (app / "package.json").write_text(json.dumps({"private": True, "dependencies": {"react": "*"}}))
+    # It makes the lockfile, with the version that the image has.
+    job.run(kit.image("frontend-node-toolchain"), "npm", "install", "--offline", "--ignore-scripts", mounts=[(app, app)], options=["-w", app, *ROOM])
+    names = {f"SPT_FRONTEND_{kind}_IMAGE": kit.image(f"frontend-{name}") for kind, name in (("NODE", "node-toolchain"), ("BROWSER", "browser"))}
+    found = {}
+
+    def ask(name):
+        begin = kit.clock()
+        done = bugs.start(kit, "scripts/spt", "browser-tests", "--json", app, codes=(0, 1, 2), names=names)
+        kit.measure(name, {"seconds": round(kit.clock() - begin, 1)})
+        reply, said = job.answer(done.stdout), COLOR.sub("", done.stderr)
+        # Two tests in two browsers. Playwright itself says how many passed.
+        found[name] = {"exit_code": done.returncode, "status": reply["status"], "error": reply["error"], "gaps": sorted(reply["gaps"]), "passed": reply["data"].get("passed"),
+                       "tests": {word: int((re.search(rf"^ *(\d+) {word}", said, re.MULTILINE) or [0, 0])[1]) for word in ("passed", "failed")}}
+        return reply
+
+    ask("passing")
+    test.write_text(TESTS.replace('"42"', '"43"'))
+    ask("failing")
+    test.write_text(TESTS)
+    # As after an update of the project: the lockfile is newer than what is installed. Each file of the package says the older version.
+    new = json.loads((app / "node_modules/react/package.json").read_text())["version"]
+    record = app / "node_modules/.package-lock.json"
+    for file in [record, *(app / "node_modules/react").rglob("*")]:
+        if file.is_file():
+            file.write_text(file.read_text().replace(new, OLD))
+    reply = ask("old packages")
+    said = " ".join(reply["said"])
+    found["old packages"] |= {"names the package": "react" in said, "names both versions": new in said and OLD in said, "left as it was": OLD in record.read_text()}
+    kit.fact("one command", found)
+    right = {
+        "passing": {"exit_code": 0, "status": "ok", "error": None, "gaps": [], "passed": True, "tests": {"passed": 4, "failed": 0}},
+        "failing": {"exit_code": 1, "status": "error", "error": "TESTS_FAILED", "gaps": [], "passed": False, "tests": {"passed": 2, "failed": 2}},
+        # The tests pass, but with another package than the project asks for. So the answer must not be ok.
+        "old packages": {"exit_code": 0, "status": "partial", "error": None, "gaps": ["OTHER_PACKAGES"], "passed": True, "tests": {"passed": 4, "failed": 0},
+                         "names the package": True, "names both versions": True, "left as it was": True}}
+    checks = [found[name][key] == value for name, about in right.items() for key, value in about.items()]
+    kit.score("one command", [sum(checks), len(checks)])
+
+
+PARTS = {"web": web, "web-evidence": evidence, "web-one-command": one_command}

@@ -1,6 +1,8 @@
 """What comes after a crash: what fixed it, how bad it is, and the file that keeps all bugs. These programs run outside the images."""
 
 import json
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -23,11 +25,17 @@ since = 2026-01-01
 """
 
 
-def ask(kit, program, *arguments, codes=(0,)):
-    done = subprocess.run([sys.executable, "-I", "-B", str(kit.source(program)), *map(str, arguments)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=1200)
+def start(kit, program, *arguments, codes=(0,), names=None):
+    """Run a program of this version outside the images. `names` are more environment variables."""
+    done = subprocess.run([sys.executable, "-I", "-B", str(kit.source(program)), *map(str, arguments)], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                          timeout=1200, env={**os.environ, **(names or {})})
     if done.returncode not in codes:
         raise job.Failed(f"{program}: exit code {done.returncode} {done.stdout[-800:]}{done.stderr[-800:]}")
-    return json.loads(done.stdout)
+    return done
+
+
+def ask(kit, program, *arguments, **options):
+    return json.loads(start(kit, program, *arguments, **options).stdout)
 
 
 def find_fix(kit, row):
@@ -116,16 +124,74 @@ def store(kit, row, out, made):
     kit.score("store", [sum(checks.values()), len(checks)])
 
 
+def place(path, text):
+    """FILE:LINE of the only line of a source file that has a text. So the source says where a call is, and nobody counts lines."""
+    found = [number for number, line in enumerate(path.read_text().splitlines(), 1) if text in line]
+    if len(found) != 1:
+        raise job.Failed(f"{path.name} has {len(found)} lines with {text}")
+    return f"{path.name}:{found[0]}"
+
+
+def goes_on(kit):
+    """A program with a shift that is too wide. The sanitizer reports it, and the program runs to its end: no crash."""
+    built, cases, out = (kit.work / f"goes-on-{name}" for name in ("built", "cases", "out"))
+    for folder in (built, cases, out):
+        folder.mkdir()
+    (cases / "wide").write_bytes(b"Z")
+    job.bash(kit.image(fuzz.IMAGE), "gcc -g -O1 -fsanitize=undefined /source/goes-on.c -o /built/goes-on",
+             mounts=[(kit.here / "questions", "/source:ro"), (built, "/built")], options=fuzz.ROOM)
+    job.run(kit.image(fuzz.IMAGE), "replay", "--target", "/built/goes-on", "--cases", "cases", "--timeout", "3", codes=(0, 1),
+            mounts=[(cases, "/workspace/cases:ro"), (built, "/built:ro"), (out, "/artifacts")], options=fuzz.ROOM)
+    finding = json.loads((out / "results/replay-runner/tool-result.json").read_text())["findings"][0]
+    (out / "wide.json").write_text(json.dumps(finding))
+    return out
+
+
+def ticket(kit, row, crashes):
+    """The bug report of each planted bug, with the stack of its log: who called the function that crashed, and did the program end there?
+
+    The source has the answers: where each bug is called, and that only one of the programs goes on.
+    """
+    header, main = kit.input("fuzz/campaign_bugs.h"), kit.input("fuzz/campaign_file.c")
+    goes = kit.here / "questions/goes-on.c"
+    right = {case: {"callers": [f"spt_campaign_one_input {place(header, f'SPT_FIRE({bug}())')}", f"main {place(main, 'spt_campaign_one_input(')}"],
+                    "whole stack": True, "ended the program": True, "says": f"The program crashes in {bug}"} for case, bug in fuzz.PLANTED.items()}
+    right["wide"] = {"callers": [f"spt_read_size {place(goes, 'return spt_shift(')}", f"main {place(goes, 'printf(')}"],
+                     "whole stack": True, "ended the program": False, "says": "The error was reported in spt_shift"}
+    found = {}
+    for case, about in right.items():
+        folder = goes_on(kit) if case == "wide" else crashes
+        file = folder / f"{case}.json"
+        log = folder / "results/replay-runner" / re.search(r"raw/\S+\.log", json.loads(file.read_text())["message"])[0]
+        frames = folder / f"{case}-frames.txt"
+        frames.write_text("".join(f"{line}\n" for line in log.read_text(errors="replace").splitlines() if re.match(r"\s*#\d+ ", line)))
+        record = ask(kit, "commands/finding_report.py", "build", file, "--where", "library", "--found-by", "fuzzing", "--frames", frames)
+        (folder / f"{case}-ticket.json").write_text(json.dumps(record))
+        text = start(kit, "commands/finding_report.py", "render", folder / f"{case}-ticket.json").stdout
+        what = record["what"]
+        callers = [f"{one['function']} {Path(one['file'] or '').name}:{one['line_start']}" for one in what.get("callers") or []]
+        # A person reads the text, so it must name the same callers in the same order.
+        shown = re.findall(r"^- (\S+) \((?:\S*/)?([^/\s]+:\d+)\)$", text, re.MULTILINE)
+        found[case] = {"callers": callers, "callers in the text": [" ".join(one) for one in shown], "whole stack": what.get("callers_from") == "stack",
+                       "ended the program": what.get("fatal"), "says": about["says"] if f"{about['says']} (" in text else None}
+        about["callers in the text"] = about["callers"]
+    kit.fact("ticket", found, revision=row.get("revision", 1))
+    checks = [found[case][key] == value for case, about in right.items() for key, value in about.items()]
+    kit.score("ticket", [sum(checks), len(checks)])
+
+
 def bugs(kit):
     rows = {row["id"]: row for row in kit.questions("bugs")}
     if "find-fix" in rows:
         find_fix(kit, rows["find-fix"])
-    if "how-bad" in rows or "store" in rows:
+    if rows.keys() & {"how-bad", "store", "ticket"}:
         out, made = records(kit)
         if "how-bad" in rows:
             how_bad(kit, rows["how-bad"], made)
         if "store" in rows:
             store(kit, rows["store"], out, made)
+        if "ticket" in rows:
+            ticket(kit, rows["ticket"], out)
 
 
 PARTS = {"bugs": bugs}

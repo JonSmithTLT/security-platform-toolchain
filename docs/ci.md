@@ -462,7 +462,7 @@ Before each push, commit and run:
 make check
 ```
 
-It takes about two minutes and finds most of what would otherwise turn a check red after 5 to 20. It runs the source analysis, the checks of the documentation, hidden text and file job versions, and as many tests as fit, first those that name a file you changed. At the end it lists the test files that it left to GitHub, and the checks that it never runs, so a pass here is not a full pass. It needs Linux x86-64, CPython 3.12 with venv support and the tools named below. The first run also downloads the pinned packages into `~/.cache/spt-checks`, or `/var/cache/spt-checks` for root. `python3.12 .github/ci/before_push.py --minutes 5` gives the tests more time.
+It takes about two minutes and finds most of what would otherwise turn a check red after 5 to 20. It runs the source analysis, the checks of the documentation, hidden text, file job versions and [places](#one-place-for-each-fact), and as many tests as fit, first those that name a file you changed. At the end it lists the test files that it left to GitHub, and the checks that it never runs, so a pass here is not a full pass. It needs Linux x86-64, CPython 3.12 with venv support and the tools named below. The first run also downloads the pinned packages into `~/.cache/spt-checks`, or `/var/cache/spt-checks` for root. `python3.12 .github/ci/before_push.py --minutes 5` gives the tests more time.
 
 The rest of this section runs each check by itself.
 
@@ -499,6 +499,43 @@ CPUs. `--part 1/3` takes a third of the files, as the workflow does. The files a
 entry anywhere. A test must not depend on another file having run, or on a fixed port or name in `/tmp`.
 
 To investigate a failure, rerun the affected command privately. The hosted workflow withholds raw Gitleaks and zizmor output. Keep sensitive details out of PR comments, logs and artifacts.
+
+## One place for each fact
+
+Every table, file, command and address in which SPT keeps or answers something is in [places.toml](../.github/ci/places.toml), with the
+fact it holds and who reads it. [check_places.py](../.github/ci/check_places.py) reads the programs and compares them with that list. It
+takes five seconds and needs Python 3.12:
+
+```bash
+python3.12 .github/ci/check_places.py
+```
+
+It is there because two places for one fact sooner or later say different things. If it names something new:
+
+1. Look in the list for the fact. If it has a place, read it from there and add nothing.
+2. If your file or command belongs to a place that is there, add its name to that place. A program that starts to read a file of
+   another one is added in the same way, so the list also says who reads what.
+3. If it is a new fact, add a place. If it takes over from an old place, remove the old one in the same release.
+
+| A place is | The check asks for |
+|---|---|
+| `truth`, the one place of a fact | Who reads it, and that no other truth has the same fact |
+| `copy` | Which place it is a copy of, and how it is made again |
+| `door`, another way to ask | Which place it reads |
+| `work`, only for the time of a job | Nothing more |
+| `theirs`, of another program or your project | Nothing more |
+
+A name that no program has any more fails too, so the list stays as short as SPT is.
+
+What it can't see:
+
+- a file without an ending, with one that it doesn't know, or named in the middle of a longer text;
+- a log and a Markdown page, which it leaves out because people read them, not programs;
+- a name that the code puts together from parts it gets elsewhere;
+- a new field in an answer, a new line in the menu, or a new option with a name other than `--status`, `--list`, `--history` and the like;
+- a tool or an address that is made in another way than the servers of today make theirs;
+- a Python program without `if __name__ == "__main__"`, and an address that begins like a system folder, such as `/run/`;
+- whether what the list says is true. The review looks at that.
 
 ## Python and shell code
 

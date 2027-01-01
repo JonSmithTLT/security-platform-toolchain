@@ -6,11 +6,14 @@ import sqlite3
 import struct
 import tempfile
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import job
 
 IMAGE = "ghidra-reader"
+# The size of the function `giant` of questions/kinds.sh, as readelf says it.
+GIANT = 165_024
 ROOM = ["--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=3g"]
 
 
@@ -262,4 +265,81 @@ def live(kit):
     kit.measure("live, all questions", {"seconds": round(kit.clock() - begin, 1)})
 
 
-PARTS = {"ghidra-export": small, "ghidra-export-large": large, "ghidra-live": live}
+def flat(value, name=""):
+    """{"a": {"b": 1}} as {"a.b": 1}."""
+    if not isinstance(value, dict) or not value:
+        return {name: value}
+    return {key: item for part, inner in value.items() for key, item in flat(inner, f"{name}.{part}" if name else part).items()}
+
+
+def facts_of(kit, row, manifest):
+    """What the export says about the program file. `right` is from the build and from readelf."""
+    told = json.loads(manifest.read_text())["program"].get("facts") or {}
+    kit.fact(f"facts/{row['id']}", told, revision=row.get("revision", 1))
+    right, languages = dict(row["right"]), row["right"]["languages"]
+    wanted = flat({key: value for key, value in right.items() if key not in ("languages", "likely")})
+    wanted["debug_info.elsewhere"] = False
+    given = flat(told)
+    checks = [key in given and given[key] == value for key, value in wanted.items()]
+    about = told.get("languages") or {}
+    checks += [sorted(about.get("names", ["nothing"])) == sorted(languages or ()), about.get("source_files", "nothing") == languages, about.get("likely") == right["likely"]]
+    # Ghidra reads the debug info of each program that has some.
+    checks.append("debug_info.used" in given and bool(given["debug_info.used"]) == right["debug_info"]["in_file"])
+    kit.score(f"facts/{row['id']}", [sum(checks), len(checks)])
+
+
+def steps_of(kit, errors):
+    """Does each step have the text that the guide gives it? tests/containers/check_export_steps.py measures whether the texts are true.
+
+    The export says once a second where it is. So these are only steps that take several seconds, and `errors` is what all the exports said.
+    """
+    rows = kit.questions("steps", "steps/")
+    seen = defaultdict(list)
+    for line in errors.splitlines():
+        if line.startswith("{"):
+            step = (json.loads(line).get("data") or {}).get("progress") or {}
+            seen[step.get("name"), step.get("detail")].append(step.get("text") or "")
+    for row in rows:
+        texts = seen[row["id"], row["detail"]]
+        kit.fact(f"steps/{row['id']}", sorted({text.startswith(row["right"]) for text in texts}), revision=row.get("revision", 1))
+        kit.score(f"steps/{row['id']}", [int(bool(texts) and all(text.startswith(row["right"]) for text in texts)), 1])
+
+
+def giant_of(kit, folder):
+    """A function of 165,000 bytes, which has more instructions than Ghidra takes by itself. Since 2.1.2 the first try has room for it."""
+    found = next((row for row in rows(folder, "records/function-*.jsonl") if row["name"] == "giant"), {})
+    code = found.get("decompiled") or {}
+    text = (code.get("c") or "").lower()
+    # The numbers of its source: one is used before the long part, and one after it.
+    checks = {"has all of its bytes": found.get("body_size") == GIANT,
+              "has the start": hex(271828) in text and "first_part(" in text,
+              "has the end": hex(314159) in text and "last_part(" in text,
+              # The record lists in `tried` why there was another try. If that field ever gets a new name, this check needs it too.
+              "the first try was enough": bool(text) and not code.get("tried")}
+    kit.about["giant"] = {"since": "2.1.2"}
+    kit.fact("giant", checks)
+    kit.score("giant", [sum(checks.values()), len(checks)])
+
+
+def kinds(kit):
+    """Small programs in C and C++, with and without debug info, and stripped: what the file is, what each step does, and a very large function."""
+    questions = kit.questions("kinds", "facts/")
+    if not questions:
+        return
+    out = kit.work / "kinds"
+    out.mkdir()
+
+    def one(name):
+        return job.run(kit.image(IMAGE), "export-verbose", f"/in/{name}", "--output", f"/out/{name}", "--heartbeat-seconds", "1", codes=(0, 1),
+                       mounts=[(kit.input("kinds"), "/in:ro"), (out, "/out")], options=ROOM)
+
+    # Nothing here is a time, so they can run side by side.
+    with ThreadPoolExecutor(3) as pool:
+        done = dict(zip([row["id"] for row in questions], pool.map(one, [row["id"] for row in questions]), strict=True))
+    for row in questions:
+        facts_of(kit, row, out / row["id"] / "manifest.json")
+    steps_of(kit, "\n".join(one["err"] for one in done.values()))
+    giant_of(kit, out / "giant")
+
+
+PARTS = {"ghidra-export": small, "ghidra-export-large": large, "ghidra-live": live, "ghidra-kinds": kinds}
