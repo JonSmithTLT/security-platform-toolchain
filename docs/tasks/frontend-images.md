@@ -22,7 +22,8 @@ A good run ends like this:
 
 It does only what is needed:
 
-1. It installs your packages if `node_modules` is missing. If `node_modules` is not what `package-lock.json` names, it asks first.
+1. It installs your packages if `node_modules` is missing. If `node_modules` is not what `package-lock.json` or
+   `package.json` names, it asks first. After a no it tests with what is installed, and says so beside the result.
 2. It builds the page, with your script `build` or with Vite.
 3. It runs your browser tests. If your [settings for Playwright](https://playwright.dev/docs/test-configuration) start no
    page and name none, it serves the built one.
@@ -39,6 +40,21 @@ spt browser-tests --address http://localhost:3000
 
 Options for Playwright go after `--`, such as `spt browser-tests -- --project firefox`. For a program, `--json` prints one
 [answer](answers.md): `data.report`, `data.results` and the exit code of each step.
+
+**`ok` means that tests ran, and with the right packages as far as SPT can compare them.** A program can't be asked, and neither
+can a script without a terminal, so SPT replaces nothing then. These answers are `partial`, also if no test failed, and the exit
+code stays 0. Each gap says why:
+
+| Gap | Meaning |
+|---|---|
+| `OTHER_PACKAGES` | `node_modules` is not what the lockfile or `package.json` names. `at` has the packages, and the message how to repair it |
+| `PACKAGES_NOT_COMPARED` | The lockfile is from npm 6 or older, or from pnpm, yarn or bun. Or npm could not say what is installed |
+| `NO_TEST_RAN` | Every test was skipped. `data.passed` is false then. If Playwright finds no test at all, the answer is an `error` |
+| `TESTS_NOT_COUNTED` | An option after `--`, such as `--config`, took the place of SPT's settings |
+
+**What SPT doesn't notice:** another copy of a package that is asked for by a tag, a file or a Git address, a difference in an optional package,
+and what the `package.json` of a workspace asks for beyond the lockfile. Without a lockfile, it compares only what your
+`package.json` names, and not what those packages need. A setup project of Playwright counts as a test.
 
 ## In CI, without SPT's command
 
@@ -149,6 +165,7 @@ project names, npm asks that one, as it does everywhere.
 | `SPT: this image has no browsers` | The browser tests run in `frontend-node-toolchain`, which can't start a browser | Run the command that it names. It uses the image `frontend-browser` |
 | `SPT: this browser is from the image spt-frontend-browser`, `error while loading shared libraries`, or `Host system is missing dependencies` | The browsers were copied or mounted into another image, without the libraries that they need | Run the tests in the image `frontend-browser` itself |
 | `can only install with an existing package-lock.json` | `npm ci` needs that file | Make it [as above](#in-ci-without-spts-command) |
+| `node_modules is not what package-lock.json names`, or `package.json` | The file changed after the last install, such as with a `git pull` | Answer yes, or do what the message says |
 | The tests pass on an old state of the page | Only `playwright test` ran, which builds nothing | Run the first command too |
 | `Cannot navigate to invalid URL` | The test opens `/`, and no settings name an address | Add the [settings](#in-ci-without-spts-command) |
 | `No tests found` | No file fits `testDir` and `testMatch` | Name the tests as [above](#one-command), or say in your settings where they are |
