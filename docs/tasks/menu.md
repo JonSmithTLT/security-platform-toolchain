@@ -39,9 +39,12 @@ A script or a pipe never gets the menu: there, `spt` without anything after it a
 
 ## Do a job
 
-Start `spt` in the folder of your project, or choose `Choose a project`. A web project has the line `Build and test the web app`.
+Start `spt` in the folder of your project, or choose `Choose a project`. A folder that you choose there counts as a
+project, also if nothing in it says how to build it. A web project has the line `Build and test the web app`. If it is a part of a repository,
+start `spt` in that part.
 
 1. Choose a job. Its page shows each choice with the value that it has now. Enter starts it, and the key of a line changes that one.
+   When it asks for a value, Enter alone takes the usual one again.
    For Ghidra you first choose a program: SPT lists those that your builds made, and says which are exported.
 2. The job runs as `spt run` does, and the menu shows that line. Ctrl+C stops the job and not the menu.
 3. After it, the menu offers what fits: run the crashes again after a fix, go on fuzzing, do it again with one change, or see what was

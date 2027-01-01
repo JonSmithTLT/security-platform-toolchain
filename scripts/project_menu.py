@@ -27,10 +27,16 @@ KEYS = "123456789abcdefghilmnprtuvwxyz"   # without q, which goes back, j and k,
 JOBS = {"build": ("Build it and run its tests", "build"), "web": ("Build and test the web app", "web"), "fuzz": ("Find bugs by fuzzing it", "fuzz"),
         "scan": ("Look for secrets and known vulnerabilities", "scan"), "export": ("Look inside a program with Ghidra", "ghidra")}
 # What a person reads for an option, and for the value that it has if nobody chose one.
-LABELS = {"compiler": ("Compiler", ""), "time": ("Stop after", "only when you press Ctrl+C"), "cores": ("Processor cores", "half"), "inputs": ("Files to start with", "the folder seeds or corpus of the project"),
+LABELS = {"compiler": ("Compiler", ""), "time": ("Stop after", "no limit. Ctrl+C stops it"), "cores": ("Processor cores", "half"), "inputs": ("Files to start with", "the folder seeds or corpus of the project"),
           "checks": ("Extra checks", ""), "new": ("Start anew, and keep the earlier one", ""), "program": ("Program", "the only one that the build makes"), "of": ("Campaign", "the newest")}
 EXAMPLES = {"time": "such as 30m, 12h or 3d", "cores": "all, half or a number", "inputs": "a folder", "program": "its name", "of": "such as fuzz 3"}
 SHOWN = 20   # runs in the list
+picked = None   # The folder that somebody chose as the project, also if nothing in it says so.
+looked_at: dict[Any, str] = {}   # The checksums of large programs take long.
+
+
+class Leave(KeyboardInterrupt):
+    """Nobody is there any more, so no question is asked again."""
 
 
 def say(text, role=None):
@@ -38,13 +44,15 @@ def say(text, role=None):
 
 
 def ask(question):
-    """Ask, and return "" when the person goes back."""
+    """Ask, and return None when the person presses Ctrl+C."""
     ui.forget_typed()
     try:
         return input(f"  {ui.paint(ui.sign('point'), 'accent', 'bold')} {question}").strip()
+    except Leave:
+        raise
     except (KeyboardInterrupt, EOFError):
         print()
-        return ""
+        return None
 
 
 def short(path):
@@ -65,11 +73,20 @@ def here():
     """The project that this folder belongs to, or None."""
     try:
         folder = Path.cwd().resolve()
+        if folder == Path.home().resolve():
+            return None   # Some people keep their settings there in Git.
+        return records.checkout(folder) or (folder if folder == picked or buildable(folder) or browser_tests.is_project(folder) else None)
+    except OSError:   # Such as a folder that this user may not read.
+        return None
+
+
+def web_app(project):
+    """The web app that this folder belongs to, which can be a part of the project, or None."""
+    try:
+        folder = run.project_of(argparse.Namespace(project=None), "web")
+        return folder if folder.is_relative_to(project) and browser_tests.is_project(folder) else None
     except OSError:
         return None
-    if folder == Path.home().resolve():
-        return None   # Some people keep their settings there in Git.
-    return records.checkout(folder) or (folder if buildable(folder) or browser_tests.is_project(folder) else None)
 
 
 def known():
@@ -81,23 +98,32 @@ def known():
     with contextlib.suppress(OSError):
         folder = first_run.server_settings().get("SPT_PROJECTS")
         for entry in sorted(os.scandir(folder), key=lambda entry: entry.name) if folder else ():
-            if (Path(entry.path) / ".git").exists():
+            if os.path.exists(Path(entry.path) / ".git"):
                 yield Path(entry.path)
 
 
 def choose_project():
     """Go into another project. The jobs after that are about it."""
+    global picked
     now = here()
-    found = [folder for folder in dict.fromkeys(known()) if folder != now and folder.is_dir()][:len(KEYS)]
+    found = [folder for folder in dict.fromkeys(known()) if folder != now and os.path.isdir(folder)][:len(KEYS)]
     chosen = ui.choose([*((key, folder.name, short(folder)) for key, folder in zip(KEYS, found)), ("o", "Type the path of another one", "")], lambda: say("WHICH PROJECT?", "bold"))
     if chosen is None:
         return
-    folder = found[chosen] if chosen < len(found) else Path(os.path.expanduser(ask("The folder: ") or "."))
-    if not folder.is_dir():
-        say(f"{folder} is no folder", "bad")
+    typed = None if chosen < len(found) else ask("The folder: ")
+    if chosen >= len(found) and not typed:
+        return
+    folder = Path(os.path.expanduser(typed)) if typed else found[chosen]
+    try:
+        os.chdir(folder)
+    except OSError as error:
+        say(f"{folder} can't be opened: {error.strerror}", "bad")
         ask("Enter goes back ")
         return
-    os.chdir(folder)
+    picked = folder.resolve()
+    if here() is None:
+        say(f"{folder} is your home folder. Choose a folder in it", "warn")
+        ask("Enter goes back ")
 
 
 # The jobs
@@ -111,13 +137,15 @@ def items(jobs_here):
         runs = records.every(project)
     except jobs.Problem as problem:
         return [f"{project.name}: {problem}", ("Another project", "", choose_project)]
-    native, web = buildable(project) or jobs.last_command(project)[0], browser_tests.is_project(project)
-    fits = {"web": web, "build": native or not web, "fuzz": native or not web, "scan": True, "export": True}
+    web = web_app(project)
+    native = web != project or buildable(project) or jobs.last_command(project)[0]
+    fits = {"web": web, "build": native, "fuzz": native, "scan": True, "export": True}
     rows = [f"{project.name}"]
     for kind, (title, needs) in JOBS.items():
         if fits[kind] and needs in jobs_here:
-            last = next((one for one in reversed(runs) if one.kind == kind and not one.problem), None)
-            rows.append((title, note(last) if last else "", lambda kind=kind: start_page(kind)(project, kind)))
+            where = web if kind == "web" else project
+            last = next((one for one in reversed(runs) if one.kind == kind and not one.problem and one.data["project"] == str(where)), None)
+            rows.append((title, note(last) if last else "" if where == project else f"in {where.relative_to(project)}", lambda kind=kind, where=where: start_page(kind)(where, kind)))
     if runs:
         rows.append(("Runs so far", records_note(len(runs)), lambda: past(project)))
     return [*rows, ("Another project", "", choose_project)]
@@ -145,7 +173,7 @@ def value_of(name, how, default, chosen):
     return LABELS[name][1] if value is None else str(value)
 
 
-def change(kind: str, name: str, chosen: dict[str, Any]) -> None:
+def change(kind: str, name: str, chosen: dict[str, Any], given: dict[str, Any] | None = None) -> None:
     """Ask for a value, or take the next one if there are only a few."""
     how: dict[str, Any] = run.OPTIONS[kind][1][name][1]
     default = run.OPTIONS[kind][1][name][2]
@@ -155,10 +183,14 @@ def change(kind: str, name: str, chosen: dict[str, Any]) -> None:
         values = list(how["choices"])
         chosen[name] = values[(values.index(chosen.get(name, default)) + 1) % len(values)]
     else:
-        while typed := ask(f"{LABELS[name][0]}, {EXAMPLES[name]}: "):
+        usual = value_of(name, how, (given or {}).get(name, default), {})
+        while (typed := ask(f"{LABELS[name][0]}, {EXAMPLES[name]}. Enter alone is: {usual}. ")) is not None:
+            if not typed:
+                chosen.pop(name, None)
+                return
             try:
                 value = how["type"](os.path.expanduser(typed)) if "type" in how else typed
-                if name == "inputs" and not Path(value).is_dir():
+                if name == "inputs" and not os.path.isdir(value):
                     raise ValueError(f"{value} is no folder")
                 chosen[name] = value
                 return
@@ -177,11 +209,11 @@ def words(kind, chosen, command=None, given=None):
             last += str(value).split() if how.get("nargs") == "*" else [str(value)]
         else:
             line += [flag] if how.get("action") == "store_true" else [flag, str(value)]
-    return [*line, *last, *(["--", command] if command else [])]
+    return [*line, *last, *([] if command is None else ["--", command] if command else ["--"])]
 
 
 def page(project, kind, chosen=None, of=None):
-    """A job before its start: Enter starts it, and each line is one thing to change. `of` is the run that it does again."""
+    """A job before its start: Enter starts it, and each line is one thing to change. `of` is the run that it does again. True: it was started."""
     chosen, command = dict(chosen or {}), None
     given = {name: of.data["options"].get(name) for name in run.OPTIONS[kind][1]} if of else {}
     while True:
@@ -191,53 +223,58 @@ def page(project, kind, chosen=None, of=None):
             _, how, default = run.OPTIONS[kind][1][name]
             rows.append((key, LABELS[name][0], value_of(name, how, given.get(name, default), chosen)))
         if kind == "build":
-            rows.append(("o", "Command that builds it", command or current(project)))
+            rows.append(("o", "Command that builds it", command if command else AS_FILES if command == "" else current(project, of)))
 
         def above():
             say((JOBS[kind][0] if kind in JOBS else "Run its crashes again").upper(), "bold")
             say(short(project), "dim")
         at = ui.choose(rows, above)
         if at is None:
-            return
+            return False
         if at == 0:
-            if kind == "build" and not command and current(project) == NONE:
-                command = ask("The command that builds it, as you type it in the project: ")
+            if kind == "build" and not command and current(project, of) == NONE:
+                command = ask("The command that builds it, as you type it in the project: ") or None
                 if not command:
                     continue
             start(project, kind, [*(["again", *of.name.split()] if of else []), *words(kind, chosen, command, given)[bool(of):]])
-            return
+            return True
         if rows[at][0] == "o":
-            command = ask("The command that builds it, as you type it in the project: ") or command
+            command = build_command(project, command, of)
         else:
             name = names[at - 1]
             if of and name not in chosen and name in given:
                 chosen[name] = given[name]
-            change(kind, name, chosen)
+            change(kind, name, chosen, given)
 
 
 NONE = "none yet, and SPT can't tell it from the files. It asks"
+AS_FILES = "as its files say"
 
 
-def current(project):
-    """What builds the project now."""
-    command, _ = jobs.last_command(project)
-    if command:
-        return command
-    try:
-        jobs.detected(project, jobs.TREE, project)
-    except jobs.Problem:
-        return NONE
-    return "as its files say"
+def current(project, of=None):
+    """What builds the project now, or what built it in the run `of`."""
+    command = of.data["options"].get("command") if of else jobs.last_command(project)[0]
+    return command or (AS_FILES if of or buildable(project) else NONE)
+
+
+def build_command(project, command, of):
+    """Ask for the command. Enter alone takes back what somebody gave, now or for an earlier run, if the files of the project say how to build it."""
+    usual = buildable(project)
+    typed = ask(f"The command that builds it, as you type it in the project{f'. Enter alone is: {AS_FILES}. ' if usual else ': '}")
+    if typed or typed is None or not usual:
+        return typed or command
+    return None if current(project, of) == AS_FILES else ""
 
 
 def start(project, kind, line):
     """Run `spt run` and wait. Ctrl+C goes to it, and it ends its container itself."""
-    before = {one.id for one in records.every(project)}
+    at = line.index("--") if "--" in line else len(line)
+    line = [*line[:at], "--project", str(project), *line[at:]]
     print()
     say(ui.paint(f"spt run {shlex.join(line)}", "dim"))
-    at = line.index("--") if "--" in line else len(line)
-    code = alone([sys.executable, "-I", "-B", str(ROOT / "scripts/run.py"), *line[:at], "--project", str(project), *line[at:]])
-    made = next((one for one in reversed(records.every(project)) if one.id not in before and not one.problem), None)
+    code, child = alone([sys.executable, "-I", "-B", str(ROOT / "scripts/run.py"), *line])
+    # Another one can have started elsewhere at the same time.
+    made = next((one for one in reversed(records.every(project)) if not one.problem and one.data["process"]["pid"] == child and one.data["machine"] == records.machine()), None)
     print()
     ask("Enter goes on ")
     if made:
@@ -246,7 +283,7 @@ def start(project, kind, line):
 
 
 def alone(line):
-    """Wait for a program that gets Ctrl+C itself. If somebody ends the menu, the program ends first."""
+    """Wait for a program that gets Ctrl+C itself, and return its exit code and its number. If somebody ends the menu, the program ends first."""
     child, gone = None, []
 
     def pass_on(number, _):
@@ -259,7 +296,7 @@ def alone(line):
         child = subprocess.Popen(line)
         if gone:
             child.send_signal(signal.SIGTERM)
-        code = child.wait()
+        code = child.wait(), child.pid
     finally:
         for number, handler in old.items():
             signal.signal(number, handler)
@@ -271,6 +308,8 @@ def alone(line):
 def after(project, one, new=False):
     """A run and what fits next. Of a new one the person has just read the page."""
     while True:
+        # The list has the runs of folders in the project too, and those can have the same names.
+        project = Path(one.data.get("project") or project)
         one = records.read(one.folder)
         if one.problem:
             say(one.problem, "bad")
@@ -278,12 +317,12 @@ def after(project, one, new=False):
             return
         about = run.described(one)
         bugs = ((about["result"] or {}).get("counts") or {}).get("bugs")
-        earlier = [other for other in records.every(project) if other.kind == one.kind and other.id != one.id and records.order(other) < records.order(one) and not other.problem]
+        earlier = [other for other in records.every(project) if other.kind == one.kind and other.data.get("project") == str(project) and other.id != one.id and records.order(other) < records.order(one) and not other.problem]
         rows = []
         if one.kind == "fuzz" and bugs:
             rows.append(("r", "Try a fix: run its crashes again", "with the source of today", lambda: start(project, "replay", ["replay", *one.name.split()])))
-        if one.kind in ("fuzz", "replay"):
-            rows.append(("g", "Go on fuzzing", "with what it has found so far", lambda: page(project, "fuzz")))
+        if choices := goes_on(project, one):
+            rows.append(("g", "Go on fuzzing", "with what it has found so far", lambda choices=choices: page(project, "fuzz", choices)))
         if about["state"] != "running":
             rows += [("a", "Do it again", "with the same image and options", lambda: start(project, one.kind, ["again", *one.name.split()])),
                      *([("o", "Do it again with one change", "", lambda: page(project, one.kind, of=one))] if any(flag.startswith("--") for flag, _, _ in run.OPTIONS[one.kind][1].values()) else [])]
@@ -293,15 +332,28 @@ def after(project, one, new=False):
         at = ui.choose([row[:3] for row in rows], lambda about=about: print(run.line(about)) if new else run.page(about))
         if at is None or rows[at][3] is None:
             return
-        rows[at][3]()
-        if rows[at][0] != "c":
+        if rows[at][3]() is not False:
             return
+
+
+def goes_on(project, one):
+    """The choices with which `spt run fuzz` goes on with the campaign of this run, or None. It always takes the newest one of a program."""
+    if one.kind not in ("fuzz", "replay"):
+        return None
+    first = jobs.campaign(one)
+    if first.problem:
+        return None
+    was = first.data["options"]
+    newest = next((other for other in reversed(records.every(project)) if other.kind == "fuzz" and not other.problem and not other.goes_inside
+                   and other.data["project"] == str(project) and other.data["options"].get("program") == was.get("program")), None)
+    return {name: was[name] for name in ("program", "compiler", "checks") if was.get(name)} if newest and newest.id == first.id and was.get("program") else None
 
 
 def compared(project, one, other):
     alone([sys.executable, "-I", "-B", str(ROOT / "scripts/run.py"), "compare", *one.name.split(), *other.name.split(), "--project", str(project)])
     print()
     ask("Enter goes back ")
+    return False
 
 
 def past(project):
@@ -309,11 +361,17 @@ def past(project):
     while True:
         found = records.every(project)[::-1]
         shown = found[:SHOWN]
-        at = ui.choose([(key, one.name, one.problem or f"{one.data['started'][:16].replace('T', ' ')}  {note(one).removeprefix(one.name).strip()}") for key, one in zip(KEYS, shown)],
+        at = ui.choose([(key, one.name, one.problem or f"{one.data['started'][:16].replace('T', ' ')}  {within(project, one)}{note(one).removeprefix(one.name).strip()}") for key, one in zip(KEYS, shown)],
                        lambda count=len(found): say(f"RUNS SO FAR{f', the newest {SHOWN} of {count}. `spt run list` has all' if count > SHOWN else ''}", "bold"))
         if at is None:
             return
         after(project, shown[at])
+
+
+def within(project, one):
+    """The folder in the project that a run was about."""
+    folder = Path(one.data["project"])
+    return f"in {folder.relative_to(project)}: " if folder != project and folder.is_relative_to(project) else ""
 
 
 # Programs for Ghidra
@@ -324,7 +382,7 @@ def made(project):
     for one in reversed(records.every(project)):
         root = one.folder / "tree" if not one.problem and one.data["options"].get("in_tree") else Path(one.data.get("project") or "/")
         for row in one.data.get("made", ()) if one.kind == "build" else ():
-            if (path := root / row["path"]).is_file():
+            if os.path.isfile(path := root / row["path"]):
                 found.setdefault(path)
     return list(found)
 
@@ -332,7 +390,13 @@ def made(project):
 def exported(program):
     """What is there of a program, and so what a start would do."""
     try:
-        there = jobs.exports_of(program, records.checksum(program))[1]
+        if not any(os.scandir(place) if os.path.isdir(place := jobs.exports_of(program, "")[0]) else ()):
+            return "no export yet"   # Its checksum, which can take long, says nothing more.
+        about = program.stat()
+        key = program, about.st_size, about.st_mtime_ns
+        if key not in looked_at:
+            looked_at[key] = records.checksum(program)
+        there = jobs.exports_of(program, looked_at[key])[1]
     except OSError as error:
         return f"can't be read: {error.strerror}"
     if not there:
@@ -340,18 +404,22 @@ def exported(program):
     about = jobs.loaded(there[-1] / "manifest.json")
     if not about:
         return "its export was stopped, and goes on"
-    missing = sum(len(about[name]) for name in ("timeouts", "errors", "decompile_errors"))
+    missing = sum(len(about.get(name) or ()) for name in ("timeouts", "errors", "decompile_errors"))
     return f"exported, but {run.many(missing, 'item')} missing. SPT tries those again" if missing else "exported already"
 
 
 def programs(project, kind):
-    found = made(project)[:len(KEYS)]
-    at = ui.choose([*((key, short(path) if not path.is_relative_to(project) else str(path.relative_to(project)), exported(path)) for key, path in zip(KEYS, found)), ("o", "Type the path of another one", "")],
-                   lambda: say("WHICH PROGRAM?", "bold"))
+    everything = made(project)
+    found, rows = everything[:len(KEYS)], []
+    with ui.Progress("Looking at the programs") if ui.styled() else contextlib.nullcontext():
+        for key, path in zip(KEYS, found):
+            rows.append((key, short(path) if not path.is_relative_to(project) else str(path.relative_to(project)), exported(path)))
+    more = f", the {len(found)} newest of {len(everything)}. Type the path of another one" if len(everything) > len(found) else ""
+    at = ui.choose([*rows, ("o", "Type the path of another one", "")], lambda: say(f"WHICH PROGRAM?{more}", "bold"))
     if at is None:
         return
-    path = found[at] if at < len(found) else Path(os.path.expanduser(ask("The program: "))).resolve()
-    if not path.is_file():
+    path = found[at] if at < len(found) else Path(os.path.expanduser(ask("The program: ") or "")).resolve()
+    if not os.path.isfile(path):
         if path != Path.cwd():
             say(f"{path} is no file", "bad")
             ask("Enter goes back ")

@@ -199,12 +199,21 @@ def test_another_copy_of_the_same_version_is_noticed(tmp_path, lock, now, differ
     assert (found[1] if found else []) == differs
 
 
-@pytest.mark.parametrize(("itself", "differs"), [("v1.0.0", []), ("9.9.9", [("node_modules/a", "1.0.0", "9.9.9")])])
+@pytest.mark.parametrize(("itself", "differs"), [("v1.0.0", []), ("1.0.0+build7", []), ("9.9.9", [("node_modules/a", "1.0.0", "9.9.9")])])
 def test_a_folder_that_somebody_replaced_is_noticed_although_the_record_of_npm_is_old(tmp_path, itself, differs):
     line = {"packages": {"node_modules/a": {"version": "1.0.0", "resolved": GIT + "1"}}}
     tree(tmp_path, {"package-lock.json": line, "node_modules/.package-lock.json": line, "node_modules/a/package.json": {"version": itself}})
     found = browser_tests.install(tmp_path, {"dependencies": {"a": "x/a"}})
     assert (found[1] if found else []) == differs
+
+
+@pytest.mark.parametrize("text", [b'\xef\xbb\xbf{"version": "9.9.9"}', b'{"version": "1.0.0", "author": "J\xf6rg"}', b"{"])
+def test_an_installed_package_that_cannot_be_read_does_not_stop_the_job(tmp_path, text):
+    """npm itself takes the first two. The record of npm says what is there."""
+    line = {"packages": {"node_modules/a": {"version": "1.0.0"}}}
+    tree(tmp_path, {"package-lock.json": line, "node_modules/.package-lock.json": line, "node_modules/a/package.json": {}})
+    (tmp_path / "node_modules/a/package.json").write_bytes(text)
+    assert browser_tests.install(tmp_path, {"dependencies": {"a": "1"}}) is None
 
 
 def test_what_npm_doubts_of_an_address_is_said_also_with_a_lockfile(tmp_path, capsys, monkeypatch):

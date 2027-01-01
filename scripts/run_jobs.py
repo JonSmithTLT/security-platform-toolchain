@@ -781,7 +781,7 @@ def parts(first):
 
 
 def newest(job, images):
-    """The newest campaign of this program, and whether it is of exactly this source, build and choice."""
+    """The newest campaign of this program, and what is not as it was then, which is "" if its source, its build and the choices are the same."""
     wanted = job.options.get("program")
     for run in reversed(records.every(job.project)):
         if run.kind != "fuzz" or run.problem or run.goes_inside or run.data["project"] != str(job.project) or not (run.folder / "state/campaign-state.json").is_file():
@@ -789,15 +789,20 @@ def newest(job, images):
         was = run.data["options"]
         if wanted and not fits(wanted, was.get("program") or "", job.project):
             continue
-        same = all(was[name] == job.options[name] for name in ("compiler", "checks")) and job.options.get("command") in (None, was.get("command"))
-        return run, same and [row["id"] for row in run.data["images"]] == [row["id"] for row in images] and records.changed_since(run) == []
-    return None, False
+        other = [text for name, text in (("compiler", "compiler"), ("checks", "choice of checks")) if was[name] != job.options[name]]
+        other += ["command that builds it"] * (job.options.get("command") not in (None, was.get("command")))
+        other += ["image"] * ([row["id"] for row in run.data["images"]] != [row["id"] for row in images])
+        changed = records.changed_since(run)
+        if changed is None:
+            other.append("source, or nobody can say it")
+        return run, ", ".join(other + ["source"] * bool(changed))
+    return None, ""
 
 
 def fuzz(job):
     options, project = job.options, job.project
     builder, fuzzer = job.image("build", lambda: build_image(project)), job.image("fuzz", lambda: image("fuzz", own("qa-native")))
-    before, same, package, made, facts = None, False, None, [], {}
+    before, other, package, made, facts = None, "", None, [], {}
     if job.again:
         first = campaign(job.again)
         was, built_in = first.data, next(row["id"] for row in first.data["images"] if row["for"] == "build")
@@ -811,9 +816,10 @@ def fuzz(job):
             if before is None:
                 job.lacks("START_GONE", f"{first.name.capitalize()} started with the inputs of an earlier campaign, which is not here any more.")
     elif not options["new"]:
-        before, same = newest(job, [builder, fuzzer])
+        before, other = newest(job, [builder, fuzzer])
         if before and any(records.state(part) == "running" for part in parts(before)):
             raise Problem("RUNNING", f"{before.name.capitalize()} fuzzes this program now. Stop it first, or wait for its end.")
+    same = bool(before) and not other and not job.again
     start = seeds(job) if not same else None
     c = COMPILERS[options["compiler"]][0]
     run = job.begin([builder, fuzzer], on=before if same else None, compiler=compiler_line(builder, c), **facts)
@@ -832,7 +838,7 @@ def fuzz(job):
             run.save()
         else:
             if before and not job.again:
-                job.say(f"The source is not that of {before.name}, so this builds it, and starts with the inputs that {before.name} found")
+                job.say(f"What is not as it was in {before.name}: {other}. So this builds the program, and starts with the inputs that {before.name} found")
             fuzz_build(job, builder, run.folder)
         (run.folder / "state").mkdir()
     chosen = settings(job, "fuzz")[1]

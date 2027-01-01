@@ -78,6 +78,14 @@ def read(path):
     return found if isinstance(found, dict) else {}
 
 
+def installed_version(place):
+    """The version that an installed package names itself. Some have a file that is no clean text, and npm takes them."""
+    try:
+        return read(place / "package.json").get("version")
+    except Problem:
+        return None
+
+
 def lockfile(folder):
     """The name of the lockfile, and what it has. npm takes the first of its own two."""
     for name in ("npm-shrinkwrap.json", "package-lock.json"):
@@ -111,13 +119,15 @@ def install(folder, package):
                 other.append((place, about.get("resolved"), None))
             continue
         # npm keeps no record of what is in the folder of a workspace, and other programs keep none at all.
-        has, itself = record.get(place) or {}, read(folder / place / "package.json").get("version")
+        has, itself = record.get(place) or {}, installed_version(folder / place)
         now, wanted = has.get("version") or itself, about.get("version")
         if now is None and about.get("optional"):
             continue
         # A folder that somebody replaced keeps its line in the record.
         if now == wanted and itself and plain(itself) != plain(wanted):
             now = itself
+        if now and wanted and plain(now) == plain(wanted):
+            now = wanted
         # Another copy from Git or an archive often has the same version.
         if now == wanted and has and another_copy(has, about):
             now, wanted = (f"{now} from {one.get('resolved')} ({str(one.get('integrity'))[:16]})" for one in (has, about))
@@ -133,8 +143,8 @@ def is_range(wanted):
 
 
 def plain(version):
-    """npm writes v1.2.3 as 1.2.3."""
-    return str(version).strip().lstrip("v=")
+    """npm writes v1.2.3 as 1.2.3. What follows a plus is no part of the version, and some registries leave it out."""
+    return str(version).strip().lstrip("v=").partition("+")[0]
 
 
 def another_copy(one, other):

@@ -23,6 +23,7 @@ def project(tmp_path, monkeypatch):
     monkeypatch.chdir(folder)
     monkeypatch.setattr(records, "results", lambda: tmp_path / "results")
     monkeypatch.setattr(project_menu.first_run, "server_settings", dict)
+    monkeypatch.setattr(project_menu, "picked", None)
     monkeypatch.setattr(project_menu.Path, "home", lambda: tmp_path / "home")
     monkeypatch.setattr(records, "state", lambda one, alive=...: (one.data["ended"] or {"how": "running"})["how"])
     return folder
@@ -112,6 +113,8 @@ def test_the_home_folder_is_no_project(tmp_path, monkeypatch):
     ("fuzz", "2s", ["soon", "10m"], ["fuzz", "--time", "10m"]),
     ("fuzz", "123576s", ["reader", "1h", "all"], ["fuzz", "--time", "1h", "--cores", "all", "--checks", "none", "--new", "--compiler", "gcc16", "reader"]),
     ("fuzz", "77s", [], ["fuzz"]),
+    ("fuzz", "22s", ["10m", ""], ["fuzz"]),
+    ("build", "oos", ["make", ""], ["build"]),
     ("fuzz", "4s", ["/no/such/folder"], ["fuzz"]),
     ("replay", "1s", ["fuzz 3"], ["replay", "fuzz", "3"]),
     ("scan", "s", [], ["scan"]),
@@ -149,7 +152,7 @@ def test_a_run_is_done_again_with_one_change(project, monkeypatch):
 def test_after_a_run_it_offers_what_fits(project, monkeypatch):
     offered = lambda keys: [row[0] for row in keys.pages[-1]]   # noqa: E731
     monkeypatch.setitem(run.RESULTS, "fuzz", lambda _: ({"bugs": [{"what": "x", "file": "a.c", "line": 1}]}, "1 bug"))
-    for one, expected in ((made(project, "build"), "aob"), (made(project, "build"), "aocb"), (made(project, "fuzz", {"checks": "address"}), "rgaob"), (made(project, "scan"), "ab")):
+    for one, expected in ((made(project, "build"), "aob"), (made(project, "build"), "aocb"), (made(project, "fuzz", {"checks": "address", "program": "reader"}), "rgaob"), (made(project, "scan"), "ab")):
         keys = Keys(monkeypatch, "b")
         project_menu.after(project, one)
         assert "".join(offered(keys)) == expected
@@ -166,8 +169,10 @@ def test_the_programs_say_what_an_export_would_do(project, tmp_path, monkeypatch
     exports = {"none": None, "stopped": {}, "gaps": {"timeouts": ["a"], "errors": [], "decompile_errors": []}, "whole": {"timeouts": [], "errors": [], "decompile_errors": []}}
 
     def exports_of(program, digest):
-        assert digest == records.checksum(program)
         folder = tmp_path / "exports" / program.name
+        if not digest:   # Is there one of this name at all?
+            return tmp_path, []
+        assert digest == records.checksum(program)
         if exports[program.name] is None:
             return folder, []
         folder.mkdir(parents=True)
@@ -182,6 +187,123 @@ def test_the_programs_say_what_an_export_would_do(project, tmp_path, monkeypatch
     assert [row[1:] for row in keys.pages[0][:-1]] == [("none", "no export yet"), ("stopped", "its export was stopped, and goes on"), ("gaps", "exported, but 1 item missing. SPT tries those again"), ("whole", "exported already")]
 
 
+def test_an_earlier_command_can_be_given_up(project, monkeypatch):
+    made(project, "build", {"command": "make old"})
+    started = []
+    monkeypatch.setattr(project_menu, "start", lambda _, kind, words: started.append(words))
+    keys = Keys(monkeypatch, "os", [""])
+    project_menu.page(project, "build")
+    assert [page[-1][2] for page in keys.pages] == ["make old", "as its files say"] and started == [["build", "--"]]
+    first = made(project, "build")
+    keys = Keys(monkeypatch, [])
+    project_menu.page(project, "build", of=first)
+    assert keys.pages[0][-1][2] == "as its files say"   # What that run did, and not the newest one with a command.
+
+
+def test_a_run_of_a_folder_in_the_project_stays_with_that_folder(project, monkeypatch):
+    inside = project / "web"
+    inside.mkdir()
+    made(project, "build")
+    one, started = made(inside, "build"), []
+    monkeypatch.setattr(project_menu, "start", lambda where, kind, words: started.append((where, words)))
+    keys = Keys(monkeypatch, "1a")
+    project_menu.past(project)
+    assert sorted("in web: " in row[2] for row in keys.pages[0]) == [False, True]
+    started.clear()
+    Keys(monkeypatch, "a")
+    project_menu.after(project, one)
+    assert started == [(inside, ["again", "build", "1"])] and "c" not in [row[0] for row in keys.pages[-1]]
+
+
+def test_going_on_takes_the_choices_of_the_campaign(project, monkeypatch):
+    choices = {"program": "bin/reader", "compiler": "gcc16", "checks": "none"}
+    old, new, started = made(project, "fuzz", choices), made(project, "fuzz", choices), []
+    monkeypatch.setattr(project_menu, "start", lambda _, kind, words: started.append(words))
+    Keys(monkeypatch, "gs")
+    project_menu.after(project, new)
+    assert sorted(started[0]) == sorted(["fuzz", "--compiler", "gcc16", "--checks", "none", "bin/reader"])
+    # `spt run fuzz` takes the newest campaign of a program, so an older one can't go on.
+    keys = Keys(monkeypatch, "b")
+    project_menu.after(project, old)
+    assert "g" not in [row[0] for row in keys.pages[0]]
+
+
+def test_going_back_from_a_page_leads_to_the_run(project, monkeypatch):
+    keys = Keys(monkeypatch, ["o", None, "b"])
+    project_menu.after(project, made(project, "build"))
+    assert len(keys.pages) == 3
+
+
+def test_a_web_app_in_a_part_of_a_repository_is_offered_there(project, monkeypatch):
+    app = project / "web/src"
+    app.mkdir(parents=True)
+    (project / ".git").mkdir()
+    (project / "web/index.html").write_text("")
+    assert project_menu.JOBS["web"][0] not in titles(project_menu.items(ALL))
+    os.chdir(app)
+    rows = project_menu.items(ALL)
+    assert titles(rows)[:3] == ["weather", project_menu.JOBS["build"][0], project_menu.JOBS["web"][0]] and rows[2][1] == "in web"
+    opened = []
+    monkeypatch.setattr(project_menu, "page", lambda *given: opened.append(given))
+    rows[2][2]()
+    assert opened == [(project / "web", "web")]
+
+
+def test_what_nobody_may_read_hides_nothing_else(project, tmp_path, monkeypatch):
+    """Python's own exists(), is_dir() and is_file() raise for these."""
+    closed = tmp_path / "closed"
+    (closed / "other").mkdir(parents=True)
+    (closed / "bin").write_text("")
+    made(closed / "other", "build")
+    made(project, "build", made=[{"path": str(closed / "bin"), "sha256": "x", "build_id": None}])
+    readable = tmp_path / "plain"
+    readable.mkdir()
+    made(readable, "build")
+    if os.geteuid() == 0:
+        pytest.skip("root may read all")
+    closed.chmod(0)
+    try:
+        keys = Keys(monkeypatch, [])
+        project_menu.choose_project()
+        assert [row[1] for row in keys.pages[0][:-1]] == ["plain"]
+        project_menu.programs(project, "export")
+        os.chdir(readable)
+        monkeypatch.setattr(project_menu.records, "checkout", lambda folder: (closed / ".git").stat())
+        assert project_menu.here() is None
+    finally:
+        closed.chmod(0o755)
+
+
+def test_a_folder_that_somebody_chooses_is_a_project(project, tmp_path, monkeypatch):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    Keys(monkeypatch, "o", [str(plain)])
+    project_menu.choose_project()
+    assert titles(project_menu.items(ALL))[:2] == ["plain", project_menu.JOBS["build"][0]]
+
+
+def test_only_programs_with_an_export_of_their_name_are_read(project, tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "exports_of", lambda program, digest: (tmp_path / "exports" / program.name, []))
+    monkeypatch.setattr(records, "checksum", lambda path: pytest.fail("read"))
+    names = [f"p{number}" for number in range(40)]
+    for name in names:
+        (project / name).write_text(name)
+    made(project, "build", made=[{"path": name, "sha256": "x", "build_id": None} for name in names])
+    said = []
+    monkeypatch.setattr(project_menu, "say", lambda text, *_: said.append(text))
+    Keys(monkeypatch, [])
+    project_menu.programs(project, "export")
+    assert f"{len(project_menu.KEYS)} newest of 40" in said[0]
+
+
+def test_the_end_of_the_menu_ends_a_question(monkeypatch):
+    def gone(_):
+        raise project_menu.Leave
+    monkeypatch.setattr("builtins.input", gone)
+    with pytest.raises(project_menu.Leave):
+        project_menu.ask("Which? ")
+
+
 def test_a_stop_goes_to_the_job_and_not_to_the_menu():
     """Ctrl+C reaches both. The end of the menu ends the job first."""
     script = f"""
@@ -191,7 +313,7 @@ from scripts import project_menu
 child = "import signal, sys, time\\ntry: print('ready', flush=True); time.sleep(20)\\nexcept KeyboardInterrupt: print('saved', flush=True); sys.exit(7)"
 ends = "import signal, sys, time\\nsignal.signal(signal.SIGTERM, lambda *_: (print('ended', flush=True), sys.exit(8)))\\nprint('ready', flush=True); time.sleep(20)"
 threading.Timer(1, lambda: os.killpg(0, signal.SIGINT)).start()
-print("menu goes on after", project_menu.alone([sys.executable, "-c", child]), flush=True)
+print("menu goes on after", project_menu.alone([sys.executable, "-c", child])[0], flush=True)
 threading.Timer(1, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
 project_menu.alone([sys.executable, "-c", ends])
 print("never", flush=True)

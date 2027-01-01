@@ -3,7 +3,7 @@
 **Bottom line:** `spt run` builds, tests, scans, fuzzes or exports with one short command in your project's
 folder. Each run gets a number and a record, so that you can do it again, compare two, or find the run that made a program.
 
-You need SPT [set up](menu.md), with the image of the job. You never type a `docker` line, a folder or a name for a result.
+You need SPT [set up](menu.md), with the image of the job. [The menu](menu.md#do-a-job) starts the same jobs with a few keys. You never type a `docker` line, a folder or a name for a result.
 
 ## Start a job
 

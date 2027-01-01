@@ -270,6 +270,9 @@ def pick(question, choices):
     """Let a person choose, or return None if nobody is there."""
     if not (sys.stdin.isatty() and sys.stderr.isatty()):
         return None
+    if choices == ["Yes", "No"]:
+        print(f"\n  {question} [y/N]: ", end="", file=sys.stderr, flush=True)
+        return "Yes" if sys.stdin.readline().strip().lower() in ("y", "yes") else "No"
     print("\n" + "\n".join(f"  {number}  {text}" for number, text in enumerate(choices, 1)), file=sys.stderr)
     while True:
         print(f"  {question} Its number, or Enter to stop: ", end="", file=sys.stderr, flush=True)

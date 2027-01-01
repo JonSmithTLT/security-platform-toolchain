@@ -40,7 +40,7 @@ def stop(number, _):
         ignore()   # At once, so that a second one cannot stop the way back.
     if number == signal.SIGHUP:
         ui.closed()
-    raise KeyboardInterrupt
+    raise project_menu.Leave if leaving else KeyboardInterrupt
 
 
 def ignore():
