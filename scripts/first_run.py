@@ -1356,10 +1356,10 @@ def let_agents(states):
     import allow_agents   # It uses this file.
     if run_guard.allowed() or recall().get("agents") is False or not any(states.get(name) for name in ("build", "fuzz", "scan", "ghidra", "web")) or not allow_agents.found_clients():
         return
-    if ask("\nLet Claude Code and Codex start SPT's jobs in your projects without a question each time? You see first what that writes. [y/N]: ").lower() not in ("y", "yes"):
-        remember(agents=False)   # The menu of `spt` has it for later.
-        return
     try:
+        if ask("\nLet Claude Code and Codex start SPT's jobs in your projects without a question each time? You see first what that writes. [y/N]: ").lower() not in ("y", "yes"):
+            remember(agents=False)   # The menu of `spt` has it for later.
+            return
         allow_agents.on(ask=ask)
     except Stopped:
         say("  Nothing was allowed.")   # All that was set up before is done.
@@ -1479,7 +1479,7 @@ def main(argv=None):
             # The pack of an earlier visit does not count either.
             pack, args.build = None, True
         import check_up   # It uses this file.
-        check_up.settle()
+        check_up.settle(Problem)
         if args.work:
             use_folder(args.work)
         elif why := spt_folder.newer(FOLDER):

@@ -1147,25 +1147,31 @@ def _own_words(words: list[str], others: list[str]) -> list[str]:
 
 def _told_here(args: argparse.Namespace, line_words: list[str], added: int) -> Callable[[argparse.ArgumentParser], None]:
     """Let the fuzzer's parser name this command in what it says about a mistake, and not the words that SPT `added`."""
+    def typed(words: list[str]) -> str:
+        """The words as the person has them: without what SPT put in front, and with their own path of the script."""
+        words = [word for word in words[1 + added:] if word != f"--settings={spt_settings.NO_FILE}"]
+        if args.campaign_typed and "--campaign" in words[:-1]:
+            words[words.index("--campaign") + 1] = args.campaign_typed
+        return command_help.typed() + " " + shlex.join([*args.own, *words, "--", *(without_values(line_words)[0] or ["docker", "run", "our-server:latest"])])
+
     def about(parser: Any) -> None:
         commands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
         for one, prog in ((parser, command_help.typed()), (commands.choices[args.command], f"{command_help.typed()} {args.command}")):
             one.image, one.prog, one.calls = False, prog, USE[args.command]["calls"]
-        parser.as_typed = (lambda words: command_help.typed() + " " + shlex.join([*args.own, *(word for word in words[1 + added:] if word != f"--settings={spt_settings.NO_FILE}"),
-                                                    "--", *(without_values(line_words)[0] or ["docker", "run", "our-server:latest"])]))
+        parser.as_typed = typed
     return about
 
 
 def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]) -> int:
     if args.command == "replay":
-        typed, fuzzer_words = len(fuzzer_words), _replay_words(args, fuzzer_words)
+        fuzzer_words = _replay_words(args, fuzzer_words)
         # Only read here: the fuzzer gets these paths as it sees them.
         seen = ["--from-job", str(args.from_job), "--target-container", "/target"]
-        fuzzer = qa_protocol._parse_args(["replay", *seen, *fuzzer_words], _told_here(args, line_words, len(seen) + len(fuzzer_words) - typed))
+        fuzzer = qa_protocol._parse_args(["replay", *seen, *fuzzer_words], _told_here(args, line_words, len(seen) + len(fuzzer_words) - args.others))
         fuzzer.target_container = None
     else:
         # main() has read the settings. The folder that this process has as its workspace is not the campaign's.
-        fuzzer = qa_protocol._parse_args(["run", *fuzzer_words, f"--settings={spt_settings.NO_FILE}"], _told_here(args, line_words, 0))
+        fuzzer = qa_protocol._parse_args(["run", *fuzzer_words, f"--settings={spt_settings.NO_FILE}"], _told_here(args, line_words, len(fuzzer_words) - args.others))
     runner = Runner(args, fuzzer, fuzzer_words)
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         if signal.getsignal(number) is not signal.SIG_IGN:  # as nohup and a shell's & set it
@@ -1211,6 +1217,7 @@ def newest_job() -> Path:
 
 def with_campaign(known: argparse.Namespace, words: list[str]) -> list[str]:
     """The fuzzer sees only the workspace. Without one, it is the folder of the campaign script. Gives the words as the fuzzer needs them."""
+    known.campaign_typed = None
     if known.command != "run" or known.workspace is not None:
         return words
     for number, word in enumerate(words):
@@ -1221,6 +1228,7 @@ def with_campaign(known: argparse.Namespace, words: list[str]) -> list[str]:
         path = Path(given)
         if path.is_file() and not path.is_relative_to("/opt/spt"):   # Those are in the image.
             inside = not path.is_absolute() and ".." not in path.parts
+            known.campaign_typed = given
             known.workspace = Path.cwd() if inside else path.resolve().parent
             return [*words[:number], "--campaign", given if inside else path.resolve().name, *words[number + (1 if same else 2):]]
     return words
@@ -1316,6 +1324,7 @@ def main(argv: list[str] | None = None) -> int:
     def _read(argv: Sequence[str] | None) -> argparse.Namespace:
         known, others = parser.parse_known_args(argv)
         known.own, known.rest = _own_words(list(argv or []), others), with_campaign(known, others)
+        known.others = len(known.rest)   # More comes in front of them, such as from spt.toml.
         return known
 
     args = spt_settings.parse(parser, words, {"run": target_settings}, folder=lambda found: found.workspace, read=_read)

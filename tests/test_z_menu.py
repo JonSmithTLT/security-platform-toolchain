@@ -1,5 +1,6 @@
 """The menu of `spt`, its checks and its repairs. tests/containers/qualify_menu.py tries them on real servers."""
 
+import fcntl
 import json
 import os
 import pty
@@ -8,6 +9,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import tomllib
 from pathlib import Path
 
@@ -874,10 +876,10 @@ def test_a_change_that_was_done_again_stays(tmp_path, notes, capsys):
     path = tmp_path / "file"
     path.write_text("before")
     killed(repair(path), lambda: path.write_text("half"))
-    check_up.settle()
+    check_up.settle(ValueError)
     assert "is back" in capsys.readouterr().out and path.read_text() == "before"
     with check_up.Kept(repair(path)):
-        check_up.settle()   # As the setup of the servers does within another change.
+        check_up.settle(ValueError)   # As the setup of the servers does within another change.
         path.write_text("good")
     assert not capsys.readouterr().out and check_up.finish() == [] and path.read_text() == "good"
 
@@ -885,7 +887,33 @@ def test_a_change_that_was_done_again_stays(tmp_path, notes, capsys):
 @pytest.mark.parametrize("program, calls", [("scripts/first_run.py", "use_folder(args.work)"), ("scripts/replace_ghidra.py", "now = number(USED)"), ("mcp-servers/setup.py", 'in_the_way = free_ports(home, args)')])
 def test_each_command_that_changes_the_setup_puts_back_first(program, calls):
     text = (Path(check_up.ROOT) / program).read_text(encoding="utf-8")
-    assert 0 < text.find("check_up.settle()") < text.index(calls)
+    assert 0 < text.find("check_up.settle(") < text.index(calls)
+
+
+@pytest.mark.parametrize("still", ["away", "going on"])
+def test_no_other_change_begins_before_it_is_put_back(tmp_path, notes, monkeypatch, still):
+    """Its good work would be undone once the folder is there again, or if the other one is killed."""
+    path = tmp_path / "file"
+    path.write_text("before")
+    killed(repair(path), lambda: path.write_text("half"))
+    note, = notes.glob("*.json")
+    with note.open() as held, monkeypatch.context() as patch:
+        if still == "away":
+            patch.setattr(check_up, "folder_away", lambda: Path("/gone"))
+        else:
+            fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(ValueError, match="cut off" if still == "away" else "still going on"):
+            check_up.settle(ValueError)
+    check_up.settle(ValueError)
+    assert path.read_text() == "before" and check_up.finish() == []
+
+
+def test_a_note_that_was_never_whole_goes_after_an_hour(notes):
+    notes.mkdir(parents=True)
+    for name, age in (("old.new", 4000), ("fresh.new", 10)):
+        (notes / name).write_text("{")
+        os.utime(notes / name, (time.time() - age,) * 2)
+    assert check_up.finish() == [] and [path.name for path in notes.iterdir()] == ["fresh.new"]
 
 
 def test_a_note_of_the_version_before_an_upgrade_undoes_nothing(tmp_path, notes, monkeypatch):

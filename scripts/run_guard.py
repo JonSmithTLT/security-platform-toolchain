@@ -342,14 +342,16 @@ def set_aside(project, before, folder):
     the project in between, so each step holds the folder that it works in, and is done once more if that was another one."""
     moved, project = [], Path(project)
     for _ in range(TRIES):
-        if not aside(project, before, folder, moved):
-            break
-    return moved
+        left = aside(project, before, folder, moved)
+        if not left:
+            return moved
+    from run_record import Problem
+    raise Problem("NOT_SET_ASIDE", f"The job brought {', '.join(left[:5])} into the project, which could start programs on this machine, and SPT can't move that away. Look at it, and remove it.")
 
 
 def aside(project, before, folder, moved):
-    """One look at the whole project for set_aside(). Gives back whether something changed on the way."""
-    shut, changed = [], False
+    """One look at the whole project for set_aside(). Gives back what could not be moved."""
+    shut, left = [], []
     starters(project, lambda error: shut.append(error.filename))
     while shut:   # A job can have closed a folder, so that nobody looks into it.
         place = shut.pop()
@@ -365,19 +367,35 @@ def aside(project, before, folder, moved):
         place = Path(folder) / "set-aside"
         place.mkdir(exist_ok=True)
         try:
-            with held((project / name).parent, project, os.O_PATH | os.O_DIRECTORY) as handle:
+            with held((project / name).parent, project, os.O_PATH | os.O_DIRECTORY) as handle, writable(f"/proc/self/fd/{handle}"):
                 move(f"/proc/self/fd/{handle}", Path(name).name, place / f"{len(os.listdir(place)) + 1}-{Path(name).name.lstrip('.')}")
             moved.append(name)
         except OSError:
-            changed = True
+            left.append(name)
     for name, was in before.items():
         if isinstance(was, str) and not os.path.lexists(project / name):
             with contextlib.suppress(OSError), held((project / name).parent, project, os.O_PATH | os.O_DIRECTORY) as handle:
                 os.symlink(was, f"/proc/self/fd/{handle}/{Path(name).name}")   # A link of yours that the job took away.
-    return changed
+    return left
+
+
+@contextlib.contextmanager
+def writable(folder):
+    """A job can have closed the folder for writing, and nothing can be moved out of it then."""
+    if os.access(folder, os.W_OK | os.X_OK):
+        yield
+        return
+    mode = stat.S_IMODE(os.stat(folder).st_mode)
+    os.chmod(folder, mode | 0o700)
+    try:
+        yield
+    finally:
+        os.chmod(folder, mode)
 
 
 def move(parent, name, target):
+    with contextlib.suppress(OSError), held(f"{os.path.realpath(parent)}/{name}", os.path.realpath(parent), os.O_PATH | os.O_DIRECTORY) as handle:
+        os.chmod(f"/proc/self/fd/{handle}", 0o700)   # A folder gets another parent, which is written into it.
     try:
         os.rename(f"{parent}/{name}", target)
     except OSError as error:
@@ -422,7 +440,8 @@ def after(project, folder, box):
     told = sys.stdin.read().splitlines()
     if len(told) == 1:
         subprocess.run(["docker", "rm", "-f", box], capture_output=True)
-        set_aside(project, json.loads(told[0]), folder)
+        with contextlib.suppress(Exception):   # Nobody is there any more who could read it.
+            set_aside(project, json.loads(told[0]), folder)
 
 
 if __name__ == "__main__":

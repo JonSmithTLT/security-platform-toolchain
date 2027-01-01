@@ -998,6 +998,10 @@ def main(argv=None):
             raise Failure(f"There is no setup in {home}. Run this without --clients-only first.")
         remember(home, args)
         given = {name: clients.checked(name, getattr(args, name)) for name in clients.TITLES if getattr(args, name) is not None}
+        if os.environ.get("SPT_SETTINGS_REPEATED") != "1":   # An upgrade and `spt init` look at it themselves.
+            sys.path.append(str(Path(__file__).resolve().parents[1] / "scripts"))
+            import check_up  # It uses this file.
+            check_up.settle(Failure)
         if args.clients_only:
             program_files(home)
         else:
@@ -1005,9 +1009,6 @@ def main(argv=None):
                 raise Failure("Docker is not installed, or not on your PATH. --clients-only repairs the clients without it.")
             if why := spt_folder.newer(spt_folder.current()):
                 raise Failure(why)
-            sys.path.append(str(Path(__file__).resolve().parents[1] / "scripts"))
-            import check_up  # It uses this file.
-            check_up.settle()
             folder_of(home, args, "projects")
             in_the_way = free_ports(home, args)
             kept(home, args)   # A wrong value is refused before anyone types a password.

@@ -427,7 +427,7 @@ def use(image, former=None):
     if folder := check_up.folder_away():
         # The setup of the servers would make an empty one in its place.
         raise Problem(f"SPT's folder, {folder}, {check_up.absent(folder) or 'has no settings of the servers'}. Nothing has changed. {check_up.NOT_CONNECTED}")
-    check_up.settle()
+    check_up.settle(Problem)
     now = number(USED)
     if re.fullmatch(r"\d[\w.-]*", image) and not number(image):
         image = f"{READER}:ghidra-{image}"   # A person names the version.
@@ -548,7 +548,7 @@ def main():
         if args.use or args.back:
             if args.back:
                 import check_up
-                check_up.settle()   # It can change which one was before.
+                check_up.settle(Problem)   # It can change which one was before.
             if args.back and not before():
                 raise Problem("There is no image from before, so there is nothing to go back to.")
             use(args.use) if args.use else use(before()["image"], before())

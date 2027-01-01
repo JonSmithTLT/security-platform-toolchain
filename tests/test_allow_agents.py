@@ -126,7 +126,7 @@ def test_it_asks_again_after_a_folder_that_is_not_there(home, monkeypatch, capsy
     assert f"There is no folder {home / 'nowhere'}." in said and "your own settings and keys" in said
 
 
-@pytest.mark.parametrize("answers", [["n"], ["y", "q"]])
+@pytest.mark.parametrize("answers", [["n"], ["q"], ["y", "q"]])
 def test_the_setup_ends_well_without_it_and_asks_only_once(home, monkeypatch, answers):
     """Everything that a person wanted is done before this question."""
     setup, typed = allow.first_run, iter(answers)
@@ -138,8 +138,8 @@ def test_the_setup_ends_well_without_it_and_asks_only_once(home, monkeypatch, an
     monkeypatch.setattr(setup, "ask", ask)
     monkeypatch.setattr(setup, "SAVED", home / "saved.json")
     setup.let_agents({"build": True})
-    assert not guard.note().exists() and setup.recall().get("agents") is (None if len(answers) > 1 else False)
-    if len(answers) == 1:
+    assert not guard.note().exists() and setup.recall().get("agents") is (False if answers == ["n"] else None)
+    if answers == ["n"]:
         setup.let_agents({"build": True})   # The next setup asks nothing, or next() would stop here.
 
 

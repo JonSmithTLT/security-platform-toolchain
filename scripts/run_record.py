@@ -462,8 +462,8 @@ def quietly(path):
 
 
 def contents(path):
-    """A file or a folder as an input: its checksum, which for a folder follows the names and the bytes of all files in it. A link in it counts
-    as a link, as the fuzzer takes it: what it leads to is not in the folder."""
+    """A file or a folder as an input: its checksum, which for a folder follows the names and the bytes of all files in it. A link in it is
+    left out, because what it leads to is not in the folder. The fuzzer takes no folder with one."""
     path, files, size, total = Path(path), 0, 0, hashlib.sha256()
     if path.is_file():
         return {"path": str(path), "sha256": checksum(path), "files": 1, "bytes": path.stat().st_size}

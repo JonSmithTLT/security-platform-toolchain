@@ -177,6 +177,8 @@ WRONG = [
     ("commands/qa_native.py", "fuzz --package fuzz-package --cores many", "many", None),
     ("commands/qa_protocol.py", "run --campain campaign.py --target-script server.py", "--campain", "the image's name, then: run --campaign campaign.py --target-script server.py"),
     ("commands/qa_protocol_target.py", "run --campaing campaign.py --port 9 --state-dir s -- docker run x", "--campaing", "python3.12 FILE run --state-dir s --campaign campaign.py --port 9 -- docker run x"),
+    ("commands/qa_protocol_target.py", "run --campaign ../README.md --prt 9 --workspace . -- docker run x", "--prt", "python3.12 FILE run --workspace . --campaign ../README.md --port 9 -- docker run x"),
+    ("commands/qa_protocol_target.py", "run --campaign tests/../README.md --prt 9 -- docker run x", "--prt", "python3.12 FILE run --campaign tests/../README.md --port 9 -- docker run x"),
     ("commands/native_ci.py", "debug --expct-tests 1", "--expct-tests", "the image's name, then: debug --expect-tests 1"),
     ("commands.ghidra_reader", "exprt-verbose /sample/rev --output /artifacts/rev", "exprt-verbose", "the image's name, then: export-verbose /sample/rev --output /artifacts/rev"),
     ("commands.ghidra_reader", "export-verbose /sample/rev --output /artifacts/rev --jobs-number 2", "--jobs-number", None),

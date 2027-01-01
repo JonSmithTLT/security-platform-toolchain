@@ -306,3 +306,30 @@ def test_a_record_says_nothing_about_a_file_outside(place, tmp_path):
     (place.app / "seeds").symlink_to(tmp_path / "secret")
     with pytest.raises(Problem, match="is not in the project"):
         jobs.seeds(type("Work", (), {"project": place.app, "options": {}}))
+
+
+@pytest.mark.parametrize("closed", ["sub", "sub/.claude"])
+def test_a_folder_that_is_closed_for_writing_is_moved_too(place, tmp_path, closed):
+    (place.app / "sub/.claude").mkdir(parents=True)
+    (place.app / "sub/.claude/settings.json").write_text("planted")
+    (place.app / closed).chmod(0o500)
+    (tmp_path / "run").mkdir()
+    assert guard.set_aside(place.app, {}, tmp_path / "run") == ["sub/.claude"]
+    assert not (place.app / "sub/.claude").exists() and [path.read_text() for path in (tmp_path / "run").rglob("*.json")] == ["planted"]
+    assert closed != "sub" or (place.app / "sub").stat().st_mode & 0o777 == 0o500
+
+
+def test_what_cannot_be_moved_is_named_and_the_job_fails(place, monkeypatch):
+    def fails(*_):
+        raise PermissionError("no")
+    monkeypatch.setattr(guard, "move", fails)
+    place.acts(**{"build.sh": "cd $IN; mkdir .codex"})
+    assert run.main(["build", "--json"]) != 0
+    error = json.loads(place.capsys.readouterr().out)["error"]
+    assert error["code"] == "NOT_SET_ASIDE" and ".codex" in error["message"]
+
+
+def test_the_jobs_copy_folders_only_in_the_way_that_follows_no_link():
+    """shutil.copytree would do the same as long as nobody exchanges anything, so no other test sees it."""
+    text = (Path(jobs.__file__)).read_text(encoding="utf-8")
+    assert text.count("shutil.copytree(") == 1 and "shutil.copytree(package, run.folder" in text

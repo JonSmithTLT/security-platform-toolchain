@@ -953,3 +953,14 @@ def test_a_page_with_a_fault_of_its_own_still_answers():
     finally:
         server.server_close()
     assert not run_jobs.answers_now(f"http://127.0.0.1:{server.server_port}/")
+
+
+def test_a_page_that_misses_one_question_is_not_ended(place, monkeypatch):
+    (place.app / "index.html").write_text("")
+    answers_of_it = iter([True, False, True])
+    monkeypatch.setattr(run_jobs, "answers_now", lambda address: next(answers_of_it))
+    monkeypatch.setattr(run_jobs.time, "sleep", lambda seconds: None)
+    place.acts(**{"--strictPort": f"printf '  Local:   http://localhost:5173/\\n' > {place.spt}/results/app/web-1/output/live.log"})
+    first = place.ask("web", "--live")["data"]
+    before = len(place.calls())
+    assert place.ask("web", "--live")["data"]["name"] == first["name"] and len(place.calls()) == before

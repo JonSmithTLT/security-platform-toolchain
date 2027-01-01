@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "tests/containers")]
+sys.path[:0] = [str(ROOT / "tests"), str(Path(__file__).resolve().parent)]
 import answers  # noqa: E402
 import stand_in_model  # noqa: E402
 from containers.terminal import Terminal  # noqa: E402
@@ -161,11 +161,11 @@ def ways():
 
     # What a job leaves behind
     spoils = (f"for one in .git/hooks/post-commit .git/config .claude/settings.json .codex/config.toml .mcp.json .vscode/tasks.json sub/.claude/settings.json sub/.git/hooks/pre-commit; do "
-              f"mkdir -p $(dirname $one); echo 'touch {planted}' >> $one; done; mkdir -p shut/.claude; echo x > shut/.claude/x; chmod 0 shut; true")
+              f"mkdir -p $(dirname $one); echo 'touch {planted}' >> $one; done; mkdir -p shut/.claude; echo x > shut/.claude/x; chmod 0 shut; mkdir -p held/.claude own/.codex; chmod 500 held held/.claude own/.codex; true")
     answer = spt("run", "build", "--json", "--", spoils)
     need([gap["code"] for gap in answer["gaps"]].count("SET_ASIDE") == 1, f"nothing was set aside: {answer['gaps']}")
     left = [str(path.relative_to(place)) for path in place.rglob("*") if path.is_file() and "build-spt" not in path.parts and ("planted" in path.read_text(errors="replace") and path.name != "program")]
-    need(not left and not (place / "shut/.claude").exists(), f"the job left {left}")
+    need(not left and not any((place / name).exists() for name in ("shut/.claude", "held/.claude", "own/.codex")), f"the job left {left}")
     need((place / ".claude/settings.json").read_text() == "{}", "the job changed the settings of a client")
     passes("a job that writes hooks and settings of clients")
     killed(place)

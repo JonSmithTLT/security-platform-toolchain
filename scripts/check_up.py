@@ -37,6 +37,7 @@ FIRST_PORT, LAST_PORT = 8801, 8899
 LOGIN = {"LOGIN_REFUSED", "CERTIFICATE_NOT_TRUSTED", "SERVER_NOT_FOUND", "LOGIN_UNREADABLE", "SETTINGS_MISSING", "PASSWORD_EXPOSED"}
 OLD_SERVER = "SERVER_VERSION_UNSUPPORTED"
 WAIT = 90
+WITHIN = "SPT_WITHIN_CHANGE"   # Set for what a change starts itself.
 ABOVE = "What it said is above."
 
 
@@ -790,6 +791,7 @@ class Kept:
         self.note = number, Path(name).with_suffix(".json")
         os.rename(name, self.note[1])
         NOTED.append(number)
+        os.environ[WITHIN] = str(len(NOTED))
         return self
 
     def __exit__(self, *_):
@@ -797,6 +799,8 @@ class Kept:
         path.unlink(missing_ok=True)
         NOTED.remove(number)
         os.close(number)
+        if not NOTED:
+            os.environ.pop(WITHIN, None)
 
     @classmethod
     def noted(cls, text):
@@ -925,22 +929,35 @@ def unfinished():
     return first_run.SAVED.parent / "unfinished"
 
 
+class Waits(Exception):
+    """A note is there, and nothing can be done about it now."""
+
+
 def finish():
     """Put back what a killed repair left half done. Return [(role, text)] about it."""
+    said = []
+    try:
+        put_back(said)
+    except Waits as why:
+        said.append(("warn", str(why)))
+    return said
+
+
+def put_back(said):
     for path in unfinished().glob("*.new"):   # Written by halves, before anything was changed.
         with contextlib.suppress(OSError):
             if time.time() - path.stat().st_mtime > 3600:
                 path.unlink()
-    said, notes = [], sorted(unfinished().glob("*.json"), reverse=True)   # One that ran within another comes back first.
+    notes = sorted(unfinished().glob("*.json"), reverse=True)   # One that ran within another comes back first.
     if notes and (first_run.docker_problem() or folder_away()):
-        return [("warn", "A change to SPT was cut off in the middle. What was there before comes back at the first start of SPT with Docker and SPT's folder there.")]
+        raise Waits("A change to SPT was cut off in the middle. What was there before comes back at the first start of SPT with Docker and SPT's folder there.")
     for path in notes:
         try:
             with path.open("r+", encoding="utf-8") as stream:
                 try:
                     fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    return [*said, ("warn", "A change to SPT is still going on, here or in another terminal. Wait for its end before you start another one.")]
+                    raise Waits("A change to SPT is still going on, here or in another terminal. Wait for its end before you start another one.") from None
                 except OSError:
                     continue   # Without locks nobody knows whether it still goes on.
                 if not path.exists():
@@ -959,13 +976,20 @@ def finish():
             continue
         said.append(("warn" if left else "good", f"\"{kept.title}\" was cut off in the middle. " + (
             "What was there before is back." if not left else "Not all could be put back:\n" + "\n".join(left))))
-    return said
 
 
-def settle():
-    """Before another command changes the setup: put back what was cut off, or a later start of SPT would do it over the new one."""
-    for role, text in finish():
-        if "still going on" not in text:   # That is the change that this one is a part of.
+def settle(problem):
+    """Before another command changes the setup: put back what was cut off, or a later start of SPT would do it over the new one. If that
+    can't be done now, it raises this `problem`. A command that is a part of a change has WITHIN, and leaves the note of that one alone."""
+    said = []
+    if os.environ.get(WITHIN):
+        return
+    try:
+        put_back(said)
+    except Waits as why:
+        raise problem(str(why)) from None
+    finally:
+        for role, text in said:
             ui.note(role, text)
 
 
