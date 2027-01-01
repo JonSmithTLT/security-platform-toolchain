@@ -410,7 +410,7 @@ def in_images(job, kind, name):
         owned = {value for key, value in rows if key == "owned"} | {"/etc/ld.so.conf.d"}
         # Without rpm nobody knows what belongs to the system there, and a library of another system does not fit.
         foreign = not any(key == "package" for key, _ in rows)
-        path = next((value for key, value in rows if key == "loose" and value.isprintable() and value.endswith(files(kind, name)) and not (foreign and re.match(r"/(?:usr/)?(?:include|s?bin|lib(?:32|64|exec)?)/", value))), None)
+        path = next((value for key, value in rows if key == "loose" and value.isprintable() and value.endswith(files(kind, name)) and not (foreign and re.match(r"/(?:usr/)?(?:local/)?(?:include|s?bin|lib(?:32|64|exec)?)/", value))), None)
         if path:
             place = project_image.place_of(path, owned)
             found.append((other, place, [entry for entry in project_image.inspect(other, "Env") or [] if place in entry.partition("=")[2] and not entry.startswith("PATH=")]))

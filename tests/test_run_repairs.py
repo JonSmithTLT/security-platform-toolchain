@@ -103,7 +103,7 @@ def test_an_image_without_rpm_gives_no_part_of_its_system(tmp_path, monkeypatch)
     """Its zlib.h is made for another system. What it has in /opt belongs to somebody's work."""
     monkeypatch.setattr(repairs, "other_images", lambda: ["debian:1"])
     monkeypatch.setattr(repairs.project_image, "inspect", lambda *_: [])
-    monkeypatch.setattr(repairs.project_image, "inside", lambda *_: "loose\t/usr/include/zlib.h\nloose\t/usr/lib/x86_64-linux-gnu/libz.so\nloose\t/opt/acme/acme.h\n")
+    monkeypatch.setattr(repairs.project_image, "inside", lambda *_: "loose\t/usr/include/zlib.h\nloose\t/usr/local/include/zlib.h\nloose\t/usr/lib/x86_64-linux-gnu/libz.so\nloose\t/opt/acme/acme.h\n")
     job = Job(tmp_path)
     assert repairs.in_images(job, "header", "zlib.h") == [] and repairs.in_images(job, "library", "z") == []
     assert repairs.in_images(job, "header", "acme.h") == [("debian:1", "/opt/acme", [])]
