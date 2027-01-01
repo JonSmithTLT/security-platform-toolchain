@@ -283,9 +283,13 @@ def with_a_terminal():
     os.environ["CODEX_CI"] = "1"
     try:
         said = person(words=("run", "build"))
+        (CODE / "app/spt-image.toml").write_text(f'base = "native-rocky8"\ntag = "not-here:latest"\ncopy = ["{HOME}/.ssh:/opt/keys"]\n')
+        lacks = person(words=("run", "build"))
     finally:
         del os.environ["CODEX_CI"]
     need("Nobody has approved" in said, f"an agent with a terminal was asked: {said[-500:]}")
+    need("[y/N]" not in lacks and "not-here:latest" in lacks, f"an agent with a terminal was asked for an image with the keys of the person: {lacks[-500:]}")
+    (CODE / "app/spt-image.toml").write_text('base = "native-rocky8"\ntag = "theirs:latest"\n')
     person(("May agents start jobs of this project in its own image too", "y\n"), words=("run", "build"))
     need(spt("run", "build", "--json")["error"] is None, "the image that a person approved is not taken")
     (CODE / "app/spt-image.toml").unlink()

@@ -66,6 +66,11 @@ def shown(text, found):
     return json.dumps(found, indent=line[:len(line) - len(line.lstrip())] or 2, ensure_ascii=False) + ("\n" if text is None or text.endswith("\n") else "")
 
 
+def has_line(file, text):
+    found = settings(file, text)
+    return RULE in found.get("permissions", {}).get("allow", []) or OUTSIDE in found.get("sandbox", {}).get("excludedCommands", [])
+
+
 def with_line(name, file, text):
     """What the file of a client is with the line."""
     if name == "codex":
@@ -144,8 +149,8 @@ def on(folder=None, ask=first_run.ask):
             # A client has one line, where it looks now. In a file that the note no longer names, --off would leave it, without the guard.
             old = Path(kept[name]["file"])
             left[name] = old, without_line(name, old, read(old), kept.pop(name)["before"])
-        # What was there without the line stays the one to go back to, also if somebody changed the rest since.
-        was = without_line(name, file, text, kept[name]["before"] if name in kept else None) if name in kept or name == "codex" else text
+        # To go back to, and so always without the line: without the guard it would let an agent start anything. A lost note can't say who wrote it.
+        was = without_line(name, file, text, kept[name]["before"]) if name in kept else text if name == "claude" and not has_line(file, text) else without_line(name, file, text, None)
         new[name] = (file, with_line(name, file, text))
         kept[name] = {"file": str(file), "before": was}
     ui.heading("JOBS FROM AGENTS")
@@ -198,18 +203,6 @@ def off():
     return True
 
 
-def taken_back():
-    """Take it back, and say what is true after that."""
-    about = (run_guard.allowed() or {"clients": {}})["clients"].get("claude")
-    if not off():
-        ui.note("good", "Nothing was allowed, so nothing was changed.")
-    elif about and RULE in settings(about["file"], read(Path(about["file"]))).get("permissions", {}).get("allow", []):
-        ui.note("warn", f'{about["file"]} had "{RULE}" before SPT wrote there, so it has it still. Agents can start `spt run` without a question, and nothing looks at what they start any more. '
-                "To change that, take the line out of permissions.allow.")
-    else:
-        ui.note("good", "Agents have to ask you again, from their next session on.")
-
-
 def say(text=""):
     print(text, flush=True)
 
@@ -228,11 +221,11 @@ def main(argv=None):
             print(json.dumps(answer.found(FORM, state())))
             return 0
         if args.off:
+            was = off()
             if args.json:
-                off()
                 print(json.dumps(answer.found(FORM, state())))
             else:
-                taken_back()
+                ui.note("good", "Agents have to ask you again, from their next session on." if was else "Nothing was allowed, so nothing was changed.")
             return 0
         if not run_guard.person() or not sys.stdout.isatty():
             raise Problem("Only a person can allow this, in a terminal: spt allow-agents")

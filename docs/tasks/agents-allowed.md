@@ -63,7 +63,8 @@ spt allow-agents --json
 spt allow-agents --off
 ```
 
-If nobody changed the settings since, they are to the letter what they were. Otherwise only SPT's lines go.
+If nobody changed the settings since, they are to the letter what they were. Otherwise only the lines above go. They go too if you
+had written them yourself before: without this permission nothing would look at what an agent starts.
 
 ## When it goes wrong
 

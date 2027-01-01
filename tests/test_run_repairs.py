@@ -336,6 +336,7 @@ def test_data_is_unpacked_only_with_a_yes(tmp_path, monkeypatch):
     data = pack / repairs.testing_pack.DATA
     data.parent.mkdir(parents=True)
     data.with_name(f"{data.name}.tar.gz").write_text("")
+    (pack / "spt-pack.sh").write_text("")
     home.mkdir()
     monkeypatch.setattr(repairs.spt_folder, "current", lambda: home)
     monkeypatch.setattr(repairs.first_run, "recall", lambda: {"pack": str(pack)})

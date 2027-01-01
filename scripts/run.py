@@ -387,9 +387,14 @@ def say(text):
         print(ui.paint(f"  {text}", "accent", stream=sys.stderr) if ui.styled(sys.stderr) else f"  {text}", file=sys.stderr, flush=True)
 
 
+def can_answer():
+    """Whether a person is there. An agent can have a terminal too, and would say yes for the person."""
+    return sys.stdin.isatty() and sys.stderr.isatty() and not run_guard.strict()
+
+
 def pick(question, choices):
     """Let a person choose, or return None if nobody is there."""
-    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+    if not can_answer():
         return None
     question = visible(question)
     if choices == ["Yes", "No"]:
@@ -591,7 +596,7 @@ def ticket(args):
     if len(found) > 1 and not args.json:
         names = [bug["what"] + f" in {bug['file'] or 'an unknown file'}:{bug['line'] or '?'}" for bug in map(named, (one[0] for one in found))]
         names = [f"{name} ({number})" if names.count(name) > 1 else name for number, name in enumerate(names, 1)]
-        if sys.stdin.isatty() and sys.stderr.isatty():
+        if can_answer():
             chosen = pick("Which bug?", ["All of them", *names])
             if chosen is None:
                 return 130

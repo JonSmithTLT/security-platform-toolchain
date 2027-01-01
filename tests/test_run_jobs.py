@@ -1093,11 +1093,11 @@ def test_a_pack_that_an_agent_can_change_starts_nothing_here(place, monkeypatch)
         monkeypatch.setattr(run.run_guard.guard, "project", lambda _: None)
         job = run_jobs.Job("scan", place.app, {}, say=print)
         run.repairs.image(job, run_jobs.own("scanners"))
-        assert len(started) == count
+        assert len(started) == count and (run.repairs.pack() is None) is (count == 1)
     assert pack in run.run_guard.spt_places()
 
 
-@pytest.mark.parametrize("written", ["echo '{\"a\": 1}' > $P/tests.json", "echo '{\"html\": [1]}' > $P/places.json", "mkfifo $P/places.json"])
+@pytest.mark.parametrize("written", ["echo '{\"a\": 1}' > $P/tests.json", "echo '{\"html\": [1]}' > $P/places.json", "head -c 200000 /dev/zero | tr '\\0' '[' > $P/tests.json", "mkfifo $P/places.json"])
 def test_what_a_web_app_writes_about_its_tests_ends_nothing_with_a_traceback(place, written):
     (place.app / "package.json").write_text('{"name": "x"}')
     (place.app / "index.html").write_text("x")

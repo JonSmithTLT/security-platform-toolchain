@@ -75,7 +75,7 @@ def read(path):
             found = json.loads(stream.read().decode("utf-8"))
     except (FileNotFoundError, NotADirectoryError):
         return {}
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise Problem("UNREADABLE", f"{path} can't be read: {error}") from None
     return found if isinstance(found, dict) else {}
 

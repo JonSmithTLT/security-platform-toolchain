@@ -378,7 +378,8 @@ def agents():
         say(f"Agents may start jobs in the projects of {now['folder'] or 'no folder, because the note about it is damaged'}.")
         chosen = ask_here("  b to take it back, c to change the folder, or Enter to leave it: ").lower()
         if chosen == "b":
-            allow_agents.taken_back()
+            allow_agents.off()
+            show(check_up.Line("good", "Agents have to ask you again, from their next session on."))
         if chosen != "c":
             return wait() if chosen else None
     allow_agents.on(ask=ask_here)

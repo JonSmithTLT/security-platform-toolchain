@@ -51,7 +51,8 @@ def test_the_settings_are_to_the_letter_what_they_were_after_it_is_taken_back(ho
     assert "prefix_rule" in (home / ".codex/rules/spt.rules").read_text()
     say_yes(home)   # Twice does not count as what was there before.
     assert allow.off() and not guard.note().exists()
-    assert (file.read_text() if file.exists() else None) == before
+    # A line of the person's own goes too: nothing would look at what an agent starts with it.
+    assert (file.read_text() if file.exists() else None) == ("{}" if before and "spt run" in before else before)
     assert not (home / ".codex/rules").exists()
 
 
@@ -68,7 +69,7 @@ def test_what_somebody_changed_in_between_stays(home):
 
 
 @pytest.mark.parametrize("before", ['{"model": "x"}\n', None])
-def test_a_second_yes_after_a_change_does_not_take_the_line_for_what_was_there(home, capsys, before):
+def test_a_second_yes_after_a_change_does_not_take_the_line_for_what_was_there(home, before):
     """It took the settings with the line for those of before. So --off left the line, and took the guard away."""
     file = home / ".claude/settings.json"
     if before:
@@ -78,8 +79,8 @@ def test_a_second_yes_after_a_change_does_not_take_the_line_for_what_was_there(h
     now["model"] = "y"
     file.write_text(json.dumps(now, indent=2) + "\n")
     say_yes(home)
-    allow.taken_back()
-    assert json.loads(file.read_text()) == {"model": "y"} and not guard.note().exists() and "have to ask you again" in capsys.readouterr().out
+    allow.off()
+    assert json.loads(file.read_text()) == {"model": "y"} and not guard.note().exists()
 
 
 def test_the_line_goes_from_the_file_that_a_client_no_longer_reads(home, monkeypatch, capsys):
@@ -94,12 +95,15 @@ def test_the_line_goes_from_the_file_that_a_client_no_longer_reads(home, monkeyp
     assert not (home / "other/settings.json").exists()
 
 
-def test_a_line_that_a_person_had_before_is_named_when_the_guard_goes(home, capsys):
-    (home / ".claude/settings.json").write_text('{"permissions": {"allow": ["Bash(spt run *)"]}}')
+@pytest.mark.parametrize("note", ["{", None])
+def test_the_line_goes_also_if_the_note_was_lost_in_between(home, note):
+    """SPT itself says to start it again after that. The file with the line then counted as the one of before."""
+    (home / ".claude/settings.json").write_text('{"model": "x"}\n')
     say_yes(home)
-    allow.taken_back()
-    said = capsys.readouterr().out
-    assert "so it has it still" in said and "have to ask you again" not in said
+    guard.note().write_text(note) if note else guard.note().unlink()
+    say_yes(home)
+    allow.off()
+    assert json.loads((home / ".claude/settings.json").read_text()) == {"model": "x"} and not guard.note().exists() and not (home / ".codex/rules").exists()
 
 
 def test_a_pack_in_the_folder_of_the_projects_is_named(home, monkeypatch, capsys):
