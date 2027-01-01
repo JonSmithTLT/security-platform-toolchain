@@ -308,7 +308,40 @@ def test_only_programs_with_an_export_of_their_name_are_read(project, tmp_path, 
     monkeypatch.setattr(project_menu, "say", lambda text, *_: said.append(text))
     Keys(monkeypatch, [])
     project_menu.programs(project, "export")
-    assert f"{len(project_menu.KEYS)} newest of 40" in said[0]
+    assert f"first {len(project_menu.KEYS)} of 40" in said[0]
+
+
+def test_a_program_without_its_source_is_in_the_list(project, monkeypatch):
+    """A newcomer had such a program in bin/, and the menu only said to type a path."""
+    monkeypatch.setattr(jobs, "exports_of", lambda program, digest: (project / "none", []))
+    head = b"\x7fELF\x02\x01" + bytes(10) + b"\x03\x00" + bytes(100)
+    for name, data, mode in [("bin/crate", head, 0o755), ("bin/libpart.so.1", head, 0o644), ("bin/one.o", head.replace(b"\x03", b"\x01"), 0o755), ("bin/run.sh", b"#!/bin/sh\n" * 20, 0o755),
+                             ("bin/short", head[:10], 0o755), ("node_modules/x/tool", head, 0o755), ("mine", head, 0o755)]:
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_bytes(data)
+        (project / name).chmod(mode)
+        os.utime(project / name, (1000 + len(name), 1000 + len(name)))
+    (project / "bin/again").symlink_to("crate")
+    os.mkfifo(project / "bin/pipe", 0o755)
+    made(project, "build", made=[{"path": "mine", "sha256": "x", "build_id": None}])
+    keys = Keys(monkeypatch, [])
+    project_menu.programs(project, "export")
+    assert [row[1] for row in keys.pages[0]] == ["mine", "bin/libpart.so.1", "bin/crate", "Type the path of another one"]
+
+
+def test_the_list_of_programs_says_what_it_lacks(project, monkeypatch):
+    said = []
+    monkeypatch.setattr(project_menu, "say", lambda text, *_: said.append(text))
+    Keys(monkeypatch, [])
+    project_menu.programs(project, "export")
+    assert said == ["WHICH PROGRAM? SPT found none in this project"]
+    Keys(monkeypatch, "o", ["."])
+    project_menu.programs(project, "export")
+    assert said[-1] == f"{project} is no file"
+    monkeypatch.setattr(project_menu, "lying", lambda project, known, real=project_menu.lying: real(project, known, seconds=-1))
+    Keys(monkeypatch, [])
+    project_menu.programs(project, "export")
+    assert "did not look into all folders" in said[-1]
 
 
 def test_an_export_keeps_its_program_and_back_leads_to_the_list(project, monkeypatch):

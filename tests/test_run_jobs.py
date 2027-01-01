@@ -634,6 +634,30 @@ def test_a_scan_without_data_is_not_called_clean(place):
     assert [words[-1] for words in place.calls()] == ["run-secrets", "run-sbom"] and "--init" not in place.calls()[0]
 
 
+def test_the_result_of_a_scan_counts_as_its_screens_do_and_names_what_it_found(place):
+    """One secret in a file and in its commit was two, and a lockfile in the list was a package."""
+    def secret(file, line, commit=""):
+        return {"RuleID": "token", "File": file, "StartLine": line, "Commit": commit}
+    shown = {
+        "secrets/job-report.json": {"data": {"finding_count": 5}, "error": None},
+        "secrets/results/secrets/raw/gitleaks.json": [secret("a.py", 2), secret("a.py", 2, "c1"), secret("a.py", 9, "c0"), secret("old.py", 1, "c1"), secret("old.py", 1, "c0")],
+        "package-list/job-report.json": {"data": {"component_count": 3}, "error": None},
+        "package-list/sbom/sbom.cyclonedx.json": {"components": [{"type": "library"}, {"type": "application"}, {"type": "file"}]}}
+    place.ask("scan", code=20)
+    one = run_record.every(place.app)[0]
+    for name, data in shown.items():
+        (one.output / name).parent.mkdir(parents=True, exist_ok=True)
+        (one.output / name).write_text(json.dumps(data))
+    for name, rows in [("libraries", ["lodash 4.17.15: slow", "lodash 4.17.15: worse"])]:
+        (one.output / name).mkdir(exist_ok=True)
+        (one.output / name / "job-report.json").write_text(json.dumps({"data": {"results": {"summary": {"total": len(rows)}, "findings": [{"title": row} for row in rows]}}, "error": None}))
+    counts, text = run.of_scan(one)
+    assert counts == {"secrets": 2, "libraries": 2, "package-list": 2}
+    assert text == "2 possible secrets: a.py:2, old.py in an older commit, 2 vulnerabilities in lockfiles (OSV): lodash 4.17.15, packages not scanned, 2 packages listed"
+    (one.output / "secrets/results/secrets/raw/gitleaks.json").write_text("{")
+    assert run.of_scan(one)[0]["secrets"] == 5
+
+
 @pytest.mark.parametrize(("secrets", "sbom", "code"), [(10, 0, 10), (0, 30, 20), (1, 0, 20)])
 def test_the_exit_code_of_a_scan_says_the_most_important(place, secrets, sbom, code):
     place.acts(**{"run-secrets": f"exit {secrets}", "run-sbom": f"exit {sbom}"})

@@ -628,6 +628,16 @@ def program(path):
         return None
 
 
+def is_program(path):
+    """The same question with one look at the head of the file, for many files."""
+    try:
+        with to_look_at(path) as stream:
+            head = stream.read(64)
+            return head[:4] == b"\x7fELF" and len(head) == 64 and int.from_bytes(head[16:18], "little" if head[5] == 1 else "big") in (2, 3)
+    except (OSError, ValueError):
+        return False
+
+
 def compilers_of(path):
     """The compilers that wrote their name into an object file."""
     with open(path, "rb") as stream:

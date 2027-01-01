@@ -13,6 +13,8 @@ line, and keeps the inputs.
 
 ## Use it for
 
+**In your project:** [`spt run fuzz`](../tasks/runs.md).
+
 - Fuzzing a function, or a program that reads a file and ends
 - Seeing how many different bugs are behind a pile of crashes, and where they are
 - Checking that a fix works, with the inputs that crashed before

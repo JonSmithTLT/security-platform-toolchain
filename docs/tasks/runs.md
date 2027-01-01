@@ -45,8 +45,9 @@ One build or web test works in a project at a time. A second one says so and end
 
 The live page is open only on this machine, at an address such as `http://127.0.0.1:5173`. In a terminal Ctrl+C ends it. A program gets the address
 as soon as the page answers, and the page goes on until `spt run stop`. You can build and test the app meanwhile. The app itself has no
-network there: a second container, which runs nothing of your project, joins it to that address. If your page needs an API on this
-machine, [start it by hand](frontend-develop.md#with-your-own-api).
+network there: a second container, which runs nothing of your project, joins it to that address. So Vite can't pass requests on to an API,
+such as with `server.proxy`: they get the error 502. [Start the page by hand](frontend-develop.md#with-your-own-api) for that. An API that the
+browser asks itself can be reached.
 
 The jobs have no network, no added rights, and cannot change `.git` or the settings of Claude Code and Codex in your project.
 

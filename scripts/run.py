@@ -218,15 +218,44 @@ def of_build(run):
     return counts, ", ".join(said)
 
 
+def report_of(path):
+    """What a scanner itself wrote, which can be a list, or None."""
+    try:
+        return json.loads(jobs.text_of(path))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def first_of(names):
+    names = list(dict.fromkeys(names))
+    return (": " + ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")) if names else ""
+
+
+def secrets_in(rows):
+    """Each place once, as the scan's own screen counts: one that is in a file now is in its commits too."""
+    now = [f"{row['File']}:{row['StartLine']}" for row in rows if not row.get("Commit")]
+    files = {(row["File"], row["RuleID"]) for row in rows if not row.get("Commit")}
+    old = list(dict.fromkeys((row["File"], row["RuleID"]) for row in rows if (row["File"], row["RuleID"]) not in files))
+    return len(now) + len(old), first_of([*now, *(f"{name} in an older commit" for name, _ in old)])
+
+
 def of_scan(run):
-    counts = {}
+    counts, more = {}, {}
     for part in jobs.SCANS:
         report = jobs.loaded(run.output / part / "job-report.json")
         if report and not report.get("error"):
             data = report["data"]
             counts[part] = data["component_count"] if part == "package-list" else data["results"]["summary"]["total"] if part == "libraries" else data["finding_count"]
-    names = {"secrets": "possible secrets", "libraries": "vulnerabilities in lockfiles (OSV)", "packages": "vulnerabilities in packages (Grype)", "package-list": "packages listed"}
-    return counts, ", ".join(f"{counts[part]} {name}" if part in counts else f"{part} not scanned" for part, name in names.items())
+            with contextlib.suppress(AttributeError, KeyError, TypeError):   # A report of another form leaves the count above.
+                if part == "secrets":
+                    counts[part], more[part] = secrets_in(report_of(run.output / part / "results/secrets/raw/gitleaks.json"))
+                elif part == "libraries":
+                    more[part] = first_of(row["title"].partition(": ")[0] for row in data["results"]["findings"])
+                elif part == "package-list":
+                    counts[part] = sum(one.get("type") not in ("file", "operating-system") for one in report_of(run.output / part / "sbom/sbom.cyclonedx.json")["components"])
+    names = {"secrets": ("possible secret", "possible secrets"), "libraries": ("vulnerability in lockfiles (OSV)", "vulnerabilities in lockfiles (OSV)"),
+             "packages": ("vulnerability in packages (Grype)", "vulnerabilities in packages (Grype)"), "package-list": ("package listed", "packages listed")}
+    return counts, ", ".join(f"{counts[part]} {name[counts[part] != 1]}{more.get(part, '')}" if part in counts else f"{part} not scanned" for part, name in names.items())
 
 
 # Ghidra goes on with the half of an analysis that it has, and can find less than in one go.
