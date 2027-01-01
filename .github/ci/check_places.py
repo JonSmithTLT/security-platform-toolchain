@@ -24,13 +24,13 @@ KINDS = ("tables", "files", "commands", "addresses")
 ENDINGS = "json|jsonl|ndjson|sqlite3?|db|toml|lock|pid|csv|tsv|txt|ya?ml|ini|duckdb|parquet|pickle|pkl|dat|spr|cursor|sarif|xml"
 FILE = re.compile(rf"(?:^|/)([\w*.-]*[\w*]\.(?:{ENDINGS}))$")
 IN_TEXT = re.compile(rf"(?<![\w*.-])[\w*.-]*[\w*]\.(?:{ENDINGS})\b(?![\w(*-]|\.\w)")
-# The form of a file says nothing about where a fact is.
-FORM = re.compile(r"\.schema\.json$|^spt\.[\w-]+\.\d+\.json$|^sarif-[\d.]+\.json$")
+# The form of a file says nothing about where a fact is, and STORE.db in a help text stands for a name that somebody chooses.
+FORM = re.compile(r"^(?:FINDING|RECORD|STORE)\.\w+$|\.schema\.json$|^spt\.[\w-]+\.\d+\.json$|^sarif-[\d.]+\.json$")
 # Without the tables that end with the connection.
 TABLE = re.compile(r"\bCREATE\s+(?:VIRTUAL\s+)?(?:TABLE|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?!temp\.)[\"'`\[]?([\w.*]+)[\"'`\]]?\s*(?:\(|AS\b|USING\b)", re.IGNORECASE)
 ADDRESS = re.compile(r"/[a-z][\w.-]*(?:/[\w.{}*-]+)*/?")
 SYSTEM = re.compile(r"/(?:artifacts|bin|data|dev|etc|exports|home|index|media|mnt|node_modules|nonexistent|opt|proc|projects|root|run|sbin|spt|srv|sys|tmp|usr|var|workspace)(?:/|$)")
-SERVES = re.compile(r"\b(?:uvicorn|starlette|fastapi|flask|aiohttp\.web|http\.server|BaseHTTPRequestHandler|start_server|createServer|mcp_http)\b")
+SERVES = re.compile(r"\b(?:uvicorn|starlette|fastapi|flask|aiohttp\.web|http\.server|BaseHTTPRequestHandler|start_server|(?<!net\.)createServer|mcp_http)\b")
 # A word that makes a program a second way to ask, as an option or as a command of a shell program.
 WORDS = "changes|health|heartbeat|history|latest|list|progress|show|since|status"
 ASKS = re.compile(rf"--(?:{WORDS})(?:-(?:file|json|only))?")
@@ -54,7 +54,7 @@ def called(node):
 
 
 def constants(tree):
-    """The texts that a module gives a name, such as TOOL = "server_status", and the keys of its tables of names."""
+    """The texts that a module gives a name, such as TOOL = "server_status", and the first words of its tables and lists of names."""
     texts, keys = {}, {}
     for node in tree.body:
         for target in node.targets if isinstance(node, ast.Assign) else ():
@@ -64,6 +64,8 @@ def constants(tree):
                     texts[name.id] = text_of(value)
                 elif isinstance(name, ast.Name) and isinstance(value, ast.Dict):
                     keys[name.id] = value.keys
+                elif isinstance(name, ast.Name) and isinstance(value, (ast.List, ast.Tuple)):
+                    keys[name.id] = [row.elts[0] if isinstance(row, ast.Tuple) and row.elts else row for row in value.elts]
     return texts, keys
 
 
@@ -94,6 +96,12 @@ def in_python(path, source, modules):
                 first = loop.target.elts[0] if isinstance(loop.target, ast.Tuple) else loop.target
                 if isinstance(first, ast.Name) and first.id == node.id:
                     return [word for row in rows(loop.target, loop.iter) if row for word in words(row)] or ["*"]
+            # A function that makes the command, such as command("list", "All bugs"): what its calls say.
+            if isinstance(here, ast.FunctionDef) and node.id in (names := [one.arg for one in here.args.args if one.arg not in ("self", "cls")]):
+                place = names.index(node.id)
+                inside = set(ast.walk(here))
+                calls = [call for call in above if isinstance(call, ast.Call) and called(call) == here.name and call not in inside]
+                return [word for call in calls for word in (words(call.args[place]) if len(call.args) > place else ["*"])] or ["*"]
         return [own.get(node.id, "*")]
 
     if re.search(r"^if __name__ == ", source, re.MULTILINE):
@@ -242,7 +250,7 @@ def main():
     try:
         places = tomllib.loads((ROOT / LIST).read_text(encoding="utf-8"))
         programs = found()
-    except (OSError, ValueError, SyntaxError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, SyntaxError, RecursionError, subprocess.CalledProcessError) as error:
         print(f"check_places: {error}", file=sys.stderr)
         return 2
     empty = [kind for kind in KINDS if not any(what == kind for what, _ in programs)]
