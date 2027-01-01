@@ -1081,6 +1081,7 @@ def live_mounts(project):
 def web_image_of(job):
     if job.again and job.same_images and not any(row["for"] == "web" for row in job.again.data["images"]):
         raise Problem("IMAGE_GONE", f"{job.again.name.capitalize()} used the two frontend images of before 2.2.1, and now there is one. With --new-image it takes that one.")
+    browser_tests.say_old_settings()
     return job.image("web", lambda: image("web", browser_tests.IMAGE))
 
 

@@ -44,7 +44,8 @@ For a site that needs no browser tests, or that wants a smaller image to scan:
 make frontend BROWSERS=no
 ```
 
-This build needs internet only for npm's packages, and has no Chromium, no Firefox and none of their libraries. Releases and
+This build needs internet only for npm's packages. It has no Chromium, no Firefox and none of their libraries, and its list
+of RPMs is `/opt/spt/node-rpms.txt`. Releases and
 packs always have them, so **this build can't be taken for a release**: its tag and its version end with `-no-browsers`, such
 as `spt-frontend:latest-no-browsers`, and it gets none of the other names. A scan that names the image or its label
 `org.opencontainers.image.version` says so too. Browser tests there end at once and name the image of the release.

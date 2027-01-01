@@ -89,7 +89,7 @@ read, so the page starts at full size and the reader moves or zooms.
 ## The code
 
 CodeMirror draws only what is in the window, so 10,000 lines open at once. **Find**, or Ctrl-F after a click into the code, also
-finds what is not drawn. The browser's own search can't. 
+finds what is not drawn. The browser's own search can't.
 
 **The name of the file decides its colors:** `tool.py` is Python, and `CMakeLists.txt` is CMake. The package
 `@codemirror/language-data` knows more than 100 languages and loads only the one that the page shows. A file that it

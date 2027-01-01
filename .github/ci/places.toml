@@ -772,7 +772,7 @@ files = [
 [other-programs]
 fact = "The settings and lists of other programs"
 is = "theirs"
-read_by = "The setup, which adds SPT's servers there, and the frontend images"
+read_by = "The setup, which adds SPT's servers there, and the frontend image"
 files = [
     "scripts/testing_pack.py: manifest.json",
     "scripts/image_config_id.py: manifest.json",

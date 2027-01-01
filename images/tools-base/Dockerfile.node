@@ -1,4 +1,4 @@
-# Node.js 22 and npm for both frontend images, from Rocky Linux 8.10, module stream nodejs:22.
+# Node.js 22 and npm for the frontend image, from Rocky Linux 8.10, module stream nodejs:22.
 # Both images start from this one, so its layer is stored and downloaded once. `make` builds it as spt-node. The script
 # that fetches the npm packages runs npm in it.
 # Build with the repository root as context. Needs BuildKit (Docker 23 or later) or podman build.
@@ -11,7 +11,7 @@ FROM scratch AS site-repos
 
 FROM ${BASE_IMAGE}
 
-LABEL org.opencontainers.image.description="SPT Node 22 for the frontend images, on Rocky Linux 8"
+LABEL org.opencontainers.image.description="SPT Node 22 for the frontend image, on Rocky Linux 8"
 
 USER root
 

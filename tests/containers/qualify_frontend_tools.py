@@ -644,7 +644,8 @@ def page_is_true(case):
     versions = {image: one_reader.read(case.good(image, "spt-frontend-version", folder).stdout).data["versions"] for image in case.images}
     rows = dict(re.findall(r"^\| (\w+) \| ([\d.]+) \|$", page, re.MULTILINE))
     need({name.lower(): version for name, version in rows.items()} == {name: version for name, version in versions["web"].items() if name != "spt"}, f"the page names {rows}")
-    places = re.findall(r"^\| (.+?) \| (.*?`/.+?) \|$", page, re.MULTILINE)
+    where = re.search(r"^## What is where\n(.*?)^## ", page, re.DOTALL | re.MULTILINE)[1]
+    places = re.findall(r"^\| (.+?) \| (.*?`/.+?) \|$", where, re.MULTILINE)
     for _, place in places:
         path, named = re.search(r"`(/[^`]+)`", place)[1], re.search(r"which `(\w+)` names", place)
         case.good("web", f'test -d {path} && [ -n "$(ls {path})" ]' + (f' && [ "${named[1]}" = {path} ]' if named else ""), folder)

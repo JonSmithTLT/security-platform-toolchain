@@ -431,6 +431,11 @@ def test_a_build_without_browsers_never_has_a_name_of_the_release():
     assert re.findall(r'image\.version="([^"]+)"', line)[-1] == "7-no-browsers"
     wrong = subprocess.run(["make", "frontend", "BROWSERS=none"], cwd=ROOT, capture_output=True, text=True)
     assert wrong.returncode and "BROWSERS is yes or no" in wrong.stderr
+    wrong = subprocess.run(["make", "build-all", "BROWSERS=NO"], cwd=ROOT, capture_output=True, text=True)
+    assert wrong.returncode and "BROWSERS is yes or no" in wrong.stderr
+    for setting in ("FRONTEND_IMAGE", "FRONTEND_NODE_IMAGE"):   # An old script may give it the name of a release.
+        wrong = subprocess.run(["make", "frontend", "BROWSERS=no", f"{setting}=r/spt-frontend-node-toolchain:latest"], cwd=ROOT, capture_output=True, text=True)
+        assert wrong.returncode and "can't name a build without browsers" in wrong.stderr
 
 
 @pytest.fixture
@@ -451,7 +456,7 @@ def maker(tmp_path, monkeypatch):
             if targets == ["frontend-npm-cache"]:
                 assert "bases" not in calls, "it can name other bases"
                 return
-            assert "NO_CACHE=1" in words and kept == (set() if targets == list(testing_pack.BASES) else set(testing_pack.BASES))
+            assert {"NO_CACHE=1", "BROWSERS=yes"} <= {*words} and kept == (set() if targets == list(testing_pack.BASES) else set(testing_pack.BASES))
             slow("bases" if len(targets) > 1 else targets[0])
             images.update({name: f"id-{name}-{next(serial)}" for name in targets})
         elif words[:3] == ["docker", "image", "save"]:

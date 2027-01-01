@@ -208,10 +208,14 @@ frontend-npm-cache:
 	@$(check_frontend_cache)
 
 # Before the long builds.
-.PHONY: frontend-browsers-choice
-frontend-browsers-choice:
-	@case "$(BROWSERS)" in yes | no) ;; *) echo "BROWSERS is yes or no, and not $(BROWSERS)." >&2; exit 2;; esac
-frontend-npm-cache node: | $(if $(filter frontend $(FRONTEND_OLD_NAMES),$(MAKECMDGOALS)),frontend-browsers-choice)
+ifneq ($(filter build-all frontend $(FRONTEND_OLD_NAMES),$(MAKECMDGOALS)),)
+ifeq ($(filter yes no,$(BROWSERS)),)
+$(error BROWSERS is yes or no, and not $(BROWSERS))
+endif
+ifeq ($(BROWSERS)$(filter %-no-browsers,$(FRONTEND_IMAGE)),no)
+$(error $(FRONTEND_IMAGE) can't name a build without browsers. End it with -no-browsers, or leave FRONTEND_IMAGE and FRONTEND_NODE_IMAGE out)
+endif
+endif
 
 frontend: frontend-npm-cache node ## Build spt-frontend: Node, npm packages, Vite, Vitest, Playwright and both browsers (needs internet; BROWSERS=no: without browsers)
 	@if [ "$(abspath $(DATA_DIR))" != "$(abspath data-bundles/sources)" ]; then \

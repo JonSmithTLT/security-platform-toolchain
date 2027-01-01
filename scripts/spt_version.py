@@ -1305,17 +1305,17 @@ def added_files(folder):
 
 def show(now, found):
     versions, own = in_use(found)
-    counted = {}
+    counted = {}   # An image with an earlier name too counts once.
     for tags in found.values():
-        for tag in tags:
+        for tag, number in tags.items():
             if VERSION.fullmatch(tag):
-                counted[tag] = counted.get(tag, 0) + 1
+                counted.setdefault(tag, set()).add(number)
     if not counted:
         say("There is no SPT from a pack on this machine.")
     for version in sorted(counted, key=lambda version: order(version) or (0, 0, 0, 0)):
         # In the middle of a move, neither is.
         used = "here" if pending() else "in use" if version == now["active"] or version in versions and not now["active"] else "kept"
-        say(f"  {version:<24} {used:<8} {counted[version]} images")
+        say(f"  {version:<24} {used:<8} {len(counted[version])} images")
     for name in own:
         say(f"  {name}: the image in use is one that you put there")
 
@@ -1331,7 +1331,7 @@ def remove(version, pack):
     if not VERSION.fullmatch(version):
         raise Problem(f"{version} is not the version of a pack.")
     # The names that the version in use has: an old image with one of them is still needed until a newer one is here.
-    known = pack_images(pack) if pack else now["versions"].get(now["active"], {}).get("latest")
+    known = {*pack_images(pack), *older_names(pack)} if pack else now["versions"].get(now["active"], {}).get("latest")
     if pack and f":{version}\t" in (pack / "images.tsv").read_text(encoding="utf-8"):
         raise Problem(f"{version} is the version of this pack. Give the older one.")
     if version == now["active"]:

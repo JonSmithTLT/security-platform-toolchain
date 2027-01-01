@@ -6,6 +6,7 @@ tests themselves, or is one that runs already: --address with what you type in y
 docs/tasks/frontend-images.md says what the image promises, and has the plain docker command.
 """
 
+import functools
 import json
 import os
 import platform
@@ -26,6 +27,7 @@ import terminal_ui as ui  # noqa: E402
 SCHEMA = "spt.browser-tests/1"
 REGISTRY = "registry.internal/security-platform"
 IMAGE = os.environ.get("SPT_FRONTEND_IMAGE") or f"{REGISTRY}/spt-frontend:latest"
+OLD_SETTINGS = ("SPT_FRONTEND_NODE_IMAGE", "SPT_FRONTEND_BROWSER_IMAGE")
 # Docker gives a container 64 MB, and a browser keeps large pictures there.
 MEMORY = "1g"
 # A range of versions in package.json, and no tag, file or address.
@@ -43,6 +45,14 @@ module.exports = class {
   printsToStdio() { return false; }
 };
 """
+
+
+@functools.cache   # once
+def say_old_settings():
+    """Somebody who chose two images of their own must not get SPT's without a word."""
+    for name in OLD_SETTINGS:
+        if os.environ.get(name) and not os.environ.get("SPT_FRONTEND_IMAGE"):
+            print(f"{name} has no effect since 2.2.1. SPT_FRONTEND_IMAGE names the one image, and without it SPT takes {IMAGE}.", file=sys.stderr)
 
 
 ELSEWHERE = "docs/tasks/frontend-develop.md has the usual repairs for an app that was made elsewhere."
@@ -430,6 +440,7 @@ def ready(folder, step, say, ask, lacks):
 def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked: run(*asked), installed=lambda _package: None, kept=None):
     """Run the steps. What the answer will lack goes into `gaps`, also if a later step fails. `spt run web` uses this too: `start` then
     runs a step with its name, `installed` is called once the packages are there, and the folder `kept` gets the JSON report."""
+    say_old_settings()
     if subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode:
         raise Problem("NO_IMAGE", f"The image {IMAGE} is not here, or Docker doesn't answer. `spt` says which, and how to get it.")
     steps = []

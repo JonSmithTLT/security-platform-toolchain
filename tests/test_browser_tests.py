@@ -444,3 +444,13 @@ def test_results_that_the_project_names_outside_of_itself_do_not_count(tmp_path)
     (tmp_path / "app/way").symlink_to(tmp_path / "keys")
     for named, there in (("test-results", True), (str(tmp_path / "app/test-results"), True), ("../keys", False), (str(tmp_path / "keys"), False), ("way", False)):
         assert bool(browser_tests.written(tmp_path / "app", named, 0)) == there, named
+
+
+def test_a_setting_for_one_of_the_two_earlier_images_is_not_ignored_silently(monkeypatch, capsys):
+    monkeypatch.delenv("SPT_FRONTEND_IMAGE", raising=False)
+    monkeypatch.setenv("SPT_FRONTEND_NODE_IMAGE", "mine/node:1")
+    browser_tests.say_old_settings.__wrapped__()
+    assert capsys.readouterr().err.startswith("SPT_FRONTEND_NODE_IMAGE has no effect since 2.2.1. SPT_FRONTEND_IMAGE names")
+    monkeypatch.setenv("SPT_FRONTEND_IMAGE", "mine/web:1")
+    browser_tests.say_old_settings.__wrapped__()
+    assert not capsys.readouterr().err

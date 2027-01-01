@@ -938,6 +938,17 @@ def test_only_an_older_version_that_is_here_can_be_removed(remove, version, mess
     assert done.returncode == 1 and message in done.stderr and left == set(images)
 
 
+def test_an_image_with_an_earlier_name_stays_until_the_one_that_replaces_it_is_here(remove):
+    old = {"web-build:1.0.0": "n", "web-build:latest": "n"}
+    done, left = remove({**old, f"build:{NEW}": "b", "build:latest": "b"}, {}, "1.0.0")
+    assert done.returncode == 0 and set(old) <= left and "kept     web-build: the guides still use it" in done.stdout, done.stdout
+    here = {f"{name}:{tag}": "w" for name in ("web", *ONE["web"]) for tag in (NEW, "latest")}
+    done, left = remove({"web-build:1.0.0": "n", **here}, {}, "1.0.0")
+    assert done.returncode == 0 and left == {*here}, done.stdout
+    done, _ = remove(here, {})
+    assert re.search(r" +1 images$", done.stdout, re.MULTILINE), done.stdout
+
+
 def test_remove_without_a_version_only_shows_what_is_here(remove):
     images = {"build:1.0.0": "a", "search:1.0.0": "f", f"build:{NEW}": "b", "build:latest": "b"}
     done, left = remove(images, {})
