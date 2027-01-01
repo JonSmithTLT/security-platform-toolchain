@@ -385,24 +385,28 @@ def build(job):
     steps = [("Building", options["command"])] if options.get("command") else detected(project, tree, project)
     # make keeps what another compiler made, and only the person knows which of their files can be built anew. So the image's own
     # GCC builds in the project, and every other one in a tree of the run. SPT's own folder for CMake has a part for each.
-    options["in_tree"] = options["compiler"] != "gcc" and not any(TREE in line for _, line in steps)
+    options["in_tree"] = options["compiler"] != "gcc" and (bool(options.get("command")) or not any(TREE in line for _, line in steps))
     run = job.begin([of], compiler=compiler)
-    source, left = project, []
+    source, folders, objects = project, [], []
     if not options.get("command"):
         steps = detected(project, tree, run.output)
     chosen = [] if options["compiler"] == "gcc" else [f"CC={c}", f"CXX={cxx}", f"MAKEFLAGS=CC={c} CXX={cxx}", f"PATH={Path(c).parent}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
     if options["in_tree"]:
         source = run.folder / "tree"
         job.say(f"{options['compiler']} builds in {source}, so that nothing that another compiler made gets into it")
-        left = copy_source(project, source)
+        folders, objects = copy_source(project, source)
+    # Before the first step, because the project's own commands can put a link where one of these folders was.
+    mounts = [*project_mounts(project, source), bind(mounted(run.output, project, source), run.output, write=True)]
     before = records.files_in(source)
     try:
         for name, line in steps:
-            code = job.step(name, of, ["build", "--", "bash", "-c", line], mounts=[*project_mounts(project, source), bind(mounted(run.output, project, source), run.output, write=True)], env=chosen, workdir=project)
+            code = job.step(name, of, ["build", "--", "bash", "-c", line], mounts=mounts, env=chosen, workdir=project)
             if code:
-                if left and name == "Building":
-                    job.lacks("CMAKE_FOLDER", f"{left[0]} is not in that tree, because CMake made it for one compiler. If the command needs it, give the whole command, such as: "
-                                              f"spt run build --compiler {options['compiler']} -- 'cmake -S . -B {left[0]} && cmake --build {left[0]}'", at=left)
+                if objects:
+                    without(job, objects)
+                if folders and name == "Building":
+                    job.lacks("CMAKE_FOLDER", f"{folders[0]} is not in that tree, because CMake made it for one compiler. If the command needs it, give the whole command, such as: "
+                                              f"spt run build --compiler {options['compiler']} -- 'cmake -S . -B {folders[0]} && cmake --build {folders[0]}'", at=folders)
                 run.end("failed", code, "The tests failed" if name == "Testing" else "The build failed")
                 return 1
     finally:
@@ -411,12 +415,34 @@ def build(job):
         run.save()
     if options["in_tree"] and not any(compiled(path) and path.lstat().st_mtime != 1 for path in source.rglob("*") if not path.is_symlink()):
         job.lacks("NOTHING_BUILT", f"Nothing was built by {compiler}: the project takes it for up to date. Remove what was built in the project, and build again.")
+    elif options["in_tree"]:
+        mixed(job, source, compiler)
     version = re.search(r"\d+\.\d+\.\d+", run.data["compiler"] or "")
     other = [row["path"] for row in run.data["made"] if version and row["compilers"] and not any(version[0] in text for text in row["compilers"])]
     if other:
         job.lacks("OTHER_COMPILER", f"{', '.join(other[:5])} {'was' if len(other) == 1 else 'were'} made by another compiler than {run.data['compiler']}: {'; '.join(run.data['made'][[row['path'] for row in run.data['made']].index(other[0])]['compilers'][:3])}. The project names its compiler itself.", at=other)
     run.end("finished", 0)
     return 0
+
+
+def without(job, objects):
+    job.lacks("OBJECTS_LEFT_OUT", f"{len(objects)} object {'file' if len(objects) == 1 else 'files'} of an earlier build, such as {objects[0]}, {'is' if len(objects) == 1 else 'are'} not in the copy, because another compiler made {'it' if len(objects) == 1 else 'them'}. "
+                                  "If the project takes that for done, remove what was built there, such as with make clean, and try again.", at=objects[:50])
+
+
+def mixed(job, source, compiler):
+    """Say which objects and libraries of an earlier build are in a copy and were not built again. What Git keeps belongs to the project."""
+    old = [str(path.relative_to(source)) for path in source.rglob("*") if (path.suffix in (".o", ".lo", ".a") or ".so" in path.name) and not path.is_symlink() and path.lstat().st_mtime == 1 and compiled(path)]
+    if old := sorted({*old} - in_git(job.project)) if old else []:
+        job.lacks("NOT_BUILT_AGAIN", f"{len(old)} {'file was' if len(old) == 1 else 'files were'} not built by {compiler}, such as {old[0]}. A program with {'it' if len(old) == 1 else 'them'} has parts of another compiler. "
+                                     "If an earlier build made that, remove what was built in the project, such as with make clean, and build again.", at=old[:50])
+
+
+def in_git(project):
+    """The files of the project that Git keeps, or none if it can't say. No setting of the project starts a program."""
+    done = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "ls-files", "-z", "--recurse-submodules"], cwd=project, capture_output=True,
+                          env={"PATH": os.environ["PATH"], "HOME": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0"}) if shutil.which("git") else None
+    return {os.fsdecode(name) for name in done.stdout.split(b"\0")} if done and done.returncode == 0 else set()
 
 
 def forget_copies(project, run):
@@ -600,10 +626,10 @@ def wanting(of, folder):
 # Fuzz
 
 def copy_source(project, target):
-    """Copy the project for a build of its own, and give back the folders of CMake that stay behind, because they name their compiler.
-    So do objects with their source beside them: if something takes one for done that is not, the build fails and does not mix
+    """Copy the project for a build of its own, and give back the folders of CMake and the objects that stay behind. The folders name their
+    compiler. Objects stay if their source is beside them: if something takes one for done that is not, the build fails and does not mix
     two compilers. What else a compiler made keeps its place and gets an old date, so that make builds it again."""
-    home, left_out = spt_folder.current(), []
+    home, folders, objects = spt_folder.current(), [], []
 
     def left(place, names):
         place = Path(place)
@@ -614,18 +640,22 @@ def copy_source(project, target):
             if path.is_dir() and not path.is_symlink() and (path / "CMakeCache.txt").is_file() or name in ("CMakeCache.txt", "CMakeFiles"):
                 skipped.add(name)
                 if path.is_dir() and name != "CMakeFiles":
-                    left_out.append(str(path.relative_to(project)))
+                    folders.append(str(path.relative_to(project)))
             elif path.suffix in (".o", ".lo") and any(path.stem + end in names for end in SOURCES):
                 skipped.add(name)
+                objects.append(str(path.relative_to(project)))
             elif not path.is_symlink() and not path.is_dir() and not path.is_file():
                 skipped.add(name)   # A socket or a pipe cannot be copied.
         return skipped
     try:
         shutil.copytree(project, target, symlinks=True, ignore=left)
-    except shutil.Error as error:
+        aged(target)
+    except BaseException as error:
+        removed(target)   # Nothing was built in it, and on a full disk it is what fills it.
+        if not isinstance(error, shutil.Error):
+            raise
         raise Problem("NOT_COPIED", f"{len(error.args[0])} files of the project can't be copied, such as {error.args[0][0][0]}: {error.args[0][0][2]}") from None
-    aged(target)
-    return sorted(left_out)
+    return sorted(folders), sorted(objects)
 
 
 def fuzz_build(job, of, folder):
@@ -637,14 +667,14 @@ def fuzz_build(job, of, folder):
     forget_copies(project, job.run)
     job.say("Copying the project, so that its own files stay as they are")
     try:
-        copy_source(project, source)
-        return packed(job, of, folder, source, c, cxx)
+        _, objects = copy_source(project, source)
+        return packed(job, of, folder, source, objects, c, cxx)
     finally:
         if not removed(source):   # The package has all that a campaign needs.
             job.lacks("COPY_LEFT", f"The copy of the project in {source} could not be removed.")
 
 
-def packed(job, of, folder, source, c, cxx):
+def packed(job, of, folder, source, objects, c, cxx):
     options, project, run = job.options, job.project, job.run
     line = options.get("command")
     if line is None:
@@ -660,8 +690,11 @@ def packed(job, of, folder, source, c, cxx):
     env = [f"CC={c}", f"CXX={cxx}", f"MAKEFLAGS=CC={c} CXX={cxx}", "ASAN_OPTIONS=detect_leaks=0", "AFL_QUIET=1", *(["AFL_USE_ASAN=1"] if options["checks"] == "address" else [])]
     place = {"mounts": [*project_mounts(project, source), bind(mounted(folder, project, source), folder, write=True)], "env": env, "workdir": project}
     if code := job.step("Building it for the fuzzer", of, ["build", "--", "bash", "-c", line], **place):
+        if objects:
+            without(job, objects)
         raise Problem("BUILD_FAILED", f"The build for the fuzzer failed with exit code {code}. The lines above say why.")
     made = records.made_since(source, before)
+    mixed(job, source, "the fuzzer's compiler")
     able = [row["path"] for row in made if fuzzable(source / row["path"])]
     wanted = choose(job, able, [row["path"] for row in made], project)
     options["program"] = wanted

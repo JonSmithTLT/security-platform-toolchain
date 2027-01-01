@@ -33,7 +33,8 @@ Go to your project and type one of these:
   It runs only in the container. `spt run build --` with nothing after it goes back to what SPT finds.
 - **Another compiler**, such as `--compiler gcc16`: a CMake project has a folder for each. Any other project is built in `tree/` of the run, from a copy of
   your files. make would otherwise keep what the first compiler made. Your project stays as it is, and the programs stay in `tree/`. They were built for the
-  path of your project, so one that names its own library folder looks there first.
+  path of your project, so one that names its own library folder looks there first. Each of these builds
+  keeps its whole copy, so it needs as much space as your project. If you don't need it any more, you can delete the folder of that run.
 - **Your project's own image** is taken by itself if you made one with [`spt project-image`](project-image.md).
 - **Limits** in [`spt.toml`](settings.md) count for fuzzing and exports. An option on the command line wins.
 - **The project** is the Git checkout that you are in, or the folder itself if there is none. `--project FOLDER` names another.

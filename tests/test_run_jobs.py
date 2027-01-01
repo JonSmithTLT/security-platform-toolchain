@@ -420,6 +420,57 @@ def test_another_compiler_gets_a_tree_and_the_project_stays_as_it_is(place, monk
     assert gap["at"] == ["old"]
 
 
+def test_parts_of_another_compiler_are_named(place):
+    """A marker file lets make take old objects for done. Those that Git keeps belong to the project."""
+    (place.app / "Makefile").write_text("all:\n")
+    (place.app / ".gitignore").write_text("obj\n")
+    (place.app / "x.c").write_text("")
+    for name in ("obj/a.o", "x.o", "vendor/libz.a"):
+        (place.app / name).parent.mkdir(exist_ok=True)
+        (place.app / name).write_bytes(b"\x7fELF0000")
+    checkout(place.app)
+    subprocess.run(["git", "-C", str(place.app), "rm", "-q", "--cached", "x.o"], check=True)
+    hook = place.folder / "hook"
+    hook.write_text(f"#!/bin/sh\ntouch {place.folder}/ran\n")
+    hook.chmod(0o755)
+    subprocess.run(["git", "-C", str(place.app), "config", "core.fsmonitor", str(hook)], check=True)
+    place.acts(**{"make -j": 'printf "\\177ELF1111" > "$IN/a"'})
+    gaps = {gap["code"]: gap.get("at") for gap in place.ask("build", "--compiler", "gcc16")["gaps"]}
+    assert gaps["NOT_BUILT_AGAIN"] == ["obj/a.o"] and "OBJECTS_LEFT_OUT" not in gaps and not (place.folder / "ran").exists()
+    place.acts(**{"make -j": "exit 2"})
+    gaps = {gap["code"]: gap.get("at") for gap in place.ask("build", "--compiler", "gcc16", code=1)["gaps"]}
+    assert gaps["OBJECTS_LEFT_OUT"] == ["x.o"], "the build failed for what SPT left out, and nothing says so"
+    said = place.ask("fuzz", code=2)
+    assert "OBJECTS_LEFT_OUT" in [gap["code"] for gap in said["gaps"]], "a build for the fuzzer does not say it"
+
+
+def test_your_own_command_never_builds_with_another_compiler_in_the_project(place):
+    (place.app / "Makefile").write_text("all:\n")
+    assert place.ask("build", "--compiler", "gcc16", "--", "make; mkdir -p build-spt")["data"]["record"]["options"]["in_tree"]
+
+
+def test_a_copy_that_was_cut_off_does_not_stay(place, monkeypatch):
+    (place.app / "x.c").write_text("")
+    for error in (KeyboardInterrupt(), OSError(28, "No space left on device")):
+        monkeypatch.setattr(run_jobs, "aged", lambda folder, error=error: (_ for _ in ()).throw(error))
+        with pytest.raises(type(error)):
+            run_jobs.copy_source(place.app, place.folder / "copy")
+        assert not (place.folder / "copy").exists()
+
+
+def test_no_folder_is_made_behind_a_link_of_the_project(place, monkeypatch):
+    """The second step starts after commands of the project ran, which can put a link into the copy."""
+    (place.app / "CMakeLists.txt").write_text("enable_testing()\n")
+    spt, out = place.app / "spt-data", place.folder / "out"
+    spt.mkdir()
+    out.mkdir()
+    monkeypatch.setattr(run_record.spt_folder, "current", lambda: spt)
+    monkeypatch.setattr(run_jobs, "detected", lambda *_: [("Building", "one"), ("Testing", "two")])
+    place.acts(one=f'mv "$IN/spt-data" "$IN/moved"; ln -s {out} "$IN/spt-data"')
+    place.ask("build", "--compiler", "gcc16")
+    assert not any(out.iterdir())
+
+
 def test_a_copy_is_removed_as_a_whole_or_it_is_said(tmp_path):
     (tmp_path / "copy/closed/deep").mkdir(parents=True)
     (tmp_path / "copy/closed/deep/x").write_text("")
