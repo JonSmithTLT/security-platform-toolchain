@@ -80,7 +80,8 @@ class Place:
     def __init__(self, work):
         self.work, self.home = work, work / "home"
         self.home.mkdir()
-        self.env = {**os.environ, "HOME": str(self.home)}
+        # Docker keeps its contexts in the home folder, and this one is new.
+        self.env = {"DOCKER_CONFIG": str(Path.home() / ".docker"), **os.environ, "HOME": str(self.home)}
 
     def project(self, name, **files):
         folder = self.work / name
@@ -110,9 +111,13 @@ class Place:
     def killed(self, folder, step, *words, number=signal.SIGKILL):
         """Start a run, and end its program with a signal while this step works. Gives back what the list says of it then and after its container ended."""
         with subprocess.Popen(self.line(*words), cwd=folder, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as child:
+            heard = []
             for said in child.stderr:
+                heard.append(said)
                 if step in said:
                     break
+            else:
+                raise AssertionError(f"spt run {' '.join(map(str, words))} never got to {step}:\n{''.join(heard)[-4000:]}")
             name = self.spt(folder, "list")["data"]["runs"][-1]["name"]
             end = time.monotonic() + 60
             while time.monotonic() < end and not (boxes := self.boxes(folder, name)):
