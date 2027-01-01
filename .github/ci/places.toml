@@ -313,7 +313,7 @@ files = [
     "commands/ghidra_reader/gaps.py: ready.json",
     "commands/ghidra_reader/local_batch.py: import.txt, *.lock",
     "commands/ghidra_reader/local_project.py: *.lock",
-    "commands/ghidra_reader/verbose_export.py: .progress.json, status.txt, *.lock, repair-status.txt, repair-step.json, copy-status.txt",
+    "commands/ghidra_reader/verbose_export.py: facts.json, .progress.json, status.txt, *.lock, repair-status.txt, repair-step.json, copy-status.txt",
     "commands/ghidra_reader/verbose_export.py: copy-step.json, programs.json, ready.json",
     "commands/ghidra_sqlite.py: export-old-*.sqlite",
 ]
