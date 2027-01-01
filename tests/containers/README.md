@@ -30,7 +30,8 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `check_newest_revision.py` | A program opens without its revision, before and after somebody saves a newer one |
 | `check_shared_reader.py`, `check_stdio_reader.py` | The Ghidra tools, on the always-running server and started by one agent |
 | `qualify_file_jobs.py` | The file jobs, in `spt-search` |
-| `qualify_frontend_tools.py` | The tools of the frontend images, their package lists and `spt browser-tests` work for many kinds of projects, without a network |
+| `qualify_frontend_tools.py` | The tools of the frontend image, its package lists and `spt browser-tests` work for many kinds of projects, without a network |
+| `layers_once.py` | No file of a folder is in two layers of a saved image, because it then takes its space twice |
 | `qualify_frontend.py` | A React app is built and opened in a browser, without a network |
 | `qualify_reachability.py` | `spt reachability`: programs that use a small library give each verdict against a known answer: the same crash as the harness, another one, can't tell, none, and code that is not built in. Needs Clang, not an image. By hand |
 | `functional-smoke/` | [The scanners and file jobs together](functional-smoke/README.md): `make functional-smoke`, by hand |
