@@ -356,6 +356,17 @@ jq -e --arg sha "$(sha256sum "$work/input/temperature" | cut -d " " -f 1)" \
     --arg file "$(sha256sum "$work/packed/Temperature 1.gzf" | cut -d " " -f 1)" '.program.sha256 == $sha
     and .project == {name: "Temperature 1.gzf", program_path: "/Temperature 1", sha256: $file}' "$work/verbose/packed/manifest.json"
 diff <(cat "$work/verbose/marked/records"/*.jsonl) <(cat "$work/verbose/packed/records"/*.jsonl)
+# What the program file says of itself comes from the copy that Ghidra keeps of it, and is the same as from the file.
+for form in functions marked packed; do jq -S .program.facts "$work/verbose/$form/manifest.json" > "$work/facts-$form"; done
+diff "$work/facts-functions" "$work/facts-marked"
+diff "$work/facts-functions" "$work/facts-packed"
+jq -e '.languages.names == ["C"] and .stripped == false and (.debug_info | .in_file and .used and (.elsewhere | not))' "$work/facts-packed"
+# Debug info that the build keeps in files of its own. Ghidra takes nothing of it, and the export says that.
+(cd "$work" && cc -g -gsplit-dwarf -O0 -o input/split temperature.c)
+if ! "${verbose_run[@]}" "$image" export-verbose /sample/split --kinds functions --output /artifacts/split > "$work/verbose-split.json" 2> /dev/null; then
+    verbose_failed verbose-split split
+fi
+jq -e '.program.facts.debug_info | .in_file and .elsewhere and .used == false' "$work/verbose/split/manifest.json"
 "${verbose_run[@]}" -v "$work/packed:/packed:ro,Z" "$image" describe "/packed/Temperature 1.gzf" > "$work/described-packed.json"
 jq -e --arg sha "$(sha256sum "$work/input/temperature" | cut -d " " -f 1)" '.data | .name == "temperature" and .sha256 == $sha
     and .packed.name == "Temperature 1.gzf"' "$work/described-packed.json"
