@@ -1,7 +1,10 @@
 """The jobs of a project in the menu, without Docker. tests/containers/qualify_runs.py presses its keys for real."""
 
+import contextlib
+import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -33,6 +36,17 @@ def made(project, kind, options=None, ended="finished", **facts):
     one = records.begin(kind, project, options={"compiler": "gcc", **(options or {})}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": []}, **facts)
     one.end(ended, 0)
     return one
+
+
+def test_the_menu_says_how_far_a_slow_drive_is(project, monkeypatch):
+    for _ in range(2):
+        made(project, "build")
+    told = []
+    monkeypatch.setattr(run, "progress", lambda what: lambda done, of: told.append((what, done, of)))
+    assert project_menu.items(ALL) and told == [("runs", 1, 2), ("runs", 2, 2)]
+    Keys(monkeypatch, [])
+    project_menu.past(project)
+    assert told[2:] == told[:2]
 
 
 def titles(shown):
@@ -354,6 +368,57 @@ def test_an_export_keeps_its_program_and_back_leads_to_the_list(project, monkeyp
     project_menu.programs(project, "export")
     assert "Program" not in [row[1] for row in keys.pages[1]] and keys.pages[2] == keys.pages[0]
     assert started == [["export", str(project / "reader")]]
+
+
+@pytest.mark.parametrize("columns", [200, 80, 50])
+def test_a_narrow_window_cuts_nothing_of_a_run(project, monkeypatch, columns):
+    """The second of two bugs was not in the menu: the second screen of a terminal does not wrap a long line."""
+    program, bugs = f"build-spt/{'x' * 90}/weather", "2 bugs: out-of-bounds in report.c:40, out-of-bounds in report.c:15"
+    about = {**run.described(made(project, "fuzz", {"program": program})), "result": {"text": bugs}}
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(run.ui, "size", lambda *_: os.terminal_size((columns, 40)))
+
+    def shown(screen):
+        with contextlib.redirect_stdout(screen):
+            run.page(about)
+        return re.sub(r"\x1b\[[\d;]*m", "", screen.getvalue())
+    menu_shows = shown(run.ui.Page())
+    assert max(map(len, menu_shows.splitlines())) < columns
+    assert all("".join(text.split()) in "".join(menu_shows.split()) for text in (bugs, program, about["record"]["results"]))
+    first = type("Terminal", (io.StringIO,), {"isatty": lambda self: True})()
+    assert program in shown(first) and about["record"]["results"] in first.getvalue()   # To copy.
+    assert any(line.endswith(bugs) for line in shown(io.StringIO()).splitlines())   # A program reads whole lines.
+
+
+def test_a_window_of_80_columns_shows_all_words_of_the_menu(project, monkeypatch):
+    """A new terminal has 80 columns. Half of the notes were cut there, and the results with them."""
+    ui, choose = project_menu.ui, project_menu.ui.choose
+    (project / "index.html").write_text("")
+    made(project, "fuzz", {"program": "build-spt/fuzz/weather"})
+    campaign = made(project, "fuzz", {"program": "build-spt/fuzz/weather"})
+    made(project, "build")
+    monkeypatch.setattr(run, "described", lambda one, described=run.described: {**described(one), "result": {"text": "2 programs made, 6 tests passed", "counts": {"bugs": [1]}}})
+    monkeypatch.setattr(menu.first_run, "docker_problem", lambda: None)
+    monkeypatch.setattr(menu.first_run, "image_id", lambda name: "sha256:1")
+    lists = []
+    for allowed in (None, {"folder": "x"}):
+        monkeypatch.setattr(menu.run_guard, "allowed", lambda allowed=allowed: allowed)
+        lists.append([item if isinstance(item, str) else ("1", *item[:2]) for item in menu.home_items()])
+    keys = Keys(monkeypatch, "")
+    for kind in project_menu.JOBS:
+        project_menu.page(project, kind)
+    project_menu.after(project, campaign)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(ui, "size", lambda *_: os.terminal_size((80, 40)))
+    monkeypatch.setattr(ui, "keys", contextlib.nullcontext)
+    monkeypatch.setattr(ui, "other_screen", contextlib.nullcontext)
+    monkeypatch.setattr(ui, "key", lambda: "q")
+    monkeypatch.setattr(ui.select, "select", lambda *_: [True])
+    monkeypatch.setattr(sys, "stdin", type("Keyboard", (), {"isatty": lambda self: True})())
+    for rows in [*lists, *keys.pages]:
+        with contextlib.redirect_stdout(ui.Page()) as screen:
+            choose(rows)
+        assert all(word in screen.getvalue() for row in rows if not isinstance(row, str) for word in row[1:]), screen.getvalue()
 
 
 @pytest.mark.parametrize("number_is_used_again", [False, True])

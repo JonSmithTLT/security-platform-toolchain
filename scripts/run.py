@@ -249,6 +249,25 @@ def secrets_in(rows):
     return len(now) + len(old), first_of([*now, *(f"{name} in an older commit" for name, _ in old)])
 
 
+def lacking(run):
+    """What the tools in the images say that they did not do, each once, with the parts of the job that it is about. A count alone looks whole."""
+    found, gaps = {}, []
+    for part in jobs.SCANS if run.kind == "scan" else ("",) if run.kind in ("fuzz", "replay") else ():
+        for gap in jobs.loaded(run.output / part / "job-report.json").get("gaps") or ():
+            found.setdefault(json.dumps(gap, sort_keys=True), (gap, []))[1].append(part)
+    for gap, parts in found.values():
+        with contextlib.suppress(KeyError, TypeError, AttributeError, ValueError):   # A program of the project can have written there.
+            count, at = gap.get("count"), gap.get("at")
+            where = at[0] if count == 1 and at else f"{count:,}, such as {at[0]}" if count and at else f"{count:,}" if count else ""
+            said = UNREAD if gap["code"] == "NOT_READABLE" else gap["message"]
+            gaps.append({**gap, "message": f"{', '.join(parts)}{': ' if parts[0] else ''}{said}{f' ({where})' if where else ''}"})
+    return gaps
+
+
+UNREAD = "Files or folders that you can't read"   # The tool itself speaks of an option of Docker.
+NO_MATTER = {"NOT_OPENED", "LEFT_OUT"}            # A scan that has only these has read all that it can. Its exit code says so too.
+
+
 def of_scan(run):
     counts, more = {}, {}
     for part in jobs.SCANS:
@@ -265,7 +284,8 @@ def of_scan(run):
                     counts[part] = sum(one.get("type") not in ("file", "operating-system") for one in report_of(run.output / part / "sbom/sbom.cyclonedx.json")["components"])
     names = {"secrets": ("possible secret", "possible secrets"), "libraries": ("vulnerability in lockfiles (OSV)", "vulnerabilities in lockfiles (OSV)"),
              "packages": ("vulnerability in packages (Grype)", "vulnerabilities in packages (Grype)"), "package-list": ("package listed", "packages listed")}
-    return counts, ", ".join(f"{counts[part]} {name[counts[part] != 1]}{more.get(part, '')}" if part in counts else f"{part} not scanned" for part, name in names.items())
+    text = ", ".join(f"{counts[part]} {name[counts[part] != 1]}{more.get(part, '')}" if part in counts else f"{part} not scanned" for part, name in names.items())
+    return counts, text + (". Not all could be read" if {gap["code"] for gap in lacking(run)} - NO_MATTER else "")
 
 
 # Ghidra goes on with the half of an analysis that it has, and can find less than in one go.
@@ -415,12 +435,36 @@ def line(about):
     started = ((about["record"] or {}).get("started") or "")[:16].replace("T", " ")
     said = (((about["record"] or {}).get("ended") or {}).get("message"), (about["result"] or {}).get("text"))
     text = about["problem"] or ". ".join(part for part in said if part)
-    return f"  {ui.paint(ui.sign("point" if role == "accent" else role), role)} {about['name']:<12} {about['state']:<9} {started:<17} {ui.cut(text, 300)}"
+    sign, start = ui.sign("point" if role == "accent" else role), f"{about['name']:<12} {about['state']:<9} {started:<17} "
+    return fold(f"  {ui.paint(sign, role)} {start}", 3 + ui.cells(sign + start), ui.cut(text, 300))
+
+
+def fold(start, at, text):
+    """`text` after `start`, which takes `at` columns, in lines that fit the window. With a longer path in it, it stays whole, so that somebody can copy that. Not in the menu:
+    the second screen of a terminal cuts what is longer."""
+    if not ui.styled() or not text:
+        return start + text
+    room = ui.size().columns - 1
+    if room - at < 24:
+        start, at = f"{start.rstrip()}\n    ", 4
+    if not isinstance(sys.stdout, ui.Page) and max(map(ui.cells, text.split())) > room - at:
+        return start + text
+    return start + f"\n{' ' * at}".join(textwrap.wrap(text, max(room - at, 1), break_on_hyphens=False))
 
 
 def page(about, gaps=()):
     """One run for a person, with what its result lacks."""
     print(f"\n{line(about)}\n")
+    details(about)
+    told(gaps)
+
+
+def told(gaps):
+    for gap in gaps:
+        ui.note("warn", visible(gap["message"]))
+
+
+def details(about):
     data = about["record"]
     if not data:
         return
@@ -433,9 +477,7 @@ def page(about, gaps=()):
             *(("Made", f"{row['path']}  {row['sha256'][:12]}") for row in data["made"][:10]), ("SPT", data["spt"]["version"]), ("Results", data["results"]), ("Record", f"{about['folder']}/{records.FILE}")]
     for name, value in rows:
         if value:
-            print(f"    {name:<17} {value}")
-    for gap in gaps:
-        ui.note("warn", gap["message"])
+            print(fold(f"    {name:<18} ", 23, str(value)))
 
 
 # The commands
@@ -469,16 +511,16 @@ def job(kind, argv, project=None, again=None):
             if (made := getattr(problem, "job", None)) and made.run:
                 problem.data, problem.gaps = described(made.run), made.gaps
             raise
-        about = described(done.run) if done.run else None
+        about, gaps = (described(done.run), [*done.gaps, *lacking(done.run)]) if done.run else (None, done.gaps)
         if args.json:
             if code == 130 and not about:
-                print(json.dumps(answer.failed(RUN, "STOPPED", "It was stopped before it began", gaps=done.gaps)))
+                print(json.dumps(answer.failed(RUN, "STOPPED", "It was stopped before it began", gaps=gaps)))
             elif about and about["state"] in ("failed", "stopped"):
-                print(json.dumps(answer.failed(RUN, about["state"].upper(), (about["record"]["ended"] or {}).get("message") or "", data=about, gaps=done.gaps)))
+                print(json.dumps(answer.failed(RUN, about["state"].upper(), (about["record"]["ended"] or {}).get("message") or "", data=about, gaps=gaps)))
             else:
-                print(json.dumps(answer.found(RUN, about, gaps=done.gaps)))
+                print(json.dumps(answer.found(RUN, about, gaps=gaps)))
         elif about:
-            page(about, done.gaps)
+            page(about, gaps)
         elif code == 130:
             print("Stopped before it began", file=sys.stderr)
         return code
@@ -525,9 +567,9 @@ def looked(name, about, argv, schema, work, words=None):
 
 def show_list(args):
     project = project_of(args)
-    found = records.every(project, progress(args))
+    found = records.every(project, progress("runs", args.json))
     alive = records.living() if any(not run.problem and not run.data["ended"] for run in found) else set()
-    rows = [described(run, alive) for run in found]
+    rows = records.together(lambda run: described(run, alive), found, progress("results", args.json))
     if args.json:
         print(json.dumps(answer.found(RUNS, {"project": str(project), "runs": rows}, anything=bool(rows))))
     elif rows:
@@ -537,19 +579,25 @@ def show_list(args):
     return 0
 
 
-def progress(args):
+def progress(what, quiet=False):
     """Say how far a slow drive is, but only for a person, and only if it takes long."""
-    began = records.time.monotonic()
+    began = last = records.time.monotonic()
 
-    def tell(done):
-        if not args.json and done % 50 == 0 and records.time.monotonic() - began > 1 and sys.stderr.isatty():
-            print(f"\r  {done} runs read", end="", file=sys.stderr, flush=True)
+    def tell(done, of):
+        nonlocal last
+        now = records.time.monotonic()
+        if last > began and done == of:
+            print(f"\r{'':60}\r", end="", file=sys.stderr, flush=True)
+        elif now - began > 1 and now - last > 0.2 and not quiet and sys.stderr.isatty():
+            last = now
+            print(f"\r  {done:,} of {of:,} {what} read", end="", file=sys.stderr, flush=True)
     return tell
 
 
 def show_one(args):
-    about = described(records.find(args.words, project_of(args)))
-    print(json.dumps(answer.found(RUN, about))) if args.json else page(about)
+    run = records.find(args.words, project_of(args))
+    about, gaps = described(run), lacking(run)
+    print(json.dumps(answer.found(RUN, about, gaps=gaps))) if args.json else page(about, gaps)
     return 0
 
 
@@ -569,13 +617,13 @@ def stop(args):
             raise Problem("WHICH_RUN", f"More than one runs: {', '.join(names)}. Name one, such as: spt run stop {names[-1]}", choices=names)
         run = now[names.index(name.partition(",")[0])]
     was = jobs.stop(run, say)
-    about = described(records.read(run.folder))
+    about, gaps = described(records.read(run.folder)), lacking(run)
     if args.json:
-        print(json.dumps(answer.found(RUN, about)))
+        print(json.dumps(answer.found(RUN, about, gaps=gaps)))
     else:
         if not was:
             say(f"{run.name.capitalize()} did not run any more")
-        page(about)
+        page(about, gaps)
     return 0
 
 

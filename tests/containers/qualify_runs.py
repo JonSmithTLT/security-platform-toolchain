@@ -71,6 +71,14 @@ add_executable(reader reader.c)
 enable_testing()
 add_test(NAME reads COMMAND reader ${CMAKE_SOURCE_DIR}/seeds/one)
 """
+LEVEL = """#include <stdlib.h>
+int level(const unsigned char *data, unsigned long size) {
+    int *table = calloc(4, sizeof *table);
+    int got = size > 1 && data[0] == 'L' ? table[data[1]] : 0; /* the bug: line 4 */
+    free(table);
+    return got;
+}
+"""
 
 
 def need(condition, what):
@@ -149,7 +157,7 @@ def bugs(answer):
 def build(place):
     app = place.project("app", **{"reader.c": READER, "CMakeLists.txt": CMAKE, "seeds/one": b"T\1a"})
     first = place.spt(app, "build")["data"]
-    need(first["result"]["counts"] == {"programs": 1, "tests": 1, "failed": 0}, f"not one program and one test: {first['result']}")
+    need(first["result"]["counts"] == {"programs": 1, "tests": 1, "failed": 0, "skipped": 0}, f"not one program and one test: {first['result']}")
     need(first["record"]["compiler"].startswith("gcc (GCC) 8.5") and first["record"]["source"]["edits"] == [], f"{first['record']['compiler']}, {first['record']['source']}")
     row, = first["record"]["made"]
     program = app / row["path"]
@@ -232,6 +240,24 @@ def fuzz(place):
     need(refused["code"] == "WHICH_PROGRAM" and [Path(one).name for one in refused["choices"]] == ["reader"], f"a wrong name: {refused}")
     newer = place.spt(app, "again", "fuzz", "1", "--compiler", "gcc16", "--time", "10s")
     need(newer["data"]["record"]["compiler"].startswith("gcc (GCC) 16") and any("(GNU) 16." in line for line in newer["data"]["record"]["made"][0]["compilers"]), f"not fuzzed as built by GCC 16: {newer['data']['record']['made']}")
+    own_library(place)
+
+
+def own_library(place):
+    """CMake names the folder of a project's own library in the program, and root left a folder that nobody else may look into."""
+    main = READER.partition("static int tag")[0] + "int level(const unsigned char *, unsigned long);\n" + READER[READER.index("int main("):].replace("tag(data, size) + ", "")
+    app = place.project("own-library", **{"lib/level.c": LEVEL, "reader.c": main, "seeds/one": b"L\1", "CMakeLists.txt": CMAKE.replace(
+        "add_executable(reader reader.c)", "add_library(level SHARED lib/level.c)\nadd_executable(reader reader.c)\ntarget_link_libraries(reader level)")})
+    subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "0:0", "-v", f"{app}:/app", "--entrypoint", "install", "registry.internal/security-platform/spt-native-rocky8:latest", "-d", "-m", "700", "/app/left"], check=True)
+    try:
+        found = place.spt(app, "fuzz", "--time", "10s")
+        need(bugs(found) == [("level.c", 4)], f"the bug in the library: {found['data']['result']}")
+        need((Path(found["data"]["folder"]) / "package/lib/liblevel.so").is_file(), "the library is not in the package")
+        need([(gap["code"], gap["count"]) for gap in found["gaps"]] == [("FILES_OF_ROOT", 1), ("NOT_COPIED", 1)], f"the folder of root: {found['gaps']}")
+        scanned = place.spt(app, "scan", code=20)
+        need(scanned["data"]["result"]["text"].endswith("Not all could be read") and ["left"] in [gap.get("at") for gap in scanned["gaps"] if gap["code"] == "NOT_READABLE"], f"the scan: {scanned}")
+    finally:
+        (app / "left").rmdir()
 
 
 def ticket(place, app):
@@ -314,8 +340,8 @@ def menu(place):
             terminal.until(text, seconds=seconds)
     try:
         terminal.until("Is everything OK?")
-        go(("1", "s Start"), ("s", "Enter goes on"), ("\r", "b Back"), ("b", "build 1 finished: 1 program made, 1 test passed"))
-        go(("2", "s Start"), ("2", "Stop after"), ("10s\r", "10s"), ("s", "Enter goes on"), ("\r", "Try a fix"))
+        go(("1", "s Start"), ("s", "Enter goes on"), ("\r", "b Back"), ("b", "1 program made, 1 test passed"))
+        go(("2", "s Start"), ("2", "Stop after"), ("10s\r", "10s"), ("s", "Enter goes on"), ("\r", "Run its crashes again"))
         (app / "reader.c").write_text(READER.replace("size > 2 && data[0]", "size > 2 && data[1] <= 8 && data[0]"))
         go(("r", "Enter goes on"), ("\r", "1 bug: out-of-bounds in reader.c:20"), ("b", "Runs so far"))
         go(("2", "s Start"), ("s", "Fuzzing reader"), ("\x03", "Enter goes on"), ("\r", "b Back"), ("b", "Runs so far"))

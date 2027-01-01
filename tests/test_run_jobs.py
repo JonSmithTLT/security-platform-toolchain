@@ -5,6 +5,8 @@ import http.server
 import json
 import os
 import re
+import shlex
+import signal
 import subprocess
 import sys
 import tarfile
@@ -225,6 +227,21 @@ def test_the_image_of_the_project_is_taken_without_a_word(place):
     assert "`spt project-image`" in place.ask("build", code=2)["error"]["message"]
 
 
+@pytest.mark.parametrize(("said", "code", "error"), [
+    ("docker: Error response from daemon: invalid mount config: stat /app: permission denied\nRun 'docker run --help' for more information", 126, "invalid mount config"),
+    ("docker: executable file not found", 127, "executable file not found"), ("docker: no space left on device", 125, "no space left"),
+    ("bash: ./tool: Permission denied", 126, None), ("bash: nasm: command not found", 127, None), ("", 127, None)])
+def test_a_container_that_docker_did_not_start_is_no_failed_build(place, said, code, error):
+    """Docker ends with 126 or 127 too, as a shell does, so a build was called failed, and a scan short of memory."""
+    (place.app / "Makefile").write_text("all:\n")
+    act = f"cat >&2 <<'END'\n{said}\nEND\nexit {code}"
+    place.acts(**{"make -j": act, "run-secrets": act})
+    answer = place.ask("build", code=2 if error else 1)
+    assert answer["error"]["code"] == ("DOCKER_FAILED" if error else "FAILED") and (not error or error in answer["error"]["message"] and "--help" not in answer["error"]["message"])
+    if error:
+        assert place.ask("scan", code=2)["error"]["code"] == "DOCKER_FAILED"
+
+
 # ---------------------------------------------------------------- how a run ends
 
 @pytest.mark.parametrize(("number", "how", "state"), [("TERM", "stopped", "stopped"), ("INT", "stopped", "stopped"), ("KILL", None, "killed")])
@@ -246,6 +263,21 @@ def test_a_run_that_is_ended_says_so(place, number, how, state):
     assert about["state"] == state
 
 
+@pytest.mark.parametrize("nohup", [True, False])
+def test_a_terminal_that_closes_ends_a_run_but_not_one_under_nohup(place, nohup):
+    (place.app / "Makefile").write_text("all:\n")
+    place.acts(**{"make -j": f"touch {place.folder}/began; sleep 2", "stop": "true"})
+    child = subprocess.Popen([sys.executable, str(ROOT / "scripts/run.py"), "build"], env={**os.environ, "HOME": str(place.folder)}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN if nohup else signal.SIG_DFL))
+    end = time.monotonic() + 20
+    while not (place.folder / "began").exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    child.send_signal(signal.SIGHUP)
+    child.communicate(timeout=60)
+    about, = place.ask("list")["data"]["runs"]
+    assert about["state"] == ("finished" if nohup else "stopped")
+
+
 # ---------------------------------------------------------------- fuzz
 
 def test_the_copy_for_the_fuzzer_is_built_again_as_a_whole(tmp_path):
@@ -256,12 +288,30 @@ def test_the_copy_for_the_fuzzer_is_built_again_as_a_whole(tmp_path):
         (source / name).write_bytes(raw)
     (source / "link").symlink_to("/etc/hostname")
     os.mkfifo(source / "pipe")
-    run_jobs.copy_source(source, tmp_path / "copy")
+    run_jobs.copy_source(SimpleNamespace(project=source), tmp_path / "copy")
     found = {str(path.relative_to(tmp_path / "copy")) for path in (tmp_path / "copy").rglob("*") if not path.is_dir() or path.is_symlink()}
     assert found == {"src/a.c", "src/b.o", "vendor/libx.a", "link"}
     assert (tmp_path / "copy/link").is_symlink(), "a link was followed"
     # An old date lets make compile it again with the fuzzer's compiler. One that nothing makes stays as it is.
     assert all((tmp_path / "copy" / name).stat().st_mtime == 1 for name in ("src/b.o", "vendor/libx.a")) and (tmp_path / "copy/src/a.c").stat().st_mtime > 1
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root may read everything")
+def test_what_nobody_may_read_is_named_and_not_in_the_copy(tmp_path):
+    source, gaps = tmp_path / "app", []
+    (source / "old").mkdir(parents=True)
+    (source / "src").mkdir()
+    for name in ("old/CMakeCache.txt", "src/a.c", "src/key"):
+        (source / name).write_text("")
+    (source / "old").chmod(0)
+    (source / "src/key").chmod(0)
+    (source / "gone").symlink_to("nowhere")   # A link is copied as it is.
+    try:
+        run_jobs.copy_source(SimpleNamespace(project=source, lacks=lambda code, message, **more: gaps.append((code, more))), tmp_path / "copy")
+    finally:
+        (source / "old").chmod(0o700)
+    assert gaps == [("NOT_COPIED", {"count": 2, "at": ["old", "src/key"]})]
+    assert sorted(str(path.relative_to(tmp_path / "copy")) for path in (tmp_path / "copy").rglob("*")) == ["gone", "src", "src/a.c"]
 
 
 class Choice:
@@ -468,7 +518,7 @@ def test_a_copy_that_was_cut_off_does_not_stay(place, monkeypatch):
     for error in (KeyboardInterrupt(), OSError(28, "No space left on device")):
         monkeypatch.setattr(run_jobs, "aged", lambda folder, error=error: (_ for _ in ()).throw(error))
         with pytest.raises(type(error)):
-            run_jobs.copy_source(place.app, place.folder / "copy")
+            run_jobs.copy_source(SimpleNamespace(project=place.app), place.folder / "copy")
         assert not (place.folder / "copy").exists()
 
 
@@ -635,6 +685,21 @@ def test_a_scan_without_data_is_not_called_clean(place):
     assert [words[-1] for words in place.calls()] == ["run-secrets", "run-sbom"] and "--init" not in place.calls()[0]
 
 
+def test_without_a_terminal_the_gap_says_that_the_pack_has_the_data(place, monkeypatch):
+    """An agent got only the page that says how to load it, and the pack was there all the time."""
+    data = place.folder / "pack" / run.repairs.testing_pack.DATA
+    data.parent.mkdir(parents=True)
+    data.with_name(f"{data.name}.tar.gz.00").write_text("")
+    (place.folder / "pack/spt-pack.sh").write_text("")
+    monkeypatch.setattr(run.repairs.first_run, "recall", lambda: {"pack": str(place.folder / "pack")})
+
+    def told():
+        return {" in a terminal asks you, and then unpacks it from " in gap["message"] and str(place.folder / "pack") in gap["message"] for gap in place.ask("scan", code=20)["gaps"] if gap["code"] == "NO_DATA"}
+    assert told() == {True}
+    (place.spt / "vulnerability-data").mkdir()   # Unpacked and not whole: a question would not help.
+    assert told() == {False}
+
+
 def test_the_result_of_a_scan_counts_as_its_screens_do_and_names_what_it_found(place):
     """One secret in a file and in its commit was two, and a lockfile in the list was a package."""
     def secret(file, line, commit=""):
@@ -657,6 +722,29 @@ def test_the_result_of_a_scan_counts_as_its_screens_do_and_names_what_it_found(p
     assert text == "2 possible secrets: a.py:2, old.py in an older commit, 2 vulnerabilities in lockfiles (OSV): lodash 4.17.15, packages not scanned, 2 packages listed"
     (one.output / "secrets/results/secrets/raw/gitleaks.json").write_text("{")
     assert run.of_scan(one)[0]["secrets"] == 5
+
+
+def test_a_result_says_what_its_tools_did_not_read(place):
+    """Each tool knew of it, and the answer of the run said only how many secrets there are."""
+    def part(*gaps):
+        report = {"data": {"finding_count": 0, "component_count": 1, "results": {"summary": {"total": 0}, "findings": []}}, "error": None, "gaps": gaps}
+        return f"echo {shlex.quote(json.dumps(report))} > $IN/job-report.json"
+    closed = {"code": "NOT_READABLE", "message": "Run with --user as their owner", "count": 2, "at": ["old", "key"]}
+    left, whole = {"code": "NOT_OPENED", "message": "Not opened", "count": 1, "at": ["x.whl"]}, {"code": "ARCHIVE_NOT_READ", "message": "Archives that were not read", "count": 1, "at": ["\x1b[2Ja.zip"]}
+    place.acts(**{"run-secrets": part(closed, whole), "run-sbom": part(closed, left)})
+    asked = place.ask("scan", code=20)
+    for answer in (asked, place.ask("show", "scan", "1")):
+        assert answer["status"] == "partial" and answer["data"]["result"]["text"].endswith(", 1 package listed. Not all could be read")
+        said = {gap["code"]: gap["message"] for gap in answer["gaps"] if gap["code"] != "NO_DATA"}
+        assert said == {"NOT_READABLE": "secrets, package-list: Files or folders that you can't read (2, such as old)", "ARCHIVE_NOT_READ": "secrets: Archives that were not read (\x1b[2Ja.zip)", "NOT_OPENED": "package-list: Not opened (x.whl)"}
+    place.capsys.readouterr()
+    run.main(["show", "scan", "1"])
+    shown = " ".join(place.capsys.readouterr().out.split())
+    assert "Files or folders that you can't read (2, such as old)" in shown and "\x1b[2J" not in shown, "the name of a file reached the terminal as it is"
+    place.acts(**{"run-sbom": part(left)})
+    assert not place.ask("scan", code=20)["data"]["result"]["text"].endswith("read"), "what a scan never opens was taken for a gap of this one"
+    place.acts(**{"run-sbom": "echo '{\"gaps\": [3, {}, {\"code\": 1}], \"data\": {}, \"error\": null}' > $IN/job-report.json"})
+    assert [(gap["code"], gap["at"]) for gap in place.ask("scan", code=20)["gaps"]] == [("NO_DATA", ["libraries"]), ("NO_DATA", ["packages"]), ("NOT_SCANNED", ["secrets"])], "a damaged report ended it"
 
 
 @pytest.mark.parametrize(("secrets", "sbom", "code"), [(10, 0, 10), (0, 30, 20), (1, 0, 20)])
@@ -724,6 +812,21 @@ def test_the_list_is_quick_with_a_thousand_runs(place):
     seconds = time.monotonic() - begun
     found = json.loads(place.capsys.readouterr().out)["data"]["runs"]
     assert len(found) == 1000 and found[-1]["name"] == "build 1000" and seconds < 5, seconds
+
+
+def test_a_person_sees_how_far_a_slow_drive_is(place, monkeypatch):
+    for _ in range(3):
+        run_record.begin("build", place.app, options={"compiler": "gcc", "command": None}, images=[]).end("finished", 0)
+    now = iter(range(10 ** 6))
+    monkeypatch.setattr(run_record.time, "monotonic", lambda: next(now))   # Each run takes a second.
+    monkeypatch.setattr(run_record, "together", lambda look, things, tell=None: [(look(one), tell and tell(number, len(things)))[0] for number, one in enumerate(things, 1)])
+    place.capsys.readouterr()
+    for person, words in [(False, []), (True, ["--json"])]:
+        monkeypatch.setattr(run.sys.stderr, "isatty", lambda person=person: person)
+        assert run.main(["list", *words]) == 0 and not place.capsys.readouterr().err, "a script got it"
+    assert run.main(["list"]) == 0
+    runs, results = place.capsys.readouterr().err.split(f"\r{'':60}\r")[:2]
+    assert runs == "\r  2 of 3 runs read" and results == "\r  2 of 3 results read"
 
 
 def test_the_list_shows_what_is_gone_and_what_is_damaged(place):

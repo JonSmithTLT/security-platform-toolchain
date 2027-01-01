@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / part) for part in ("common", "commands", "scripts")]
 import answer  # noqa: E402
+import run_repairs  # noqa: E402
 import spt_version  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
@@ -512,6 +513,8 @@ def main():
             raise Problem("NO_FOLDER", f"{folder} is no folder.")
         if not any((folder / name).is_file() for name in ("package.json", "index.html", *CONFIGS)):
             raise Problem("NO_PROJECT", f"{folder} has no package.json, no index.html and no settings for Playwright. Name the folder of the web project.")
+        if run_repairs.refused([folder]):
+            raise Problem("PROJECT_CLOSED", run_repairs.why_closed(folder))
         data, code = tested(folder, args.address, more, lambda text: print(ui.paint(f"  {text}", "accent"), file=sys.stderr, flush=True), ask, gaps)
     except KeyboardInterrupt:
         print("\nStopped", file=sys.stderr)

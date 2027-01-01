@@ -14,6 +14,7 @@ import contextlib
 import datetime
 import errno
 import fcntl
+import functools
 import hashlib
 import json
 import mmap
@@ -29,6 +30,7 @@ import sys
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +51,7 @@ HIDDEN = "***"
 MAX_RECORD = 64 << 20
 MAX_EDITS = 2000    # files with edits that a record names
 GIT_SECONDS = 60
+AT_ONCE = 16        # requests to a drive
 
 
 class Problem(Exception):
@@ -234,30 +237,41 @@ def unfit(value, form, at=""):
 
 
 def folders(place):
-    found = [(FOLDER.fullmatch(entry.name), entry) for entry in os.scandir(place)]
-    return sorted((Path(entry.path) for match, entry in found if match and entry.is_dir(follow_symlinks=False)), key=lambda path: path.name)
+    """The runs in a folder."""
+    return sorted(Path(entry.path) for entry in os.scandir(place) if FOLDER.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False))
 
 
-def every(project=None, progress=lambda done: None):
-    """All runs, the oldest first, or those of one project and of the folders in it, such as a web app that is a part of it. Each call reads the records again, also those that changed a moment ago."""
+def family(folder):
+    """A run and those in its folder, which are the later parts of a campaign and its replays."""
+    return [read(folder), *map(read, folders(folder))]
+
+
+def together(look, things, progress=lambda done, of: None):
+    """What `look` gives for each of these, in their order. A network drive takes its time for each request, but answers many at once. One after the other, a thousand runs took a minute there."""
     found = []
-    try:
-        places = sorted(Path(entry.path) for entry in os.scandir(results()) if entry.is_dir(follow_symlinks=False))
-    except FileNotFoundError:
-        places = []
-    except OSError as error:
-        raise Problem("RESULTS_UNREADABLE", f"{results()} can't be read: {error.strerror}") from None
-    for place in places:
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        for one in pool.map(look, things):
+            found.append(one)
+            progress(len(found), len(things))
+    return found
+
+
+def every(project=None, progress=lambda done, of: None):
+    """All runs, the oldest first, or those of one project and of the folders in it, such as a web app that is a part of it. Each call reads the records again, also those that changed a moment ago."""
+    home = results()
+
+    def within(look, folder):
         try:
-            for folder in folders(place):
-                found.append(read(folder))
-                found += [read(one) for one in folders(folder)]
-                progress(len(found))
+            return look(folder)
         except FileNotFoundError:
-            continue   # Somebody removes it now.
+            return []   # Somebody removes it now.
         except OSError as error:
-            if project is None or place.name == place_of(project):
-                raise Problem("RESULTS_UNREADABLE", f"{error.filename or place} can't be read: {error.strerror}") from None
+            if project is None or folder == home or folder.relative_to(home).parts[0] == place_of(project):
+                raise Problem("RESULTS_UNREADABLE", f"{error.filename or folder} can't be read: {error.strerror}") from None
+            return []
+    places = within(lambda _: [Path(entry.path) for entry in os.scandir(home) if entry.is_dir(follow_symlinks=False)], home)
+    runs = [run for some in together(functools.partial(within, folders), places) for run in some]
+    found = [run for some in together(functools.partial(within, family), runs, progress) for run in some]
     if project is not None:
         # A damaged record does not say whose it is, so its folder has to do.
         project = Path(project).resolve()

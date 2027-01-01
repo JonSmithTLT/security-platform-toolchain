@@ -126,7 +126,7 @@ class Job:
         self.kind, self.project, self.options, self.say, self.quiet = kind, Path(project), dict(options), say, quiet
         self.again, self.same_images = again, same_images
         self.run, self.secrets, self.gaps, self.count, self.locks = None, [], [], 0, []
-        self.looked = {}   # What other images have.
+        self.looked, self.reached = {}, False   # What other images have, and whether Docker can open the folders.
         self.of, self.log, self.tried = None, None, {}   # The image that was looked up last, what the last step printed, and what was missing and was looked for.
 
     def lacks(self, code, message, **more):
@@ -138,6 +138,7 @@ class Job:
         self.of = self.earlier(purpose) or self.found(find)
         if run_guard.guard and purpose == "build":
             run_guard.image(self, self.of, self.of["name"] == own("native-rocky8") and project_image.LABEL not in (project_image.inspect(self.of["id"], "Labels") or {}))
+        repairs.reach(self, self.of)
         return self.of
 
     def earlier(self, purpose):
@@ -226,7 +227,7 @@ class Job:
             if done.returncode:
                 row["exit_code"] = done.returncode
                 self.run.save()
-                raise Problem("DOCKER_FAILED", repairs.why_not_mounted(line, done.stderr) or f"Docker could not start the container: {done.stderr.strip()[-500:]}")
+                raise not_started(line, done.stderr)
             return 0
         logs = self.run.folder / "logs"
         logs.mkdir(exist_ok=True)
@@ -236,13 +237,12 @@ class Job:
         try:
             with caught(), run_guard.watched(self.project, self.run.folder, box, moved) if writes else contextlib.nullcontext():
                 # A dashboard needs the terminal. Everything else gets a group of its own, so that Ctrl+C reaches only this program, which then ends the container.
-                work = subprocess.Popen(line) if tty else subprocess.Popen(
+                # With a terminal, all that a container prints is standard output, so the other has only what Docker itself says.
+                work = subprocess.Popen(line, stderr=subprocess.PIPE) if tty else subprocess.Popen(
                     line, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-                reader = None
+                reader = threading.Thread(target=self.follow, args=(work.stderr, None, said) if tty else (work.stdout, self.log, said), daemon=True)
                 try:
-                    if not tty:
-                        reader = threading.Thread(target=self.follow, args=(work.stdout, self.log, said), daemon=True)
-                        reader.start()
+                    reader.start()
                     code = work.wait()
                 except (KeyboardInterrupt, Stopped):
                     self.say("Stopping. Ctrl+C once more ends it at once.")
@@ -250,23 +250,23 @@ class Job:
                     row["exit_code"] = work.returncode
                     raise Stopped from None
                 finally:
-                    if reader:
-                        reader.join(timeout=30)
+                    reader.join(timeout=30)
         finally:
             if moved:
                 self.lacks("SET_ASIDE", f"The job brought {', '.join(moved[:5])}{f' and {len(moved) - 5} more' if len(moved) > 5 else ''} into the project, which could start programs on this machine. So SPT moved that to {self.run.folder / 'set-aside'}.", at=moved[:50])
         row["exit_code"] = code
         self.run.save()
-        if code == 125:
-            told = " ".join(said[-3:]).strip()
-            raise Problem("DOCKER_FAILED", repairs.why_not_mounted(line, told) or f"Docker could not start the container: {told or 'the lines above say why'}")
+        # Docker's own errors end with 125, and some with 126 or 127, as a shell in the container does when it can't start a program. Then the words say whose they are.
+        words = [text for text in said if text.strip() and not text.startswith("WARNING")]
+        if code == 125 or code in (126, 127) and words and words[0].startswith("docker: "):
+            raise not_started(line, "".join(words))
         return code
 
     def follow(self, stream, path, said):
         """Pass on what a container prints, line by line, and keep it without the secrets of the command."""
         log = None
         try:
-            log = open(path, "x", encoding="utf-8")   # noqa: SIM115 - closed below, also if the disk is full
+            log = path and open(path, "x", encoding="utf-8")   # noqa: SIM115 - closed below, also if the disk is full
         except OSError as error:
             self.lacks("LOG_CUT", f"{path} can't be written: {error.strerror}.")
         for raw in stream:
@@ -289,6 +289,13 @@ class Job:
             log.close()
 
 
+def not_started(line, said):
+    """Why Docker could not start a container, by what it said."""
+    folder = repairs.closed(line, said)
+    said = re.sub(r"^docker: (?:Error response from daemon: )?|^.*docker run --help.*$", "", said.strip(), flags=re.MULTILINE).strip()
+    return Problem("DOCKER_FAILED", repairs.why_closed(folder) if folder else f"Docker could not start the container: {said[-500:] or 'it gave no reason'}")
+
+
 @contextlib.contextmanager
 def caught():
     """A program that ends this one with a signal gets the same as Ctrl+C."""
@@ -297,7 +304,8 @@ def caught():
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    old = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGHUP)}
+    # nohup has the one of a closed terminal ignored, so that a run over a weekend goes on.
+    old = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(number) != signal.SIG_IGN}
     try:
         yield
     finally:
@@ -439,7 +447,7 @@ def build(job):
     if options["in_tree"]:
         source = run.folder / "tree"
         job.say(f"{options['compiler']} builds in {source}, so that nothing that another compiler made gets into it")
-        folders, objects = copy_source(project, source)
+        folders, objects = copy_source(job, source)
     # Before the first step, because the project's own commands can put a link where one of these folders was.
     mounts = [*project_mounts(project, source), bind(mounted(run.output, project, source), run.output, write=True)]
     log = None
@@ -556,6 +564,7 @@ def osv_data(folder):
 def scan(job):
     project, home = job.project, spt_folder.current()
     of = job.image("scan", lambda: image("scan", own("scanners")))
+    repairs.project(job, of, os.R_OK)
     places = {"libraries": (spt_folder.part(home, "vulnerability-data") / "osv", "/osv-db", osv_data), "packages": (spt_folder.part(home, "grype-db"), "/grype-db", grype_data)}
     run = job.begin([of])
     codes, ended = [], {}
@@ -569,7 +578,9 @@ def scan(job):
                 row = look(folder) if folder.is_dir() else None
             if row is None:
                 codes.append(20)
-                job.lacks("NO_DATA", f"Known vulnerabilities of {part} were not looked for: {folder} has no data for that. docs/images/scanners.md says how to get it.", at=[part])
+                here = repairs.packed_data()
+                job.lacks("NO_DATA", f"Known vulnerabilities of {part} were not looked for: {folder} has no data for that. "
+                                     + (f"`spt run scan` in a terminal asks you, and then unpacks it from {here}." if here else "docs/images/scanners.md says how to get it."), at=[part])
                 continue
             run.data["data"].append(row)
             mounts.append(bind(folder, target))
@@ -699,11 +710,19 @@ def wanting(of, folder):
 
 # Fuzz
 
-def copy_source(project, target):
+def unreadable(path):
+    """Whether this user can't read a file or look into a folder. A drive in the project that does not answer is such a folder."""
+    try:
+        return not path.is_symlink() and not os.access(path, os.R_OK | (os.X_OK if path.is_dir() else 0))
+    except OSError:
+        return True
+
+
+def copy_source(job, target):
     """Copy the project for a build of its own, and give back the folders of CMake and the objects that stay behind. The folders name their
     compiler. Objects stay if their source is beside them: if something takes one for done that is not, the build fails and does not mix
     two compilers. What else a compiler made keeps its place and gets an old date, so that make builds it again."""
-    home, folders, objects = spt_folder.current(), [], []
+    project, home, folders, objects, closed = job.project, spt_folder.current(), [], [], []
 
     def left(place, names):
         place = Path(place)
@@ -711,7 +730,10 @@ def copy_source(project, target):
         skipped = {name for name in names if name in (".git", "node_modules", TREE) or place / name == home}
         for name in set(names) - skipped:
             path = place / name
-            if path.is_dir() and not path.is_symlink() and (path / "CMakeCache.txt").is_file() or name in ("CMakeCache.txt", "CMakeFiles"):
+            if unreadable(path):
+                skipped.add(name)
+                closed.append(str(path.relative_to(project)))
+            elif path.is_dir() and not path.is_symlink() and (path / "CMakeCache.txt").is_file() or name in ("CMakeCache.txt", "CMakeFiles"):
                 skipped.add(name)
                 if path.is_dir() and name != "CMakeFiles":
                     folders.append(str(path.relative_to(project)))
@@ -729,6 +751,8 @@ def copy_source(project, target):
         if not isinstance(error, shutil.Error):
             raise
         raise Problem("NOT_COPIED", f"{len(error.args[0])} files of the project can't be copied, such as {error.args[0][0][0]}: {error.args[0][0][2]}") from None
+    if closed:
+        job.lacks("NOT_COPIED", f"{len(closed)} files or folders of the project are not in the copy, because you can't read them, such as {min(closed)}. The build goes without them.", count=len(closed), at=sorted(closed))
     return sorted(folders), sorted(objects)
 
 
@@ -739,9 +763,10 @@ def fuzz_build(job, of, folder):
     c, cxx = f"{afl}/afl-gcc-fast", f"{afl}/afl-g++-fast"
     source = folder / "source"
     forget_copies(project, job.run)
+    repairs.project(job, of, os.R_OK)
     job.say("Copying the project, so that its own files stay as they are")
     try:
-        _, objects = copy_source(project, source)
+        _, objects = copy_source(job, source)
         return packed(job, of, folder, source, objects, c, cxx)
     finally:
         removed(folder / "work")

@@ -418,6 +418,30 @@ def test_a_folder_that_cannot_be_read_is_not_left_out_in_silence(place, monkeypa
     assert records.every(place / "other") == []
 
 
+def test_a_run_that_somebody_removes_meanwhile_hides_no_other(place, monkeypatch):
+    runs, read = [begin(place) for _ in range(4)], records.read
+
+    def removed(folder):
+        if folder == runs[1].folder:
+            shutil.rmtree(folder)
+        return read(folder)
+    monkeypatch.setattr(records, "read", removed)
+    assert [run.name for run in records.every()] == ["build 1", "build 3", "build 4"]
+
+
+def test_a_slow_drive_is_asked_for_many_runs_at_once(place, monkeypatch):
+    """One after the other, a thousand of them took a minute on a network drive, and the menu showed nothing all the time."""
+    runs, read, said = [begin(place) for _ in range(16)], records.read, []
+    others = threading.Barrier(8)
+
+    def waits_for_the_others(folder):
+        others.wait(20)
+        return read(folder)
+    monkeypatch.setattr(records, "read", waits_for_the_others)
+    found = records.every(place / "app", lambda done, of: said.append((done, of)))
+    assert [run.name for run in found] == [run.name for run in runs] and said == [(number, 16) for number in range(1, 17)]
+
+
 def test_a_run_that_ends_while_the_list_is_made_was_not_killed(place):
     run = begin(place)
     listed, = records.every()

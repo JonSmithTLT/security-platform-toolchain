@@ -649,6 +649,14 @@ def find_work(image, ask_for_one, servers=False):
     return None
 
 
+def another_folder():
+    """Ask for another place, until Docker can use SPT's folder there."""
+    ask_for_folder()
+    if problem := find_work(trial_image(), True):
+        raise Problem(problem)
+    settle()
+
+
 # The questions
 
 def choose(states):

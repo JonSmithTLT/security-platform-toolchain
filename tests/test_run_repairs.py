@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from test_run_jobs import Place, place  # noqa: F401 - the stand-in for Docker
@@ -19,7 +20,7 @@ class Job:
 
     def __init__(self, project, *answers):
         self.project, self.answers, self.asked, self.said, self.gaps = project, list(answers), [], [], []
-        self.log, self.tried, self.looked = None, {}, {}
+        self.log, self.tried, self.looked, self.reached = None, {}, {}, False
 
     def pick(self, question, choices):
         self.asked.append(question)
@@ -239,7 +240,7 @@ def test_the_earlier_image_keeps_a_name(tmp_path, monkeypatch):
 @pytest.mark.parametrize(("answers", "left", "gap"), [(("Yes",), [], None), (("No",), ["/app/old"], "FILES_OF_ROOT"), ((), ["/app/old"], "FILES_OF_ROOT")])
 def test_files_of_root_in_the_project(tmp_path, monkeypatch, answers, left, gap):
     found, calls = [["/app/old"], left], []
-    monkeypatch.setattr(repairs, "owned_by_root", lambda _: found.pop(0))
+    monkeypatch.setattr(repairs, "owned_by_root", lambda *_: found.pop(0))
     monkeypatch.setattr(repairs.subprocess, "run", lambda words, **_: calls.append(words))
     job = Job(tmp_path, *answers)
     monkeypatch.setattr(repairs.spt_version, "attempt", lambda *words: "ours")
@@ -247,6 +248,12 @@ def test_files_of_root_in_the_project(tmp_path, monkeypatch, answers, left, gap)
     assert [code for code, _, _ in job.gaps] == [gap] * bool(gap) and len(calls) == (answers == ("Yes",))
     for words in calls:
         assert "--cap-drop=ALL" in words and words[words.index("find") + 1] == "ours" and words[-6:] == ["-exec", "chown", "-h", f"{os.getuid()}:{os.getgid()}", "{}", "+"]
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root may read and write everything")
+def test_a_job_that_only_reads_needs_only_that():
+    assert [repairs.owned_by_root(name) for name in ("/etc/passwd", "/etc/shadow")] == [["/etc/passwd"], ["/etc/shadow"]]
+    assert [repairs.owned_by_root(name, os.R_OK) for name in ("/etc/passwd", "/etc/shadow")] == [[], ["/etc/shadow"]]
 
 
 def test_a_closed_folder_for_the_results_names_the_line(place):   # noqa: F811
@@ -298,8 +305,62 @@ def test_a_line_for_the_administrator_names_only_spts_own_folders(tmp_path, monk
 def test_a_folder_that_docker_cannot_open_is_explained(tmp_path, monkeypatch, kind, said, words):
     monkeypatch.setattr(repairs.first_run, "filesystem", lambda _: kind)
     tmp_path.chmod(0o700)
-    told = repairs.why_not_mounted(repairs.bind(tmp_path, "/x"), said.format(tmp_path))
-    assert words in told and bool(told) == bool(words)
+    found = repairs.closed(repairs.bind(tmp_path, "/x"), said.format(tmp_path))
+    assert found == (tmp_path if words else None) and words in repairs.why_closed(tmp_path)
+
+
+def test_the_line_for_a_closed_drive_names_each_folder_on_the_way(tmp_path, monkeypatch):
+    monkeypatch.setattr(repairs.first_run, "filesystem", lambda _: "nfs4")
+    folder = tmp_path / "my code/app"
+    folder.mkdir(parents=True)
+    (folder / "tool").write_text("")
+    for one, mode in ((folder, 0o700), (folder.parent, 0o711), (tmp_path, 0o700)):
+        one.chmod(mode)
+    assert f"chmod o+x '{folder}' {tmp_path}" in repairs.why_closed(folder) and "Or copy app to" in repairs.why_closed(folder)
+    assert f"chmod o+x '{folder}' {tmp_path}" in repairs.why_closed(folder / "tool"), "a file needs no such right"
+    monkeypatch.setattr(repairs.spt_folder, "current", lambda: folder)
+    assert "init --work" in repairs.why_closed(folder)
+
+
+@pytest.mark.parametrize(("shares", "said", "found"), [
+    ((), None, None), (("app",), "true", None), (("app",), "docker: stat /app: permission denied", "app"), (("app", "spt-data"), "docker: stat /spt-data: permission denied", "spt-data"),
+    (("app",), "docker: no space left on device", None)])   # What is wrong besides, the job itself says.
+def test_folders_on_a_network_drive_are_tried_before_a_job(place, monkeypatch, shares, said, found):   # noqa: F811
+    monkeypatch.setattr(repairs.first_run, "on_share", lambda folder: folder.name in shares)
+    place.acts(true="true" if said in (None, "true") else f"echo '{said.replace(' /', f' {place.folder}/')}' >&2; exit 126")
+    assert repairs.refused([place.app, place.spt]) == (found and place.folder / found)
+    tried = [words for words in map(json.loads, (place.folder / "calls").read_text().splitlines()) if words[0] == "run"] if shares else []
+    assert len(tried) == bool(shares) and sum(word == "--mount" for words in tried for word in words) == len(shares)
+
+
+@pytest.mark.parametrize("command", ["build", "scan"])
+def test_a_job_in_a_closed_project_does_not_start(place, monkeypatch, command):   # noqa: F811
+    (place.app / "build.sh").write_text("")
+    monkeypatch.setattr(repairs, "refused", lambda folders, of=None: folders[0])
+    monkeypatch.setattr(repairs.first_run, "filesystem", lambda _: "nfs4")
+    error = place.ask(command, code=2)["error"]
+    assert error["code"] == "PROJECT_CLOSED" and "gives root no access" in error["message"] and not place.calls() and not (place.spt / "results").exists()
+
+
+@pytest.mark.parametrize(("answers", "used", "moves"), [(("Yes",), None, True), (("No",), None, False), ((), None, False), (("Yes",), "a run", False), (("Yes",), "servers", False)])
+def test_spts_own_folder_goes_elsewhere_with_a_yes_if_nothing_depends_on_it(tmp_path, monkeypatch, answers, used, moves):
+    closed, job, moved = tmp_path / "home/spt-data", Job(tmp_path, *answers), []
+    here = [closed]
+    monkeypatch.setattr(repairs.spt_folder, "current", lambda: here[0])
+    monkeypatch.setattr(repairs, "refused", lambda folders, of: closed if closed in folders else None)
+    monkeypatch.setattr(repairs.first_run, "filesystem", lambda _: "nfs4")
+    monkeypatch.setattr(repairs.first_run, "make", lambda _: None)
+    monkeypatch.setattr(repairs.first_run, "unmake", lambda: None)
+    monkeypatch.setattr(repairs.first_run, "server_settings", lambda: used == "servers")
+    monkeypatch.setattr(repairs.records, "every", lambda: [SimpleNamespace(problem=None, data={"ended": {"how": "finished"}})] if used == "a run" else [])
+    monkeypatch.setattr(repairs.first_run, "another_folder", lambda: moved.append(1) or here.__setitem__(0, tmp_path / "disk"))
+    if moves:
+        repairs.reach(job, None)
+        assert job.reached and moved == [1]
+        return
+    with pytest.raises(Problem) as refused:
+        repairs.reach(job, None)
+    assert refused.value.code == "RESULTS_CLOSED" and "init --work" in str(refused.value) and not moved and len(job.asked) == (used is None)
 
 
 def test_an_image_comes_from_the_pack_without_a_question(tmp_path, monkeypatch):

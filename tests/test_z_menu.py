@@ -1,5 +1,6 @@
 """The menu of `spt`, its checks and its repairs. tests/containers/qualify_menu.py tries them on real servers."""
 
+import ast
 import fcntl
 import json
 import os
@@ -114,6 +115,13 @@ def line(servers, name, code, state=None, port=8801):
 
 def keys(line):
     return [repair.key for repair in check_up.repairs(line)]
+
+
+def test_a_window_of_80_columns_shows_what_a_repair_does():
+    """A new terminal has 80 columns, and beside "Write a report to send to someone" 37 of them are left."""
+    repairs = [call.args[2] for call in ast.walk(ast.parse(Path(check_up.__file__).read_text())) if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "Repair"]
+    does = [text.value for text in repairs if isinstance(text, ast.Constant)]
+    assert len(does) > 7 and not [text for text in does if len(text) > 37]
 
 
 def test_every_image_that_can_be_here_can_be_compared(monkeypatch):

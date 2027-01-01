@@ -10,6 +10,7 @@ import os
 import pwd
 import re
 import shlex
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -78,8 +79,8 @@ def leave_root():
 
 # Folders and files
 
-def owned_by_root(folder):
-    """What root owns in a folder and this user can't write, such as after a container that ran as root."""
+def owned_by_root(folder, need=os.W_OK):
+    """What root owns in a folder and this user can't write, or can't read if that is what it needs, such as after a container that ran as root."""
     found = []
     if not os.getuid():
         return found
@@ -87,7 +88,7 @@ def owned_by_root(folder):
     def look(path):
         with contextlib.suppress(OSError):
             about = os.lstat(path)
-            if about.st_uid == 0 and not os.path.islink(path) and not os.access(path, os.W_OK):
+            if about.st_uid == 0 and not stat.S_ISLNK(about.st_mode) and not os.access(path, need | (os.X_OK if stat.S_ISDIR(about.st_mode) else 0)):
                 found.append(path)
     look(str(folder))
     for place, folders, files in os.walk(folder):
@@ -104,17 +105,19 @@ def own_image(of):
     return next((found for name in sorted(ours, key=lambda name: "native-rocky8" not in name) if (found := spt_version.attempt("docker", "image", "inspect", "--format", "{{.Id}}", name))), None)
 
 
-def give_back(job, folder, of):
+def give_back(job, folder, of, need=os.W_OK):
     """Let a person have the files in their folder that belong to root. Gives back those that are still root's."""
-    if not (found := owned_by_root(folder)) or not (with_image := own_image(of)):
+    if not (found := owned_by_root(folder, need)) or not (with_image := own_image(of)):
         return found
     many, names = f"{len(found)} {'file or folder' if len(found) == 1 else 'files and folders'}", os.path.relpath(found[0], folder) if len(found) > 1 or found[0] != str(folder) else str(folder)
-    if sure(job, f"{many} in {folder} belong{'s' * (len(found) == 1)} to root, such as {names}, and that can stop the job. Give {'it' if len(found) == 1 else 'them'} to you?"):
+    them = "it" if len(found) == 1 else "them"
+    why = "that can stop the job" if need == os.W_OK else f"you can't read {them}"
+    if sure(job, f"{many} in {folder} belong{'s' * (len(found) == 1)} to root, such as {names}, and {why}. Give {them} to you?"):
         # Without DAC_READ_SEARCH, root can't look into the folders that are closed for everybody but this user.
         subprocess.run(["docker", "run", "--rm", "--pull=never", "--network", "none", "--user", "0:0", "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=DAC_READ_SEARCH", "--security-opt=no-new-privileges",
                         *(["--security-opt=label=disable"] if enforcing() else []), *bind(folder, "/folder", write=True), "--entrypoint", "find", with_image,
                         "/folder", "-xdev", "-uid", "0", "-exec", "chown", "-h", f"{os.getuid()}:{os.getgid()}", "{}", "+"], capture_output=True)
-        found = owned_by_root(folder)
+        found = owned_by_root(folder, need)
         if not found:
             job.say("They belong to you now")
     return found
@@ -169,29 +172,64 @@ def results(job, of):
         raise Problem("RESULTS_CLOSED", f"{folder}, where SPT keeps the results, belongs to root, and you may not write there. This line gives it to you:\n    {line}\n{other}")
 
 
-def project(job, of):
-    """Files of root in the project can stop a build that writes there."""
+def project(job, of, need=os.W_OK):
+    """Files of root in the project can stop a build that writes there, and a scan or a copy has not all of it if they can't be read."""
     mine = job.project.stat().st_uid == os.getuid()
-    left = give_back(job, job.project, of) if mine or job.project.is_relative_to(Path.home()) else owned_by_root(job.project)
+    left = give_back(job, job.project, of, need) if mine or job.project.is_relative_to(Path.home()) else owned_by_root(job.project, need)
     if left:
         who = f"this gives them to you: {to_own(job.project)}" if mine else f"ask {owner(job.project)}, who owns the folder"
-        job.lacks("FILES_OF_ROOT", f"{len(left)} files or folders of the project belong to root, such as {os.path.relpath(left[0], job.project)}. If the build can't write there, {who}", count=len(left), at=left[:50])
+        when = "If the build can't write there" if need == os.W_OK else "You can't read them. If they matter here"
+        job.lacks("FILES_OF_ROOT", f"{len(left)} files or folders of the project belong to root, such as {os.path.relpath(left[0], job.project)}. {when}, {who}", count=len(left), at=left[:50])
 
 
-def why_not_mounted(mounts, said):
-    """What Docker's refusal of a folder means, with who can change it. "" if it is about something else."""
+def closed(mounts, said):
+    """The folder that Docker refused to open, or None if its words are about something else."""
     folders = [Path(part.removeprefix('type=bind,"source=').partition('","target=')[0].replace('""', '"')) for part in mounts if str(part).startswith("type=bind")]
-    folder = next((one for one in sorted(folders, key=lambda one: -len(str(one))) if str(one) in said), None)
-    if folder is None or not re.search(r"bind source path|permission denied|invalid mount|error while creating mount|not shared|stale", said, re.IGNORECASE):
-        return ""
-    kind = first_run.filesystem(folder)
+    if not re.search(r"bind source path|permission denied|invalid mount|error while creating mount|not shared|stale", said, re.IGNORECASE):
+        return None
+    return next((one for one in sorted(folders, key=lambda one: -len(str(one))) if str(one) in said), None)
+
+
+def why_closed(folder):
+    """What it means that Docker can't open a folder, with who can change it."""
+    kind, home = first_run.filesystem(folder), spt_folder.current()
+    other = f"To keep SPT's folder on a disk of this machine: {SPT} init --work {next(iter(first_run.local_places()), 'FOLDER')}" if folder.is_relative_to(home) else f"Or copy {folder.name} to a disk of this machine."
     if kind.startswith("fuse"):
-        return (f"Docker opens folders as root, and {folder} is on a drive of yours ({kind}) that lets in only you. Mount it with the option allow_other, or copy the project to a disk of this machine.")
+        return f"Docker opens folders as root, and {folder} is on a drive ({kind}) that lets in only you. The option allow_other of that drive lets root in. {other}"
     if kind.startswith((*first_run.SHARES, "autofs")):
-        closed = next((one for one in (folder, *folder.parents) if not one.stat().st_mode & 0o001), folder)
-        return (f"Docker opens folders as root, and the network drive of {folder} ({kind}) gives root no access. Root gets in if everybody may pass through {closed}:\n    chmod o+x {shlex.quote(str(closed))}\n"
-                "Or copy the project to a disk of this machine.")
+        ways = [str(one) for one in (folder, *folder.parents) if one.is_dir() and not one.stat().st_mode & 0o001] or [str(folder)]
+        return (f"Docker opens folders as root, and the network drive of {folder} ({kind}) gives root no access. Root gets in if everybody may pass through {'these folders' if len(ways) > 1 else 'this folder'}:\n"
+                f"    chmod o+x {shlex.join(ways)}\n{other}")
     return f"Docker can't open {folder}. Docker Desktop shares only the folders that its settings name, and a Docker that came as a snap only those in your home folder."
+
+
+def refused(folders, of=None):
+    """The one of these folders that Docker can't open, or None. A network drive can keep root out, so a container that does nothing tries those that are on one."""
+    mounts = [part for number, one in enumerate(folders) if one.is_dir() and first_run.on_share(one) for part in bind(one, f"/{number}")]
+    if not mounts or not (with_image := own_image(of)):
+        return None
+    done = subprocess.run(["docker", "run", "--rm", "--pull=never", "--network", "none", *(["--security-opt=label=disable"] if enforcing() else []), *mounts, "--entrypoint", "true", with_image], capture_output=True, text=True)
+    return closed(mounts, done.stderr) if done.returncode else None   # What else can be wrong, the job itself says.
+
+
+def reach(job, of):
+    """Say before a job that Docker can't open the project or SPT's folder. That one can go elsewhere, if a person wants it."""
+    while not job.reached:
+        home = spt_folder.current()
+        with contextlib.suppress(OSError):
+            first_run.make(home)
+        folder = refused([job.project, home], of)
+        job.reached = folder is None
+        if folder == home:
+            first_run.unmake()
+            # With a finished run in it, or servers that read it, more than the next job depends on where it is.
+            used = first_run.server_settings() or any(not run.problem and (run.data["ended"] or {}).get("how") == "finished" for run in records.every())
+            if not used and sure(job, f"Docker can't open SPT's folder, {home}, which is on a network drive ({first_run.filesystem(home.parent)}). Choose another place for it now?"):
+                with contextlib.suppress(first_run.Stopped):
+                    first_run.another_folder()
+                    continue
+        if folder:
+            raise Problem("RESULTS_CLOSED" if folder == home else "PROJECT_CLOSED", why_closed(folder))
 
 
 # Images
@@ -273,17 +311,22 @@ def project_image_of(job, name):
 
 # Vulnerability data
 
+def packed_data():
+    """The pack of the setup, if it has the data of known vulnerabilities and nobody has unpacked that yet."""
+    place, packed = pack(), Path(testing_pack.DATA)
+    if not place or spt_folder.part(spt_folder.current(), "vulnerability-data").exists() or not any((place / packed).parent.glob(f"{packed.name}.tar.gz*")):
+        return None
+    return place
+
+
 def data(job, part, of):
     """Get the data of a scan. Gives back whether it may be here now."""
-    home = spt_folder.current()
-    unpacked, place = spt_folder.part(home, "vulnerability-data"), pack()
-    packed = place and list((place / testing_pack.DATA).parent.glob(f"{Path(testing_pack.DATA).name}.tar.gz*"))
+    home, place = spt_folder.current(), packed_data()
+    unpacked = spt_folder.part(home, "vulnerability-data")
     raw = unpacked / "grype-db/grype-db-manifest.json"
     if not (raw.is_file() if part == "packages" else (unpacked / "osv").is_dir()):
-        if unpacked.exists():
-            return False
         # The data quotes exploit code, which can set off the virus scanner of a machine. So a person decides.
-        if not packed or not sure(job, f"The data of known vulnerabilities is not unpacked. Unpack it from {place}? It takes some minutes and several GB, and can set off antivirus programs."):
+        if not place or not sure(job, f"The data of known vulnerabilities is not unpacked. Unpack it from {place}? It takes some minutes and several GB, and can set off antivirus programs."):
             return False
         if not (shown(["bash", place / "spt-pack.sh", "check", "--once"], job) and shown(["bash", place / "spt-pack.sh", "unpack", home, testing_pack.DATA], job)):
             return False

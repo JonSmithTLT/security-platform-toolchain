@@ -40,6 +40,8 @@ Go to your project and type one of these:
 - **Your project's own image** is taken by itself if you made one with [`spt project-image`](project-image.md).
 - **Limits** in [`spt.toml`](settings.md) count for fuzzing and exports. An option on the command line wins.
 - **The project** is the Git checkout that you are in, or the folder itself if there is none. `--project FOLDER` names another.
+- **Over a night or a weekend:** a job ends when its terminal closes, and keeps what it has. With `nohup` before it and `&` after it,
+  it goes on after you sign out: `nohup spt run fuzz --time 2d &`. What it says is then in `nohup.out`, and `spt run list` shows its state.
 
 One build or web test works in a project at a time. A second one says so and ends.
 
@@ -64,7 +66,8 @@ Some things stop a job although SPT can remove them. It does that before the job
 | The data of known vulnerabilities is not prepared | SPT prepares it. If it is still packed, SPT asks first, because it can set off antivirus programs |
 | Ghidra runs out of memory | The export goes on with up to three quarters of the machine's memory. A `heap-mb` of your own in `spt.toml` stays |
 | You typed `sudo` | SPT goes on as you, so that the results are yours |
-| Docker does not run or can't open a folder, or a folder is not yours | SPT says the line that you or your administrator can run |
+| Docker can't open SPT's folder, because it is on a network drive that keeps root out | SPT asks for another place, if no finished run is in it yet |
+| Docker does not run or can't open your project, or a folder is not yours | SPT says the line that you or your administrator can run |
 
 Packages come from Rocky's servers. For a mirror of your company, give it once: `spt project-image --repo ADDRESS --dnf PACKAGE`.
 [Your own image](project-image.md) has the other choices.
