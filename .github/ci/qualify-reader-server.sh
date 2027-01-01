@@ -139,6 +139,9 @@ for revision in 1 2; do
     grep '^{' "$work/r$revision.err" | jq -s '[.[] | .data | select(.progress != null) | .progress + {phase}]' > "$work/steps.json"
     check "$work/steps.json" 'any(.[]; .phase == "copy" and .name == "connect" and .part_limit_seconds == null)
         and (map(.part) | unique) == [1, 2, 3]'
+    # What the program file says of itself is known from the copy of it that the server keeps.
+    check "$work/out/r$revision/manifest.json" '.program.facts | .format == "ELF" and .kind == "program" and .languages.names == ["C"]
+        and .stripped == false and .debug_info.in_file and .debug_info.used'
 done
 
 echo "Stopping an export and finishing it while the server is down"

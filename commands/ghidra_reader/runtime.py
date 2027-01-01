@@ -31,6 +31,17 @@ def build_id():
     return digest
 
 
+def spt_version() -> str:
+    """The version of SPT that this image belongs to. An image that somebody built without one is known by its sources."""
+    try:
+        text = (profile.ROOT / "spt-version").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    if re.fullmatch(r"\d+\.\d+\.[\w.+-]{1,60}", text):
+        return text
+    return f"build {build_id()[:12]}"
+
+
 def make_classes():
     """Build step. The classes also work with another Ghidra that somebody puts in later."""
     CLASSES.mkdir()

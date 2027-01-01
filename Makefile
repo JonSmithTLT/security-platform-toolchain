@@ -134,7 +134,7 @@ ghidra-reader: tools-base ## Build spt-ghidra-reader (needs internet and Python 
 	    $$(test -d "$(READER_INPUTS)" && echo check || echo fetch) "$(READER_INPUTS)" > /dev/null \
 	    || { echo "If a kept download is damaged, delete $(READER_INPUTS) and try again" >&2; exit 1; }
 	python3.12 -B -m commands.ghidra_reader.build --engine docker --profile "$(READER_PROFILE)" \
-	    --base-image $(TOOLS_BASE_IMAGE) "$(READER_INPUTS)" > "$(READER_BUILT)"
+	    --base-image $(TOOLS_BASE_IMAGE) --spt-version "$(TAG)" "$(READER_INPUTS)" > "$(READER_BUILT)"
 	docker tag "$$(python3.12 -c 'import json, sys; print(json.load(sys.stdin)["tag"])' < "$(READER_BUILT)")" \
 	    $(REGISTRY)/spt-ghidra-reader:$(TAG)
 	$(FOLLOW)

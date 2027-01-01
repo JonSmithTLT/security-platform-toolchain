@@ -168,6 +168,8 @@ def heartbeat(beat: dict, *, result: dict | None = None, error=None) -> dict:
     """What a run says of itself while it goes on, and once more at its end. `beat` is from verbose_export.Watch."""
     step = beat["step"]
     data = {key: beat[key] for key in ("phase", "updated", "run_started", "elapsed_seconds")}
+    # What the program file says about itself. Of a saved program it is known once Ghidra has opened it.
+    data["facts"] = beat.get("facts")
     data["records"] = beat["progress"] if isinstance(beat["progress"], dict) else None
     if error is not None:
         return answer.failed(PROGRESS, error.code, error.message, retry=answer.NO, data={**data, "progress": None})

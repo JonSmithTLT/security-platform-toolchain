@@ -77,7 +77,78 @@
             "type": [
               "string",
               "null"
+            ],
+            "description": "Ghidra's setting for how functions are called, and not the compiler. facts has that"
+          },
+          "facts": {
+            "description": "What the program file says about itself, to tell two builds with one file name apart. \"not recorded\": the export is from before 2.1.2",
+            "anyOf": [
+              {
+                "const": "not recorded"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "build_id",
+                  "languages",
+                  "probably_languages",
+                  "debug_info",
+                  "stripped",
+                  "compilers",
+                  "version"
+                ],
+                "properties": {
+                  "build_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "languages": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "probably_languages": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Guesses"
+                  },
+                  "debug_info": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Such as \"DWARF 5, used by Ghidra\", or \"none\". Null: not known"
+                  },
+                  "stripped": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "compilers": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
             ]
+          },
+          "spt": {
+            "type": "string",
+            "description": "The version of SPT that finished the export, or \"not recorded\""
           },
           "analyzed": {
             "type": [

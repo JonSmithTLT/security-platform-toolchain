@@ -1,7 +1,9 @@
 """What `spt browser-tests` decides before it starts a container. tests/containers/qualify_frontend_tools.py runs it for real."""
 
 import json
+import re
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -25,12 +27,13 @@ def test_it_installs_only_what_is_missing_and_asks_before_it_replaces(tmp_path):
     ci, plain = (["npm", word, "--ignore-scripts"] for word in ("ci", "install"))
     for number, (asked, expected) in enumerate((
             (({"scripts": {}},), None),
-            ((named,), (plain, False)),
-            ((named, {"vite": "8.1.0"}), (ci, False)),
+            ((named,), (plain, [])),
+            ((named, {"vite": "8.1.0"}), (ci, [])),
             ((named, {"vite": "8.1.0"}, {"vite": "8.1.0"}), None),
-            ((named, {"vite": "8.1.0"}, {"vite": "8.0.0"}), (ci, True)),
+            ((named, {"vite": "8.1.0"}, {"vite": "8.0.0"}), (ci, [("node_modules/vite", "8.1.0", "8.0.0")])),
+            ((named, {"vite": "8.1.0", "rolldown": "1.1.0"}, {"vite": "8.1.0"}), (ci, [("node_modules/rolldown", "1.1.0", None)])),
             ((named, None, {"vite": "8.0.0"}), None),
-            (({"workspaces": ["a"]},), (plain, False)),
+            (({"workspaces": ["a"]},), (plain, [])),
             (({"dependencies": ["x"], "devDependencies": None},), None))):
         folder = tmp_path / str(number)
         folder.mkdir()
@@ -74,18 +77,192 @@ def test_the_menu_offers_it_in_a_web_project_only(tmp_path, monkeypatch, files, 
     assert "Run the browser tests of this folder" not in [item[0] for item in menu.home_items() if not isinstance(item, str)]
 
 
-def answered(capsys, monkeypatch, folder, code=0):
-    """The command without Docker: each container `runs` and ends with `code`."""
+def without_docker(monkeypatch, folder, *options, code=0, tree=None, tests=(2, 0)):
+    """The command without Docker: the tests end with `code`, `tests` are those that ran and were skipped, and `tree` is what `npm ls` says."""
     ran = []
 
     def docker(command, **_):
         ran.append(command)
+        if "ls" in command:
+            return SimpleNamespace(returncode=1, stderr="npm says why", stdout=tree if isinstance(tree, str) else json.dumps({"dependencies": tree or {}}))
+        if "test" in command and tests:
+            counts = re.search(r'\["([^"]+)"\]\];', (folder / command[command.index("--config") + 1]).read_text())[1]
+            Path(counts).with_name("tests.json").write_text(json.dumps(dict(zip(("ran", "skipped"), tests, strict=True))))
         return SimpleNamespace(returncode=0 if command[1] == "image" else code, stdout="")
 
     monkeypatch.setattr(browser_tests, "subprocess", SimpleNamespace(run=docker))
-    monkeypatch.setattr("sys.argv", ["spt", str(folder), "--json"])
-    ended = browser_tests.main()
+    monkeypatch.setattr("sys.argv", ["spt", str(folder), *options])
+    return browser_tests.main(), ran
+
+
+def answered(capsys, monkeypatch, folder, code=0, **more):
+    ended, ran = without_docker(monkeypatch, folder, "--json", code=code, **more)
     return ended, json.loads(capsys.readouterr().out), ran
+
+
+OLD = {"devDependencies": {"vite": "^8"}}, {"vite": "8.1.0", "rolldown": "1.1.0"}, {"vite": "8.0.0"}
+
+
+@pytest.mark.parametrize(("code", "status", "ended"), [(0, "partial", 0), (1, "error", 1), (3, "error", 2)])
+def test_a_program_hears_that_other_packages_were_tested(tmp_path, capsys, monkeypatch, code, status, ended):
+    """Nobody can be asked, so nothing is replaced. Then the answer must not say that all is well."""
+    project(tmp_path, *OLD)
+    was, _ = without_docker(monkeypatch, tmp_path, "--json", code=code)
+    said = capsys.readouterr()
+    answer = json.loads(said.out)
+    assert (was, answer["status"]) == (ended, status)
+    [gap] = answer["gaps"]
+    assert (gap["code"], gap["count"], gap["at"]) == ("OTHER_PACKAGES", 2, ["node_modules/vite", "node_modules/rolldown"])
+    assert all(text in gap["message"] for text in ("package-lock.json", "vite 8.0.0", "8.1.0", "1 more"))
+    assert gap["message"] in said.err
+
+
+def test_the_packages_of_the_lockfile_leave_no_gap(tmp_path, capsys, monkeypatch):
+    project(tmp_path, OLD[0], OLD[1], OLD[1])
+    ended, answer, ran = answered(capsys, monkeypatch, tmp_path)
+    assert (ended, answer["status"], answer["gaps"]) == (0, "ok", [])
+    assert not [command for command in ran if "ci" in command or "install" in command]
+
+
+def test_a_package_that_npm_did_not_install_is_named(tmp_path):
+    _, other = project(tmp_path, OLD[0], {"vite": "8.1.0"}, {})
+    message = browser_tests.other_packages("package-lock.json", other, "")["message"]
+    assert "vite 8.1.0 is missing" in message and "None" not in message and "more" not in message
+
+
+@pytest.mark.parametrize(("lock", "asks", "about", "says"), [
+    # No lockfile, and an installed package that is older than package.json asks for.
+    (None, "^9", {"version": "8.0.0", "invalid": '"^9" from the root project'}, ("package.json", "vite 8.0.0 instead of ^9", "Remove node_modules")),
+    (None, "npm:vite@^9", {"version": "8.0.0", "invalid": "x"}, ("vite 8.0.0 instead of npm:vite@^9",)),
+    (None, "^9", {"missing": True}, ("package.json", "vite ^9 is missing", "Remove node_modules")),
+    # The lockfile and node_modules agree, and package.json asks for more. An install from the lockfile is refused then.
+    ({"clsx": "2.1.1"}, "^9", {"required": "^9", "missing": True}, ("package.json", "vite ^9 is missing", "answer yes", "npm install", "change package-lock.json")),
+])
+def test_what_package_json_asks_for_is_compared_too(tmp_path, capsys, monkeypatch, lock, asks, about, says):
+    project(tmp_path, {"devDependencies": {"vite": asks}}, lock, lock or {})
+    ended, answer, _ = answered(capsys, monkeypatch, tmp_path, tree={"vite": about})
+    assert (ended, answer["status"]) == (0, "partial")
+    [gap] = answer["gaps"]
+    assert gap["code"] == "OTHER_PACKAGES" and gap["at"] == ["node_modules/vite"]
+    assert all(text in gap["message"] for text in says), gap["message"]
+
+
+@pytest.mark.parametrize(("asks", "about"), [
+    ("^8", {"version": "8.0.0"}),
+    ("^8", {"version": "8.0.0", "extraneous": True}),
+    ("npm:vite@latest", {"version": "8.0.0", "invalid": "x"}),
+    # npm compares these with its own record of the install, and that is gone after a copy of the folder.
+    ("github:some/vite#main", {"version": "8.0.0", "invalid": '"github:some/vite#main" from the root project'}),
+    ("file:vite.tgz", {"version": "8.0.0", "invalid": '"file:vite.tgz" from the root project'}),
+    ("latest", {"version": "8.0.0", "invalid": '"latest" from the root project'}),
+])
+def test_a_healthy_project_has_no_gap(tmp_path, capsys, monkeypatch, asks, about):
+    project(tmp_path, {"devDependencies": {"vite": asks}}, None, {})
+    # A peer that somebody left out on purpose, and an optional package for another system.
+    tree = {"vite": about, "react": {"required": "*", "missing": True}, "fsevents": {}}
+    _, answer, _ = answered(capsys, monkeypatch, tmp_path, tree=tree)
+    assert (answer["status"], answer["gaps"]) == ("ok", [])
+
+
+@pytest.mark.parametrize(("lock", "installed", "differs"), [
+    ({"packages/a/node_modules/x": {"version": "2.0.0"}}, {"packages/a/node_modules/x": "2.0.0"}, []),
+    ({"packages/a/node_modules/x": {"version": "2.0.0"}}, {"packages/a/node_modules/x": "1.0.0"}, [("packages/a/node_modules/x", "2.0.0", "1.0.0")]),
+    ({"node_modules/a": {"link": True, "resolved": "packages/a"}}, {"node_modules/a": "1.0.0"}, []),
+    ({"node_modules/a": {"link": True, "resolved": "packages/a"}}, {"node_modules/b": "1.0.0"}, [("node_modules/a", "packages/a", None)]),
+    ({"node_modules/fsevents": {"version": "2.0.0", "optional": True}}, {"node_modules/b": "1.0.0"}, []),
+    # What npm never writes must not stop the command without an answer.
+    ({"node_modules/x": None, "node_modules/b": {"version": "1.0.0"}}, {"node_modules/b": "1.0.0"}, []),
+])
+@pytest.mark.parametrize("file", ["package-lock.json", "npm-shrinkwrap.json"])
+def test_each_place_of_the_lockfile_is_compared(tmp_path, file, lock, installed, differs):
+    """Without npm's own record, as after an install with another program."""
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / file).write_text(json.dumps({"packages": lock}))
+    for place, version in {"node_modules/z": "1.0.0", **installed}.items():
+        (tmp_path / place).mkdir(parents=True)
+        (tmp_path / place / "package.json").write_text(json.dumps({"version": version}))
+    found = browser_tests.install(tmp_path, {"workspaces": ["packages/*"]})
+    assert (found[1] if found else []) == differs
+
+
+@pytest.mark.parametrize("file", ["pnpm-lock.yaml", "yarn.lock", "bun.lock"])
+def test_another_package_manager_is_named_and_npm_replaces_nothing(tmp_path, capsys, monkeypatch, file):
+    project(tmp_path, OLD[0], None, {})
+    (tmp_path / file).write_text("")
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True, readline=lambda: "y\n"))
+    monkeypatch.setattr("sys.stderr.isatty", lambda: True, raising=False)
+    _, ran = without_docker(monkeypatch, tmp_path, tree={"vite": {"missing": True}})
+    said = " ".join(capsys.readouterr().out.split())
+    assert f"Install with {re.split('[-.]', file)[0]}, and then" in said and f"can't compare {file}" in said
+    assert not [command for command in ran if "install" in command]
+
+
+@pytest.mark.parametrize("file", ["pnpm-lock.yaml", "yarn.lock", "bun.lock"])
+def test_an_install_beside_the_lockfile_of_another_program_is_named(tmp_path, capsys, monkeypatch, file):
+    """A fresh checkout. npm doesn't read that file, and a lockfile of its own would hide it from the next run."""
+    (tmp_path / "package.json").write_text(json.dumps(OLD[0]))
+    (tmp_path / file).write_text("")
+    _, answer, ran = answered(capsys, monkeypatch, tmp_path)
+    [gap] = answer["gaps"]
+    assert (answer["status"], gap["code"]) == ("partial", "PACKAGES_NOT_COMPARED") and f"for the versions of {file}" in gap["message"]
+    assert any(command[-4:] == ["npm", "install", "--ignore-scripts", "--no-package-lock"] for command in ran)
+
+
+@pytest.mark.parametrize(("lock", "tree", "says"), [
+    ({"lockfileVersion": 1, "dependencies": {"vite": {"version": "8.1.0"}}}, {}, "package-lock.json"),
+    (None, "npm is broken", "package.json"),
+])
+def test_what_cannot_be_compared_is_said(tmp_path, capsys, monkeypatch, lock, tree, says):
+    project(tmp_path, OLD[0], None, {"vite": "8.0.0"})
+    if lock:
+        (tmp_path / "package-lock.json").write_text(json.dumps(lock))
+    was, _ = without_docker(monkeypatch, tmp_path, "--json", tree=tree)
+    said = capsys.readouterr()
+    answer = json.loads(said.out)
+    [gap] = answer["gaps"]
+    assert (was, answer["status"], gap["code"]) == (0, "partial", "PACKAGES_NOT_COMPARED")
+    assert says in gap["message"] and gap["message"] in said.err
+
+
+@pytest.mark.parametrize(("tests", "status", "says"), [
+    ((1, 5), "ok", None), ((0, 2), "partial", "all 2 were skipped"), ((0, 0), "partial", "no test ran")])
+def test_a_run_without_a_test_is_no_pass(tmp_path, capsys, monkeypatch, tests, status, says):
+    (tmp_path / "playwright.config.ts").write_text("")
+    ended, answer, _ = answered(capsys, monkeypatch, tmp_path, tests=tests)
+    assert (ended, answer["status"], answer["data"]["passed"]) == (0, status, status == "ok")
+    assert [gap["code"] for gap in answer["gaps"]] == (["NO_TEST_RAN"] if says else [])
+    assert not says or says in answer["gaps"][0]["message"]
+    without_docker(monkeypatch, tmp_path, tests=tests)
+    assert ("The browser tests passed" in capsys.readouterr().out) is not bool(says)
+
+
+def test_tests_that_cannot_be_counted_are_neither_a_plain_pass_nor_called_none(tmp_path, capsys, monkeypatch):
+    """`-- --config own.mjs` takes the place of SPT's settings, and with them of the reporter that counts."""
+    (tmp_path / "playwright.config.ts").write_text("")
+    _, answer, _ = answered(capsys, monkeypatch, tmp_path, tests=None)
+    assert (answer["status"], answer["data"]["passed"], [gap["code"] for gap in answer["gaps"]]) == ("partial", True, ["TESTS_NOT_COUNTED"])
+    without_docker(monkeypatch, tmp_path, tests=None)
+    said = capsys.readouterr().out
+    assert "Playwright ended well" in said and "passed" not in said
+
+
+def test_a_reporter_of_the_person_keeps_the_count():
+    """Playwright takes the reporters on the command line in place of those in the settings."""
+    for asked, expected in ((["--reporter", "line"], ["--reporter", "line,/c.cjs"]), (["--reporter=dot,json", "a"], ["--reporter=dot,json,/c.cjs", "a"]),
+                            (["--project", "firefox"], ["--project", "firefox"]), (["--reporter"], ["--reporter"])):
+        assert browser_tests.with_count(asked, "/c.cjs") == expected
+
+
+@pytest.mark.parametrize(("says", "installs"), [("n\n", False), ("\n", False), ("y\n", True)])
+def test_a_person_who_says_no_hears_it_beside_the_result(tmp_path, capsys, monkeypatch, says, installs):
+    project(tmp_path, *OLD)
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True, readline=lambda: says))
+    monkeypatch.setattr("sys.stderr.isatty", lambda: True, raising=False)
+    ended, ran = without_docker(monkeypatch, tmp_path)
+    said = capsys.readouterr()
+    assert ended == 0 and "The browser tests passed" in said.out and "None" not in said.out
+    assert any("ci" in command for command in ran) is installs
+    assert ("vite 8.0.0" in said.out and "vite 8.0.0" in said.err) is not installs
 
 
 def test_a_project_cannot_make_it_write_elsewhere(tmp_path, capsys, monkeypatch):

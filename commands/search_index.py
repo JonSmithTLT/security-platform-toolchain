@@ -641,6 +641,23 @@ def _unread(exc):
     return Problem("EXPORT_BUSY" if type(exc) is export_source.Trouble else "EXPORT_UNREADABLE")
 
 
+NOT_RECORDED = "not recorded"
+
+
+def program_facts(facts):
+    """What the program file says about itself, in short. An export from before 2.1.2 doesn't have it."""
+    if not isinstance(facts, dict):
+        return NOT_RECORDED
+    debug, languages = facts["debug_info"], facts["languages"]
+    said = None if debug["in_file"] is None else "none"
+    if debug["in_file"]:
+        used = {True: ", used by Ghidra", False: ", not used by Ghidra"}.get(debug.get("used"), "")
+        said = " and ".join(f"DWARF {version}" for version in debug["versions"]) or "DWARF"
+        said += (", most of it in other files" if debug["elsewhere"] else "") + used
+    return {"build_id": facts["build_id"], "version": facts["version"], "languages": languages["names"], "probably_languages": languages["likely"],
+            "debug_info": said, "stripped": facts["stripped"], "compilers": facts["compilers"]}
+
+
 def read_manifest(folder, source=None):
     """Return the manifest of a finished export, its digest, and the program that it describes."""
     try:
@@ -672,6 +689,7 @@ def read_manifest(folder, source=None):
         details = {
             "collection": name, "type": "program", "revision": revision, "source": source, "file": program["file_name"],
             "sha256": program["sha256"], "language": program["language"], "compiler": program["compiler"],
+            "facts": program_facts(program.get("facts")), "spt": manifest["tools"].get("spt") or NOT_RECORDED,
             "analyzed": program.get("analyzed"), "analysis_timed_out": program["analysis_timed_out"],
             # Which export this is: the checksum of its manifest. The SQLite file and check-export give the same.
             "snapshot": hashlib.sha256(data).hexdigest(), "exported": manifest["created"], "ghidra": manifest["tools"]["ghidra"],
@@ -1314,7 +1332,9 @@ def collections(path):
     with opened(path) as db:
         rows = [json.loads(row) for row, in db.execute(f"SELECT details FROM program WHERE type != ? AND {WHOLE} ORDER BY type, name", (VERSION_TYPE,))]
     # Whether the index has read the SQLite file is only for the index.
-    return [{key: value for key, value in row.items() if key != "sqlite"} for row in rows]
+    # Of what an older version indexed, nobody knows more than that.
+    return [{**({"facts": NOT_RECORDED, "spt": NOT_RECORDED} if row["type"] == "program" else {}),
+             **{key: value for key, value in row.items() if key != "sqlite"}} for row in rows]
 
 
 def _collection(db, text):
