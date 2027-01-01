@@ -446,7 +446,21 @@ def use(image, former=None):
         if docker("tag", USED, kept).returncode:
             raise Problem(f"Docker could not name the image {kept}")
     # A person can have chosen an image of their own for the server.
-    worked, own = works_now(), served()
+    worked, own, home = works_now(), served(), check_up.first_run.servers_home()
+    # If this is killed, the next start of SPT finds the note and goes back.
+    with check_up.Kept(check_up.Repair("ghidra", "Replace Ghidra", "", None, [*check_up.client_files(home), BEFORE], servers=True, images=[USED])):
+        problem = put(image, former, kept, was, now, own, worked, noted, ghidra)
+    print()
+    ui.note("good", f"SPT uses Ghidra {ghidra} now: new exports, and the always-running server if you have it")
+    if problem:
+        ui.note("warn", f"spt-ghidra still gives no answer, as before: {problem}")
+    if was:
+        ui.note("dim", f"Ghidra {was} stays here. An unfinished export goes on only with the Ghidra that began it.\n"
+                       f"To go back, use the menu of spt, or:\n    {COMMAND} --back")
+
+
+def put(image, former, kept, was, now, own, worked, noted, ghidra):
+    """The change itself. Return what is wrong with the answer of a server that gave none before either."""
     try:
         problem = lead(image, (former or {}).get("server") or USED)
         if problem and worked:
@@ -478,13 +492,7 @@ def use(image, former=None):
                 ui.note("warn" if "NOT back" in ended or "But" in ended else "good", ended)
             raise
         raise Problem(f"{exc}\n{ended}".rstrip()) from None
-    print()
-    ui.note("good", f"SPT uses Ghidra {ghidra} now: new exports, and the always-running server if you have it")
-    if problem:
-        ui.note("warn", f"spt-ghidra still gives no answer, as before: {problem}")
-    if was:
-        ui.note("dim", f"Ghidra {was} stays here. An unfinished export goes on only with the Ghidra that began it.\n"
-                       f"To go back, use the menu of spt, or:\n    {COMMAND} --back")
+    return problem
 
 
 def offer(name, ghidra, good):

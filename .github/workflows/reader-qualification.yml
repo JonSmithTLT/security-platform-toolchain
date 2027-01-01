@@ -176,7 +176,7 @@ jobs:
         if: matrix.part == 'tools'
         env:
           DOCKER_CONTEXT: spt-reader-receiver
-        run: '"$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py export'
+        run: '"$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py export twice-export'
       - name: Find every field of a large global and the functions that use it
         if: matrix.part == 'exports'
         env:

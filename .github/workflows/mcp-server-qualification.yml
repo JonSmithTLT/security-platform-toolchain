@@ -78,7 +78,7 @@ jobs:
   servers:
     name: Always-running MCP servers
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -110,3 +110,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/person"
           HOME="$RUNNER_TEMP/person" python -B tests/containers/qualify_menu.py --set-up
+      - name: Kill each change to the setup at three moments, and look whether the next start brings back what worked
+        run: |
+          HOME="$RUNNER_TEMP/person" PATH="$RUNNER_TEMP/person/.local/bin:$PATH" python -B tests/containers/qualify_menu.py \
+            --tries 3 kill-servers kill-entries kill-port kill-stop kill-use kill-set-up

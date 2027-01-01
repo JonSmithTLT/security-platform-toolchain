@@ -73,7 +73,8 @@ entry of each client. A line with `✗` has its repair as the first key:
 | Docker does not run, or your user may not use it | Nothing. It shows the line that you or your administrator can run |
 
 After a repair SPT looks again. If it is no better, or if you press Ctrl+C, it puts back what was
-there before and says so, also when you close the terminal. A new Ghidra login that worked stays. Programs that you did not start with SPT are never stopped.
+there before and says so, also when you close the terminal. After a power cut, or if something killed it,
+the next start of `spt` does that. A new Ghidra login that worked stays. Programs that you did not start with SPT are never stopped.
 
 - **Show how it is connected** lists each server, its port and what it reads, and the file where each client has its entry.
 - **Write a report** makes one text file for the person who helps you. What looks like a token or a password is taken out. It has names of

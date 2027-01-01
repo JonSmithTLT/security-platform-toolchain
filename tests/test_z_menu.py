@@ -785,3 +785,97 @@ def test_a_setup_from_the_menu_can_choose_another_place(tmp_path, monkeypatch):
     monkeypatch.setattr(check_up.subprocess, "run", set_up)
     check_up.first_run_again()
     assert check_up.first_run.FOLDER == tmp_path / "disk/spt-data" and check_up.folder_away() is None
+
+
+# A repair that was killed
+
+@pytest.fixture
+def notes(tmp_path, servers, monkeypatch):
+    monkeypatch.setattr(check_up.first_run, "SAVED", tmp_path / "config/setup.json")
+    monkeypatch.setattr(check_up.first_run, "docker_problem", lambda: None)
+    monkeypatch.setattr(check_up, "folder_away", lambda: None)
+    return tmp_path / "config/unfinished"
+
+
+def killed(repair, change):
+    """Run the change in a process of its own, which is gone in the middle of it."""
+    child = os.fork()
+    if not child:
+        try:
+            check_up.Kept(repair).__enter__()
+            change()
+        finally:
+            os._exit(9)
+    os.waitpid(child, 0)
+
+
+def test_the_next_start_puts_back_what_a_killed_repair_changed(tmp_path, servers, docker, notes):
+    changed, gone, new = (tmp_path / name for name in ("changed", "gone", "new"))
+    changed.write_text("before")
+    gone.write_text("here")
+    docker[0].update({"other-source": "running"})
+    repair = check_up.Repair("stop", "Stop those", "", None, [changed, gone, new], servers=True, images=["one"], setups=(servers[0], tmp_path / "other/spt-mcp"))
+
+    def change():
+        changed.write_text("after")
+        gone.unlink()
+        new.write_text("half")
+        os._exit(9)
+    killed(repair, change)
+    note, = notes.iterdir()
+    assert note.stat().st_mode & 0o777 == 0o600   # It can hold a token.
+    docker[0].update({"other-source": "exited"})
+    docker[1]["one"] = "another"
+    assert check_up.finish() == [("good", '"Stop those" was cut off in the middle. What was there before is back.')]
+    assert (changed.read_text(), gone.read_text(), new.exists()) == ("before", "here", False)
+    assert docker[0]["other-source"] == "running" and docker[1]["one"] == "new"
+    assert check_up.finish() == [] and not list(notes.iterdir())
+
+
+def test_a_repair_within_another_comes_back_first(tmp_path, notes):
+    path = tmp_path / "file"
+
+    def outer():
+        path.write_text("2")
+        with check_up.Kept(repair(path)):
+            path.write_text("3")
+            os._exit(9)
+    path.write_text("1")
+    killed(repair(path), outer)
+    assert len(check_up.finish()) == 2 and path.read_text() == "1"
+
+
+def test_what_a_killed_menu_started_is_waited_for(tmp_path, notes):
+    path, child = tmp_path / "file", None
+    path.write_text("before")
+    with check_up.Kept(repair(path)):
+        child = subprocess.Popen(["sleep", "60"], pass_fds=check_up.NOTED)
+        note, = notes.iterdir()
+        kept = note.read_bytes()
+        path.write_text("after")
+        assert "still going on" in check_up.finish()[0][1] and path.read_text() == "after"
+        os.link(note, tmp_path / "note")   # As if this process was killed here: the note stays, and only the child holds it.
+    (tmp_path / "note").rename(note)
+    try:
+        assert note.read_bytes() == kept and "still going on" in check_up.finish()[0][1] and path.read_text() == "after"
+    finally:
+        child.kill()
+        child.wait()
+    assert "is back" in check_up.finish()[0][1] and path.read_text() == "before"
+
+
+@pytest.mark.parametrize("name, value", [("docker_problem", "Docker does not run"), ("folder_away", Path("/gone"))])
+def test_a_note_stays_until_docker_and_the_folder_are_there(tmp_path, notes, monkeypatch, name, value):
+    path = tmp_path / "file"
+    path.write_text("before")
+    killed(repair(path), lambda: path.write_text("after"))
+    with monkeypatch.context() as patch:
+        patch.setattr(check_up.first_run if name == "docker_problem" else check_up, name, lambda: value)
+        assert "comes back at the first start" in check_up.finish()[0][1] and path.read_text() == "after"
+    assert check_up.finish() and path.read_text() == "before"
+
+
+def test_a_damaged_note_does_not_stop_the_menu(notes):
+    notes.mkdir(parents=True)
+    (notes / "1.json").write_text("{")
+    assert "can't read it" in check_up.finish()[0][1] and check_up.finish() == []

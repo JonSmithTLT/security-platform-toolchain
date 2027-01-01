@@ -799,7 +799,7 @@ def crashed(place, data, source="reader.c", number="aaaa"):
     (job / "normalized/crashes.json").write_text(json.dumps({"crashes": [{"path": f"/artifacts/results/fuzzing/{case}", "sha256": number, "kind": "crash"}]}))
     (job / "tool-result.json").write_text(json.dumps({"findings": findings}))
     for name in ("bin/app", "lib/libx.so"):
-        (folder / "package" / name).parent.mkdir(exist_ok=True)
+        (folder / "package" / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / "package" / name).write_text(name)
     (folder / "package/fuzz-package.json").write_text(json.dumps({"target": "bin/app", "built_on": {"glibc": "2.28"}, "files": [{"path": "bin/app"}, {"path": "lib/libx.so"}]}))
     return job
@@ -903,3 +903,16 @@ def test_a_campaign_without_a_bug_gets_no_ticket(place, campaigns):
     ("git@git.example.test:a/b.git", "git@git.example.test:a/b.git"), ("/home/me/b.git", None), ("file:///srv/b.git", None), ("me:word@host:a/b", None), ("ghp_abc@host:a/b.git", None), ("C:/Users/me/b", None), ("https://x y/", None), ("ext::sh -c x", None)])
 def test_the_address_of_a_repository_has_no_password(address, told):
     assert run.tickets.origin.shown(address) == told
+
+
+def test_a_bug_that_a_campaign_finds_again_is_not_told_as_new(place, campaigns):
+    """After a kill, AFL++ saves crashes again that the campaign had already."""
+    (place.app / "reader.c").write_text(READER)
+    first = campaigns("fuzz")
+    crashed(place, first, number="1")
+    again, last = campaigns("fuzz"), campaigns("fuzz")
+    crashed(place, again, number="2")
+    crashed(place, last, number="3", source="other.c")
+    said = [run.of_fuzz(run.records.read(Path(data["folder"]))) for data in (first, again, last)]
+    assert [text for _, text in said] == ["1 bug: out-of-bounds in reader.c:2", "nothing new since fuzz 1", "1 bug: out-of-bounds in other.c:2"]
+    assert all(len(counts["bugs"]) == 1 for counts, _ in said)

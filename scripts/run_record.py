@@ -584,6 +584,17 @@ def files_in(folder):
     return found
 
 
+def test_logs(folder, since):
+    """CTest's own logs that were written since then. They have each try of a test, and the next run writes over them."""
+    for place, names, files in os.walk(folder):
+        names[:] = [name for name in names if name not in SKIPPED]
+        if "LastTest.log" in files and place.endswith("/Testing/Temporary"):
+            with contextlib.suppress(OSError):
+                about = os.lstat(path := Path(place, "LastTest.log"))
+                if stat.S_ISREG(about.st_mode) and about.st_mtime_ns >= since:
+                    yield path
+
+
 def made_since(folder, before):
     """The programs and shared libraries below the folder that are new or other ones than `before`."""
     made = []

@@ -156,7 +156,7 @@ jobs:
           for name in native-rocky8 qa-native; do
             docker tag "spt-ci/spt-$name:latest" "registry.internal/security-platform/spt-$name:latest"
           done
-          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py build fuzz menu repairs compiler
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py build fuzz menu repairs compiler twice-build twice-fuzz
       - name: Find the known fix in a small project with a history
         shell: bash
         run: |

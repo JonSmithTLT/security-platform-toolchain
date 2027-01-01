@@ -1047,11 +1047,13 @@ def stay(settings):
 
 def link_servers(settings):
     SERVERS.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if SERVERS.is_symlink():
-        SERVERS.unlink()
-    elif SERVERS.exists():
+    if not SERVERS.is_symlink() and SERVERS.exists():
         SERVERS.rename(SERVERS.with_name(f"spt-mcp.{datetime.now():%Y%m%d%H%M%S}"))
-    SERVERS.symlink_to(settings)
+    # In one step, so that a visit that is killed leaves the old link or the new one.
+    new = SERVERS.with_name(f"{SERVERS.name}.new")
+    new.unlink(missing_ok=True)
+    new.symlink_to(settings)
+    new.replace(SERVERS)
 
 
 def move_servers():
@@ -1078,7 +1080,7 @@ def move_servers():
             shutil.rmtree(own.with_name("servers.new"), ignore_errors=True)
             shutil.copytree(former, own.with_name("servers.new"), symlinks=True).rename(own)
         link_servers(own)
-    own.mkdir(mode=0o700, exist_ok=True)
+    own.mkdir(mode=0o700, parents=True, exist_ok=True)
     return own
 
 
@@ -1090,7 +1092,17 @@ def filled(folder):
 
 
 def start_servers(servers):
-    """Run the setup of the servers, with what an earlier one was told."""
+    """Run the setup of the servers. If this is killed, the next start of SPT brings back the servers of before."""
+    import check_up  # It needs this module.
+    former = servers_home()
+    if not (former / ".env").is_file():
+        return lead_servers(servers, ())
+    with check_up.Kept(check_up.Repair("set-up", "Set up SPT", "", None, check_up.client_files(former), servers=True, setups={FOLDER / "servers", former.resolve()})):
+        return lead_servers(servers, check_up.NOTED)
+
+
+def lead_servers(servers, notes):
+    """With what an earlier setup was told."""
     old = server_settings()
     command = [sys.executable, "-B", "mcp-servers/setup.py", "--projects", servers["projects"]]
     former = servers_home().resolve()
@@ -1117,7 +1129,8 @@ def start_servers(servers):
     for name, choice in servers.get("clients", {}).items():
         command += [f"--{name}", choice]
     # It prints its steps for Windows only in WSL. Here they come at the end, where they are not scrolled away.
-    run(*command, env={name: value for name, value in os.environ.items() if name != "WSL_DISTRO_NAME"} | {"SPT_SETTINGS_REPEATED": "1"})
+    run(*command, env={name: value for name, value in os.environ.items() if name != "WSL_DISTRO_NAME"} | {"SPT_SETTINGS_REPEATED": "1"},
+        pass_fds=notes)
 
 
 def windows_steps():
@@ -1363,8 +1376,7 @@ def remember(pack):
     before = recall()
     saved = {**before, **({"pack": str(pack)} if pack else {})}
     if saved != before:
-        SAVED.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        SAVED.write_text(json.dumps(saved) + "\n", encoding="utf-8")
+        spt_version.write(SAVED, json.dumps(saved) + "\n")
 
 
 def add_command(interactive):

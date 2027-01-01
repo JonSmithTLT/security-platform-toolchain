@@ -1,7 +1,7 @@
 """Break SPT on purpose, one thing at a time, and let the menu repair it with the keys that a person presses.
 
 Run this as the user of a finished setup with the servers: `python3.12 tests/containers/qualify_menu.py`. It changes the
-settings of that setup and starts its servers again, so use a machine that is only for tests. On one without any setup, --set-up
+settings of that setup and starts its servers again, so use a machine that is only for tests. The parts kill-* run only if you name them. On one without any setup, --set-up
 makes a small one first, with stand-ins for Claude Code and Codex. Every fault is proven twice from
 outside the menu: a real question does not work with the fault, and gets its right answer after the repair.
 """
@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -294,6 +295,133 @@ def two_setups():
                        capture_output=True)
 
 
+def session(leader):
+    """The processes of a terminal and all that they started, also what has a session of its own."""
+    parents = [line.split() for line in output("ps", "-eo", "pid=,ppid=").splitlines()]
+    found = {leader}
+    while more := {int(child) for child, parent in parents if int(parent) in found} - found:
+        found |= more
+    return found
+
+
+def in_menu(title):
+    """Take the check in the menu, and then the repair with this title. Return the terminal."""
+    terminal = Terminal("spt")
+    for wanted in ("Is everything OK?", title):
+        terminal.until("q quit" if wanted != title else "a Look again")
+        found = re.findall(rf"(\w) {re.escape(wanted)}", terminal.text)
+        require(found, f"the menu does not offer {wanted!r}:\n{terminal.text[-3000:]}")
+        terminal.press(found[-1])
+    return terminal
+
+
+def command(*words):
+    return lambda: Terminal(sys.executable, "-I", "-B", *map(str, words), folder=ROOT)
+
+
+def killed(what, tries):
+    """A change, killed with SIGKILL at ten moments: only the program that the person sees, and by turns all that it started too."""
+    home, other = SERVERS.resolve(), HOME / "second/spt-mcp"
+    other.parent.mkdir(exist_ok=True)
+    second = [sys.executable, "-I", "-B", str(ROOT / "mcp-servers/setup.py"), "--home", str(other), "--no-clients", "--projects", setting("SPT_PROJECTS"),
+              "--source-port", setting("SPT_SOURCE_PORT"), "--search-port", setting("SPT_SEARCH_PORT")]
+
+    def other_runs():
+        subprocess.run(["docker", "stop", *running(home)], check=True, capture_output=True)
+        subprocess.run(second, check=True, capture_output=True)
+
+    def other_gone():
+        subprocess.run(["docker", "rm", "--force", *output("docker", "ps", "--all", "--quiet", "--filter", f"label=com.docker.compose.project.working_dir={other}").split()],
+                       capture_output=True)
+        if SERVERS.is_symlink():   # The one that was used to its end moved the settings of this setup aside.
+            SERVERS.unlink()
+            max(SERVERS.parent.glob(f"{SERVERS.name}.2*")).rename(SERVERS)
+        subprocess.run([sys.executable, "-I", "-B", str(ROOT / "mcp-servers/setup.py"), "--replace-entries"], check=True, capture_output=True)
+
+    def nothing():
+        return None
+    projects, code = setting("SPT_PROJECTS"), HOME / "more code"   # Setting it up again with another folder, which has the same repository.
+    if not code.exists():
+        shutil.copytree(projects, code)
+
+    def first_folder():
+        subprocess.run([sys.executable, "-I", "-B", str(ROOT / "mcp-servers/setup.py"), "--projects", projects], check=True, capture_output=True)
+    reader = "registry.internal/security-platform/spt-ghidra-reader"
+    begun = json.loads((HOME / ".config/spt/setup.json").read_text()) if (HOME / ".config/spt/setup.json").is_file() else {}
+    changes = {
+        "kill-servers": (stopped_server, lambda: in_menu("Start and repair the servers"), nothing),
+        "kill-entries": (old_entries, lambda: in_menu("Repair the entries"), nothing),
+        "kill-port": (taken_port, lambda: in_menu("Use port"), nothing),
+        "kill-stop": (other_runs, lambda: in_menu("Stop those, and start these"), other_gone),
+        "kill-use": (other_runs, lambda: in_menu("Use the servers of that setup"), other_gone),
+        "kill-set-up": (nothing, command("scripts/first_run.py", "--for", "search", "--projects", code, *(["--pack", begun["pack"]] if begun.get("pack") else [])), first_folder),
+    }
+    if what == "kill-ghidra":
+        changes[what] = nothing, command("scripts/replace_ghidra.py", "--use", "99.9"), nothing
+        subprocess.run(["docker", "build", "--quiet", "--tag", f"{reader}:ghidra-99.9", "-"], input=f"FROM {reader}:latest\nLABEL check=another\n", text=True, check=True, capture_output=True)
+
+    def state():
+        """All that worked, in the order that says it: who answers, the settings, the images, and where the settings folder leads."""
+        return {"answers": right(), "files": {path: entries_of(content) if path.name == ".claude.json" else content for path, content in files().items()},
+                "images": output("docker", "image", "inspect", "--format", "{{.Id}}", f"{reader}:latest"), "place": os.readlink(SERVERS) if SERVERS.is_symlink() else None,
+                "other": len(running(other))}
+
+    def back(name, before, text):
+        now = state()
+        if now == whole:
+            return   # It had come to its end.
+        # Nothing that worked is gone. More can work than before, such as a server that Docker had started already.
+        lost = [what for what in now["answers"] if what not in before["answers"]]
+        differs = [what for what in ("files", "images", "place", "other") if now[what] != before[what]]
+        require(not lost and not differs, f"{name}: lost {lost}, another {differs}:\n{text[-2500:]}")
+
+    (plant, begin, after), longest, whole = changes[what], None, None
+    for number in range(tries + 1):
+        undo = plant()
+        try:
+            before, terminal = state(), begin()
+            started = time.monotonic()
+            if longest is None:   # Once to its end, to know how long it takes.
+                while terminal.read(1) is not None and not re.search(r"REPAIRED|a Look again\s*$", terminal.text[terminal.seen:]) and time.monotonic() - started < 300:
+                    pass
+                longest = time.monotonic() - started
+                terminal.close()
+                whole = state()
+                continue
+            # The setup tries the examples first, and that changes nothing.
+            early = terminal.until("STARTING the servers", seconds=300) and time.monotonic() - started if what == "kill-set-up" else 0
+            moment = early + (longest - early) * number / (tries + 1)
+            name = f"{what}, killed after {moment:.1f} of {longest:.1f} s"
+            while (left := started + moment - time.monotonic()) > 0:
+                terminal.read(min(left, 0.2))
+            group = session(terminal.pid) if number % 2 else {terminal.pid}
+            for process in group:
+                try:
+                    os.kill(process, 9)
+                except ProcessLookupError:
+                    pass
+            terminal.close()
+            for _ in range(60):
+                again = Terminal("spt")
+                again.until("Is everything OK?", seconds=200)
+                again.until("q quit")
+                shown = again.text
+                again.close()
+                if "still going on" not in shown:
+                    break
+                time.sleep(2)
+            back(name, before, shown)
+            print(f"  ok  {name}{', all of it' if number % 2 else ''}: {'put back' if 'was cut off in the middle' in shown else 'nothing was changed yet, or all was done'}", flush=True)
+        finally:
+            if undo:
+                undo()
+            after()
+    # What was put back last can be the fault.
+    subprocess.run([sys.executable, "-I", "-B", str(ROOT / "mcp-servers/setup.py"), "--replace-entries"], check=True, capture_output=True)
+    if what == "kill-ghidra":
+        subprocess.run(["docker", "image", "rm", f"{reader}:ghidra-99.9"], capture_output=True)
+
+
 GHIDRA = ("spt-ghidra", "repositories", '"status":"ok"')
 FAULTS = {
     "stopped": ("a stopped server", stopped_server, "spt-source does not run"),
@@ -304,12 +432,14 @@ FAULTS = {
 
 
 ALONE = {"fails": failing_repair, "stops": stopped_repairs, "two": two_setups}
+KILLED = ("kill-servers", "kill-entries", "kill-port", "kill-stop", "kill-use", "kill-set-up", "kill-ghidra")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("faults", nargs="*", help=f"only these: {', '.join([*FAULTS, *ALONE])}, no-login, refused")
+    parser.add_argument("faults", nargs="*", help=f"only these: {', '.join([*FAULTS, *ALONE, *KILLED])}, no-login, refused")
     parser.add_argument("--ghidra", nargs=4, metavar=("HOST", "USER", "PASSWORD", "CERTIFICATE"), help="the Ghidra Server of the setup, for the two faults of its login")
+    parser.add_argument("--tries", type=int, default=10, help="at how many moments each change is killed")
     parser.add_argument("--set-up", action="store_true", help="make a small setup first, for a user who has none")
     args = parser.parse_args()
     if args.set_up:
@@ -323,7 +453,7 @@ def main():
         FAULTS["refused"] = ("a refused Ghidra login", refused_login, "refused the username or the password",
                              [("Username", "\n"), ("Password", f"{password}\n")])
     for name in args.faults or [*FAULTS, *ALONE]:
-        ALONE[name]() if name in ALONE else fault(*FAULTS[name])
+        killed(name, args.tries) if name in KILLED else ALONE[name]() if name in ALONE else fault(*FAULTS[name])
 
 
 if __name__ == "__main__":

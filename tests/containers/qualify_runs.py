@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Do each job of `spt run` in the real images, as an ordinary user, and compare the answers with known right ones.
 
-    qualify_runs.py menu repairs compiler build fuzz scan export web
+    qualify_runs.py menu repairs compiler build fuzz scan export web twice-build twice-scan twice-web twice-export twice-fuzz
 
 Each part needs its images under the names that SPT gives them, and `repairs` needs internet. All projects here are made up, with planted bugs.
 """
 
+import functools
 import hashlib
 import json
 import os
@@ -387,6 +388,93 @@ def live(place, app):
     need(last["state"] == "finished" and place.boxes(app, last["name"]) == [], f"after Ctrl+C: {last['state']}")
 
 
+def vulnerable(place):
+    """The data of the library scan, with one invented bug in a package."""
+    data = place.home / "spt-data/vulnerability-data/osv"
+    (data / "osv-scanner/npm").mkdir(parents=True)
+    about = {"schema_version": "1.7.0", "id": "SPT-CI-0001", "modified": "2026-01-01T00:00:00Z", "summary": "Invented", "affected": [
+        {"package": {"ecosystem": "npm", "name": "spt-sample"}, "versions": ["1.0.0"], "ranges": []}]}
+    with zipfile.ZipFile(data / "osv-scanner/npm/all.zip", "w") as archive:
+        archive.writestr("SPT-CI-0001.json", json.dumps(about))
+    (data / "metadata.json").write_text(json.dumps({"source": "osv", "source_url": "fixture", "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
+
+
+def twice(place, *names):
+    """Each job a second time, and once more after a kill at three points: the right result each time, and nothing of an earlier run is lost."""
+    vulnerable(place)
+    lock = {"name": "app", "version": "1.0.0", "lockfileVersion": 3, "packages": {"": {"name": "app", "version": "1.0.0"}, "node_modules/spt-sample": {"version": "1.0.0"}}}
+    flaky = 'sh -c "if [ -e $1 ]; then rm $1; else touch $1; exit 1; fi" x tried'
+    tests = f"{CMAKE}add_test(NAME flaky COMMAND {flaky})\n"
+    app = place.project("app", **{"reader.c": READER, "CMakeLists.txt": tests, "seeds/one": b"T\1a", "seeds/two": b"L\1", "package-lock.json": json.dumps(lock)})
+    page = place.project("site", **{"index.html": "<!doctype html><h1>Hello</h1>\n", "playwright.config.js": 'export default { testDir: "e2e", retries: 1 };\n',
+                                    "e2e/page.spec.js": 'import { test, expect } from "@playwright/test";\ntest("flaky", async ({}, info) => { expect(info.retry).toBe(1); });\n'})
+    if "export" in names:
+        (app / "rev").write_bytes(subprocess.run(["docker", "run", "--rm", "--entrypoint", "cat", "registry.internal/security-platform/spt-ghidra-reader:latest", "/usr/bin/rev"], capture_output=True, check=True).stdout)
+
+    def folder(data):
+        return Path(data["record"]["results"])
+
+    def failed_first(text):
+        return 0 < text.find("Test Failed.") < text.rfind("Test Passed.")
+    jobs = {   # The folder, the command, its exit code, and what is right.
+        "build": (app, ["build", "--", "cmake -S . -B out && cmake --build out && ctest --test-dir out --repeat until-pass:2"], 0,
+                  lambda data: failed_first((folder(data) / "tests.log").read_text()) and [Path(row["path"]).name for row in data["record"]["made"]][:1] in (["reader"], [])),
+        "scan": (app, ["scan"], 10, lambda data: data["result"]["counts"]["libraries"] == 1),
+        "web": (page, ["web"], 0, lambda data: [one["status"] for one in json.loads((folder(data) / "browser-tests.json").read_text())["suites"][0]["specs"][0]["tests"][0]["results"]] == ["failed", "passed"]),
+        "export": (app, ["export", "rev"], 0, lambda data: data["result"]["counts"]["functions"] > 20),
+        "fuzz": (app, ["fuzz", "--time", "12s"], 0,
+                 lambda data: bugs({"data": data}) == [("reader.c", 9), ("reader.c", 20)] if data["name"] == "fuzz 1" else data["result"]["text"].startswith("nothing new since fuzz 1")),
+        "replay": (app, ["replay", "fuzz", "1"], 1, lambda data: bugs({"data": data}) == [("reader.c", 9), ("reader.c", 20)]),
+    }
+
+    def kept(data):
+        """The bytes of a finished run. A build folder may change, and a campaign goes on in its own."""
+        where = Path(data["folder"])
+        return {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in where.rglob("*")
+                if path.is_file() and not path.is_symlink() and (data["record"]["kind"] != "fuzz" or {"crashes", "package", "run.json"} & set(path.relative_to(where).parts))}
+
+    def same(name, before, what):
+        for path, digest in before.items():
+            need(path.is_file(), f"{name}: {path} is gone {what}")
+            need(hashlib.sha256(path.read_bytes()).hexdigest() == digest, f"{name}: {path} is another one {what}")
+    for name, (project, words, code, right) in jobs.items():
+        if name not in names:
+            continue
+        began = time.monotonic()
+        first = place.spt(project, *words, code=code)["data"]
+        long, before = time.monotonic() - began, kept(first)
+        need(right(first), f"{name}: the first result: {first['result']}")
+        second = place.spt(project, *words, code=code)["data"]
+        need(right(second), f"{name}: the second result: {second['result']}")
+        same(name, before, "after the second run")
+        before |= kept(second)
+        once = second["name"] == first["name"]
+        need(any("crashes" in path.parts for path in before) or name != "fuzz", f"no crash is in a folder {name} 1")
+        need(once == (name == "export"), f"{name}: the second run is {second['name']}")
+        if once:   # There is nothing to stop in one that is whole.
+            shutil.copy(app / "rev", app / "other")
+            (app / "other").open("ab").write(b"x")
+            words = ["export", "other"]
+        for part in (1, 2, 3):
+            with subprocess.Popen(place.line(*words), cwd=project, env=place.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
+                time.sleep(long * part / 4)
+                child.kill()
+            quiet = 0
+            while quiet < 3:   # As if the machine went down. A container can still come from a command that was sent before.
+                left = subprocess.run(["docker", "ps", "-q", "--filter", "label=spt.run"], capture_output=True, text=True, check=True).stdout.split()
+                mine = [box for box in left if str(place.work) in subprocess.run(["docker", "inspect", box], capture_output=True, text=True).stdout]
+                quiet = 0 if mine else quiet + 1
+                subprocess.run(["docker", "kill", *mine], capture_output=True) if mine else time.sleep(0.7)
+            if name == "build":
+                (project / "tried").unlink(missing_ok=True)
+                (project / "out/tried").unlink(missing_ok=True)
+            after = place.spt(project, *words, code=code)["data"]
+            need(right(after), f"{name}: after kill {part}: {after['result']}")
+            same(name, before, f"after kill {part}")
+            before |= kept(after)
+            print(f"  {name}, killed after {long * part / 4:.0f} of {long:.0f} s, then {after['name']}", flush=True)
+
+
 NEEDS = """#include <acme.h>
 #include <zlib.h>
 int main(void) { return acme_level() == 7 && zlibVersion()[0] == '1' ? 0 : 1; }
@@ -467,7 +555,8 @@ def compiler(place):
     need(gap["code"] == "FUZZER_BLIND" and gap["at"] == ["tag.o"] and "build.sh:4" in gap["message"], f"a part by clang: {gap}")
 
 
-PARTS = {"menu": menu, "compiler": compiler, "repairs": repairs, "build": build, "fuzz": fuzz, "scan": scan, "export": export, "web": web}
+PARTS = {"menu": menu, "compiler": compiler, "repairs": repairs, "build": build, "fuzz": fuzz, "scan": scan, "export": export, "web": web,
+         **{f"twice-{name}": functools.partial(lambda name, place: twice(place, name), name) for name in ("build", "scan", "web", "export")}, "twice-fuzz": lambda place: twice(place, "fuzz", "replay")}
 
 
 def main():

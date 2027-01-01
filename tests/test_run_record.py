@@ -500,3 +500,15 @@ def test_two_projects_of_one_name_keep_their_own_runs(place):
     first, second = begin(place), begin(place, project="b/app")
     assert first.folder != second.folder
     assert [run.id for run in records.every(place / "app")] == [first.id] and [run.id for run in records.every(place / "b/app")] == [second.id]
+
+
+def test_only_the_logs_of_this_build_count(tmp_path):
+    """CTest writes over its own log, and a link in its place leads elsewhere."""
+    for name in ("new", "old", "link", "node_modules/x"):
+        (tmp_path / name / "Testing/Temporary").mkdir(parents=True)
+        (tmp_path / name / "Testing/Temporary/LastTest.log").write_text(name)
+    os.utime(tmp_path / "old/Testing/Temporary/LastTest.log", (1, 1))
+    link = tmp_path / "link/Testing/Temporary/LastTest.log"
+    link.unlink()
+    link.symlink_to("/etc/passwd")
+    assert [path.read_text() for path in records.test_logs(tmp_path, 2 * 10**9)] == ["new"]

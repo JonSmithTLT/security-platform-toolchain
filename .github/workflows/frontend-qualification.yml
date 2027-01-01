@@ -94,7 +94,7 @@ jobs:
           python3.12 -m venv "$RUNNER_TEMP/ci"
           "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
             --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
-          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py web
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py web twice-web
       - name: Start a separate receiving daemon
         uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
         with:

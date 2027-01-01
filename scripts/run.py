@@ -207,8 +207,14 @@ def campaign_name(run):
 
 
 def of_fuzz(run):
-    bugs = found_by(run, "fuzzing")
-    return {"bugs": bugs}, bug_list(bugs) if bugs else f"nothing new since {campaign_name(run)}" if run.goes_inside else "no bug found"
+    bugs, known = found_by(run, "fuzzing"), []
+    if bugs and run.goes_inside:   # A campaign can find a bug again, such as after a stop. The text names only those that are new.
+        for part in jobs.parts(jobs.campaign(run)):
+            if not part.problem and part.data["started"] < run.data["started"]:
+                with contextlib.suppress(KeyError, TypeError, AttributeError):   # One that was killed has no list, or half of one.
+                    known += found_by(part, "fuzzing")
+    new = [bug for bug in bugs if bug not in known]
+    return {"bugs": bugs}, bug_list(new) if new else f"nothing new since {campaign_name(run)}" if run.goes_inside else "no bug found"
 
 
 def of_replay(run):

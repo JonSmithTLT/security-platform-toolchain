@@ -171,6 +171,7 @@ def test_the_ghidra_server_is_set_up_only_when_asked_for(home, tmp_path, monkeyp
                         lambda command, **_: seen.append(command) or subprocess.CompletedProcess(
                             command, 0, "0123abcd" if "ps" in command else ""))
     monkeypatch.setattr(setup.person, "run", lambda name, command, said, **_: seen.append(command) or 0)
+    monkeypatch.setattr(setup.live, "clear", lambda home: None)
     assert setup.start(home, asked(home, ghidra="x")) == {}
     # One command for each: Compose stops all servers of a command when one of them fails.
     assert [command[-1] for command in seen if "up" in command] == ["source", "search", "ghidra"] and len(seen) == 3
@@ -359,10 +360,19 @@ def test_variables_of_the_shell_do_not_change_the_servers(home, monkeypatch):
     monkeypatch.setattr(setup.subprocess, "run",
                         lambda command, env, **_: seen.append(env) or subprocess.CompletedProcess(command, 0, ""))
     monkeypatch.setattr(setup.person, "run", lambda *_, env: seen.append(env) or 0)
+    monkeypatch.setattr(setup.live, "clear", lambda home: None)
     for name in ("COMPOSE_PROJECT_NAME", "SPT_SOURCE_PORT", "DOCKER_HOST"):
         monkeypatch.setenv(name, "x")
     setup.start(home, asked(home))
     assert len(seen) == 3 and all(env["DOCKER_HOST"] == "x" and not any(name.startswith(("COMPOSE_", "SPT_")) for name in env) for env in seen)
+
+
+def test_only_containers_that_never_started_are_cleared(home, monkeypatch):
+    """A setup that was killed in the middle leaves one. Compose would leave it as it is, and the server would not run."""
+    seen = []
+    monkeypatch.setattr(setup.subprocess, "run", lambda command, **_: seen.append(command) or subprocess.CompletedProcess(command, 0, "one\ntwo\n" if "ps" in command else ""))
+    setup.live.clear(home)
+    assert seen[0][-3:] == [f"label={setup.live.FOLDER}={home.resolve()}", "--filter", "status=created"] and seen[1:] == [["docker", "rm", "one", "two"]]
 
 
 def fails(*names, saying="no such thing"):

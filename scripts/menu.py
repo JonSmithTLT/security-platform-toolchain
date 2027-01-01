@@ -139,6 +139,8 @@ def home_items():
 
 
 def menu():
+    with ui.Progress("Look for a change that was cut off") if ui.styled() and any(check_up.unfinished().glob("*.json")) else contextlib.nullcontext():
+        cut = check_up.finish()
     state = State()
     while True:
         items, keys = home_items(), iter(KEYS)
@@ -146,6 +148,10 @@ def menu():
 
         def above():
             print(f"  {ui.paint('SPT', 'accent', 'bold')}   {ui.paint(place(), 'dim')}   {ui.paint(state.text, state.role)}")
+            if cut:
+                print()
+            for role, text in cut:
+                show(check_up.Line(role, text))
         try:
             chosen = ui.choose(shown, above, "q quit", lambda: state.text)
         finally:
@@ -162,7 +168,7 @@ def menu():
             wait()
         if leaving:
             return 128 + leaving
-        state = State()
+        cut, state = [], State()
 
 
 def guides(jobs):
@@ -261,9 +267,14 @@ def repaired(repair, before):
     if repair.key == "replace":
         replace_ghidra()
         return again()
-    global repairing
     ui.heading(repair.title.upper())
-    kept, lines, told, failed = check_up.Kept(repair), before, None, None
+    with check_up.Kept(repair) as kept:
+        return tried(repair, kept, before)
+
+
+def tried(repair, kept, before):
+    global repairing
+    lines, told, failed = before, None, None
     repair.replace = replace_ghidra
     repairing = True
     try:

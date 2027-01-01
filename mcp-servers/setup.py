@@ -526,6 +526,7 @@ def start(home, args):
         if subprocess.run([*old, "ps", "--all", "--quiet", "ghidra"], env=env, capture_output=True, text=True).stdout:
             subprocess.run([*old, "rm", "--stop", "--force", "ghidra"], env=env, capture_output=True)
             say("spt-ghidra was removed, because this setup is without it. Clients that have it are told so.")
+    live.clear(home)
     failed, started = dict(args.broken), {}
     for name in ("spt-source", "spt-search", *(["spt-ghidra"] if args.ghidra else [])):
         if name in failed:

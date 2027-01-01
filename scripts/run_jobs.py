@@ -434,7 +434,7 @@ def build(job):
     if chosen:
         stand_in, log = run_compiler.stand_in(run.output, c, cxx)
         mounts += stand_in
-    before = records.files_in(source)
+    before, began = records.files_in(source), time.time_ns()
     try:
         for name, line in steps:
             code = job.step(name, of, ["build", "--", "bash", "-c", line], mounts=mounts, env=chosen, workdir=project)
@@ -455,6 +455,9 @@ def build(job):
         if log:
             run_compiler.told(job, log, options["compiler"])
         # Also of a build that failed or was stopped: what it made is there.
+        for number, path in enumerate(records.test_logs(source, began) if options.get("command") else (), 1):
+            with contextlib.suppress(OSError):
+                copied(path, run.output / f"tests{f'-{number}' if number > 1 else ''}.log")
         run.data["made"] = records.made_since(source, before)
         run.save()
     if options["in_tree"] and not any(compiled(path) and path.lstat().st_mtime != 1 for path in source.rglob("*") if not path.is_symlink()):
