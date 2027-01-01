@@ -8,6 +8,7 @@ docs/tasks/frontend-images.md says what the images promise, and has the plain do
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -27,6 +28,18 @@ NODE, BROWSER = (os.environ.get(f"SPT_FRONTEND_{kind}_IMAGE") or f"{REGISTRY}/sp
 # Docker gives a container 64 MB, and a browser keeps large pictures there.
 MEMORY = "1g"
 CONFIGS = [f"playwright.config.{end}" for end in ("ts", "mts", "cts", "js", "mjs", "cjs")]
+
+# Playwright ends well if each test was skipped. It gives the number of tests only to a reporter.
+COUNT = """const { writeFileSync } = require("node:fs");
+module.exports = class {
+  onBegin(_, suite) { this.suite = suite; }
+  onEnd() {
+    const all = this.suite.allTests(), skipped = all.filter((test) => test.outcome() === "skipped").length;
+    writeFileSync(FILE, JSON.stringify({ ran: all.length - skipped, skipped }));
+  }
+  printsToStdio() { return false; }
+};
+"""
 
 
 class Problem(Exception):
@@ -62,22 +75,56 @@ def read(path):
     return found if isinstance(found, dict) else {}
 
 
+def comparable(lock):
+    """npm 6 and older wrote another form, which says nothing about places."""
+    return isinstance(lock.get("packages"), dict)
+
+
 def install(folder, package):
-    """What brings the packages of the project into node_modules, as (command, whether something is replaced), or None."""
+    """What brings the packages of the project into node_modules, as (command, what it replaces), or None.
+    What is replaced is (place, version in package-lock.json, installed version) for each package that differs."""
     if not packages(package) and not package.get("workspaces"):
         return None
     lock, installed = read(folder / "package-lock.json"), folder / "node_modules"
     command = ["npm", "ci" if lock else "install", "--ignore-scripts"]
     # Vite and Vitest leave a folder with a dot there, also without an install.
     if not installed.is_dir() or not any(not one.name.startswith(".") for one in installed.iterdir()):
-        return command, False
+        return command, []
     if not lock:
         return None
     have = read(installed / ".package-lock.json").get("packages", {})
-    wanted = {name: about.get("version") for name, about in lock.get("packages", {}).items()
+    wanted = {name: about.get("version") for name, about in (lock["packages"] if comparable(lock) else {}).items()
               if name.startswith("node_modules/") and not about.get("optional") and not about.get("link")}
-    same = all(have.get(name, {}).get("version") == version for name, version in wanted.items())
-    return None if same else (command, True)
+    other = [(name, version, now) for name, version in wanted.items() if (now := have.get(name, {}).get("version")) != version]
+    return (command, other) if other else None
+
+
+def asked_for(folder, package):
+    """What package.json asks for and node_modules lacks, in the form of `install`, or None if npm can't say it.
+    npm decides what fits a range. It knows a tag, a file or a Git address only by its own record, which a copied folder has no more, so those are left out."""
+    done = subprocess.run(container(folder, NODE, ["npm", "ls", "--json", "--depth=0"], "--network", "none"), capture_output=True, text=True)
+    started(done.returncode, done.stderr)
+    try:
+        found = json.loads(done.stdout)["dependencies"] if packages(package) else {}
+        about = {name: found.get(name, {}) for name in sorted(packages(package))}
+        other = [(f"node_modules/{name}", one["required"], None) for name, one in about.items() if one.get("missing")]
+        for name, one in about.items():
+            wanted = (one.get("invalid") or "").partition('"')[2].partition('"')[0]
+            if re.fullmatch(r"[\^~<>=v\s]*(\d|[xX*](?![a-zA-Z]))[^:/]*", wanted):
+                other.append((f"node_modules/{name}", wanted, one.get("version")))
+    except (ValueError, KeyError, AttributeError):
+        print(done.stderr, file=sys.stderr)
+        return None
+    return other
+
+
+def other_packages(file, other, repair):
+    """What the answer lacks if the tests ran with other packages than `file` names."""
+    place, version, now = other[0]
+    name = place.partition("node_modules/")[2]
+    first = f"{name} {now} instead of {version}" if now else f"{name} {version} is missing" if file == "package.json" else f"npm has no record of {name} {version} there"
+    return answer.gap("OTHER_PACKAGES", f"node_modules is not what {file} names: {first}{f', and {len(other) - 1} more' if len(other) > 1 else ''}. "
+                      f"The result is about what is installed. {repair}", count=len(other), at=[place for place, _, _ in other])
 
 
 def network(address):
@@ -95,8 +142,9 @@ def network(address):
     return ["--network", "host"]
 
 
-def settings(folder, address, serve, places):
-    """A Playwright configuration that takes the one of the project, and adds only what is missing. It writes into `places` where the results go."""
+def settings(folder, address, serve, places, count):
+    """A Playwright configuration that takes the one of the project, and adds only what is missing. It writes into `places` where the results go,
+    and `count` is one more reporter."""
     own = next((name for name in CONFIGS if (folder / name).is_file()), None)
     served = {"command": "vite preview --port 4173 --strictPort --host 127.0.0.1", "url": "http://127.0.0.1:4173"} if serve else None
     # Without settings Playwright takes *.test.js too, which are the unit tests in most projects.
@@ -110,26 +158,41 @@ own = own.default ?? own;
 const address = {json.dumps(address)};
 const served = own.webServer ?? (own.use?.baseURL || address ? undefined : {json.dumps(served)} ?? undefined);
 const named = own.reporter === undefined ? [["list"]] : typeof own.reporter === "string" ? [[own.reporter]] : own.reporter;
-const reporter = named.some(([name]) => name === "html") ? named : [...named, ["html", {{ open: "never", outputFolder: "playwright-report" }}]];
+const shown = named.some(([name]) => name === "html") ? named : [...named, ["html", {{ open: "never", outputFolder: "playwright-report" }}]];
+const reporter = [...shown, [{json.dumps(str(count))}]];
 const use = {{ screenshot: "only-on-failure", ...own.use }};
 if (address) use.baseURL = address;
 else if (!own.webServer && served) use.baseURL ??= served.url;
 const both = ["chromium", "firefox"].map((name) => ({{ name, use: {{ browserName: name }} }}));
 const projects = (own.projects ?? both).map((one) => (address ? {{ ...one, use: {{ ...one.use, baseURL: address }} }} : one));
-const html = reporter.find(([name]) => name === "html")[1]?.outputFolder ?? process.env.PLAYWRIGHT_HTML_OUTPUT_DIR ?? "playwright-report";
+const html = shown.find(([name]) => name === "html")[1]?.outputFolder ?? process.env.PLAYWRIGHT_HTML_OUTPUT_DIR ?? "playwright-report";
 const results = projects.map((one) => one.outputDir ?? own.outputDir ?? "test-results");
 if (process.env.TEST_WORKER_INDEX === undefined) writeFileSync({json.dumps(str(places))}, JSON.stringify({{ html, results }}));
 export default {{ ...{json.dumps(found)}, ...own, use, projects, reporter, webServer: address ? undefined : served }};
 """
 
 
+def with_count(more, count):
+    """Reporters on the command line take the place of those in the settings, so the one that counts is added there too."""
+    return [f"{one},{count}" if one.startswith("--reporter=") or number and more[number - 1] == "--reporter" else one for number, one in enumerate(more)]
+
+
+def container(folder, image, command, *options):
+    """A step as this user, in the folder of the project."""
+    return ["docker", "run", "--rm", "--init", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", *options,
+            *mount(folder), "-w", str(folder), image, *command]
+
+
+def started(code, said="The line above says why."):
+    if code == 125:
+        raise Problem("DOCKER_FAILED", f"Docker could not start the image. {said}")
+
+
 def run(folder, image, command, *options):
-    """Run a step as this user. What it says goes to the terminal, and to standard error for a program that reads the answer."""
-    done = subprocess.run(["docker", "run", "--rm", "--init", *(["-t"] if sys.stdout.isatty() and sys.stderr.isatty() else []),
-                           "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", *options,
-                           *mount(folder), "-w", str(folder), image, *command], stdout=sys.stderr)
-    if done.returncode == 125:
-        raise Problem("DOCKER_FAILED", "Docker could not start the image. The line above says why.")
+    """Run a step. What it says goes to the terminal, and to standard error for a program that reads the answer."""
+    terminal = ["-t"] if sys.stdout.isatty() and sys.stderr.isatty() else []
+    done = subprocess.run(container(folder, image, command, *terminal, *options), stdout=sys.stderr)
+    started(done.returncode)
     return done.returncode
 
 
@@ -145,7 +208,8 @@ def written(folder, named, begin):
     return str(place) if place.exists() and place.stat().st_mtime >= begin else None
 
 
-def tested(folder, address, more, say, ask):
+def tested(folder, address, more, say, ask, gaps):
+    """Run the steps. What the answer will lack goes into `gaps`, also if a later step fails."""
     package = read(folder / "package.json")
     for image in (NODE, BROWSER):
         if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
@@ -158,10 +222,29 @@ def tested(folder, address, more, say, ask):
         steps.append({"step": name, "exit_code": code})
         return code
 
-    needed = install(folder, package)
-    if needed and needed[1] and not ask(f"node_modules in {folder} is not what package-lock.json names. Replace it?"):
-        say("Going on with what is installed")
+    def lacks(gap):
+        gaps.append(gap)
+        say(gap["message"])
+
+    needed, lock = install(folder, package), read(folder / "package-lock.json")
+    file, more_changes, repair = "package-lock.json", "", "Remove node_modules and run this again to test with the right packages."
+    if not needed and packages(package):
+        say("Comparing the installed packages with package.json")
+        other = asked_for(folder, package)
+        if other is None:
+            lacks(answer.gap("PACKAGES_NOT_COMPARED", "npm could not say whether node_modules has what package.json asks for, so the result can be about other packages."))
+        elif other:
+            needed, file = (["npm", "install", "--ignore-scripts"], other), "package.json"
+            if lock:
+                # An install from the lockfile alone is refused if it lacks what package.json asks for.
+                more_changes = " This changes package-lock.json too."
+                repair = "Run `npm install --ignore-scripts` in the project, which changes package-lock.json too, and then this again."
+    if needed and needed[1] and not ask(f"node_modules in {folder} is not what {file} names. Replace it?{more_changes}"):
+        lacks(other_packages(file, needed[1], repair))
         needed = None
+    if not needed and lock and not comparable(lock) and packages(package):
+        lacks(answer.gap("PACKAGES_NOT_COMPARED", "package-lock.json has the form of npm 6 or older, which SPT can't compare with node_modules, so the result can be about "
+                         "other packages. `npm install --ignore-scripts` in the project writes the new form."))
     if needed and step("Installing the packages of the project", folder, NODE, needed[0], "--network", "none"):
         raise Problem("INSTALL_FAILED", "The packages could not be installed. The lines above say why.")
     built = False
@@ -175,19 +258,22 @@ def tested(folder, address, more, say, ask):
     # Beside the project's own settings, so that every relative path in them stays right. A new file, whatever is there.
     with tempfile.TemporaryDirectory(prefix="spt-browser-tests-") as kept, \
             tempfile.NamedTemporaryFile("w", dir=folder, prefix=".spt-playwright-", suffix=".config.mjs", encoding="utf-8") as ours:
-        places = Path(kept) / "places.json"
-        own, text = settings(folder, address, built, places)
+        places, counts, count = (Path(kept) / name for name in ("places.json", "tests.json", "count.cjs"))
+        count.write_text(COUNT.replace("FILE", json.dumps(str(counts))), encoding="utf-8")
+        own, text = settings(folder, address, built, places, count)
         ours.write(text)
         ours.flush()
         begin = int(time.time())
-        code = step("Testing in the browsers", folder, BROWSER, ["playwright", "test", "--config", Path(ours.name).name, *more],
+        code = step("Testing in the browsers", folder, BROWSER, ["playwright", "test", "--config", Path(ours.name).name, *with_count(more, str(count))],
                     *(network(address) if address else ["--network", "none"]), "--shm-size", MEMORY, "-e", "PLAYWRIGHT_HTML_OPEN=never", *mount(kept))
-        wrote = read(places)
+        wrote, tests = read(places), read(counts)
     if code == 3:
         raise Problem("OTHER_PLAYWRIGHT", "The Playwright of the project doesn't fit the browsers. The lines above say what to run.")
+    if code == 0 and not tests.get("ran"):
+        lacks(answer.gap("NO_TEST_RAN", f"No test ran: all {tests['skipped']} were skipped." if tests.get("skipped") else "Playwright ended well, and no test ran."))
     report = written(folder, f"{wrote['html']}/index.html", begin) if wrote else None
     results = [place for named in dict.fromkeys(wrote.get("results", [])) if (place := written(folder, named, begin))]
-    return {"folder": str(folder), "passed": code == 0, "steps": steps, "address": address, "settings": own, "report": report,
+    return {"folder": str(folder), "passed": code == 0 and bool(tests.get("ran")), "steps": steps, "address": address, "settings": own, "report": report,
             "results": results[0] if results else None}, code
 
 
@@ -210,12 +296,13 @@ def main():
         print(f"{question} [y/N]: ", end="", file=sys.stderr, flush=True)
         return sys.stdin.readline().strip().lower() in ("y", "yes")
 
+    gaps = []
     try:
         if not folder.is_dir():
             raise Problem("NO_FOLDER", f"{folder} is no folder.")
         if not any((folder / name).is_file() for name in ("package.json", "index.html", *CONFIGS)):
             raise Problem("NO_PROJECT", f"{folder} has no package.json, no index.html and no settings for Playwright. Name the folder of the web project.")
-        data, code = tested(folder, args.address, more, lambda text: print(ui.paint(f"  {text}", "accent"), file=sys.stderr, flush=True), ask)
+        data, code = tested(folder, args.address, more, lambda text: print(ui.paint(f"  {text}", "accent"), file=sys.stderr, flush=True), ask, gaps)
     except KeyboardInterrupt:
         print("\nStopped", file=sys.stderr)
         return 130
@@ -223,15 +310,18 @@ def main():
         if not isinstance(problem, Problem):
             problem = Problem("NOT_POSSIBLE", f"{problem.filename or folder}: {problem.strerror or problem}")
         if args.json:
-            print(json.dumps(answer.failed(SCHEMA, problem.code, str(problem))))
+            print(json.dumps(answer.failed(SCHEMA, problem.code, str(problem), gaps=gaps)))
         else:
             print(f"{ui.sign('bad')} {problem}", file=sys.stderr)
         return 2
     if args.json:
-        print(json.dumps(answer.found(SCHEMA, data) if code == 0 else answer.failed(SCHEMA, "TESTS_FAILED", "A test failed, or none was found.", data=data)))
+        print(json.dumps(answer.found(SCHEMA, data, gaps=gaps) if code == 0 else
+                         answer.failed(SCHEMA, "TESTS_FAILED", "A test failed, or none was found.", data=data, gaps=gaps)))
     else:
-        good = code == 0
-        print(f"\n  {ui.paint(ui.sign('good' if good else 'bad'), 'good' if good else 'bad')} {'The browser tests passed' if good else 'Not all browser tests passed'}")
+        role, text = ("good", "The browser tests passed") if data["passed"] else ("bad", "Not all browser tests passed") if code else ("warn", "No browser test ran")
+        print(f"\n  {ui.paint(ui.sign(role), role)} {text}")
+        for gap in gaps:
+            ui.note("warn", gap["message"])
         if data["report"]:
             print(f"    Report       {data['report']}")
         if data["results"]:

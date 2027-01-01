@@ -450,6 +450,104 @@ def one_command(case):
     need(not list(case.work.glob("*/.spt-*")), "its settings stayed behind")
 
 
+def packages_older_than_the_lockfile(case):
+    """As after a git pull. A program can't be asked, so it must hear what was tested, and what it is told to do must repair it."""
+    folder = case.project("pulled", {"devDependencies": {"clsx": version_in_lock("clsx")}})
+    case.good("node", "npm install --ignore-scripts", folder)
+    need(spt(case, folder)[0].status == "ok", "with the packages of the lockfile")
+    installed = folder / "node_modules/.package-lock.json"
+    installed.write_text(installed.read_text().replace(f'"version": "{version_in_lock("clsx")}"', '"version": "1.0.0"'))
+    test = folder / "e2e/a.spec.cjs"
+    right = test.read_text()
+    for text, code, status in ((right, 0, "partial"), (right.replace("got 4", "got 5"), 1, "error")):
+        test.write_text(text)
+        reading, said = spt(case, folder, code=code)
+        need(reading.status == status and reading.lacks == {"OTHER_PACKAGES": 1}, f"{status}: {reading}")
+        need(f"clsx 1.0.0 instead of {version_in_lock('clsx')}" in said, f"the reason is not on standard error:\n{said[-2000:]}")
+    test.write_text(right)
+    shutil.rmtree(folder / "node_modules")
+    reading, _ = spt(case, folder)
+    need(reading.status == "ok" and len(reading.data["steps"]) == 3, f"after what the message says: {reading}")
+
+
+def installed(case, name, package):
+    folder = case.project(name, package)
+    case.good("node", "npm install --ignore-scripts", folder)
+    return folder
+
+
+def packages_that_package_json_asks_for(case):
+    """npm says what fits. What it says to do must repair it, and here it is done as the message says it."""
+    def asks(folder, **names):
+        file = folder / "package.json"
+        file.write_text(json.dumps({**json.loads(file.read_text()), "devDependencies": names}))
+
+    def lacks(folder, code, *says):
+        reading, said = spt(case, folder)
+        need(reading.status == "partial" and reading.lacks == {code: 1 if code == "OTHER_PACKAGES" else None}, f"{folder.name}: {reading}")
+        need(all(text in said for text in says), f"{folder.name}: the reason is not on standard error:\n{said[-2000:]}")
+
+    clsx, lock = version_in_lock("clsx"), "package-lock.json"
+    # Without a lockfile: older than package.json asks for, and then not there at all.
+    folder = installed(case, "no-lockfile", {"devDependencies": {"clsx": clsx}})
+    (folder / lock).unlink()
+    asks(folder, clsx="^99.0.0")
+    lacks(folder, "OTHER_PACKAGES", f"clsx {clsx} instead of ^99.0.0", "Remove node_modules")
+    asks(folder, clsx=clsx, zustand="*")
+    lacks(folder, "OTHER_PACKAGES", "zustand * is missing")
+    shutil.rmtree(folder / "node_modules")
+    need(spt(case, folder)[0].status == "ok", "without a lockfile, after what the message says")
+    # The lockfile and node_modules agree.
+    folder = installed(case, "lockfile-lacks-one", {"devDependencies": {"clsx": clsx}})
+    asks(folder, clsx=clsx, zustand="*")
+    lacks(folder, "OTHER_PACKAGES", "zustand * is missing", "npm install --ignore-scripts")
+    case.good("node", "npm install --ignore-scripts", folder)
+    need(spt(case, folder)[0].status == "ok", "with a lockfile, after what the message says")
+    # As npm 6 wrote it.
+    (folder / lock).write_text(json.dumps({"name": "old", "lockfileVersion": 1, "requires": True, "dependencies": {
+        name: {"version": version_in_lock(name), "resolved": LOCK[f"node_modules/{name}"]["resolved"], "integrity": LOCK[f"node_modules/{name}"]["integrity"], "dev": True}
+        for name in ("clsx", "zustand")}}))
+    lacks(folder, "PACKAGES_NOT_COMPARED", "npm 6", "npm install --ignore-scripts")
+    case.good("node", "npm install --ignore-scripts", folder)
+    need(spt(case, folder)[0].status == "ok", "with the old lockfile, after what the message says")
+
+
+def a_healthy_project_has_no_gap(case):
+    """Workspaces, a folder, an archive, another name, a tag, Git, a peer that is left out, and an optional package for another system."""
+    folder = case.project("healthy")
+    for name, more in (("packages/a", {"dependencies": {"clsx": "*"}}), ("packages/b", {"dependencies": {"a": "*"}}), ("lib", {}), ("packed", {})):
+        (folder / name).mkdir(parents=True)
+        (folder / name / "package.json").write_text(json.dumps({"name": name.split("/")[-1], "version": "1.0.0", **more}))
+    case.good("node", "cd packed && npm pack --silent && mv packed-1.0.0.tgz ..", folder)
+    file = folder / "package.json"
+    package = {**json.loads(file.read_text()), "workspaces": ["packages/*"], "optionalDependencies": {"fsevents": "*"},
+               "devDependencies": {"lib": "file:lib", "packed": "file:packed-1.0.0.tgz", "other": "npm:clsx@*", "zustand": "latest", "vite": "^8.0.0"}}
+    file.write_text(json.dumps(package))
+    case.good("node", "npm install --ignore-scripts", folder)
+    reading, said = spt(case, folder)
+    need(reading.status == "ok" and "6 passed" in said, f"with a lockfile: {reading}")
+    (folder / "package-lock.json").unlink()
+    need(spt(case, folder)[0].status == "ok", "without a lockfile")
+    # npm's own record does not count any more once a folder is younger. The Git package is only as npm leaves it, because nothing answers here.
+    (folder / "node_modules/git").mkdir()
+    (folder / "node_modules/git/package.json").write_text('{"name": "git", "version": "1.0.0"}')
+    package["devDependencies"]["git"] = "github:example/git#main"
+    file.write_text(json.dumps({**package, "peerDependencies": {"react": "*"}}))
+    reading, _ = spt(case, folder)
+    need(reading.status == "ok", f"without npm's record: {reading}")
+
+
+def a_run_without_a_test(case):
+    folder = case.project("skipped")
+    need(spt(case, folder, "--", "--reporter", "dot")[0].status == "ok", "with another reporter")
+    need(spt(case, folder, "--", "--list")[0].lacks == {"NO_TEST_RAN": None}, "a list of the tests is called a pass")
+    for number, file in enumerate(sorted((folder / "e2e").iterdir())):
+        file.write_text(file.read_text().replace('test("page"', 'test.skip("page"'))
+        reading, said = spt(case, folder)
+        need((reading.status, reading.data["passed"], reading.lacks) == (("ok", True, {}) if number < 2 else ("partial", False, {"NO_TEST_RAN": None})), f"{number}: {reading}")
+    need("all 6 were skipped" in said, f"the reason is not on standard error:\n{said[-2000:]}")
+
+
 def a_failed_test_leaves_its_picture(case):
     folder = case.project("failed", wrong=True)
     reading, said = spt(case, folder, code=1)
@@ -710,7 +808,8 @@ spt-frontend-version --write frontend-browser other && spt-frontend-version"""
 
 CASES = {name.__name__: name for name in (
     nothing_installed, a_wrong_expectation_fails, own_complete_runner, only_playwright, imports_from_playwright, own_older_runner, another_version_named,
-    lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, a_container_that_is_read_only, absent_is_refused, versions, quiet_start, one_command, a_failed_test_leaves_its_picture, pages_that_run_already, a_large_canvas,
+    lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, a_container_that_is_read_only, absent_is_refused, versions, quiet_start, one_command, packages_older_than_the_lockfile, packages_that_package_json_asks_for,
+    a_healthy_project_has_no_gap, a_run_without_a_test, a_failed_test_leaves_its_picture, pages_that_run_already, a_large_canvas,
     page_is_true, a_registry_that_answers, words_of_npm, other_projects, its_program_is_elsewhere, small_and_fitting,
     no_browser_in_the_build_image)}
 
