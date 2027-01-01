@@ -14,11 +14,13 @@ import types
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft7Validator
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from commands import program_search, search_http, search_index, search_jobs  # noqa: E402
+from commands.ghidra_reader import facts  # noqa: E402
 from containers import source_sample  # noqa: E402
 from containers.export_sample import STATION, export, function, text  # noqa: E402
 from tests import answers  # noqa: E402
@@ -251,6 +253,34 @@ def test_another_build_is_another_program(index, tmp_path):
     assert [row["collection"] for row in search_index.collections(index)] == ["station@" + "a" * 12, "station@" + "b" * 12]
     search_index.remove(index, "station@" + "a" * 12)
     assert {hit["collection"] for hit in search_index.search(index, "sensor")["hits"]} == {"station@" + "b" * 12}
+
+
+def test_two_builds_with_one_file_name_are_told_apart_in_one_call(tmp_path):
+    """T8 of 2.1.2: by what the program files say about themselves. An export from before that says that nobody noted it."""
+    index, made = tmp_path / "index.sqlite", {}
+    for sha, build_id, debug in (("a", "11" * 20, {"in_file": True, "versions": [5], "elsewhere": False, "separate": None, "used": True}),
+                                 ("b", "22" * 20, {"in_file": False, "versions": [], "elsewhere": False, "separate": None, "used": False}), ("c", None, None)):
+        folder = export(tmp_path / sha, sha=sha * 64)
+        if build_id:
+            manifest = json.loads((folder / "manifest.json").read_bytes())
+            manifest["tools"]["spt"] = "2.1.2"
+            manifest["program"]["facts"] = facts.nothing(9) | {"build_id": build_id, "debug_info": debug, "stripped": not debug["in_file"], "compilers": ["GCC 8.5.0"],
+                                                               "languages": {"names": ["C"], "source_files": {"C": 2}, "likely": ["C++"]}}
+            (folder / "manifest.json").write_text(json.dumps(manifest))
+        search_index.add(index, folder)
+    for row in search_index.collections(index):
+        made[row["sha256"][0]] = row
+    assert {row["file"] for row in made.values()} == {"station"}
+    both = {"version": None, "languages": ["C"], "probably_languages": ["C++"], "compilers": ["GCC 8.5.0"]}
+    assert made["a"]["facts"] == both | {"build_id": "11" * 20, "debug_info": "DWARF 5, used by Ghidra", "stripped": False}
+    assert made["b"]["facts"] == both | {"build_id": "22" * 20, "debug_info": "none", "stripped": True}
+    assert (made["a"]["spt"], made["c"]["spt"], made["c"]["facts"]) == ("2.1.2", "not recorded", "not recorded")
+    answers = Draft7Validator(json.loads((ROOT / "schemas/answers/spt.collections.1.json").read_bytes())["properties"]["collections"]["items"])
+    assert not [error.message for row in made.values() for error in answers.iter_errors(row)]
+    # What an older SPT indexed has neither.
+    with sqlite3.connect(index) as db:
+        db.execute("UPDATE program SET details = json_remove(details, '$.facts', '$.spt')")
+    assert {(row["facts"], row["spt"]) for row in search_index.collections(index)} == {("not recorded", "not recorded")}
 
 
 def damage(folder, how):

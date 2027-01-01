@@ -28,6 +28,24 @@
           "description": "Size of the binary. Null for a server program: the server does not hold the binary.",
           "type": ["integer", "null"], "minimum": 1
         },
+        "facts": {
+          "description": "What the program file says about itself, read before the analysis. Null where nobody noted it, as in an export from before 2.1.2. A null inside means that the file doesn't say",
+          "type": ["object", "null"],
+          "required": ["format", "kind", "machine", "damaged", "languages", "debug_info", "stripped", "compilers", "build_id", "version"],
+          "properties": {
+            "damaged": {"type": ["string", "null"]},
+            "kind": {"type": ["string", "null"]},
+            "machine": {"type": ["string", "null"]},
+            "linked": {"type": ["boolean", "null"], "description": "Whether it needs shared libraries"},
+            "languages": {"type": "object", "required": ["names", "source_files", "likely"], "properties": {"names": {"type": "array", "items": {"type": "string"}, "description": "By the debug info, so only of the files that have some"}, "source_files": {"type": ["object", "null"], "description": "How many source files of each. For Rust and Go, parts of the build"}, "likely": {"type": "array", "items": {"type": "string"}, "description": "Guesses, by signs in the file"}}},
+            "debug_info": {"type": "object", "required": ["in_file", "versions", "elsewhere", "separate"], "properties": {"in_file": {"type": ["boolean", "null"]}, "versions": {"type": "array", "items": {"type": "integer"}, "description": "Of DWARF"}, "elsewhere": {"type": "boolean", "description": "Most of it is in other files, which Ghidra doesn't read (split DWARF)"}, "separate": {"type": ["string", "null"], "description": "The debug file that the program names"}, "used": {"type": ["boolean", "null"], "description": "Whether Ghidra took anything from it"}}},
+            "stripped": {"type": ["boolean", "null"]},
+            "named_functions": {"type": ["integer", "null"], "minimum": 0},
+            "compilers": {"type": "array", "items": {"type": "string"}, "description": "Each made a part of it"},
+            "build_id": {"type": ["string", "null"]},
+            "version": {"type": ["string", "null"]}
+          }
+        },
         "analyzed": {"description": "Ghidra's own mark that the program was analyzed.", "type": "boolean"},
         "function_count": {"type": "integer", "minimum": 0},
         "analysis_timed_out": {"type": "boolean"}
@@ -45,6 +63,7 @@
       "type": "object",
       "required": ["reader", "reader_candidate", "build_sha256", "profile_sha256", "ghidra", "java", "python"],
       "properties": {
+        "spt": {"description": "The version of SPT that finished the export, or \"build\" and the start of the build number if its image has none. Null or absent: nobody noted it, as before 2.1.2.", "type": ["string", "null"]},
         "reader": {"type": "string"},
         "reader_candidate": {"type": "string", "minLength": 1},
         "build_sha256": {"$ref": "#/definitions/sha256"},

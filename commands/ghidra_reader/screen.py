@@ -19,17 +19,15 @@ for folder in ("common", "commands"):
 import terminal_ui as ui  # noqa: E402
 from result_screen import SCREEN, Live, band, cut, fact, held, host_path, many, note, out, paint, sign, title, took, width  # noqa: E402
 
-from . import batch, earlier, gaps, local_batch, trust, verbose_export  # noqa: E402
+from . import batch, earlier, facts, gaps, local_batch, trust, verbose_export  # noqa: E402
+from . import steps as table  # noqa: E402
 
 NAMES = {"analyze": "Ghidra Analysis", "run-script": "Ghidra Script", "export-verbose": "Ghidra Export"}
-# The lines of a person for the steps of a heartbeat. "close" and "room" belong to the step before them.
-STEPS = {"connect": "Connect to the server", "take": "Read the project", "unpack": "Unpack the program", "copy": "Copy the program", "import": "Read the file", "again": "Take up the stopped analysis", "analyze": "Analyze the program",
-         "save": "Save the analysis", "script": "Look for missed functions", "open": "Look for missed functions",
-         "duplicate": "Repair unfinished functions", "added": "Repair unfinished functions", "switches": "Repair unfinished functions",
-         "list": "List what it has", "records": "Write the records", "check": "Check the records",
-         "global_access": "Find the uses of globals", "pointer_access": "Find the uses behind pointers",
-         "verdict": "Compare with the program", "sqlite": "Write the SQLite file"}
-EXPORT = ("open", "list", "records", "check", "global_access", "pointer_access", "verdict", "sqlite")
+# The names for a person, by the step of a heartbeat. The others belong to the step before them.
+STEPS = {key: step.screen for key, step in table.STEPS.items() if step.screen}
+EXPORT = ("open", "list", "records", "records:function", "check", "global_access", "pointer_access", "verdict", "sqlite")
+# How many slow functions have a line of their own.
+SLOW = 2
 # What the end of an export says if nothing else is wrong, by the verdict of the check.
 VERDICTS = {"damaged": "EXPORTED, BUT DAMAGED", "unfinished": "EXPORTED, WITH GAPS", "gaps": "EXPORTED, WITH GAPS", "doubts": "EXPORTED, WITH DOUBTS",
             "nothing_found": "EXPORTED", None: "EXPORTED, NOT CHECKED"}
@@ -68,7 +66,8 @@ class GhidraScreen(Live):
         about = f"{self.what}{f', revision {args.revision}' if args.revision else ''}, from the Ghidra Server" if server else self.what
         if self.fills:
             about = f"{self.what}, only what is missing"
-        super().__init__(NAMES[self.task], f"{about}  {sign('dot')}  up to {args.heap_mb or local_batch.default_heap_mb():,} MiB of memory")
+        self.memory = f"up to {args.heap_mb or local_batch.default_heap_mb():,} MiB of memory"
+        super().__init__(NAMES[self.task], about if self.task == "export-verbose" else f"{about}  {sign('dot')}  {self.memory}")
         packed = self.task == "export-verbose" and args.file and batch.is_packed(args.file)
         steps = ["connect", "copy"] if server else ["take", "copy"] if project else ["unpack"] if packed else ["import", *(() if args.no_analysis else ("analyze", "script", "save"))]
         if self.fills:
@@ -83,6 +82,12 @@ class GhidraScreen(Live):
                 steps = [step for step in steps if not step.endswith("_access")]
             if args.no_sqlite:
                 steps.remove("sqlite")
+            if kept:  # Only these are exported again.
+                kinds = [f"{kind}s" for kind, _ in self.gaps]
+            if "all" not in kinds and "functions" not in kinds:
+                steps.remove("records:function")
+            if set(kinds) == {"functions"}:
+                steps.remove("records")
         self.names = dict(STEPS)
         if self.task != "export-verbose" and not args.project_dir:
             # Ghidra's script says this step anyway, but nothing is saved.
@@ -94,10 +99,14 @@ class GhidraScreen(Live):
             steps = [step for step in steps if step not in ("script", "save")] + ["script"]
         if not self.analyzed:
             self.names["open"] = "Open the program"
+        elif self.task == "export-verbose" and (server or project or packed):
+            # Nothing has looked for its missed functions yet.
+            self.names["open"] = table.OPEN_AND_ADD
         self.step, self.functions, self.whole, self.adds = "", None, "", False
+        self.known = False  # whether the versions stand there
         self.pending = False  # whether --retry-slow follows
         self.retries, self.each = 0, ""  # how many items --retry-slow tries, and for how long
-        self.progress.plan = list(dict.fromkeys(self.names[step] for step in steps))
+        self._plan(self.names[step] for step in steps)
         self.had = set(self.progress.plan)
 
     @staticmethod
@@ -105,6 +114,31 @@ class GhidraScreen(Live):
         """What else to know about the run, before its first step."""
         for line in textwrap.wrap(text, width() - 3):
             out(f"  {paint(cut(line, width() - 3), 'dim')}")
+
+    def facts(self, told: dict | None) -> None:
+        """What the program file says about itself, and who exports it. None: it is a saved program, and Ghidra has to open it first."""
+        with self.lock:
+            if self.progress.drawn:
+                # The step at work is drawn again below this.
+                out("\r\x1b[J", end="")
+                self.progress.drawn = False
+            rows = []
+            if told:
+                size = "" if told["size"] is None else table.size(told["size"])
+                rows = [("Program", facts.about(told), size, False), *facts.lines(told)]
+            if not self.known:
+                rows.append(("Filled by" if self.fills else "Exported by", verbose_export.exported_by(), self.memory, False))
+            self.known = True
+            for name, text, more, warns in rows:
+                text = cut(verbose_export.shown_text(text), width() - 16)
+                more = cut(verbose_export.shown_text(more), max(width() - 18 - len(text), 0)) if width() - 18 - len(text) > 12 else ""
+                out(f"  {paint(f'{name:<13}', 'accent')}{paint(text, 'warn') if warns else text}" + (f"  {paint(more, 'dim')}" if more else ""))
+            if not self.step:
+                out()
+
+    def _plan(self, names) -> None:
+        self.progress.plan = list(dict.fromkeys(names))
+        self.progress.column = max(self.progress.column, *(len(name) + 2 for name in self.progress.plan))
 
     def fill(self, what: str) -> None:
         """What a run with --fill-gaps exports."""
@@ -116,10 +150,10 @@ class GhidraScreen(Live):
             self.retries = count
             slow = f"Try {many(count, 'slow item')} again"
             self.each = f"Each gets up to {verbose_export.span(int(seconds))} (--retry-slow)"
-            self.names |= {"open": "Open the saved analysis", "list": slow, "records": slow}
+            self.names |= {"open": STEPS["open"], "list": slow, "records": slow, "records:function": slow}
             last = [step for step in EXPORT[EXPORT.index("check"):] if self.names[step] in self.had]
             self.names |= {step: f"{self.names[step]} again" for step in last}
-            self.progress.plan = [self.names["open"], slow, *(self.names[step] for step in last)]
+            self._plan([self.names["open"], slow, *(self.names[step] for step in last)])
 
     def retry_failed(self) -> None:
         """The rest of these steps does not come."""
@@ -135,6 +169,7 @@ class GhidraScreen(Live):
             return
         with self.lock:
             name = step["name"]
+            row = self._row(step, beat["progress"])
             # Ghidra analyzes and saves what was added too, on the same line.
             self.adds = phase == "analysis" and (self.adds or name in ("duplicate", "added", "switches"))
             if self.adds and self.names["switches"] != self.step:
@@ -142,27 +177,72 @@ class GhidraScreen(Live):
             if name == "analyze" and self.step == self.names["script"]:
                 # Functions that were missed bring new code, which Ghidra analyzes too.
                 self.names["analyze"] = "Analyze what was added"
-            if not self.adds and name in self.names and self.names[name] != self.step:
-                self._begin(self.names[name])
+            if not self.adds and row in self.names and self.names[row] != self.step:
+                if name == "records" and self.step == self.names["list"] and not self.retries:
+                    self.whole = many(sum(beat["progress"]["totals"].values()), "item")
+                self._begin(self.names[row])
             self.functions = step["functions_found"] or self.functions
             self.progress.text = self._text(step)
             if name == "records" and isinstance(beat["progress"], dict):
                 # With --fill-gaps a time limit can end the step early, and the run goes on with what it has.
-                self.whole = "" if self.fills or self.retries else many(sum(beat["progress"]["totals"].values()), "record")
+                totals = beat["progress"]["totals"]
+                self.whole = "" if self.fills or self.retries else many(totals.get("function", 0), "function") if row == "records:function" else \
+                    many(sum(count for kind, count in totals.items() if kind != "function"), "record")
             elif step["total"] and name in ("take", "copy", "check"):
                 self.whole = f"{step['total']:,} {verbose_export.UNITS.get(name, 'records')}"
             # Not a list comprehension with an `if`: in Python 3.13 a stop inside of one would leave the lock taken.
             whole = step.get("analysis") if not self.adds else None
-            self.progress.below = list(filter(None, (self._detail(step, beat["progress"]), *self._whole(whole or NO_WHOLE),
+            self.progress.below = list(filter(None, (self._detail(step), *self._slow(step), self._unused(beat), self._bad(beat["progress"]), *self._whole(whole or NO_WHOLE),
                                                     *self._stop(phase, name, bool(step.get("stopping"))))))
+
+    @staticmethod
+    def _row(step: dict, progress) -> str:
+        """The row of the table for this step."""
+        if step["name"] == "records" and step["detail"] is None and isinstance(progress, dict):
+            # Before the first item nobody says its kind. Functions come last.
+            left = {kind for kind, count in progress["totals"].items() if progress["done"].get(kind, 0) < count}
+            return "records:function" if left == {"function"} else "records"
+        return table.key(step["name"], step["detail"])
+
+    def _slow(self, step: dict) -> list[str]:
+        """The functions that take long, and why the count of the saved ones stands still."""
+        slow = step.get("slow") or []
+        lines = []
+        for item in slow[:SLOW]:
+            lines.append(verbose_export.slow_work(item))
+            if item["tries"] > 1 and (way := table.way(item)) and item["elapsed_ms"] < item["limit_ms"]:
+                lines.append(way[:1].upper() + way[1:])
+        if len(slow) > SLOW:
+            lines.append(f"{len(slow) - SLOW:,} more take long")
+        if slow:
+            limit = verbose_export.clock(slow[0]["limit_ms"] / 1000)
+            lines.append(f"SPT gives up on a function at {limit} (--function-timeout), and goes on")
+        if slow and step["saved"] < step["done"]:
+            lines.append(f"{step['saved']:,} are saved. The rest is saved right after the slow one, to keep the order")
+        return lines
+
+    def _unused(self, beat: dict) -> str:
+        """A warning, once the program is open, if Ghidra took nothing from its debug info."""
+        debug = (beat.get("facts") or {}).get("debug_info") or {}
+        used = beat["progress"].get("debug_info_used") if isinstance(beat["progress"], dict) else None
+        return "Ghidra took nothing from the debug info, so names and types are its guesses" if self.analyzed and debug.get("in_file") and used is False else ""
+
+    @staticmethod
+    def _bad(progress) -> str:
+        """What went wrong so far in this run."""
+        if not isinstance(progress, dict):
+            return ""
+        found = [(progress.get("timed_out_this_run"), "ran out of time"), (progress.get("errors_this_run"), "failed"),
+                 ((progress.get("untrusted_c") or {}).get("unusable"), "without usable C")]
+        return "So far: " + ", ".join(f"{count:,} {what}" for count, what in found if count) if any(count for count, _ in found) else ""
 
     def _begin(self, name: str) -> None:
         plan = self.progress.plan
         # What came between was over before the next look. A run that goes on with --resume starts further down.
         between = plan[:plan.index(name)] if self.step and name in plan else []
-        if self.task == "export-verbose" and self.step == STEPS["open"] and self.analyzed \
+        if self.task == "export-verbose" and self.step == self.names["open"] and self.analyzed \
                 and not verbose_export._functions_added(self.args.output):
-            self.whole, self.progress.wrong = "failed", True
+            self.whole, self.progress.wrong = "failed to look for functions", True
         for self.step in [*between, name]:
             # The last count that was seen is older than the end of the step.
             self.progress.text, self.whole = self.whole, ""
@@ -178,10 +258,12 @@ class GhidraScreen(Live):
             return many(self.functions, "function") if self.functions else ""
         if total is None:
             return self.whole if name in ("close", "records") else ""
+        if name == "records" and step["detail"] == "function":
+            return f"{done:,} of {total:,}"
         what = {**verbose_export.UNITS, "check": "records", "records": verbose_export.NAMES.get(step["detail"], ""), "list": ""}.get(name, "functions")
         return f"{done:,} of {total:,} {what}".rstrip()
 
-    def _detail(self, step: dict, progress) -> str:
+    def _detail(self, step: dict) -> str:
         """What the step is at, for the line below it."""
         name, detail = step["name"], step["detail"]
         if name == "script" and self.task == "run-script" and not self.args.no_analysis:
@@ -189,12 +271,14 @@ class GhidraScreen(Live):
         if name == "analyze" and detail:
             # Ghidra decides on the way which of these follow, so nobody knows how far the whole analysis is.
             share = "" if step["percent"] is None else f", {step['percent']} % of this part"
-            return f"{verbose_export.shown(detail)}{share}" + (f", for {took(step['step_seconds'])}" if step["step_seconds"] >= 60 else "")
+            return f"{table.analysis(verbose_export.shown(detail))}{share}" + (f", for {took(step['step_seconds'])}" if step["step_seconds"] >= 60 else "")
         if name == "sqlite":
             return (detail or "")[:1].upper() + (detail or "")[1:]
-        if name in ("room", "records"):
-            text = step["text"]
-            return text[:1].upper() + text[1:] if name == "room" else text.partition(", ")[2] if isinstance(progress, dict) else ""
+        if name == "room" or name in ("duplicate", "added", "switches"):
+            text = step["text"].partition(": ")[0] if name != "room" else step["text"]
+            return text[:1].upper() + text[1:]
+        if name == "open" and self.analyzed and self.names["open"] == STEPS["open"]:
+            return "SPT also looks once more for functions that the analysis missed"
         return ""
 
     def _whole(self, whole: dict) -> list[str]:
@@ -256,6 +340,11 @@ class GhidraScreen(Live):
             if self.names[step] != self.step:
                 self._begin(self.names[step])
             self.progress.text, self.progress.wrong, self.whole = "failed", True, "failed"
+            if step == "switches" and self.names["open"] in self.progress.plan:
+                # The next step adds these functions instead.
+                self.progress.plan[self.progress.plan.index(self.names["open"])] = table.OPEN_AND_ADD
+                self.had.add(table.OPEN_AND_ADD)
+                self.names["open"] = table.OPEN_AND_ADD
 
     def start(self, place: str = "") -> None:
         # Ghidra's launches have a handler of their own. Between them a stop must give the terminal back too.
@@ -414,6 +503,7 @@ class GhidraScreen(Live):
         total = sum(count["total"] for count in counts.values())
         left, unusable = len(gaps.listed(manifest)), verbose_export.unusable(result)
         notes = verbose_export.repair_notes(manifest)
+        debug, _ = verbose_export.debug_info_note(manifest)
         whole = not (lacks or left or result["analysis_timed_out"] or notes)
         if again:
             # Not again["filled"]: that also counts a function that has everything but its C now, which is still a gap. And C that
@@ -498,7 +588,7 @@ class GhidraScreen(Live):
             why = "because Java had almost no memory left" if memory else "because you stopped it, and exported as it was" if stopped else f"after {verbose_export.span(manifest['identity']['analysis_seconds'])}"
             fact("Note", f"Ghidra's analysis was cut {why}, so functions and types can be missing. "
                          f"For all of it, start a new export{'' if stopped else ' with a higher ' + ('--heap-mb' if memory else '--analysis-timeout')}.")
-        for text in notes:
+        for text in filter(None, [debug, *notes]):
             fact("Note", text)
         if why := verbose_export.why_kept(result):
             fact("Note", why)

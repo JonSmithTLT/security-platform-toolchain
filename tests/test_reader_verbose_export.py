@@ -153,6 +153,8 @@ class FakeScript:
     def __init__(self, items):
         self.items = items
         self.undecompiled = set()
+        # What the real script says of a saved program: the file that it came from, and whether Ghidra used its debug info.
+        self.original, self.debug_info_used = None, None
         self.blank = set()
         # Functions that ran out of time during another try, and what every one that has no usable C says about these tries.
         self.hurried = set()
@@ -271,6 +273,8 @@ class FakeScript:
         if only and cfg["only.fingerprint"] != fingerprint:
             status.write_text("mismatch\n")
             return
+        if self.original is not None and cfg["original"]:
+            Path(cfg["original"]).write_bytes(self.original)
         self.asked = only
         self.exports += 1
         if self.exports == self.stops:
@@ -297,7 +301,7 @@ class FakeScript:
                             "language": "x86:LE:64:default", "compiler": "gcc", "processor": "x86",
                             "image_base": "00400000", "function_count": totals.get("function", 0),
                             "analysis_timed_out": cfg["analysis_timed_out"] == "true",
-                            "tools": {"ghidra": "12.2", "java": "25"}},
+                            "tools": {"ghidra": "12.2", "java": "25"}, **({} if self.debug_info_used is None else {"debug_info_used": self.debug_info_used})},
                 "updated": "2026-01-01T00:00:00Z",
             }
             (out / "checkpoint.json").write_text(json.dumps(data))
@@ -2106,12 +2110,15 @@ def test_a_person_gets_a_line_for_each_phase_and_a_table(env, monkeypatch, capfd
     code, out, lines = watched(monkeypatch, capfd, env)
     assert {e["GHIDRA_HEADLESS_MAXMEM"] for e in env.environments} == {"6000M"}
     assert code == 0 and re.fullmatch(r"It uses [12] of [0-9]+ CPU cores \(--cores\)(, .*)?\.", lines.pop(0))
-    assert lines == [
+    # The stand-in for the program is no ELF file, and SPT says so before Ghidra starts.
+    assert lines[:3] == [f"Program: a kind of file that SPT doesn't know ({len(DATA)} bytes).", "Facts: not known (SPT reads them only from ELF files).",
+                         f"{ve.exported_by()} exports it."]
+    assert lines[3:] == [
         "Part 1 of 3. Ghidra analyzes sample with up to 6000 MiB of memory (--heap-mb). A large program can take hours or "
         "days. Ctrl+C saves what is done, and the same command with --resume goes on with it. There is no time limit.",
         "Part 2 of 3. Exporting. You can stop with Ctrl+C and go on later with the same command and --resume. "
         "There is no time limit.",
-        "Part 3 of 3. Checking every record."]
+        "Part 3 of 3. Checking the saved files for damage."]
     manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
     rows = {line[:line.index("  ")]: line.split()[-3:] for line in out.splitlines()[2:] if "  " in line}
     assert out.startswith("Exported sample. This run took 0:0") and "{" not in out and str(env.tmp / "export") in out
@@ -2127,7 +2134,7 @@ def test_a_terminal_that_can_draw_gets_steps_and_the_result(env, monkeypatch, ca
     shown = re.sub(r"[ ]+", " ", re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", "\n".join(lines)))
     manifest = json.loads((env.tmp / "export/manifest.json").read_bytes())
     assert (code, out) == (0, "") and "GHIDRA EXPORT" in shown and "\x1b[?25h" in "\n".join(lines)
-    assert "\n + Read the file" in shown.replace("✓", "+") and "Check the records" in shown
+    assert "\n + Load the program into Ghidra" in shown.replace("✓", "+") and "Check the saved files for damage" in shown
     for kind, count in manifest["counts"].items():
         name = ve.NAMES[kind]
         assert f"\n {name[:1].upper()}{name[1:]} {count['total']} " in shown
@@ -2167,20 +2174,22 @@ def test_progress_comes_often_at_first_and_shows_no_control_characters(capfd):
         screen.show({"phase": phase, "elapsed_seconds": elapsed, "step": watch._step(phase, progress, step)})
 
     progress = {"kind": "function", "done": {"function": 1234}, "totals": {"function": 5000}, "timed_out_this_run": 2,
-                "errors_this_run": 0, "current": {"id": "function:1", "name": "evil\x1b[31m\n", "elapsed_ms": 45000}}
+                "errors_this_run": 0,
+                "slow": [{"id": "function:1", "name": "evil\x1b[31m\n", "elapsed_ms": 45000, "limit_ms": 120000, "doing": "result", "tries": 1, "try": "first", "bytes": 9}]}
     for elapsed in range(0, 4000):
         show("export" if elapsed else "analysis", elapsed, progress)
     lines = capfd.readouterr().err.splitlines()
-    assert lines[2] == "  0:06  1,234 of 5,000 functions (24%), evil\\u{1b}[31m  takes 0:45 so far, 2 timed out in this run"
+    assert lines[2] == ("  0:06  decompiling the functions: 1,234 of 5,000 done (24%), 2 timed out in this run, "
+                        "evil\\u{1b}[31m  (9 bytes) for 0:45: SPT works on the result. SPT gives up at 2:00")
     assert lines[3].startswith("  0:11 ") and 130 < len(lines) < 145 and "\x1b" not in "".join(lines)
     show("checking", 5000, None, {"step": "check"})
     show("checking", 5005, None, {"step": "check", "done": 10, "total": 2000})
     show("checking", 5400, None, {"step": "global_access", "done": None, "total": None})
     show("checking", 5900, None, {"step": "pointer_access", "done": 30, "total": 90})
     assert capfd.readouterr().err.splitlines() == [
-        "Part 3 of 3. Checking every record.", "  1:23:25  10 of 2,000 records (0%)",
-        "  1:30:00  finding the uses of global fields",
-        "  1:38:20  finding the uses behind global pointers: 30 of 90 functions (33%)"]
+        "Part 3 of 3. Checking the saved files for damage.", "  1:23:25  10 of 2,000 records (0%)",
+        "  1:30:00  working out who uses each global",
+        "  1:38:20  working out who uses the memory that globals point to: 30 of 90 functions (33%)"]
 
 
 def test_every_step_of_ghidra_is_told_in_one_form(tmp_path, monkeypatch, capfd):
@@ -2196,7 +2205,7 @@ def test_every_step_of_ghidra_is_told_in_one_form(tmp_path, monkeypatch, capfd):
             live.write_text(json.dumps(says))
         return watch.beat(phase)["step"]
 
-    assert step("analysis")["text"] == "Ghidra starts and reads the file"
+    assert step("analysis")["text"] == "Ghidra starts and loads the program"
     first = step("analysis", 5, step="analyze", task="Stack\x1b", done=5, total=20, functions=1234)
     assert first == {"part": 1, "parts": 3, "name": "analyze", "detail": "Stack\x1b", "done": 5, "total": 20, "percent": 25,
                      "functions_found": 1234, "step_seconds": 0, "part_seconds": 5, "part_limit_seconds": 3600,
@@ -2209,15 +2218,15 @@ def test_every_step_of_ghidra_is_told_in_one_form(tmp_path, monkeypatch, capfd):
     says = {"step": "analyze", "task": "Call-Fixup Installer", "functions": None, "total": 100}
     assert [step("analysis", later, done=done, **says)["percent"] for later, done in ((1, 99), (29, 99), (1, 99), (9, 100))] == [
         99, 99, None, 100]
-    assert step("analysis", 1, step="save")["text"] == "Ghidra saves the program"
+    assert step("analysis", 1, step="save")["text"] == "Ghidra saves what it has"
     copy = step("copy", 1, step="copy", done=300, total=1200)
     assert (copy["text"], copy["part_limit_seconds"]) == ("copying the program: 300 of 1,200 blocks (25%)", None)
     switches = step("export", 1, step="switches", done=81, total=162)
-    assert switches["text"] == "looking for the cases of switches that the analysis did not follow: 81 of 162 functions (50%)"
+    assert switches["text"] == "asking Ghidra's decompiler about switches that the analysis did not follow: 81 of 162 functions (50%)"
     listing = step("export", 1, step="list", kind="data_type", done=1, total=6)
-    assert (listing["part"], listing["text"]) == (2, "listing what the program has: types")
+    assert (listing["part"], listing["text"]) == (2, "counting what to export: types")
     idle = {"kind": None, "totals": {"function": 5}, "current": None}
-    assert watch._step("export", {**idle, "done": {"function": 0}}, None)["text"] == "writing the records"
+    assert watch._step("export", {**idle, "done": {"function": 0}}, None)["text"] == "saving memory, types, strings and globals"
     assert watch._step("export", {**idle, "done": {"function": 5}}, None)["text"] == "closing the program"
     # Every line on stderr has all of it, in the form of every answer.
     assert ve.Watch(tmp_path).beat("analysis")["progress"] is None
@@ -2368,7 +2377,7 @@ def test_a_stop_while_it_checks_says_how_to_go_on(env, monkeypatch, capfd, numbe
     finalize = ve.finalize
     monkeypatch.setattr(ve, "finalize", lambda *a, **k: signal.raise_signal(number))
     code, out, lines = watched(monkeypatch, capfd, env)
-    assert code == 1 and beat(env.tmp / "export")["phase"] == "stopped" and lines[-1] == "Part 3 of 3. Checking every record."
+    assert code == 1 and beat(env.tmp / "export")["phase"] == "stopped" and lines[-1] == "Part 3 of 3. Checking the saved files for damage."
     assert out == "The export did not finish. STOPPED: stopped by a signal; rerun with --resume to continue\n"
     monkeypatch.setattr(ve, "finalize", finalize)
     code, out, _ = watched(monkeypatch, capfd, env, "--resume")
@@ -2761,6 +2770,40 @@ def test_a_stopped_refill_leaves_the_export_whole_and_goes_on(env):
     assert env.script.asked == {("function", f"function:{n:08x}") for n in (2, 4)}
     ve.run(args(env, "clean"))
     assert records(root)[1] == records(env.tmp / "clean")[1] and not (root / "gaps").exists()
+
+
+@pytest.mark.parametrize("stopped", [None, "_make_parts", "_put_in_place"])
+def test_filling_an_export_of_an_earlier_version_adds_the_facts_and_keeps_who_made_it(env, monkeypatch, stopped):
+    """That version noted neither. The fill reads the file that Ghidra keeps, and a stop after it must not lose what it said."""
+    env.script.debug_info_used = False
+    with_gaps(env)
+    root = env.tmp / "export"
+    for name in ("manifest.json", "checkpoint.json"):
+        data = json.loads((root / name).read_bytes())
+        data["program"].pop("facts", None)
+        data["program"].pop("debug_info_used", None)
+        data.get("tools", {}).pop("spt", None)
+        (root / name).write_bytes(ve.canonical(data) + b"\n")
+    env.script.original = b"\x7fELF"
+    if stopped:
+        with monkeypatch.context() as patch, pytest.raises(ve.ExportError):
+            patch.setattr(gaps, stopped, lambda *_, **__: (_ for _ in ()).throw(ve.ExportError("STOPPED", "")))
+            refill(env)
+        env.script.original = None
+    refill(env)
+    manifest = json.loads((root / "manifest.json").read_bytes())
+    assert manifest["program"]["facts"]["format"] == "ELF" and manifest["program"]["facts"]["debug_info"]["used"] is False
+    assert manifest["tools"]["spt"] is None
+
+
+def test_a_program_whose_file_ghidra_has_not_kept_has_no_facts(tmp_path, monkeypatch):
+    watch = ve.Watch(tmp_path)
+    watch.original = tmp_path / "original"
+    watch.original.touch()
+    shown = []
+    monkeypatch.setattr(ve, "SCREEN", SimpleNamespace(facts=shown.append))
+    watch.know()
+    assert watch.facts is None and shown == [None] and watch.original is None and not (tmp_path / "original").exists()
 
 
 class Killed(BaseException):
@@ -3545,13 +3588,13 @@ def test_blank_functions_are_counted_while_the_export_runs(env):
     ve.run(args(env))
     watch = ve.Watch(env.tmp / "export")
     (env.tmp / "export/.progress.json").write_text(json.dumps({
-        "kind": "function", "done": {"function": 7}, "totals": {"function": 9}, "current": None}))
+        "kind": "function", "done": {"function": 7}, "totals": {"function": 9}, "current": None, "slow": []}))
     with (env.tmp / "export/records/function-00001.jsonl").open("ab") as stream:
         stream.write(b'{"half')
     for _ in range(2):
         beat = watch.beat("export")
         assert beat["progress"]["untrusted_c"] == {"unusable": 2, "partial": 0}
-        assert beat["step"]["text"] == "7 of 9 functions (77%), 2 without usable C"
+        assert beat["step"]["text"] == "decompiling the functions: 7 of 9 done (77%), 2 without usable C"
 
 
 def test_the_result_of_an_export_says_what_the_check_finds(env, capfd):
@@ -4252,14 +4295,25 @@ def test_the_real_writer_of_the_sqlite_file_says_how_far_it_is(env, monkeypatch,
     ve.run(args(env, no_sqlite=True))
     capfd.readouterr()
     monkeypatch.undo()
-    output, answers = env.tmp / "export", []
-    monkeypatch.setattr(ve, "beat_seconds", lambda _: 0.01)
-    real = ve._sqlite_step
-    monkeypatch.setattr(ve, "_sqlite_step", lambda answer: answers.append(real(answer)) or answers[-1])
-    watch = ve.Watch(output, started=time.monotonic())
-    result = ve._write_sqlite(output, args(env), watch, 20)
-    assert result["state"] == "done", result
-    assert answers[0] == {"step": "sqlite"} and any(step.get("detail") for step in answers)
+    output, kept, answers, real = env.tmp / "export", [], [], ve._sqlite_step
+
+    def step(answer):
+        if not kept:
+            kept.append(open(os.dup(answer.fileno()), "rb"))    # noqa: SIM115 # The export closes its own.
+        answers.append(real(answer))
+        return answers[-1]
+
+    monkeypatch.setattr(ve, "_sqlite_step", step)
+    result = ve._write_sqlite(output, args(env), ve.Watch(output, started=time.monotonic()), 20)
+    assert result["state"] == "done" and answers[0] == {"step": "sqlite"}, result
+    # The writer can be done before anyone looks a second time. So look here at all that it wrote, as it stood after each line.
+    with kept[0] as stream, (env.tmp / "said").open("w+b") as so_far:
+        stream.seek(0)
+        for line in stream:
+            so_far.write(line)
+            so_far.flush()
+            answers.append(real(so_far))
+    assert any(step.get("detail") and step["total"] for step in answers)
     with ghidra_sqlite.opened(output / "export.sqlite") as db:
         assert db.execute("SELECT count(*) FROM record").fetchone()[0] == 20
 
