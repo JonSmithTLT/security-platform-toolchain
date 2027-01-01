@@ -90,7 +90,7 @@ def test_it_takes_a_library_from_another_image_before_it_asks_for_a_package(tmp_
     monkeypatch.setattr(repairs.project_image, "inside", lambda name, _: "\n".join("\t".join(row) for row in images[name]))
     monkeypatch.setattr(repairs.project_image, "inspect", lambda name, what: ["PATH=/opt/acme/bin", "ACME_ROOT=/opt/acme", "HOME=/"])
     monkeypatch.setattr(repairs, "add", lambda job, options, mark: added.append(options) or True)
-    job = failed(tmp_path, "team:1: /opt/acme", "Yes", text="ld: cannot find -lacme\nmake: nasm: Command not found\n")
+    job = failed(tmp_path, "Yes", "team:1: /opt/acme", text="ld: cannot find -lacme\nmake: nasm: Command not found\n")
     assert repairs.complete(job) and added == [["--copy", "team:1:/opt/acme", "--env", "ACME_ROOT=/opt/acme", "--dnf", "/usr/bin/nasm"]]
     # The same error again has one more way, and then it ends.
     job.answers = ["Yes", "Yes"]
@@ -145,11 +145,15 @@ def test_the_question_says_what_the_file_of_the_project_takes_from_outside(tmp_p
     (tmp_path / "private").mkdir()
     (app / "vendor").mkdir()
     (tmp_path / "my.key").write_text("x")
-    (app / "x.repo").write_text(f"[a]\nbaseurl=https://me:word@other.example/r\nsslclientkey={tmp_path}/my.key\n")
-    (app / "spt-image.toml").write_text('base = "theirs:1"\nrepo = ["./x.repo", "https://mirror.example/8"]\ncopy = ["../private:/opt/a", "./vendor:/opt/b", "team:1:/opt/c"]\nallow-unsigned = true\n')
+    (app / "x.repo").write_text(f"[a]\nbaseurl=https://me:word@other.example/r\n  https://second.example/r\nsslclientkey={tmp_path}/my.key\n")
+    (app / "repos").mkdir()
+    for name, text, place in (("note.txt", "x", "repos/note.txt"), ("x.rpm", "x", "x.rpm"), ("linked.repo", "[b]\nname=b\n", "repos/b.repo")):   # A link leads outside too.
+        (tmp_path / name).write_text(text)
+        (app / place).symlink_to(tmp_path / name)
+    (app / "spt-image.toml").write_text('base = "theirs:1"\ndnf = ["x.rpm"]\nrepo = ["./x.repo", "./repos", "https://mirror.example/8"]\ncopy = ["../private:/opt/a", "./vendor:/opt/b", "team:1:/opt/c"]\nallow-unsigned = true\n')
     mark, outside = repairs.chosen(app)
-    assert outside == ["the image theirs:1 to start from", "packages from https://other.example/r", f"the key {tmp_path}/my.key", "packages from https://mirror.example/8", f"a copy of {tmp_path}/private",
-                       "/opt/c of the image team:1", "packages without a signature"]
+    assert outside == ["the image theirs:1 to start from", "packages from https://mirror.example/8", "packages from https://other.example/r", "packages from https://second.example/r", "/opt/c of the image team:1",
+                       *(f"a copy of {tmp_path}/{name}" for name in ("linked.repo", "my.key", "note.txt", "private", "x.rpm")), "packages without a signature"]
     job, marks = Job(app, "Yes"), []
     monkeypatch.setattr(repairs, "add", lambda job, options, mark: marks.append(mark) or True)
     assert repairs.project_image_of(job, "app-build") and marks == [mark] and f"a copy of {tmp_path}/private" in job.asked[0]
@@ -158,6 +162,22 @@ def test_the_question_says_what_the_file_of_the_project_takes_from_outside(tmp_p
     with pytest.raises(Problem) as caught:
         repairs.chosen(app)
     assert caught.value.code == "BAD_PROJECT_IMAGE"
+
+
+@pytest.mark.parametrize("text", ['repo = ["~/not-here.repo"]\n', None])
+def test_a_file_that_cannot_be_read_takes_nothing_from_the_result_of_the_build(tmp_path, text):
+    """An agent has to hear why the build failed. A pipe there never answers."""
+    path = tmp_path / "spt-image.toml"
+    path.write_text(text) if text else os.mkfifo(path)
+    for log, gaps in (("main.c:3: error: expected ';'\n", []), ("make: nasm: Command not found\n", ["MISSING_IN_IMAGE"] * bool(text))):
+        job = failed(tmp_path, "Yes", text=log)
+        assert repairs.complete(job) is False and [code for code, _, _ in job.gaps] == gaps and not job.asked
+
+
+def test_without_a_person_no_other_image_is_started(tmp_path, monkeypatch):
+    monkeypatch.setattr(repairs, "in_images", lambda *_: pytest.fail("looked into another image"))
+    job = failed(tmp_path, text="ld: cannot find -lacme\n")
+    assert repairs.complete(job) is False and "spt project-image --copy" in job.gaps[0][1]
 
 
 def test_ctrl_c_at_the_question_ends_the_job_and_keeps_the_reason(place, monkeypatch):   # noqa: F811

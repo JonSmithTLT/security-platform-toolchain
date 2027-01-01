@@ -21,6 +21,7 @@ import shlex
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -119,6 +120,15 @@ def attempt(*command, **options):
         return run(*command, **options)
     except (Problem, OSError):
         return None
+
+
+def opened(path, links=True):
+    """A file to read, which has to be one. A pipe that somebody put there would never answer."""
+    stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | (0 if links else os.O_NOFOLLOW)), "rb")
+    if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        return stream
+    stream.close()
+    raise OSError(errno.EINVAL, "this is no file", str(path))
 
 
 def write(path, text):

@@ -4,6 +4,7 @@ A repair that loses nothing is done without a question. One that changes files o
 program that started the job gets the line to show to its person. A repair counts only if what it was for works afterwards.
 """
 
+import configparser
 import contextlib
 import os
 import pwd
@@ -222,44 +223,28 @@ def chosen(project):
 
 
 def described(project):
-    path, outside = project / project_image.FILE, []
+    path = project / project_image.FILE
     if path.is_symlink():
         raise Problem("BAD_PROJECT_IMAGE", f"{path} is a link, and SPT changes only files of the project. Put the file itself there.")
-    choices = project_image.load(path) or {}
-    here = project.resolve()
-
-    def local(name, what):
-        place = (project / Path(name).expanduser()).resolve()
-        if not place.is_relative_to(here):
-            outside.append(f"{what} {place}")
-        return place
-    if (base := choices.get("base") or "native-rocky8") not in [short for short, _ in project_image.BASES.values()]:
-        outside.append(f"the image {base} to start from")
-    for entry in choices.get("repo", []):
-        if "://" in entry:
-            outside.append(f"packages from {project_image.without_login(entry)}")
-            continue
-        place = local(entry, "the package source in")
-        for one in sorted(place.glob("*.repo")) if place.is_dir() else [place]:
-            lines = project_image.contents(one, "--repo")
-            outside += [f"packages from {project_image.without_login(address)}" for address in re.findall(r"^\s*(?:baseurl|mirrorlist|metalink)\s*=\s*(\S+)", lines.decode("utf-8", "replace"), re.MULTILINE)]
-            outside += [f"the key {key}" for key in sorted(project_image.with_files(lines, one, {})[1]) if not key.is_relative_to(here)]
-    for entry in choices.get("ca", []):
-        local(entry, "the certificate")
-    for entry in choices.get("dnf", []):
-        if "://" in entry:
-            outside.append(f"the package {project_image.without_login(entry)}")
-        elif entry.endswith(".rpm") and entry.startswith((".", "~", "/")):
-            local(entry, "the package")
-    for entry in choices.get("copy", []):
-        source, place, from_image = project_image.split(entry, project)
-        if from_image:
-            outside.append(f"{place} of the image {source}")
-        else:
-            local(source, "a copy of")
+    mark, choices = project_image.mark(path), project_image.load(path) or {}
+    outside = [] if (base := choices.get("base") or "native-rocky8") in [short for short, _ in project_image.BASES.values()] else [f"the image {base} to start from"]
+    outside += [f"packages from {project_image.without_login(entry)}" for entry in choices.get("repo", []) if "://" in entry]
+    outside += [f"the package {project_image.without_login(name)}" for name in choices.get("dnf", []) if "://" in name]
+    # What the build would get, so that nothing else can differ from what is said here. The sources of packages count as soon as there is one.
+    full = {"tag": project_image.default_tag(project), **choices, "dnf": choices.get("dnf") or ["bash"]}
+    copies, read = project_image.check(full, project), set()
+    _, files, secrets = project_image.recipe(full, copies, "base", None, "native", project, read)
+    for name, lines in secrets.items():
+        if re.fullmatch(r"\d+-\d+\.repo", name):
+            parser = configparser.ConfigParser(interpolation=None, strict=False)
+            parser.read_string(lines.decode("utf-8", "replace"))
+            outside += [f"packages from {project_image.without_login(one)}" for part in parser.values() for key in ("baseurl", "mirrorlist", "metalink") for one in re.split(r"[\s,]+", part.get(key, "")) if one]
+    outside += [f"{place} of the image {source}" for source, place, from_image in copies if from_image]
+    real = {os.path.realpath(one) for one in [*read, *(one for one in files.values() if not isinstance(one, bytes))]}
+    outside += [f"a copy of {one}" for one in sorted(real) if not Path(one).is_relative_to(project.resolve())]
     if choices.get("allow-unsigned"):
         outside.append("packages without a signature")
-    return project_image.mark(path), list(dict.fromkeys(outside))
+    return mark, list(dict.fromkeys(outside))
 
 
 def with_these(outside):
@@ -445,15 +430,12 @@ def complete(job):
         return False
     try:
         text = records.end_of(job.log, 400_000)
-        mark, outside = chosen(job.project)
     except OSError:
         return False
     static, ways = re.search(r"(?<!\S)-static(?!\S)", text), {}
     for kind, name in missing(text, job.project):
         done = job.tried.setdefault((kind, name), {})
         ways[kind, name] = [way for way in (["--dnf", spec] for spec in packages(kind, name, static)) if tuple(way) not in done]
-        if not done and kind != "program":
-            ways[kind, name][:0] = from_image(job, kind, name)
     if not ways:
         return False
     for one in [one for one in ways if not ways[one]]:
@@ -463,16 +445,25 @@ def complete(job):
         del ways[one]
     if not ways:
         return False
-    it, first = "it" if len(ways) == 1 else "them", {one: found[0] for one, found in ways.items()}
-    what = ", ".join(words(*one) + (f" ({way[1]})" if way[0] == "--copy" else "") for one, way in list(first.items())[:5]) + (f" and {len(ways) - 5} more" if len(ways) > 5 else "")
-    everything = list(dict.fromkeys(tuple(way) for way in first.values()))
-    line = line_for(job, [word for way in everything for word in way])
+    it, what = "it" if len(ways) == 1 else "them", ", ".join(words(*one) for one in list(ways)[:5]) + (f" and {len(ways) - 5} more" if len(ways) > 5 else "")
 
-    def not_added():
-        job.lacks("MISSING_IN_IMAGE", f"The image of the build lacks {what}. This adds {it}, if your package source has {it}: {line}", at=[name for _, name in ways])
-    again = " The last one did not help." if any(job.tried[one] for one in ways) else ""
+    def firsts():
+        return list(dict.fromkeys(tuple(found[0]) for found in ways.values()))
+
+    def not_added(why=""):
+        job.lacks("MISSING_IN_IMAGE", f"The image of the build lacks {what}. {why}This adds {it}, if your package source has {it}: {line_for(job, [word for way in firsts() for word in way])}\n"
+                                      "To take it from an image that has it: spt project-image --copy IMAGE:/FOLDER", at=[name for _, name in ways])
     try:
-        said = sure(job, f"The image of the build lacks {what}.{again}{with_these(outside)} Add {it} and build again? The earlier image stays.")
+        mark, outside = chosen(job.project)
+    except Problem as problem:
+        not_added(f"SPT can't add {it} now: {problem} ")
+        return False
+    elsewhere = [one for one in ways if one[0] != "program" and not job.tried[one]]
+    try:
+        said = sure(job, f"The image of the build lacks {what}.{' The last one did not help.' if any(job.tried[one] for one in ways) else ''}{with_these(outside)} Add {it} and build again? "
+                         f"{'SPT looks into your other images first, and then asks your package source. ' if elsewhere else ''}The earlier image stays.")
+        for one in elsewhere if said else []:
+            ways[one][:0] = from_image(job, *one)
     except BaseException:
         not_added()
         raise
@@ -485,9 +476,10 @@ def complete(job):
         made = add(job, options, mark)
         mark = project_image.mark(job.project / project_image.FILE)
         return made
+    everything = firsts()
     if len(everything) > 1 and put([word for way in everything for word in way]):
-        for one, way in first.items():
-            job.tried[one][tuple(way)] = True
+        for one, found in ways.items():
+            job.tried[one][tuple(found[0])] = True
         return True
     # One that no source has must not keep the others out, so each goes alone, in all of its ways.
     added = False
@@ -509,4 +501,6 @@ def from_image(job, kind, name):
     if len(found) > 1:
         picked = job.pick(f"{words(kind, name).capitalize()} is in more than one image. Which one?", [f"{other}: {place}" for other, place, _ in found])
         found = [row for row in found if f"{row[0]}: {row[1]}" == picked]
+    for other, place, _ in found:
+        job.say(f"Taking {place} from {other}")
     return [["--copy", f"{other}:{place}", *(part for entry in variables for part in ("--env", entry))] for other, place, variables in found]

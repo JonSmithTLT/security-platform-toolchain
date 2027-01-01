@@ -133,11 +133,14 @@ fi
 def load(path):
     """The choices in the file, or None if there is no file."""
     try:
-        found = tomllib.loads(path.read_text(encoding="utf-8"))
+        with spt_version.opened(path) as stream:
+            found = tomllib.load(stream)
     except FileNotFoundError:
         return None
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise Problem(f"{path}: {exc}") from None
+    except OSError as exc:
+        raise Problem(f"{path} could not be read: {exc.strerror}.") from None
     for key, value in found.items():
         if key not in KEYS:
             raise Problem(f"{path}: there is no {key!r}. The file can have: {', '.join(KEYS)}.")
@@ -150,9 +153,12 @@ def load(path):
 def mark(path):
     """What tells one state of the file from another."""
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        with spt_version.opened(path) as stream:
+            return hashlib.sha256(stream.read()).hexdigest()
     except FileNotFoundError:
         return "none"
+    except OSError as exc:
+        raise Problem(f"{path} could not be read: {exc.strerror}.") from None
 
 
 def text(choices):
@@ -228,7 +234,8 @@ def check(choices, folder):
 
 def contents(path, option):
     try:
-        return path.read_bytes()
+        with spt_version.opened(path) as stream:
+            return stream.read()
     except OSError as exc:
         raise Problem(f"{option} {path} could not be read: {exc.strerror}.") from None
 
@@ -236,11 +243,11 @@ def contents(path, option):
 # What the build gets
 
 def repositories(choices, folder):
-    """(secrets, files) for dnf, both as {name: contents or path}. They are there only while it runs, and never part of the image.
+    """(secrets, files, what was read) for dnf, the first two as {name: contents or path}. They are there only while it runs, and never part of the image.
 
     The .repo files and the keys that they name can hold passwords. As secrets they are not in Docker's build cache either.
     """
-    secrets, files, named = {}, {}, set()
+    secrets, files, named, read = {}, {}, set(), set()
     for number, entry in enumerate(choices.get("repo", [])):
         if "://" in entry:
             address = entry.rstrip("/")
@@ -258,10 +265,11 @@ def repositories(choices, folder):
         for place, one in enumerate(found):
             secrets[f"{number}-{place}.repo"], brought = with_files(contents(one, "--repo"), one, secrets)
             named |= brought
+            read |= {one.resolve(), *brought}
         if path.is_dir():
             files |= {str(one.relative_to(path)): one for one in sorted(path.rglob("*"))
                       if one.is_file() and one.suffix != ".repo" and one.resolve() not in named}
-    return secrets, files
+    return secrets, files, read
 
 
 def with_files(raw, path, secrets):
@@ -307,8 +315,8 @@ def made_here(tag):
     return spt_version.attempt("docker", "image", "inspect", tag) is None or (inspect(tag, "Labels") or {}).get(LABEL) == full(tag)
 
 
-def recipe(choices, copies, base, user, listed, folder):
-    """The Dockerfile, {name: bytes, or a path on this machine} for the build, and {name: bytes} that must not stay anywhere."""
+def recipe(choices, copies, base, user, listed, folder, read=None):
+    """The Dockerfile, {name: bytes, or a path on this machine} for the build, and {name: bytes} that must not stay anywhere. `read` gets the files that the last ones come from."""
     files, secrets, lines, images = {}, {}, [], {}
     for source, _, from_image in copies:
         if from_image:
@@ -329,7 +337,9 @@ def recipe(choices, copies, base, user, listed, folder):
                 name = f"/run/spt/rpms/{path.name}"
             packages.append(name)
         files |= {"install/packages": "".join(f"{name}\n" for name in packages).encode(), "install/install.sh": INSTALL.encode()}
-        secrets, found = repositories(choices, folder)
+        secrets, found, used = repositories(choices, folder)
+        if read is not None:
+            read |= used
         mounts = ["--mount=type=bind,source=install,target=/run/spt", "--mount=type=tmpfs,target=/run/site-dnf"]
         # Docker does not look at a secret to see whether a step has to run again. So the step names what the files say without a login.
         said = hashlib.sha256(b"".join(re.sub(rb"(?m)^\s*(user(name)?|(proxy_)?password|proxy_username)\s*=.*$", b"", without_login(

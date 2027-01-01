@@ -373,7 +373,10 @@ def project_mounts(project, source=None):
     if source != project and (project / ".git").exists() and not (source / ".git").exists():
         # A copy has no history of its own, and a build can ask for it. This is where the real one is mounted.
         (source / ".git").mkdir() if (project / ".git").is_dir() else (source / ".git").touch()
-    return [bind(source, project, write=True), *(bind(project / name, project / name) for name in READ_ONLY if (source / name).exists()), *([bind(shared, shared)] if shared else [])]
+    # SPT's own folder can be in the project, and the records of the runs are in it.
+    home = spt_folder.current()
+    own = [home.relative_to(project)] if home.is_relative_to(project) and home != project else []
+    return [bind(source, project, write=True), *(bind(project / name, project / name) for name in (*READ_ONLY, *own) if (source / name).exists()), *([bind(shared, shared)] if shared else [])]
 
 
 def build(job):
@@ -471,8 +474,10 @@ def in_git(project):
 def forget_copies(project, run):
     """Remove the copies of the project that are left of runs for the fuzzer, such as of one that was killed."""
     for other in records.every(project):
-        if (other.folder / "source").is_dir() and not other.problem and other.id != run.id and records.state(other) not in ("running", "unknown"):
-            removed(other.folder / "source")
+        left = [other.folder / name for name in ("source", "work") if (other.folder / name).is_dir()]
+        if left and not other.problem and other.id != run.id and records.state(other) not in ("running", "unknown"):
+            for folder in left:
+                removed(folder)
 
 
 def removed(folder):

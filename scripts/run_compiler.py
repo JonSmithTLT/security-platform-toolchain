@@ -30,7 +30,8 @@ for word in "$@"; do
     esac
 done
 [[ $files ]] || exec "$plain" "$@"
-{{ printf '%s' "$0"; printf '\\t%s' "$@"; printf '\\n'; }} >> {log}
+printf -v line '\\t%s' "$@"
+printf '%s\\n' "$0$line" >> {log}   # At once, because others write there at the same time.
 unset AFL_PATH
 export AFL_CC={plain_c} AFL_CXX={plain_cxx} AFL_QUIET=1
 exec "$chosen" "$@"{last}
