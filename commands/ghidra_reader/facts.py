@@ -10,18 +10,21 @@ import struct
 import time
 import zlib
 from collections import Counter
+from contextlib import suppress
 
 MACHINES = {2: "SPARC", 3: "x86", 4: "m68k", 8: "MIPS", 20: "PowerPC", 21: "PowerPC64", 22: "s390", 40: "ARM", 42: "SuperH", 43: "SPARC64",
             62: "x86-64", 183: "AArch64", 243: "RISC-V", 258: "LoongArch"}
 KINDS = {1: "object file", 2: "program", 3: "shared library", 4: "core dump"}
-LANGUAGES = {"C": (0x01, 0x02, 0x0c, 0x1d, 0x2c, 0x3e), "C++": (0x04, 0x1a, 0x21, 0x2b, 0x3a, 0x3b), "Rust": (0x1c,), "Go": (0x16,),
-             "assembly": (0x8001, 0x31), "Fortran": (0x07, 0x08, 0x0e, 0x22, 0x23, 0x2d), "Ada": (0x03, 0x0d, 0x2e, 0x2f), "D": (0x13,), "Zig": (0x27,),
+LANGUAGES = {"C": (0x01, 0x02, 0x0c, 0x1d, 0x2c, 0x3e), "C++": (0x04, 0x19, 0x1a, 0x21, 0x2a, 0x2b, 0x3a), "Rust": (0x1c,), "Go": (0x16,),
+             "assembly": (0x8001, 0x31), "Fortran": (0x07, 0x08, 0x0e, 0x22, 0x23, 0x2d, 0x3f), "Ada": (0x03, 0x0d, 0x2e, 0x2f), "D": (0x13,), "Zig": (0x27,),
              "Swift": (0x1e,), "Objective-C": (0x10,), "Objective-C++": (0x11,), "Pascal": (0x09,), "OpenCL": (0x15,), "Haskell": (0x18,), "OCaml": (0x1b,)}
 BY_CODE = {code: name for name, codes in LANGUAGES.items() for code in codes}
 # When to end with what is known by then. A program of a gigabyte can have more debug info than can be read in this time.
 SECONDS = 0.7
-# The most that is unpacked of one packed section, and read of one small table.
-UNPACKED, TABLE = 256 << 20, 64 << 20
+# The most that is unpacked of all packed sections together, and read of one table. The small tables of a program are far smaller.
+UNPACKED, TABLE, SMALL = 128 << 20, 64 << 20, 4 << 20
+# The longest name of a section, and the most compilers that are told.
+NAME, MOST = 256, 20
 WINDOW = 1 << 16
 NOTHING_THERE = 8       # The kind of a section that has no bytes in the file.
 
@@ -32,6 +35,10 @@ class Damaged(Exception):
 
 class Late(Exception):
     """The time is over."""
+
+
+# What a file can cause that is not as it should be. Deep brackets in its text count too.
+FAULTS = (Damaged, ValueError, IndexError, KeyError, OverflowError, MemoryError, RecursionError, struct.error, zlib.error)
 
 
 def nothing(size: int | None) -> dict:
@@ -53,7 +60,9 @@ def read(path) -> dict:
             Reader(stream, told).run()
     except OSError:
         told["damaged"] = "it can't be read"
-    except (Damaged, Late, ValueError, IndexError, KeyError, OverflowError, MemoryError, struct.error):
+    except Late:
+        pass    # The rest is not known. That doesn't make it damaged.
+    except FAULTS:
         told["damaged"] = told["damaged"] or "a header in it is wrong"
     return told
 
@@ -63,23 +72,23 @@ class Section:
 
     def __init__(self, reader, row):
         self.reader, self.start, self.size, self.moved = reader, row["offset"], row["size"], row.get("moved", {})
-        self.base, self.window, self.whole = 0, b"", None
+        self.base, self.window, self.whole, self.cut = 0, b"", None, False
         if row["flags"] & 0x800:
             head = 24 if reader.wide else 12
             if reader.number(reader.at(self.start, 4)) != 1:
                 raise Damaged("packed in a way that can't be read here")
-            unpack, parts, at, made = zlib.decompressobj(), [], self.start + head, 0
-            while at < self.start + self.size and made < UNPACKED and not unpack.eof:
+            unpack, whole, at, ends = zlib.decompressobj(), bytearray(), self.start + head, min(self.start + self.size, reader.size)
+            while at < ends and reader.room > 0 and not unpack.eof:
                 reader.in_time()
-                part = unpack.decompress(reader.at(at, min(1 << 20, self.start + self.size - at)), UNPACKED)
-                at, made = at + (1 << 20), made + len(part)
-                parts.append(part)
-            self.whole = b"".join(parts)
-            self.size = len(self.whole)
+                part = unpack.decompress(reader.at(at, min(1 << 20, ends - at)), reader.room)
+                at += 1 << 20
+                reader.room -= len(part)
+                whole += part
+            self.whole, self.size, self.cut = whole, len(whole), not unpack.eof
 
     def get(self, at: int, count: int) -> bytes:
         if self.whole is not None:
-            return self.whole[at:at + count]
+            return bytes(self.whole[at:at + count])
         if not self.base <= at or at + count > self.base + len(self.window):
             count = max(count, 1024)
             self.base, self.window = at, self.reader.at(self.start + at, max(0, min(count, self.size - at)))
@@ -100,6 +109,7 @@ class Reader:
     def __init__(self, stream, told: dict):
         self.stream, self.told, self.size, self.ends = stream, told, told["size"], time.monotonic() + SECONDS
         self.rows, self.segments, self.order, self.wide = [], [], "<", True
+        self.room = UNPACKED
 
     def at(self, place: int, count: int) -> bytes:
         if place < 0 or place >= self.size or count <= 0:
@@ -138,7 +148,7 @@ class Reader:
             # One that is damaged says nothing about the others.
             try:
                 needed += part() or ()
-            except (Damaged, Late, ValueError, IndexError, KeyError, OverflowError, MemoryError, struct.error, zlib.error):
+            except (Late, *FAULTS):
                 continue
         self.languages(named, needed)
 
@@ -148,6 +158,8 @@ class Reader:
         segments_at, sections_at = struct.unpack_from(order + ("QQ" if wide else "II"), head, 32 if wide else 28)
         segment_size, segments, section_size, sections, names_at = struct.unpack_from(order + "HHHHH", head, 54 if wide else 42)
         need = 0
+        if max(segment_size, section_size) > 1024:
+            raise Damaged("no such header")
         if segments_at and segment_size >= (56 if wide else 32):
             data = self.at(segments_at, segment_size * segments)
             need = segments_at + segment_size * segments
@@ -166,13 +178,16 @@ class Reader:
             if need <= self.size and section_size * sections <= TABLE:
                 data, rows = self.at(sections_at, section_size * sections), []
                 for at in range(0, len(data) - section_size + 1, section_size):
+                    if not at & 0xFFF:
+                        self.in_time()
                     row = struct.unpack_from(form, data, at)
                     rows.append({"name": row[0], "type": row[1], "flags": row[2], "offset": row[4], "size": row[5], "link": row[6], "info": row[7]})
                     if row[1] not in (0, NOTHING_THERE):
                         need = max(need, row[4] + row[5])
                 texts = self.at(rows[names_at]["offset"], min(rows[names_at]["size"], TABLE)) if names_at < len(rows) else b""
                 for row in rows:
-                    row["name"] = texts[row["name"]:].partition(b"\0")[0].decode("latin-1") if row["name"] < len(texts) else ""
+                    row["name"] = texts[row["name"]:row["name"] + NAME].partition(b"\0")[0].decode("latin-1")
+                self.in_time()
                 self.rows = rows if need <= self.size else []
         if need > self.size:
             self.told["damaged"] = f"its end is missing: it has {self.size:,} of at least {need:,} bytes"
@@ -184,7 +199,7 @@ class Reader:
         needed, position, flags, texts = [], [], 0, None
         if dynamic and dynamic["offset"] + dynamic["size"] <= self.size:
             form = self.order + ("QQ" if self.wide else "II")
-            data = self.at(dynamic["offset"], min(dynamic["size"], TABLE))
+            data = self.at(dynamic["offset"], min(dynamic["size"], SMALL))
             for key, value in struct.iter_unpack(form, data[:len(data) // struct.calcsize(form) * struct.calcsize(form)]):
                 if key == 0:
                     break
@@ -235,6 +250,7 @@ class Reader:
             texts = self.at(row["offset"], min(row["size"], WINDOW)).split(b"\0")
             self.compilers(text.decode("utf-8", "replace") for text in texts if text)
         for row in [row for row in self.segments if row["type"] == 4] + [row for row in self.rows if row["type"] == 7]:
+            self.in_time()
             data, at, align = self.at(row["offset"], min(row["size"], WINDOW)), 0, 8 if row.get("align") == 8 else 4
             while at + 12 <= len(data):
                 name_size, size, kind = struct.unpack_from(self.order + "III", data, at)
@@ -243,7 +259,9 @@ class Reader:
                 if (name, kind) == (b"GNU\0", 3) and len(text) == size and size:
                     told["build_id"] = text.hex()
                 if (name, kind) == (b"FDO\0", 0xCAFE1A7E):
-                    package = json.loads(text.rstrip(b"\0"))
+                    package = None
+                    with suppress(ValueError, RecursionError):
+                        package = json.loads(text.rstrip(b"\0"))
                     if isinstance(package, dict) and package.get("version"):
                         told["version"] = f"{package.get('name', '')} {package['version']}".strip()
                 at = -(-(begin + size) // align) * align
@@ -254,7 +272,7 @@ class Reader:
             for name, form in (("GCC", r"GCC: \(.*?\) (\d[\w.]*)"), ("GCC", r"GNU (?!AS)\S+ (\d[\w.]*)"), ("Clang", r"(?:.* )?clang version (\d[\w.]*)"),
                                ("rustc", r"(?:.*\()?rustc version (\d[\w.]*)"), ("Go", r"Go cmd/compile go(\d[\w.]*)")):
                 if found := re.match(form, text):
-                    if (one := f"{name} {found[1]}") not in self.told["compilers"]:
+                    if (one := f"{name} {found[1]}") not in self.told["compilers"] and len(self.told["compilers"]) < MOST:
                         self.told["compilers"].append(one)
                     break
 
@@ -281,8 +299,8 @@ class Reader:
                 # Code that was put together at the end, from source files that have units of their own.
                 if language is not None and "GIMPLE" not in (maker or ""):
                     languages[BY_CODE.get(language, "another language")] += 1
-            whole = True
-        except (Damaged, Late, KeyError, IndexError, struct.error, zlib.error):
+            whole = not parts[".debug_info"].cut
+        except (Late, *FAULTS):
             pass
         finally:
             told["versions"] = sorted(versions)
@@ -299,9 +317,12 @@ class Reader:
         for row in self.rows:
             if row["type"] == 4 and row["info"] < len(self.rows) and self.rows[row["info"]]["name"] == ".debug_info" and row["size"] <= TABLE:
                 self.in_time()
-                data = self.at(row["offset"], row["size"])
-                size = struct.calcsize(form)
-                named[".debug_info"]["moved"] = {at: more for at, _, more in struct.iter_unpack(form, data[:len(data) // size * size])}
+                size, moved = struct.calcsize(form), {}
+                for at in range(0, row["size"] // size * size, size << 14):
+                    self.in_time()
+                    data = self.at(row["offset"] + at, min(size << 14, row["size"] // size * size - at))
+                    moved.update((place, more) for place, _, more in struct.iter_unpack(form, data[:len(data) // size * size]))
+                named[".debug_info"]["moved"] = moved
 
     def languages(self, named: dict, needed: list[str]) -> None:
         """Signs of a language. They are guesses, and only for what the debug info doesn't say."""
@@ -407,6 +428,7 @@ class Units:
             tag, at = self.leb(section, at)
             at, forms = at + 1, []
             while True:
+                self.reader.in_time()
                 name, at = self.leb(section, at)
                 form, at = self.leb(section, at)
                 constant = None

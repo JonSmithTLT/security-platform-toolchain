@@ -985,6 +985,9 @@ public class SptVerboseExport extends HeadlessScript {
                 Throwable cause = failure.getCause();
                 if (cause instanceof TimedOut) {
                     closeDecompiler();
+                    if (stage.soFar != null) {
+                        return stage.soFar;
+                    }
                     timedOut(record, stage);
                 } else if (cause instanceof OutOfMemoryError && !alone) {
                     closeDecompiler();
@@ -1526,6 +1529,10 @@ public class SptVerboseExport extends HeadlessScript {
             check(monitor);
             DecompInterface decompiler = stage.lane.decompiler(
                     f.getBody().getNumAddresses() >= GIANT || large.contains("function:" + f.getEntryPoint()));
+            if (stage.lane.forLarge) {
+                // Its first try can take all of the time and of Java's memory. What its instructions say stays then.
+                keep(stage, r, new Second(null, null, null), new ArrayList<>(), null, LOST);
+            }
             long left = functionMs - (System.currentTimeMillis() - stage.started);
             int seconds = (int) Math.max(1, Math.min(Integer.MAX_VALUE, (left + 999) / 1000));
             DecompileResults result = stage.decompile(stage.lane.forLarge ? "first_large" : "first", decompiler, f, seconds, monitor);
@@ -4820,6 +4827,7 @@ public class SptVerboseExport extends HeadlessScript {
             // A program can have other files added to it. The first one is its own, and it starts at the first byte.
             if (kept.isEmpty() || kept.get(0).getFileOffset() != 0
                     || Files.getFileStore(file.getParent()).getUsableSpace() < 2 * kept.get(0).getSize()) {
+                // An empty file says that nothing is known.
                 Files.createFile(file);
                 return;
             }
@@ -4839,6 +4847,12 @@ public class SptVerboseExport extends HeadlessScript {
         } catch (IOException | RuntimeException error) {
             // Only for people. The export goes on without it.
             printerr("The facts of the original file are not known: " + error);
+            try {
+                Files.deleteIfExists(temporary);
+                Files.createFile(file);
+            } catch (IOException | RuntimeException ignored) {
+                // Nobody learns that there is nothing to wait for.
+            }
         }
     }
 

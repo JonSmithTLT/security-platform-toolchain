@@ -867,7 +867,9 @@ class Watch:
         if self.original is None or not self.original.exists():
             return
         told, self.original = self.original, None
-        self.facts = facts.read(told)
+        # Empty: Ghidra has not kept the file, or there is no room for it.
+        with suppress(OSError):
+            self.facts = facts.read(told) if told.stat().st_size else None
         with suppress(OSError):
             told.unlink()
         if SCREEN is not None:

@@ -148,7 +148,7 @@
           },
           "spt": {
             "type": "string",
-            "description": "The version of SPT that made the export, or \"not recorded\""
+            "description": "The version of SPT that finished the export, or \"not recorded\""
           },
           "analyzed": {
             "type": [

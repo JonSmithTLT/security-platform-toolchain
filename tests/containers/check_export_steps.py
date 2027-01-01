@@ -40,6 +40,8 @@ PLAN = {
     "try_no_types": ({"fail": [GONE, GONE], "slow": 3}, ("decompile", 3, "no_types")),
     "try_unreachable": ({"slow": 2}, ("decompile", 2, "keep_unreachable")),
     "try_giant": ({"slow": 1}, ("decompile", 1, "first_large")),
+    # It ends without a result. The rest of its record must stay.
+    "try_giant_never": ({"slow": 1, "seconds": 999}, ("decompile", 1, "first_large")),
     "try_never": ({"slow": 1, "seconds": 999}, ("decompile", 1, "first")),
     "try_memory": ({}, ("memory", 1, "first")),
 }
@@ -62,12 +64,13 @@ def tries() -> str:
     many += "".join(f"if (T[{n & 63}] & {1 << n // 8}) {{ p{n % 8} = p{(n * 7 + n // 8) % 8}; s += p{n % 8}->v[{n // 8}]; p{n % 8}->v[{n // 8 + 1}] = s; }}\n" for n in range(120))
     text = small(150) + many + "} return s; }\n"
     for name in PLAN:
-        if name not in ("try_memory", "try_switches", "try_unreachable", "try_giant"):
+        if name not in ("try_memory", "try_switches", "try_unreachable", "try_giant", "try_giant_never"):
             text += f"int {name}(int a, int b) {{ int s = {len(name)}; for (int i = 0; i < b; i++) {{ if (a > i) {{ s += T[i & 63]; T[i * 3 & 63] = s; }} else s ^= b; }} return s; }}\n"
     text += "int try_switches(int a, int b) { switch (a) {" + "".join(f"case {n}: small{n}(b, {n}); T[{n}] += b; break;" for n in range(9)) + "} return T[b & 63]; }\n"
     text += "const int off = 0; int try_unreachable(int a, int b) { if (*(volatile const int *)&off) {"
     text += "".join(f"T[{n}] += a * {n + 2}; small{n}(b, a);" for n in range(40)) + "} return 0; }\n"
-    text += "int try_giant(int a, int b) { int s = a;" + "".join(f"T[{n % 64}] = s + {n}; s ^= b + {n * 7919};" for n in range(9000)) + "return s; }\n"
+    for name in ("try_giant", "try_giant_never"):
+        text += f"int {name}(int a, int b) {{ int s = a;" + "".join(f"T[{n % 64}] = s + {n}; s ^= b + {n * 7919};" for n in range(9000)) + "return s; }\n"
     return text + calls([f"small{n}" for n in range(150)] + list(PLAN))
 
 
@@ -210,6 +213,8 @@ def check_tries(run: Run) -> None:
     for path in (run.exported / "records").glob("function-*.jsonl"):
         records |= {record["name"]: record for record in map(json.loads, path.read_text().splitlines())}
     assert {name for name, record in records.items() if record["status"] == "timed_out"} == {"try_never"}
+    giant = records["try_giant_never"]
+    assert (giant["status"], giant["decompiled"]["c"], giant["decompiled"]["limit_seconds"]) == ("complete", None, LIMIT) and giant["callers"], "the giant lost its record"
     assert (LIMIT - LATE) * 1000 <= last["try_never"]["elapsed_ms"] <= (LIMIT + 7) * 1000, last["try_never"]
 
 

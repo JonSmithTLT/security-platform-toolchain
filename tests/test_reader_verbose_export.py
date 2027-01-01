@@ -153,6 +153,8 @@ class FakeScript:
     def __init__(self, items):
         self.items = items
         self.undecompiled = set()
+        # What the real script says of a saved program: the file that it came from, and whether Ghidra used its debug info.
+        self.original, self.debug_info_used = None, None
         self.blank = set()
         # Functions that ran out of time during another try, and what every one that has no usable C says about these tries.
         self.hurried = set()
@@ -271,6 +273,8 @@ class FakeScript:
         if only and cfg["only.fingerprint"] != fingerprint:
             status.write_text("mismatch\n")
             return
+        if self.original is not None and cfg["original"]:
+            Path(cfg["original"]).write_bytes(self.original)
         self.asked = only
         self.exports += 1
         if self.exports == self.stops:
@@ -297,7 +301,7 @@ class FakeScript:
                             "language": "x86:LE:64:default", "compiler": "gcc", "processor": "x86",
                             "image_base": "00400000", "function_count": totals.get("function", 0),
                             "analysis_timed_out": cfg["analysis_timed_out"] == "true",
-                            "tools": {"ghidra": "12.2", "java": "25"}},
+                            "tools": {"ghidra": "12.2", "java": "25"}, **({} if self.debug_info_used is None else {"debug_info_used": self.debug_info_used})},
                 "updated": "2026-01-01T00:00:00Z",
             }
             (out / "checkpoint.json").write_text(json.dumps(data))
@@ -2766,6 +2770,40 @@ def test_a_stopped_refill_leaves_the_export_whole_and_goes_on(env):
     assert env.script.asked == {("function", f"function:{n:08x}") for n in (2, 4)}
     ve.run(args(env, "clean"))
     assert records(root)[1] == records(env.tmp / "clean")[1] and not (root / "gaps").exists()
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_filling_an_export_of_an_earlier_version_adds_the_facts_and_keeps_who_made_it(env, monkeypatch, stopped):
+    """That version noted neither. The fill reads the file that Ghidra keeps, and a stop after it must not lose what it said."""
+    env.script.debug_info_used = False
+    with_gaps(env)
+    root = env.tmp / "export"
+    for name in ("manifest.json", "checkpoint.json"):
+        data = json.loads((root / name).read_bytes())
+        data["program"].pop("facts", None)
+        data["program"].pop("debug_info_used", None)
+        data.get("tools", {}).pop("spt", None)
+        (root / name).write_bytes(ve.canonical(data) + b"\n")
+    env.script.original = b"\x7fELF"
+    if stopped:
+        with monkeypatch.context() as patch, pytest.raises(ve.ExportError):
+            patch.setattr(ve, "_finish", lambda *_, **__: (_ for _ in ()).throw(ve.ExportError("STOPPED", "")))
+            refill(env)
+        env.script.original = None
+    refill(env)
+    manifest = json.loads((root / "manifest.json").read_bytes())
+    assert manifest["program"]["facts"]["format"] == "ELF" and manifest["program"]["facts"]["debug_info"]["used"] is False
+    assert manifest["tools"]["spt"] is None
+
+
+def test_a_program_whose_file_ghidra_has_not_kept_has_no_facts(tmp_path, monkeypatch):
+    watch = ve.Watch(tmp_path)
+    watch.original = tmp_path / "original"
+    watch.original.touch()
+    shown = []
+    monkeypatch.setattr(ve, "SCREEN", SimpleNamespace(facts=shown.append))
+    watch.know()
+    assert watch.facts is None and shown == [None] and watch.original is None and not (tmp_path / "original").exists()
 
 
 class Killed(BaseException):

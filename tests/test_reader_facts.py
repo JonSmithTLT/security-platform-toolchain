@@ -5,7 +5,9 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import time
+import zlib
 
 import pytest
 
@@ -221,8 +223,114 @@ def test_a_gigabyte_takes_less_than_a_second(place):
     big.unlink()
 
 
+def elf(sections, segments=(), kind=2):
+    """An ELF file with these sections, each a name, a type, its flags and its bytes, and with segments of note."""
+    names, out, rows = b"\0", bytearray(64 + 56 * len(segments)), [bytes(64)]
+    for name, what, flags, content in [*sections, (".shstrtab", 3, 0, None)]:
+        at = len(names)
+        names += name.encode() + b"\0"
+        content = names if content is None else content
+        # The content can be a place in the file that another section has already.
+        place, size = content if isinstance(content, tuple) else (len(out), len(content))
+        rows.append(struct.pack("<IIQQQQIIQQ", at, what, flags, 0, place, size, 0, 0, 1, 0))
+        out += b"" if isinstance(content, tuple) else content
+    table = len(out)
+    head = struct.pack("<16sHHIQQQIHHHHHH", b"\x7fELF\2\1\1", kind, 62, 1, 0, 64 if segments else 0, table, 0, 64, 56, len(segments), 64,
+                       len(rows) if len(rows) < 0xFF00 else 0, len(rows) - 1 if len(rows) < 0xFF00 else 0xFFFF)
+    out[:64] = head
+    if len(rows) >= 0xFF00:
+        rows[0] = struct.pack("<IIQQQQIIQQ", 0, 0, 0, 0, 0, len(rows), len(rows) - 1, 0, 0, 0)
+    return bytes(out + b"".join(rows))
+
+
+def note(name, kind, text):
+    return struct.pack("<III", len(name), len(text), kind) + name.ljust(-(-len(name) // 4) * 4, b"\0") + text.ljust(-(-len(text) // 4) * 4, b"\0")
+
+
+def unit(table=0):
+    """A unit of DWARF 4 with entry 1 of that table, in the language C++."""
+    body = struct.pack("<HIB", 4, table, 8) + b"\1" + struct.pack("<H", 4)
+    return struct.pack("<I", len(body)) + body
+
+
+SHAPE = bytes([1, 0x11, 0, 0x13, 0x05, 0, 0, 0])
+
+
+def packed(size, head=b""):
+    """A section that is unpacked to this many bytes."""
+    squeeze = zlib.compressobj(9)
+    out = [struct.pack("<IIQQ", 1, 0, size, 1), squeeze.compress(head)]
+    left = size - len(head)
+    while left > 0:
+        out.append(squeeze.compress(bytes(min(left, 1 << 22))))
+        left -= 1 << 22
+    return b"".join([*out, squeeze.flush()])
+
+
+def hostile():
+    """Files that were made to stop, slow down or fill up whoever reads them."""
+    yield "deep-brackets", lambda: elf([(".note.package", 7, 0, note(b"FDO\0", 0xCAFE1A7E, b"[" * 60_000)), (".note.gnu.build-id", 7, 0, note(b"GNU\0", 3, b"abcd"))])
+    yield "many-sections", lambda: elf([(f".text.a_long_name_of_a_function_{n:06}", 1, 0, b"") for n in range(60_000)])
+    yield "names-without-an-end", lambda: elf([("x" * 4000, 1, 0, b"")] * 3000)
+    yield "same-notes-again", lambda: elf([(".note.a", 7, 0, note(b"GNU\0", 3, b"abcd") * 3000), *[(".note.b", 7, 0, (64, 60_000))] * 20_000])
+    yield "long-shape", lambda: elf([(".debug_info", 1, 0, unit()), (".debug_abbrev", 1, 0, b"\1\x11\0" + b"\x49\x13" * (8 << 20))])
+    yield "packed-bomb", lambda: elf([(name, 1, 0x800, packed(1 << 30, head)) for name, head in ((".debug_info", unit()), (".debug_abbrev", SHAPE), (".debug_str", b""))])
+    yield "many-compilers", lambda: elf([(".comment", 1, 0, b"".join(b"GCC: () %d\0" % n for n in range(6000)))])
+    wide = bytearray(elf([]) + bytes(1 << 20))
+    struct.pack_into("<QQIHHHHHH", wide, 32, 64, 0, 0, 64, 65535, 65535, 64, 0, 0)
+    yield "wide-segments", lambda: bytes(wide)
+
+
+@pytest.mark.parametrize("name, make", list(hostile()), ids=[name for name, _ in hostile()])
+def test_a_hostile_file_costs_little_time_and_memory(tmp_path, name, make):
+    file = tmp_path / "file"
+    file.write_bytes(make())
+    if name == "wide-segments":
+        os.truncate(file, 5 << 30)      # With holes, so it needs no room.
+    run = subprocess.run([sys.executable, "-c", """if True:
+        import json, resource, sys, time
+        from commands.ghidra_reader import facts
+        before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        began = time.monotonic()
+        told = facts.read(sys.argv[1])
+        print(json.dumps([time.monotonic() - began, (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) >> 10, told, facts.lines(told)]))
+        """, str(file)], capture_output=True, text=True, cwd=facts.__file__.partition("/commands/")[0], check=True)
+    seconds, mebibytes, told, _ = json.loads(run.stdout)
+    assert seconds < 1.5 and mebibytes < 400, (seconds, mebibytes)
+    assert told["format"] == "ELF" and len(told["compilers"]) <= 20
+    if name == "deep-brackets":
+        assert (told["damaged"], told["version"], told["build_id"]) == (None, None, "61626364")
+    if name == "many-sections":
+        assert (told["damaged"], told["stripped"]) == (None, True)
+    if name == "packed-bomb":
+        assert told["languages"]["names"] in ([], ["C++"]) and told["languages"]["source_files"] is None
+
+
+def test_an_object_with_a_section_for_each_function_is_read_in_full(place):
+    """As from g++ -ffunction-sections."""
+    (place / "many.c").write_text("".join(f"int a_function_with_a_long_name_{n}(int a) {{ return a + {n}; }}\n" for n in range(4000)))
+    told = facts.read(build(place, "many", "gcc -O1 -g -ffunction-sections -c -o $ many.c"))
+    assert (told["named_functions"], told["languages"]["source_files"]) == (4000, {"C": 1})
+
+
+@pytest.mark.parametrize("code, name", [(0x04, "C++"), (0x1A, "C++"), (0x21, "C++"), (0x2A, "C++"), (0x2B, "C++"), (0x3A, "C++"), (0x0C, "C"), (0x2C, "C"),
+                                        (0x3E, "C"), (0x1C, "Rust"), (0x3B, "another language"), (0x26, "another language")])
+def test_the_codes_of_the_languages(tmp_path, code, name):
+    """From the list of the DWARF committee. 3b is Odin and 26 is Kotlin."""
+    one = bytearray(unit())
+    one[-2:] = struct.pack("<H", code)
+    told = change(tmp_path, "one", elf([(".debug_info", 1, 0, bytes(one)), (".debug_abbrev", 1, 0, SHAPE)]))
+    assert told["languages"]["source_files"] == {name: 1}
+
+
 def test_too_much_debug_info_ends_in_time_and_says_that_it_is_not_all(place, monkeypatch):
     file = build(place, *FILES[1][:2])
-    monkeypatch.setattr(facts, "SECONDS", 0)
+    read = facts.Reader.debug_info
+
+    def late(reader, named, kind):
+        reader.ends = 0
+        read(reader, named, kind)
+
+    monkeypatch.setattr(facts.Reader, "debug_info", late)
     told = facts.read(file)
     assert told["debug_info"]["in_file"] is True and told["languages"]["source_files"] is None

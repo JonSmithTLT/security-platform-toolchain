@@ -357,7 +357,7 @@ def _fill(args, output: Path, watch, only: set | None = None) -> dict:
         large = {item["id"] for item in manifest["decompile_errors"]}
         _export(args, output, place, manifest, data, todo, sorted(large & {item for _, item in todo}), run, watch)
         runs.append(place)
-    _make_parts(output, folder, runs, data, set(items), run if only is None else {**run, "gaps": {"retry": True}})
+    _make_parts(output, folder, runs, data, set(items), run if only is None else {**run, "gaps": {"retry": True}}, watch.facts)
     return _put_in_place(args, output, watch)
 
 
@@ -555,9 +555,10 @@ def _rank(record: dict, limit: float = 0) -> tuple[int, float]:
     return (2, math.inf) if _poor(ve.untrusted(record)) else (WHOLE, 0)
 
 
-def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items: set, run: dict) -> None:
+def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items: set, run: dict, facts: dict | None) -> None:
     """Write each part that changes, with the new records in it, and then the checkpoint that names them all."""
     new = _new_records(runs, items)
+    made = ve.load_checkpoint(runs[-1])["program"] or {} if runs else {}
     left, filled, parts = set(items), 0, []
     fresh = folder / "new"
     (fresh / "records").mkdir(parents=True, mode=0o700)
@@ -607,7 +608,9 @@ def _make_parts(output: Path, folder: Path, runs: list[Path], data: dict, items:
                            "out_of_memory": ended.count("memory"),
                            "limit_seconds": max([run["options"]["function_seconds"], *(one.limit for one in new.values() if one.limit < math.inf)])}}
     ve._replace(folder / READY, ve.canonical({
-        **data, "parts": parts, "runs": [*data["runs"], run], "sequence": data["sequence"] + 1, "updated": ve.now_text()}) + b"\n")
+        # What is known only since the program was opened again, if an earlier version made the export.
+        **data, "program": {**data["program"], **{key: made[key] for key in ("debug_info_used",) if key in made}}, "facts": facts,
+        "parts": parts, "runs": [*data["runs"], run], "sequence": data["sequence"] + 1, "updated": ve.now_text()}) + b"\n")
 
 
 def _check_ready(output: Path, folder: Path) -> None:
@@ -653,7 +656,7 @@ def _put_in_place(args, output: Path, watch) -> dict:
             os.replace(folder / "new" / part["path"], output / part["path"])
     ve._replace(output / "checkpoint.json", ve.canonical(ready) + b"\n")
     program = {"name": old["program"]["file_name"], "size": old["program"]["size"], "sha256": old["program"]["sha256"],
-               "source": old.get("source"), "project": old.get("project"), "facts": old["program"].get("facts") or watch.facts,
+               "source": old.get("source"), "project": old.get("project"), "facts": old["program"].get("facts") or ready.get("facts"),
                # Who made the export. The entry of this run says who filled it. Before 2.1.2 nobody noted it.
                "spt": old["tools"].get("spt")}
     result = ve._finish(output, args, expected=old["identity"], options=ready["runs"][-1]["options"], program=program, watch=watch,

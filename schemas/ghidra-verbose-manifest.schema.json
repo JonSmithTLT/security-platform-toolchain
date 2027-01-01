@@ -63,7 +63,7 @@
       "type": "object",
       "required": ["reader", "reader_candidate", "build_sha256", "profile_sha256", "ghidra", "java", "python"],
       "properties": {
-        "spt": {"description": "The version of SPT that made the export, or \"build\" and the start of the build number if its image has none. Null or absent: nobody noted it, as before 2.1.2.", "type": ["string", "null"]},
+        "spt": {"description": "The version of SPT that finished the export, or \"build\" and the start of the build number if its image has none. Null or absent: nobody noted it, as before 2.1.2.", "type": ["string", "null"]},
         "reader": {"type": "string"},
         "reader_candidate": {"type": "string", "minLength": 1},
         "build_sha256": {"$ref": "#/definitions/sha256"},
