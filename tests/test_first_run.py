@@ -1,5 +1,6 @@
 """The guided setup, `spt init`, with a Docker that only pretends."""
 
+import argparse
 import importlib.util
 import json
 import os
@@ -428,7 +429,7 @@ def test_every_example_can_run_in_another_folder():
 def test_a_mistyped_folder_is_asked_for_again(machine, answers, tmp_path, capfd):
     (tmp_path / "home/code/app/.git").mkdir(parents=True)
     answers += [str(tmp_path / "gone"), str(tmp_path / "home/code/app"), "", ""]
-    servers = first_run.choose_servers(first_run.argparse.Namespace(jobs=None, projects=None), ["search"])
+    servers = first_run.choose_servers(argparse.Namespace(jobs=None, projects=None), ["search"])
     assert servers["projects"] == tmp_path / "home/code"
     shown = capfd.readouterr().out
     assert "There is no folder" in shown and "is a checkout" in shown
@@ -441,7 +442,7 @@ def test_the_setup_asks_for_the_command_of_a_wrapper_and_passes_it_on(machine, a
         (tmp_path / "tools" / name).write_text("#!/bin/sh\n")
         (tmp_path / "tools" / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path / 'tools'}:/usr/bin:/bin")
-    options = first_run.argparse.Namespace(jobs=None, projects=None, claude=None, codex=None)
+    options = argparse.Namespace(jobs=None, projects=None, claude=None, codex=None)
     answers += ["", "y", "team-cloud", "team-claude", ""]
     servers = first_run.choose_servers(options, ["search"])
     shown = capfd.readouterr().out
@@ -452,7 +453,7 @@ def test_the_setup_asks_for_the_command_of_a_wrapper_and_passes_it_on(machine, a
     first_run.start_servers(servers)
     assert commands[0][-2:] == ("--claude", "team-claude")
     # Without questions, only the options count, and a wrong one is said before the review.
-    options = first_run.argparse.Namespace(jobs=["search"], projects=str(tmp_path / "home/code"), claude=None, codex=None)
+    options = argparse.Namespace(jobs=["search"], projects=str(tmp_path / "home/code"), claude=None, codex=None)
     assert first_run.choose_servers(options, ["search"])["clients"] == {}
     options.codex = "gone"
     with pytest.raises(first_run.Problem, match="no command gone"):
@@ -819,7 +820,7 @@ def test_a_later_setup_of_the_servers_keeps_the_ports_and_the_ghidra_server(mach
     (machine / "mine").mkdir()
     (machine / "mine/reader:1").write_text("here")
     (tmp_path / "code/app/.git").mkdir(parents=True)
-    again = first_run.argparse.Namespace(jobs=["search"], projects=str(tmp_path / "code"))
+    again = argparse.Namespace(jobs=["search"], projects=str(tmp_path / "code"))
     stored = []
     monkeypatch.setattr(first_run.server_setup().ghidra_login, "stored", lambda volume: bool(stored))
     # An older setup kept the login in a folder. Once it was taken over, or is gone, the stored one counts.
@@ -840,7 +841,7 @@ def test_a_later_setup_of_the_servers_keeps_the_ports_and_the_ghidra_server(mach
     assert " --ghidra --ghidra-image mine/reader:1" in " ".join(seen[1])
     settings = first_run.SERVERS / ".env"
     settings.write_text(settings.read_text().replace(f"SPT_GHIDRA_SETTINGS='{tmp_path}'", "SPT_GHIDRA_LOGIN='spt-ghidra-1'"))
-    assert first_run.choose_servers(first_run.argparse.Namespace(jobs=["search"], projects=str(tmp_path / "code")),
+    assert first_run.choose_servers(argparse.Namespace(jobs=["search"], projects=str(tmp_path / "code")),
                                     ["search"])["ghidra"] is True
 
 

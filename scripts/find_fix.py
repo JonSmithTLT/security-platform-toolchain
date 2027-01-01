@@ -1266,7 +1266,7 @@ def arguments(argv=None):
     parser.add_argument("--control", type=Path, metavar="FILE", help="an input that your program reads without an error (default: an empty file). It shows that the program runs")
     parser.add_argument("--target-arg", action="append", default=[], help="an argument of your program, as for qa-native. Can be repeated")
     parser.add_argument("--timeout", default="15", metavar="TIME", help="time for one input, such as 30 or 2m (default: 15 seconds)")
-    parser.add_argument("--max-allocation-mb", type=int, help="the limit for one memory request (default: that of qa-native, 512)")
+    parser.add_argument("--max-allocation-mb", type=int, help="the limit for one memory request (default: that of qa-native, 1024 MB)")
     parser.add_argument("--qa-image", default=QA_IMAGE, help="the image that replays (default: %(default)s)")
     parser.add_argument("--json", action="store_true", help="print the answer as JSON, and the progress on standard error")
     return parser.parse_args(argv)
