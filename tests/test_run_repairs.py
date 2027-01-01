@@ -189,7 +189,8 @@ def test_ctrl_c_at_the_question_ends_the_job_and_keeps_the_reason(place, monkeyp
     monkeypatch.setattr(run, "pick", stop)
     said = []
     job, code = jobs.start("build", place.app, {"compiler": "gcc", "command": None}, say=said.append, pick=stop, quiet=True)
-    assert code == 130 and [gap["code"] for gap in job.gaps] == ["MISSING_IN_IMAGE"]
+    # It failed once in a full check, and not in 124 tries after that. So it says what the job did.
+    assert code == 130 and [gap["code"] for gap in job.gaps] == ["MISSING_IN_IMAGE"], (said, job.run and job.run.data)
 
 
 def test_a_package_gets_a_second_way_and_then_the_person_hears_it(tmp_path, monkeypatch):
