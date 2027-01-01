@@ -6,6 +6,7 @@ docs/tasks/runs.md is the guide.
 """
 
 import argparse
+import errno
 import contextlib
 import json
 import os
@@ -18,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "common")]
 import run_jobs as jobs  # noqa: E402
 import run_record as records  # noqa: E402
+import run_repairs as repairs  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 from run_record import Problem  # noqa: E402
 
@@ -370,6 +372,8 @@ def answered(as_json, schema, work):
     except (Problem, OSError) as problem:
         code, details = (problem.code, problem.details) if isinstance(problem, Problem) else ("NOT_POSSIBLE", {})
         text = str(problem)
+        if getattr(problem, "errno", None) in (errno.ENOSPC, errno.EDQUOT):
+            code, text = "NO_SPACE", f"The drive of {records.results()} is full, or your share of it. Make some room there, and start this again. Earlier results are still there."
         if as_json:
             print(json.dumps(answer.failed(schema, code, text, data=getattr(problem, "data", None), gaps=getattr(problem, "gaps", ()), **details)))
         else:
@@ -501,6 +505,11 @@ def main(argv=None):
         # A file name on Linux can have bytes that are no text.
         getattr(stream, "reconfigure", lambda **_: None)(errors="backslashreplace")
     name, rest = (argv[0], argv[1:]) if argv else ("--help", [])
+    try:
+        repairs.leave_root()
+    except Problem as problem:
+        print(json.dumps(answer.failed(None, problem.code, str(problem)))) if "--json" in rest else print(problem, file=sys.stderr)
+        return 2
     if name in ("-h", "--help", "help"):
         print(HELP, end="")
         return 0

@@ -101,6 +101,7 @@ on:
       - scripts/run.py
       - scripts/run_jobs.py
       - scripts/run_record.py
+      - scripts/run_repairs.py
       - scripts/spt_version.py
       - scripts/testing_pack.py
       - mcp-servers/spt_folder.py

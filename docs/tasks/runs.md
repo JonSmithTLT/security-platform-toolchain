@@ -43,6 +43,24 @@ One build or web test works in a project at a time. A second one says so and end
 
 The jobs have no network, no added rights, and cannot change `.git` or the settings of Claude Code and Codex in your project.
 
+## What SPT does by itself
+
+Some things stop a job although SPT can remove them. It does that before the job starts, or right after the step that failed:
+
+| What is wrong | What happens |
+|---|---|
+| The build lacks a program, a header or a library | In a terminal SPT asks, adds it to an image of the project's own, and builds again. It looks first in the other images on this machine for a library that is no package, and then asks your package source. The earlier image stays, as `NAME-build:before-...`. A program gets the gap `MISSING_IN_IMAGE` with the line that adds it |
+| An image of SPT is not here | It is loaded from the pack of your setup. Without a pack SPT asks whether to build it, which needs internet |
+| The image of the project is not here | SPT asks, and makes it from `spt-image.toml` |
+| Files of root are in the project or in SPT's folder | SPT asks, and gives them to you |
+| The data of known vulnerabilities is not prepared | SPT prepares it. If it is still packed, SPT asks first, because it can set off antivirus programs |
+| Ghidra runs out of memory | The export goes on with up to three quarters of the machine's memory. A `heap-mb` of your own in `spt.toml` stays |
+| You typed `sudo` | SPT goes on as you, so that the results are yours |
+| Docker does not run or can't open a folder, or a folder is not yours | SPT says the line that you or your administrator can run |
+
+Packages come from Rocky's servers. For a mirror of your company, give it once: `spt project-image --repo ADDRESS --dnf PACKAGE`.
+[Your own image](project-image.md) has the other choices.
+
 ## Do it again
 
 The same command never removes the result of the run before:

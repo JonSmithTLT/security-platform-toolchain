@@ -91,6 +91,7 @@ on:
       - scripts/run.py
       - scripts/run_jobs.py
       - scripts/run_record.py
+      - scripts/run_repairs.py
       - scripts/spt_version.py
       - scripts/testing_pack.py
       - mcp-servers/spt_folder.py
@@ -152,7 +153,7 @@ jobs:
           for name in native-rocky8 qa-native; do
             docker tag "spt-ci/spt-$name:latest" "registry.internal/security-platform/spt-$name:latest"
           done
-          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py build fuzz menu
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py build fuzz menu repairs
       - name: Find the known fix in a small project with a history
         shell: bash
         run: |

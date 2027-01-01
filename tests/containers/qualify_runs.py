@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Do each job of `spt run` in the real images, as an ordinary user, and compare the answers with known right ones.
 
-    qualify_runs.py build fuzz scan export web
+    qualify_runs.py menu repairs build fuzz scan export web
 
-Each part needs its images under the names that SPT gives them. All projects here are made up, with planted bugs.
+Each part needs its images under the names that SPT gives them, and `repairs` needs internet. All projects here are made up, with planted bugs.
 """
 
 import hashlib
@@ -326,7 +326,63 @@ def web(place):
     need((then, after) == ("running", "killed"), f"a killed web run is {then}, then {after}")
 
 
-PARTS = {"menu": menu, "build": build, "fuzz": fuzz, "scan": scan, "export": export, "web": web}
+NEEDS = """#include <acme.h>
+#include <zlib.h>
+int main(void) { return acme_level() == 7 && zlibVersion()[0] == '1' ? 0 : 1; }
+"""
+ACME = """FROM {image}
+USER 0:0
+RUN mkdir -p /opt/acme/lib /opt/acme/include && echo 'int acme_level(void);' > /opt/acme/include/acme.h && echo 'int acme_level(void) {{ return 7; }}' > /tmp/a.c && gcc -c -o /tmp/a.o /tmp/a.c && ar rc /opt/acme/lib/libacme.a /tmp/a.o
+"""
+
+
+def repairs(place):
+    """What stops a build is removed with one key each: files of root, a program, a header, and a library that only another image has. This installs packages, so it needs internet."""
+    native, mark = "registry.internal/security-platform/spt-native-rocky8:latest", f"t{os.getpid()}"
+    team, own = f"{mark}-team:1", f"{mark}-build"
+    app = place.project(mark, **{"main.c": NEEDS, "Makefile": "main: main.c\n\tnasm -v\n\t$(CC) -I/opt/acme/include -o main main.c /opt/acme/lib/libacme.a -lz\ntest: main\n\t./main\n"})
+    if ca := os.environ.get("SPT_TEST_CA"):   # A machine whose network has a certificate of its own.
+        (app / "spt-image.toml").write_text(f"ca = [{json.dumps(ca)}]\n")
+    as_root = ["docker", "run", "--rm", "--network", "none", "--user", "0:0", "-v", f"{place.work}:/w", "--entrypoint", "bash", native, "-c"]
+    subprocess.run(["docker", "build", "-q", "-t", team, "-"], input=ACME.format(image=native), text=True, check=True, capture_output=True)
+    subprocess.run([*as_root, f"mkdir -p /w/home/spt-data/results && mkdir /w/{mark}/old && touch /w/{mark}/old/a.o"], check=True)
+    os.environ.update(place.env)
+    try:
+        if not ca:   # Without a person, the answer says what is missing and how to get it.
+            refused = place.spt(app, "build", code=2)["error"]
+            need(refused["code"] == "RESULTS_CLOSED" and "sudo chown" in refused["message"], f"a folder of root: {refused}")
+        terminal = Terminal("python3.12", "-I", "-B", str(ROOT / "scripts/spt"), "run", "build", folder=app, size=(50, 200))
+        try:
+            if ca:
+                terminal.until("Make it now from spt-image.toml?")
+                terminal.press("y\r")
+            for question in ("belong", "lacks the program nasm", "lacks /opt/acme/lib/libacme.a", "lacks the header zlib.h"):
+                terminal.until(question, seconds=300)
+                terminal.until("[y/N]")
+                terminal.press("y\r")
+                if question == "belong":   # Once for the project, and once for the results.
+                    terminal.until("belong", seconds=60)
+                    terminal.until("[y/N]")
+                    terminal.press("y\r")
+            terminal.until("build 4", seconds=300)
+            terminal.until("finished", seconds=60)
+        finally:
+            terminal.close()
+        runs = place.spt(app, "list")["data"]["runs"]
+        need([run["state"] for run in runs] == ["failed"] * 3 + ["finished"], f"the builds: {[(run['name'], run['state']) for run in runs]}")
+        need((app / "old/a.o").owner() == app.owner(), "the files still belong to root")
+        names = subprocess.run(["docker", "image", "ls", "--format", "{{.Tag}}", own], capture_output=True, text=True, check=True).stdout.split()
+        need("latest" in names and len([name for name in names if name.startswith("before-")]) == (3 if ca else 2), f"the earlier images are not there: {names}")
+        (app / "main.c").write_text("#include <pcap.h>\n" + NEEDS)
+        gap = next(gap for gap in place.spt(app, "build", code=1)["gaps"] if gap["code"] == "MISSING_IN_IMAGE")
+        need(gap["at"] == ["pcap.h"] and "project-image --dnf /usr/include/pcap.h" in gap["message"], f"without a person: {gap}")
+    finally:
+        subprocess.run([*as_root, f"chown -R {os.getuid()}:{os.getgid()} /w"], check=True)
+        names = subprocess.run(["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", "--filter", f"reference={mark}-*"], capture_output=True, text=True).stdout.split()
+        subprocess.run(["docker", "rmi", "-f", *names], capture_output=True)
+
+
+PARTS = {"menu": menu, "repairs": repairs, "build": build, "fuzz": fuzz, "scan": scan, "export": export, "web": web}
 
 
 def main():

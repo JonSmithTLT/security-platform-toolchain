@@ -24,10 +24,12 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "mcp-servers")]
 import browser_tests  # noqa: E402
 import project_image  # noqa: E402
 import run_record as records  # noqa: E402
+import run_repairs as repairs  # noqa: E402
 import spt_folder  # noqa: E402
 import spt_version  # noqa: E402
 import testing_pack  # noqa: E402
 from run_record import Problem  # noqa: E402
+from run_repairs import bind, enforcing  # noqa: E402
 
 from commands import answer, fuzz_package, spt_settings  # noqa: E402
 
@@ -53,8 +55,8 @@ def image(purpose, name):
     done = subprocess.run(["docker", "image", "inspect", "--format", "{{json .}}", name], capture_output=True, text=True)
     if done.returncode:
         if "No such image" not in done.stderr:
-            raise Problem("NO_DOCKER", f"Docker does not answer: {done.stderr.strip()[-300:] or 'no reason given'}")
-        raise Problem("NO_IMAGE", f"The image {name} is not here. In the folder of your SPT pack, this loads it: bash spt-pack.sh load {name.rpartition('/spt-')[2].partition(':')[0]}")
+            raise Problem("NO_DOCKER", repairs.first_run.docker_problem() or f"Docker does not answer: {done.stderr.strip()[-300:] or 'no reason given'}")
+        raise Problem("NO_IMAGE", f"The image {name} is not here. In the folder of your SPT pack, this loads it: bash spt-pack.sh load {name.rpartition('/spt-')[2].partition(':')[0]}", image=name)
     about = json.loads(done.stdout)
     labels = about["Config"].get("Labels") or {}
     return {"for": purpose, "name": name, "id": about["Id"], "version": labels.get("org.opencontainers.image.version"), "commit": labels.get("org.opencontainers.image.revision")}
@@ -78,24 +80,12 @@ def build_image(project):
     except Problem as problem:
         if problem.code != "NO_IMAGE":
             raise
-        raise Problem("NO_PROJECT_IMAGE", f"The project has an image of its own, {name}, and it is not here. `spt project-image` in {project} makes it.") from None
+        raise Problem("NO_PROJECT_IMAGE", f"The project has an image of its own, {name}, and it is not here. `spt project-image` in {project} makes it.", image=name) from None
     if "native_ci.py" not in str(project_image.inspect(found["id"], "Entrypoint")):
         return image("build", own("native-rocky8"))   # It is for another job, such as fuzzing a network program.
     if not project_image.made_here(name):
         raise Problem("OTHER_PROJECT_IMAGE", f"{name} was not made by `spt project-image`, so SPT does not take it for a build.")
     return found
-
-
-def enforcing():
-    with contextlib.suppress(OSError):
-        return Path("/sys/fs/selinux/enforce").read_text(encoding="ascii").strip() == "1"
-    return False
-
-
-def bind(source, target, write=False):
-    """A mount of a folder or file, whose name can have a colon or a comma."""
-    source, target = (str(one).replace('"', '""') for one in (source, target))
-    return ["--mount", f'type=bind,"source={source}","target={target}"{"" if write else ",readonly"}']
 
 
 def copied(source, target):
@@ -129,6 +119,8 @@ class Job:
         self.kind, self.project, self.options, self.say, self.quiet = kind, Path(project), dict(options), say, quiet
         self.again, self.same_images = again, same_images
         self.run, self.secrets, self.gaps, self.count, self.locks = None, [], [], 0, []
+        self.looked = {}   # What other images have.
+        self.of, self.log, self.tried = None, None, []   # The image that was looked up last, what the last step printed, and what was missing and was looked for.
 
     def lacks(self, code, message, **more):
         self.gaps.append(answer.gap(code, message, **more))
@@ -136,19 +128,34 @@ class Job:
 
     def image(self, purpose, find):
         """The image for a purpose. To do a run again is to take the same one."""
-        if self.again and self.same_images:
-            for row in self.again.data["images"]:
-                if row["for"] == purpose:
-                    try:
-                        return {**image(purpose, row["id"]), "name": row["name"]}
-                    except Problem as problem:
-                        if problem.code != "NO_IMAGE":
-                            raise
-                        raise Problem("IMAGE_GONE", f"The image of {self.again.name} is not here any more: {row['name']} {row['id'][7:19]}. With --new-image it takes the one of today.") from None
-        return find()
+        self.of = self.earlier(purpose) or self.found(find)
+        return self.of
+
+    def earlier(self, purpose):
+        for row in self.again.data["images"] if self.again and self.same_images else []:
+            if row["for"] == purpose:
+                try:
+                    return {**image(purpose, row["id"]), "name": row["name"]}
+                except Problem as problem:
+                    if problem.code != "NO_IMAGE":
+                        raise
+                    raise Problem("IMAGE_GONE", f"The image of {self.again.name} is not here any more: {row['name']} {row['id'][7:19]}. With --new-image it takes the one of today.") from None
+        return None
+
+    def found(self, find, again=True):
+        """An image, which SPT brings if it is not here and a person agrees."""
+        try:
+            return find()
+        except Problem as problem:
+            name = problem.details.pop("image", None)   # Only for this.
+            brings = {"NO_IMAGE": repairs.image, "NO_PROJECT_IMAGE": repairs.project_image_of}.get(problem.code)
+            if not (again and brings and brings(self, name)):
+                raise
+        return self.found(find, again=False)
 
     def only(self, what, others, text):
         """Wait for nobody: say so if another run works on the same thing. `others` are the runs that could."""
+        repairs.results(self, self.of)   # The lock is there.
         lock = records.alone(what)
         self.locks.append(lock)
         if not lock.__enter__():
@@ -162,6 +169,7 @@ class Job:
         shown = dict(self.options)
         if shown.get("command"):
             shown["command"], self.secrets = records.without_secrets(shown["command"])
+        repairs.results(self, images[0])
         self.run = records.begin(self.kind, self.project, options=shown, images=images, on=on, same_as=self.again, **facts)
         self.say(f"{self.run.name.capitalize()} in {self.run.folder}")
         if self.again and "source" not in facts:
@@ -199,6 +207,7 @@ class Job:
         self.say(name)
         logs = self.run.folder / "logs"
         logs.mkdir(exist_ok=True)
+        self.log = logs / f"{self.count}-{label}.log"
         said = []
         with caught():
             # A dashboard needs the terminal. Everything else gets a group of its own, so that Ctrl+C reaches only this program, which then ends the container.
@@ -207,7 +216,7 @@ class Job:
             reader = None
             try:
                 if not tty:
-                    reader = threading.Thread(target=self.follow, args=(work.stdout, logs / f"{self.count}-{label}.log", said), daemon=True)
+                    reader = threading.Thread(target=self.follow, args=(work.stdout, self.log, said), daemon=True)
                     reader.start()
                 code = work.wait()
             except (KeyboardInterrupt, Stopped):
@@ -221,7 +230,8 @@ class Job:
         row["exit_code"] = code
         self.run.save()
         if code == 125:
-            raise Problem("DOCKER_FAILED", f"Docker could not start the container: {(' '.join(said[-3:]) or 'the lines above say why').strip()}")
+            told = " ".join(said[-3:]).strip()
+            raise Problem("DOCKER_FAILED", repairs.why_not_mounted(line, told) or f"Docker could not start the container: {told or 'the lines above say why'}")
         return code
 
     def follow(self, stream, path, said):
@@ -381,6 +391,7 @@ def build(job):
     if not options.get("command"):
         detected(project, tree, project)   # Say now if there is nothing to build.
     job.only(f"build-{records.hashlib.sha256(str(project).encode()).hexdigest()[:12]}", builds(project), f"{project} is built")
+    repairs.project(job, of)
     compiler = compiler_line(of, c)
     steps = [("Building", options["command"])] if options.get("command") else detected(project, tree, project)
     # make keeps what another compiler made, and only the person knows which of their files can be built anew. So the image's own
@@ -506,6 +517,9 @@ def scan(job):
         if part in places:
             folder, target, look = places[part]
             row = look(folder) if folder.is_dir() else None
+            if row is None and repairs.data(job, part, of):
+                folder = {"libraries": spt_folder.part(home, "vulnerability-data") / "osv", "packages": spt_folder.part(home, "grype-db")}[part]
+                row = look(folder) if folder.is_dir() else None
             if row is None:
                 codes.append(20)
                 job.lacks("NO_DATA", f"Known vulnerabilities of {part} were not looked for: {folder} has no data for that. docs/images/scanners.md says how to get it.", at=[part])
@@ -592,8 +606,12 @@ def export(job):
     if newest:
         job.say(f"Going on with {'the gaps of ' if fill else ''}{newest}")
     began = last_written(target / "heartbeat.json")
-    code = job.step("Exporting", of, line, screen=True, mounts=[
-        bind(program, f"/sample/{program.name}"), bind(place, "/artifacts", write=True), *([bind(run.folder / "spt.toml", "/run-settings.toml")] if chosen else [])])
+    mounts = [bind(program, f"/sample/{program.name}"), bind(place, "/artifacts", write=True), *([bind(run.folder / "spt.toml", "/run-settings.toml")] if chosen else [])]
+    code = job.step("Exporting", of, line, screen=True, mounts=mounts)
+    if code and last_written(target / "heartbeat.json") != began and (heap := repairs.more_memory((loaded(target / "heartbeat.json").get("error") or {}).get("message"), chosen)):
+        job.say(f"Ghidra ran out of memory. Once more, with {heap} MiB")
+        line = [word for number, word in enumerate(line) if "--heap-mb" not in (word, line[number - 1])]
+        code = job.step("Exporting with more memory", of, [*line, *([] if fill or newest else ["--resume"]), "--heap-mb", str(heap)], screen=True, mounts=mounts)
     if code and last_written(target / "heartbeat.json") != began and (loaded(target / "heartbeat.json").get("error") or {}).get("code") == "STOPPED":
         raise Stopped   # In a terminal, Ctrl+C reaches Ghidra and not this program.
     run.end(*(("finished", 0) if code == 0 else ("failed", code, "The export did not end. " + ("Run it again, and it goes on." if (target / "checkpoint.json").is_file() else "The lines above say why."))))
@@ -865,7 +883,7 @@ def fuzz(job):
     for name, option in (("time", "--timeout"), ("cores", "--cores")):
         if options.get(name):
             line += [option, str(options[name])]
-    code = job.step("Fuzzing", fuzzer, line, mounts=mounts, env=[f"JOB_ID={run.id}"], screen=True)
+    code = job.step("Fuzzing", fuzzer, line, mounts=mounts, env=[f"JOB_ID={run.id}"], more=["--ulimit", "core=1"], screen=True)
     run.end(*(("finished", 0) if code == 0 else ("failed", code, (loaded(run.output / "job-report.json").get("error") or {}).get("message") or "The campaign failed")))
     return 0 if code == 0 else 1
 
@@ -902,7 +920,7 @@ def replay(job):
     for number, path in enumerate(crashes, 1):
         copied(path, cases / f"{number:04d}-{path.name}"[:200])
     job.used(cases)
-    code = job.step("Replaying the crashes", fuzzer, ["replay", "--package", "/workspace/package", "--cases", "/cases", "--settings", "none"], env=[f"JOB_ID={run.id}"], screen=True,
+    code = job.step("Replaying the crashes", fuzzer, ["replay", "--package", "/workspace/package", "--cases", "/cases", "--settings", "none"], env=[f"JOB_ID={run.id}"], more=["--ulimit", "core=1"], screen=True,
                     mounts=[bind(package, "/workspace/package"), bind(cases, "/cases"), bind(run.output, "/artifacts", write=True)])
     # 1 is the answer that an input still crashes, and no failure of the run.
     run.end(*(("finished", code) if code in (0, 1) else ("failed", code, "The replay failed")))
@@ -960,14 +978,38 @@ JOBS = {"web": web, "build": build, "scan": scan, "export": export, "fuzz": fuzz
 
 def start(kind, project, options, *, say, again=None, **more):
     """Do a job to its end. Gives back (job, exit code). `job.run` is its record, and `job.gaps` what its result lacks."""
-    job = Job(kind, project, options, say=say, again=again, **more)
+    tried, looked = [], {}
+    while True:
+        job = Job(kind, project, options, say=say, again=again, **more)
+        job.tried, job.looked = tried, looked
+        try:
+            done = once(job)
+        except Problem as problem:
+            if problem.code != "BUILD_FAILED" or not completed(job):
+                raise
+        else:
+            if kind != "build" or done != 1 or not completed(job):
+                return job, done
+        more["same_images"] = False   # The image has more now.
+        say(f"Once more, with the new image: {kind}")
+
+
+def completed(job):
     try:
         with caught():
-            return job, JOBS[kind](job)
+            return repairs.complete(job)
+    except (Stopped, KeyboardInterrupt):
+        return False   # The image of before is still the one of the project.
+
+
+def once(job):
+    try:
+        with caught():
+            return JOBS[job.kind](job)
     except (Stopped, KeyboardInterrupt):
         if job.run and not job.run.data["ended"]:
             job.run.end("stopped", 130, "It was stopped")
-        return job, 130
+        return 130
     except BaseException as error:
         if job.run and not job.run.data["ended"]:
             job.run.end("failed", 2, records.scrubbed(str(error), job.secrets))

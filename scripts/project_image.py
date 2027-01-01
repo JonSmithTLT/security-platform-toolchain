@@ -687,6 +687,8 @@ def make(args, folder):
     say(f"  Choices     {path}")
     for problem in problems:
         say(f"\nLook at this: {problem}", "33")
+    if args.part:
+        return 0
     if listed == "native":
         say("\nBuild your project with it, in the folder of the project:\n"
             f'    docker run --rm --init --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" {tag} build -- ./build.sh')
@@ -714,6 +716,7 @@ def main(argv=None):
     parser.add_argument("--fresh", action="store_true", help="install the packages again, to get the newest ones")
     parser.add_argument("--compare", metavar="IMAGE", help="only look at an image that you build in today, and print what SPT's image lacks")
     parser.add_argument("--show", action="store_true", help="only print the Dockerfile")
+    parser.add_argument("--part", action="store_true", help=argparse.SUPPRESS)   # `spt run` goes on with the build itself.
     args = parser.parse_args(argv)
     try:
         folder = args.folder.expanduser().resolve()
