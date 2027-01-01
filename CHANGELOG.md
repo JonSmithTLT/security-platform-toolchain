@@ -2,6 +2,14 @@
 
 **Bottom line:** the main point of each version, newest first. The title of a version links to all that changed in it.
 
+## [2.1.2-rc.1](docs/releases/v2.1.2-rc.1.md)
+
+**A Ghidra export now says truthfully what it is doing, and what program it reads.** Each step is named after its real work, a slow
+function is named, and the top of the screen shows the SPT version, debug info and compiler. Small functions no longer wait for giant ones, if there is another core.
+
+**You need to:** run [one command to upgrade](docs/tasks/testing-pack.md#move-to-a-newer-pack). If a program of yours shows
+SPT's step texts, [read one point](docs/releases/v2.1.2-rc.1.md#what-you-need-to-do).
+
 ## [2.1.1-rc.1](docs/releases/v2.1.1-rc.1.md)
 
 **One command tests a web project in Chromium and Firefox, without an install and without internet.** The frontend image also

@@ -4295,14 +4295,25 @@ def test_the_real_writer_of_the_sqlite_file_says_how_far_it_is(env, monkeypatch,
     ve.run(args(env, no_sqlite=True))
     capfd.readouterr()
     monkeypatch.undo()
-    output, answers = env.tmp / "export", []
-    monkeypatch.setattr(ve, "beat_seconds", lambda _: 0.01)
-    real = ve._sqlite_step
-    monkeypatch.setattr(ve, "_sqlite_step", lambda answer: answers.append(real(answer)) or answers[-1])
-    watch = ve.Watch(output, started=time.monotonic())
-    result = ve._write_sqlite(output, args(env), watch, 20)
-    assert result["state"] == "done", result
-    assert answers[0] == {"step": "sqlite"} and any(step.get("detail") for step in answers)
+    output, kept, answers, real = env.tmp / "export", [], [], ve._sqlite_step
+
+    def step(answer):
+        if not kept:
+            kept.append(open(os.dup(answer.fileno()), "rb"))    # noqa: SIM115 # The export closes its own.
+        answers.append(real(answer))
+        return answers[-1]
+
+    monkeypatch.setattr(ve, "_sqlite_step", step)
+    result = ve._write_sqlite(output, args(env), ve.Watch(output, started=time.monotonic()), 20)
+    assert result["state"] == "done" and answers[0] == {"step": "sqlite"}, result
+    # The writer can be done before anyone looks a second time. So look here at all that it wrote, as it stood after each line.
+    with kept[0] as stream, (env.tmp / "said").open("w+b") as so_far:
+        stream.seek(0)
+        for line in stream:
+            so_far.write(line)
+            so_far.flush()
+            answers.append(real(so_far))
+    assert any(step.get("detail") and step["total"] for step in answers)
     with ghidra_sqlite.opened(output / "export.sqlite") as db:
         assert db.execute("SELECT count(*) FROM record").fetchone()[0] == 20
 
