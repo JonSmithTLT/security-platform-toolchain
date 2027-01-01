@@ -197,6 +197,17 @@ def test_another_package_manager_is_named_and_npm_replaces_nothing(tmp_path, cap
     assert not [command for command in ran if "install" in command]
 
 
+@pytest.mark.parametrize("file", ["pnpm-lock.yaml", "yarn.lock", "bun.lock"])
+def test_an_install_beside_the_lockfile_of_another_program_is_named(tmp_path, capsys, monkeypatch, file):
+    """A fresh checkout. npm doesn't read that file, and a lockfile of its own would hide it from the next run."""
+    (tmp_path / "package.json").write_text(json.dumps(OLD[0]))
+    (tmp_path / file).write_text("")
+    _, answer, ran = answered(capsys, monkeypatch, tmp_path)
+    [gap] = answer["gaps"]
+    assert (answer["status"], gap["code"]) == ("partial", "PACKAGES_NOT_COMPARED") and f"for the versions of {file}" in gap["message"]
+    assert any(command[-4:] == ["npm", "install", "--ignore-scripts", "--no-package-lock"] for command in ran)
+
+
 @pytest.mark.parametrize(("lock", "tree", "says"), [
     ({"lockfileVersion": 1, "dependencies": {"vite": {"version": "8.1.0"}}}, {}, "package-lock.json"),
     (None, "npm is broken", "package.json"),
@@ -230,6 +241,9 @@ def test_tests_that_cannot_be_counted_are_neither_a_plain_pass_nor_called_none(t
     (tmp_path / "playwright.config.ts").write_text("")
     _, answer, _ = answered(capsys, monkeypatch, tmp_path, tests=None)
     assert (answer["status"], answer["data"]["passed"], [gap["code"] for gap in answer["gaps"]]) == ("partial", True, ["TESTS_NOT_COUNTED"])
+    without_docker(monkeypatch, tmp_path, tests=None)
+    said = capsys.readouterr().out
+    assert "Playwright ended well" in said and "passed" not in said
 
 
 def test_a_reporter_of_the_person_keeps_the_count():

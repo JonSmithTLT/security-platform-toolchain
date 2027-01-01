@@ -68,7 +68,7 @@ def is_project(folder):
 def read(path):
     try:
         found = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return {}
     except (OSError, ValueError) as error:
         raise Problem("UNREADABLE", f"{path} can't be read: {error}") from None
@@ -245,6 +245,9 @@ def tested(folder, address, more, say, ask, gaps):
     wrong, changes, repair = file, "", "Remove node_modules and run this again to test with the right packages."
     by_hand = f"`npm install --ignore-scripts` in the image {NODE}"
     others = file and not lock and file.partition("-")[0].partition(".")[0]  # pnpm, yarn or bun
+    if needed and others:
+        # The next run must still know whose project it is.
+        needed[0].append("--no-package-lock")
     if not needed and packages(package):
         say("Comparing the installed packages with package.json")
         other = asked_for(folder, package)
@@ -260,9 +263,10 @@ def tested(folder, address, more, say, ask, gaps):
     if needed and needed[1] and (others or not ask(f"node_modules in {folder} is not what {wrong} names. Replace it?{changes}")):
         lacks(other_packages(wrong, needed[1], repair))
         needed = None
-    if not needed and file and listed(lock) is None and (packages(package) or package.get("workspaces")):
+    if (others or not needed) and file and listed(lock) is None and (packages(package) or package.get("workspaces")):
         lacks(answer.gap("PACKAGES_NOT_COMPARED", f"SPT can't compare {file} with node_modules, so the result can be about other packages. " +
-                         (f"It reads only the lockfiles of npm. Install with {others} if the file is newer." if others else
+                         (f"It reads only the lockfiles of npm. Now npm installs what fits package.json. Install with {others} for the versions of {file}." if needed else
+                          f"It reads only the lockfiles of npm. Install with {others} if the file is newer." if others else
                           f"The file has the form of npm 6 or older. {by_hand} writes the new one.")))
     if needed and step("Installing the packages of the project", folder, NODE, needed[0], "--network", "none"):
         raise Problem("INSTALL_FAILED", "The packages could not be installed. The lines above say why." +
@@ -340,7 +344,8 @@ def main():
         print(json.dumps(answer.found(SCHEMA, data, gaps=gaps) if code == 0 else
                          answer.failed(SCHEMA, "TESTS_FAILED", "A test failed, or none was found.", data=data, gaps=gaps)))
     else:
-        role, text = ("good", "The browser tests passed") if data["passed"] else ("bad", "Not all browser tests passed") if code else ("warn", "No browser test ran")
+        counted = all(gap["code"] != "TESTS_NOT_COUNTED" for gap in gaps)
+        role, text = ("good", "The browser tests passed") if data["passed"] and counted else ("bad", "Not all browser tests passed") if code else ("warn", "No browser test ran" if counted else "Playwright ended well")
         print(f"\n  {ui.paint(ui.sign(role), role)} {text}")
         for gap in gaps:
             ui.note("warn", gap["message"])

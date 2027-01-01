@@ -513,6 +513,16 @@ def packages_that_package_json_asks_for(case):
     need(spt(case, folder)[0].status == "ok", "with the old lockfile, after what the message says")
 
 
+def lockfile_of_another_program(case):
+    """A fresh checkout, and the run after it. SPT installs with npm, which doesn't read that file."""
+    folder = case.project("pnpm", {"devDependencies": {"clsx": "*"}})
+    (folder / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+    for steps in (3, 2):
+        reading, said = spt(case, folder)
+        need("6 passed" in said and reading.lacks == {"PACKAGES_NOT_COMPARED": None} and len(reading.data["steps"]) == steps, f"{reading}")
+    need(not (folder / "package-lock.json").exists(), "npm left a lockfile of its own")
+
+
 def a_healthy_project_has_no_gap(case):
     """Workspaces, a folder, an archive, another name, a tag, Git, a peer that is left out, and an optional package for another system."""
     folder = case.project("healthy")
@@ -813,7 +823,7 @@ spt-frontend-version --write frontend-browser other && spt-frontend-version"""
 CASES = {name.__name__: name for name in (
     nothing_installed, a_wrong_expectation_fails, own_complete_runner, only_playwright, imports_from_playwright, own_older_runner, another_version_named,
     lockfile_differs, own_vite_and_vitest, each_package_by_name, into_other_folders, a_container_that_is_read_only, absent_is_refused, versions, quiet_start, one_command, packages_older_than_the_lockfile, packages_that_package_json_asks_for,
-    a_healthy_project_has_no_gap, a_run_without_a_test, a_failed_test_leaves_its_picture, pages_that_run_already, a_large_canvas,
+    lockfile_of_another_program, a_healthy_project_has_no_gap, a_run_without_a_test, a_failed_test_leaves_its_picture, pages_that_run_already, a_large_canvas,
     page_is_true, a_registry_that_answers, words_of_npm, other_projects, its_program_is_elsewhere, small_and_fitting,
     no_browser_in_the_build_image)}
 
