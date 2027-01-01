@@ -109,7 +109,7 @@ be read with `field`, a long one in parts. For the next page, send the arguments
 | `FOLDERS_NOT_CHECKED` | Whether the folders hold something that cannot be indexed is not known. A drive can be slow, or the command line looked at the index of a server |
 | `IMPORT_FAILED`, `EXPORT_REFUSED` | An export was not used, because it is damaged, has nothing to search, or the index has more of that program |
 | `EXPORT_UNFINISHED`, `EXPORT_UNREADABLE`, `EXPORT_TOO_DEEP`, `REPOSITORY_NOT_READABLE`, `PROJECTS_UNAVAILABLE`, `TOO_MANY_FOLDERS` | Something in the folders cannot be indexed |
-| `COLLECTION_NOT_WHOLE` | Something of a collection is missing, such as functions that Ghidra did not finish or a file that is too large |
+| `COLLECTION_NOT_WHOLE` | Something of a collection is missing, such as functions that Ghidra did not finish, or a file that is too large or that SPT could not read |
 | `COLLECTION_IN_DOUBT` | A collection has files that nobody could look into, such as PDF, archives and damaged files, or code that can't be trusted in full. In `collection_status` it stands for every file of a kind that search does not read |
 | `FILES_NOT_READ` | Files of other kinds, such as `config.h.in`, have the words in their name or text, or a word that no record has. `at` names up to five. Open them yourself |
 | `EXPORTS_MAY_BE_AWAY` | In `collection_status`, and in a search for programs that found nothing: the folder for exports is empty and the index has no program. The folder may be away, or its drive came after the server started |

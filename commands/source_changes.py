@@ -111,7 +111,7 @@ def _parts(path, raw):
                 name = record["kind"], record["name"]
                 count[name] = count.get(name, 0) + 1
                 found[(*name, count[name])] = record
-    except (search_text.TooMuch, ValueError, RecursionError):
+    except search_text.ODD:
         return {}
     return found
 
