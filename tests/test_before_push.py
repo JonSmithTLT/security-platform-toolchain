@@ -118,7 +118,8 @@ def test_one_failure_fails_the_whole(repo, tmp_path, monkeypatch, capsys, wrong)
     (tmp_path / "tests/test_b.py").write_text("def test_b(): pass\n")
     _commit(repo, "first")
     repo("update-ref", "refs/remotes/origin/main", "HEAD")
-    for name in (".github/ci/check.sh", "scripts/check_docs.py", "scripts/check_agent_text.py", ".github/ci/check_component_versions.py"):
+    for name in (".github/ci/check.sh", "scripts/check_docs.py", "scripts/check_agent_text.py", ".github/ci/check_component_versions.py",
+                 ".github/ci/check_places.py"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("exit(1)\n" if wrong == "check" and name.endswith("check_docs.py") else "")
     monkeypatch.setattr(before_push, "python", lambda: sys.executable)

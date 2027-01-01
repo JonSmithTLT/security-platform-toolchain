@@ -102,6 +102,7 @@ def main():
         "Documentation": [here, "scripts/check_docs.py"],
         "Hidden text": [here, "scripts/check_agent_text.py"],
         "Hidden text in commit messages": [here, "scripts/check_agent_text.py", "--commits", f"{start}..HEAD"],
+        "One place for each fact": [here, ".github/ci/check_places.py"],
         "File job versions": [here, ".github/ci/check_component_versions.py", base, "origin/main"],
     }
     failed, late = [], []
