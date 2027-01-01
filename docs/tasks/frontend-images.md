@@ -16,8 +16,11 @@ A good run ends like this:
 
 ```text
   ✓ The browser tests passed
+    Tests        6 passed
     Report       ...
 ```
+
+If not, `Tests` names up to three failed tests, each with what it expected and what came. Skipped tests are named too, with their browser.
 
 It does only what is needed:
 
@@ -38,7 +41,9 @@ spt browser-tests --address http://localhost:3000
 ```
 
 Options for Playwright go after `--`, such as `spt browser-tests -- --project firefox`. For a program, `--json` prints one
-[answer](answers.md): `data.report`, `data.results` and the exit code of each step.
+[answer](answers.md): `data.report`, the exit code of each step, and in `data.tests` every failed test with its `reason`, its place `at` and its
+`files`, and every skipped one. A reason is cut after 1,000 characters, and then says which file has all of it. `data.all_results` has the
+folder of each browser, and `data.results` the first. `spt run web --json` has the same in `data.result.counts.browser`.
 
 **`ok` means that tests ran, and with the right packages as far as SPT can compare them.** A program can't be asked, and neither
 can a script without a terminal, so SPT replaces nothing then. These answers are `partial`, also if no test failed, and the exit

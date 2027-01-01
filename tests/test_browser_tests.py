@@ -1,6 +1,7 @@
 """What `spt browser-tests` decides before it starts a container. tests/containers/qualify_frontend_tools.py runs it for real."""
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -383,9 +384,46 @@ def test_tests_that_cannot_be_counted_are_neither_a_plain_pass_nor_called_none(t
 
 def test_a_reporter_of_the_person_keeps_the_count():
     """Playwright takes the reporters on the command line in place of those in the settings."""
-    for asked, expected in ((["--reporter", "line"], ["--reporter", "line,/c.cjs"]), (["--reporter=dot,json", "a"], ["--reporter=dot,json,/c.cjs", "a"]),
+    for asked, expected in ((["--reporter", "line"], ["--reporter", "line,json,/c.cjs"]), (["--reporter=dot,json", "a"], ["--reporter=dot,json,/c.cjs", "a"]),
                             (["--project", "firefox"], ["--project", "firefox"]), (["--reporter"], ["--reporter"])):
         assert browser_tests.with_count(asked, "/c.cjs") == expected
+
+
+def test_each_folder_with_results_is_kept_once(tmp_path):
+    def kept(*folders):
+        return list(browser_tests.kept_as(tmp_path, {"config": {"projects": [{"outputDir": str(tmp_path / one)} for one in folders]}}).items())
+    at = str(tmp_path)
+    assert kept("test-results", "test-results") == [(f"{at}/test-results", "screenshots")], "two browsers share it"
+    assert kept("out", "out/firefox") == [(f"{at}/out", "screenshots")], "one is in the other"
+    assert kept("a b", "a-b", "../c") == [(f"{at}/a b", "screenshots/a-b"), (f"{at}/a-b", "screenshots/a-b-2"), (os.path.normpath(f"{at}/../c"), "screenshots/c")]
+    assert [name for _, name in kept("a-b", "a-b-3", "a b")] == ["screenshots/a-b", "screenshots/a-b-3", "screenshots/a-b-3-3"]
+    for damaged in ({}, {"config": {"projects": 3}}, {"config": {"projects": [{}]}}):
+        assert browser_tests.kept_as(tmp_path, damaged) == {}
+
+
+def test_a_file_outside_the_project_is_not_named(tmp_path):
+    """The tests of the project write this report."""
+    (tmp_path / "app").mkdir()
+    (tmp_path / "secret").write_text("")
+    (tmp_path / "app/link").symlink_to(tmp_path / "secret")
+    last = {"errors": [{"message": "no"}], "attachments": [{"path": str(tmp_path / one)} for one in ("secret", "app/link", "app/gone")]}
+    report = {"config": {"projects": []}, "suites": [{"file": "a", "specs": [{"line": 1, "title": "t", "tests": [{"projectName": "p", "status": "unexpected", "results": [last]}]}]}]}
+    assert browser_tests.outcomes(tmp_path / "app", report, "x")["reasons"] == [{"test": "a:1 t (p)", "reason": "no", "at": None, "files": []}]
+
+
+def test_a_service_of_docker_compose_is_found_by_its_name(monkeypatch):
+    """Compose calls its container shop-backend-1, and only the network knows the service's name."""
+    boxes = ["b0c5"]
+
+    def docker(command, **_):
+        if "ls" in command:
+            assert command[-1] == "label=com.docker.compose.service=backend"
+            return SimpleNamespace(returncode=0, stdout="\n".join(boxes))
+        return SimpleNamespace(returncode=0, stdout='{"shop_default": {"IPAddress": "172.20.0.2"}}') if command[-1] == "b0c5" else SimpleNamespace(returncode=1, stdout="")
+    monkeypatch.setattr(browser_tests, "subprocess", SimpleNamespace(run=docker))
+    assert browser_tests.network("http://backend:8000") == ["--network", "shop_default"]
+    boxes.append("d1e2")   # Two projects have such a service, so SPT does not guess.
+    assert "shop_default" not in browser_tests.network("http://backend:8000")
 
 
 @pytest.mark.parametrize(("says", "installs"), [("n\n", False), ("\n", False), ("y\n", True)])
@@ -454,3 +492,46 @@ def test_a_setting_for_one_of_the_two_earlier_images_is_not_ignored_silently(mon
     monkeypatch.setenv("SPT_FRONTEND_IMAGE", "mine/web:1")
     browser_tests.say_old_settings.__wrapped__()
     assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("settings", "says"), [('server: { proxy: { "/api": "http://127.0.0.1:8000" } }', True), ("plugins: []", False)])
+def test_an_app_with_an_api_hears_that_its_browser_tests_do_not_reach_it(tmp_path, capsys, monkeypatch, settings, says):
+    project(tmp_path, {})
+    (tmp_path / "index.html").write_text("")
+    (tmp_path / "vite.config.js").write_text(f"export default {{ {settings} }};")
+    without_docker(monkeypatch, tmp_path)
+    said = capsys.readouterr()
+    assert ("so they reach no API" in said.out + said.err) == says
+
+
+@pytest.mark.parametrize(("more", "ours"), [(["--reporter=line", "e2e/json.spec.js"], True), (["--reporter", "dot"], True), (["--reporter=json"], False), (["e2e/json.spec.js"], False)])
+def test_the_report_goes_to_a_file_unless_the_person_asked_for_it(tmp_path, monkeypatch, more, ours):
+    project(tmp_path, {})
+    _, ran = without_docker(monkeypatch, tmp_path, "--", *more)
+    line = next(one for one in ran if "test" in one and "playwright" in one)
+    assert any(word.startswith("PLAYWRIGHT_JSON_OUTPUT_FILE=") for word in line) == ours
+
+
+def test_a_damaged_report_does_not_hide_the_result(tmp_path):
+    def suite(*specs, **more):
+        return {"config": {"projects": []}, "suites": [{"file": "a", "specs": list(specs), **more}]}
+    last = {"errors": [{"message": "no"}], "attachments": [{"path": str(tmp_path / ("x" * 300))}]}
+    deep = {"suites": []}
+    for _ in range(3000):
+        deep = {"suites": [deep]}
+    found = browser_tests.outcomes(tmp_path, suite({"line": 1, "title": "t", "tests": [{"projectName": "p", "status": "unexpected", "results": [last]}]}), "x")
+    assert found["failed"] == ["a:1 t (p)"] and found["reasons"][0]["files"] == []
+    with pytest.raises(browser_tests.DAMAGED):
+        browser_tests.outcomes(tmp_path, suite(**deep), "x")
+
+
+def test_what_the_tests_leave_in_place_of_a_report_stops_nothing(tmp_path):
+    (tmp_path / "other").write_text('{"config": {}}')
+    (tmp_path / "link").symlink_to(tmp_path / "other")
+    (tmp_path / "zero").symlink_to("/dev/zero")
+    os.mkfifo(tmp_path / "pipe")
+    (tmp_path / "half").write_text('{"config": {')
+    (tmp_path / "list").write_text("[]")
+    for name in ("link", "zero", "pipe", "half", "list", "gone"):
+        assert browser_tests.left(tmp_path / name) == {}, name
+    assert browser_tests.left(tmp_path / "other") == {"config": {}}

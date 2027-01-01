@@ -85,17 +85,33 @@ changes there. Keep the project in the Linux home folder. Not tested here: Vite'
 
 ## With your own API
 
-Let Vite pass the requests on. If the API listens on port 8000 of the same machine, add this to `vite.config.mts`:
+Let Vite pass the calls on. Name the API in `vite.config.mts` as you would without SPT:
 
 ```js
   server: { proxy: { "/api": "http://127.0.0.1:8000" } },
 ```
 
-A container has its own `127.0.0.1`, so share the machine's network with it:
+Then start the live page in a terminal. It names each address in your settings and asks once whether the page may reach it:
 
 ```bash
-web --network host $image npx vite --host 127.0.0.1
+spt run web --live
 ```
+
+| Your API | What to write |
+|---|---|
+| Runs on this machine | `http://127.0.0.1:8000`, or `http://localhost:8000` |
+| Runs in a container | `http://NAME:8000`, with the name of the container or of its service in Docker Compose. Start it before the page |
+| Uses WebSockets | `"/live": { target: "ws://127.0.0.1:8000", ws: true }` |
+
+- **The API is down?** The page starts all the same, and a call gets a 502 that names the address. With `https`, the page's output in the terminal names it. On this machine you can start
+  the API later, without a new start of the page.
+- **After a change of the address,** end the page and start it again. A new address, or a moved project, asks again.
+- **An agent** gets only what you said yes to. For a new address its answer has the gap `API_NOT_ALLOWED`, with the line for you. `API_NOT_READ` means that Vite did not answer for your settings.
+- **The browser tests of `spt run web` have no network.** Let them [answer for the API](../../examples/react-app/e2e/app.spec.ts).
+  To test with the real one, give the address of the live page: `spt browser-tests --address http://127.0.0.1:5173`.
+
+SPT reaches what `server.proxy` names, and nothing else. A page that calls its API by the full address does that from your browser, so
+the API has to allow it (CORS).
 
 ## Serve the finished app
 

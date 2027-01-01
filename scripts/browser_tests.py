@@ -20,8 +20,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands")]
+sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands"), str(ROOT / "scripts")]
 import answer  # noqa: E402
+import spt_version  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
 SCHEMA = "spt.browser-tests/1"
@@ -86,7 +87,7 @@ def read(path):
         found = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, NotADirectoryError):
         return {}
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise Problem("UNREADABLE", f"{path} can't be read: {error}") from None
     return found if isinstance(found, dict) else {}
 
@@ -311,6 +312,16 @@ def other_packages(file, other, repair):
                       f"The result is about what is installed. {repair}", count=len(other), at=[place for place, _, _ in other])
 
 
+def left(path):
+    """What a file says that the tests could write too, or {}. They could leave a link or a pipe there, or half a file."""
+    try:
+        with spt_version.opened(path, links=False) as stream:
+            found = json.loads(stream.read(MOST))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
 def network(address):
     """The options with which a container reaches a page by the address that a person uses."""
     host = urlsplit(address).hostname
@@ -318,7 +329,11 @@ def network(address):
         raise Problem("INVALID_ADDRESS", f"{address} is no address. Give what you type in your browser, such as http://localhost:3000.")
     if host not in ("localhost", "127.0.0.1", "::1", socket.gethostname()):
         # The name of a container is known only in its own network.
-        found = subprocess.run(["docker", "container", "inspect", "--format", "{{json .NetworkSettings.Networks}}", host], capture_output=True, text=True)
+        about = ["docker", "container", "inspect", "--format", "{{json .NetworkSettings.Networks}}"]
+        found = subprocess.run([*about, host], capture_output=True, text=True)
+        if found.returncode:   # Docker Compose gives its containers other names, and their network knows that of the service.
+            boxes = subprocess.run(["docker", "container", "ls", "--quiet", "--filter", f"label=com.docker.compose.service={host}"], capture_output=True, text=True).stdout.split()
+            found = subprocess.run([*about, *boxes], capture_output=True, text=True) if len(boxes) == 1 else found
         networks = {name: about["IPAddress"] for name, about in json.loads(found.stdout).items() if about.get("IPAddress")} if found.returncode == 0 else {}
         for name, number in networks.items():
             # In Docker's first network nobody knows the others by name.
@@ -343,7 +358,7 @@ const address = {json.dumps(address)};
 const served = own.webServer ?? (own.use?.baseURL || address ? undefined : {json.dumps(served)} ?? undefined);
 const named = own.reporter === undefined ? [["list"]] : typeof own.reporter === "string" ? [[own.reporter]] : own.reporter;
 const shown = named.some(([name]) => name === "html") ? named : [...named, ["html", {{ open: "never", outputFolder: "playwright-report" }}]];
-const reporter = [...shown, [{json.dumps(str(count))}]{f', ["json", {{ outputFile: {json.dumps(str(tries))} }}]' if tries else ''}];
+const reporter = [...shown, {f'["json", {{ outputFile: {json.dumps(str(tries))} }}], ' if tries else ''}[{json.dumps(str(count))}]];
 const use = {{ screenshot: "only-on-failure", ...own.use }};
 if (address) use.baseURL = address;
 else if (!own.webServer && served) use.baseURL ??= served.url;
@@ -356,9 +371,15 @@ export default {{ ...{json.dumps(found)}, ...own, use, projects, reporter, webSe
 """
 
 
+def reporters(more):
+    """The numbers of the words after -- that name reporters."""
+    return [number for number, one in enumerate(more) if one.startswith("--reporter=") or number and more[number - 1] == "--reporter"]
+
+
 def with_count(more, count):
-    """Reporters on the command line take the place of those in the settings, so the one that counts is added there too."""
-    return [f"{one},{count}" if one.startswith("--reporter=") or number and more[number - 1] == "--reporter" else one for number, one in enumerate(more)]
+    """Reporters on the command line take the place of those in the settings, so those that SPT needs are added there too."""
+    found = reporters(more)
+    return [f"{one}{'' if 'json' in re.split('[=,]', one) else ',json'},{count}" if number in found else one for number, one in enumerate(more)]
 
 
 def sealed(line, _at):
@@ -395,6 +416,94 @@ def written(folder, named, begin):
     """Where this run wrote, and not an earlier one. The project's own code says the name, and can name what is not in the project."""
     place = Path(os.path.normpath(folder / named))
     return str(place) if place.exists() and place.resolve().is_relative_to(folder.resolve()) and place.stat().st_mtime >= begin else None
+
+
+# What can go wrong with a report that the tests of the project changed.
+DAMAGED = (KeyError, TypeError, ValueError, AttributeError, IndexError, OSError, RecursionError)
+MOST = 256 << 20   # bytes of a report that SPT reads
+LONGEST = 1000   # characters of a reason in an answer
+
+
+def kept_as(folder, report):
+    """{folder with results: its name in a run}. A project can have one folder for each browser."""
+    try:
+        places = list(dict.fromkeys(os.path.normpath(folder / one["outputDir"]) for one in report["config"]["projects"]))
+    except DAMAGED:
+        return {}
+    places = [one for one in places if not any(one != other and Path(one).is_relative_to(other) for other in places)]
+    if len(places) == 1:
+        return {places[0]: "screenshots"}
+    found = {}
+    for number, one in enumerate(places, 1):
+        name = f"screenshots/{re.sub(r'[^A-Za-z0-9._-]+', '-', os.path.relpath(one, folder)).strip('.-') or 'results'}"
+        while name in found.values():
+            name += f"-{number}"
+        found[one] = name
+    return found
+
+
+def short(reason):
+    """A reason as part of a line."""
+    pair = [re.search(rf"^{word}[\w ]*: +(\S.*)$", reason, re.MULTILINE) for word in ("Expected", "Received")]
+    text = f"expected {pair[0][1]}, received {pair[1][1]}" if all(pair) else next((one.strip().removeprefix("Error: ") for one in reason.splitlines() if one.strip()), "no reason was given")
+    return text if len(text) <= 160 else f"{text[:160]}..."
+
+
+def outcomes(folder, report, whole, kept=None):
+    """What Playwright's JSON report says of each browser test that did not simply pass. A test that failed first and then passed is flaky. `whole` is the file
+    that has each reason in full. `kept` is the folder of a run with copies of the results, which the next run does not write over."""
+    found = {"expected": [], "flaky": [], "unexpected": [], "skipped": []}
+    reasons, copies = [], kept_as(folder, report) if kept else {}
+
+    def place(path):
+        path = Path(os.path.normpath(path))
+        if kept:
+            path = next((kept / name / path.relative_to(source) for source, name in copies.items() if path.is_relative_to(source)), None)
+        try:
+            return str(path) if path and path.is_file() and path.resolve().is_relative_to((kept or folder).resolve()) else None
+        except OSError:   # A name that no file can have.
+            return None
+
+    def why(name, results):
+        last = next((one for one in reversed(results) if one.get("errors") or one.get("error")), None)
+        if not last:
+            return
+        error = last.get("error") or last["errors"][0]
+        text = re.sub(r"\x1b\[[\d;]*m", "", str(error.get("message") or error.get("value") or "")).strip()
+        if len(text) > LONGEST:
+            text = f"{text[:LONGEST]}... Cut after {LONGEST} of {len(text)} characters. {whole} has all of it."
+        at = error.get("location")
+        reasons.append({"test": name, "reason": text, "at": f"{os.path.relpath(at['file'], folder)}:{at['line']}" if at else None,
+                        "files": [there for one in last.get("attachments", []) if one.get("path") and (there := place(one["path"]))]})
+
+    def walk(suite, file):
+        for spec in suite.get("specs", []):
+            for test in spec["tests"]:
+                name = f"{file}:{spec['line']} {spec['title']} ({test['projectName']})"
+                found[test["status"]].append(name)
+                if test["status"] == "unexpected":
+                    why(name, test["results"])
+        for inner in suite.get("suites", []):
+            walk(inner, file)
+    for suite in report.get("suites", []):
+        walk(suite, suite["file"])
+    return {"tests": sum(len(found[one]) for one in ("expected", "flaky", "unexpected")), "failed": found["unexpected"], "flaky": found["flaky"], "skipped": len(found["skipped"]),
+            "skipped_tests": found["skipped"], "reasons": reasons}
+
+
+def some(names, most=3):
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
+def told(tests):
+    """The same in one line for a person."""
+    why = {one["test"]: short(one["reason"]) for one in tests.get("reasons", [])}
+    failed = [f"{name}: {why[name]}" if name in why else name for name in tests["failed"]]
+    parts = [(f"{len(failed)} of {tests['tests']} failed" if failed else f"{tests['tests']} passed", "Failed", "; ".join(failed[:3]) + (f"; and {len(failed) - 3} more" if len(failed) > 3 else "")),
+             (f"{tests['skipped']} skipped" if tests["skipped"] else "", "Skipped", some(tests.get("skipped_tests", []))),
+             (f"{len(tests['flaky'])} only at another try" if tests["flaky"] else "", "At another try", some(tests["flaky"]))]
+    # The numbers come first, because a list cuts a long line.
+    return ". ".join([", ".join(number for number, _, _ in parts if number), *(f"{word}: {names}" for _, word, names in parts if names)])
 
 
 def ready(folder, step, say, ask, lacks):
@@ -437,6 +546,14 @@ def ready(folder, step, say, ask, lacks):
     return package
 
 
+def names_api(folder):
+    """Whether the settings of Vite send calls on. This only reads them, so it can be wrong both ways, and nothing but a line for a person depends on it."""
+    try:
+        return any(re.search(r"\bproxy\b", one.read_text(encoding="utf-8", errors="replace")) for one in folder.glob("vite.config.*") if one.is_file())
+    except OSError:
+        return False
+
+
 def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked: run(*asked), installed=lambda _package: None, kept=None):
     """Run the steps. What the answer will lack goes into `gaps`, also if a later step fails. `spt run web` uses this too: `start` then
     runs a step with its name, `installed` is called once the packages are there, and the folder `kept` gets the JSON report."""
@@ -465,18 +582,23 @@ def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked:
             raise Problem("BUILD_FAILED", f"The page could not be built. The lines above say why. {ELSEWHERE}")
         # A script of the project's own can build anything. Where Vite put its page, only its settings know.
         built = (folder / "dist").is_dir() or bool(build) and (build[0] == "vite" or any(folder.glob("vite.config.*")))
+        if names_api(folder):
+            say("The browser tests have no network, so they reach no API. Let them answer for it, or test the live page with --address")
     # Beside the project's own settings, so that every relative path in them stays right. A new file, whatever is there.
     with tempfile.TemporaryDirectory(prefix="spt-browser-tests-") as notes, \
             tempfile.NamedTemporaryFile("w", dir=folder, prefix=".spt-playwright-", suffix=".config.mjs", encoding="utf-8") as ours:
-        places, counts, count = (Path(notes) / name for name in ("places.json", "tests.json", "count.cjs"))
+        places, counts, count, tries = (Path(notes) / name for name in ("places.json", "tests.json", "count.cjs", "browser-tests.json"))
+        tries = kept / tries.name if kept else tries
         count.write_text(COUNT.replace("FILE", json.dumps(str(counts))), encoding="utf-8")
-        own, text = settings(folder, address, built, places, count, kept and kept / "browser-tests.json")
+        own, text = settings(folder, address, built, places, count, tries)
         ours.write(text)
         ours.flush()
         begin = int(time.time())
+        named = reporters(more)   # Without one, the settings above say where the report goes. A person who asks for JSON gets it where they want it.
+        own_json = not named or any("json" in re.split("[=,]", more[number]) for number in named)
         code = step("Testing in the browsers", folder, IMAGE, ["playwright", "test", "--config", Path(ours.name).name, *with_count(more, str(count))],
-                    *(network(address) if address else ["--network", "none"]), "--shm-size", MEMORY, "-e", "PLAYWRIGHT_HTML_OPEN=never", *mount(notes), *(mount(kept) if kept else []))
-        wrote, tests = read(places), read(counts)
+                    *(network(address) if address else ["--network", "none"]), "--shm-size", MEMORY, "-e", "PLAYWRIGHT_HTML_OPEN=never", *([] if own_json else ["-e", f"PLAYWRIGHT_JSON_OUTPUT_FILE={tries}"]), *mount(notes), *(mount(kept) if kept else []))
+        wrote, tests, all_said = left(places), left(counts), left(tries)
     if code == 3:
         raise Problem("OTHER_PLAYWRIGHT", "The Playwright of the project doesn't fit the browsers. The lines above say what to run.")
     if code == 0 and not tests:
@@ -485,8 +607,12 @@ def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked:
         lacks(answer.gap("NO_TEST_RAN", f"No test ran: all {tests['skipped']} were skipped." if tests["skipped"] else "Playwright ended well, and no test ran."))
     report = written(folder, f"{wrote['html']}/index.html", begin) if wrote else None
     results = [place for named in dict.fromkeys(wrote.get("results", [])) if (place := written(folder, named, begin))]
+    try:
+        found = outcomes(folder, all_said, report or "The output above") if all_said.get("config") else None
+    except DAMAGED:
+        found = None
     return {"folder": str(folder), "passed": code == 0 and tests.get("ran") != 0, "steps": steps, "address": address, "settings": own, "report": report,
-            "results": results[0] if results else None}, code
+            "results": results[0] if results else None, "all_results": results, "tests": found}, code
 
 
 def main():
@@ -536,12 +662,14 @@ def main():
         counted = all(gap["code"] != "TESTS_NOT_COUNTED" for gap in gaps)
         role, text = ("good", "The browser tests passed") if data["passed"] and counted else ("bad", "Not all browser tests passed") if code else ("warn", "No browser test ran" if counted else "Playwright ended well")
         print(f"\n  {ui.paint(ui.sign(role), role)} {text}")
+        if data["tests"]:
+            print("    Tests        " + "".join(one if one.isprintable() else "?" for one in told(data["tests"])))
         for gap in gaps:
             ui.note("warn", gap["message"])
         if data["report"]:
             print(f"    Report       {data['report']}")
-        if data["results"]:
-            print(f"    Screenshots  {data['results']}")
+        for place in data["all_results"]:
+            print(f"    Screenshots  {place}")
     return code
 
 

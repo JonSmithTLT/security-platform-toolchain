@@ -17,6 +17,7 @@ ones for you. Checks that run in the real images are in
 | `find_fix.py` | Finds the version and the commit that fixed a crash: `spt find-fix`. [Guide](../docs/tasks/find-fix.md) |
 | `allow_agents.py` | Lets Claude Code and Codex start `spt run` without a question, and takes that back: `spt allow-agents`. [Guide](../docs/tasks/agents-allowed.md) |
 | `run_guard.py` | What `spt run` refuses to an agent once that is allowed, and what it moves out of the project after a job |
+| `live_api.py` | Which APIs the live page of `spt run web --live` reaches, and how. [Guide](../docs/tasks/frontend-develop.md#with-your-own-api) |
 | `image_names.py` | Shows the images here, or gives them the name of your own registry too: `spt images`. [Guide](../docs/tasks/image-names.md) |
 | `project_image.py` | Adds your repositories, packages and prebuilt libraries to an SPT image: `spt project-image`. [Guide](../docs/tasks/project-image.md) |
 | `project_settings.py` | Writes or checks the `spt.toml` of your project: `spt settings FOLDER`. [Guide](../docs/tasks/settings.md) |

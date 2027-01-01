@@ -33,6 +33,7 @@ Once this is allowed, the client asks nobody. So `spt run` itself refuses what a
 | A program to export, or a folder with inputs | It has to be in the project |
 | A command that builds the project | It runs only in the container, without a network and without added rights |
 | The project's own image | It counts only if you said yes to exactly this one: when you make it with `spt project-image`, or when you start a job with it in a terminal |
+| The live page of a web app with an API | It reaches the addresses that [you said yes to](frontend-develop.md#with-your-own-api) for this project, and no new one. That list is `live-apis.json` in `~/.config/spt`, and counts also while this is off |
 | A run of another project | It is not shown, done again or ended |
 | A variable such as `DOCKER_HOST` | It does not count. SPT uses the Docker that you used when you allowed this |
 | A question of SPT | It is never asked in an agent's terminal. The answer has the line that you can type |

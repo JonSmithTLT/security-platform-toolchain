@@ -171,6 +171,9 @@ the new image,** in the pack, in Docker, in a `FROM` line and in `make`. They go
 It also has [the colors of more than 100 languages](docs/tasks/frontend-evidence-pages.md#the-code) for CodeMirror, and a date
 picker, `react-day-picker`.
 
+`spt run web --live` lets the page reach [the API that your settings name](docs/tasks/frontend-develop.md#with-your-own-api), once you said yes. Before, that needed a
+`docker` command with `--network host`.
+
 The sample app `examples/react-app/` has its own `package.json` now: don't copy the one of `requirements/frontend/` over it.
 
 | Package | 1.0 | 2.0 | Change in your app |

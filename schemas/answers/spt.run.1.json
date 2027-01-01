@@ -457,6 +457,31 @@
         }
       },
       "description": "The programs that the run made, by their path in the project."
+    },
+    "reaches": {
+      "type": "object",
+      "description": "Only for a live page: the APIs that the app's Vite settings name. Since 2.2.1.",
+      "additionalProperties": false,
+      "required": [
+        "joined",
+        "not_joined"
+      ],
+      "properties": {
+        "joined": {
+          "type": "array",
+          "description": "The page reaches these.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "not_joined": {
+          "type": "array",
+          "description": "No person has said yes to these.",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }

@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "mcp-servers")]
 import browser_tests  # noqa: E402
+import live_api  # noqa: E402
 import project_image  # noqa: E402
 import run_compiler  # noqa: E402
 import run_guard  # noqa: E402
@@ -1012,11 +1013,12 @@ def unit_tests(package):
 
 LIVE = 5173   # Vite's own port, in the container. On this machine it is this one or the next free one.
 LIVE_SECONDS = 120   # until the first answer
+ASK_SECONDS = 60
 # Docker opens no port of a container without a network, and the code of the project gets none. So it has a socket in a folder, and a second container,
 # which runs nothing of the project, joins that to the port.
 PAGE = """const net = require("net"), [log, port, ...line] = process.argv.slice(1);
-const out = require("fs").openSync(log, "w");
-require("child_process").spawn(line[0], line.slice(1), {stdio: ["ignore", out, out]}).on("error", () => process.exit(127)).on("exit", code => process.exit(code ?? 1));
+const out = require("fs").openSync(log, "a");
+require("child_process").spawn(line[0], line.slice(1), {stdio: ["ignore", out, out], env: {...process.env, NODE_OPTIONS: "--require=/reach.cjs"}}).on("error", () => process.exit(127)).on("exit", code => process.exit(code ?? 1));
 net.createServer(one => { const other = net.connect(port, "127.0.0.1"); one.pipe(other).pipe(one); one.on("error", () => other.destroy()); other.on("error", () => one.destroy()); }).listen("/door/page");"""
 DOOR = """const net = require("net"); let lost = 0;
 net.createServer(one => { const other = net.connect("/door/page"); one.pipe(other).pipe(one); one.on("error", () => other.destroy()); other.on("error", () => one.destroy()); }).listen(+process.argv[1]);
@@ -1085,6 +1087,31 @@ def web_image_of(job):
     return job.image("web", lambda: image("web", browser_tests.IMAGE))
 
 
+def reaches(job, web_image):
+    """Let the page reach the APIs that the app's settings name, if a person said yes to them. Gives back those addresses."""
+    asked = job.run.folder / "asked"   # The code of the project can write there, so SPT only reads it.
+    asked.mkdir()
+    # A time limit in Node would not end settings that count for ever.
+    code = job.step("Reading which API the page needs", web_image, ["timeout", "-k", "5", str(ASK_SECONDS), "node", "--input-type=module", "-e", live_api.ASK, "/asked/asked.json"], env=["HOME=/tmp"],
+                    mounts=[*live_mounts(job.project), bind(asked, "/asked", write=True)], workdir=job.project)
+    if code:
+        job.lacks("API_NOT_READ", f"SPT could not learn from Vite which API this app needs{f' within {ASK_SECONDS} seconds' if code in (124, 137) else ''}, so the page reaches no API. The lines above say more, if it said anything.")
+    named = [] if code else live_api.named(asked / "asked.json")
+    new = [one for one in named if one not in run_guard.reached().get(str(job.project), [])]
+    if new and run_guard.person() and job.pick(f"The settings of this app send calls to {' and '.join(new)}. May its live page reach {'that' if len(new) == 1 else 'them'}?", ["Yes", "No"]) == "Yes":
+        run_guard.reach(job.project, new)
+        new = []
+    joined = [one for one in named if one not in new]
+    job.run.data["reaches"] = {"joined": joined, "not_joined": new}
+    job.run.save()
+    if joined:
+        job.say(f"The page reaches {', '.join(joined)}, as the app's settings name it, and nothing else")
+    if new:
+        job.lacks("API_NOT_ALLOWED", f"The page can't reach {', '.join(new)}, which the app's settings name, because no person has said yes to that yet. "
+                  f"A person can do that once, in a terminal: spt run web --live --project {shlex.quote(str(job.project))}", at=new)
+    return joined
+
+
 def live(job):
     """Show a web app while somebody works on it: each saved change is there at once. A person ends it with Ctrl+C. For a program it goes on."""
     project = job.project
@@ -1093,6 +1120,9 @@ def live(job):
     there = next((run for run in reversed(records.every(project)) if is_live(run, project) and address_of(run)), None)
     if there and not any(answers_now(address_of(there)) or time.sleep(1) for _ in range(3)):
         job.say(f"{there.name.capitalize()} does not answer any more, so it is ended")
+        stop(there, lambda _: None)
+    elif there and (there.data.get("reaches") or {}).get("not_joined") and run_guard.person() and not job.quiet:
+        job.say(f"{there.name.capitalize()} shows it without its API. It is ended, so that you can choose that")
         stop(there, lambda _: None)
     elif there:
         job.run = there
@@ -1117,9 +1147,15 @@ def live(job):
     log, door = run.output / "live.log", run.folder / "door"
     door.mkdir()
     try:
-        job.step("Starting the live page", web_image, ["node", "-e", PAGE, str(log), str(LIVE), "vite", "--host", "127.0.0.1", "--port", str(LIVE), "--strictPort", "--clearScreen", "false"], detached=True, env=["HOME=/tmp"],
-                 mounts=[*live_mounts(project), bind(run.output, run.output, write=True), bind(door, "/door", write=True)], workdir=project)
+        # No container can write into the run's own folder, and a link that one left would lead SPT to another file.
+        reach = run.folder / "reach.cjs"
+        reach.write_text(live_api.REACH, encoding="utf-8")
+        joined = reaches(job, web_image)
+        job.step("Starting the live page", web_image, ["node", "-e", PAGE, str(log), str(LIVE), "vite", "--host", "127.0.0.1", "--port", str(LIVE), "--strictPort", "--clearScreen", "false"], detached=True, env=["HOME=/tmp", f"SPT_REACHES={json.dumps({live_api.key(one): f'/door/api-{number}' for number, one in enumerate(joined)})}"],
+                 mounts=[*live_mounts(project), bind(run.output, run.output, write=True), bind(door, "/door", write=True), bind(reach, "/reach.cjs")], workdir=project)
         shown(job, log, lambda: LOCAL.search(said(run)))
+        for options, rows in live_api.ways(joined):
+            job.step("Joining the page to its API", web_image, ["node", "-e", live_api.JOIN, "/output/live.log", *rows], detached=True, mounts=[bind(door, "/door", write=True), bind(run.output, "/output", write=True)], more=list(options))
         port = LIVE
         while True:
             port = free_port(port)
@@ -1141,6 +1177,7 @@ def live(job):
         watched(job, log)
     except (Stopped, KeyboardInterrupt):
         job.say("Ending the live page")
+        signal.signal(signal.SIGINT, signal.SIG_IGN)   # It takes a few seconds, and a second Ctrl+C would leave a container.
         ended(run, *(("finished", 0) if address_of(run) else ("stopped", 130, "It was stopped before the page was there")))
         return run.data["ended"]["exit_code"]
     except BaseException as error:
@@ -1259,8 +1296,11 @@ def web(job):
                                           start=start, installed=units, kept=run.output)
     except browser_tests.Problem as problem:
         raise Problem(problem.code, str(problem)) from None
-    for name, place in (("report", data["report"] and Path(data["report"]).parent), ("screenshots", data["results"])):
-        if place:
+    names = browser_tests.kept_as(project, loaded(run.output / "browser-tests.json"))
+    if len(names) > 1:
+        (run.output / "screenshots").mkdir()   # The tests could write there. If they left a link, this fails, and nothing is written where it leads.
+    for name, place in (("report", data["report"] and Path(data["report"]).parent), *((names.get(one), one) for one in data["all_results"])):
+        if place and name:
             # The next run writes over these in the project.
             run_guard.copy_tree(Path(place).resolve(), run.output / name, run_guard.place(project))
     if code:

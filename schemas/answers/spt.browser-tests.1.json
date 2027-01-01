@@ -65,6 +65,100 @@
         "null"
       ],
       "description": "The folder with the screenshots of this run"
+    },
+    "all_results": {
+      "type": "array",
+      "description": "Every folder with screenshots and traces of this run. A project can have one for each browser. results is the first. Since 2.2.1.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "tests": {
+      "description": "The tests by their outcome. Null if Playwright did not say it, as with an option after --. Since 2.2.1.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tests",
+            "failed",
+            "flaky",
+            "skipped",
+            "skipped_tests",
+            "reasons"
+          ],
+          "properties": {
+            "tests": {
+              "type": "integer",
+              "description": "All but the skipped ones."
+            },
+            "failed": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "flaky": {
+              "type": "array",
+              "description": "Failed first, and passed at another try.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "skipped": {
+              "type": "integer"
+            },
+            "skipped_tests": {
+              "type": "array",
+              "description": "The skipped tests by name, each with its browser. Since 2.2.1.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "reasons": {
+              "type": "array",
+              "description": "Why each test failed. Since 2.2.1.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "test",
+                  "reason",
+                  "at",
+                  "files"
+                ],
+                "properties": {
+                  "test": {
+                    "type": "string",
+                    "description": "Its name in failed."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "description": "What Playwright says, without colors. A long one is cut, and then names the file that has all of it."
+                  },
+                  "at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "File and line in the project."
+                  },
+                  "files": {
+                    "type": "array",
+                    "description": "Its screenshot, trace and page, as copies that the next run leaves alone. spt browser-tests names the files in the project.",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

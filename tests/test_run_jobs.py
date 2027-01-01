@@ -20,6 +20,8 @@ import pytest
 from scripts import run
 
 run_jobs, run_record = run.jobs, run.records
+live_api, run_guard = run_jobs.live_api, run_jobs.run_guard
+browser_tests = run_jobs.browser_tests
 ROOT = Path(__file__).resolve().parents[1]
 FORM = json.loads((ROOT / "schemas/answers/spt.run.1.json").read_text())
 # It notes each call. A container of it does what the test wrote into `acts`, for the first step whose line has the word.
@@ -745,11 +747,12 @@ def test_a_live_page_goes_on_for_a_program_until_it_is_stopped(place, monkeypatc
     monkeypatch.setattr(run_record, "process", lambda pid=None: {"pid": 2, "started": 1} if pid is None else None)   # The command is gone.
     port = re.search(r"127\.0\.0\.1:(\d+):5173", " ".join(place.calls()[-1]))[1]
     assert about["state"] == "running" and about["result"]["counts"] == {"address": f"http://127.0.0.1:{port}/app/", "stop": f"spt run stop web 1 --project {place.app}"} and asked[0].endswith("/app/")
-    page, door = place.calls()
+    asking, page, door = place.calls()
+    assert asking[asking.index("--network") + 1] == "none"
     assert page[page.index("--network") + 1] == "none" and "-p" not in page and str(place.app) not in " ".join(door), "the project's code has a network"
     assert place.ask("list")["data"]["runs"][0]["state"] == "running"
     # A second one shows the same page, and the project can be built and tested meanwhile.
-    assert place.ask("web", "--live")["data"]["name"] == "web 1" and len(place.calls()) == 2
+    assert place.ask("web", "--live")["data"]["name"] == "web 1" and len(place.calls()) == 3
     assert run_jobs.is_live(run_record.read(place.spt / "results/app/web-1"), place.app)
     place.ask("build", "--", "true")
     done = place.ask("stop")["data"]
@@ -759,6 +762,126 @@ def test_a_live_page_goes_on_for_a_program_until_it_is_stopped(place, monkeypatc
     for words in ((), ("web", "1")):
         (place.folder / "boxes").write_text(about["record"]["id"])
         assert place.ask("stop", *words)["data"]["name"] == "web 1" and not (place.folder / "boxes").exists()
+
+
+@pytest.fixture
+def with_api(place, monkeypatch):
+    """An app whose settings name the APIs that the test writes, and a home of its own. Gives back a function: the live page's answer and its containers."""
+    (place.app / "index.html").write_text("")
+    monkeypatch.setenv("HOME", str(place.folder))
+    monkeypatch.setattr(run_guard, "home", lambda: place.folder)
+    monkeypatch.setattr(run_jobs, "answers_now", lambda address: True)
+    monkeypatch.setattr(run_jobs.live_api.browser_tests, "network", lambda address: ["--network", "shop"] if "backend" in address else ["--network", "host"])
+
+    def ask(*named, number=1, person=None):
+        monkeypatch.setattr(run_guard, "person", lambda: person is not None)
+        picks = []
+        made = run_jobs.Job.__init__
+
+        def terminal(self, *given, **more):
+            made(self, *given, **more)
+            self.pick, self.quiet = (lambda question, _: picks.append(question) or person), person is None
+        monkeypatch.setattr(run_jobs.Job, "__init__", terminal)
+        before = len(place.calls())
+        place.acts(**{"/asked/asked.json": f"echo '{json.dumps(named)}' > {place.spt}/results/app/web-{number}/asked/asked.json",
+                      "--strictPort": f"printf '  Local:   http://localhost:5173/\\n' > {place.spt}/results/app/web-{number}/output/live.log"})
+        answer = place.ask("web", "--live")
+        # The command is gone. Otherwise a stop would end this test.
+        monkeypatch.setattr(run_record, "process", lambda pid=None: {"pid": 2, "started": 1} if pid is None else None)
+        return answer, place.calls()[before:], picks
+    return ask
+
+
+def test_a_live_page_reaches_the_apis_of_its_settings_once_a_person_said_yes(place, with_api):
+    answer, (_, page, *joins, door), picks = with_api("http://localhost:8000", "ws://backend:9000/live", person="Yes")
+    assert len(picks) == 1 and "http://localhost:8000 and http://backend:9000" in picks[0], "the person did not see each address"
+    assert answer["data"]["record"]["reaches"] == {"joined": ["http://localhost:8000", "http://backend:9000"], "not_joined": []} and not answer["gaps"]
+    assert [one[one.index("--network") + 1] for one in (page, *joins)] == ["none", "host", "shop"], "only what joins the page has a network"
+    assert not [one for one in (*joins, door) if str(place.app) in " ".join(one)], "the project's code has a network"
+    reaches = next(one for one in page if one.startswith("SPT_REACHES="))
+    assert json.loads(reaches.partition("=")[2]) == {"localhost:8000": "/door/api-0", "backend:9000": "/door/api-1"}
+    place.ask("stop")
+    # From now on an agent starts it with them, and nobody is asked.
+    answer, calls, picks = with_api("http://localhost:8000", "http://backend:9000", number=2)
+    assert len(calls) == 5 and not picks and not answer["gaps"]
+
+
+@pytest.mark.parametrize("changed", ["http://localhost:8001", "http://127.0.0.1:8000", "https://localhost:8000", "http://elsewhere.example.test:8000"])
+def test_an_agent_cannot_add_an_api(place, with_api, changed):
+    with_api("http://localhost:8000", person="Yes")
+    place.ask("stop")
+    # An agent can write into SPT's results folder and into the project, and neither counts.
+    record = next(place.spt.glob("results/app/web-1/*.json"))
+    told = json.loads(record.read_text())
+    told["reaches"] = {"joined": [changed], "not_joined": []}
+    record.write_text(json.dumps(told))
+    (place.app / ".config/spt").mkdir(parents=True)
+    (place.app / ".config/spt/live-apis.json").write_text(json.dumps({str(place.app): [changed]}))
+    answer, calls, _ = with_api("http://localhost:8000", changed, number=2)
+    assert answer["data"]["record"]["reaches"] == {"joined": ["http://localhost:8000"], "not_joined": [changed]}
+    gap, = answer["gaps"]
+    assert gap["code"] == "API_NOT_ALLOWED" and changed in gap["message"] and f"spt run web --live --project {place.app}" in gap["message"]
+    assert len(calls) == 4 and not [one for one in calls[1:] if changed in " ".join(one)]
+
+
+def test_the_yes_is_for_one_folder(place, with_api, monkeypatch):
+    with_api("http://localhost:8000", person="Yes")
+    place.ask("stop")
+    assert run_guard.reached() == {str(place.app): ["http://localhost:8000"]}
+    place.app.rename(place.folder / "moved")
+    place.app.mkdir()
+    (place.folder / "moved/index.html").rename(place.app / "index.html")
+    monkeypatch.chdir(place.app)
+    (place.folder / ".config/spt/live-apis.json").write_text(json.dumps({str(place.folder / "moved"): ["http://localhost:8000"]}))
+    answer, calls, _ = with_api("http://localhost:8000", number=2)
+    assert [one["code"] for one in answer["gaps"]] == ["API_NOT_ALLOWED"] and len(calls) == 3
+
+
+def test_a_no_starts_the_page_without_its_api_and_a_person_is_asked_again(place, with_api):
+    answer, calls, _ = with_api("http://localhost:8000", person="No")
+    assert answer["data"]["state"] == "running" and len(calls) == 3 and run_guard.reached() == {}
+    # The same page would only be shown again, so it is ended first.
+    answer, calls, picks = with_api("http://localhost:8000", number=2, person="Yes")
+    assert answer["data"]["name"] == "web 2" and len(picks) == 1 and len(calls) == 4
+
+
+def test_settings_that_never_end_leave_the_page_without_an_api(place, with_api, monkeypatch, capsys):
+    acts = place.acts
+    monkeypatch.setattr(place, "acts", lambda **found: acts(**found | {"/asked/asked.json": "exit 124"}))
+    answer, (asking, *rest), picks = with_api("http://localhost:8000", person="Yes")
+    assert asking[asking.index("timeout"):][:4] == ["timeout", "-k", "5", "60"] and len(rest) == 2 and not picks
+    assert answer["data"]["state"] == "running" and answer["data"]["record"]["reaches"] == {"joined": [], "not_joined": []}
+    assert [one["code"] for one in answer["gaps"]] == ["API_NOT_READ"] and "within 60 seconds" in answer["gaps"][0]["message"]
+
+
+def test_the_code_of_the_project_cannot_write_where_spt_does(place, with_api):
+    _, (asking, page, *_), _ = with_api("http://localhost:8000", person="Yes")
+    run = place.spt / "results/app/web-1"
+    assert (run / "reach.cjs").read_text() == live_api.REACH
+    for words in (asking, page):
+        written = [re.search(r'"source=([^"]*)"', one)[1] for one in words if one.startswith("type=bind") and not one.endswith(",readonly")]
+        assert str(run) not in written and str(run / "reach.cjs") not in written
+    assert not [one for one in asking if "door" in one]
+
+
+def test_what_the_settings_say_is_not_taken_on_trust(tmp_path):
+    asked = tmp_path / "asked.json"
+    asked.write_text(json.dumps(["http://LOCALHOST:8000/api", "http://localhost:8000", "ws://[::1]:7", "https://api.example.test", "ftp://a:1", "http://-x y:1", "http://a:99999", 5, None]))
+    assert live_api.named(asked) == ["http://localhost:8000", "http://[::1]:7", "https://api.example.test:443"]
+    assert [live_api.key(one) for one in live_api.named(asked)] == ["localhost:8000", "::1:7", "api.example.test:443"]
+    for text in ("{}", "no JSON", "3"):
+        asked.write_text(text)
+        assert live_api.named(asked) == []
+    (tmp_path / "other").write_text('["http://a:1"]')
+    asked.unlink()
+    asked.symlink_to(tmp_path / "other")
+    assert live_api.named(asked) == [], "it follows a link of the project"
+    for text in ("[]", "null", '{"a": 1}', "no JSON"):
+        (tmp_path / ".config/spt").mkdir(parents=True, exist_ok=True)
+        (tmp_path / ".config/spt/live-apis.json").write_text(text)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(run_guard, "home", lambda: tmp_path)
+            assert run_guard.reached() == {}
 
 
 def test_a_live_page_that_does_not_start_says_why(place):
@@ -964,3 +1087,63 @@ def test_a_page_that_misses_one_question_is_not_ended(place, monkeypatch):
     first = place.ask("web", "--live")["data"]
     before = len(place.calls())
     assert place.ask("web", "--live")["data"]["name"] == first["name"] and len(place.calls()) == before
+
+
+def test_a_web_run_keeps_the_files_of_every_browser_and_says_why_a_test_failed(place, monkeypatch):
+    """Each browser has a folder of its own in the settings of this app."""
+    results = [place.app / "out/chrome", place.app / "out/fire fox"]
+    for one in results:
+        one.mkdir(parents=True)
+        (one / "page.png").write_text(one.name)
+
+    def test(name, browser, status, **error):
+        last = {"attachments": [{"name": "screenshot", "path": str(place.app / "out/fire fox/page.png")}], **({"error": error} if error else {})}
+        return {"title": name, "line": 3, "tests": [{"projectName": browser, "status": status, "results": [last]}]}
+    report = {"config": {"projects": [{"outputDir": str(one)} for one in results]}, "suites": [{"file": "a.spec.js", "specs": [
+        test("loads", "chromium", "expected"), test("loads", "firefox", "skipped"),
+        test("counts", "firefox", "unexpected", message="\x1b[31mError: differs\x1b[0m\n\nExpected: 0\nReceived: 138", location={"file": str(place.app / "a.spec.js"), "line": 4}),
+        test("long", "firefox", "unexpected", message="y" * 5000)]}]}
+
+    def tested(*_, kept, **__):
+        (kept / "browser-tests.json").write_text(json.dumps(report))
+        return {"report": None, "results": str(results[0]), "all_results": [str(one) for one in results], "passed": False}, 1
+    (place.app / "index.html").write_text("")
+    (place.app / "package.json").write_text("{}")
+    monkeypatch.setattr(browser_tests, "tested", tested)
+    answer = place.ask("web", code=1)
+    output = place.spt / "results/app/web-1/output"
+    assert sorted(str(one.relative_to(output)) for one in output.rglob("page.png")) == ["screenshots/out-chrome/page.png", "screenshots/out-fire-fox/page.png"]
+    for one in results:   # The next run writes over them.
+        (one / "page.png").unlink()
+    place.ask("show", "web", "1")
+    counts = answer["data"]["result"]["counts"]["browser"]
+    assert counts["skipped_tests"] == ["a.spec.js:3 loads (firefox)"] and counts["skipped"] == 1
+    first, second = counts["reasons"]
+    assert first == {"test": "a.spec.js:3 counts (firefox)", "reason": "Error: differs\n\nExpected: 0\nReceived: 138", "at": "a.spec.js:4", "files": [str(output / "screenshots/out-fire-fox/page.png")]}
+    assert len(second["reason"]) < 1300 and "Cut after 1000 of 5000 characters" in second["reason"] and str(output / "browser-tests.json") in second["reason"] and second["at"] is None
+    for text in (answer["data"]["result"]["text"], place.ask("list")["data"]["runs"][0]["result"]["text"]):
+        assert "2 of 3 failed, 1 skipped" in text and "counts (firefox): expected 0, received 138" in text and "Skipped: a.spec.js:3 loads (firefox)" in text
+
+
+def test_a_link_of_the_browser_tests_leads_spt_nowhere(place, monkeypatch):
+    """The tests can write into the output of their run, before SPT copies the results there."""
+    results, elsewhere = [place.app / "autostart", place.app / "other"], place.folder / "elsewhere"
+    for one in (*results, elsewhere):
+        one.mkdir()
+
+    def tested(*_, kept, **__):
+        (kept / "browser-tests.json").write_text(json.dumps({"config": {"projects": [{"outputDir": str(one)} for one in results]}, "suites": []}))
+        (kept / "screenshots").symlink_to(elsewhere)
+        return {"report": None, "results": str(results[0]), "all_results": [str(one) for one in results], "passed": True}, 0
+    (place.app / "index.html").write_text("")
+    (place.app / "package.json").write_text("{}")
+    monkeypatch.setattr(browser_tests, "tested", tested)
+    place.ask("web", code=2)
+    assert not list(elsewhere.iterdir())
+
+
+def test_a_damaged_report_of_one_run_does_not_hide_the_others(place):
+    run = run_record.begin("web", place.app, options={}, images=[])
+    deep = '{"suites": [' * 1500 + "]}" * 1500
+    (run.output / "browser-tests.json").write_text('{"config": {"projects": []}, "suites": [{"file": "a", "suites": [' + deep + "]}]}")
+    assert [one["name"] for one in place.ask("list")["data"]["runs"]] == ["web 1"]

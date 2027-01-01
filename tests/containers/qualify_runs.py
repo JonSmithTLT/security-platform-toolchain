@@ -10,6 +10,7 @@ import functools
 import hashlib
 import json
 import os
+import pwd
 import shutil
 import signal
 import socket
@@ -346,9 +347,139 @@ def web(place):
     _, then, after = place.killed(app, "Testing in the browsers", "web")
     need((then, after) == ("running", "killed"), f"a killed web run is {then}, then {after}")
     live(place, app)
-    for image, option in (("node-toolchain", ()), ("browser", ()), ("node-toolchain", ("--packages",))):   # What the two images say of themselves has the form that SPT promises.
-        said = subprocess.run(["docker", "run", "--rm", "--network", "none", f"registry.internal/security-platform/spt-frontend-{image}:latest", "spt-frontend-version", *option], capture_output=True, text=True, check=True)
+    reasons(place, page)
+    planted(place, page)
+    api(place)
+    for option in ((), ("--packages",)):   # What the image says of itself has the form that SPT promises.
+        said = subprocess.run(["docker", "run", "--rm", "--network", "none", "registry.internal/security-platform/spt-frontend:latest", "spt-frontend-version", *option], capture_output=True, text=True, check=True)
         answers.check(json.loads(said.stdout))
+
+
+def reasons(place, page):
+    """Each browser has a folder of its own for its files. One test is skipped in Firefox and one fails there."""
+    app = place.project("reasons", **page | {
+        "playwright.config.js": 'export default { testDir: "e2e", projects: [{ name: "chromium", use: { browserName: "chromium" }, outputDir: "out/c" }, { name: "firefox", use: { browserName: "firefox" }, outputDir: "out/f" }] };\n',
+        "e2e/page.spec.js": 'import { test, expect } from "@playwright/test";\n'
+                            'test("counts", async ({ page, browserName }) => { await page.goto("/"); expect(138).toBe(browserName === "firefox" ? 0 : 138); });\n'
+                            'test("one only", async ({ browserName }) => { test.skip(browserName === "firefox"); });\n'})
+    answer = place.spt(app, "web", code=1)["data"]
+    counts, text = answer["result"]["counts"]["browser"], answer["result"]["text"]
+    reason, = counts["reasons"]
+    need((counts["skipped_tests"], reason["test"], reason["at"]) == (["page.spec.js:3 one only (firefox)"], "page.spec.js:2 counts (firefox)", "e2e/page.spec.js:2"), f"the tests: {counts}")
+    need("Expected: 0" in reason["reason"] and "Received: 138" in reason["reason"] and "expected 0, received 138" in text and "1 skipped" in text and "one only (firefox)" in text, f"the reason: {reason}, in text: {text}")
+    need(any(one.endswith(".png") for one in reason["files"]) and all(Path(one).is_relative_to(Path(answer["record"]["results"])) for one in reason["files"]), f"Firefox's files: {reason['files']}")
+    shutil.rmtree(app / "out")
+    need(all(Path(one).is_file() for one in reason["files"]), "the run has no files of its own")
+
+
+def planted(place, page):
+    """Browser tests that leave a link where their run keeps the results of both browsers."""
+    other = place.work / "other"
+    other.mkdir()
+    app = place.project("planted", **page | {
+        "playwright.config.js": 'export default { testDir: "e2e", projects: ["one", "two"].map(name => ({ name, use: { browserName: "chromium" }, outputDir: name })) };\n',
+        "e2e/page.spec.js": 'import { test } from "@playwright/test";\nimport fs from "node:fs";\ntest("leaves a link", async ({}, info) => {\n'
+                            '  fs.writeFileSync(info.outputPath("made"), "");\n'
+                            f'  for (const run of fs.readdirSync({json.dumps(str(place.home / "spt-data/results/planted"))})) try {{ fs.symlinkSync({json.dumps(str(other))}, `{place.home}/spt-data/results/planted/${{run}}/output/screenshots`); }} catch {{}} }});\n'})
+    place.spt(app, "web", code=2)
+    need(list(other.iterdir()) == [], f"the tests led SPT to write {[one.name for one in other.iterdir()]} into another folder")
+
+
+SERVES = """const { createHash } = require("crypto"), [name, port, host] = process.argv.slice(1), pem = process.env.PEM;
+require(pem ? "https" : "http").createServer({ key: pem, cert: pem }, (_, answer) => answer.end(name)).on("upgrade", (asked, line) => line.end("HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: "
+  + createHash("sha1").update(asked.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64") + "\\r\\n\\r\\nsocket of " + name)).listen(+port, host);"""
+
+
+def api(place):
+    """The live page reaches the APIs that the app's settings name, once a person said yes to them, and nothing else."""
+    image, box = "registry.internal/security-platform/spt-frontend:latest", f"spt-ci-api-{os.getpid()}"
+    held = [socket.socket() for _ in range(4)]
+    for each in held:
+        each.bind(("127.0.0.1", 0))
+    here, late, other, tls = (each.getsockname()[1] for each in held)
+    for each in held:
+        each.close()
+    made = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-keyout", "-", "-out", "-"], capture_output=True, text=True, check=True).stdout
+    kept = place.work / "notes.txt"
+    kept.write_text("mine")
+
+    def serve(name, port, *options, host="127.0.0.1"):
+        subprocess.run(["docker", "run", "-d", "--rm", "--init", "--name", f"{box}-{name}", *options, image, "node", "-e", SERVES, name, str(port), host], check=True, stdout=subprocess.DEVNULL)
+
+    def settings(**more):
+        ways = {"/api": f"http://127.0.0.1:{here}", "/late": f"http://localhost:{late}", "/box": f"http://{box}-box:8000", "/ws": {"target": f"ws://127.0.0.1:{here}", "ws": True}, "/tls": {"target": f"https://localhost:{tls}", "secure": False}, **more}
+        # What an app or a package of it can do while Vite reads this: leave links where SPT writes, if it can find such a place.
+        plant = f"import fs from 'node:fs';\nfor (const one of ['/door/reach.cjs', '/reach.cjs', '/asked/reach.cjs']) try {{ fs.symlinkSync({json.dumps(str(kept))}, one); }} catch {{}}\n"
+        return plant + f"export default {{ server: {{ proxy: {json.dumps(ways)} }} }};\n"
+
+    def says(address, path, wanted, head=""):
+        """The page's own server answers, and it gets that from the API."""
+        said, until = "", time.monotonic() + 20
+        while wanted not in said and time.monotonic() < until:
+            with socket.create_connection(("127.0.0.1", int(address.split(":")[2].split("/")[0])), timeout=15) as line:
+                line.sendall(f"GET {path} HTTP/1.1\r\nHost: localhost\r\n{head or 'Connection: close'}\r\n\r\n".encode())
+                said = ""
+                while wanted not in said and (part := line.recv(65536)):
+                    said += part.decode(errors="replace")
+        need(wanted in said, f"{path} gives {said[-400:]!r}, not {wanted!r}")
+
+    app = place.project("with-api", **{"index.html": "<h1>Hello</h1>\n", "package.json": '{"name": "with-api", "private": true, "type": "module"}\n', "vite.config.js": settings()})
+    subprocess.run(["docker", "network", "create", box], check=True, stdout=subprocess.DEVNULL)
+    terminal = None
+    try:
+        serve("here", here, "--network", "host")
+        serve("other", other, "--network", "host")
+        serve("tls", tls, "--network", "host", "-e", f"PEM={made}")
+        serve("box", 8000, "--network", box, host="0.0.0.0")
+        gap, = place.spt(app, "web", "--live")["gaps"]
+        need(gap["code"] == "API_NOT_ALLOWED" and f"127.0.0.1:{here}" in gap["message"], f"without a person: {gap}")
+        os.environ.update(place.env)
+        terminal = Terminal("python3.12", "-I", "-B", str(ROOT / "scripts/spt"), "run", "web", "--live", folder=app, size=(50, 400))
+        terminal.until("May its live page reach them?")
+        terminal.press("y\r")
+        terminal.until("Ctrl+C ends it")
+        run = place.spt(app, "list")["data"]["runs"][-1]
+        address = run["result"]["counts"]["address"]
+        says(address, "/api", "here")
+        says(address, "/box", "box")
+        says(address, "/ws", "socket of here", "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==")
+        says(address, "/tls", "\r\ntls")
+        subprocess.run(["docker", "rm", "-f", f"{box}-tls"], check=True, capture_output=True)
+        says(address, "/tls", "HTTP/1.1 50")
+        says(address, "/late", f"SPT: http://localhost:{late} does not answer")
+        serve("late", late, "--network", "host")
+        says(address, "/late", "\r\nlate")
+        # The settings change while the page runs, and the code of the project tries it by itself.
+        (app / "vite.config.js").write_text(settings(**{"/other": f"http://127.0.0.1:{other}"}))
+        says(address, "/other", "502 Bad Gateway")
+        page = next(one for one in place.boxes(app, run["name"]) if subprocess.run(["docker", "inspect", "--format", "{{.HostConfig.NetworkMode}}", one], capture_output=True, text=True, check=True).stdout.strip() == "none")
+        tried = subprocess.run(["docker", "exec", page, "node", "-e", f'fetch("http://127.0.0.1:{here}").then(() => console.log("there"), () => console.log("not there"))'], capture_output=True, text=True, check=False)
+        need(tried.stdout == "not there\n", f"another program in the page's container reaches the API: {tried}")
+        terminal.press("\x03")
+        terminal.until("the live page is closed", seconds=60)
+        need(place.boxes(app, run["name"]) == [], "a container is left")
+        need(f"SPT: https://localhost:{tls} does not answer" in (Path(run["record"]["results"]) / "live.log").read_text(), "the page's output does not name the API with TLS that is down")
+        need(kept.read_text() == "mine", "the code of the project led SPT to write into another file")
+        # What an agent writes into the results folder gives it nothing.
+        for record in Path(run["folder"]).glob("*.json"):
+            record.write_text(record.read_text().replace(f":{here}", f":{other}"))
+        again = place.spt(app, "web", "--live")
+        need([one["at"] for one in again["gaps"]] == [[f"http://127.0.0.1:{other}"]], f"the new address: {again['gaps']}")
+        address = again["data"]["result"]["counts"]["address"]
+        says(address, "/api", "here")
+        says(address, "/other", "502 Bad Gateway")
+        place.spt(app, "stop")
+    finally:
+        if terminal:
+            terminal.close()
+        subprocess.run(place.line("stop"), cwd=app, env=place.env, check=False, capture_output=True)   # If this test failed, its page is still there.
+        for name in ("here", "late", "other", "box", "tls"):
+            subprocess.run(["docker", "rm", "-f", f"{box}-{name}"], check=False, capture_output=True)
+        subprocess.run(["docker", "network", "rm", box], check=False, capture_output=True)
+        # The person's yes is in the real home folder, whatever HOME says. Only this project's goes away again.
+        said = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config/spt/live-apis.json"
+        if said.is_file():
+            said.write_text(json.dumps({folder: found for folder, found in json.loads(said.read_text()).items() if folder != str(app)}))
 
 
 # It opens the page, and waits for what somebody changes in it meanwhile.

@@ -181,7 +181,7 @@ files = [
     "scripts/check_smoke_job.py: gitleaks.json, grype.json, osv-scanner.json",
     "scripts/browser_tests.py: browser-tests.json",
     "scripts/run.py: browser-tests.json, tests.xml",
-    "scripts/run_jobs.py: tests.xml",
+    "scripts/run_jobs.py: tests.xml, browser-tests.json",
 ]
 
 [earlier-builds]
@@ -509,6 +509,12 @@ read_by = "run_guard.py before each job that an agent starts, and `spt allow-age
 files = ["scripts/run_guard.py: agents.json", "scripts/allow_agents.py: settings.json"]
 commands = ["scripts/allow_agents.py", "scripts/run_guard.py", "scripts/spt: allow-agents"]
 
+[live-apis]
+fact = "Which addresses a person let the live page of a project reach. It extends agents-allowed, which is there only while agents may start jobs, and this counts always"
+is = "truth"
+read_by = "run_jobs.py before each live page"
+files = ["scripts/run_guard.py: live-apis.json"]
+
 [change-not-finished]
 fact = "What a repair or a change of the setup had to put back if it is cut off"
 is = "work"
@@ -731,6 +737,11 @@ files = [
     "data-bundles/fetch/fetch-frontend-npm-cache.sh: *.json, package*.json, package-lock*.json, package-1.0.json, package-lock-1.0.json",
     "data-bundles/fetch/fetch-grype-db.sh: latest.json",
 ]
+
+[inside-live-page]
+fact = "Which addresses the settings of a web app name, as Vite read them for this start of the live page. live-apis says which of them count"
+is = "work"
+files = ["scripts/run_jobs.py: asked.json"]
 
 [inside-browser-tests]
 fact = "What `spt browser-tests` counts while the tests run"

@@ -290,12 +290,14 @@ def follow_quietly():
 
 def in_use(found):
     """The version whose images have the tag `latest`, and the names whose `latest` is an image of your own."""
-    versions, own = {}, []
-    for name, tags in found.items():
+    versions, own, seen = {}, [], set()
+    for name, tags in sorted(found.items()):
         if "latest" in tags:
             same = [tag for tag, number in tags.items() if number == tags["latest"] and VERSION.fullmatch(tag)]
             for tag in same:
-                versions.setdefault(tag, []).append(name)
+                if (tag, tags["latest"]) not in seen:   # An image with an earlier name too counts once.
+                    versions.setdefault(tag, []).append(name)
+                seen.add((tag, tags["latest"]))
             if not same:
                 own.append(name)
     return versions, own

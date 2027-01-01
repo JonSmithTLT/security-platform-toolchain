@@ -19,6 +19,7 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "common")]
+import browser_tests  # noqa: E402
 import run_guard  # noqa: E402
 
 if __name__ == "__main__":
@@ -195,7 +196,7 @@ def result(run):
     """What came out, in one line and in numbers. It is read from the files of the job each time, because the record does not have it."""
     try:
         counts, text = RESULTS[run.kind](run)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, ElementTree.ParseError):
+    except (*browser_tests.DAMAGED, ElementTree.ParseError):
         counts, text = {}, ""   # A job that was killed has left only a part of its files.
     return {"text": text, "counts": counts}
 
@@ -291,25 +292,10 @@ def of_web(run):
         failed = [f"{case.get('classname')}: {case.get('name')}" for case in units.iter("testcase") if case.find("failure") is not None]
         counts["unit"] = {"tests": int(units.get("tests", 0)), "failed": failed}
         said.append(f"unit tests: {outcome(counts['unit'])}")
-    found = {"expected": 0, "flaky": [], "unexpected": [], "skipped": 0}
-
-    def walk(suite, file):
-        for spec in suite.get("specs", []):
-            for test in spec["tests"]:
-                name = f"{file}:{spec['line']} {spec['title']} ({test['projectName']})"
-                if isinstance(found[test["status"]], list):
-                    found[test["status"]].append(name)
-                else:
-                    found[test["status"]] += 1
-        for inner in suite.get("suites", []):
-            walk(inner, file)
-    report = jobs.loaded(run.output / "browser-tests.json")
-    for suite in report.get("suites", []):
-        walk(suite, suite["file"])
-    if report:
-        total = found["expected"] + len(found["flaky"]) + len(found["unexpected"])
-        counts["browser"] = {"tests": total, "failed": found["unexpected"], "flaky": found["flaky"], "skipped": found["skipped"]}
-        said.append(f"browser tests: {outcome(counts['browser'])}" + (f", {len(found['flaky'])} only at another try: {', '.join(found['flaky'][:3])}" if found["flaky"] else ""))
+    file = run.output / "browser-tests.json"
+    if report := jobs.loaded(file):
+        counts["browser"] = browser_tests.outcomes(Path(run.data["project"]), report, file, kept=run.output)
+        said.append(f"browser tests: {browser_tests.told(counts['browser'])}")
     return counts, ", ".join(said)
 
 

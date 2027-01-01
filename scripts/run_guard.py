@@ -273,6 +273,23 @@ def image(work, of, own):
             approve(of["id"], of["name"], said == "Yes")
 
 
+def reached():
+    """{folder of a project: the addresses that its live page may reach}, as a person said yes to them. It is beside NOTE, because NOTE is there only while agents may start jobs."""
+    try:
+        found = json.loads((home() / ".config/spt/live-apis.json").read_text(encoding="utf-8"))
+        return {str(folder): [str(one) for one in addresses] for folder, addresses in found.items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def reach(project, addresses):
+    """Write down that the live page of this project may reach these addresses."""
+    import spt_version
+    found = reached()
+    found[str(project)] = sorted({*found.get(str(project), []), *addresses})
+    spt_version.write(home() / ".config/spt/live-apis.json", json.dumps(found, indent=2) + "\n")
+
+
 def approve(number, name, yes=True):
     """Write down that agents may use this image. Without the permission for agents there is nothing to write."""
     found = allowed()

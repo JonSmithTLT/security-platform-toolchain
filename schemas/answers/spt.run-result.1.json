@@ -171,6 +171,51 @@
                     },
                     "skipped": {
                       "type": "integer"
+                    },
+                    "skipped_tests": {
+                      "type": "array",
+                      "description": "The skipped tests by name, each with its browser. Since 2.2.1.",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "reasons": {
+                      "type": "array",
+                      "description": "Why each test failed. Since 2.2.1.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "test",
+                          "reason",
+                          "at",
+                          "files"
+                        ],
+                        "properties": {
+                          "test": {
+                            "type": "string",
+                            "description": "Its name in failed."
+                          },
+                          "reason": {
+                            "type": "string",
+                            "description": "What Playwright says, without colors. A long one is cut, and then names the file that has all of it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "File and line in the project."
+                          },
+                          "files": {
+                            "type": "array",
+                            "description": "Its screenshot, trace and page, as copies that the next run leaves alone. spt browser-tests names the files in the project.",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
                     }
                   }
                 },
