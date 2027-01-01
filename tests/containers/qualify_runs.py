@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Do each job of `spt run` in the real images, as an ordinary user, and compare the answers with known right ones.
+
+    qualify_runs.py build fuzz scan export web
+
+Each part needs its images under the names that SPT gives them. All projects here are made up, with planted bugs.
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+import answers  # noqa: E402
+from jsonschema import Draft7Validator  # noqa: E402
+
+FORM = Draft7Validator(json.loads((ROOT / "schemas/answers/spt.run.1.json").read_text()))
+SECRET = "Lindenblatt-9417"
+READER = """#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int tag(const unsigned char *data, size_t size) {
+    char *name = malloc(8);
+    int got = 0;
+    if (size > 2 && data[0] == 'T') {
+        memset(name, data[2], data[1]); /* bug one: line 9 */
+        got = name[0];
+    }
+    free(name);
+    return got;
+}
+
+static int level(const unsigned char *data, size_t size) {
+    int *table = calloc(4, sizeof *table);
+    int got = 0;
+    if (size > 1 && data[0] == 'L')
+        got = table[data[1]]; /* bug two: line 20 */
+    free(table);
+    return got;
+}
+
+int main(int argc, char **argv) {
+    unsigned char data[256];
+    FILE *in = argc > 1 ? fopen(argv[1], "rb") : stdin;
+    size_t size;
+    if (in == NULL)
+        return 2;
+    size = fread(data, 1, sizeof data, in);
+    printf("%d\\n", tag(data, size) + level(data, size));
+    return 0;
+}
+"""
+CMAKE = """cmake_minimum_required(VERSION 3.20)
+project(sample C)
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -g -Wl,--build-id")
+add_executable(reader reader.c)
+enable_testing()
+add_test(NAME reads COMMAND reader ${CMAKE_SOURCE_DIR}/seeds/one)
+"""
+
+
+def need(condition, what):
+    if not condition:
+        raise SystemExit(f"FAILED: {what}")
+
+
+class Place:
+    """A home folder for a user who never used SPT, and the projects in it."""
+
+    def __init__(self, work):
+        self.work, self.home = work, work / "home"
+        self.home.mkdir()
+        self.env = {**os.environ, "HOME": str(self.home)}
+
+    def project(self, name, **files):
+        folder = self.work / name
+        for path, text in files.items():
+            target = folder / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(text if isinstance(text, bytes) else text.encode())
+        for words in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "one"]):
+            subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", "-C", folder, *words], check=True)
+        return folder
+
+    def line(self, *words):
+        at = words.index("--") if "--" in words else len(words)
+        return ["python3.12", "-I", "-B", str(ROOT / "scripts/spt"), "run", *map(str, words[:at]), "--json", *words[at:]]
+
+    def spt(self, folder, *words, code=0):
+        """The answer of `spt run`, through a pipe, and what it said."""
+        done = subprocess.run(self.line(*words), cwd=folder, env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900)
+        need(done.returncode == code, f"spt run {' '.join(map(str, words))} ended with {done.returncode}, not {code}:\n{(done.stdout + done.stderr)[-4000:]}")
+        answer = answers.check(json.loads(done.stdout))
+        data = answer["data"] or {}
+        for one in data.get("runs", [data] if "record" in data else []):
+            if one["record"]:
+                FORM.validate(one["record"])
+        return answer
+
+    def killed(self, folder, step, *words, number=signal.SIGKILL):
+        """Start a run, and end its program with a signal while this step works. Gives back what the list says of it then and after its container ended."""
+        with subprocess.Popen(self.line(*words), cwd=folder, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as child:
+            for said in child.stderr:
+                if step in said:
+                    break
+            name = self.spt(folder, "list")["data"]["runs"][-1]["name"]
+            end = time.monotonic() + 60
+            while time.monotonic() < end and not (boxes := self.boxes(folder, name)):
+                time.sleep(0.1)
+            time.sleep(1)
+            child.send_signal(number)
+            child.stderr.close()
+        then = self.of(folder, name)["state"]
+        for box in boxes:
+            subprocess.run(["docker", "stop", "--time", "20", box], capture_output=True)
+        return name, then, self.of(folder, name)["state"]
+
+    def of(self, folder, name):
+        return next(one for one in self.spt(folder, "list")["data"]["runs"] if one["name"] == name)
+
+    def boxes(self, folder, name):
+        run = self.of(folder, name)["record"]["id"]
+        return subprocess.run(["docker", "ps", "-q", "--filter", f"label=spt.run={run}"], capture_output=True, text=True, check=True).stdout.split()
+
+
+def bugs(answer):
+    return sorted({(Path(bug["file"]).name, bug["line"]) for bug in answer["data"]["result"]["counts"]["bugs"]})
+
+
+def build(place):
+    app = place.project("app", **{"reader.c": READER, "CMakeLists.txt": CMAKE, "seeds/one": b"T\1a"})
+    first = place.spt(app, "build")["data"]
+    need(first["result"]["counts"] == {"programs": 1, "tests": 1, "failed": 0}, f"not one program and one test: {first['result']}")
+    need(first["record"]["compiler"].startswith("gcc (GCC) 8.5") and first["record"]["source"]["edits"] == [], f"{first['record']['compiler']}, {first['record']['source']}")
+    row, = first["record"]["made"]
+    program = app / row["path"]
+    need(program.owner() == Path(place.home).owner() and hashlib.sha256(program.read_bytes()).hexdigest() == row["sha256"], "the program is not the one of the record, or not of this user")
+    need(subprocess.run(["git", "-C", app, "status", "--porcelain"], capture_output=True, text=True).stdout == "", "the build left something that Git sees")
+    # A copy under another name, and one that was stripped in the image, lead back to the run.
+    shutil.copy(program, place.work / "other-name")
+    subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{place.work}:/w", "--entrypoint", "strip", first["record"]["images"][0]["id"],
+                    "-o", "/w/stripped", "/w/other-name"], check=True)
+    for name in ("other-name", "stripped"):
+        found = place.spt(app, "which", place.work / name)["data"]["runs"]
+        need([one["name"] for one in found] == ["build 1"], f"{name} leads to {found}")
+    # One edited and one new file are in the record, and doing it again says that they differ now.
+    (app / "reader.c").write_text(READER.replace("return 2;", "return 3;"))
+    (app / "new.h").write_text("")
+    second = place.spt(app, "build")["data"]["record"]
+    need([edit["path"] for edit in second["source"]["edits"]] == ["new.h", "reader.c"], f"edits: {second['source']['edits']}")
+    need(place.spt(app, "again", "build", "2")["gaps"] == [], "again found a difference where there is none")
+    (app / "new.h").write_text("/* more */")
+    gap, = place.spt(app, "again", "build", "2")["gaps"]
+    need((gap["code"], gap["at"]) == ("SOURCE_CHANGED", ["new.h"]), f"again said {gap}")
+    other = place.spt(app, "again", "build", "2", "--compiler", "gcc16")["data"]["record"]
+    need(other["compiler"].startswith("gcc (GCC) 16") and any("(GNU) 16." in line for line in other["made"][0]["compilers"]), f"not built by GCC 16: {other['made']}")
+    found = [row["what"] for row in place.spt(app, "compare", "build", "4", "5")["data"]["differences"]]
+    need(found == ["compiler"], f"the comparison names {found}")
+    # make would keep what the other compiler made, also in a folder that it goes into. So that one builds in a copy, and the project stays as it is.
+    old = place.project("old", **{"a.c": "int b(void);\nint main(void) { return b(); }\n", "sub/b.c": "int b(void) { return 0; }\n", "theirs.a": b"!<arch>\n", "config.h": "mine",
+                                  "Makefile": "a: a.o config.h sub\n\tgit log -1 --format=%s\n\t$(CC) -o a a.o sub/b.o\nconfig.h: theirs.a\n\techo default > $@\n.PHONY: sub\nsub:\n\t$(MAKE) -C sub\n", "sub/Makefile": "all: b.o\n"})
+    new, = place.spt(old, "build")["data"]["record"]["made"]
+    need(len(new["compilers"]) == 1 and "(GNU) 8.5." in new["compilers"][0], f"not built by GCC 8 alone: {new}")
+    before = {path: path.lstat().st_mtime_ns for path in old.rglob("*") if ".git" not in path.parts}
+    done = place.spt(old, "build", "--compiler", "gcc16")
+    new, = done["data"]["record"]["made"]
+    need(any("(GNU) 16." in line for line in new["compilers"]) and (Path(done["data"]["folder"]) / "tree" / new["path"]).is_file() and done["gaps"] == [], f"not built by GCC 16: {new}, {done['gaps']}")
+    need(before == {path: path.lstat().st_mtime_ns for path in old.rglob("*") if ".git" not in path.parts}, "the build in its own tree changed the project")
+    # Nothing of a password stays, and the same command can be given again.
+    line = f"echo login --password={SECRET}; cmake --build {Path(row['path']).parent}"
+    place.spt(app, "build", "--", line)
+    kept = [path for path in place.home.rglob("*") if path.is_file() and SECRET.encode() in path.read_bytes()]
+    need(not kept, f"the password is in {kept}")
+    need(place.spt(app, "again", "build", "6", code=2)["error"]["code"] == "SECRET_NEEDED", "it was done again without the password")
+    # A failed test is named, and both tries of one that fails first are kept.
+    flaky = "if [ -e tried ]; then exit 0; fi; touch tried; exit 1"
+    tries = place.project("tries", **{"CMakeLists.txt": CMAKE.replace("project(sample C)", "project(sample NONE)").partition("set(CMAKE")[0] +
+                                      f'enable_testing()\nadd_test(NAME flaky COMMAND sh -c "{flaky}")\nadd_test(NAME broken COMMAND false)\n'})
+    failed = place.spt(tries, "build", code=1)
+    need("broken" in failed["data"]["result"]["text"] and failed["data"]["record"]["ended"]["how"] == "failed", f"the failed tests: {failed['data']['result']}")
+    need((Path(failed["data"]["record"]["results"]) / "tests.log").read_text().count("Test Failed.") == 2, "CTest's own log is not kept")
+    # One that is killed: its container still works then, and afterwards nobody takes it for a running or a finished one.
+    name, then, after = place.killed(app, "Building", "build", "--", "sleep 30")
+    need((then, after) == ("running", "killed"), f"a killed build is {then}, then {after}")
+    name, then, after = place.killed(app, "Building", "build", "--", "sleep 30", number=signal.SIGTERM)
+    need((then, after) == ("stopped", "stopped") and not place.boxes(app, name), f"a stopped build is {then}, then {after}")
+    place.spt(app, "again", "build", "3")
+
+
+def fuzz(place):
+    app = place.project("app", **{"reader.c": READER, "CMakeLists.txt": CMAKE, "seeds/one": b"T\1a", "seeds/two": b"L\1"})
+    first = place.spt(app, "fuzz", "--time", "20s")
+    need(bugs(first) == [("reader.c", 9), ("reader.c", 20)], f"the bugs: {first['data']['result']}")
+    need(subprocess.run(["git", "-C", app, "status", "--porcelain"], capture_output=True, text=True).stdout == "", "the fuzzing build changed the project")
+    need(not (Path(first["data"]["folder"]) / "source").exists(), "the copy of the source stayed")
+    again = place.spt(app, "again", "fuzz", "1")
+    need(bugs(again) == bugs(first) and again["data"]["name"] == "fuzz 2", f"done again: {again['data']['name']} {again['data']['result']}")
+    need((Path(again["data"]["folder"]) / "package/fuzz-package.json").read_bytes() == (Path(first["data"]["folder"]) / "package/fuzz-package.json").read_bytes(), "another program")
+    # One is fixed: it is gone, the other still there, and the campaign goes on with its inputs.
+    (app / "reader.c").write_text(READER.replace("size > 2 && data[0]", "size > 2 && data[1] <= 8 && data[0]"))
+    replay = place.spt(app, "replay", "fuzz", "1", code=1)
+    need(bugs(replay) == [("reader.c", 20)] and replay["data"]["name"] == "replay 1.1", f"after the fix: {replay['data']['name']} {replay['data']['result']}")
+    third = place.spt(app, "fuzz", "--time", "10s")["data"]
+    report = json.loads((Path(third["record"]["results"]) / "results/fuzzing/normalized/fuzz-campaign.json").read_text())
+    need(third["name"] == "fuzz 3" and report["from_campaign"], f"{third['name']} did not take the inputs of the campaign before")
+    need(place.spt(app, "fuzz", "--time", "5s")["data"]["name"] == "fuzz 3.2", "the same source did not go on")
+    _, then, after = place.killed(app, "Fuzzing", "fuzz", "--time", "40s")
+    need((then, after) == ("running", "killed"), f"a killed campaign is {then}, then {after}")
+    need(place.spt(app, "fuzz", "--time", "5s")["data"]["name"] == "fuzz 3.4", "the campaign did not go on after the kill")
+    place.spt(app, "again", "fuzz", "3.3", "--time", "5s")
+    refused = place.spt(app, "fuzz", "writer", "--new", "--time", "5s", code=2)["error"]
+    need(refused["code"] == "WHICH_PROGRAM" and [Path(one).name for one in refused["choices"]] == ["reader"], f"a wrong name: {refused}")
+    newer = place.spt(app, "again", "fuzz", "1", "--compiler", "gcc16", "--time", "10s")
+    need(newer["data"]["record"]["compiler"].startswith("gcc (GCC) 16") and any("(GNU) 16." in line for line in newer["data"]["record"]["made"][0]["compilers"]), f"not fuzzed as built by GCC 16: {newer['data']['record']['made']}")
+
+
+def scan(place):
+    data = place.home / "spt-data/vulnerability-data/osv"
+    (data / "osv-scanner/npm").mkdir(parents=True)
+
+    def advise(version):
+        about = {"schema_version": "1.7.0", "id": "SPT-CI-0001", "modified": "2026-01-01T00:00:00Z", "summary": "Invented", "affected": [
+            {"package": {"ecosystem": "npm", "name": "spt-sample"}, "versions": [version], "ranges": []}]}
+        with zipfile.ZipFile(data / "osv-scanner/npm/all.zip", "w") as archive:
+            archive.writestr("SPT-CI-0001.json", json.dumps(about))
+    (data / "metadata.json").write_text(json.dumps({"source": "osv", "source_url": "fixture", "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
+    advise("1.0.0")
+    token = "ghp_" + "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e"
+    lock = {"name": "app", "version": "1.0.0", "lockfileVersion": 3, "packages": {"": {"name": "app", "version": "1.0.0", "dependencies": {"spt-sample": "1.0.0"}},
+                                                                                "node_modules/spt-sample": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/spt-sample/-/spt-sample-1.0.0.tgz"}}}
+    app = place.project("app", **{"settings.py": f"token = '{token}'\n", "package-lock.json": json.dumps(lock)})
+    first = place.spt(app, "scan", code=10)
+    counts = first["data"]["result"]["counts"]
+    need(counts["secrets"] >= 1 and counts["libraries"] == 1 and "packages" not in counts, f"counts: {counts}")
+    need([gap["code"] for gap in first["gaps"]] == ["NO_DATA"], f"gaps: {first['gaps']}")
+    need(place.spt(app, "again", "scan", "1", code=10)["data"]["result"]["counts"] == counts, "done again, it counts otherwise")
+    advise("2.0.0")
+    other = place.spt(app, "scan", code=10)["data"]
+    need(other["result"]["counts"]["libraries"] == 0, "the other data was not used")
+    found = [row["what"] for row in place.spt(app, "compare", "scan", "2", "3")["data"]["differences"]]
+    need(found == ["data libraries"], f"the comparison names {found}")
+    need((Path(first["data"]["record"]["results"]) / "secrets/job-report.json").is_file(), "the first result is gone")
+    _, then, after = place.killed(app, "Scanning", "scan")
+    need(after == "killed", f"a killed scan is {then}, then {after}")
+
+
+def export(place):
+    app = place.project("app", **{"README": "x"})
+    image = subprocess.run(["docker", "run", "--rm", "--entrypoint", "cat", "registry.internal/security-platform/spt-ghidra-reader:latest", "/usr/bin/rev"], capture_output=True, check=True).stdout
+    (app / "rev").write_bytes(image)
+    _, then, after = place.killed(app, "Exporting", "export", "rev")
+    need((then, after) == ("running", "killed"), f"a killed export is {then}, then {after}")
+    first = place.spt(app, "export", "rev")["data"]
+    need(first["name"] == "export 1.2" and first["result"]["counts"]["functions"] > 20, f"{first['name']} {first['result']}")
+    folder = Path(first["record"]["results"])
+    need((folder / "manifest.json").is_file() and folder.parent == place.home / "spt-data/exports/rev", f"the export is in {folder}")
+    before = (folder / "manifest.json").read_bytes()
+    need(place.spt(app, "export", "rev")["data"]["name"] == "export 1.2" and (folder / "manifest.json").read_bytes() == before, "a whole export was made again")
+    # Ghidra can find less in an analysis that was stopped and went on. The answer has to say so, and one in one go is always the same.
+    cut = any((part["analysis"] or {}).get("cut_by") for part in json.loads(before)["runs"])
+    need(any("was stopped" in text for text in first["result"]["counts"]["doubts"]) == cut, f"stopped in the analysis: {cut}, and it says {first['result']}")
+    whole, again = place.spt(app, "again", "export", "1.2")["data"], place.spt(app, "again", "export", "2")["data"]
+    need((whole["name"], again["name"]) == ("export 2", "export 3") and whole["result"] == again["result"] and folder.is_dir(), f"done twice: {whole['result']}, then {again['result']}")
+    need(cut or whole["result"] == first["result"], f"{first['result']}, and in one go {whole['result']}")
+
+
+def web(place):
+    page = {"index.html": "<!doctype html><title>Sample</title><h1>Hello</h1>\n", "package.json": '{"name": "sample", "private": true, "type": "module", "scripts": {"test": "node --test src/*.test.js"}}\n',
+            "src/sum.test.js": 'import test from "node:test";\ntest("adds", () => {});\n', "playwright.config.js": 'export default { testDir: "e2e", retries: 1 };\n',
+            "e2e/page.spec.js": 'import { test, expect } from "@playwright/test";\ntest("says hello", async ({ page }) => { await page.goto("/"); await expect(page.locator("h1")).toHaveText("Hello"); });\n'
+                                'test("flaky", async ({}, info) => { expect(info.retry).toBe(1); });\n'}
+    app = place.project("site", **page)
+    first = place.spt(app, "web")["data"]
+    counts = first["result"]["counts"]["browser"]
+    need(counts["tests"] == 4 and not counts["failed"] and sorted(counts["flaky"]) == ["page.spec.js:3 flaky (chromium)", "page.spec.js:3 flaky (firefox)"], f"the browser tests: {counts}")
+    need((Path(first["record"]["results"]) / "report/index.html").is_file(), "the report is not kept")
+    tries = json.loads((Path(first["record"]["results"]) / "browser-tests.json").read_text())["suites"][0]["specs"][1]["tests"][0]["results"]
+    need([one["status"] for one in tries] == ["failed", "passed"], f"the tries: {[one['status'] for one in tries]}")
+    (app / "index.html").write_text("<h1>Other</h1>")
+    failed = place.spt(app, "web", code=1)["data"]
+    need(failed["result"]["counts"]["browser"]["failed"] == ["page.spec.js:2 says hello (chromium)", "page.spec.js:2 says hello (firefox)"], f"the failed tests: {failed['result']}")
+    need(place.spt(app, "again", "web", "1", code=1)["gaps"][0]["code"] == "SOURCE_CHANGED", "it did not say that the page is another one")
+    _, then, after = place.killed(app, "Testing in the browsers", "web")
+    need((then, after) == ("running", "killed"), f"a killed web run is {then}, then {after}")
+
+
+PARTS = {"build": build, "fuzz": fuzz, "scan": scan, "export": export, "web": web}
+
+
+def main():
+    for name in sys.argv[1:] or PARTS:
+        begun = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="spt-runs-") as work:
+            PARTS[name](Place(Path(work).resolve()))
+        print(f"{name}: right, in {time.monotonic() - begun:.0f} seconds", flush=True)
+
+
+if __name__ == "__main__":
+    main()

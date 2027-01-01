@@ -1,0 +1,526 @@
+#!/usr/bin/env -S python3.12 -I -B
+"""Start a job of SPT, or look at the runs so far: `spt run`.
+
+SPT works out the image, the user, the mounts and the folder for the results, and keeps a record of each run in its folder.
+docs/tasks/runs.md is the guide.
+"""
+
+import argparse
+import contextlib
+import json
+import os
+import sys
+import textwrap
+from pathlib import Path
+from xml.etree import ElementTree
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "common")]
+import run_jobs as jobs  # noqa: E402
+import run_record as records  # noqa: E402
+import terminal_ui as ui  # noqa: E402
+from run_record import Problem  # noqa: E402
+
+from commands import answer, spt_settings  # noqa: E402
+
+RUN, RUNS, COMPARISON = "spt.run-result/1", "spt.runs/1", "spt.run-comparison/1"
+HELP = """\
+usage: spt run COMMAND [OPTIONS]
+
+Start a job in this folder's project
+  spt run build                 Build it and run its tests
+  spt run build -- COMMAND      The same with a command of your own. The next builds take it too
+  spt run web                   Build a web app, and run its unit tests and its browser tests
+  spt run scan                  Look for secrets and known vulnerabilities, and list the packages
+  spt run fuzz [PROGRAM]        Build a program for the fuzzer, and run it with odd inputs until it breaks
+  spt run replay [fuzz 3]       Run the crashes of a campaign again, with the source of today
+  spt run export PROGRAM        Write all that Ghidra sees in a program into files
+
+Look at the runs so far
+  spt run list                  All runs of this project, with how each ended
+  spt run show build 3          One run: what it was done with, and where its results are
+  spt run again build 3         Do it again with the same image and options. Add an option to change one thing
+  spt run compare build 3 build 4
+                                What was different between two runs
+  spt run which PROGRAM         The run that made this program, also if it was copied, renamed or stripped
+
+`spt run fuzz --help` has the options of a job. --json gives each answer in a form for a program.
+"""
+
+
+def time(text):
+    spt_settings.seconds(text)
+    return text
+
+
+def long_time(text):
+    if spt_settings.seconds(text) < 60:
+        raise argparse.ArgumentTypeError("an export needs at least 1m")
+    return text
+
+
+def folder(text):
+    return str(Path(text).resolve())
+
+
+COMPILER = ("--compiler", {"choices": list(jobs.COMPILERS), "help": "gcc is Rocky's GCC 8.5, and gcc16 GCC 16"}, "gcc")
+CORES = ("--cores", {"type": spt_settings.cores, "metavar": "NUMBER", "help": "how many processor cores: all, half or a number (default: half)"}, None)
+# Kind: (what it does, {option: (name, how argparse reads it, default)}). The record of a run has the same names.
+OPTIONS = {
+    "build": ("Build the project and run its tests, in a container.", {"compiler": COMPILER}),
+    "scan": ("Look for secrets and known vulnerabilities in the project, and list its packages.", {}),
+    "export": ("Write all that Ghidra sees in a program into files. One that was stopped or has gaps goes on.", {
+        "program": ("program", {"type": folder, "help": "the program"}, None),
+        "new": ("--new", {"action": "store_true", "help": "make another export, and keep the one that is there"}, False),
+        "time": ("--time", {"type": long_time, "help": "the longest time, such as 12h (default: none)"}, None), "cores": CORES}),
+    "fuzz": ("Build a program for the fuzzer and run it with odd inputs. If nothing changed since the last time, it goes on.", {
+        "program": ("program", {"nargs": "?", "help": "its name (default: the only one that the build makes)"}, None),
+        "time": ("--time", {"type": time, "help": f"how long, such as 30m, 12h or 3d (default: until Ctrl+C, or {jobs.UNATTENDED} if no person is there)"}, None), "cores": CORES,
+        "inputs": ("--inputs", {"type": folder, "metavar": "FOLDER", "help": "small valid files to start with (default: the folder seeds or corpus of the project)"}, None),
+        "checks": ("--checks", {"choices": jobs.CHECKS, "help": "address finds memory errors that do not crash by themselves (default), none is faster"}, "address"),
+        "compiler": ("--compiler", {**COMPILER[1], "choices": [name for name, about in jobs.COMPILERS.items() if about[2]]}, "gcc"),
+        "new": ("--new", {"action": "store_true", "help": "start from nothing, and keep the campaign that is there"}, False)}),
+    "web": ("Install the packages of a web app, run its unit tests, build it, and test it in Chromium and Firefox.", {}),
+    "replay": ("Run each crash that a campaign found again, with the source of today.", {
+        "of": ("of", {"nargs": "*", "metavar": "RUN", "help": "the campaign, such as: fuzz 3 (default: the newest)"}, None)}),
+}
+COMMAND = ("build", "fuzz", "replay")   # They take the command that builds the project after --.
+
+
+def parser(kind, argv, changes=False):
+    """The options of a job. With `changes` only those that somebody gave are in the result, to change a run."""
+    about, options = OPTIONS[kind]
+    made = answer.parser(argv, prog=f"spt run {'again ' * changes}{kind}", description=about, allow_abbrev=False,
+                         epilog="The command that builds the project can follow after --, such as: -- make release" if kind in COMMAND else None)
+    for name, (flag, how, default) in options.items():
+        if flag.startswith("--"):
+            made.add_argument(flag, dest=name, default=argparse.SUPPRESS if changes else default, **how)
+        elif not changes:
+            made.add_argument(flag, default=default, **how) if "nargs" in how else made.add_argument(flag, **how)
+    if changes:
+        made.add_argument("--new-image", action="store_true", help="take SPT's image of today, and not the one of that run")
+    common(made)
+    return made
+
+
+def common(made):
+    made.add_argument("--project", type=folder, metavar="FOLDER", help="the project (default: the one that this folder is in)")
+    made.add_argument("--json", action="store_true", help="answer for a program, on standard output")
+
+
+def project_of(args, kind=None):
+    """The project: the one that is named, or the checkout that this folder is in. A web app can be a part of it."""
+    if args.project:
+        found = Path(args.project)
+        if not found.is_dir():
+            raise Problem("NO_FOLDER", f"{found} is no folder.")
+        return found
+    here = Path.cwd().resolve()
+    root = records.checkout(here) or here
+    if kind == "web":
+        above = (folder for folder in (here, *here.parents) if folder == root or root in folder.parents)
+        return next((folder for folder in above if jobs.browser_tests.is_project(folder)), here)
+    return root
+
+
+# What a run found
+
+def result(run):
+    """What came out, in one line and in numbers. It is read from the files of the job each time, because the record does not have it."""
+    try:
+        counts, text = RESULTS[run.kind](run)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ElementTree.ParseError):
+        counts, text = {}, ""   # A job that was killed has left only a part of its files.
+    return {"text": text, "counts": counts}
+
+
+def many(count, word):
+    return f"{count:,} {word}{'' if count == 1 else 's'}"
+
+
+def of_build(run):
+    made, counts, said = len(run.data["made"]), {}, []
+    if made:
+        counts["programs"] = made
+        said.append(f"{many(made, 'program')} made")
+    with contextlib.suppress(FileNotFoundError):
+        suite = ElementTree.fromstring(jobs.text_of(run.output / "tests.xml"))
+        counts["tests"], counts["failed"] = int(suite.get("tests", 0)), int(suite.get("failures", 0))
+        failed = [case.get("name", "") for case in suite.iter("testcase") if case.find("failure") is not None]
+        if counts["tests"]:
+            said.append(f"{counts['failed']} of {many(counts['tests'], 'test')} failed: {', '.join(failed[:5])}" if failed else f"{many(counts['tests'], 'test')} passed")
+    return counts, ", ".join(said)
+
+
+def of_scan(run):
+    counts = {}
+    for part in jobs.SCANS:
+        report = jobs.loaded(run.output / part / "job-report.json")
+        if report and not report.get("error"):
+            data = report["data"]
+            counts[part] = data["component_count"] if part == "package-list" else data["results"]["summary"]["total"] if part == "libraries" else data["finding_count"]
+    names = {"secrets": "possible secrets", "libraries": "vulnerabilities in lockfiles (OSV)", "packages": "vulnerabilities in packages (Grype)", "package-list": "packages listed"}
+    return counts, ", ".join(f"{counts[part]} {name}" if part in counts else f"{part} not scanned" for part, name in names.items())
+
+
+# Ghidra goes on with the half of an analysis that it has, and can find less than in one go.
+STOPPED = "Ghidra's analysis was stopped and went on, and can have missed functions. --new makes an export in one go."
+
+
+def of_export(run):
+    """The functions, and what the export itself says that nobody should trust in full."""
+    folder = Path(run.data["results"])
+    about, check = jobs.loaded(folder / "manifest.json"), jobs.loaded(folder / "check.json")
+    if not about:
+        return {}, "not complete yet. The same command goes on"
+    missing = sum(len(about[name]) for name in ("timeouts", "errors", "decompile_errors"))
+    doubts = [STOPPED] if any((part.get("analysis") or {}).get("cut_by") == "stop" for part in about.get("runs", ())) else []
+    doubts += [row["text"] for row in check.get("findings", ())]
+    counts = {"functions": about["counts"]["function"]["total"], "missing": missing, "doubts": doubts}
+    return counts, many(counts["functions"], "function") + (f", {many(missing, 'item')} missing or without C" if missing else "") + (f". In doubt: {' '.join(doubts)}" if doubts else "")
+
+
+def found_by(run, tool):
+    """The different bugs, each once, with the line that it is in."""
+    bugs = []
+    for row in jobs.loaded(run.output / "results" / tool / "tool-result.json")["findings"]:
+        place = row.get("location") or {}
+        bugs.append({"what": row["title"].removeprefix("Program error: "), "file": place.get("file"), "line": place.get("line_start")})
+    return bugs
+
+
+def bug_list(bugs):
+    return many(len(bugs), "bug") + ": " + ", ".join(f"{bug['what']} in {Path(bug['file'] or 'an unknown file').name}{':' + str(bug['line']) if bug['line'] else ''}" for bug in bugs[:4]) + (" ..." if len(bugs) > 4 else "")
+
+
+def campaign_name(run):
+    return records.Run(run.folder.parent, {}).name
+
+
+def of_fuzz(run):
+    bugs = found_by(run, "fuzzing")
+    return {"bugs": bugs}, bug_list(bugs) if bugs else f"nothing new since {campaign_name(run)}" if run.goes_inside else "no bug found"
+
+
+def of_replay(run):
+    bugs, cases = found_by(run, "replay-runner"), run.data["inputs"][0]["files"]
+    return {"bugs": bugs, "inputs": cases}, bug_list(bugs) if bugs else f"none of {many(cases, 'input')} crashes it any more"
+
+
+def of_web(run):
+    """The unit tests, and the browser tests by their outcome. A test that failed first and then passed is flaky."""
+    counts, said = {}, []
+    with contextlib.suppress(FileNotFoundError):
+        units = ElementTree.fromstring(jobs.text_of(run.output / "tests.xml"))
+        failed = [f"{case.get('classname')}: {case.get('name')}" for case in units.iter("testcase") if case.find("failure") is not None]
+        counts["unit"] = {"tests": int(units.get("tests", 0)), "failed": failed}
+        said.append(f"unit tests: {outcome(counts['unit'])}")
+    found = {"expected": 0, "flaky": [], "unexpected": [], "skipped": 0}
+
+    def walk(suite, file):
+        for spec in suite.get("specs", []):
+            for test in spec["tests"]:
+                name = f"{file}:{spec['line']} {spec['title']} ({test['projectName']})"
+                if isinstance(found[test["status"]], list):
+                    found[test["status"]].append(name)
+                else:
+                    found[test["status"]] += 1
+        for inner in suite.get("suites", []):
+            walk(inner, file)
+    report = jobs.loaded(run.output / "browser-tests.json")
+    for suite in report.get("suites", []):
+        walk(suite, suite["file"])
+    if report:
+        total = found["expected"] + len(found["flaky"]) + len(found["unexpected"])
+        counts["browser"] = {"tests": total, "failed": found["unexpected"], "flaky": found["flaky"], "skipped": found["skipped"]}
+        said.append(f"browser tests: {outcome(counts['browser'])}" + (f", {len(found['flaky'])} only at another try: {', '.join(found['flaky'][:3])}" if found["flaky"] else ""))
+    return counts, ", ".join(said)
+
+
+def outcome(counts):
+    failed = counts["failed"]
+    return f"{len(failed)} of {counts['tests']} failed: {', '.join(failed[:3])}" if failed else f"{counts['tests']} passed"
+
+
+RESULTS = {"web": of_web, "build": of_build, "scan": of_scan, "export": of_export, "fuzz": of_fuzz, "replay": of_replay}
+
+
+def described(run, alive=...):
+    """A run for a program: its record, where it is, its state now and what came out."""
+    state = records.state(run, alive)
+    about = {"name": run.name, "folder": str(run.folder), "state": state, "problem": run.problem, "record": run.data or None, "result": None}
+    if records.results_gone(run):
+        about["problem"] = f"The results are not in {run.data['results']} any more"
+    elif not run.problem:
+        about["result"] = result(run)
+    return about
+
+
+# For a person
+
+ROLES = {"finished": "good", "running": "accent", "failed": "bad", "damaged": "bad", "killed": "warn", "stopped": "warn", "unknown": "warn"}
+
+
+def say(text):
+    with contextlib.suppress(OSError):   # The terminal can be gone, and a job that is being ended has still to write that down.
+        print(ui.paint(f"  {text}", "accent", stream=sys.stderr) if ui.styled(sys.stderr) else f"  {text}", file=sys.stderr, flush=True)
+
+
+def pick(question, choices):
+    """Let a person choose, or return None if nobody is there."""
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+        return None
+    print("\n" + "\n".join(f"  {number}  {text}" for number, text in enumerate(choices, 1)), file=sys.stderr)
+    while True:
+        print(f"  {question} Its number, or Enter to stop: ", end="", file=sys.stderr, flush=True)
+        typed = sys.stdin.readline().strip()
+        if not typed:
+            return None
+        if typed.isdecimal() and 1 <= int(typed) <= len(choices):
+            return choices[int(typed) - 1]
+
+
+def line(about):
+    role = "warn" if about["problem"] and about["state"] == "finished" else ROLES[about["state"]]
+    started = ((about["record"] or {}).get("started") or "")[:16].replace("T", " ")
+    said = (((about["record"] or {}).get("ended") or {}).get("message"), (about["result"] or {}).get("text"))
+    text = about["problem"] or ". ".join(part for part in said if part)
+    return f"  {ui.paint(ui.sign("point" if role == "accent" else role), role)} {about['name']:<12} {about['state']:<9} {started:<17} {ui.cut(text, 300)}"
+
+
+def page(about, gaps=()):
+    """One run for a person, with what its result lacks."""
+    print(f"\n{line(about)}\n")
+    data = about["record"]
+    if not data:
+        return
+    source = data["source"]
+    shown = ", ".join(f"{name} {value}" for name, value in data["options"].items() if value not in (None, False, [], ""))
+    edits = source["edits"]
+    rows = [("Project", data["project"]), ("Commit", source["commit"] and source["commit"][:12] + (f" with {source['edits_total']} edited files: {', '.join(row['path'] for row in edits[:5])}{' ...' if len(edits) > 5 else ''}" if edits else "") or source["unknown"]),
+            ("Options", shown), ("Compiler", data["compiler"]), *((f"Image to {row['for']}", f"{row['name']} {row['id'][7:19]}") for row in data["images"]),
+            *(("Input", f"{row['path']}, {row['files']} files") for row in data["inputs"]), *((f"Data on {row['for']}", f"of {row['version']}") for row in data["data"]),
+            *(("Made", f"{row['path']}  {row['sha256'][:12]}") for row in data["made"][:10]), ("SPT", data["spt"]["version"]), ("Results", data["results"]), ("Record", f"{about['folder']}/{records.FILE}")]
+    for name, value in rows:
+        if value:
+            print(f"    {name:<17} {value}")
+    for gap in gaps:
+        ui.note("warn", gap["message"])
+
+
+# The commands
+
+def job(kind, argv, project=None, again=None):
+    """Start a job, or do one again. Return the exit code of its answer."""
+    command = None
+    if "--" in argv and kind in COMMAND:
+        at = argv.index("--")
+        argv, words = argv[:at], argv[at + 1:]
+        # One word is a line for the shell in the container, as with ssh. Several are a program and its arguments.
+        # Nothing after -- gives up the command of the last builds.
+        command = words[0] if len(words) == 1 else jobs.shlex.join(words)
+    args = parser(kind, argv, changes=again is not None).parse_args(argv)
+    given = {name: value for name, value in vars(args).items() if name in OPTIONS[kind][1]}
+    options = {**again.data["options"], **given} if again else given
+    if kind in COMMAND:
+        options["command"] = options.get("command") if command is None else command
+        if command is not None:
+            options.pop("command_from", None)
+        elif again and options["command"] is not None:
+            options["command_from"] = options.get("command_from") or again.name   # Nobody gave it now.
+    if kind == "replay" and not again:
+        options["of"] = " ".join(options["of"]) or None
+
+    def work():
+        try:
+            done, code = jobs.start(kind, project or project_of(args, kind), options, say=say, pick=(lambda *_: None) if args.json else pick, quiet=args.json, again=again,
+                                    same_images=not getattr(args, "new_image", False))
+        except (Problem, OSError) as problem:
+            if (made := getattr(problem, "job", None)) and made.run:
+                problem.data, problem.gaps = described(made.run), made.gaps
+            raise
+        about = described(done.run) if done.run else None
+        if args.json:
+            if code == 130 and not about:
+                print(json.dumps(answer.failed(RUN, "STOPPED", "It was stopped before it began", gaps=done.gaps)))
+            elif about and about["state"] in ("failed", "stopped"):
+                print(json.dumps(answer.failed(RUN, about["state"].upper(), (about["record"]["ended"] or {}).get("message") or "", data=about, gaps=done.gaps)))
+            else:
+                print(json.dumps(answer.found(RUN, about, gaps=done.gaps)))
+        elif about:
+            page(about, done.gaps)
+        elif code == 130:
+            print("Stopped before it began", file=sys.stderr)
+        return code
+    return answered(args.json, RUN, work)
+
+
+def answered(as_json, schema, work):
+    """Do the work, and give a person or a program the reason if it was not possible."""
+    try:
+        return work()
+    except KeyboardInterrupt:
+        print("\nStopped", file=sys.stderr)
+        return 130
+    except BrokenPipeError:
+        raise
+    except (Problem, OSError) as problem:
+        code, details = (problem.code, problem.details) if isinstance(problem, Problem) else ("NOT_POSSIBLE", {})
+        text = str(problem)
+        if as_json:
+            print(json.dumps(answer.failed(schema, code, text, data=getattr(problem, "data", None), gaps=getattr(problem, "gaps", ()), **details)))
+        else:
+            print(f"{ui.sign('bad', stream=sys.stderr)} {text}", file=sys.stderr)
+        return 2
+
+
+def split(argv):
+    """The words before the first option, and the rest."""
+    at = next((number for number, word in enumerate(argv) if word.startswith("-")), len(argv))
+    return argv[:at], argv[at:]
+
+
+def looked(name, about, argv, schema, work, words=None):
+    made = answer.parser(argv, prog=f"spt run {name}", description=about, allow_abbrev=False)
+    if words:
+        made.add_argument("words", nargs="+", metavar=words)
+    common(made)
+    args = made.parse_args(argv)
+    return answered(args.json, schema, lambda: work(args))
+
+
+def show_list(args):
+    project = project_of(args)
+    found = records.every(project, progress(args))
+    alive = records.living() if any(not run.problem and not run.data["ended"] for run in found) else set()
+    rows = [described(run, alive) for run in found]
+    if args.json:
+        print(json.dumps(answer.found(RUNS, {"project": str(project), "runs": rows}, anything=bool(rows))))
+    elif rows:
+        print("\n" + "\n".join(line(row) for row in rows))
+    else:
+        print(f"  {project} has no runs yet. `spt run` says how to start one.")
+    return 0
+
+
+def progress(args):
+    """Say how far a slow drive is, but only for a person, and only if it takes long."""
+    began = records.time.monotonic()
+
+    def tell(done):
+        if not args.json and done % 50 == 0 and records.time.monotonic() - began > 1 and sys.stderr.isatty():
+            print(f"\r  {done} runs read", end="", file=sys.stderr, flush=True)
+    return tell
+
+
+def show_one(args):
+    about = described(records.find(args.words, project_of(args)))
+    print(json.dumps(answer.found(RUN, about))) if args.json else page(about)
+    return 0
+
+
+def compare(args):
+    project, words = project_of(args), args.words
+    # "build 3 build 4", "build-3 build-4", "build 3 4" or two IDs.
+    if len(words) == 3 and words[0] in records.KINDS:
+        words = [words[0], words[1], words[0], words[2]]
+    if len(words) not in (2, 4):
+        raise Problem("TWO_RUNS", "Name two runs, such as: spt run compare build 3 build 4")
+    half = len(words) // 2
+    one, other = (records.find(part, project) for part in (words[:half], words[half:]))
+    found, doubt = records.differences(one, other), records.doubt(one, other)
+    if args.json:
+        print(json.dumps(answer.found(COMPARISON, {"first": described(one), "second": described(other), "differences": found}, gaps=[answer.gap("SOURCE_UNKNOWN", doubt)] if doubt else [])))
+        return 0
+    print(f"\n{line(described(one))}\n{line(described(other))}\n")
+    for row in found:
+        print(f"    {row['what']}")
+        for name, side in ((one.name, "first"), (other.name, "second")):
+            print(textwrap.indent(f"{name:<12} {plain(row[side])}", "      "))
+    if doubt:
+        ui.note("warn", f"Nobody can say whether the source was the same. {doubt}")
+    elif not found:
+        print("    Both were done with the same source, image, options and inputs.")
+    return 0
+
+
+def plain(value):
+    if isinstance(value, dict):
+        return ", ".join(f"{name} {text if text in ('deleted', 'no edit') else text[:12]}" for name, text in value.items())
+    return ", ".join(value) if isinstance(value, list) else "none" if value is None else str(value)
+
+
+def which(args):
+    if len(args.words) != 1:
+        raise Problem("ONE_PROGRAM", "Name one program.")
+    found = records.made_by(Path(args.words[0]))
+    rows = [{"name": run.name, "folder": str(run.folder), "state": records.state(run), "problem": None, "record": run.data, "result": result(run)} for run, _, _ in found]
+    if args.json:
+        print(json.dumps(answer.found(RUNS, {"project": None, "runs": rows}, anything=bool(rows))))
+        return 0
+    if not found:
+        print("  No run here made this program.")
+    for about, (run, row, key) in zip(rows, found):
+        print(f"{line(about)}\n      made it as {run.folder / 'tree' if run.data['options'].get('in_tree') else run.data['project']}/{row['path']}" + ("" if key == "sha256" else ". This copy has other bytes, such as after strip, and the same build ID"))
+    return 0
+
+
+def again(argv):
+    words, rest = split(argv)
+    as_json = "--json" in rest
+    where = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    where.add_argument("--project", type=folder)
+    known = where.parse_known_args(rest[:rest.index("--")] if "--" in rest else rest)[0]
+    if not words:
+        print("usage: spt run again RUN [OPTIONS]\n\nDo a run again with the same image, options and inputs, such as: spt run again build 3\n"
+              "Options of its job change one thing, such as: spt run again build 3 --compiler gcc16\n--new-image takes SPT's image of today.")
+        return 0 if {"-h", "--help"} & set(rest) else 2
+
+    def work():
+        run = records.find(words, project_of(known))
+        if not Path(run.data["project"]).is_dir():
+            raise Problem("PROJECT_GONE", f"The project of {run.name} is not in {run.data['project']} any more.")
+        return job(run.kind, rest, Path(run.data["project"]), run)
+    return answered(as_json, RUN, work)
+
+
+LOOKS = {
+    "list": ("Show all runs of the project, with how each ended.", RUNS, show_list, None),
+    "show": ("Show what a run was done with, and where its results are.", RUN, show_one, "RUN"),
+    "compare": ("Say what was different between two runs.", COMPARISON, compare, "RUN"),
+    "which": ("Find the run that made a program.", RUNS, which, "PROGRAM"),
+}
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    for stream in (sys.stdout, sys.stderr):
+        # A file name on Linux can have bytes that are no text.
+        getattr(stream, "reconfigure", lambda **_: None)(errors="backslashreplace")
+    name, rest = (argv[0], argv[1:]) if argv else ("--help", [])
+    if name in ("-h", "--help", "help"):
+        print(HELP, end="")
+        return 0
+    if name in OPTIONS:
+        return job(name, rest)
+    if name in LOOKS:
+        about, schema, work, words = LOOKS[name]
+        return looked(name, about, rest, schema, work, words)
+    if name == "again":
+        return again(rest)
+    text = f"There is no `spt run {name}`. It can be: {', '.join([*OPTIONS, *LOOKS, 'again'])}"
+    if "--json" in rest:
+        print(json.dumps(answer.failed(None, "INVALID_ARGUMENTS", text)))
+    else:
+        print(text, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        code = main()
+        sys.stdout.flush()
+        sys.exit(code)
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        sys.exit(141)

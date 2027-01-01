@@ -10,6 +10,7 @@ ones for you. Checks that run in the real images are in
 | `first_run.py` | The guided setup behind `spt init`. It asks what you want to do, then loads or builds only that |
 | `menu.py`, `check_up.py` | The menu that `spt` opens in a terminal, and its checks and repairs. [Guide](../docs/tasks/menu.md) |
 | `spt-init.sh` | Finds the downloaded files of a release, checks and unpacks them, and starts the setup of the pack. `spt init` runs it too, and it is on the release page |
+| `run.py`, `run_jobs.py`, `run_record.py` | Start a job with one command and keep a record of it: `spt run`. The first is the command, the second has the jobs, the third the records. [Guide](../docs/tasks/runs.md) |
 | `replace_ghidra.py` | Puts your own Ghidra into the reader image, without internet: `spt replace-ghidra PACKAGE`. [Guide](../docs/tasks/ghidra-replace.md) |
 | `browser_tests.py` | Runs the browser tests of a web project in Chromium and Firefox: `spt browser-tests`. [Guide](../docs/tasks/frontend-images.md) |
 | `find_fix.py` | Finds the version and the commit that fixed a crash: `spt find-fix`. [Guide](../docs/tasks/find-fix.md) |
@@ -23,7 +24,7 @@ ones for you. Checks that run in the real images are in
 | `release_files.py` | Turns a pack into the files and the text of a release page. [How a release is made](../docs/ci.md#make-a-release) |
 | `image_config_id.py` | Reads the ID of an image from its saved file, so that both sides can compare it |
 | **File jobs without an image** | |
-| `spt` | Without anything after it, it opens the menu in a terminal. `spt init` starts the guided setup, `spt settings` writes a settings file, `spt replace-ghidra` changes the Ghidra of the image, `spt browser-tests` tests a web project in both browsers, `spt find-fix` finds what fixed a crash, `spt reachability` asks whether your program can reach one, `spt images` gives the images a second name, `spt project-image` makes an image with your own packages and libraries, and `spt servers` shows the [always-running servers](../docs/tasks/server-status.md). The other commands install and start file job components. [Guide](../docs/tasks/component-setup.md) |
+| `spt` | Without anything after it, it opens the menu in a terminal. `spt init` starts the guided setup, `spt run` starts a job or shows the runs so far, `spt settings` writes a settings file, `spt replace-ghidra` changes the Ghidra of the image, `spt browser-tests` tests a web project in both browsers, `spt find-fix` finds what fixed a crash, `spt reachability` asks whether your program can reach one, `spt images` gives the images a second name, `spt project-image` makes an image with your own packages and libraries, and `spt servers` shows the [always-running servers](../docs/tasks/server-status.md). The other commands install and start file job components. [Guide](../docs/tasks/component-setup.md) |
 | `file_jobs.py` | Runs one file job: convert, compare, validate or list files. [Guide](../docs/tasks/file-jobs.md) |
 | `file_job_pack.py` | Makes the file job components that `spt` installs |
 | `wheel_profile.py` | Makes and checks the folder of Python packages that the reporting jobs need |

@@ -1,0 +1,133 @@
+# Start a job with one command, and find it again
+
+**Bottom line:** `spt run` builds, tests, scans, fuzzes or exports with one short command in your project's
+folder. Each run gets a number and a record, so that you can do it again, compare two, or find the run that made a program.
+
+You need SPT [set up](menu.md), with the image of the job. You never type a `docker` line, a folder or a name for a result.
+
+## Start a job
+
+Go to your project and type one of these:
+
+| Type | It does |
+|---|---|
+| `spt run build` | Builds the project and runs its tests |
+| `spt run web` | Installs a web app's packages, builds it, and runs its unit tests and its tests in Chromium and Firefox |
+| `spt run scan` | Looks for secrets and known vulnerabilities, and lists the packages |
+| `spt run fuzz PROGRAM` | Builds the program for the fuzzer and runs it with odd inputs until it breaks. Without a name it takes the only program |
+| `spt run replay fuzz 3` | Runs the crashes that fuzz 3 found again, with your source of today |
+| `spt run export PROGRAM` | Writes all that Ghidra sees in a program into files |
+
+`spt run fuzz --help` shows the options of a job with their defaults, such as `--time 2h`, `--cores all` or
+`--compiler gcc16`. `spt run` alone shows all commands.
+
+```text
+  Build 3 in ~/spt-data/results/weather/build-3
+  Building
+  ...
+  ✓ build 3      finished  2026-12-30 09:12  2 programs made, 14 tests passed
+```
+
+- **The command of your build:** SPT looks for `build.sh`, `CMakeLists.txt`, `Makefile` or `configure`. If yours is built in
+  another way, give the command once, and the next builds and fuzzing builds take it too: `spt run build -- ./make.py release`.
+  It runs only in the container. `spt run build --` with nothing after it goes back to what SPT finds.
+- **Another compiler**, such as `--compiler gcc16`: a CMake project has a folder for each. Any other project is built in `tree/` of the run, from a copy of
+  your files. make would otherwise keep what the first compiler made. Your project stays as it is, and the programs stay in `tree/`. They were built for the
+  path of your project, so one that names its own library folder looks there first.
+- **Your project's own image** is taken by itself if you made one with [`spt project-image`](project-image.md).
+- **Limits** in [`spt.toml`](settings.md) count for fuzzing and exports. An option on the command line wins.
+- **The project** is the Git checkout that you are in, or the folder itself if there is none. `--project FOLDER` names another.
+
+One build or web test works in a project at a time. A second one says so and ends.
+
+The jobs have no network, no added rights, and cannot change `.git` or the settings of Claude Code and Codex in your project.
+
+## Do it again
+
+The same command never removes the result of the run before:
+
+| Job | What the same command does |
+|---|---|
+| `build`, `web`, `scan`, `replay` | A new run with the next number |
+| `fuzz` | Goes on with the last campaign, as fuzz 3.2. If the source changed, it builds again and starts with the inputs found so far. `--new` starts from nothing |
+| `export` | Names the export that is there. One that was stopped or has gaps goes on. If Ghidra's analysis was stopped, it can have missed functions: the answer says so, and `--new` makes an export in one go |
+
+`spt run again build 3` does a run again as it was, with the same image, options and inputs. An option changes one
+thing, and `spt run compare` names what was different:
+
+```bash
+spt run again build 3 --compiler gcc16
+spt run compare build 3 build 4
+```
+
+A campaign that is done again takes the program that it had. With another compiler, check or command, SPT builds it anew from
+the files of today. If your files or inputs are not those of that run any more, it says which ones. It can't bring old files back: check out the commit that
+`spt run show build 3` names.
+
+## Look at the runs
+
+```bash
+spt run list
+spt run show fuzz 3
+spt run which ~/Downloads/some-program
+```
+
+`which` finds the run that made a program, also if it was copied and renamed, and mostly if it was stripped: that needs a build ID,
+which `gcc` in SPT's image adds by itself.
+
+| State | Meaning |
+|---|---|
+| `finished` | It did all its work. What it found, such as a crash or a vulnerability, is no failure |
+| `failed` | It did not, or a test of your project failed |
+| `stopped` | You ended it, with Ctrl+C or a signal. A campaign that saved its work at Ctrl+C is `finished` |
+| `running` | It works now |
+| `killed` | It ended without a word, such as after a power cut. Do it again, or go on |
+| `unknown` | It runs on another machine, or Docker does not answer |
+| `damaged` | Its record can't be read. The line says why |
+
+SPT keeps no list. Each time you ask, it reads the records, so what you delete is gone from the next list, and nothing can
+be out of date.
+
+## Read it in a program
+
+With `--json`, each command gives one [answer](answers.md) on standard output, and all else goes to standard error.
+Nobody is asked: where a person would choose, such as between two programs, `error.choices` has the choices.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | It did its work, also if a campaign found crashes |
+| 1 | The build or a test failed, or a replayed input still crashes |
+| 2 | It did not start, or could not go on. `error` says why |
+| 10, 20, 30 | Of a scan: [something found, not scanned, not all scanned](../images/scanners.md#read-the-result) |
+| 130 | It was stopped |
+
+A campaign that no person watches ends after 10 minutes, unless `--time` or `spt.toml` says something else.
+
+## Where things are
+
+Everything of a run is in one folder, `results/PROJECT/KIND-NUMBER` in SPT's folder:
+
+| What | Where |
+|---|---|
+| The record | `run.json` |
+| What the job wrote | `output/`. An export is in `exports/`, where the search servers read it, and the record names the place |
+| What each step printed | `logs/` |
+| A campaign's program and its inputs so far | `package/` and `state/` of fuzz 3. Fuzz 3.2 and replay 3.1 are folders in it |
+
+The record has the facts that nothing else has: who started what with which image, commit, edited files, options and
+inputs, how it ended, and the checksum and build ID of each program it made. [Its form](../../schemas/answers/spt.run.1.json) explains each
+field. What a job found stays in the job's own files and is not copied into it. The container of a job can't write to the record.
+
+**Passwords** in a build command are replaced by `***` in the record and the logs, when they look like one:
+`--password ...`, `API_TOKEN=...`, `https://name:secret@host`, `curl -u name:secret`. One without such a name before it can't be told from
+an ordinary word, so keep it in a file. To do such a run again, give the command again.
+What your own programs print under another name stays in the logs as it is.
+
+## Limits
+
+- `spt run fuzz` is for a program that reads one file and ends. For a harness, program options or a network program, use
+  [qa-native](../images/qa-native.md) and [qa-protocol](../images/qa-protocol.md).
+- If something in your project names a compiler by itself, such as `/usr/bin/gcc`, the fuzzer can't see the program. SPT then says so.
+- Without Git, SPT doesn't know which files you edited, and says so when you compare. It notices a file over 32 MB, or one that can hold a
+  password, by its size and time.
+- It builds for fuzzing in a copy of the project, so it needs room for one more while it builds.

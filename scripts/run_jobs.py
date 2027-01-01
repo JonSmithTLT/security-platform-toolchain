@@ -1,0 +1,936 @@
+"""The jobs that SPT starts for a person, an agent and the menu: build, scan, export, fuzz and replay, each with its record.
+
+A job works out its user, mounts, network, image and folder, and never asks for them. Nothing of the project or of the
+caller is started on this machine, only in a container: a command of the project is one argument for the shell in there.
+scripts/run.py is the command, and run_record.py has the record. docs/tasks/runs.md explains both to those who use them.
+"""
+
+import contextlib
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "mcp-servers")]
+import browser_tests  # noqa: E402
+import project_image  # noqa: E402
+import run_record as records  # noqa: E402
+import spt_folder  # noqa: E402
+import spt_version  # noqa: E402
+import testing_pack  # noqa: E402
+from run_record import Problem  # noqa: E402
+
+from commands import answer, fuzz_package, spt_settings  # noqa: E402
+
+TOOLSET = "/opt/rh/gcc-toolset-16/root/usr/bin"
+# Name: (C, C++, the folder of AFL++'s form of it, which SPT has only for GCC). GCC 8.5 is the image's own, so a build with it needs no word about it.
+COMPILERS = {"gcc": ("/usr/bin/gcc", "/usr/bin/g++", "gcc8"), "gcc16": (f"{TOOLSET}/gcc", f"{TOOLSET}/g++", "gcc16"), "clang": ("/usr/bin/clang", "/usr/bin/clang++", None)}
+CHECKS = ("address", "none")
+TREE = "build-spt"     # SPT's own build folder in a CMake project, so that it never touches yours
+READ_ONLY = (".git", ".claude", ".codex", ".mcp.json")   # A build must not change what starts programs on this machine.
+SOURCES = (".c", ".cc", ".cpp", ".cxx", ".C", ".c++", ".s", ".S", ".f", ".f90")
+SEEDS = ("seeds", "corpus", "fuzz/seeds", "fuzz/corpus", "tests/seeds", "tests/corpus")
+SCANS = {"secrets": "run-secrets", "libraries": "run-osv-scanner", "packages": "run-image-scanner", "package-list": "run-sbom"}
+STOP_SECONDS = 120     # A campaign saves its inputs first.
+UNATTENDED = "10m"     # How long a campaign lasts when nobody is there to end it.
+
+
+class Stopped(Exception):
+    """The person or a program ended the run."""
+
+
+def image(purpose, name):
+    """An image by its exact ID, so that a later one with the same name changes nothing in this run."""
+    done = subprocess.run(["docker", "image", "inspect", "--format", "{{json .}}", name], capture_output=True, text=True)
+    if done.returncode:
+        if "No such image" not in done.stderr:
+            raise Problem("NO_DOCKER", f"Docker does not answer: {done.stderr.strip()[-300:] or 'no reason given'}")
+        raise Problem("NO_IMAGE", f"The image {name} is not here. In the folder of your SPT pack, this loads it: bash spt-pack.sh load {name.rpartition('/spt-')[2].partition(':')[0]}")
+    about = json.loads(done.stdout)
+    labels = about["Config"].get("Labels") or {}
+    return {"for": purpose, "name": name, "id": about["Id"], "version": labels.get("org.opencontainers.image.version"), "commit": labels.get("org.opencontainers.image.revision")}
+
+
+def own(name):
+    return testing_pack.tag(name, "latest")
+
+
+def build_image(project):
+    """The image that builds the project: its own one, if it has such a file, or SPT's."""
+    try:
+        choices = project_image.load(project / project_image.FILE)
+    except spt_version.Problem as problem:
+        raise Problem("BAD_PROJECT_IMAGE", str(problem)) from None
+    if choices is None:
+        return image("build", own("native-rocky8"))
+    name = choices.get("tag") or project_image.default_tag(project)
+    try:
+        found = image("build", name)
+    except Problem as problem:
+        if problem.code != "NO_IMAGE":
+            raise
+        raise Problem("NO_PROJECT_IMAGE", f"The project has an image of its own, {name}, and it is not here. `spt project-image` in {project} makes it.") from None
+    if "native_ci.py" not in str(project_image.inspect(found["id"], "Entrypoint")):
+        return image("build", own("native-rocky8"))   # It is for another job, such as fuzzing a network program.
+    if not project_image.made_here(name):
+        raise Problem("OTHER_PROJECT_IMAGE", f"{name} was not made by `spt project-image`, so SPT does not take it for a build.")
+    return found
+
+
+def enforcing():
+    with contextlib.suppress(OSError):
+        return Path("/sys/fs/selinux/enforce").read_text(encoding="ascii").strip() == "1"
+    return False
+
+
+def bind(source, target, write=False):
+    """A mount of a folder or file, whose name can have a colon or a comma."""
+    source, target = (str(one).replace('"', '""') for one in (source, target))
+    return ["--mount", f'type=bind,"source={source}","target={target}"{"" if write else ",readonly"}']
+
+
+def copied(source, target):
+    """Copy a file that a container wrote. It can have put a link there, which would lead out of its folder."""
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError(f"{source} is no file")
+        with open(target, "xb") as new:
+            shutil.copyfileobj(stream, new)
+
+
+def text_of(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        return stream.read(records.MAX_RECORD)
+
+
+def loaded(path):
+    """What a file of a container says, or {}."""
+    try:
+        found = json.loads(text_of(path))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+class Job:
+    """One run while it works. `options` has every choice, also the ones nobody made. `again` is the run that this one does again."""
+
+    def __init__(self, kind, project, options, *, say, pick=lambda question, choices: None, quiet=False, again=None, same_images=True):
+        self.pick = pick
+        self.kind, self.project, self.options, self.say, self.quiet = kind, Path(project), dict(options), say, quiet
+        self.again, self.same_images = again, same_images
+        self.run, self.secrets, self.gaps, self.count, self.locks = None, [], [], 0, []
+
+    def lacks(self, code, message, **more):
+        self.gaps.append(answer.gap(code, message, **more))
+        self.say(message)
+
+    def image(self, purpose, find):
+        """The image for a purpose. To do a run again is to take the same one."""
+        if self.again and self.same_images:
+            for row in self.again.data["images"]:
+                if row["for"] == purpose:
+                    try:
+                        return {**image(purpose, row["id"]), "name": row["name"]}
+                    except Problem as problem:
+                        if problem.code != "NO_IMAGE":
+                            raise
+                        raise Problem("IMAGE_GONE", f"The image of {self.again.name} is not here any more: {row['name']} {row['id'][7:19]}. With --new-image it takes the one of today.") from None
+        return find()
+
+    def only(self, what, others, text):
+        """Wait for nobody: say so if another run works on the same thing. `others` are the runs that could."""
+        lock = records.alone(what)
+        self.locks.append(lock)
+        if not lock.__enter__():
+            raise Problem("BUSY", f"{text} now. Wait for its end, or stop it first.", retry=answer.SAME)
+        # A container can go on after its command was killed, and then nobody has the lock.
+        if other := next((run for run in others if not run.problem and not run.data["ended"] and records.state(run) == "running"), None):
+            raise Problem("BUSY", f"{text} now, as {other.name}. Wait for its end. If the command that started it is gone, this ends it: "
+                                  f"docker stop $(docker ps -q --filter label={records.LABEL}={other.id})", retry=answer.SAME)
+
+    def begin(self, images, on=None, **facts):
+        shown = dict(self.options)
+        if shown.get("command"):
+            shown["command"], self.secrets = records.without_secrets(shown["command"])
+        self.run = records.begin(self.kind, self.project, options=shown, images=images, on=on, same_as=self.again, **facts)
+        self.say(f"{self.run.name.capitalize()} in {self.run.folder}")
+        if self.again and "source" not in facts:
+            changed = records.changed_since(self.again)
+            if changed is None:
+                self.lacks("SOURCE_UNKNOWN", f"Nobody can say whether the files are those of {self.again.name}: {self.again.data['source']['unknown'] or self.run.data['source']['unknown']}.")
+            elif changed:
+                self.lacks("SOURCE_CHANGED", f"The files are not those of {self.again.name}: {', '.join(changed[:5])}{f' and {len(changed) - 5} more' if len(changed) > 5 else ''}.", count=len(changed), at=changed)
+        return self.run
+
+    def used(self, path, name=None):
+        """Write down an input, and say so if it is not the one of the run that is done again. `name` is where it comes from, if this is a copy."""
+        row = {**records.contents(path), "path": str(name or path)}
+        self.run.data["inputs"].append(row)
+        self.run.save()
+        for was in self.again.data["inputs"] if self.again else []:
+            if was["path"] == row["path"] and was["sha256"] != row["sha256"]:
+                self.lacks("INPUT_CHANGED", f"{row['path']} is not what it was for {self.again.name}.")
+        return row
+
+    def step(self, name, of, command, *, mounts=(), env=(), more=(), entrypoint=None, workdir=None, screen=False, init=True):
+        """Run one container and give back its exit code. What it prints goes to the person and into logs/. With `screen`
+        the program in it gets the terminal, if there is one, because it has a dashboard or a summary of its own. `more` has options for Docker."""
+        self.count += 1
+        label = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        box = f"spt-{self.run.id[:8]}-{self.count}"
+        tty = screen and not self.quiet and sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()
+        line = ["docker", "run", "--rm", *(["--init"] if init else []), "--pull=never", "--name", box, "--label", f"{records.LABEL}={self.run.id}", *([] if "--network" in more else ["--network", "none"]),
+                "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", "--security-opt=no-new-privileges", *(["--security-opt=label=disable"] if enforcing() else []),
+                *(["-it"] if tty else []), *(["--entrypoint", entrypoint] if entrypoint else []), *(["-w", str(workdir)] if workdir else []),
+                *(part for pair in env for part in ("-e", pair)), *(part for one in mounts for part in one), *more, of["id"], *command]
+        row = {"name": name, "command": [records.scrubbed(word, self.secrets) for word in line], "exit_code": None}
+        self.run.data["steps"].append(row)
+        self.run.save()
+        self.say(name)
+        logs = self.run.folder / "logs"
+        logs.mkdir(exist_ok=True)
+        said = []
+        with caught():
+            # A dashboard needs the terminal. Everything else gets a group of its own, so that Ctrl+C reaches only this program, which then ends the container.
+            work = subprocess.Popen(line) if tty else subprocess.Popen(
+                line, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+            reader = None
+            try:
+                if not tty:
+                    reader = threading.Thread(target=self.follow, args=(work.stdout, logs / f"{self.count}-{label}.log", said), daemon=True)
+                    reader.start()
+                code = work.wait()
+            except (KeyboardInterrupt, Stopped):
+                self.say("Stopping. Ctrl+C once more ends it at once.")
+                end(work, box)
+                row["exit_code"] = work.returncode
+                raise Stopped from None
+            finally:
+                if reader:
+                    reader.join(timeout=30)
+        row["exit_code"] = code
+        self.run.save()
+        if code == 125:
+            raise Problem("DOCKER_FAILED", f"Docker could not start the container: {(' '.join(said[-3:]) or 'the lines above say why').strip()}")
+        return code
+
+    def follow(self, stream, path, said):
+        """Pass on what a container prints, line by line, and keep it without the secrets of the command."""
+        log = None
+        try:
+            log = open(path, "x", encoding="utf-8")   # noqa: SIM115 - closed below, also if the disk is full
+        except OSError as error:
+            self.lacks("LOG_CUT", f"{path} can't be written: {error.strerror}.")
+        for raw in stream:
+            text = records.scrubbed(raw.decode("utf-8", "replace"), self.secrets)
+            try:
+                if log:
+                    log.write(text)
+                    log.flush()
+            except OSError as error:
+                # Go on reading, or the container waits for ever to print its next line.
+                self.lacks("LOG_CUT", f"{path} is not complete: {error.strerror}.")
+                with contextlib.suppress(OSError):
+                    log.close()
+                log = None
+            said.append(text)
+            del said[:-40]
+            with contextlib.suppress(OSError):
+                print(text, end="", file=sys.stderr, flush=True)
+        if log:
+            log.close()
+
+
+@contextlib.contextmanager
+def caught():
+    """A program that ends this one with a signal gets the same as Ctrl+C."""
+    def stop(*_):
+        raise Stopped
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    old = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for number, handler in old.items():
+            signal.signal(number, handler)
+
+
+def end(work, box):
+    """End a container, so that it can save what it has. A second Ctrl+C does not wait for that."""
+    try:
+        subprocess.run(["docker", "stop", "--time", str(STOP_SECONDS), box], capture_output=True, start_new_session=True)
+        work.wait(timeout=30)
+    except (KeyboardInterrupt, Stopped, subprocess.TimeoutExpired):
+        subprocess.run(["docker", "kill", box], capture_output=True, start_new_session=True)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            work.wait(timeout=30)
+
+
+# Build
+
+def compiler_line(of, path):
+    done = subprocess.run(["docker", "run", "--rm", "--pull=never", "--network", "none", "--entrypoint", path, of["id"], "--version"], capture_output=True, text=True)
+    return done.stdout.splitlines()[0].strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def last_command(project, kinds=("build",)):
+    """The last command that somebody gave to build the project, and its run. "" gives the one before up, and None says that
+    nobody gave one. One that the shell did not find was a slip."""
+    had = [run for run in reversed(records.every(project)) if run.kind in kinds and not run.problem and run.data["project"] == str(project)
+           and isinstance(run.data["options"].get("command"), str) and (run.data["options"]["command"] or not run.data["options"].get("command_from")) and (run.data["ended"] or {}).get("exit_code") not in (126, 127)]
+    # A run that took it from another one says so. It counts only if that one is gone.
+    run = next((run for run in had if not run.data["options"].get("command_from")), had[0] if had else None)
+    return (run.data["options"]["command"], run) if run else (None, None)
+
+
+def compiled(path):
+    """Whether a compiler or ar made this file."""
+    with contextlib.suppress(OSError), os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:   # A pipe never answers.
+        made = stream.read(8) if stat.S_ISREG(os.fstat(stream.fileno()).st_mode) else b""
+        return made[:4] == b"\x7fELF" or made in (b"!<arch>\n", b"!<thin>\n")
+    return False
+
+
+def aged(folder):
+    """Give what a compiler made an old date in a copy of a project, so that make and ninja build it again."""
+    for place, names, files in os.walk(folder):
+        names[:] = [name for name in names if name not in (".git", "node_modules", TREE)]
+        for name in files:
+            path = os.path.join(place, name)
+            if not os.path.islink(path) and compiled(path):
+                with contextlib.suppress(OSError):
+                    os.utime(path, (1, 1))
+
+
+def shared_git(project):
+    """The Git folder outside of the project that a worktree or a submodule needs, or None. It has to point back, so that a
+    project can't name just any folder."""
+    with contextlib.suppress(OSError, UnicodeDecodeError, IndexError):
+        link = project / ".git"
+        if link.is_file() and not link.is_symlink():
+            own = (project / link.read_text(encoding="utf-8").partition("gitdir:")[2].strip()).resolve()
+            if (own / "commondir").is_file():
+                shared = (own / (own / "commondir").read_text(encoding="utf-8").strip()).resolve()
+                back = Path((own / "gitdir").read_text(encoding="utf-8").strip())
+                right = own.parent == shared / "worktrees" and (own / back).resolve() == link.resolve()
+            else:
+                shared = own
+                place = re.search(r"^\s*worktree\s*=\s*(.+?)\s*$", (own / "config").read_text(encoding="utf-8"), re.MULTILINE)
+                right = bool(place) and (own / place[1].strip('"')).resolve() == project.resolve()
+            if right and (shared / "objects").is_dir() and not shared.is_relative_to(project.resolve()):
+                return shared
+    return None
+
+
+def detected(project, tree, output):
+    """What builds the project, by its files, as (step, line for the shell). The test step is the one that is named so."""
+    cores = "$(nproc)"
+    if (project / "build.sh").is_file():
+        return [("Building", "bash ./build.sh")]
+    if (project / "CMakeLists.txt").is_file():
+        place = shlex.quote(tree)
+        kept = shlex.quote(str(output))
+        # CTest's own log has each try of a test that it repeats. The JUnit file has only the last.
+        return [("Building", f"mkdir -p {TREE} && echo '*' > {TREE}/.gitignore && cmake -S . -B {place} -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON && cmake --build {place}"),
+                ("Testing", f"ctest --test-dir {place} --output-on-failure --output-junit {kept}/tests.xml; code=$?; "
+                            f"cp {place}/Testing/Temporary/LastTest.log {kept}/tests.log 2> /dev/null; exit $code")]
+    make = next((project / name for name in ("GNUmakefile", "makefile", "Makefile") if (project / name).is_file()), None)
+    if make is None and (project / "configure").is_file():
+        return [("Building", f"./configure && make -j{cores}"), ("Testing", "if grep -q '^check:' Makefile; then make check; fi")]
+    if make is None:
+        raise Problem("NO_BUILD_COMMAND", f"{project} has no build.sh, CMakeLists.txt, Makefile or configure, so SPT can't tell how to build it. Give the command once, and the next builds take it too: spt run build -- COMMAND")
+    found = re.search(r"^(check|test)\s*:", make.read_text(encoding="utf-8", errors="replace"), re.MULTILINE)
+    return [("Building", f"make -j{cores}"), *([("Testing", f"make {found[1]}")] if found else [])]
+
+
+def project_mounts(project, source=None):
+    """The project at its own path, which keeps the paths in debug information right."""
+    source = source or project
+    shared = shared_git(project)
+    if source != project and (project / ".git").exists() and not (source / ".git").exists():
+        # A copy has no history of its own, and a build can ask for it. This is where the real one is mounted.
+        (source / ".git").mkdir() if (project / ".git").is_dir() else (source / ".git").touch()
+    return [bind(source, project, write=True), *(bind(project / name, project / name) for name in READ_ONLY if (source / name).exists()), *([bind(shared, shared)] if shared else [])]
+
+
+def build(job):
+    options, project = job.options, job.project
+    of = job.image("build", lambda: build_image(project))
+    if options.get("command") is None and not job.again:
+        options["command"], before = last_command(project)
+        if before:
+            options["command_from"] = before.name
+            if options["command"]:
+                job.say(f"The command of {before.name}: {options['command']}. To give it up: spt run build --")
+    if options.get("command") and records.HIDDEN in options["command"]:
+        raise Problem("SECRET_NEEDED", f"The command had a password or a token, which SPT does not keep. Give it again: spt run build -- {options['command']}")
+    c, cxx, _ = COMPILERS[options["compiler"]]
+    tree = f"{TREE}/{options['compiler']}-{of['id'][7:19]}"
+    if not options.get("command"):
+        detected(project, tree, project)   # Say now if there is nothing to build.
+    job.only(f"build-{records.hashlib.sha256(str(project).encode()).hexdigest()[:12]}", builds(project), f"{project} is built")
+    compiler = compiler_line(of, c)
+    steps = [("Building", options["command"])] if options.get("command") else detected(project, tree, project)
+    # make keeps what another compiler made, and only the person knows which of their files can be built anew. So the image's own
+    # GCC builds in the project, and every other one in a tree of the run. SPT's own folder for CMake has a part for each.
+    options["in_tree"] = options["compiler"] != "gcc" and not any(TREE in line for _, line in steps)
+    run = job.begin([of], compiler=compiler)
+    source, left = project, []
+    if not options.get("command"):
+        steps = detected(project, tree, run.output)
+    chosen = [] if options["compiler"] == "gcc" else [f"CC={c}", f"CXX={cxx}", f"MAKEFLAGS=CC={c} CXX={cxx}", f"PATH={Path(c).parent}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
+    if options["in_tree"]:
+        source = run.folder / "tree"
+        job.say(f"{options['compiler']} builds in {source}, so that nothing that another compiler made gets into it")
+        left = copy_source(project, source)
+    before = records.files_in(source)
+    try:
+        for name, line in steps:
+            code = job.step(name, of, ["build", "--", "bash", "-c", line], mounts=[*project_mounts(project, source), bind(mounted(run.output, project, source), run.output, write=True)], env=chosen, workdir=project)
+            if code:
+                if left and name == "Building":
+                    job.lacks("CMAKE_FOLDER", f"{left[0]} is not in that tree, because CMake made it for one compiler. If the command needs it, give the whole command, such as: "
+                                              f"spt run build --compiler {options['compiler']} -- 'cmake -S . -B {left[0]} && cmake --build {left[0]}'", at=left)
+                run.end("failed", code, "The tests failed" if name == "Testing" else "The build failed")
+                return 1
+    finally:
+        # Also of a build that failed or was stopped: what it made is there.
+        run.data["made"] = records.made_since(source, before)
+        run.save()
+    if options["in_tree"] and not any(compiled(path) and path.lstat().st_mtime != 1 for path in source.rglob("*") if not path.is_symlink()):
+        job.lacks("NOTHING_BUILT", f"Nothing was built by {compiler}: the project takes it for up to date. Remove what was built in the project, and build again.")
+    version = re.search(r"\d+\.\d+\.\d+", run.data["compiler"] or "")
+    other = [row["path"] for row in run.data["made"] if version and row["compilers"] and not any(version[0] in text for text in row["compilers"])]
+    if other:
+        job.lacks("OTHER_COMPILER", f"{', '.join(other[:5])} {'was' if len(other) == 1 else 'were'} made by another compiler than {run.data['compiler']}: {'; '.join(run.data['made'][[row['path'] for row in run.data['made']].index(other[0])]['compilers'][:3])}. The project names its compiler itself.", at=other)
+    run.end("finished", 0)
+    return 0
+
+
+def forget_copies(project, run):
+    """Remove the copies of the project that are left of runs for the fuzzer, such as of one that was killed."""
+    for other in records.every(project):
+        if (other.folder / "source").is_dir() and not other.problem and other.id != run.id and records.state(other) not in ("running", "unknown"):
+            removed(other.folder / "source")
+
+
+def removed(folder):
+    """Remove a copy of a project, also folders in it that nobody may write into. Gives back whether it is gone."""
+    def again(work, path, _):
+        with contextlib.suppress(OSError):
+            os.chmod(os.path.dirname(path), 0o700)
+            if not os.path.islink(path):
+                os.chmod(path, 0o700)
+            shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) and not os.path.islink(path) else work(path)
+    shutil.rmtree(folder, onexc=again)
+    return not folder.exists()
+
+
+def mounted(place, project, source):
+    """A folder that a container gets at its own path. If that lies in the project, the copy needs it too, and Docker would make it as root."""
+    if source != project and place.is_relative_to(project):
+        (source / place.relative_to(project)).mkdir(parents=True, exist_ok=True)
+    return place
+
+
+def builds(project):
+    """The runs that write into the folders of the project itself."""
+    return [run for run in records.every(project) if run.kind in ("build", "web") and (run.problem or run.data["project"] == str(project))]
+
+
+# Scan
+
+def grype_data(folder):
+    about = loaded(folder / "grype-db-manifest.json")
+    if not about.get("archive_sha256"):
+        return None
+    return {"for": "packages", "path": str(folder), "version": about.get("built"), "sha256": about["archive_sha256"]}
+
+
+def osv_data(folder):
+    """OSV's data has only the time of its download, so SPT works out the checksum."""
+    if not any(folder.rglob("all.zip")):
+        return None
+    return {"for": "libraries", "path": str(folder), "version": loaded(folder / "metadata.json").get("fetched_at"), "sha256": records.contents(folder)["sha256"]}
+
+
+def scan(job):
+    project, home = job.project, spt_folder.current()
+    of = job.image("scan", lambda: image("scan", own("scanners")))
+    places = {"libraries": (spt_folder.part(home, "vulnerability-data") / "osv", "/osv-db", osv_data), "packages": (spt_folder.part(home, "grype-db"), "/grype-db", grype_data)}
+    run = job.begin([of])
+    codes = []
+    for part, command in SCANS.items():
+        mounts = [bind(project, "/workspace")]
+        if part in places:
+            folder, target, look = places[part]
+            row = look(folder) if folder.is_dir() else None
+            if row is None:
+                codes.append(20)
+                job.lacks("NO_DATA", f"Known vulnerabilities of {part} were not looked for: {folder} has no data for that. docs/images/scanners.md says how to get it.", at=[part])
+                continue
+            run.data["data"].append(row)
+            mounts.append(bind(folder, target))
+        (run.output / part).mkdir()
+        codes.append(job.step(f"Scanning: {part}", of, [command], mounts=[*mounts, bind(run.output / part, "/artifacts", write=True)], env=[f"JOB_ID={run.id}", "HOME=/tmp"], screen=True, init=False))   # This image brings its own init.
+        if (loaded(run.output / part / "job-report.json").get("error") or {}).get("code") == "STOPPED":
+            raise Stopped   # In a terminal, Ctrl+C reaches the scan and not this program.
+    for part in SCANS:
+        report = loaded(run.output / part / "job-report.json")
+        if report.get("error"):
+            job.gaps.append(answer.gap("NOT_SCANNED", f"{part}: {report['error'].get('message')}", at=[part]))
+    # Something found says more than a part that was not scanned, and that says more than nothing found.
+    code = next((code for code in (10, 20, 30) if code in codes), next((code for code in codes if code), 0))
+    done = any(code in (0, 10, 30) for code in codes)
+    run.end("finished" if done else "failed", code, None if done else "Nothing was scanned")
+    return code
+
+
+# Settings of the project
+
+def settings(job, name):
+    """The settings of the project as they are now, kept in the run so that it can be done again with them."""
+    own = job.project / spt_settings.FILE_NAME
+    was = job.again.folder / "spt.toml" if job.again else own
+    if not was.is_file():
+        return None, {}
+    if not job.again:
+        was = own.resolve()
+        if not was.is_relative_to((records.checkout(job.project) or job.project).resolve()):
+            raise Problem("BAD_SETTINGS", f"{own} is a link to {was}, outside of the project. Put the file itself there.")
+    with contextlib.suppress(FileExistsError):
+        copied(was, job.run.folder / "spt.toml")
+    job.used(was, own)
+    try:
+        return job.run.folder / "spt.toml", tomllib.loads(was.read_text(encoding="utf-8")).get(name, {})
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise Problem("BAD_SETTINGS", f"{was}: {error}") from None
+
+
+# Export
+
+def exports_of(program, digest):
+    """Where the exports of exactly this program go, the newest last."""
+    place = spt_folder.part(spt_folder.current(), "exports") / (re.sub(r"[^A-Za-z0-9._-]", "-", program.name).lstrip(".-") or "program")
+    found = [(int(match[1] or 1), path) for path in (place.iterdir() if place.is_dir() else ()) if (match := re.fullmatch(rf"{digest[:12]}(?:-(\d+))?", path.name))]
+    return place, [path for _, path in sorted(found)]
+
+
+def export(job):
+    options = job.options
+    program = Path(options["program"])
+    if not program.is_file():
+        raise Problem("NO_PROGRAM", f"{program} is no file." + (" That run exported it, and it is gone." if job.again else ""))
+    if not os.access(program, os.R_OK):
+        raise Problem("NO_PROGRAM", f"You may not read {program}.")
+    of = job.image("export", lambda: image("export", own("ghidra-reader")))
+    digest = records.checksum(program)
+    place = exports_of(program, digest)[0]
+    job.only(f"export-{digest[:12]}", [run for run in records.every() if run.kind == "export" and (run.data.get("results") or "").startswith(f"{place}/{digest[:12]}")], f"{program} is exported")
+    there = exports_of(program, digest)[1]
+    newest = there[-1] if there and not options.get("new") and not job.again else None
+    before = next((run for run in reversed(records.every()) if newest and run.kind == "export" and run.data.get("results") == str(newest)), None)
+    complete = bool(newest and loaded(newest / "manifest.json"))
+    fill = wanting(of, newest) if complete else None
+    if complete and not fill:
+        job.say(f"This program is exported already, in {newest}. --new makes another export and keeps this one.")
+        job.run = before
+        job.there = newest
+        return 0
+    last = re.fullmatch(r"[0-9a-f]{12}(?:-(\d+))?", there[-1].name) if there else None
+    target = newest or place / (digest[:12] + (f"-{int(last[1] or 1) + 1}" if last else ""))
+    place.mkdir(parents=True, exist_ok=True)
+    run = job.begin([of], on=before, results=str(target))
+    job.used(program)
+    _, chosen = settings(job, "ghidra-export")
+    line = ["export-verbose", *(["/sample/" + program.name] if not fill else []), "--output", f"/artifacts/{target.name}", "--settings", "/run-settings.toml" if chosen else "none"]
+    line += fill[3:] if fill else ["--resume"] if newest else []
+    for name in ("cores", "time"):
+        if options.get(name):
+            line += ["--cores" if name == "cores" else "--timeout", str(options[name])]
+    if newest:
+        job.say(f"Going on with {'the gaps of ' if fill else ''}{newest}")
+    began = last_written(target / "heartbeat.json")
+    code = job.step("Exporting", of, line, screen=True, mounts=[
+        bind(program, f"/sample/{program.name}"), bind(place, "/artifacts", write=True), *([bind(run.folder / "spt.toml", "/run-settings.toml")] if chosen else [])])
+    if code and last_written(target / "heartbeat.json") != began and (loaded(target / "heartbeat.json").get("error") or {}).get("code") == "STOPPED":
+        raise Stopped   # In a terminal, Ctrl+C reaches Ghidra and not this program.
+    run.end(*(("finished", 0) if code == 0 else ("failed", code, "The export did not end. " + ("Run it again, and it goes on." if (target / "checkpoint.json").is_file() else "The lines above say why."))))
+    return 0 if code == 0 else 1
+
+
+def last_written(path):
+    with contextlib.suppress(OSError):
+        return path.stat().st_mtime_ns
+    return None
+
+
+# The reader's own rule for what another try can add, asked where the reader and all that it needs is.
+ASK = """import json, sys
+from pathlib import Path
+from commands.ghidra_reader import gaps
+folder = Path(sys.argv[1])
+print(json.dumps(gaps.arguments(folder, json.loads((folder / "manifest.json").read_bytes()))))"""
+
+
+def wanting(of, folder):
+    """What to give the reader so that it adds what an export lacks, or None if nothing is missing or another try can't help."""
+    about = loaded(folder / "manifest.json")
+    if not any(about.get(name) for name in ("timeouts", "errors", "decompile_errors", "untrusted_c")):
+        return None
+    done = subprocess.run(["docker", "run", "--rm", "--pull=never", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                           *bind(folder, f"/artifacts/{folder.name}"), "--entrypoint", "/opt/reader/bin/python", of["id"], "-c", ASK, f"/artifacts/{folder.name}"], capture_output=True, text=True)
+    with contextlib.suppress(ValueError):
+        return json.loads(done.stdout)
+    return None
+
+
+# Fuzz
+
+def copy_source(project, target):
+    """Copy the project for a build of its own, and give back the folders of CMake that stay behind, because they name their compiler.
+    So do objects with their source beside them: if something takes one for done that is not, the build fails and does not mix
+    two compilers. What else a compiler made keeps its place and gets an old date, so that make builds it again."""
+    home, left_out = spt_folder.current(), []
+
+    def left(place, names):
+        place = Path(place)
+        # SPT's own folder can be in the project too, and the copy with it.
+        skipped = {name for name in names if name in (".git", "node_modules", TREE) or place / name == home}
+        for name in set(names) - skipped:
+            path = place / name
+            if path.is_dir() and not path.is_symlink() and (path / "CMakeCache.txt").is_file() or name in ("CMakeCache.txt", "CMakeFiles"):
+                skipped.add(name)
+                if path.is_dir() and name != "CMakeFiles":
+                    left_out.append(str(path.relative_to(project)))
+            elif path.suffix in (".o", ".lo") and any(path.stem + end in names for end in SOURCES):
+                skipped.add(name)
+            elif not path.is_symlink() and not path.is_dir() and not path.is_file():
+                skipped.add(name)   # A socket or a pipe cannot be copied.
+        return skipped
+    try:
+        shutil.copytree(project, target, symlinks=True, ignore=left)
+    except shutil.Error as error:
+        raise Problem("NOT_COPIED", f"{len(error.args[0])} files of the project can't be copied, such as {error.args[0][0][0]}: {error.args[0][0][2]}") from None
+    aged(target)
+    return sorted(left_out)
+
+
+def fuzz_build(job, of, folder):
+    """Build a copy of the project with AFL++'s compiler, and pack the program that is asked for. Gives back the package."""
+    options, project = job.options, job.project
+    afl = f"/opt/spt/afl/{COMPILERS[options['compiler']][2]}/bin"
+    c, cxx = f"{afl}/afl-gcc-fast", f"{afl}/afl-g++-fast"
+    source = folder / "source"
+    forget_copies(project, job.run)
+    job.say("Copying the project, so that its own files stay as they are")
+    try:
+        copy_source(project, source)
+        return packed(job, of, folder, source, c, cxx)
+    finally:
+        if not removed(source):   # The package has all that a campaign needs.
+            job.lacks("COPY_LEFT", f"The copy of the project in {source} could not be removed.")
+
+
+def packed(job, of, folder, source, c, cxx):
+    options, project, run = job.options, job.project, job.run
+    line = options.get("command")
+    if line is None:
+        line, given = last_command(project, ("fuzz", "build"))
+        if given:
+            options["command_from"] = run.data["options"]["command_from"] = given.name
+    if line and not job.secrets and records.HIDDEN in line:
+        raise Problem("SECRET_NEEDED", f"The build command had a password or a token, which SPT does not keep. Give it again: spt run {'again ' + job.again.name if job.again else job.kind} -- {line}")
+    if line and not options.get("command"):
+        options["command"] = run.data["options"]["command"] = line
+    line = line or detected(source, f"{TREE}/fuzz", source)[0][1]
+    before = records.files_in(source)
+    env = [f"CC={c}", f"CXX={cxx}", f"MAKEFLAGS=CC={c} CXX={cxx}", "ASAN_OPTIONS=detect_leaks=0", "AFL_QUIET=1", *(["AFL_USE_ASAN=1"] if options["checks"] == "address" else [])]
+    place = {"mounts": [*project_mounts(project, source), bind(mounted(folder, project, source), folder, write=True)], "env": env, "workdir": project}
+    if code := job.step("Building it for the fuzzer", of, ["build", "--", "bash", "-c", line], **place):
+        raise Problem("BUILD_FAILED", f"The build for the fuzzer failed with exit code {code}. The lines above say why.")
+    made = records.made_since(source, before)
+    able = [row["path"] for row in made if fuzzable(source / row["path"])]
+    wanted = choose(job, able, [row["path"] for row in made], project)
+    options["program"] = wanted
+    run.data["options"]["program"] = wanted
+    run.data["made"] = [row for row in made if row["path"] == wanted]
+    run.save()
+    if job.step("Packing the program with its libraries", of, ["build", "--", "spt-fuzz-package", "--target", str(project / wanted), "--output", str(folder / "package")], **place):
+        raise Problem("NOT_PACKED", "The program could not be packed for the fuzzer. The lines above say why.")
+    return folder / "package"
+
+
+def fuzzable(path):
+    """Whether AFL++'s compiler built this program. A shared library has its mark too, and cannot be started."""
+    try:
+        data = path.read_bytes()
+        return b"__AFL_SHM_ID" in data and ".so" not in path.name and starts(data) and fuzz_package.describe(path)["instrumentation"] == "afl"
+    except (OSError, ValueError, records.struct.error):
+        return False
+
+
+def starts(data):
+    """Whether a 64 bit program names the loader that starts it. A shared library does not."""
+    table, = records.struct.unpack_from("<Q", data, 32)
+    size, count = records.struct.unpack_from("<HH", data, 54)
+    return any(records.struct.unpack_from("<I", data, table + number * size)[0] == 3 for number in range(count))
+
+
+def choose(job, able, made, project):
+    wanted, match = job.options.get("program"), []
+    if wanted:
+        match = [path for path in able if fits(wanted, path, project)]
+        if len(match) == 1:
+            return match[0]
+        able = match or able
+    elif len(able) == 1:
+        job.say(f"The program is {able[0]}")
+        return able[0]
+    if not able:
+        raise Problem("NOT_FOR_FUZZER", f"The build made {len(made)} programs, and none with the fuzzer's compiler. Something in the project names another one, such as gcc, by itself." if made else
+                      "The build made no program.", made=made[:50])
+    if (picked := job.pick("Which program?", able)) is not None:
+        return picked
+    raise Problem("WHICH_PROGRAM", f"{'No program' if wanted and not match else 'More than one program'} fits{f' {wanted}' if wanted else ''}. Name one of these: {', '.join(able[:20])}", choices=able)
+
+
+def fits(wanted, path, project):
+    """Whether a person means this program of the project: by its name alone, or by its path."""
+    name = os.path.relpath(wanted, project) if os.path.isabs(wanted) else os.path.normpath(wanted)
+    return path == name or "/" not in name and Path(path).name == name
+
+
+def seeds(job):
+    """A folder with inputs to start from: the one that is named, or one that has a usual name."""
+    if named := job.options.get("inputs"):
+        folder = Path(named)
+        if not folder.is_dir() or not any(folder.iterdir()):
+            raise Problem("NO_INPUTS", f"{folder} is no folder with files in it.")
+        return folder
+    found = next((job.project / name for name in SEEDS if (job.project / name).is_dir() and any((job.project / name).iterdir())), None)
+    if found:
+        job.say(f"Starting with the inputs in {found}")
+    return found
+
+
+def campaign(run):
+    """The first run of a campaign, whose folder has the package and the state."""
+    return records.read(run.folder.parent) if run.goes_inside else run
+
+
+def package_of(first):
+    """The program of a campaign as it was packed."""
+    folder = first.folder / "package"
+    if not (folder / fuzz_package.MANIFEST).is_file():
+        raise Problem("PACKAGE_GONE", f"The program of {first.name} is not in {folder} any more. Start a new campaign: spt run fuzz")
+    return folder
+
+
+def parts(first):
+    """A campaign and the runs that went on with it."""
+    return [first, *(records.read(folder) for folder in records.folders(first.folder) if folder.name.startswith("fuzz-"))]
+
+
+def newest(job, images):
+    """The newest campaign of this program, and whether it is of exactly this source, build and choice."""
+    wanted = job.options.get("program")
+    for run in reversed(records.every(job.project)):
+        if run.kind != "fuzz" or run.problem or run.goes_inside or run.data["project"] != str(job.project) or not (run.folder / "state/campaign-state.json").is_file():
+            continue
+        was = run.data["options"]
+        if wanted and not fits(wanted, was.get("program") or "", job.project):
+            continue
+        same = all(was[name] == job.options[name] for name in ("compiler", "checks")) and job.options.get("command") in (None, was.get("command"))
+        return run, same and [row["id"] for row in run.data["images"]] == [row["id"] for row in images] and records.changed_since(run) == []
+    return None, False
+
+
+def fuzz(job):
+    options, project = job.options, job.project
+    builder, fuzzer = job.image("build", lambda: build_image(project)), job.image("fuzz", lambda: image("fuzz", own("qa-native")))
+    before, same, package, made, facts = None, False, None, [], {}
+    if job.again:
+        first = campaign(job.again)
+        was, built_in = first.data, next(row["id"] for row in first.data["images"] if row["for"] == "build")
+        if options.get("command") is None:
+            options.update(command=was["options"].get("command") or "", command_from=first.name)   # "": by what SPT finds, as that one
+        # Another compiler, check or command is another program. Otherwise it is the one of that campaign, with the source that it was built from.
+        if all((was["options"].get(name) or "") == (options.get(name) or "") for name in ("compiler", "checks", "command")) and built_in == builder["id"]:
+            package, made, facts = package_of(first), was["made"], {"source": was["source"]}
+        if was["goes_on_from"]:
+            before = next((run for run in records.every(project) if run.id == was["goes_on_from"] and (run.folder / "state").is_dir()), None)
+            if before is None:
+                job.lacks("START_GONE", f"{first.name.capitalize()} started with the inputs of an earlier campaign, which is not here any more.")
+    elif not options["new"]:
+        before, same = newest(job, [builder, fuzzer])
+        if before and any(records.state(part) == "running" for part in parts(before)):
+            raise Problem("RUNNING", f"{before.name.capitalize()} fuzzes this program now. Stop it first, or wait for its end.")
+    start = seeds(job) if not same else None
+    c = COMPILERS[options["compiler"]][0]
+    run = job.begin([builder, fuzzer], on=before if same else None, compiler=compiler_line(builder, c), **facts)
+    if before and not same:
+        run.data["goes_on_from"] = before.id
+        run.save()
+    if same:
+        job.say(f"The source is the same, so this goes on with {before.name}")
+        first, options["program"] = before, before.data["options"]["program"]
+        run.data["options"]["program"] = options["program"]
+    else:
+        first = run
+        if package:
+            shutil.copytree(package, run.folder / "package", symlinks=True)
+            run.data["made"] = made
+            run.save()
+        else:
+            if before and not job.again:
+                job.say(f"The source is not that of {before.name}, so this builds it, and starts with the inputs that {before.name} found")
+            fuzz_build(job, builder, run.folder)
+        (run.folder / "state").mkdir()
+    chosen = settings(job, "fuzz")[1]
+    mounts = [bind(first.folder / "package", "/workspace/package"), bind(first.folder / "state", "/state", write=True), bind(run.output, "/artifacts", write=True)]
+    line = ["fuzz", "--engine", "afl", "--package", "/workspace/package", "--state-dir", "/state", "--settings", "/run-settings.toml" if chosen else "none"]
+    if chosen:
+        mounts.append(bind(run.folder / "spt.toml", "/run-settings.toml"))
+    if same:
+        line.append("--resume")
+    elif start:
+        job.used(start)
+        mounts.append(bind(start, "/seeds"))
+        line += ["--corpus", "/seeds"]
+    else:
+        line.append("--allow-default-seed")
+        if not before:
+            job.lacks("NO_INPUTS", f"There are no example inputs, so the fuzzer starts with one that means nothing. A few small files in {project / 'seeds'} make it much better.")
+    if before and not same:
+        mounts.append(bind(before.folder / "state", "/before"))
+        line += ["--from-campaign", "/before"]
+    if not options.get("time") and "timeout" not in chosen and not (sys.stdin.isatty() and sys.stderr.isatty() and not job.quiet):
+        options["time"] = run.data["options"]["time"] = UNATTENDED
+        job.say(f"It ends after {UNATTENDED}, because no person is here to stop it. --time 2h is another time.")
+    for name, option in (("time", "--timeout"), ("cores", "--cores")):
+        if options.get(name):
+            line += [option, str(options[name])]
+    code = job.step("Fuzzing", fuzzer, line, mounts=mounts, env=[f"JOB_ID={run.id}"], screen=True)
+    run.end(*(("finished", 0) if code == 0 else ("failed", code, (loaded(run.output / "job-report.json").get("error") or {}).get("message") or "The campaign failed")))
+    return 0 if code == 0 else 1
+
+
+def replay(job):
+    """Run what a campaign found once more: on the source of today, so that it shows whether a change helped."""
+    options, project = job.options, job.project
+    if job.again:
+        # That campaign, also if a later one is here now.
+        found = next((run for run in records.every(project) if run.id == job.again.data["goes_on_from"]), None)
+        if found is None:
+            raise Problem("NO_CAMPAIGN", f"The campaign of {job.again.name} is not here any more.")
+    else:
+        found = records.find([options["of"]] if options.get("of") else ["fuzz"], project)
+    if found.kind != "fuzz":
+        raise Problem("NO_CAMPAIGN", f"{found.name.capitalize()} is no fuzzing. Name one that is, such as: spt run replay fuzz 3")
+    first = campaign(found)
+    crashes = [path for part in parts(first) for path in sorted((part.output / "results/fuzzing/evidence/crashes").glob("*")) if path.is_file() and not path.is_symlink()]
+    if not crashes:
+        raise Problem("NO_CRASHES", f"{first.name.capitalize()} found no crash, so there is nothing to replay.")
+    builder, fuzzer = job.image("build", lambda: build_image(project)), job.image("fuzz", lambda: image("fuzz", own("qa-native")))
+    options.update({name: first.data["options"][name] for name in ("program", "compiler", "checks")}, of=first.name)
+    given = options.get("command") is not None and options["command"] != (first.data["options"].get("command") or "")
+    if options.get("command") is None:
+        options["command"] = first.data["options"].get("command") or ""   # Built as the campaign was.
+    run = job.begin([builder, fuzzer], on=first, compiler=first.data["compiler"])
+    if not given and records.changed_since(first) == []:
+        package = package_of(first)
+    else:
+        job.say("Building with the command that you gave" if given else f"The source is not that of {first.name}, so this builds it")
+        package = fuzz_build(job, builder, run.folder)
+    cases = run.folder / "cases"
+    cases.mkdir()
+    for number, path in enumerate(crashes, 1):
+        copied(path, cases / f"{number:04d}-{path.name}"[:200])
+    job.used(cases)
+    code = job.step("Replaying the crashes", fuzzer, ["replay", "--package", "/workspace/package", "--cases", "/cases", "--settings", "none"], env=[f"JOB_ID={run.id}"], screen=True,
+                    mounts=[bind(package, "/workspace/package"), bind(cases, "/cases"), bind(run.output, "/artifacts", write=True)])
+    # 1 is the answer that an input still crashes, and no failure of the run.
+    run.end(*(("finished", code) if code in (0, 1) else ("failed", code, "The replay failed")))
+    return code
+
+
+# Web app
+
+def unit_tests(package):
+    """The unit tests of a web project, as (command, whether it is Vitest), or None. Vitest says more when it is asked itself."""
+    if "vitest" in browser_tests.packages(package):
+        return ["npx", "--no-install", "vitest", "run", "--passWithNoTests", "--reporter=default", "--reporter=junit"], True
+    scripts = package.get("scripts")
+    line = scripts.get("test") if isinstance(scripts, dict) else None
+    if not isinstance(line, str) or "playwright" in line or "no test specified" in line:
+        return None
+    return ["npm", "test"], False
+
+
+def web(job):
+    """Install, run the unit tests, build, and test in both browsers. `spt browser-tests` has the same steps without a record."""
+    project = job.project
+    if not browser_tests.is_project(project):
+        raise Problem("NO_WEB_PROJECT", f"{project} is no web project: it has no index.html, no settings for Playwright, and its package.json names neither Vite nor Playwright.")
+    node, browser = job.image("web-build", lambda: image("web-build", browser_tests.NODE)), job.image("web-test", lambda: image("web-test", browser_tests.BROWSER))
+    job.only(f"build-{records.hashlib.sha256(str(project).encode()).hexdigest()[:12]}", builds(project), f"{project} is built")
+    run, failed = job.begin([node, browser]), []
+
+    def start(name, folder, name_of_image, command, *options):
+        return job.step(name, node if name_of_image == browser_tests.NODE else browser, command, mounts=project_mounts(folder), env=["HOME=/tmp"], more=options, workdir=folder)
+
+    def units(package):
+        found = unit_tests(package)
+        if found and job.step("Running the unit tests", node, [*found[0], *([f"--outputFile.junit={run.output}/tests.xml"] if found[1] else [])], env=["HOME=/tmp", "CI=1"],
+                              mounts=[*project_mounts(project), bind(run.output, run.output, write=True)], workdir=project):
+            failed.append("unit tests")
+    try:
+        # Nobody is asked before packages are replaced: what is there stays, and the answer says what differs.
+        data, code = browser_tests.tested(project, None, [], lambda text: None if text == (run.data["steps"] or [{}])[-1].get("name") else job.say(text), lambda _: False, job.gaps,
+                                          start=start, installed=units, kept=run.output)
+    except browser_tests.Problem as problem:
+        raise Problem(problem.code, str(problem)) from None
+    for name, place in (("report", data["report"] and Path(data["report"]).parent), ("screenshots", data["results"])):
+        if place:
+            # The next run writes over these in the project.
+            shutil.copytree(place, run.output / name, symlinks=True)
+    if code:
+        failed.append("browser tests")
+    run.end(*(("failed", code or 1, f"The {' and the '.join(failed)} failed") if failed else ("finished", 0, None if data["passed"] else "No browser test ran")))
+    return 1 if failed else 0
+
+
+JOBS = {"web": web, "build": build, "scan": scan, "export": export, "fuzz": fuzz, "replay": replay}
+
+
+def start(kind, project, options, *, say, again=None, **more):
+    """Do a job to its end. Gives back (job, exit code). `job.run` is its record, and `job.gaps` what its result lacks."""
+    job = Job(kind, project, options, say=say, again=again, **more)
+    try:
+        with caught():
+            return job, JOBS[kind](job)
+    except (Stopped, KeyboardInterrupt):
+        if job.run and not job.run.data["ended"]:
+            job.run.end("stopped", 130, "It was stopped")
+        return job, 130
+    except BaseException as error:
+        if job.run and not job.run.data["ended"]:
+            job.run.end("failed", 2, records.scrubbed(str(error), job.secrets))
+        error.job = job  # ty: ignore[unresolved-attribute] - the caller shows the run with the reason
+        raise
+    finally:
+        for lock in job.locks:
+            lock.__exit__(None, None, None)

@@ -71,6 +71,7 @@ choose changes for review. To review undoing the last file selection, run
 
 # Commands with a program of their own, which a checkout and an SPT pack have. The launcher of a delivery travels without them.
 PROGRAMS = {
+    "run": ("scripts/run.py", "Build, test, scan, fuzz or export, and look at the runs so far"),
     "settings": ("scripts/project_settings.py", "Write or check the spt.toml of your project"),
     "replace-ghidra": ("scripts/replace_ghidra.py", "Put your own Ghidra into the reader image"),
     "find-fix": ("scripts/find_fix.py", "Find the version and the commit that fixed a crash"),

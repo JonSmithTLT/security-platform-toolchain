@@ -14,6 +14,7 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `qualify_project_image.py` | [`spt project-image`](../../docs/tasks/project-image.md) takes changed libraries out of another image, and a program built with it uses exactly those. Wrong input is named |
 | `qualify_qa.py` | `qa-native` and `qa-protocol`: every planted bug is found, sorted and replayed |
 | `qualify_chain.py` | A build goes through `native-rocky8`, `qa-native` and the file jobs, and so does a job of `qa-protocol` |
+| `qualify_runs.py` | [`spt run`](../../docs/tasks/runs.md): each job with a known right answer, done again from its record, compared, and killed. A copied and a stripped program lead back to their build, and a planted password is in no file |
 | `qualify_find_fix.py` | [`spt find-fix`](../../docs/tasks/find-fix.md) names the right commit, line and releases in a small project, which it builds at each version |
 | `qualify_research_chain.py` | One program goes through build, crash, Ghidra, search and source |
 | `qualify_results_site.py` | [A web site](../../examples/results-site/README.md) shows the bugs, the export and the search of one program with planted bugs, and shows them right |

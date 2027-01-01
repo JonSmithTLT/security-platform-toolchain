@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-OWN = {"images", "project-image", "settings", "replace-ghidra", "browser-tests", "find-fix", "reachability", "servers"}
+OWN = {"run", "images", "project-image", "settings", "replace-ghidra", "browser-tests", "find-fix", "reachability", "servers"}
 COMPONENTS = {"pack", "init", "update", "tasks", "status", "rollback"}
 
 

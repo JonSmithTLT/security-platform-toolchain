@@ -19,6 +19,7 @@ These answer in this form now:
 | `spt status --json` and the other [install commands](component-setup.md#scripted-use), and `file_job_pack.py` | What is installed, what a delivery offers, and the plan before a change |
 | [`check_runtime_mounts.py`](linux-container-access.md), and the checks of a [frontend](frontend-build.md) and a [browser](frontend-browser-smoke.md) | Whether they passed |
 | `spt-frontend-version` in the two frontend images, and [`spt browser-tests --json`](frontend-images.md) | The versions and packages of an image, and whether the browser tests passed |
+| [`spt run ... --json`](runs.md#read-it-in-a-program) | One run with its record and result, the list of runs, or what was different between two. Experimental: the form can still change |
 | [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
 | [`spt replace-ghidra --json`](ghidra-replace.md#read-the-result) | The new image, and which of its parts work |
 | [`spt reachability --json`](reachability.md) | Whether a real program has the same crash as the fuzzing run |
@@ -137,6 +138,7 @@ the seven keys. The tests check the real answers against them.
 | `spt.protocol-fuzzing/1`, `spt.protocol-replay/1` | `run` and `replay` of `qa-protocol` |
 | `spt.native-build/1`, `spt.source-analysis/1`, `spt.coverage/1`, `spt.fuzz-fixture/1` | A preset, `analyze-source`, `collect-coverage` and `package-fixture` of `native-rocky8` |
 | `spt.secret-scan/1`, `spt.lockfile-scan/1`, `spt.vulnerability-scan/1`, `spt.package-list/1` | `run-secrets`, `run-osv-scanner`, `run-image-scanner` and `run-sbom` |
+| `spt.run-result/1`, `spt.runs/1`, `spt.run-comparison/1` | A job of `spt run` and `show`, `list` and `which`, `compare`. `record` in them has the form [`spt.run/1`](../../schemas/answers/spt.run.1.json) |
 | `spt.file-job/1`, `spt.file-jobs/1` | The file jobs, and their `list` and `check` |
 | `spt.job/1` | `emit-job-report` for any other tool, and the `job-report.json` of `analyze` |
 | `spt.job-progress/1` | `heartbeat.json` and `--heartbeat-file` of the jobs of `qa-native` and `qa-protocol` |

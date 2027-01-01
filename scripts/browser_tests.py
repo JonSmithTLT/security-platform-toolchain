@@ -157,9 +157,9 @@ def network(address):
     return ["--network", "host"]
 
 
-def settings(folder, address, serve, places, count):
+def settings(folder, address, serve, places, count, tries=None):
     """A Playwright configuration that takes the one of the project, and adds only what is missing. It writes into `places` where the results go,
-    and `count` is one more reporter."""
+    and `count` is one more reporter. `tries` is a file for Playwright's JSON report, which has each try of a test."""
     own = next((name for name in CONFIGS if (folder / name).is_file()), None)
     served = {"command": "vite preview --port 4173 --strictPort --host 127.0.0.1", "url": "http://127.0.0.1:4173"} if serve else None
     # Without settings Playwright takes *.test.js too, which are the unit tests in most projects.
@@ -174,7 +174,7 @@ const address = {json.dumps(address)};
 const served = own.webServer ?? (own.use?.baseURL || address ? undefined : {json.dumps(served)} ?? undefined);
 const named = own.reporter === undefined ? [["list"]] : typeof own.reporter === "string" ? [[own.reporter]] : own.reporter;
 const shown = named.some(([name]) => name === "html") ? named : [...named, ["html", {{ open: "never", outputFolder: "playwright-report" }}]];
-const reporter = [...shown, [{json.dumps(str(count))}]];
+const reporter = [...shown, [{json.dumps(str(count))}]{f', ["json", {{ outputFile: {json.dumps(str(tries))} }}]' if tries else ''}];
 const use = {{ screenshot: "only-on-failure", ...own.use }};
 if (address) use.baseURL = address;
 else if (!own.webServer && served) use.baseURL ??= served.url;
@@ -223,8 +223,9 @@ def written(folder, named, begin):
     return str(place) if place.exists() and place.stat().st_mtime >= begin else None
 
 
-def tested(folder, address, more, say, ask, gaps):
-    """Run the steps. What the answer will lack goes into `gaps`, also if a later step fails."""
+def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked: run(*asked), installed=lambda _package: None, kept=None):
+    """Run the steps. What the answer will lack goes into `gaps`, also if a later step fails. `spt run web` uses this too: `start` then
+    runs a step with its name, `installed` is called once the packages are there, and the folder `kept` gets the JSON report."""
     package = read(folder / "package.json")
     for image in (NODE, BROWSER):
         if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
@@ -233,7 +234,7 @@ def tested(folder, address, more, say, ask, gaps):
 
     def step(name, *asked):
         say(name)
-        code = run(*asked)
+        code = start(name, *asked)
         steps.append({"step": name, "exit_code": code})
         return code
 
@@ -271,6 +272,7 @@ def tested(folder, address, more, say, ask, gaps):
     if needed and step("Installing the packages of the project", folder, NODE, needed[0], "--network", "none"):
         raise Problem("INSTALL_FAILED", "The packages could not be installed. The lines above say why." +
                       (f" If {file} doesn't fit package.json, {by_hand} changes it." if "ci" in needed[0] else ""))
+    installed(package)
     built = False
     if not address:
         scripts = package.get("scripts")
@@ -280,16 +282,16 @@ def tested(folder, address, more, say, ask, gaps):
         # A script of the project's own can build anything. Where Vite put its page, only its settings know.
         built = (folder / "dist").is_dir() or bool(build) and (build[0] == "vite" or any(folder.glob("vite.config.*")))
     # Beside the project's own settings, so that every relative path in them stays right. A new file, whatever is there.
-    with tempfile.TemporaryDirectory(prefix="spt-browser-tests-") as kept, \
+    with tempfile.TemporaryDirectory(prefix="spt-browser-tests-") as notes, \
             tempfile.NamedTemporaryFile("w", dir=folder, prefix=".spt-playwright-", suffix=".config.mjs", encoding="utf-8") as ours:
-        places, counts, count = (Path(kept) / name for name in ("places.json", "tests.json", "count.cjs"))
+        places, counts, count = (Path(notes) / name for name in ("places.json", "tests.json", "count.cjs"))
         count.write_text(COUNT.replace("FILE", json.dumps(str(counts))), encoding="utf-8")
-        own, text = settings(folder, address, built, places, count)
+        own, text = settings(folder, address, built, places, count, kept and kept / "browser-tests.json")
         ours.write(text)
         ours.flush()
         begin = int(time.time())
         code = step("Testing in the browsers", folder, BROWSER, ["playwright", "test", "--config", Path(ours.name).name, *with_count(more, str(count))],
-                    *(network(address) if address else ["--network", "none"]), "--shm-size", MEMORY, "-e", "PLAYWRIGHT_HTML_OPEN=never", *mount(kept))
+                    *(network(address) if address else ["--network", "none"]), "--shm-size", MEMORY, "-e", "PLAYWRIGHT_HTML_OPEN=never", *mount(notes), *(mount(kept) if kept else []))
         wrote, tests = read(places), read(counts)
     if code == 3:
         raise Problem("OTHER_PLAYWRIGHT", "The Playwright of the project doesn't fit the browsers. The lines above say what to run.")

@@ -1,0 +1,683 @@
+"""`spt run` with a stand-in for Docker: what it starts, what it refuses and what it says. tests/containers/qualify_runs.py does the jobs for real."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import answers
+import jsonschema
+import pytest
+
+from scripts import run
+
+run_jobs, run_record = run.jobs, run.records
+ROOT = Path(__file__).resolve().parents[1]
+FORM = json.loads((ROOT / "schemas/answers/spt.run.1.json").read_text())
+# It notes each call. A container of it does what the test wrote into `acts`, for the first step whose line has the word.
+DOCKER = """#!{python}
+import json, os, subprocess, sys
+place, words = {place!r}, sys.argv[1:]
+with open(place + "/calls", "a") as log:
+    log.write(json.dumps(words) + "\\n")
+acts = json.load(open(place + "/acts"))
+if words[:2] == ["image", "inspect"]:
+    name = words[-1]
+    if acts.get("no image") and acts["no image"] in name:
+        sys.exit("Error: No such image: " + name)
+    about = {{"Id": "sha256:" + acts.get("id", "a") * 64, "Config": {{"Labels": {{"org.opencontainers.image.version": "9.9.9"}}, "Entrypoint": ["native_ci.py"]}}}}
+    form = words[words.index("--format") + 1] if "--format" in words else ""
+    print(json.dumps(next((part for name, part in about["Config"].items() if name in form), about)))
+elif words[0] == "ps":
+    print("")
+elif words[-1] == "--version":
+    print("cc 1.0")
+elif words[0] == "run":
+    for word, script in acts.items():
+        if word in words[-1] or word in words:
+            project = [word.split('"')[1].removeprefix("source=") for word in words if word.startswith("type=bind,") and "readonly" not in word]
+            sys.exit(subprocess.run(["sh", "-c", script], env={{**os.environ, "IN": (project or [""])[0]}}).returncode)
+"""
+
+
+class Place:
+    """A project, SPT's folder and the stand-in."""
+
+    def __init__(self, folder, monkeypatch, capsys):
+        self.folder, self.app, self.spt, self.capsys = folder, folder / "app", folder / "spt-data", capsys
+        for one in (self.app, self.spt, folder / "bin"):
+            one.mkdir()
+        (folder / "bin/docker").write_text(textwrap.dedent(DOCKER).format(python=sys.executable, place=str(folder)))
+        (folder / "bin/docker").chmod(0o755)
+        self.acts()
+        monkeypatch.setenv("PATH", f"{folder / 'bin'}:{os.environ['PATH']}")
+        monkeypatch.setattr(run_record.spt_folder, "current", lambda: self.spt)
+        monkeypatch.chdir(self.app)
+
+    def acts(self, **found):
+        (self.folder / "acts").write_text(json.dumps({name.replace("_", " "): text for name, text in found.items()}))
+
+    def calls(self):
+        """The containers of jobs that were started, each as its words."""
+        found = self.folder / "calls"
+        return [words for words in map(json.loads, found.read_text().splitlines()) if words[0] == "run" and "--label" in words] if found.exists() else []
+
+    def ask(self, *words, code=0):
+        """What `spt run ... --json` answers, checked against its form."""
+        self.capsys.readouterr()
+        at = words.index("--") if "--" in words else len(words)
+        ended = run.main([*words[:at], "--json", *words[at:]])
+        said = self.capsys.readouterr()
+        assert ended == code, said
+        answer = answers.check(json.loads(said.out))
+        for one in [answer["data"]] if "record" in (answer["data"] or {}) else (answer["data"] or {}).get("runs", []):
+            if one["record"]:
+                jsonschema.validate(one["record"], FORM)
+        return answer
+
+
+@pytest.fixture
+def place(tmp_path, monkeypatch, capsys):
+    return Place(tmp_path, monkeypatch, capsys)
+
+
+def checkout(folder):
+    for words in (["init", "-q", "-b", "main"], ["add", "-A"], ["-c", "user.name=T", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "one"]):
+        subprocess.run(["git", "-C", str(folder), *words], check=True)
+
+
+# ---------------------------------------------------------------- what a container gets
+
+def test_a_container_gets_no_rights_no_network_and_no_record(place):
+    (place.app / "Makefile").write_text("all:\n\ttrue\n")
+    for name in (".git", ".claude"):
+        (place.app / name).mkdir()
+    (place.app / ".mcp.json").write_text("{}")
+    place.ask("build")
+    words, = place.calls()
+    for wanted in ("--cap-drop=ALL", "--security-opt=no-new-privileges", "--pull=never", "--init", "--rm"):
+        assert wanted in words
+    assert words[words.index("--network") + 1] == "none" and words[words.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    assert "sha256:" + "a" * 64 in words, "not by its exact ID"
+    mounts = [words[at + 1] for at, word in enumerate(words) if word == "--mount"]
+    written = [re.search(r'"source=([^"]*)"', one)[1] for one in mounts if not one.endswith(",readonly")]
+    output = place.spt / "results/app/build-1/output"
+    assert written == [str(place.app), str(output)], "it can write elsewhere"
+    assert {re.search(r'"source=([^"]*)"', one)[1] for one in mounts if one.endswith(",readonly")} == {str(place.app / name) for name in (".git", ".claude", ".mcp.json")}
+
+
+def test_nothing_of_the_caller_or_the_project_runs_on_this_machine(place):
+    (place.app / "build.sh").write_text(f"touch {place.folder}/ran\n")
+    place.ask("build")
+    place.ask("build", "--", f"touch {place.folder}/ran")
+    place.ask("build", "--", "touch", f"{place.folder}/ran")
+    place.ask("build", "--", f"$(touch {place.folder}/ran); `touch {place.folder}/ran`")
+    assert len(place.calls()) == 4 and not (place.folder / "ran").exists()
+
+
+def test_a_name_with_a_comma_or_a_quote_is_one_mount(place, monkeypatch):
+    folder = place.folder / 'a,readonly "b'
+    folder.mkdir()
+    (folder / "Makefile").write_text("all:\n")
+    monkeypatch.chdir(folder)
+    place.ask("build")
+    assert f'type=bind,"source={str(folder).replace(chr(34), chr(34) * 2)}","target={str(folder).replace(chr(34), chr(34) * 2)}"' in place.calls()[0]
+
+
+# ---------------------------------------------------------------- build
+
+@pytest.mark.parametrize(("files", "steps"), [
+    ({"build.sh": "", "Makefile": "all:\n"}, ["bash ./build.sh"]),
+    ({"CMakeLists.txt": ""}, ["cmake --build", "ctest"]),
+    ({"Makefile": "all:\ncheck: all\n"}, ["make -j", "make check"]),
+    ({"GNUmakefile": "all:\ntest :\n"}, ["make -j", "make test"]),
+    ({"Makefile": "all:\n.PHONY: test\n"}, ["make -j"]),
+    ({"configure": ""}, ["./configure && make", "make check"])])
+def test_it_finds_how_the_project_is_built(place, files, steps):
+    for name, text in files.items():
+        (place.app / name).write_text(text)
+    place.ask("build")
+    lines = [words[-1] for words in place.calls()]
+    assert len(lines) == len(steps) and all(step in line for step, line in zip(steps, lines)), lines
+
+
+def test_the_command_is_given_once(place):
+    refused = place.ask("build", code=2)
+    assert refused["error"]["code"] == "NO_BUILD_COMMAND" and "spt run build -- COMMAND" in refused["error"]["message"]
+    assert not (place.spt / "results").exists(), "a run that could not start left a record"
+    place.ask("build", "--", "./make.py", "all it")
+    place.ask("build")
+    assert [words[-1] for words in place.calls()] == ["./make.py 'all it'"] * 2
+
+
+def test_a_failed_build_is_no_success_and_its_tests_do_not_run(place):
+    (place.app / "Makefile").write_text("all:\ntest:\n")
+    place.acts(**{"make -j": "echo 'x.c:1: error'; exit 2"})
+    answer = place.ask("build", code=1)
+    assert (answer["error"]["code"], answer["data"]["state"], answer["data"]["record"]["ended"]["exit_code"]) == ("FAILED", "failed", 2) and len(place.calls()) == 1
+    log, = (place.spt / "results/app/build-1/logs").iterdir()
+    assert log.read_text() == "x.c:1: error\n"
+
+
+def test_a_secret_of_the_command_is_in_no_file(place):
+    line = "login --password=Lindenblatt9 && API_TOKEN=tok-987654321 make"
+    place.acts(login=f"echo '{line}'")
+    place.ask("build", "--", line)
+    assert place.calls()[0][-1] == line, "the container did not get it"
+    for path in (place.spt / "results").rglob("*"):
+        assert path.is_dir() or not any(secret in path.read_text() for secret in ("Lindenblatt9", "tok-987654321")), path
+    for words in (["build"], ["again", "build", "1"]):
+        refused = place.ask(*words, code=2)
+        assert refused["error"]["code"] == "SECRET_NEEDED" and "Lindenblatt9" not in str(refused)
+    place.ask("again", "build", "1", "--", line)
+
+
+def test_again_takes_the_image_of_that_run(place):
+    (place.app / "Makefile").write_text("all:\n")
+    place.ask("build", "--compiler", "gcc16")
+    first = json.loads((place.spt / "results/app/build-1/run.json").read_text())
+    done = place.ask("again", "build", "1")["data"]["record"]
+    assert done["same_as"] == first["id"] and done["options"] == first["options"] and done["images"] == first["images"]
+    asked = [words for words in map(json.loads, (place.folder / "calls").read_text().splitlines()) if words[:2] == ["image", "inspect"]]
+    assert asked[-1][-1] == first["images"][0]["id"], "it asked for the name, which can be another image now"
+    assert place.ask("again", "build", "1", "--compiler", "clang")["data"]["record"]["options"]["compiler"] == "clang"
+    place.acts(no_image="sha256:")
+    assert place.ask("again", "build", "1", code=2)["error"]["code"] == "IMAGE_GONE"
+    place.ask("again", "build", "1", "--new-image")
+
+
+def test_again_says_that_the_files_are_others(place):
+    (place.app / "Makefile").write_text("all:\n")
+    checkout(place.app)
+    place.ask("build")
+    assert place.ask("again", "build", "1")["gaps"] == []
+    (place.app / "Makefile").write_text("all: x\n")
+    gap, = place.ask("again", "build", "1")["gaps"]
+    assert gap["code"] == "SOURCE_CHANGED" and gap["at"] == ["Makefile"]
+
+
+def test_a_missing_image_says_how_to_get_it(place):
+    (place.app / "Makefile").write_text("all:\n")
+    place.acts(no_image="native-rocky8")
+    refused = place.ask("build", code=2)
+    assert refused["error"]["code"] == "NO_IMAGE" and "spt-pack.sh load native-rocky8" in refused["error"]["message"]
+
+
+def test_the_image_of_the_project_is_taken_without_a_word(place):
+    (place.app / "Makefile").write_text("all:\n")
+    (place.app / "spt-image.toml").write_text('dnf = ["zlib-devel"]\n')
+    refused = place.ask("build", code=2)
+    assert refused["error"]["code"] == "OTHER_PROJECT_IMAGE", "the stand-in's image has no label of spt project-image"
+    place.acts(no_image="app-build")
+    assert "`spt project-image`" in place.ask("build", code=2)["error"]["message"]
+
+
+# ---------------------------------------------------------------- how a run ends
+
+@pytest.mark.parametrize(("number", "how", "state"), [("TERM", "stopped", "stopped"), ("INT", "stopped", "stopped"), ("KILL", None, "killed")])
+def test_a_run_that_is_ended_says_so(place, number, how, state):
+    (place.app / "Makefile").write_text("all:\n")
+    place.acts(**{"make -j": "exec sleep 20", "stop": "true"})
+    child = subprocess.Popen([sys.executable, str(ROOT / "scripts/run.py"), "build"], env={**os.environ, "HOME": str(place.folder)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    record = place.folder / "spt-data/results/app/build-1/run.json"
+    end = time.monotonic() + 20
+    while not (record.exists() and json.loads(record.read_text())["steps"]) and time.monotonic() < end:
+        time.sleep(0.05)
+    time.sleep(0.3)
+    # The stand-in does not end its container by `docker stop`, so this does.
+    subprocess.run(["sh", "-c", f"kill -{number} {child.pid}; sleep 0.3; pkill -f 'sleep 20' -g $(ps -o pgid= --ppid {child.pid} | tail -1) 2> /dev/null; true"], check=True)
+    child.communicate(timeout=60)
+    found = json.loads(record.read_text())["ended"]
+    assert (found and found["how"]) == how
+    about, = place.ask("list")["data"]["runs"]
+    assert about["state"] == state
+
+
+# ---------------------------------------------------------------- fuzz
+
+def test_the_copy_for_the_fuzzer_is_built_again_as_a_whole(tmp_path):
+    source = tmp_path / "app"
+    for name in ("src", ".git", "node_modules", "old/CMakeFiles", "vendor"):
+        (source / name).mkdir(parents=True)
+    for name, raw in {"src/a.c": b"int a;", "src/a.o": b"\x7fELF0000", "src/b.o": b"\x7fELF0000", "vendor/libx.a": b"!<arch>\nx", "old/CMakeCache.txt": b"", "old/keep": b"", ".git/HEAD": b"", "node_modules/x": b""}.items():
+        (source / name).write_bytes(raw)
+    (source / "link").symlink_to("/etc/hostname")
+    os.mkfifo(source / "pipe")
+    run_jobs.copy_source(source, tmp_path / "copy")
+    found = {str(path.relative_to(tmp_path / "copy")) for path in (tmp_path / "copy").rglob("*") if not path.is_dir() or path.is_symlink()}
+    assert found == {"src/a.c", "src/b.o", "vendor/libx.a", "link"}
+    assert (tmp_path / "copy/link").is_symlink(), "a link was followed"
+    # An old date lets make compile it again with the fuzzer's compiler. One that nothing makes stays as it is.
+    assert all((tmp_path / "copy" / name).stat().st_mtime == 1 for name in ("src/b.o", "vendor/libx.a")) and (tmp_path / "copy/src/a.c").stat().st_mtime > 1
+
+
+class Choice:
+    def __init__(self, program=None, picked=None):
+        self.options, self.pick, self.say = {"program": program}, lambda _, __: picked, lambda _: None
+
+
+@pytest.mark.parametrize(("program", "able", "chosen"), [
+    (None, ["b/reader"], "b/reader"), ("reader", ["b/reader", "b/writer"], "b/reader"), ("b/reader", ["b/reader", "c/reader"], "b/reader"),
+    ("/p/b/reader", ["b/reader", "c/reader"], "b/reader"), ("./reader", ["b/reader"], "b/reader")])
+def test_the_program_is_found_by_its_name(program, able, chosen):
+    assert run_jobs.choose(Choice(program), able, able, Path("/p")) == chosen
+
+
+@pytest.mark.parametrize(("program", "able", "made", "code"), [
+    (None, ["a", "b"], ["a", "b"], "WHICH_PROGRAM"), ("x", ["a"], ["a"], "WHICH_PROGRAM"), ("out/a", ["b/a"], ["b/a"], "WHICH_PROGRAM"), ("a", ["b/a", "c/a"], ["b/a", "c/a"], "WHICH_PROGRAM"),
+    (None, [], ["a"], "NOT_FOR_FUZZER"), (None, [], [], "NOT_FOR_FUZZER")])
+def test_without_one_program_a_program_gets_the_choices(program, able, made, code):
+    with pytest.raises(run_record.Problem) as refused:
+        run_jobs.choose(Choice(program), able, made, Path("/p"))
+    assert refused.value.code == code and (code != "WHICH_PROGRAM" or refused.value.details["choices"] == able)
+    if code == "WHICH_PROGRAM":
+        assert run_jobs.choose(Choice(program, able[0]), able, made, Path("/p")) == able[0]
+
+
+@pytest.fixture
+def campaigns(place, monkeypatch):
+    """Campaigns whose program is a text that says how it was built, because the stand-in has no compiler."""
+    (place.app / "Makefile").write_text("all:\n")
+    checkout(place.app)
+    built = []
+
+    def built_by(job, of, folder):
+        line = job.options.get("command") or "make"
+        built.append(line)
+        (folder / "package").mkdir()
+        (folder / "package" / run_jobs.fuzz_package.MANIFEST).write_text("{}")
+        (folder / "package/app").write_text(f"{job.options['compiler']} {job.options['checks']} {line}")
+        job.options["program"] = job.run.data["options"]["program"] = job.options.get("program") or "a/app"
+        return folder / "package"
+    monkeypatch.setattr(run_jobs, "fuzz_build", built_by)
+
+    def fuzz(*words, **more):
+        data = place.ask(*words, **more)["data"]
+        folder = Path(data["folder"])
+        if (folder / "state").is_dir():
+            (folder / "state/campaign-state.json").write_text("{}")
+            crash = folder / "output/results/fuzzing/evidence/crashes/one"
+            crash.parent.mkdir(parents=True, exist_ok=True)
+            crash.write_text("x")
+        return data
+    fuzz.built, fuzz.program = built, lambda data: (Path(data["folder"]) / "package/app").read_text()
+    return fuzz
+
+
+def test_a_campaign_that_is_done_again_with_a_change_is_built_with_it(place, campaigns):
+    first = campaigns("fuzz")
+    same = campaigns("again", "fuzz", "1")
+    assert campaigns.program(same) == "gcc address make" and len(campaigns.built) == 1 and same["record"]["source"] == first["record"]["source"]
+    other = campaigns("again", "fuzz", "1", "--compiler", "gcc16", "--checks", "none", "--", "./other.sh")
+    assert campaigns.program(other) == "gcc16 none ./other.sh", "the record says what the program is not"
+    # The source changed, and the program of a campaign that is done again is still that one. So today's source is not the one of it.
+    (place.app / "Makefile").write_text("all: x\n")
+    old = campaigns("again", "fuzz", "1")
+    assert old["record"]["source"] == first["record"]["source"] and len(campaigns.built) == 2
+    assert campaigns("fuzz")["name"] == "fuzz 5" and len(campaigns.built) == 3, "it went on with the program of an older source"
+
+
+def test_two_programs_of_one_name_have_their_own_campaigns(place, campaigns):
+    campaigns("fuzz", "a/app")
+    assert campaigns("fuzz", "b/app")["name"] == "fuzz 2"
+    assert campaigns("fuzz", "a/app")["name"] == "fuzz 1.2" and campaigns("fuzz", "app")["name"] == "fuzz 2.2"
+
+
+def test_a_replay_belongs_to_its_campaign(place, campaigns):
+    campaigns("fuzz", "--", "./first.sh")
+    assert campaigns("replay")["name"] == "replay 1.1"
+    campaigns("fuzz", "--new", "--", "./second.sh")
+    assert campaigns("again", "replay", "1.1")["name"] == "replay 1.2"
+    assert campaigns("replay")["name"] == "replay 2.1" and len(campaigns.built) == 2
+    place.ask("build", "--", "./third.sh")
+    (place.app / "new.c").write_text("int a;\n")
+    campaigns("replay", "fuzz", "1")
+    assert campaigns.built[2:] == ["./first.sh"]
+
+
+def test_a_replay_can_get_the_password_of_the_build_again(place, campaigns, monkeypatch):
+    campaigns("fuzz", "--", "./b --password=Lindenblatt9")
+    (place.app / "new.c").write_text("int a;\n")
+    record = campaigns("replay", "--", "./b --password=Lindenblatt9")["record"]
+    assert campaigns.built[-1] == "./b --password=Lindenblatt9" and record["options"]["command"] == "./b --password=***"
+
+
+def test_a_campaign_that_is_done_again_starts_where_that_one_did(place, campaigns):
+    first = campaigns("fuzz")
+    (place.app / "new.c").write_text("int a;\n")
+    assert campaigns("fuzz")["record"]["goes_on_from"] == first["record"]["id"]
+    again = campaigns("again", "fuzz", "2")
+    assert again["record"]["goes_on_from"] == first["record"]["id"] and "--from-campaign" in place.calls()[-1]
+    run_jobs.shutil.rmtree(first["folder"])
+    assert "START_GONE" in [gap["code"] for gap in place.ask("again", "fuzz", "2")["gaps"]]
+
+
+# ---------------------------------------------------------------- what two runs can do to each other
+
+def test_the_newest_command_that_somebody_gave_builds_for_the_fuzzer(place, campaigns, monkeypatch):
+    monkeypatch.setattr(run_jobs, "fuzz_build", lambda *_: pytest.fail("not built"))
+    place.ask("build", "--", "./first.sh")
+    place.ask("build")
+    assert run_jobs.last_command(place.app, ("fuzz", "build"))[0] == "./first.sh"
+    (place.app / "a").write_text("")
+    with run_record.alone("x"):   # A campaign that took it says so, and a later build then has the newer one.
+        run_record.begin("fuzz", place.app, options={"command": "./first.sh", "command_from": "build 1", "compiler": "gcc", "checks": "none"}, images=[])
+    place.ask("build", "--", "./second.sh")
+    run_record.begin("fuzz", place.app, options={"command": "./first.sh", "command_from": "build 1", "compiler": "gcc", "checks": "none"}, images=[])
+    assert run_jobs.last_command(place.app, ("fuzz", "build"))[0] == "./second.sh"
+    place.ask("build", "--")
+    assert run_jobs.last_command(place.app, ("fuzz", "build"))[0] == ""
+
+
+def test_a_replay_that_is_done_again_with_another_command_is_built_with_it(place, campaigns):
+    campaigns("fuzz")
+    campaigns("replay")
+    assert campaigns.built == ["make"]
+    campaigns("again", "replay", "1.1", "--", "./other.sh")
+    assert campaigns.built == ["make", "./other.sh"]
+    campaigns("again", "replay", "1.2")
+    assert campaigns("again", "replay", "1.1")["record"]["options"]["command"] == "" and len(campaigns.built) == 3
+
+
+@pytest.mark.parametrize(("kind", "at"), [(3, 64), (3, 90000), (1, 64)])
+def test_a_program_is_told_from_a_library_wherever_its_loader_is_named(kind, at):
+    """GCC 16's linker puts that text behind the first pages."""
+    data = bytearray(100000)
+    run_record.struct.pack_into("<Q", data, 32, at)
+    run_record.struct.pack_into("<HH", data, 54, 56, 1)
+    run_record.struct.pack_into("<I", data, at, kind)
+    assert run_jobs.starts(bytes(data)) == (kind == 3)
+
+
+def test_another_compiler_gets_a_tree_and_the_project_stays_as_it_is(place, monkeypatch):
+    """make takes what the first compiler made for up to date. To force it could also run rules that write over files of the person."""
+    monkeypatch.setattr(run_record, "program", lambda path: {"sha256": "0" * 64, "build_id": None, "compilers": [], "bytes": 8} if str(path).endswith("/a") else None)
+    (place.app / "Makefile").write_text("all:\n")
+    (place.app / "x.c").write_text("")
+    for name in ("x.o", "theirs.o"):
+        (place.app / name).write_bytes(b"\x7fELF0000")
+    os.mkfifo(place.app / "pipe")
+    # The stand-in works where the project is mounted from.
+    place.acts(**{"make -j": 'ls "$IN" > "$IN/seen"; printf "\\177ELF1111" > "$IN/a"; chmod +x "$IN/a"'})
+    first = place.ask("build")["data"]["record"]
+    assert first["options"]["in_tree"] is False and (place.app / "a").is_file() and not (place.spt / "results/app/build-1/tree").exists()
+    before = {path: (path.lstat().st_mtime_ns, path.lstat().st_ino) for path in place.app.rglob("*")}
+    other = place.ask("build", "--compiler", "gcc16")
+    tree = Path(other["data"]["folder"]) / "tree"
+    assert other["data"]["record"]["options"]["in_tree"] and [row["path"] for row in other["data"]["record"]["made"]] == ["a"] and (tree / "a").is_file()
+    assert "x.o" not in (tree / "seen").read_text().split() and "theirs.o" in (tree / "seen").read_text().split()
+    assert {path: (path.lstat().st_mtime_ns, path.lstat().st_ino) for path in place.app.rglob("*")} == before, "it changed the project"
+    place.acts(**{"make -j": "true"})
+    assert "NOTHING_BUILT" in [gap["code"] for gap in place.ask("build", "--compiler", "gcc16")["gaps"]]
+    (place.app / "old").mkdir()
+    (place.app / "old/CMakeCache.txt").write_text("")
+    place.acts(**{"--build old": "exit 1"})
+    gap = next(gap for gap in place.ask("build", "--compiler", "gcc16", "--", "cmake --build old", code=1)["gaps"] if gap["code"] == "CMAKE_FOLDER")
+    assert gap["at"] == ["old"]
+
+
+def test_a_copy_is_removed_as_a_whole_or_it_is_said(tmp_path):
+    (tmp_path / "copy/closed/deep").mkdir(parents=True)
+    (tmp_path / "copy/closed/deep/x").write_text("")
+    (tmp_path / "other").mkdir(mode=0o500)
+    (tmp_path / "copy/closed/link").symlink_to(tmp_path / "other")
+    for name in ("closed/deep", "closed"):
+        (tmp_path / "copy" / name).chmod(0o500)
+    assert run_jobs.removed(tmp_path / "copy") and not (tmp_path / "copy").exists() and (tmp_path / "other").stat().st_mode & 0o777 == 0o500
+
+
+def test_a_folder_of_the_run_inside_the_project_is_made_by_its_owner(tmp_path):
+    place = tmp_path / "app/spt-data/results/app/fuzz-1"
+    place.mkdir(parents=True)
+    assert run_jobs.mounted(place, tmp_path / "app", tmp_path / "copy") == place and (tmp_path / "copy/spt-data/results/app/fuzz-1").is_dir()
+    run_jobs.mounted(place, tmp_path / "app", tmp_path / "app")
+
+
+def test_a_campaign_that_is_done_again_gives_no_command(place, campaigns):
+    campaigns("fuzz")
+    place.ask("build", "--", "./newer.sh")
+    campaigns("again", "fuzz", "1")
+    assert run_jobs.last_command(place.app, ("fuzz", "build"))[0] == "./newer.sh"
+
+
+def test_it_says_if_the_project_took_another_compiler(place, monkeypatch):
+    (place.app / "Makefile").write_text("all:\n")
+    monkeypatch.setattr(run_jobs, "compiler_line", lambda of, path: "gcc (GCC) 16.2.1")
+    made = [{"path": name, "sha256": "0" * 64, "build_id": None, "compilers": one, "bytes": 1} for name, one in (("good", ["GCC: (GNU) 8.5.0", "GCC: (GNU) 16.2.1"]), ("bad", ["GCC: (GNU) 8.5.0"]), ("none", []))]
+    monkeypatch.setattr(run_record, "made_since", lambda *_: made)
+    gap, = place.ask("build")["gaps"]
+    assert gap["code"] == "OTHER_COMPILER" and gap["at"] == ["bad"]
+
+
+def test_only_one_build_at_a_time(place):
+    (place.app / "Makefile").write_text("all:\n")
+    place.ask("build")
+    with run_record.alone(f"build-{run_record.hashlib.sha256(str(place.app).encode()).hexdigest()[:12]}"):
+        refused = place.ask("build", code=2)
+    assert (refused["error"]["code"], refused["error"]["retry"]) == ("BUSY", "same") and len(place.ask("list")["data"]["runs"]) == 1
+    place.ask("build")
+
+
+def test_a_stop_before_the_start_is_no_success(place, monkeypatch):
+    (place.app / "Makefile").write_text("all:\n")
+
+    def stopped(_):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(run_record, "source", stopped)
+    assert place.ask("build", code=130)["error"]["code"] == "STOPPED"
+    assert place.ask("list")["data"]["runs"] == []
+
+
+def test_a_slip_in_a_command_does_not_stay(place):
+    (place.app / "Makefile").write_text("all:\n")
+    place.ask("build", "--", "./good.sh")
+    place.acts(**{"./bda.sh": "exit 127"})
+    place.ask("build", "--", "./bda.sh", code=1)
+    place.ask("build")
+    assert place.calls()[-1][-1] == "./good.sh"
+    for words in (["build", "--"], ["build"]):   # Nothing after it gives the command up.
+        place.ask(*words)
+        assert place.calls()[-1][-1].startswith("make")
+
+
+def test_compare_does_not_say_the_same_if_nobody_can_know(place):
+    (place.app / "Makefile").write_text("all:\n")
+    place.ask("build")
+    place.ask("build")
+    gap, = place.ask("compare", "build", "1", "2")["gaps"]
+    assert gap["code"] == "SOURCE_UNKNOWN"
+    place.capsys.readouterr()
+    run.main(["compare", "build", "1", "2"])
+    assert "same source" not in place.capsys.readouterr().out
+
+
+def test_git_works_in_a_worktree_and_in_a_submodule(place):
+    (place.app / "a").write_text("")
+    checkout(place.app)
+    git = ["git", "-c", "protocol.file.allow=always", "-c", "user.name=T", "-c", "user.email=t@example.test", "-C"]
+    subprocess.run([*git, str(place.app), "worktree", "add", "-q", str(place.folder / "tree")], check=True)
+    subprocess.run([*git, str(place.app), "submodule", "add", "-q", str(place.app), "lib"], check=True, capture_output=True)
+    assert run_jobs.shared_git(place.folder / "tree") == place.app / ".git" and run_jobs.shared_git(place.app / "lib") == place.app / ".git/modules/lib"
+    assert run_jobs.shared_git(place.app) is None
+    # A project cannot name just any folder.
+    (place.folder / "trap").mkdir()
+    (place.folder / "trap/.git").write_text(f"gitdir: {place.app / '.git'}\n")
+    assert run_jobs.shared_git(place.folder / "trap") is None
+
+
+def test_a_full_disk_does_not_hang_a_job(place, monkeypatch):
+    (place.app / "Makefile").write_text("all:\n")
+    place.acts(**{"make -j": "seq 200000"})
+    monkeypatch.setattr(run_jobs, "open", lambda path, *words, **more: open("/dev/full", "w", encoding="utf-8") if str(path).endswith(".log") else open(path, *words, **more), raising=False)
+    assert "LOG_CUT" in [gap["code"] for gap in place.ask("build")["gaps"]]
+
+
+# ---------------------------------------------------------------- scan, export and web
+
+@pytest.mark.parametrize("kind", ["scan", "export"])
+def test_ctrl_c_that_reaches_only_the_container_is_a_stop(place, kind):
+    """In a terminal the key goes to the program in the container."""
+    report = json.dumps({"error": {"code": "STOPPED", "message": "was stopped"}})
+    if kind == "scan":
+        place.acts(**{"run-secrets": f"echo '{report}' > {place.spt}/results/app/scan-1/output/secrets/job-report.json; exit 20"})
+        answer = place.ask("scan", code=130)
+    else:
+        (place.app / "tool").write_bytes(b"\x7fELF" + bytes(100))
+        target = place.spt / "exports/tool" / run_record.checksum(place.app / "tool")[:12]
+        place.acts(**{"export-verbose": f"mkdir -p {target}; echo '{report}' > {target}/heartbeat.json; exit 1"})
+        answer = place.ask("export", "tool", code=130)
+    assert answer["error"]["code"] == "STOPPED" and answer["data"]["state"] == "stopped" and len(place.calls()) == 1
+    if kind == "export":   # What the run before left says nothing about this one.
+        place.acts(**{"export-verbose": "exit 2"})
+        assert place.ask("export", "tool", code=1)["data"]["state"] == "failed"
+
+
+def test_a_new_export_never_takes_a_name_that_is_there(place):
+    program = place.app / "tool"
+    program.write_bytes(b"\x7fELF" + bytes(100))
+    first = place.spt / "exports/tool" / run_record.checksum(program)[:12]
+    (first.parent / f"{first.name}-2").mkdir(parents=True)
+    assert place.ask("export", "tool", "--new")["data"]["record"]["results"] == f"{first}-3"
+    with run_record.alone(f"export-{first.name}"):
+        assert place.ask("export", "tool", "--new", code=2)["error"]["code"] == "BUSY"
+    with pytest.raises(SystemExit):
+        run.main(["export", "tool", "--time", "20s"])
+
+
+def test_the_settings_can_be_a_link_in_the_project_and_count_as_an_input(place):
+    program = place.app / "tool"
+    program.write_bytes(b"\x7fELF" + bytes(100))
+    (place.app / "conf").mkdir()
+    (place.app / "conf/spt.toml").write_text("[ghidra-export]\ncores = 1\n")
+    (place.app / "spt.toml").symlink_to("conf/spt.toml")
+    place.ask("export", "tool")
+    place.ask("again", "export", "1")
+    assert place.ask("compare", "export", "1", "2")["data"]["differences"] == []
+    (place.app / "spt.toml").unlink()
+    (place.folder / "private").write_text("a = 1\n")
+    (place.app / "spt.toml").symlink_to(place.folder / "private")
+    assert place.ask("export", "tool", "--new", code=2)["error"]["code"] == "BAD_SETTINGS"
+
+
+
+def test_a_scan_without_data_is_not_called_clean(place):
+    answer = place.ask("scan", code=20)
+    assert answer["status"] == "partial" and [gap["at"] for gap in answer["gaps"] if gap["code"] == "NO_DATA"] == [["libraries"], ["packages"]]
+    assert [words[-1] for words in place.calls()] == ["run-secrets", "run-sbom"] and "--init" not in place.calls()[0]
+
+
+@pytest.mark.parametrize(("secrets", "sbom", "code"), [(10, 0, 10), (0, 30, 20), (1, 0, 20)])
+def test_the_exit_code_of_a_scan_says_the_most_important(place, secrets, sbom, code):
+    place.acts(**{"run-secrets": f"exit {secrets}", "run-sbom": f"exit {sbom}"})
+    place.ask("scan", code=code)
+
+
+def test_the_data_of_a_scan_is_in_its_record(place):
+    grype, osv = place.spt / "grype-db", place.spt / "vulnerability-data/osv"
+    for folder in (grype, osv / "osv-scanner/npm"):
+        folder.mkdir(parents=True)
+    (grype / "grype-db-manifest.json").write_text(json.dumps({"built": "2026-01-01T00:00:00Z", "archive_sha256": "b" * 64}))
+    (osv / "metadata.json").write_text(json.dumps({"fetched_at": "2026-01-02T00:00:00Z"}))
+    (osv / "osv-scanner/npm/all.zip").write_bytes(b"one")
+    first = place.ask("scan")["data"]["record"]["data"]
+    assert [(row["for"], row["version"]) for row in first] == [("libraries", "2026-01-02T00:00:00Z"), ("packages", "2026-01-01T00:00:00Z")] and first[1]["sha256"] == "b" * 64
+    (osv / "osv-scanner/npm/all.zip").write_bytes(b"two")
+    place.ask("scan")
+    assert [row["what"] for row in place.ask("compare", "scan", "1", "2")["data"]["differences"]] == ["data libraries"]
+
+
+def test_an_export_that_is_there_is_named_and_one_that_was_stopped_goes_on(place):
+    program = place.app / "tool"
+    program.write_bytes(b"\x7fELF" + bytes(100))
+    target = place.spt / "exports/tool" / run_record.checksum(program)[:12]
+    place.acts(**{"export-verbose": f"mkdir -p {target}; exit 1"})
+    place.ask("export", "tool", code=1)
+    place.acts(**{"export-verbose": f"echo '{{\"state\": \"complete\", \"counts\": {{\"function\": {{\"total\": 2}}}}, \"timeouts\": [], \"errors\": [], \"decompile_errors\": []}}' > {target}/manifest.json"})
+    second = place.ask("export", "tool")["data"]
+    assert second["name"] == "export 1.2" and "--resume" in place.calls()[-1] and second["result"]["counts"] == {"functions": 2, "missing": 0, "doubts": []}
+    # What the export says about itself is in the answer: a count alone looks whole.
+    about = json.loads((target / "manifest.json").read_text())
+    (target / "manifest.json").write_text(json.dumps({**about, "runs": [{"analysis": {"cut_by": "stop"}}, {"analysis": None}]}))
+    (target / "check.json").write_text(json.dumps({"findings": [{"level": "doubts", "text": "1 function stops early."}]}))
+    result = place.ask("show", "export", "1.2")["data"]["result"]
+    assert result["counts"]["doubts"] == [run.STOPPED, "1 function stops early."] and "1 function stops early." in result["text"]
+    count = len(place.calls())
+    assert place.ask("export", "tool")["data"]["name"] == "export 1.2" and len(place.calls()) == count, "it exported again"
+    third = place.ask("export", "tool", "--new")["data"]
+    assert third["name"] == "export 2" and third["record"]["results"] == f"{target}-2"
+    program.write_bytes(b"\x7fELF" + bytes(101))
+    assert str(target) not in place.ask("export", "tool")["data"]["record"]["results"], "another program got the export of this one"
+
+
+@pytest.mark.parametrize(("package", "command"), [
+    ({"devDependencies": {"vitest": "1"}, "scripts": {"test": "x"}}, "vitest"), ({"scripts": {"test": "node --test"}}, "npm"),
+    ({"scripts": {"test": "playwright test"}}, None), ({"scripts": {"test": 'echo "Error: no test specified" && exit 1'}}, None), ({"scripts": ["x"]}, None), ({}, None)])
+def test_the_unit_tests_of_a_web_app(package, command):
+    found = run_jobs.unit_tests(package)
+    assert found is None if command is None else command in found[0]
+
+
+# ---------------------------------------------------------------- the list, and what is asked
+
+def test_the_list_is_quick_with_a_thousand_runs(place):
+    first = run_record.begin("build", place.app, options={"compiler": "gcc", "command": None}, images=[])
+    first.end("finished", 0)
+    for number in range(2, 1001):
+        folder = first.folder.with_name(f"build-{number}")
+        (folder / "output").mkdir(parents=True)
+        (folder / "run.json").write_text(json.dumps({**first.data, "number": str(number), "id": f"{number:08d}-0000-4000-8000-000000000000", "results": str(folder / "output")}))
+    begun = time.monotonic()
+    assert run.main(["list", "--json"]) == 0
+    seconds = time.monotonic() - begun
+    found = json.loads(place.capsys.readouterr().out)["data"]["runs"]
+    assert len(found) == 1000 and found[-1]["name"] == "build 1000" and seconds < 5, seconds
+
+
+def test_the_list_shows_what_is_gone_and_what_is_damaged(place):
+    (place.app / "Makefile").write_text("all:\n")
+    for _ in range(3):
+        place.ask("build")
+    results = place.spt / "results/app"
+    run_jobs.shutil.rmtree(results / "build-1")
+    run_jobs.shutil.rmtree(results / "build-2/output")
+    (results / "build-3/run.json").write_text("{")
+    found = {one["name"]: one for one in place.ask("list")["data"]["runs"]}
+    assert set(found) == {"build 2", "build 3"} and "not in" in found["build 2"]["problem"] and found["build 3"]["state"] == "damaged"
+    assert run.main(["list"]) == 0 and "damaged" in place.capsys.readouterr().out
+    assert place.ask("show", "build", "3", code=2)["error"]["code"] == "RECORD_UNREADABLE"
+
+
+@pytest.mark.parametrize("words", [["biuld"], ["build", "--compiler", "tcc"], ["fuzz", "--time", "soon"], ["scan", "extra"], ["build", "--comp", "gcc"], ["export"]])
+def test_a_wrong_call_starts_nothing(place, words):
+    try:
+        ended = run.main([*words, "--json"])
+    except SystemExit as stop:
+        ended = stop.code
+    answer = answers.check(json.loads(place.capsys.readouterr().out))
+    assert ended == 2 and answer["error"]["code"] == "INVALID_ARGUMENTS" and not place.calls()
+
+
+def test_every_word_of_the_overview_is_a_command_and_has_help(capsys):
+    named = re.findall(r"^  spt run ([a-z]+)", run.HELP, re.MULTILINE)
+    assert set(named) == {*run.OPTIONS, *run.LOOKS, "again"}
+    for name in dict.fromkeys(named):
+        try:
+            assert run.main([name, "--help"]) == 0
+        except SystemExit as stop:
+            assert stop.code == 0
+        assert f"spt run {name}" in capsys.readouterr().out
+
+
+def test_a_project_can_have_a_web_app_in_it(place, monkeypatch):
+    (place.app / ".git").mkdir()
+    (place.app / "site/src").mkdir(parents=True)
+    (place.app / "site/index.html").write_text("")
+    monkeypatch.chdir(place.app / "site/src")
+    args = run.argparse.Namespace(project=None)
+    assert run.project_of(args) == place.app and run.project_of(args, "web") == place.app / "site"
+    run_record.begin("web", place.app / "site", options={}, images=[])
+    assert [one["name"] for one in place.ask("list")["data"]["runs"]] == ["web 1"]

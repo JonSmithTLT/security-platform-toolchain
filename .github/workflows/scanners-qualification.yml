@@ -35,6 +35,21 @@ on:
       - tests/answers.py
       - tests/containers/__init__.py
       - tests/one_reader.py
+      - scripts/browser_tests.py
+      - scripts/project_image.py
+      - scripts/run.py
+      - scripts/run_jobs.py
+      - scripts/run_record.py
+      - scripts/spt_version.py
+      - scripts/testing_pack.py
+      - scripts/spt
+      - mcp-servers/spt_folder.py
+      - commands/fuzz_package.py
+      - commands/source_git.py
+      - commands/source_http.py
+      - commands/source_version.py
+      - commands/spt_settings.py
+      - tests/containers/qualify_runs.py
 
 permissions: {}
 
