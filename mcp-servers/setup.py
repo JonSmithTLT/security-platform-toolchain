@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Set up SPT's always-running MCP servers once: token, containers, Codex and Claude Code."""
 
-import argparse
 import contextlib
 import getpass
 import hashlib
@@ -20,6 +19,8 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parents[1] / "commands"))
+import command_help  # noqa: E402
 import clients  # noqa: E402
 import ghidra_login  # noqa: E402
 import live  # noqa: E402
@@ -929,7 +930,16 @@ def answers(home, names):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = command_help.Parser(prog=command_help.typed(), description=__doc__, allow_abbrev=False, guide="docs/tasks/mcp-servers.md",
+                                 calls=[(f"{command_help.typed()} --projects ~/src", "The first time: for the checkouts in this folder"),
+                                        (command_help.typed(), "Again with what was set up before, such as after an update"),
+                                        (f"{command_help.typed()} --ghidra", "With your Ghidra Server too. It asks for the login")],
+                                 parts={"What the servers read": ["--projects", "--exports", "--documents"],
+                                        "Your Ghidra Server": ["--ghidra", "--no-ghidra", "--ghidra-image", "--ghidra-cores", "--ghidra-heap-mb"],
+                                        "Memory, ports and logs": ["--source-memory-mb", "--search-memory-mb", "--source-port", "--search-port", "--ghidra-port", "--log-level", "--log-format"],
+                                        "Claude Code and Codex": ["--claude", "--codex", "--no-clients", "--clients-only", "--replace-entries"],
+                                        "The setup itself": ["--image", "--home", "--new-token", "--stop-others"]},
+                                 then="spt servers shows whether they are well. Start a new session of your agent, so that it sees them.")
     parser.add_argument("--projects", help="folder that contains your Git checkouts; agents can read "
                         "every committed file in all of them, including old commits. Needed the first time")
     parser.add_argument("--exports", help="folder for finished Ghidra exports, which spt-search indexes by itself; "

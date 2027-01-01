@@ -29,7 +29,7 @@ if [[ $1 == send ]]; then
                 images/frontend-browser/{Dockerfile,check.cjs} \
                 images/tools-base/{Dockerfile,Dockerfile.node,own-name.c,requirements.txt} schemas/*.schema.json \
                 common/{spt-packages.sh,entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
-                commands/{answer,job_answers}.py common/frontend/*.{sh,cjs} common/frontend/playwright-test/index.{js,mjs} \
+                commands/{answer,command_help,job_answers}.py common/frontend/*.{sh,cjs} common/frontend/playwright-test/index.{js,mjs} \
                 data-bundles/fetch/fetch-frontend-npm-cache.sh; do
         install -D -m 0600 "$file" "$stage/$file"
     done

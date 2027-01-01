@@ -25,6 +25,7 @@ on:
       - commands/ghidra_sqlite.sql
       - commands/listing_client.py
       - commands/answer.py
+      - commands/command_help.py
       - commands/mcp_http.py
       - commands/replay_command.py
       - commands/search_index.py
@@ -112,6 +113,9 @@ on:
       - commands/source_http.py
       - commands/source_version.py
       - tests/containers/qualify_runs.py
+      - tests/containers/qualify_help.py
+      - tests/commands.toml
+      - tests/help/seen.py
       - tests/containers/terminal.py
 
 permissions: {}
@@ -177,6 +181,11 @@ jobs:
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: '"$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py export twice-export'
+      - name: Run the examples in the help of this image as they are written
+        if: matrix.part == 'tools'
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: '"$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_help.py reader'
       - name: Find every field of a large global and the functions that use it
         if: matrix.part == 'exports'
         env:

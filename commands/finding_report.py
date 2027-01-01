@@ -19,14 +19,18 @@ its `not_known` items travel as the answer's gaps, so no reader mistakes a gap f
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
 import re
 import sys
 import unicodedata
+from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import command_help  # noqa: E402
+from answer import Parser  # noqa: E402
 
 # A crash frame as crash_report writes it, e.g. "#3 <addr> in handle_record lib/example.c:57".
 # The function can hold spaces (a C++ signature such as "put_item(int, int)"), so match it non-greedily
@@ -339,7 +343,6 @@ _ACCESS = re.compile(r"\b(READ|WRITE|[Rr]ead|[Ww]rite) of size (\d{1,12})\b")
 
 def log_facts(path: str, finding: dict[str, Any]) -> dict[str, Any]:
     """What the log of the crash says beyond the finding: the whole stack, and how many bytes were read or written at once."""
-    from pathlib import Path
     commands_dir = str(Path(__file__).resolve().parent)
     if commands_dir not in sys.path:
         sys.path.insert(0, commands_dir)
@@ -610,7 +613,6 @@ def _crash_stack(finding: dict[str, Any], frames: list[str] | None) -> list[dict
     funcs = [_norm(func) for func in _primary_funcs(finding)]
     if not funcs or not frames:
         return []
-    from pathlib import Path
     commands_dir = str(Path(__file__).resolve().parent)     # not on the path under `python -I`
     if commands_dir not in sys.path:
         sys.path.insert(0, commands_dir)
@@ -654,7 +656,6 @@ def _read_source(root: str | None, location: dict[str, Any] | None, context: int
     line = location.get("line", location.get("line_start"))
     if not line:
         return None
-    from pathlib import Path
     rel = location["file"]
     candidates = [rel, rel[4:] if rel.startswith("src/") else None]
     path = next((Path(root) / c for c in candidates if c and (Path(root) / c).is_file()), None)
@@ -1532,7 +1533,6 @@ def apply_project_rules(record: dict[str, Any], path: str, *, frames: list[str] 
     finding_rules is imported here, not at module load, so build/render/answer stay pure standard library
     and run under `python -I` (which drops the script's directory from sys.path); the directory is restored
     only when a project actually passes --rules."""
-    from pathlib import Path
     commands_dir = str(Path(__file__).resolve().parent)
     if commands_dir not in sys.path:
         sys.path.insert(0, commands_dir)
@@ -1633,33 +1633,38 @@ def check_record(record: Any) -> None:
         raise ValueError("not_known must be a list, and each item needs a code and a message")
 
 
-class Parser(argparse.ArgumentParser):
-    """Wrong options give a program an answer too, as commands/answer.py does. This file needs no other one."""
-
-    def error(self, message):
-        self.print_usage(sys.stderr)
-        print(_error("INVALID_ARGUMENTS", f"{self.prog}: {message}"))
-        self.exit(2)
+GUIDE = "docs/tasks/finding-report.md"
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = Parser(prog="finding_report.py", description=__doc__)
+    me = command_help.typed()
+    builds = (f"{me} build finding.json --where product --log crash.log > record.json", "Judge a crash, and keep the record")
+    parser = Parser(prog=me, description="Joins what SPT knows about one bug into a record with a verdict, and a report to paste.", guide=GUIDE,
+                    then="Keep the record: finding_store.py put STORE.db record.json",
+                    calls=[builds, (f"{me} render record.json", "The report, as text")])
     sub = parser.add_subparsers(dest="cmd", required=True)
-    build = sub.add_parser("build")
-    build.add_argument("finding")
+    build = sub.add_parser(
+        "build", help="judge one crash, and print the record", guide=GUIDE, then="Read it as a report: render RECORD.json", calls=[builds],
+        parts={"What is known": ["finding", "--where", "--found-by", "--log", "--frames", "--committed-bytes", "--measured-on"],
+               "The program and its source": ["--program", "--program-version", "--repository", "--source-root", "--source-context", "--rules"],
+               "What other commands found out": ["--reachability", "--find-fix", "--find-fix-bug", "--fix-check"],
+               "So that a colleague can see it": ["--input", "--replay-command", "--replay-program", "--plain-command"]})
+    build.add_argument("finding", metavar="FINDING.json", help="one finding of the crash job: an entry of `findings` in its tool-result.json")
     build.add_argument("--where", default="unknown",
-                       choices=["product", "library", "harness", "environment", "unknown"])
+                       choices=["product", "library", "harness", "environment", "unknown"],
+                       help="whose code it is in: the program, a library, the test around it, or what it runs on")
     build.add_argument("--found-by", default="fuzzing", dest="found_by",
-                       choices=["fuzzing", "sanitizer-test", "valgrind", "protocol-fuzzing", "scan"])
-    build.add_argument("--committed-bytes", type=int, default=None, dest="committed")
-    build.add_argument("--measured-on", default=None, dest="measured_on")
+                       choices=["fuzzing", "sanitizer-test", "valgrind", "protocol-fuzzing", "scan"], help="what found it")
+    build.add_argument("--committed-bytes", type=int, default=None, dest="committed", metavar="BYTES",
+                       help="the memory that the program really took, for a bug that asks for too much (default: not measured)")
+    build.add_argument("--measured-on", default=None, dest="measured_on", metavar="TEXT", help="where that was measured, such as: a test build")
     build.add_argument("--log", default=None, metavar="FILE",
                        help="the log of the crash, to go with the report; the whole stack and the size of the access are read from it")
     build.add_argument("--frames", default=None,
                        help="a file of crash-stack frames (crash_report's frames, one per line), to name the place of the crash and its callers")
     build.add_argument("--source-root", default=None, dest="source_root",
                        help="a source tree to read a few lines around the crash from")
-    build.add_argument("--source-context", type=int, default=3, dest="source_context")
+    build.add_argument("--source-context", type=int, default=3, dest="source_context", metavar="LINES", help="how many lines to show around each place in the source")
     build.add_argument("--reachability", default=None,
                        help="a spt.reachability/1 or /2 answer (from `spt reachability`); fills the reachability block "
                             "and the how-easy score for this bug")
@@ -1684,8 +1689,10 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--program-version", default=None, dest="program_version", metavar="TEXT", help="its version or commit")
     build.add_argument("--repository", default=None, metavar="ADDRESS", help="where its source is (default: what the find-fix answer names)")
     build.add_argument("--plain-command", default=None, dest="plain_command", metavar="TEXT", help="the command that shows the crash without SPT")
-    for name in ("render", "answer"):
-        sub.add_parser(name).add_argument("record")
+    for name, what, then in (("render", "print the report of a record, as text to paste", "Copy the parts that your ticket needs."),
+                             ("answer", "print a record as an answer for a program", "docs/tasks/answers.md says how to read it.")):
+        sub.add_parser(name, help=what, calls=[(f"{me} {name} record.json", what[:1].upper() + what[1:])], guide=GUIDE, then=then).add_argument(
+            "record", metavar="RECORD.json", help="what build printed")
     args = parser.parse_args(argv)
     if args.cmd == "build":
         try:

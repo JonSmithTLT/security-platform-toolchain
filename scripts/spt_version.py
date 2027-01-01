@@ -1395,19 +1395,25 @@ def remove(version, pack):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="spt-version", description="Show the versions of SPT on this machine, or change the one in use.",
-                                     allow_abbrev=False)
+    # This file travels alone as spt-version, without command_help.py.
+    parser = argparse.ArgumentParser(
+        prog="spt-version", allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Shows the versions of SPT on this machine, or changes the one in use.\n\nMost often\n"
+                    "  spt-version                 which versions are here, and which one is in use\n"
+                    "  spt-version back            go back to the version before this one\n"
+                    "  spt-version remove 1.0.0    remove one that is not in use",
+        epilog="Guide: docs/tasks/testing-pack.md in SPT's folder\nNext:  To move to a newer version, run bash spt-pack.sh upgrade in the folder of its pack.")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     up = commands.add_parser("upgrade", help="move to the version of a pack; its spt-pack.sh upgrade calls this")
     up.add_argument("--pack", type=Path, required=True, help="folder of the new pack")
-    up.add_argument("--yes", action="store_true", help="start without a question")
+    up.add_argument("--yes", action="store_true", help="start without a question (default: it asks)")
     commands.add_parser("back", help="go back to the version before this one")
     # For spt-pack.sh, after it loaded images. No help text, so that it is not listed.
     commands.add_parser("follow")
     commands.add_parser("finish", help="finish a move that was cut off")
     down = commands.add_parser("remove", help="remove a version that is not in use")
     down.add_argument("--pack", type=Path, help=argparse.SUPPRESS)
-    down.add_argument("version", nargs="?", help="such as 1.0.0")
+    down.add_argument("version", nargs="?", help="such as 1.0.0 (default: none; it shows what is here)")
     args = parser.parse_args(argv)
     try:
         if args.command == "follow":

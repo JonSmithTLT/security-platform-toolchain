@@ -426,7 +426,8 @@ class Parser(argparse.ArgumentParser):
 
 class Once(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
-        check(not hasattr(namespace, self.dest), "INVALID_ARGUMENTS")
+        if hasattr(namespace, self.dest):
+            raise argparse.ArgumentError(self, "only once in a call")
         setattr(namespace, self.dest, values)
 
 
@@ -470,19 +471,38 @@ def find_source(args):
     return args
 
 
+WHERE = ["--repo", "--commit", "--repository"]
+
+
+def command_line(module, **about):
+    """The Parser of a command that reads a repository. A mistake gives an answer, and exit code 1 as any other error of these commands."""
+    from commands import answer
+
+    class CommandLine(answer.Parser):
+        def exit(self, status=0, message=None):
+            super().exit(min(status, 1), message)
+
+    return CommandLine(prog=f"python3.12 -m commands.{module}", allow_abbrev=False, argument_default=argparse.SUPPRESS, **about)
+
+
 def main():
     from commands import source_answer   # It uses this module.
 
-    parser = Parser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
+    parser = command_line(
+        "source_search", description=f"{__doc__} Start it in SPT's folder.", guide="docs/tasks/source-search.md",
+        then="Follow a name through the code: python3.12 -m commands.source_trace --name NAME",
+        calls=[("python3.12 -m commands.source_search --repo ~/code/reader --query 'sensor value'", "Find a text in a repository"),
+               ("python3.12 -m commands.source_search --repo ~/code/reader --query 'read_[a-z]+' --mode regex --path src", "Find a pattern, in one folder")],
+        parts={"What to find": ["--query", "--mode", "--ignore-case", "--word", "--path"], "Where": WHERE, "More pages": ["--limit", "--cursor", "--start"]})
     add_source(parser)
     parser.add_argument("--query", required=True, action=Each,
                         help=f"single-line text, case-sensitive by default; repeat up to {MAX_QUERIES} times")
-    parser.add_argument("--mode", action=Once, help="literal (default) or regex, a POSIX extended pattern")
+    parser.add_argument("--mode", action=Once, help="literal or regex, a POSIX extended pattern (default: literal)")
     parser.add_argument("--ignore-case", action=Flag, help="ASCII letters match either case")
     parser.add_argument("--word", action=Flag, help="match whole words of ASCII letters, digits and _")
-    parser.add_argument("--path", action=Once, help="exact relative file or directory")
+    parser.add_argument("--path", action=Once, help="only this file or folder of the repository (default: all)")
     parser.add_argument("--start", action=Once, help="file to go on from, as not_reached says")
-    parser.add_argument("--limit", type=int, action=Once, help="1 to 20 matching lines, default 5")
+    parser.add_argument("--limit", type=int, action=Once, help="1 to 20 matching lines (default: 5)")
     parser.add_argument("--cursor", action=Once, help="cursor in next of the page before")
     try:
         args = find_source(vars(parser.parse_args()))

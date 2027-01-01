@@ -26,6 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands"), str(ROOT / "scripts")]
 import answer  # noqa: E402
+import command_help  # noqa: E402
 import origin  # noqa: E402
 import crash_report  # noqa: E402
 import run_record  # noqa: E402
@@ -1237,7 +1238,15 @@ def collect(path, output, control):
 
 
 def arguments(argv=None):
-    parser = answer.parser(argv, prog="spt find-fix", description=__doc__.split("\n\n")[0], allow_abbrev=False, epilog=(
+    parser = answer.parser(argv, prog="spt find-fix", description="Find the version and the commit that fixed a crash.", allow_abbrev=False, guide="docs/tasks/find-fix.md",
+                           calls=[(f"spt find-fix --cases crashes --bad v1.0 --build build.sh --build-image {command_help.IMAGES}native-rocky8:latest", "Which commit fixed these crashes, and since when"),
+                                  (f"spt find-fix --cases crashes --bad v1.0 --build build.sh --build-image {command_help.IMAGES}native-rocky8:latest --releases 'v*' --only-versions", "Only which releases have them")],
+                           parts={"The crash, and how to build": ["--repo", "--cases", "--bad", "--build", "--build-image"],
+                                  "Which versions it tries": ["--releases", "--skip", "--version", "--every-release", "--newest", "--only-versions"],
+                                  "How an input is run": ["--control", "--target-arg", "--timeout", "--max-allocation-mb", "--qa-image"],
+                                  "The result, and another run": ["--output", "--keep-packages", "--retry", "--json"]},
+                           then="Give the answer of --json to commands/finding_report.py build --find-fix, for a report with the versions in it.",
+                           epilog=(
         "Exit code 0: there is an answer for every bug, also when it is \"not fixed\". 3: an answer with gaps. 1: no answer. 130: you stopped it. "
         "The same command again goes on where it stopped."))
     parser.add_argument("--repo", type=Path, default=Path("."), help="your Git repository (default: this folder). It is not changed")
@@ -1257,7 +1266,7 @@ def arguments(argv=None):
     parser.add_argument("--control", type=Path, metavar="FILE", help="an input that your program reads without an error (default: an empty file). It shows that the program runs")
     parser.add_argument("--target-arg", action="append", default=[], help="an argument of your program, as for qa-native. Can be repeated")
     parser.add_argument("--timeout", default="15", metavar="TIME", help="time for one input, such as 30 or 2m (default: 15 seconds)")
-    parser.add_argument("--max-allocation-mb", type=int, help="the limit for one memory request, as for qa-native")
+    parser.add_argument("--max-allocation-mb", type=int, help="the limit for one memory request (default: that of qa-native, 512)")
     parser.add_argument("--qa-image", default=QA_IMAGE, help="the image that replays (default: %(default)s)")
     parser.add_argument("--json", action="store_true", help="print the answer as JSON, and the progress on standard error")
     return parser.parse_args(argv)

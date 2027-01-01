@@ -305,7 +305,9 @@ def lines(found):
 
 
 def main(argv=None):
-    parser = answer.parser(argv, prog="spt servers", description=__doc__, allow_abbrev=False)
+    parser = answer.parser(argv, prog="spt servers", description=__doc__, allow_abbrev=False, guide="docs/tasks/server-status.md",
+                           calls=[("spt servers", "How each server is, and which client has it"), ("spt servers --watch", "Show it again every 2 seconds")],
+                           then="If one is not well, spt in a terminal offers the repair. A server that is not there comes with spt init --for search.")
     parser.add_argument("--home", type=Path, default=Path.home() / ".config" / "spt-mcp",
                         help="settings folder of the servers, default: %(default)s")
     parser.add_argument("--json", action="store_true", help="print everything that the servers say, for a program")

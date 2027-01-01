@@ -11,6 +11,7 @@
 
 set -euo pipefail
 source /usr/local/lib/spt/logging.sh
+[[ " $* " != *" --help "* && " $* " != *" -h "* ]] || exec python3 -I /usr/local/lib/spt/scan_help.py run-image-scanner
 # shellcheck source=images/scanners/not-scanned.sh
 source /usr/local/lib/spt/not-scanned.sh
 spt_screen "$@"
@@ -113,7 +114,7 @@ rm -rf -- "${SYFT_WORK}"
 # A mistyped option must not look like a clean scan.
 if (( $# )); then
     ERROR_CODE=INVALID_ARGUMENTS
-    not_scanned "unknown word after the command: $(printf '%s' "${1//[^A-Za-z0-9_.=-]/?}" | cut -c 1-40) (it takes settings with -e, such as -e NAME=value)"
+    not_scanned "$(python3 -I /usr/local/lib/spt/scan_help.py run-image-scanner --unknown "$(printf '%s' "${1//[^A-Za-z0-9_.=-]/?}" | cut -c 1-40)")"
 fi
 
 day_limit() {

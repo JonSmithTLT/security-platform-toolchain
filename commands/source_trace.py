@@ -1,6 +1,5 @@
 """Trace where C code reads and changes a field, under which conditions and through which calls, without a build."""
 
-import argparse
 import copy
 import difflib
 import gc
@@ -1452,18 +1451,25 @@ def main():
     from commands import source_answer   # Only the command line and the servers need this form.
 
     once = source_search.Once
-    parser = source_search.Parser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
+    me = "python3.12 -m commands.source_trace"
+    parser = source_search.command_line(
+        "source_trace", description="Shows which C code changes a field, who calls a function, and under which conditions, at one commit. It needs no build. Start it in SPT's folder.",
+        guide="docs/tasks/source-trace.md", then="Ask who changed such a line, and why: python3.12 -m commands.source_history --at FILE:LINE",
+        calls=[(f"{me} --repo ~/code/reader --name stats.dropped", "Every place that changes this field"), (f"{me} --repo ~/code/reader --function read_block", "Who calls it, and what it calls"),
+               (f"{me} --repo ~/code/reader --at src/reader.c:12", "The conditions at this line, and where its values come from")],
+        parts={"What to follow, one of these": ["--name", "--function", "--at"], "Less of it": ["--kinds", "--path", "--program", "--limit", "--cursor"],
+               "Where": [*source_search.WHERE, "--compile-commands"]})
     source_search.add_source(parser)
     parser.add_argument("--name", action=once, help="a field or global, such as g_stats.tcp.drop, or a printed key")
     parser.add_argument("--function", action=once, help="a function: its callers, calls and field uses")
     parser.add_argument("--at", action=once, help="path:line, for every condition there and where its values come from")
-    parser.add_argument("--kinds", action=once, help="with --name: changes (default), reads or all")
-    parser.add_argument("--path", action=once, help="read only the C code in this directory")
+    parser.add_argument("--kinds", action=once, help="with --name: changes, reads or all (default: changes)")
+    parser.add_argument("--path", action=once, help="read only the C code in this folder (default: all)")
     parser.add_argument("--program", action=once, help="show only paths in the program whose main() is in this file")
-    parser.add_argument("--limit", type=int, action=once, help="1 to 20 places, default 10")
+    parser.add_argument("--limit", type=int, action=once, help="1 to 20 places (default: 10)")
     parser.add_argument("--cursor", action=once, help="cursor in next of the page before")
     parser.add_argument("--compile-commands", action=once,
-                        help="a compile_commands.json; one in the checkout or its build folder is found without this")
+                        help="a compile_commands.json (default: the one in the checkout or its build folder, if there is one)")
     try:
         args = source_search.find_source(vars(parser.parse_args()))
         reply = trace_source(**args)

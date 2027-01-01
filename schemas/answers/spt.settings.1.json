@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of spt settings --json",
+  "type": "object",
+  "required": [
+    "file",
+    "made",
+    "settings"
+  ],
+  "properties": {
+    "file": {
+      "type": "string",
+      "description": "The spt.toml of the project"
+    },
+    "made": {
+      "type": "boolean",
+      "description": "Whether this call wrote it. Then it sets nothing yet"
+    },
+    "settings": {
+      "type": "object",
+      "description": "What the file sets, by section",
+      "additionalProperties": {
+        "type": "object"
+      }
+    }
+  }
+}

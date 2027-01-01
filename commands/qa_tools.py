@@ -22,6 +22,7 @@ import resource
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -847,13 +848,28 @@ class Progress:
 
 
 def campaign_progress(every: float = 0.0) -> Progress:
-    """The dashboard if a person can see one, or else the table. every is for heartbeats that come no more often."""
+    """The dashboard if a person can see one, or else the table, and a line that says why. every is for heartbeats that come no
+    more often."""
     if sys.stderr is not None and sys.stderr.isatty():
         import live_screen  # only here, because it needs a terminal
 
-        if live_screen.usable():
+        why = live_screen.missing()
+        if not why:
             return live_screen.LiveProgress(every)
+    else:
+        why = no_terminal(sys.stderr)
+    say(f"No dashboard: {why}")
     return Progress()
+
+
+def no_terminal(stream: Any) -> str:
+    """Why this output is no terminal, and what makes it one."""
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return "what this job says goes into a file. Leave out the > or 2> to see it here."
+    if os.environ.get("SPT_RUN"):  # scripts/run_jobs.py started this container, and gives it a terminal if it has one.
+        return "this job has no terminal. Start it in a terminal window, without a pipe and without --json."
+    return f"this job has no terminal. {'Add -it to docker run' if any(map(os.path.exists, ('/.dockerenv', '/run/.containerenv'))) else 'Start it in a terminal window'}."
 
 
 def drawn() -> bool:
@@ -871,6 +887,8 @@ def replay_progress() -> Progress:
         import qa_result
 
         return qa_result.ReplayProgress()
+    other = next((stream for stream in (sys.stdout, sys.stderr) if stream is not None and not stream.isatty()), None)
+    say(f"No drawn result: {no_terminal(other) if other else 'TERM is not set, or dumb, so nothing can be drawn.'}")
     return Progress()
 
 

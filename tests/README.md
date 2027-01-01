@@ -14,6 +14,7 @@ shows. It takes several minutes. One file runs alone with
 | `lived-in/` | [Takes a release through an invented, messy workplace](lived-in/README.md), as a new user would |
 | `fixtures/` | Inputs and recorded answers with a known right result. Most folders say in their `README.md` how the answers were made |
 | `normalizer_fixtures.py` | Compares converted scanner reports with saved ones: `make test-normalizers` |
+| `commands.toml`, `help/` | The list of every command that a person types, and a program that reads the options of one without starting it. `test_command_help.py` uses both |
 | `client_stand_ins.py` | Programs that act as Claude Code and Codex for a setup |
 | `conftest.py` | What several tests share |
 | `answers.py` | Compares an answer with [the form that it promises](../schemas/answers/) |

@@ -471,7 +471,10 @@ def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked:
 
 
 def main():
-    parser = answer.parser(prog="spt browser-tests", description=__doc__.split("\n", maxsplit=1)[0],
+    parser = answer.parser(prog="spt browser-tests", description="Run the browser tests of a web project in Chromium and Firefox, without internet.",
+                           calls=[("spt browser-tests", "All tests of the project in this folder, in both browsers"), ("spt browser-tests -- --project firefox", "Only one browser")],
+                           parts={"What is tested": ["folder", "--address"], "For a program": ["--json"]}, guide="docs/tasks/frontend-develop.md", meant={"--url": "--address", "--base-url": "--address"},
+                           then="spt run web builds the app too, runs its unit tests, and keeps a record of the run.",
                            epilog="Options after -- go to Playwright, such as -- --project firefox.")
     parser.add_argument("folder", nargs="?", default=".", help="the web project (default: this folder)")
     parser.add_argument("--address", help="test a page that runs already, such as http://localhost:3000")

@@ -19,6 +19,7 @@ import io
 import json
 import os
 import re
+import shlex
 import socket
 import sys
 import threading
@@ -241,10 +242,17 @@ class Bridge:
 
 def shell(argv):
     """Ask a server from a shell. Returns 0 for an answer, 1 when there is none or a refusal, and 2 for a wrong question."""
-    parser = argparse.ArgumentParser(prog="connect.py", description="Ask one of SPT's servers from a shell. No token is needed.")
-    parser.add_argument("server", choices=PORTS)
+    me = f"python3.12 {shlex.quote(sys.argv[0])}"
+    parser = argparse.ArgumentParser(   # This file is alone in the folder of the servers, without command_help.py.
+        prog=me, formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Asks one of SPT's servers from a shell. No token is needed.\n\nMost often\n"
+                    f"  The names of its tools:\n    {me} spt-source tools\n"
+                    f"  What one of them takes:\n    {me} spt-source tools search_source\n"
+                    f"  Ask it:\n    {me} spt-source search_source '{{\"query\": \"main\"}}'",
+        epilog="Guide: docs/tasks/mcp-servers.md in SPT's folder\nNext:  If it gives no answer, spt servers says why.")
+    parser.add_argument("server", choices=PORTS, help="the server to ask")
     parser.add_argument("tool", help="its name, or the word tools for all names")
-    parser.add_argument("arguments", nargs="?", default="{}", help="the arguments of the tool as a JSON object, or after tools the name of one")
+    parser.add_argument("arguments", nargs="?", default="{}", help="the arguments of the tool as a JSON object, or after tools the name of one (default: none)")
     args = parser.parse_args(argv)
     listed = args.tool == "tools"
     try:

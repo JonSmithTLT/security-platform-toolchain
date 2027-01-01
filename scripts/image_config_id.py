@@ -58,7 +58,26 @@ def identity(stream):
     return config_id
 
 
+# This file travels alone, without command_help.py.
+HELP = f"""\
+usage: python3.12 {sys.argv[0]} < IMAGE.tar
+
+Prints the ID of a saved image, so that two machines can compare it. Docker is not needed.
+
+Most often
+  python3.12 {sys.argv[0]} < my-image.tar    after: docker save -o my-image.tar MY_IMAGE
+
+Guide: docs/tasks/frontend-build.md in SPT's folder
+Next:  Compare the line with the one from the other machine.
+"""
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] or sys.stdin.isatty():
+        asked = {"-h", "--help"} & set(sys.argv[1:])
+        wrong = f"{sys.argv[0]} takes the image on standard input, not {sys.argv[1]}.\n" if sys.argv[1:] and not asked else ""
+        print(f"{wrong}{HELP}", end="", file=sys.stdout if asked else sys.stderr)
+        sys.exit(0 if asked else 2)
     try:
         print(identity(sys.stdin.buffer))
     except (KeyError, AttributeError, ValueError, TypeError, OSError, EOFError, tarfile.TarError):

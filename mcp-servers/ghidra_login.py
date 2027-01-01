@@ -22,6 +22,8 @@ import warnings
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parents[1] / "commands"))
+import command_help  # noqa: E402
 from person import question as asked, say  # noqa: E402
 
 IMAGE = "registry.internal/security-platform/spt-ghidra-reader:latest"
@@ -495,7 +497,11 @@ def tried_owner(image):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = command_help.Parser(prog=command_help.typed(), description=__doc__, allow_abbrev=False, guide="docs/tasks/ghidra-server.md",
+                                 calls=[(command_help.typed(), "Ask for the server, the name and the password"), (f"{command_help.typed()} --same-server", "Only a new name or password"),
+                                        (f"{command_help.typed()} --remove", "Delete the login that is kept")],
+                                 parts={"The login": ["--from", "--same-server", "--name", "--remove"], "How it is checked": ["--image", "--network"]},
+                                 then="spt servers says whether spt-ghidra can sign in with it.")
     parser.add_argument("--image", default=IMAGE, help="image of the Ghidra reader, default: %(default)s")
     parser.add_argument("--name", default=storage(), help="Docker volume for the login, default: %(default)s. Use another "
                         "name for each further server")

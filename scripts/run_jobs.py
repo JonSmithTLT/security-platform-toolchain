@@ -205,7 +205,7 @@ class Job:
         line = ["docker", "run", *(["-d"] if detached else []), "--rm", *(["--init"] if init else []), "--pull=never", "--name", box, "--label", f"{records.LABEL}={self.run.id}", *([] if "--network" in more else ["--network", "none"]),
                 "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", "--security-opt=no-new-privileges", *(["--security-opt=label=disable"] if enforcing() else []),
                 *(["-it"] if tty else []), *(["--entrypoint", entrypoint] if entrypoint else []), *(["-w", str(workdir)] if workdir else []),
-                *(part for pair in env for part in ("-e", pair)), *(part for one in mounts for part in one), *more, of["id"], *command]
+                *(part for pair in (*env, *(["SPT_RUN=1"] if screen else [])) for part in ("-e", pair)), *(part for one in mounts for part in one), *more, of["id"], *command]
         row = {"name": name, "command": [records.scrubbed(word, self.secrets) for word in line], "exit_code": None}
         self.run.data["steps"].append(row)
         self.run.save()

@@ -140,12 +140,14 @@ the seven keys. The tests check the real answers against them.
 | `spt.secret-scan/1`, `spt.lockfile-scan/1`, `spt.vulnerability-scan/1`, `spt.package-list/1` | `run-secrets`, `run-osv-scanner`, `run-image-scanner` and `run-sbom` |
 | `spt.run-result/1`, `spt.runs/1`, `spt.run-comparison/1` | A job of `spt run` and `show`, `list` and `which`, `compare`. `record` in them has the form [`spt.run/1`](../../schemas/answers/spt.run.1.json) |
 | `spt.run-tickets/1` | `spt run ticket` |
+| `spt.start/1` | `spt --json`: the jobs that are ready here, and the line that starts each |
 | `spt.file-job/1`, `spt.file-jobs/1` | The file jobs, and their `list` and `check` |
 | `spt.job/1` | `emit-job-report` for any other tool, and the `job-report.json` of `analyze` |
 | `spt.job-progress/1` | `heartbeat.json` and `--heartbeat-file` of the jobs of `qa-native` and `qa-protocol` |
 | `spt.installed-tools/1` | `doctor` of `qa-native` and `qa-protocol` |
 | `spt.server-health/2` | `/v1/health`, `server_status` |
 | `spt.servers/1` | `spt servers --json` |
+| `spt.settings/1`, `spt.images/1`, `spt.project-image/1` | `spt settings --json`, `spt images --json`, `spt project-image --json` |
 | `spt.installed-tasks/1` | `spt status --json`, and `init`, `update` and `rollback` with `--apply` |
 | `spt.task-choices/1` | `spt tasks --json`, and `init` and `update` without `--select` |
 | `spt.task-plan/1` | `spt init`, `update` and `rollback` before `--apply` |

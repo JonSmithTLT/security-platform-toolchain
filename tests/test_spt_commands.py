@@ -33,7 +33,7 @@ def test_status_without_components_says_what_it_does_not_cover(tmp_path):
 def listed(launcher=ROOT / "scripts/spt"):
     done = run("--help", launcher=launcher)
     assert done.returncode == 0, done
-    return set(re.findall(r"^    ([a-z][a-z-]*)(?:\s|$)", done.stdout, re.MULTILINE))
+    return set(re.findall(r"^(?:  spt|   ) ([a-z][a-z-]*)(?:\s|$)", done.stdout, re.MULTILINE)) - {"help"}
 
 
 def test_help_lists_every_command():

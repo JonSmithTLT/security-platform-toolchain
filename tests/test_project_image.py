@@ -2,8 +2,10 @@
 tests/containers/qualify_project_image.py makes real images."""
 
 import io
+import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 
@@ -13,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT)]
 
 from scripts import project_image, spt_version  # noqa: E402
+from tests import answers  # noqa: E402
 
 Problem = project_image.Problem
 NATIVE = "registry.internal/security-platform/spt-native-rocky8:latest"
@@ -201,3 +204,15 @@ def test_a_failed_build_says_what_to_do(output, words):
 def test_loose_files_are_offered_by_folder_and_never_a_whole_system_folder(path, place, folder):
     assert project_image.place_of(path, {"/usr/lib64/python3.6", "/etc/ld.so.conf.d"}) == place
     project_image.split(f"our:1:{place}", folder)
+
+
+def test_a_program_gets_an_answer_also_when_no_image_is_made(folder, tmp_path):
+    """tests/containers/qualify_project_image.py makes one, and reads that answer."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/docker").write_text("#!/bin/sh\nexit 1\n")
+    (tmp_path / "bin/docker").chmod(0o755)
+    done = subprocess.run([sys.executable, "-I", "-B", Path(__file__).resolve().parents[1] / "scripts/spt", "project-image", "--json"], cwd=folder,
+                          env={"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "HOME": str(tmp_path)}, capture_output=True, text=True, timeout=60)
+    said = answers.check(json.loads(done.stdout))
+    assert done.returncode == 1 and (said["data_schema"], said["error"]["code"]) == ("spt.project-image/1", "NOT_POSSIBLE")
+    assert "Docker does not answer" in said["error"]["message"] and said["error"]["message"] in done.stderr

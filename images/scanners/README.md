@@ -32,7 +32,8 @@ lines in a terminal too.
 Give each command its own artifacts folder, because each writes a
 `job-report.json`. It has the [form of every SPT answer](../../docs/tasks/answers.md), and
 standard output has the same as one line, if it is no terminal. What a scan could not check is in `gaps`.
-Without a command the image lists its commands and exits 20.
+Without a command the image lists its commands and exits 20. Each has a `--help`, which
+[`scan_help.py`](scan_help.py) writes.
 
 | Exit | Meaning |
 |---|---|

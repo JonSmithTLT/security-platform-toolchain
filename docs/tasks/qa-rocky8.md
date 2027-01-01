@@ -144,7 +144,7 @@ A libFuzzer process always ends at a crash, so `qa-native` starts it again, with
 | `--engine-env AFL_NAME=VALUE` | Any other [variable of AFL++](https://github.com/AFLplusplus/AFLplusplus/blob/v5.03c/docs/env_variables.md) |
 
 ```bash
-docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=fuzz-xml \
+docker run --rm -it --network none --user "$(id -u):$(id -g)" -e JOB_ID=fuzz-xml \
     -v "$PWD":/workspace:ro -v "$PWD/out":/artifacts "$IMAGE" \
     fuzz --engine afl --package pk-xml --corpus seeds --timeout 3600 \
     --dictionary xml.dict --input-timeout 0.5 --engine-arg=-G --engine-arg=4096
@@ -168,7 +168,7 @@ The summary of a campaign does not repeat what an engine can never tell:
 
 ### The dashboard
 
-In a terminal, `fuzz` and a protocol campaign fill the window with a dashboard that you can leave open for days. With `docker run`, that needs `-it`. `qa_protocol_target.py` needs no option. It is there if stderr is a terminal, so `> result.json` still takes the JSON. At the end the terminal is as it was before, and the summary follows there.
+In a terminal, `fuzz` and a protocol campaign fill the window with a dashboard that you can leave open for days. With `docker run`, that needs `-it`. `qa_protocol_target.py` needs no option. It is there if stderr is a terminal, so `> result.json` still takes the JSON. If there is none, the job's first line says why, and what to change. At the end the terminal is as it was before, and the summary follows there.
 
 The colored band at the top says how the campaign is:
 
@@ -535,7 +535,7 @@ JOB_ID=app-0007 python3.12 commands/qa_protocol_target.py run \
 With Compose, only the last part changes: `-- docker compose -f compose.yaml up -d app`.
 
 - **What it needs.** Python 3.11 or 3.12, the Docker CLI with an engine on the same host, and this repository at the version of the image. Another version is refused (`TARGET_HANDSHAKE_VERSION`). An image from before this command existed ends the job with `FUZZER_DIED` and exit code 2. Both images must be on the host already. The directory that holds `--artifacts-dir` must exist and be writable, because SPT makes the private directory `ARTIFACTS_DIR.target` beside it. The target must listen at `--port`, on `127.0.0.1` or on all addresses of its container.
-- **Options.** `--artifacts-dir` (an empty directory or [one with older results](#run-a-job-again); SPT makes it with mode `0700` if it does not exist), `--state-dir` (made in the same way for a new campaign; `--resume` needs an existing one), `--workspace` and `--heartbeat-file` are paths of the host. All other options go to `qa_protocol.py run`. Options that name another target are refused (`TARGET_OPTION_CONFLICT`): `--host`, `--port 0`, `--target-script`, `--builtin-benign`, `--allow-non-loopback`. So are `--pcap` and `--require-pcap`, because the fuzzer's container cannot capture packets. The options for the target have defaults that suit a server that starts within seconds:
+- **Options.** `--artifacts-dir` (an empty directory or [one with older results](#run-a-job-again); SPT makes it with mode `0700` if it does not exist), `--state-dir` (made in the same way for a new campaign; `--resume` needs an existing one), `--workspace` and `--heartbeat-file` are paths of the host. Without `--workspace`, the fuzzer sees the folder that you start in, or the one of a campaign script elsewhere, and takes its `spt.toml`. A replay without `--from-job` takes the newest job with findings that you started in the same folder without `--artifacts-dir`. All other options go to `qa_protocol.py run`. Options that name another target are refused (`TARGET_OPTION_CONFLICT`): `--host`, `--port 0`, `--target-script`, `--builtin-benign`, `--allow-non-loopback`. So are `--pcap` and `--require-pcap`, because the fuzzer's container cannot capture packets. The options for the target have defaults that suit a server that starts within seconds:
 
   | Option | Default | Meaning |
   |---|---|---|

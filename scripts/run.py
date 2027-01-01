@@ -8,6 +8,7 @@ docs/tasks/runs.md is the guide.
 import argparse
 import errno
 import contextlib
+import io
 import json
 import os
 import shlex
@@ -25,7 +26,7 @@ import run_ticket as tickets  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 from run_record import Problem  # noqa: E402
 
-from commands import answer, spt_settings  # noqa: E402
+from commands import answer, command_help, spt_settings  # noqa: E402
 
 RUN, RUNS, COMPARISON, TICKETS = "spt.run-result/1", "spt.runs/1", "spt.run-comparison/1", "spt.run-tickets/1"
 HELP = """\
@@ -53,6 +54,44 @@ Look at the runs so far
 
 `spt run fuzz --help` has the options of a job. --json gives each answer in a form for a program.
 """
+GUIDE = "docs/tasks/runs.md"
+WHAT, WHERE = "What it does", "Where, and for a program"
+# For each command: the usual calls, {title: options}, and what to do next. tests/commands.toml has the project on which each call works.
+USE = {
+    "build": ([("spt run build", "Build the project that you are in"), ("spt run build --compiler gcc16", "The same with GCC 16"),
+               ("spt run build -- make release", "With a command of your own")],
+              {"How it is built": ["--compiler"]},
+              "spt run list shows all builds, and spt run fuzz looks for inputs that break the program."),
+    "web": ([("spt run web", "Packages, unit tests, build and browser tests"), ("spt run web --live", "Show it while you work on it")],
+            {WHAT: ["--live"]}, "spt run show web opens the results of the newest one. spt browser-tests has more options for Playwright."),
+    "scan": ([("spt run scan", "Scan the project that you are in")], {}, "spt run show scan has the folder with each list."),
+    "fuzz": ([("spt run fuzz reader --time 10m", "Ten minutes, or go on with the campaign that is there"), ("spt run fuzz --cores all", "On every core, until Ctrl+C"),
+              ("spt run fuzz --inputs seeds --time 30m", "Start with the files in seeds")],
+             {"How long, and how fast": ["--time", "--cores"], "What it runs": ["program", "--inputs", "--new"],
+              "How the program is built": ["--checks", "--compiler"]},
+             "spt run replay runs the crashes again, and spt run ticket writes each bug as a page for a ticket."),
+    "replay": ([("spt run replay", "The crashes of the newest campaign, with the source of today"), ("spt run replay fuzz 1", "Those of another campaign")],
+               {"Which crashes": ["of"]}, "spt run compare replay 1 replay 2 says what a repair changed."),
+    "export": ([("spt run export rev", "Write all about this program into files"), ("spt run export rev --time 12h", "Stop after twelve hours. The same call goes on from there")],
+               {"What is exported": ["program", "--new"], "How long, and how fast": ["--time", "--cores"]},
+               "spt run show export has the folder. docs/tasks/ghidra-verbose-export.md says what each file holds."),
+    "list": ([("spt run list", "All runs of the project that you are in")], {}, "spt run show build 1 has all about one run."),
+    "show": ([("spt run show build 1", "One run"), ("spt run show fuzz", "The newest one of a kind")], {"Which run": ["words"]}, "spt run again build 1 does it again."),
+    "ticket": ([("spt run ticket", "The bugs of the newest campaign"), ("spt run ticket fuzz 1", "Those of another one")], {"Which campaign": ["words"]},
+               "Paste the page into the ticket and attach the archive beside it."),
+    "stop": ([("spt run stop", "End what runs now"), ("spt run stop web 1", "End this one, if several run")], {"Which run": ["words"]}, "spt run list shows what still runs."),
+    "compare": ([("spt run compare build 1 build 2", "What was different: source, image, options, inputs and result")], {"Which runs": ["words"]},
+                "spt run again build 1 does the older one again, as it was."),
+    "which": ([("spt run which reader", "The run that made this file")], {"Which program": ["words"]}, "spt run show build 1 has its source, compiler and options."),
+}
+# What other programs, or a person in a hurry, call the same.
+OTHER_WORDS = {"--timeout": "--time", "--duration": "--time", "--minutes": "--time", "--max-time": "--time", "-j": "--cores", "--jobs": "--cores", "--threads": "--cores",
+               "--workers": "--cores", "--corpus": "--inputs", "--seeds": "--inputs", "--seed": "--inputs", "--input": "--inputs", "--sanitizer": "--checks",
+               "--sanitizers": "--checks", "--cc": "--compiler", "--toolchain": "--compiler", "--fresh": "--new", "--restart": "--new", "--dir": "--project",
+               "--folder": "--project", "--watch": "--live", "--dev": "--live"}
+OTHER_COMMANDS = {"test": "build", "compile": "build", "make": "build", "fuzzer": "fuzz", "campaign": "fuzz", "reproduce": "replay", "crashes": "replay", "ghidra": "export",
+                  "decompile": "export", "secrets": "scan", "sbom": "scan", "frontend": "web", "serve": "web", "runs": "list", "ls": "list", "status": "list", "kill": "stop",
+                  "diff": "compare", "rerun": "again", "repeat": "again", "report": "ticket", "info": "show", "logs": "show"}
 
 
 def time(text):
@@ -62,7 +101,7 @@ def time(text):
 
 def long_time(text):
     if spt_settings.seconds(text) < 60:
-        raise argparse.ArgumentTypeError("an export needs at least 1m")
+        raise argparse.ArgumentTypeError(f"{text!r} is too short. An export needs at least 1m")
     return text
 
 
@@ -98,7 +137,7 @@ COMMAND = ("build", "fuzz", "replay")   # They take the command that builds the 
 def parser(kind, argv, changes=False):
     """The options of a job. With `changes` only those that somebody gave are in the result, to change a run."""
     about, options = OPTIONS[kind]
-    made = answer.parser(argv, prog=f"spt run {'again ' * changes}{kind}", description=about, allow_abbrev=False,
+    made = answer.parser(argv, prog=f"spt run {'again ' * changes}{kind}", description=about, allow_abbrev=False, **use(kind, changes),
                          epilog="The command that builds the project can follow after --, such as: -- make release" if kind in COMMAND else None)
     for name, (flag, how, default) in options.items():
         if flag.startswith("--"):
@@ -109,6 +148,14 @@ def parser(kind, argv, changes=False):
         made.add_argument("--new-image", action="store_true", help="take SPT's image of today, and not the one of that run")
     common(made)
     return made
+
+
+def use(kind, changes=False):
+    """What the help of this command has beside its options."""
+    calls, parts, then = USE[kind]
+    if changes:
+        calls, parts = [(f"spt run again {kind} 1", "The same again")], {**parts, "The image": ["--new-image"]}
+    return {"calls": calls, "parts": {**parts, WHERE: ["--project", "--json"]}, "guide": GUIDE, "then": then, "meant": OTHER_WORDS}
 
 
 def common(made):
@@ -411,9 +458,11 @@ def split(argv):
 
 
 def looked(name, about, argv, schema, work, words=None):
-    made = answer.parser(argv, prog=f"spt run {name}", description=about, allow_abbrev=False)
+    made = answer.parser(argv, prog=f"spt run {name}", description=about, allow_abbrev=False, **use(name))
     if words:
-        made.add_argument("words", nargs="*" if words.startswith("[") else "+", metavar=words.strip("[]"))
+        free = words.startswith("[")
+        made.add_argument("words", nargs="*" if free else "+", metavar=words.strip("[]"),
+                          help="a file that a build made" if name == "which" else "its name, such as: build 3" + (" (default: the newest one, or the only one that runs)" if free else ""))
     common(made)
     args = made.parse_args(argv)
     return answered(args.json, schema, lambda: work(args))
@@ -574,10 +623,13 @@ def again(argv):
     where = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     where.add_argument("--project", type=folder)
     known = where.parse_known_args(rest[:rest.index("--")] if "--" in rest else rest)[0]
-    if not words:
+    if not words or {"-h", "--help"} & set(rest) and not (words[0] in OPTIONS and len(words) == 2):
         print("usage: spt run again RUN [OPTIONS]\n\nDo a run again with the same image, options and inputs, such as: spt run again build 3\n"
               "Options of its job change one thing, such as: spt run again build 3 --compiler gcc16\n--new-image takes SPT's image of today.")
         return 0 if {"-h", "--help"} & set(rest) else 2
+
+    if {"-h", "--help"} & set(rest):
+        parser(words[0], rest, changes=True).parse_args(["--help"])
 
     def work():
         run = records.find(words, project_of(known))
@@ -597,6 +649,21 @@ LOOKS = {
 }
 
 
+def works(name, rest):
+    """Whether the rest of the words is right for this command."""
+    if name == "again" or name in LOOKS and LOOKS[name][3] and not split(rest)[0]:
+        return name == "again" and bool(split(rest)[0])
+    made = parser(name, [], False) if name in OPTIONS else None
+    if made is None:
+        return all(word == "--json" or not word.startswith("-") for word in rest)
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            made.parse_args(rest[:rest.index("--")] if "--" in rest else rest)
+        except SystemExit:
+            return bool({"-h", "--help"} & set(rest))
+    return True
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     for stream in (sys.stdout, sys.stderr):
@@ -608,8 +675,11 @@ def main(argv=None):
     except Problem as problem:
         print(json.dumps(answer.failed(None, problem.code, str(problem)))) if "--json" in rest else print(problem, file=sys.stderr)
         return 2
+    if name == "help" and rest and not rest[0].startswith("-"):
+        name, rest = rest[0], ["--help"]
     if name in ("-h", "--help", "help"):
         print(HELP, end="")
+        print(f"\nGuide: {command_help.guide_place(GUIDE)}")
         return 0
     if name in OPTIONS:
         return job(name, rest)
@@ -618,7 +688,13 @@ def main(argv=None):
         return looked(name, about, rest, schema, work, words)
     if name == "again":
         return again(rest)
-    text = f"There is no `spt run {name}`. It can be: {', '.join([*OPTIONS, *LOOKS, 'again'])}"
+    names = [*OPTIONS, *LOOKS, "again"]
+    right = OTHER_COMMANDS.get(name) or command_help.near(name, names)
+    text = f"There is no `spt run {name}`. It can be: {', '.join(names)}."
+    if right:
+        text += f" Did you mean {right}? This works: {shlex.join(['spt', 'run', right, *rest]) if works(right, rest) else USE.get(right, USE['show'])[0][0][0]}"
+    else:
+        text += " This works: spt run --help"
     if "--json" in rest:
         print(json.dumps(answer.failed(None, "INVALID_ARGUMENTS", text)))
     else:

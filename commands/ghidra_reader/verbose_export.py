@@ -140,10 +140,9 @@ def arguments(commands) -> spt_settings.Section:
     """Add the command. Return its settings, which spt.toml can have too."""
     export = commands.add_parser(
         "export-verbose",
-        help="experimental: verbose, resumable JSON Lines export of one local binary, or of one saved program of a Ghidra "
-             "project or server",
+        help="write all that Ghidra sees in a program into files",
     )
-    export.add_argument("file", type=Path, nargs="?", help="local binary file to analyze and export")
+    export.add_argument("file", type=Path, nargs="?", help="the program")
     export.add_argument("--repository", help="instead of a file: export a saved program of this server repository")
     export.add_argument("--local-project", type=Path, metavar="DIR",
                         help="instead of a file: export a program of the Ghidra project in this folder as it was saved, with "

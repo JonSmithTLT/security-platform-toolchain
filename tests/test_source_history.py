@@ -180,7 +180,7 @@ def test_through_the_server_and_on_the_command_line(project):
 
 def command(*options, code=0):
     done = subprocess.run([sys.executable, "-m", "commands.source_history", *map(str, options)], cwd=ROOT, capture_output=True, text=True)
-    assert done.returncode == code and not done.stderr, done
+    assert done.returncode == code and bool(done.stderr) == (code and "This works:" in done.stdout), done   # A mistake is told to a person too.
     return answers.check(json.loads(done.stdout))
 
 

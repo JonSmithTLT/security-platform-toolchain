@@ -334,7 +334,7 @@ def test_a_bad_argument_prints_only_a_code(capsys):
     assert census.main(["--qz-secret"]) == 2
     out = capsys.readouterr()
     assert out.out == "" and "qz" not in out.err
-    assert out.err.split() == ["census:", "bad_arguments", "census:", "bad_arguments"]
+    assert out.err.count("census: bad_arguments\n") == 2 and "--root . --output census.json" in out.err
 
 
 def test_an_unexpected_error_prints_only_a_code(tmp_path, monkeypatch, capsys):

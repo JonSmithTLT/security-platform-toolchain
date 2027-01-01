@@ -232,7 +232,7 @@ def test_the_image_has_every_module_the_server_needs():
         name = new.pop()
         needed.add(name)
         text = (ROOT / f"commands/{name}.py").read_text(encoding="utf-8")
-        for line in re.findall(r"^from commands import (.+)$", text, re.MULTILINE):
+        for line in re.findall(r"^(?:except \w+:.*\n    )?from commands import (.+)$", text, re.MULTILINE):
             new |= {item.strip() for item in line.split(",")} - needed
         new |= set(re.findall(r"^from commands\.(\w+) import", text, re.MULTILINE)) - needed - {"ghidra_reader"}
         # An import inside a function is for what the image can do without.

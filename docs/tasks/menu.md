@@ -35,7 +35,11 @@ jobs whose images are here.
 terminal after that. If another program there is called `spt`, the setup leaves it alone. Then start
 `scripts/spt` in the folder of SPT, which is the same.
 
-A script or a pipe never gets the menu: there, `spt` without anything after it answers as `spt status` does.
+## Without a terminal
+
+A script, a pipe or an agent never gets the menu. There, `spt` without anything after it says which jobs are ready on this
+machine, the line that starts each, how to get the others, and which server for agents does not work. `spt --json` says the
+same as [an answer for a program](answers.md), and `spt --help` lists all commands.
 
 ## Do a job
 

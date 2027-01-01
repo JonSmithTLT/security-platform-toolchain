@@ -14,6 +14,7 @@ on:
       - .gitattributes
       - Makefile
       - commands/answer.py
+      - commands/command_help.py
       - commands/job_answers.py
       - data-bundles/fetch/fetch-frontend-npm-cache.sh
       - docs/images/frontend-browser.md
@@ -64,6 +65,9 @@ on:
       - tests/answers.py
       - tests/containers/__init__.py
       - tests/containers/qualify_runs.py
+      - tests/containers/qualify_help.py
+      - tests/commands.toml
+      - tests/help/seen.py
       - tests/containers/terminal.py
       - .github/ci/requirements.txt
 
@@ -95,6 +99,7 @@ jobs:
           "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
             --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
           "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py web twice-web
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_help.py web
       - name: Start a separate receiving daemon
         uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5
         with:

@@ -15,6 +15,7 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `qualify_qa.py` | `qa-native` and `qa-protocol`: every planted bug is found, sorted and replayed |
 | `qualify_chain.py` | A build goes through `native-rocky8`, `qa-native` and the file jobs, and so does a job of `qa-protocol` |
 | `qualify_runs.py` | [`spt run`](../../docs/tasks/runs.md): each job with a known right answer, done again from its record, compared, and killed. `twice-*` does each a second time and after three kills, and no earlier result is lost. A copied and a stripped program lead back to their build, and a planted password is in no file |
+| `qualify_help.py` | The examples in the help of each command that needs an image, run as they are written in a small project, each with a known right answer. Each `--help` in an image comes within two seconds |
 | `qualify_find_fix.py` | [`spt find-fix`](../../docs/tasks/find-fix.md) names the right commit, line and releases in a small project, which it builds at each version |
 | `qualify_research_chain.py` | One program goes through build, crash, Ghidra, search and source |
 | `qualify_results_site.py` | [A web site](../../examples/results-site/README.md) shows the bugs, the export and the search of one program with planted bugs, and shows them right |

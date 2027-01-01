@@ -71,7 +71,7 @@ def test_a_campaign_says_what_it_does_and_ends_with_its_summary(tmp_path, job, m
     words = ["fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "90", "--allow-default-seed"]
     code, out, _result = job("fuzz-1", *words)
     said = capsys.readouterr()
-    assert code == 0 and said.err.startswith(f"Fuzzing {target} with libFuzzer for 1:30. Ctrl+C ends it early")
+    assert code == 0 and said.err.startswith(f"No dashboard: this job has no terminal. Start it in a terminal window.\nFuzzing {target} with libFuzzer for 1:30. Ctrl+C ends it early")
     summary = (out / "results/fuzzing/reports/fuzz-summary.md").read_text(encoding="utf-8")
     # A program that reads stdout gets the report there, as always. The summary comes last, on stderr.
     assert jobs.told(said.out) == jobs.told(out / "job-report.json")
@@ -110,7 +110,7 @@ def test_a_replay_lists_the_different_bugs_with_the_most_frequent_first(tmp_path
     (tmp_path / "cases/fine").write_bytes(b"")
     code, _out, _result = job("replay-1", "replay", "--target", "app", "--cases", "cases")
     said = capsys.readouterr()
-    assert code == 1 and said.err.startswith("Replaying 4 inputs on app, each for at most 15 s.")
+    assert code == 1 and said.err.startswith("No drawn result: this job has no terminal. Start it in a terminal window.\nReplaying 4 inputs on app, each for at most 15 s.")
     assert "- Crashed again: 3\n- Did not crash this time: 1 (this is no proof" in said.err
     rows = [line for line in said.err.splitlines() if line.startswith("| ")]
     assert [row.split("|")[1].strip() for row in rows] == ["Times", "-----", "2", "1"]

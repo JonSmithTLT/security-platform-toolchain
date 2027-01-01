@@ -12,6 +12,7 @@ on:
       - .dockerignore
       - catalog/file-jobs.json
       - commands/answer.py
+      - commands/command_help.py
       - commands/compile_db.py
       - commands/cores.py
       - commands/changed_lines.py
@@ -102,6 +103,9 @@ on:
       - commands/source_http.py
       - commands/source_version.py
       - tests/containers/qualify_runs.py
+      - tests/containers/qualify_help.py
+      - tests/commands.toml
+      - tests/help/seen.py
       - tests/containers/terminal.py
 
 permissions: {}
@@ -157,6 +161,12 @@ jobs:
             docker tag "spt-ci/spt-$name:latest" "registry.internal/security-platform/spt-$name:latest"
           done
           "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py build fuzz menu repairs compiler twice-build twice-fuzz
+      - name: Run the examples in the help of these images as they are written
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker tag spt-ci/spt-qa-protocol:latest registry.internal/security-platform/spt-qa-protocol:latest
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_help.py native protocol runs
       - name: Find the known fix in a small project with a history
         shell: bash
         run: |

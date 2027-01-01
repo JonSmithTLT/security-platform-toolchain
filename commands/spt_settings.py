@@ -64,7 +64,7 @@ def time_text(value: float) -> str:
 def cores(text: str) -> str:
     """How many CPU cores: all, half or a number."""
     if text not in ("all", "half") and not (text.isascii() and text.isdigit() and 1 <= int(text) <= MAX_CORES):
-        raise argparse.ArgumentTypeError(f"expected all, half or a number from 1 to {MAX_CORES}")
+        raise argparse.ArgumentTypeError(f"{text!r} is not all, half or a number from 1 to {MAX_CORES}")
     return text
 
 

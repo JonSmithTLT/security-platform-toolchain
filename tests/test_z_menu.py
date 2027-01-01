@@ -49,12 +49,6 @@ def test_the_list_fits_every_window(size):
     assert "Fuzz" in last and all(len(line) <= size[0] for line in last.splitlines())
 
 
-def test_a_script_gets_what_status_says():
-    command = [sys.executable, "-I", "-B", str(ROOT / "scripts/spt")]
-    told, status = (subprocess.run([*command, *more], capture_output=True, text=True, stdin=subprocess.DEVNULL) for more in ([], ["status"]))
-    assert (told.returncode, told.stdout, told.stderr) == (status.returncode, status.stdout, status.stderr)
-
-
 # The command in ~/.local/bin
 
 @pytest.fixture

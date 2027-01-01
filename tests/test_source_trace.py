@@ -1717,7 +1717,8 @@ def test_the_command_line_prints_one_answer(port):
     asked = {"repository": "app", "commit": commit, "name": "drops"}
     assert answers.check(json.loads(done.stdout)) == source_answer.traced(source_trace.trace_source(root, **asked), asked)
     done = subprocess.run([*command, "--name", "a", "--name", "b"], cwd=ROOT, capture_output=True, text=True, timeout=60)
-    assert done.returncode == 1 and json.loads(done.stdout) == source_answer.traced(source_trace._error("INVALID_ARGUMENTS"), {})
+    assert done.returncode == 1 and "only once in a call" in done.stderr
+    assert answers.check(json.loads(done.stdout))["error"]["code"] == "INVALID_ARGUMENTS"
 
 
 # ---------------------------------------------------------------- what a build says about #if

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -126,19 +127,33 @@ def check(engine, image, mode, parent, details):
     return {**details, "owner_matches": True, "reopened": True, "deleted": True, "file_mode": "0600"}
 
 
+# This file also travels alone, without command_help.py.
+ME = f"python3.12 {shlex.quote(sys.argv[0])}"
+CALL = f"{ME} --engine docker --mode host --parent . registry.internal/security-platform/spt-tools-base:latest"
+
+
 class Parser(argparse.ArgumentParser):
     """Wrong options give a program an answer too, as in commands/answer.py."""
 
     def error(self, message):
         self.print_usage(sys.stderr)
-        print(json.dumps(answer(code="INVALID_ARGUMENTS", message=f"{self.prog}: {message}")))
+        # argparse misses a required option first, also if it is there and mistyped.
+        wrong = [word.partition("=")[0] for word in sys.argv if word.startswith("--") and word.partition("=")[0] not in self._option_string_actions]
+        text = f"{self.prog}: {f'there is no option {wrong[0]}' if wrong else message}. This works: {CALL}"
+        print(text, file=sys.stderr)
+        print(json.dumps(answer(code="INVALID_ARGUMENTS", message=text)))
         self.exit(2)
 
 
 def main():
-    parser = Parser(description=__doc__)
-    parser.add_argument("--engine", choices=("docker", "podman"), required=True)
-    parser.add_argument("--mode", choices=("image", "mapped", "host"), required=True)
+    parser = Parser(
+        prog=ME, allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Shows whether a container can read and write a folder of yours, and whose files come out.\n\n"
+                    f"Most often\n  Try the folder that you are in, as your own user:\n    {CALL}",
+        epilog="Guide: docs/tasks/linux-container-access.md in SPT's folder\nNext:  With owner_matches, reopened and deleted true, start your job with the same user.")
+    parser.add_argument("--engine", choices=("docker", "podman"), required=True, help="the program that starts containers here")
+    parser.add_argument("--mode", choices=("image", "mapped", "host"), required=True,
+                        help="the user in the container: host is you, image is the one of the image, mapped makes that one you (Podman)")
     parser.add_argument("--parent", type=Path, required=True, help="existing directory on the receiving filesystem")
     parser.add_argument("image", help="trusted local image with /bin/sh, id and cat")
     args = parser.parse_args()

@@ -17,6 +17,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/fetch-lib.sh"
+fetch_help "Downloads the newest vulnerability database of Grype, with a checksum. Run it about once a month, with internet." \
+    docs/tasks/vulnerability-check.md "Import it with import-grype-db of the image spt-scanners, or pack it with SPT." \
+    "GRYPE_DB_GRYPE_VERSION  the Grype that will read it (default: the one of the image)" -- "$@"
 
 OUT_ROOT="${1:-data-bundles/sources}"
 OUT_DIR="${OUT_ROOT}/grype-db"

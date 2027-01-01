@@ -3,11 +3,6 @@
 
 What you ask for is kept in spt-image.toml in your project. `spt project-image` without options makes the image again
 from that file, for example after a newer SPT or on the machine of a colleague.
-
-  spt project-image --compare our-build:latest
-        look at the image that your project uses today, and print the command that adds what SPT's image lacks
-  spt project-image --repo company.repo --dnf openssl-devel git-core --copy our-build:latest:/opt/vendor --tag my-build
-        make the image
 """
 
 import argparse
@@ -29,10 +24,12 @@ import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "scripts")]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "commands")]
+import answer  # noqa: E402
 import spt_version  # noqa: E402
 from spt_version import REGISTRY, Problem, run, say  # noqa: E402
 
+FORM = "spt.project-image/1"
 FILE = "spt-image.toml"
 SPT = ROOT / "scripts/spt"
 GUIDE = ROOT / "docs/tasks/project-image.md"
@@ -708,6 +705,7 @@ def make(args, folder):
     if copies:
         say(f"  Libraries   {static} .a and {shared} .so")
     say(f"  Choices     {path}")
+    args.made = {"image": tag, "base": base, "choices": str(path), "new_packages": len(added), "problems": problems}
     for problem in problems:
         say(f"\nLook at this: {problem}", "33")
     if args.part:
@@ -721,8 +719,14 @@ def make(args, folder):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="spt project-image", description=__doc__, allow_abbrev=False,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = answer.parser(argv, prog="spt project-image", description=__doc__, allow_abbrev=False, guide="docs/tasks/project-image.md",
+                           calls=[("spt project-image --dnf libpng-devel", "An image that has this package too, for the project in this folder"),
+                                  ("spt project-image", "Make it again from spt-image.toml, which the first call wrote"),
+                                  ("spt project-image --compare our-build:latest", "What SPT's image lacks against one that you build in today")],
+                           parts={"What to add": ["--dnf", "--copy", "--env", "--ca"], "Where packages come from": ["--repo", "--allow-unsigned", "--fresh"],
+                                  "The image": ["--base", "--tag", "folder"], "Only look": ["--compare", "--show"], "For a program": ["--json"]},
+                           meant={"--package": "--dnf", "--packages": "--dnf", "--install": "--dnf", "--yum": "--dnf", "--image": "--base", "--from": "--base", "--name": "--tag"},
+                           then="spt run build takes the new image by itself.")
     parser.add_argument("folder", nargs="?", type=Path, default=Path("."), help=f"the folder of the project, where {FILE} is (default: this one)")
     parser.add_argument("--base", metavar="IMAGE", help="SPT's image to start from: native-rocky8 (the default), qa-native, qa-protocol, or the "
                                                         "name that one of them has in your registry")
@@ -739,22 +743,37 @@ def main(argv=None):
     parser.add_argument("--fresh", action="store_true", help="install the packages again, to get the newest ones")
     parser.add_argument("--compare", metavar="IMAGE", help="only look at an image that you build in today, and print what SPT's image lacks")
     parser.add_argument("--show", action="store_true", help="only print the Dockerfile")
+    parser.add_argument("--json", action="store_true", help="answer for a program, on standard output, and everything else on standard error")
     parser.add_argument("--part", metavar="MARK", help=argparse.SUPPRESS)   # `spt run` goes on with the build itself. A person said yes to the file with this mark.
     args = parser.parse_args(argv)
+    args.made = {}
+    if not args.json:
+        return work(args)
+    with contextlib.redirect_stdout(sys.stderr):
+        code = work(args)
+    print(json.dumps(answer.failed(FORM, "STOPPED" if code == 130 else "NOT_POSSIBLE", args.why) if code else answer.found(FORM, args.made)))
+    return code
+
+
+def work(args):
     try:
         folder = args.folder.expanduser().resolve()
         if not folder.is_dir():
             raise Problem(f"There is no folder {folder}. Packages go after --dnf.")
         if spt_version.attempt("docker", "info") is None:
             raise Problem("Docker does not answer. Start it, or ask for access to it.")
+        if args.json and (args.compare or args.show):
+            raise Problem("--json goes only with making an image, not with --compare or --show.")
         if args.compare:
             compare(args.compare, find_base(args.base or "native-rocky8")[0], folder, ["--base", args.base] if args.base else [])
             return 0
         return make(args, folder)
     except KeyboardInterrupt:
-        print("\nStopped. No new image was made.", file=sys.stderr)
+        args.why = "Stopped. No new image was made."
+        print(f"\n{args.why}", file=sys.stderr)
         return 130
     except spt_version.FAILURES as exc:
+        args.why = str(exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

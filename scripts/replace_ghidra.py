@@ -513,7 +513,12 @@ def offer(name, ghidra, good):
 
 
 def main():
-    parser = answer.parser(prog="spt replace-ghidra", description=__doc__.split("\n\n")[0],
+    parser = answer.parser(prog="spt replace-ghidra", description="Put the Ghidra that you have into SPT's reader image, in place of its own.", guide="docs/tasks/ghidra-replace.md",
+                           calls=[("spt replace-ghidra ghidra_12.2_PUBLIC.zip", "Take this Ghidra, try it, and ask whether SPT shall use it"),
+                                  ("spt replace-ghidra --back", "Use the one from before again")],
+                           parts={"The new Ghidra": ["package", "--image", "--without-plugins"], "The one that SPT uses": ["--use", "--back"],
+                                  "The try, and the result": ["--without-server", "--json"]},
+                           then="spt run export PROGRAM uses the new Ghidra.",
                            epilog="Exit code 0: everything works. 3: the image is there, but a part of it does not "
                                   "work or it cannot sign in to your Ghidra Server. 1: there is no new image. 130: you stopped it.")
     parser.add_argument("package", type=Path, nargs="?", help="zip or tar of Ghidra, or its unpacked folder")

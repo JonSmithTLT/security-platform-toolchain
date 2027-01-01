@@ -7,7 +7,6 @@ imports it to check a package before it runs the target. Only the standard libra
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import hashlib
 import itertools
@@ -392,9 +391,16 @@ def free(path: Path) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="spt-fuzz-package", allow_abbrev=False,
-        description="Pack a fuzz build with its shared libraries and a manifest, for qa-native's --package.",
+    sys.path.insert(0, str(Path(__file__).resolve().parent))   # `python -I` leaves it out, and only the command line needs this.
+    import command_help
+
+    parser = command_help.Parser(
+        prog="spt-fuzz-package", allow_abbrev=False, guide="docs/tasks/fuzz-build.md",
+        description="Pack a program that was built for the fuzzer, with its shared libraries, so that the qa-native image can run it. It runs in the image that built the program.",
+        calls=[(command_help.in_image("native-rocky8", "build -- spt-fuzz-package --target reader-fuzz --output fuzz-package", '-v "$PWD:$PWD" -w "$PWD"', makes=""),
+                "Pack reader-fuzz into the new folder fuzz-package")],
+        parts={"The program": ["--target", "--library"], "Two more builds of it, for speed": ["--plain", "--cmplog"], "The package": ["--output"]},
+        then="Give the package to fuzz --package in the qa-native image. spt run fuzz builds, packs and fuzzes in one go.",
     )
     parser.add_argument("--target", type=Path, required=True, help="the program to fuzz or replay")
     parser.add_argument("--output", type=Path, help="new directory for the package (default: NAME-package in this folder, with a number if that is taken)")

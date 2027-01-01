@@ -5,7 +5,6 @@ It checks this machine, asks which jobs you want, sets up only those and tries e
 Run it again to come back to the workspace or to add a job. Enter q at any question to stop.
 """
 
-import argparse
 import contextlib
 from datetime import datetime
 import functools
@@ -27,7 +26,8 @@ import termios
 import threading
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "common"), str(ROOT / "mcp-servers")]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "common"), str(ROOT / "mcp-servers"), str(ROOT / "commands")]
+import command_help  # noqa: E402
 import check_docs  # noqa: E402
 import git_checkouts  # noqa: E402
 import spt_folder  # noqa: E402
@@ -1424,9 +1424,11 @@ def recall():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="spt init", description=__doc__, allow_abbrev=False,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter,
-                                     epilog="With a folder that has a catalog.json, `spt init FOLDER` installs file jobs instead.")
+    parser = command_help.Parser(prog="spt init", description=__doc__.replace(": `spt init`", ""), allow_abbrev=False, guide="docs/tasks/README.md",
+                                 calls=[("spt init", "Ask what you want to do, and set up that"), ("spt init --for build fuzz", "Set up these two without a question"),
+                                        ("spt init --for search --projects ~/src", "The search of source, for the checkouts in this folder")],
+                                 parts={"What is set up": ["--for"], "For search": ["--projects", "--claude", "--codex"], "Where from, and where to": ["--pack", "--build", "--work"]},
+                                 then="spt opens the menu with the jobs that are ready.", epilog="With a folder that has a catalog.json, `spt init FOLDER` installs file jobs instead.")
     parser.add_argument("--for", dest="jobs", nargs="+", choices=[*JOBS, "all"], metavar="JOB",
                         help=f"set up these jobs without a question: {', '.join(JOBS)} or all")
     parser.add_argument("--projects", metavar="FOLDER", help="for search: the folder that contains your Git checkouts")

@@ -18,6 +18,7 @@ on:
       - .github/workflows/scanners-qualification.yml
       - commands/replay_command.py
       - commands/answer.py
+      - commands/command_help.py
       - commands/job_answers.py
       - common/**
       - data-bundles/fetch/fetch-grype-db.sh
@@ -55,6 +56,11 @@ on:
       - commands/source_version.py
       - commands/spt_settings.py
       - tests/containers/qualify_runs.py
+      - tests/containers/qualify_help.py
+      - scripts/check_runtime_mounts.py
+      - scripts/image_config_id.py
+      - tests/commands.toml
+      - tests/help/seen.py
       - tests/containers/terminal.py
 
 permissions: {}

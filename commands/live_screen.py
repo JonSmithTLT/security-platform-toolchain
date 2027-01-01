@@ -70,20 +70,26 @@ def in_front() -> bool:
         return False
 
 
-def usable() -> bool:
-    """Whether a person can see a dashboard here: a terminal with control codes and a size, and this job in its foreground."""
+NO_SIZE = "this terminal has no size, as in a CI job. Start it in a terminal window."
+
+
+def missing() -> str:
+    """Why a person can see no dashboard here, and what to do about it, or "". It needs a terminal with control codes and a size,
+    and this job in its foreground."""
     try:
-        if not terminal_ui.styled(sys.stderr) or not in_front():
-            return False
+        if not terminal_ui.styled(sys.stderr):
+            return "TERM is not set, or dumb, so nothing can be drawn. With docker run, leave out -e TERM=dumb. Else set TERM=xterm-256color."
+        if not in_front():
+            return "this job runs in the background. Start it without & at the end."
         # "docker run -t" without a terminal of its own, as in a CI job, never gives this one a size.
         until = time.monotonic() + SIZE_SECONDS
         while not all(os.get_terminal_size(sys.stderr.fileno())):
             if time.monotonic() >= until:
-                return False
+                return NO_SIZE
             time.sleep(0.02)
-        return True
+        return ""
     except (OSError, ValueError, AttributeError):
-        return False
+        return NO_SIZE
 
 
 def requested(size: Any) -> int:
@@ -513,8 +519,9 @@ class Dashboard:
                 ("Inputs kept", self.count("corpus_count") + waiting, ""), *machine]
 
     def processes(self, wide: int, rows: int) -> list[Line]:
-        """The state of each fuzzing process, for a campaign that has several. Those that ended come first."""
-        workers = sorted(self.fields.get("workers", ()), key=lambda worker: worker.get("state") != "ended")
+        """The state of each fuzzing process, for a campaign that has several. Those that ended come first, then those that
+        found a crash. More crashes change no place, so that the rows don't jump."""
+        workers = sorted(self.fields.get("workers", ()), key=lambda worker: (worker.get("state") != "ended", not worker.get("crash_count")))
         names = [terminal_ui.cut(worker["name"], 10, sys.stderr) for worker in workers]
         speeds = [f"{qa_tools.rate_text(worker['execs_per_second'])}/s" if worker.get("state") == "running" and "execs_per_second" in worker
                   else worker.get("state") or "-" for worker in workers]
@@ -536,7 +543,11 @@ class Dashboard:
             cells.append(fitted([(terminal_ui.sign("on", sys.stderr) + " ", role), (name.ljust(named), ""),
                                  (speed.rjust(fast) + "  ", "bold" if state == "running" else role), (found, "bad")], column))
         if shown < len(workers):
-            cells.append(fitted([(f"  and {len(workers) - shown} more", "dim")], column))
+            more, hidden = f"  and {len(workers) - shown} more", sum(crashes[shown:])
+            found = f", {hidden:,} crash{'' if hidden == 1 else 'es'}" if hidden else ""
+            if len(more + found) > wide - 4 - column * (across - 1):  # it is the last cell of its row
+                more, found = f"  +{len(workers) - shown}", found.replace(" crashes", " cr.").replace(" crash", " cr.")
+            cells.append([(more, "dim"), (found, "bad")])
         lines = [[span for cell in cells[start:start + across] for span in cell] for start in range(0, len(cells), across)]
         runs = sum(worker.get("state") == "running" for worker in workers)
         return panel("Processes" if words or not any(crashes) else "Processes, their speed and crashes", lines, wide, f"{runs} of {len(workers)} run")

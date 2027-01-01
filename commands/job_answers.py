@@ -6,7 +6,6 @@ where it is written to job-report.json and printed, here it becomes an answer. A
 What a job could not do becomes a gap here, from the same records that the summary for a person is made of.
 """
 
-import argparse
 import contextlib
 import json
 import math
@@ -18,8 +17,9 @@ from typing import Any, NoReturn, TextIO
 
 try:
     import answer
+    import command_help
 except ImportError:
-    from commands import answer
+    from commands import answer, command_help
 
 
 # From the tool and the stage that a job gives itself.
@@ -78,8 +78,9 @@ class Parser(answer.Parser):
     """Mistakes in the options are told on standard error as always. A program that reads standard output gets an answer too."""
 
     def error(self, message: str) -> NoReturn:
-        self.refused("INVALID_ARGUMENTS", f"{self.prog}: {message}")
-        argparse.ArgumentParser.error(self, message)
+        if self._reading or not for_a_program():
+            command_help.Parser.error(self, message)
+        super().error(message)
 
     def refused(self, code: str, message: str) -> None:
         if for_a_program():

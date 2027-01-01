@@ -7,6 +7,7 @@ fixtures --mode deduplicate|merge) without requiring a container runtime.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import platform
@@ -27,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import command_help  # noqa: E402
 import crash_report  # noqa: E402
 import engine_options  # noqa: E402
 import fuzz_cores  # noqa: E402
@@ -46,6 +48,8 @@ TARGET_ARG_HELP = (
     "An argument for the target; repeat it for more. @@ in one is the input file, which otherwise goes last. "
     "Write --target-arg=-x for one that starts with a dash"
 )
+WORKSPACE_HELP = "Where the files named here are, if their names do not begin with / (default: /workspace)"
+ARTIFACTS_HELP = "Where the results go. Older ones in it move to earlier/ (default: /artifacts)"
 PACKAGE_HELP = (
     "A fuzz package made by spt-fuzz-package on the build side, instead of a target path. Its files are checked "
     "against its manifest before the target runs, with the shared libraries of the package"
@@ -68,32 +72,88 @@ def _os_release() -> str:
     return values.get("PRETTY_NAME") or values.get("NAME") or platform.platform()
 
 
+HERE = command_help.IN_OUT
+STATE = '-v "$PWD/state:/state"'
+IN_IMAGE = functools.partial(command_help.in_image, "qa-native")
+PROGRAM, FOLDERS = "The program", "Folders and files"
+# What the help of each command has beside its options. The project of tests/commands.toml has the files of these calls.
+USE: dict[str, dict[str, Any]] = {
+    "": {"guide": "docs/images/qa-native.md", "image": True,
+         "calls": [(IN_IMAGE("fuzz --package fuzz-package --corpus seeds --state-dir /state", HERE, STATE, watch=True, makes="results state"),
+                    "Fuzz a program that spt-fuzz-package packed, and watch it. Ctrl+C ends it"),
+                   (IN_IMAGE("replay --package fuzz-package --cases crashes", HERE), "Run inputs that crash it again")],
+         "epilog": "On the machine itself, `spt run fuzz` builds the program, starts this image and keeps the results. This is for what it has no option for.",
+         "then": "Each command has its own help, such as: fuzz --help, after the image's name."},
+    "doctor": {"guide": "docs/images/qa-native.md", "calls": [(IN_IMAGE("doctor", makes=""), "Which fuzzers and tools are in the image, and whether each answers")],
+               "then": "fuzz takes one of the engines that it names."},
+    "fuzz": {"guide": "docs/tasks/qa-rocky8.md",
+             "description": "Run a program with odd inputs, and keep every input that breaks it. It goes on until Ctrl+C or the end that you set.",
+             "calls": [(IN_IMAGE("fuzz --package fuzz-package --corpus seeds --state-dir /state", HERE, STATE, watch=True, makes="results state"),
+                        "With the dashboard, until Ctrl+C. -it gives it the terminal"),
+                       (IN_IMAGE("fuzz --package fuzz-package --state-dir /state --resume --timeout 10m", HERE, STATE, makes="results state"),
+                        "Go on with it for ten minutes, from a script"),
+                       (IN_IMAGE("fuzz --build-source harness.c --allow-default-seed --timeout 1m", HERE), "Try one source file that has LLVMFuzzerTestOneInput, without a build")],
+             "parts": {PROGRAM: ["--package", "--target", "--build-source", "--target-arg", "--engine"],
+                       "What it starts with": ["--corpus", "--from-campaign", "--allow-default-seed", "--dictionary"],
+                       "How long, and how fast": ["--timeout", "--cores", "--input-timeout", "--max-runs", "--stop-at-crash"],
+                       "To go on later": ["--state-dir", "--resume"],
+                       "Limits, and options of the fuzzer itself": ["--max-allocation-mb", "--engine-arg", "--engine-env"],
+                       FOLDERS: ["--workspace", "--artifacts-dir", "--heartbeat-file", "--heartbeat-interval", "--settings"]},
+             "meant": {"--time": "--timeout", "--duration": "--timeout", "--seeds": "--corpus", "--input": "--corpus", "--jobs": "--cores", "-j": "--cores", "--state": "--state-dir",
+                       "--output": "--artifacts-dir", "--dict": "--dictionary", "--binary": "--target", "--program": "--target"},
+             "then": "The job ends with the command that runs its crashes again. results/fuzzing/reports in the output folder has the summary."},
+    "replay": {"guide": "docs/tasks/qa-rocky8.md",
+               "description": "Run saved inputs again, one by one, and say for each what the program did. Exit code 1 means that one still breaks it.",
+               "calls": [(IN_IMAGE("replay --package fuzz-package --cases crashes", HERE), "All inputs in the folder crashes"),
+                         (IN_IMAGE("replay --target reader --cases crashes --valgrind", HERE), "A program without a sanitizer, under Valgrind")],
+               "parts": {PROGRAM: ["--package", "--target", "--target-arg"], "The inputs": ["--cases", "--timeout"],
+                         "How it looks for errors": ["--valgrind", "--keep-going", "--max-allocation-mb", "--max-output-mb"],
+                         "To check a repair": ["--baseline", "--control", "--change"], FOLDERS: ["--workspace", "--artifacts-dir", "--settings"]},
+               "meant": {"--binary": "--target", "--program": "--target", "--input": "--cases", "--crashes": "--cases", "--corpus": "--cases"},
+               "then": "results/replay-runner/reports in the output folder says which bugs are left. --baseline compares with an earlier replay."},
+    "triage-log": {"guide": "docs/tasks/qa-rocky8.md",
+                   "calls": [(IN_IMAGE("triage-log --log crash.log", HERE), "What kind of error the log shows, and where"),
+                             (IN_IMAGE("triage-log --log crash.log --binary reader-asan --input crashes/one", HERE), "And run the input again, to see whether it still happens")],
+                   "parts": {"The log": ["--log"], "To run it again": ["--input", "--binary", "--package", "--target-arg", "--repro-timeout", "--require-repro", "--no-gdb", "--max-allocation-mb"],
+                             FOLDERS: ["--campaign", "--workspace", "--artifacts-dir", "--settings"]},
+                   "then": "commands/finding_report.py build makes a report of it that you can paste into a ticket."},
+    "fixtures": {"guide": "docs/tasks/qa-rocky8.md", "description": "Make a collection of inputs smaller, or join several. The inputs themselves are only read.",
+                 "calls": [(IN_IMAGE("fixtures --mode deduplicate --input seeds", HERE), "One file for each different content"),
+                           (IN_IMAGE("fixtures --mode merge --input seeds --input crashes", HERE), "Two folders as one"),
+                           (IN_IMAGE("fixtures --mode minimise --input seeds --package fuzz-package", HERE), "Only those that reach something new in the program")],
+                 "parts": {"What to do": ["--mode", "--input"], "For minimise": ["--package", "--target", "--target-arg", "--timeout"],
+                           FOLDERS: ["--workspace", "--artifacts-dir", "--settings"]},
+                 "then": "Give the new folder to fuzz --corpus."},
+}
+
+
 def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]:
     """The parser, and the settings of each command that spt.toml can have too."""
     parser = job_answers.Parser(
         prog="qa_native.py",
-        description="SPT Rocky Linux 8 QA native runtime (libFuzzer, AFL++, triage, replay, fixtures).",
+        description="Fuzz a C or C++ program with AFL++ or libFuzzer, and run again what broke it.",
         allow_abbrev=False,
+        **USE[""],
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    doc = subparsers.add_parser("doctor", help="Inspect installed QA toolchain and supported engines")
-    doc.add_argument("--artifacts-dir", type=Path, default=None)
+    doc = subparsers.add_parser("doctor", help="Say which fuzzers and tools are here, and whether they work", **USE["doctor"])
+    doc.add_argument("--artifacts-dir", type=Path, default=None, help=ARTIFACTS_HELP)
 
-    fuzz = subparsers.add_parser("fuzz", help="Run a bounded offline native fuzzing campaign")
+    fuzz = subparsers.add_parser("fuzz", help="Run a program with odd inputs until it breaks", **USE["fuzz"])
     fuzz.add_argument("--engine", help="Fuzz engine: afl or libfuzzer (default: the one that the program or the package was built for)")
-    fuzz.add_argument("--target", type=Path, default=None, help="Prebuilt executable target path")
+    fuzz.add_argument("--target", type=Path, default=None, help="The program, if it is not packed")
     fuzz.add_argument("--package", type=Path, default=None, metavar="DIR", help=PACKAGE_HELP)
     fuzz.add_argument(
         "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
     )
-    fuzz.add_argument("--build-source", type=Path, default=None, help="C/C++ source file to compile inside /tmp")
-    fuzz.add_argument("--corpus", type=Path, default=None, help="Read-only seed corpus directory")
+    fuzz.add_argument("--build-source", type=Path, default=None, help="One C or C++ file to compile here for libFuzzer, in place of a program")
+    fuzz.add_argument("--corpus", type=Path, default=None, help="Folder with small valid inputs to start with. It is only read")
     fuzz.add_argument(
         "--from-campaign", type=Path, default=None, metavar="STATE_DIR",
         help="State directory of an earlier campaign, of another build. Its inputs that this target survives become seeds",
     )
-    fuzz.add_argument("--allow-default-seed", action="store_true", help="Write a default seed when corpus is empty")
+    fuzz.add_argument("--allow-default-seed", action="store_true", help="Start with an input of SPT's own if there is none")
     fuzz.add_argument("--timeout", type=spt_settings.seconds, default=qa_tools.NO_LIMIT, metavar="TIME",
                       help="End the campaign after this time (default 0: it runs until you stop it)")
     fuzz.add_argument(
@@ -118,42 +178,42 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
     fuzz.add_argument(
         "--engine-env", action="append", default=[], metavar="AFL_NAME=VALUE", help="One more AFL_ variable for AFL++. Repeat it for each",
     )
-    fuzz.add_argument("--max-runs", type=int, default=None, help="Optional maximum executions cap")
-    fuzz.add_argument("--state-dir", type=Path, default=None, help="Writable directory for persistent campaign state")
-    fuzz.add_argument("--resume", action="store_true", help="Resume from existing --state-dir checkpoint")
-    fuzz.add_argument("--heartbeat-file", type=Path, default=None, help="Optional JSONL progress heartbeat file")
+    fuzz.add_argument("--max-runs", type=int, default=None, help="End the campaign after this many runs (default: no such end)")
+    fuzz.add_argument("--state-dir", type=Path, default=None, help="Folder that keeps the campaign, so that it can go on later (default: none, and it cannot)")
+    fuzz.add_argument("--resume", action="store_true", help="Go on with the campaign in --state-dir")
+    fuzz.add_argument("--heartbeat-file", type=Path, default=None, help="Also write the progress as JSON lines into this file (default: only heartbeat.json in the output folder)")
     fuzz.add_argument("--heartbeat-interval", type=spt_settings.exact_seconds, default=5.0, metavar="TIME",
                       help="How often the progress files are written (default 5s)")
-    fuzz.add_argument("--workspace", type=Path, default=None)
-    fuzz.add_argument("--artifacts-dir", type=Path, default=None)
+    fuzz.add_argument("--workspace", type=Path, default=None, help=WORKSPACE_HELP)
+    fuzz.add_argument("--artifacts-dir", type=Path, default=None, help=ARTIFACTS_HELP)
 
-    triage = subparsers.add_parser("triage-log", help="Deterministically classify a saved crash log")
-    triage.add_argument("--log", type=Path, required=True, help="Saved sanitizer or Valgrind crash log")
+    triage = subparsers.add_parser("triage-log", help="Say what a saved crash log shows", **USE["triage-log"])
+    triage.add_argument("--log", type=Path, required=True, help="The log of a sanitizer or of Valgrind")
     program = triage.add_mutually_exclusive_group()
-    program.add_argument("--binary", type=Path, default=None, help="Optional binary for reproduction check")
+    program.add_argument("--binary", type=Path, default=None, help="The program, to run the input again")
     program.add_argument("--package", type=Path, default=None, metavar="DIR", help=PACKAGE_HELP)
     triage.add_argument(
         "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
     )
-    triage.add_argument("--input", dest="crash_input", type=Path, default=None, help="Optional input for reproduction")
+    triage.add_argument("--input", dest="crash_input", type=Path, default=None, help="The input that crashed it")
     triage.add_argument(
         "--campaign", type=Path, default=None, help="Output directory of the fuzz job that found --input, to name it"
     )
     triage.add_argument("--repro-timeout", type=spt_settings.seconds, default=15, metavar="TIME",
                         help="How long the input may take when it runs again (default 15s)")
-    triage.add_argument("--require-repro", action="store_true", help="Fail unless reproduction succeeds")
+    triage.add_argument("--require-repro", action="store_true", help="Fail if the crash does not happen again")
     triage.add_argument("--no-gdb", action="store_true", help="Do not run a reproduced crash again under gdb")
-    triage.add_argument("--workspace", type=Path, default=None)
-    triage.add_argument("--artifacts-dir", type=Path, default=None)
+    triage.add_argument("--workspace", type=Path, default=None, help=WORKSPACE_HELP)
+    triage.add_argument("--artifacts-dir", type=Path, default=None, help=ARTIFACTS_HELP)
 
-    replay = subparsers.add_parser("replay", help="Replay regression cases with 1:1 per-case outcomes")
+    replay = subparsers.add_parser("replay", help="Run saved inputs again, and say what each does", **USE["replay"])
     program = replay.add_mutually_exclusive_group(required=True)
-    program.add_argument("--target", type=Path, default=None, help="Executable target binary")
+    program.add_argument("--target", type=Path, default=None, help="The program, if it is not packed")
     program.add_argument("--package", type=Path, default=None, metavar="DIR", help=PACKAGE_HELP)
     replay.add_argument(
         "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
     )
-    replay.add_argument("--cases", type=Path, required=True, help="Directory of regression input files")
+    replay.add_argument("--cases", type=Path, required=True, help="The folder with the inputs")
     replay.add_argument("--timeout", type=spt_settings.seconds, default=15, metavar="TIME",
                         help="How long each input may take, such as 90s or 5m (default 15s)")
     replay.add_argument("--max-output-mb", type=int, default=qa_tools.DEFAULT_MAX_OUTPUT_MB, metavar="MB",
@@ -177,22 +237,23 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
         "--change", type=Path, default=None, metavar="DIFF",
         help="The change as a diff, such as from git diff. Says whether the changed lines ran with inputs of each bug of the baseline",
     )
-    replay.add_argument("--workspace", type=Path, default=None)
-    replay.add_argument("--artifacts-dir", type=Path, default=None)
+    replay.add_argument("--workspace", type=Path, default=None, help=WORKSPACE_HELP)
+    replay.add_argument("--artifacts-dir", type=Path, default=None, help=ARTIFACTS_HELP)
 
-    fix = subparsers.add_parser("fixtures", help="Manage fixture collections without mutating inputs")
-    fix.add_argument("--mode", choices=["deduplicate", "merge", "minimise"], required=True)
-    fix.add_argument("--input", dest="inputs", type=Path, action="append", required=True)
+    fix = subparsers.add_parser("fixtures", help="Make a collection of inputs smaller, or join several", **USE["fixtures"])
+    fix.add_argument("--mode", choices=["deduplicate", "merge", "minimise"], required=True,
+                     help="deduplicate: one file for each content. merge: several folders as one. minimise: only inputs that reach something new")
+    fix.add_argument("--input", dest="inputs", type=Path, action="append", required=True, help="A folder of inputs. Repeat it for more")
     program = fix.add_mutually_exclusive_group()
-    program.add_argument("--target", type=Path, default=None, help="Executable target (required for minimise)")
+    program.add_argument("--target", type=Path, default=None, help="The program, if it is not packed. minimise needs one of the two")
     program.add_argument("--package", type=Path, default=None, metavar="DIR", help=PACKAGE_HELP)
     fix.add_argument(
         "--target-arg", dest="target_args", action="append", default=[], metavar="ARG", help=TARGET_ARG_HELP,
     )
     fix.add_argument("--timeout", type=spt_settings.seconds, default=qa_tools.NO_LIMIT, metavar="TIME",
                      help="End minimise after this time (default 0: it runs to its end)")
-    fix.add_argument("--workspace", type=Path, default=None)
-    fix.add_argument("--artifacts-dir", type=Path, default=None)
+    fix.add_argument("--workspace", type=Path, default=None, help=WORKSPACE_HELP)
+    fix.add_argument("--artifacts-dir", type=Path, default=None, help=ARTIFACTS_HELP)
 
     for command in (fuzz, triage, replay):
         command.add_argument(
