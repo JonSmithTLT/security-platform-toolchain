@@ -339,6 +339,8 @@ def _fill(args, output: Path, watch, only: set | None = None) -> dict:
                        "The export stays as it is until they are done.")
     folder.mkdir(mode=0o700, exist_ok=True)
     runs = _runs(folder, data)
+    # An earlier version noted no facts, and a run that was stopped may have read them.
+    watch.facts = watch.facts or next((told for told in (ve._read_json(run / ve.FACTS) for run in runs) if isinstance(told, dict)), None)
     done = {key for key, new in _new_records(runs, set(items)).items()
             if new.good == WHOLE or new.good and not new.failed or new.failed == "timed_out" and new.limit >= args.function_seconds}
     todo = [key for key in items if key not in done]

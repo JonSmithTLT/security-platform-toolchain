@@ -768,6 +768,10 @@ def _count(value) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
+# In the folder of a run that fills gaps: what the program says about itself.
+FACTS = "facts.json"
+
+
 class Watch:
     """Knows how far this run is, and tells it: in heartbeat.json for programs, and in lines for a person."""
 
@@ -872,6 +876,10 @@ class Watch:
             self.facts = facts.read(told) if told.stat().st_size else None
         with suppress(OSError):
             told.unlink()
+        if self.facts is not None and self.output is not None and self.counts != self.output:
+            # A fill. The next one doesn't start Ghidra again if this one is stopped with all records made.
+            with suppress(OSError):
+                (self.counts / FACTS).write_bytes(canonical(self.facts) + b"\n")
         if SCREEN is not None:
             SCREEN.facts(self.facts)
 

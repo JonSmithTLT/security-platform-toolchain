@@ -2772,7 +2772,7 @@ def test_a_stopped_refill_leaves_the_export_whole_and_goes_on(env):
     assert records(root)[1] == records(env.tmp / "clean")[1] and not (root / "gaps").exists()
 
 
-@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize("stopped", [None, "_make_parts", "_put_in_place"])
 def test_filling_an_export_of_an_earlier_version_adds_the_facts_and_keeps_who_made_it(env, monkeypatch, stopped):
     """That version noted neither. The fill reads the file that Ghidra keeps, and a stop after it must not lose what it said."""
     env.script.debug_info_used = False
@@ -2787,7 +2787,7 @@ def test_filling_an_export_of_an_earlier_version_adds_the_facts_and_keeps_who_ma
     env.script.original = b"\x7fELF"
     if stopped:
         with monkeypatch.context() as patch, pytest.raises(ve.ExportError):
-            patch.setattr(ve, "_finish", lambda *_, **__: (_ for _ in ()).throw(ve.ExportError("STOPPED", "")))
+            patch.setattr(gaps, stopped, lambda *_, **__: (_ for _ in ()).throw(ve.ExportError("STOPPED", "")))
             refill(env)
         env.script.original = None
     refill(env)
