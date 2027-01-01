@@ -46,6 +46,8 @@ jobs:
           # Except by hand, the checked commit is a merge, and its first parent is the branch before it.
           BEFORE: ${{ github.event_name == 'workflow_dispatch' && 'origin/main' || 'HEAD^1' }}
         run: python3 .github/ci/check_component_versions.py "$BEFORE" origin/main
+      - name: Check that each fact has one place
+        run: python3 .github/ci/check_places.py
 
   hidden-text:
     name: Hidden text

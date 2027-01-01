@@ -1,5 +1,6 @@
 [
  {"id": "find-fix", "since": "2.0"},
  {"id": "how-bad", "since": "2.0", "right": {"ABR": 2, "DFR": 3, "DIV": 1, "HOF": 2, "NUL": 3, "SBO": 2, "UAF": 3}},
- {"id": "store", "since": "2.0"}
+ {"id": "store", "since": "2.0"},
+ {"id": "ticket", "since": "2.0"}
 ]

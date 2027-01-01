@@ -2,7 +2,7 @@
 
 **Bottom line:** `regress.py` gives a version of SPT the same inputs and questions as every version before it, and stores
 what it answers. A second command compares any two stored results and names each fact that is lost, new or different.
-A full run needs the images of the version and about 30 minutes on four cores.
+A full run needs the images of the version and about 32 minutes on four cores.
 
 It needs Python 3.12, Docker, and the [inputs](#the-inputs), which are not in this repository. Run everything as a
 normal user who may use Docker, in the folder of this repository.
@@ -16,7 +16,7 @@ python3.12 tests/regression/regress.py --results RESULTS run 2.0.0-rc.1 \
 ```
 
 - `2.0.0-rc.1` after `run` is the name of the result, and `--tag` the tag of the images. All nine must be loaded.
-- `CHECKOUT` is a checkout of that version, because `spt run`, `spt find-fix`, the bug reports and protocol fuzzing are programs outside the images.
+- `CHECKOUT` is a checkout of that version, because `spt run`, `spt find-fix`, `spt browser-tests`, the bug reports and protocol fuzzing are programs outside the images.
   `spt run` takes the images by the tag `latest`, which loading a pack gives them too. The part `runs` stops if that is another image.
 - `--private FOLDER` adds inputs that must not be published. Without it, `fuzz-private` is left out. Then compare
   only with results that were made without it too.
@@ -94,8 +94,10 @@ such lines. An entry with `varies`, a regular expression, then leaves them out f
 | `reads` | How much one search reads from a small store and from one 8 times larger, and how many files one source search looks at | limits |
 | `web` | A React app is built without a network and opened in both browsers | its own tests |
 | `web-evidence` | The same for the [evidence pages](../../examples/evidence-app/) as they were in 2.1: a graph, C code, two versions of it, and a note | its own tests |
+| `web-one-command` | `spt browser-tests` for a small page: as it is, with a wrong test, and with an older package than its lockfile names | the page and its tests |
 | `ghidra-export`, `ghidra-export-large` | Exports of Mosquitto, with and without names, and of Redis, and questions in SQL to the file of an export | the program's symbols, debug data and instructions |
 | `ghidra-live` | The tools of the Ghidra server | the source and the symbols |
+| `ghidra-kinds` | Exports of six small programs in C and C++, with and without debug info, and stripped: what the file is, what each step says, and the C of a function of 165,000 bytes | the build, `readelf`, the source, and for the steps [the guide](../../docs/tasks/ghidra-verbose-export.md#heartbeat) |
 
 Fuzzing finds things by luck, so what a campaign finds is not compared. Its crashes are a fixed set. The two short
 campaigns start one byte away from each planted bug, so every run finds them.
@@ -162,6 +164,7 @@ nothing about SPT.
 
 | Folder | What is in it |
 |---|---|
+| `kinds/` | Six small programs in C and C++, and their source |
 | `programs/`, `keys/` | Mosquitto and Redis as programs, and what is right about them |
 | `projects/`, `documents/` | Their source as Git repositories, and two short documents |
 | `exports/`, `jobs/` | Exports and a protocol job that 1.0.0-rc.1 made. A newer version has to read them |
@@ -182,6 +185,7 @@ If the folder is ever lost, make a new one from the public sources below. Its ch
 - `keys/` come from `nm`, `objdump` and the debug data of those programs, never from Ghidra.
 - `exports/` and `jobs/` come from a run on 1.0.0-rc.1 with `--keep FOLDER`, which saves the Ghidra exports and the protocol job
   under other names. Use a new folder for each version.
+- `kinds/` and `questions/kinds.json`, which has what is right about them, come from [`questions/kinds.sh`](questions/kinds.sh).
 - `documents/`, `examples/planted/`, `protocol/mosquitto/` and `crash_campaign.py` in `protocol/stateful/` were written for this test and
   have no other source, so keep a copy.
 - `examples/evidence-app/` is the folder of that name in 2.1. It gets the packages of the image that is tested.
