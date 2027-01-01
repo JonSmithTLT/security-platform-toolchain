@@ -219,8 +219,8 @@ def of_replay(run):
 def of_web(run):
     """The unit tests, and the browser tests by their outcome. A test that failed first and then passed is flaky."""
     if run.data["options"].get("live"):
-        address = None if run.data["ended"] else jobs.address_of(run)
-        return ({"address": address, "stop": f"spt run stop {run.name} --project {shlex.quote(run.data['project'])}"}, f"live at {address}") if address else ({}, "the live page is closed" if run.data["ended"] else "")
+        address = jobs.address_of(run) if jobs.is_live(run, run.data["project"]) else None
+        return ({"address": address, "stop": f"spt run stop {run.name} --project {shlex.quote(run.data['project'])}"}, f"live at {address}") if address else ({}, "the live page is closed")
     counts, said = {}, []
     with contextlib.suppress(FileNotFoundError):
         units = ElementTree.fromstring(jobs.text_of(run.output / "tests.xml"))

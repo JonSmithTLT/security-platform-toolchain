@@ -3,6 +3,7 @@
 What a page says comes from commands/finding_report.py. Here is only what `spt run` knows beyond that job: the program, its source and its files.
 """
 
+import contextlib
 import hashlib
 import io
 import json
@@ -37,19 +38,23 @@ def own(root, path):
         return stream.read()
 
 
+def rows_of(path, name):
+    rows = jobs.loaded(path).get(name)
+    return [one for one in rows if isinstance(one, dict)] if isinstance(rows, list) else []
+
+
 def bugs(first):
     """Each different bug of a campaign, as (finding, the input, its run). The input is the first one that showed it."""
     found = {}
     for part in jobs.parts(first):
         job = part.output / "results/fuzzing"
-        crashes = [one for one in jobs.loaded(job / "normalized/crashes.json").get("crashes", ()) if isinstance(one, dict)]
-        for finding in jobs.loaded(job / "tool-result.json").get("findings", ()):
-            if not isinstance(finding, dict):
-                continue
-            key = next(iter((finding.get("partial_fingerprints") or {}).values()), None)
-            fits = [one for one in crashes if one.get("sha256") == finding.get("raw_source")] or [one for one in crashes if key and (one.get("crash_key") or {}).get("value") == key]
-            if fits and str(fits[0].get("path")).startswith(f"{INSIDE}/"):
-                found.setdefault(key or finding["id"], (finding, part.output / Path(fits[0]["path"]).relative_to(INSIDE), fits[0].get("kind"), part))
+        crashes, rows = rows_of(job / "normalized/crashes.json", "crashes"), rows_of(job / "tool-result.json", "findings")
+        for finding in rows:
+            with contextlib.suppress(KeyError, TypeError, AttributeError, ValueError):   # A container wrote it, and it can be damaged.
+                key = next(iter((finding.get("partial_fingerprints") or {}).values()), None)
+                fits = [one for one in crashes if one.get("sha256") == finding.get("raw_source")] or [one for one in crashes if key and (one.get("crash_key") or {}).get("value") == key]
+                if fits and fits[0]["path"].startswith(f"{INSIDE}/"):
+                    found.setdefault(str(key or finding["id"]), (finding, part.output / Path(fits[0]["path"]).relative_to(INSIDE), fits[0].get("kind"), part))
     return list(found.values())
 
 
@@ -116,8 +121,8 @@ def write(first, bug):
             finding_report.for_the_reader(finding, "log.txt" if log else None, True), where="product", stack_frames=facts.get("frames"), access_bytes=facts.get("access_bytes"),
             inputs=[{**finding_report.input_facts(str(work / name)), "file": f"input/{name}"}],
             logs=[{"tool": (finding.get("raw") or {}).get("tool") or "log", "file": "log.txt", "attached": True}] if log else None,
-            # A program can name any file in its log, such as one with passwords that Git ignores. So only what is in Git is shown.
-            source_files=jobs.in_git(Path(project)), source_root=project if records.changed_since(first) == [] else None,
+            # A program can name any file in its log, such as one with passwords that Git ignores. So only what is in Git is shown, and no file with an edit that is in no commit.
+            source_files=jobs.in_git(Path(project)) - {os.path.relpath(root / row["path"], project) for row in first.data["source"]["edits"]}, source_root=project if records.changed_since(first) == [] and first.data["source"]["edits_total"] <= len(first.data["source"]["edits"]) else None,
             program={"name": Path(about["target"]).name, "version": version(first), "repository": origin.of(root) if root.is_dir() else None},
             replay={"spt_command": spt, "plain_command": plain,
                     "program": f"the folder program in {FILES}, which belongs to this report. It is for Linux on {platform.machine()}{f' with glibc {glibc} or newer' if glibc else ''}. "

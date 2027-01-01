@@ -747,6 +747,7 @@ def test_a_live_page_goes_on_for_a_program_until_it_is_stopped(place, monkeypatc
     assert place.ask("list")["data"]["runs"][0]["state"] == "running"
     # A second one shows the same page, and the project can be built and tested meanwhile.
     assert place.ask("web", "--live")["data"]["name"] == "web 1" and len(place.calls()) == 2
+    assert run_jobs.is_live(run_record.read(place.spt / "results/app/web-1"), place.app)
     place.ask("build", "--", "true")
     done = place.ask("stop")["data"]
     assert (done["name"], done["state"], done["result"]["counts"]) == ("web 1", "finished", {})
@@ -871,7 +872,7 @@ def test_a_finding_can_not_name_a_folder_and_a_bad_one_keeps_no_other_out(place,
     (victim / "mine").write_text("x")
     (Path(data["folder"]) / "tickets").mkdir()
     bad = {**good, "partial_fingerprints": {}, "id": f"./{'../' * 12}{str(victim).lstrip('/')}"}
-    (job / "tool-result.json").write_text(json.dumps({"findings": ["text", bad, {**good, "partial_fingerprints": {"a": "b"}, "evidence": {"file": "raw/none.log"}}, good]}))
+    (job / "tool-result.json").write_text(json.dumps({"findings": ["text", {**good, "partial_fingerprints": "x"}, {**good, "partial_fingerprints": {"a": ["x"]}, "raw_source": []}, bad, {**good, "partial_fingerprints": {"a": "b"}, "evidence": {"file": "raw/none.log"}}, good]}))
     answer = place.ask("ticket")
     assert (victim / "mine").is_file() and len(answer["data"]["tickets"]) == 2 and [gap["code"] for gap in answer["gaps"]] == ["NOT_WRITTEN"]
     assert all(Path(one["page"]).parent.parent == Path(data["folder"]) / "tickets" for one in answer["data"]["tickets"])
@@ -881,9 +882,11 @@ def test_a_source_that_changed_is_not_shown_as_that_of_the_crash(place, campaign
     (place.app / "reader.c").write_text(READER)
     checkout(place.app)
     data = campaigns("fuzz")
-    crashed(place, data)
-    (place.app / "reader.c").write_text("/* new */\n" + READER)
+    job = crashed(place, data)
+    (place.app / "reader.c").write_text("/* new */\n" + READER)   # An edit in no commit.
     page = Path(place.ask("ticket")["data"]["tickets"][0]["page"]).read_text()
+    (job / "tool-result.json").write_text('{"findings": 7}')
+    assert place.ask("ticket", code=2)["error"]["code"] == "NO_BUGS"
     assert "return a[1]" not in page and "reader.c:2" in page
 
 

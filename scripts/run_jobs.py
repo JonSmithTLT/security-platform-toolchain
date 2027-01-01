@@ -1001,9 +1001,9 @@ PAGE = """const net = require("net"), [log, port, ...line] = process.argv.slice(
 const out = require("fs").openSync(log, "w");
 require("child_process").spawn(line[0], line.slice(1), {stdio: ["ignore", out, out]}).on("error", () => process.exit(127)).on("exit", code => process.exit(code ?? 1));
 net.createServer(one => { const other = net.connect(port, "127.0.0.1"); one.pipe(other).pipe(one); one.on("error", () => other.destroy()); other.on("error", () => one.destroy()); }).listen("/door/page");"""
-DOOR = """const net = require("net");
+DOOR = """const net = require("net"); let lost = 0;
 net.createServer(one => { const other = net.connect("/door/page"); one.pipe(other).pipe(one); one.on("error", () => other.destroy()); other.on("error", () => one.destroy()); }).listen(+process.argv[1]);
-setInterval(() => net.connect("/door/page").on("connect", function () { this.destroy(); }).on("error", () => process.exit(0)), 2000);"""
+setInterval(() => net.connect("/door/page").on("connect", function () { lost = 0; this.destroy(); }).on("error", () => { if (++lost > 2) process.exit(0); }), 2000);"""
 VITE = ("vite.config.js", "vite.config.mjs", "vite.config.ts", "vite.config.mts", "vite.config.cjs", "vite.config.cts")
 
 
@@ -1060,7 +1060,10 @@ def live(job):
     if not any((project / name).is_file() for name in ("index.html", *VITE)):
         raise Problem("NO_PAGE", f"{project} has no index.html and no settings for Vite, so there is no page to show.")
     there = next((run for run in reversed(records.every(project)) if is_live(run, project) and address_of(run)), None)
-    if there:
+    if there and not answers_now(address_of(there)):
+        job.say(f"{there.name.capitalize()} does not answer any more, so it is ended")
+        stop(there, lambda _: None)
+    elif there:
         job.run = there
         job.say(f"{there.name.capitalize()} shows it already. Nothing new was started")
         return 0
@@ -1135,7 +1138,8 @@ def shown(job, log, there):
         if alive is not None and job.run.id not in alive:
             told(job, log, 0)
             try:
-                why = records.end_of(log, 2000).strip().splitlines()[-1:]
+                lines = re.sub(r"\x1b\[[\d;]*m", "", records.end_of(log, 20000)).strip().splitlines()
+                why = [one for one in lines if re.search(r"error\b", one, re.IGNORECASE)][:1] or lines[-1:]
             except OSError:
                 why = []
             raise Problem("NO_LIVE_PAGE", f"The live page did not start{': ' + why[0].strip() if why else ''}. {log} has all that it said.")
