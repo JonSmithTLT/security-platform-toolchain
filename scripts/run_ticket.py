@@ -3,6 +3,7 @@
 What a page says comes from commands/finding_report.py. Here is only what `spt run` knows beyond that job: the program, its source and its files.
 """
 
+import hashlib
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import re
 import shlex
 import shutil
 import tarfile
+import tempfile
 from pathlib import Path
 
 import run_jobs as jobs
@@ -42,6 +44,8 @@ def bugs(first):
         job = part.output / "results/fuzzing"
         crashes = [one for one in jobs.loaded(job / "normalized/crashes.json").get("crashes", ()) if isinstance(one, dict)]
         for finding in jobs.loaded(job / "tool-result.json").get("findings", ()):
+            if not isinstance(finding, dict):
+                continue
             key = next(iter((finding.get("partial_fingerprints") or {}).values()), None)
             fits = [one for one in crashes if one.get("sha256") == finding.get("raw_source")] or [one for one in crashes if key and (one.get("crash_key") or {}).get("value") == key]
             if fits and str(fits[0].get("path")).startswith(f"{INSIDE}/"):
@@ -82,11 +86,13 @@ def packed(path, files):
 def write(first, bug):
     """One ticket. The same one is not written twice, and one that a person changed stays."""
     finding, case, kind, part = bug
-    project, work = first.data["project"], first.folder / "tickets" / f".{finding['id']}"
+    project, tickets = first.data["project"], first.folder / "tickets"
+    # A container wrote the finding, so nothing in it may become a path.
+    label = "bug-" + hashlib.sha256(json.dumps([finding.get("partial_fingerprints"), finding.get("id")]).encode()).hexdigest()[:12]
     package = jobs.package_of(first)
     about = jobs.loaded(package / "fuzz-package.json")
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
+    tickets.mkdir(exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=".", dir=tickets))
     try:
         name = KINDS.get(kind, "crash")
         (work / name).write_bytes(data := own(part.output, case))
@@ -94,7 +100,7 @@ def write(first, bug):
         log = None
         if (finding.get("evidence") or {}).get("file"):
             log = work / "log.txt"
-            log.write_bytes(own(part.output, part.output / "results/fuzzing" / finding["evidence"]["file"]))
+            log.write_bytes(own(part.output, part.output / "results/fuzzing" / finding["evidence"]["file"]).replace(os.fsencode(f"{project}/"), b""))
             files["log.txt"] = log.read_bytes(), False
         for row in about["files"]:
             files[f"program/{row['path']}"] = own(package, package / row["path"]), True
@@ -103,29 +109,30 @@ def write(first, bug):
         facts = finding_report.log_facts(str(log), finding) if log else {}
         # The folder of the project means nothing on another machine.
         finding = json.loads(json.dumps(finding).replace(json.dumps(f"{project}/")[1:-1], ""))
-        frames = [line.replace(f"{project}/", "") for line in facts.get("frames") or ()]
         spt, plain, image = commands(first, about["target"])
         glibc = (about.get("built_on") or {}).get("glibc")
         root = Path(first.data["source"]["repository"] or project)
         said = finding_report.build_record(
-            finding_report.for_the_reader(finding, "log.txt" if log else None, True), where="product", stack_frames=frames, access_bytes=facts.get("access_bytes"),
+            finding_report.for_the_reader(finding, "log.txt" if log else None, True), where="product", stack_frames=facts.get("frames"), access_bytes=facts.get("access_bytes"),
             inputs=[{**finding_report.input_facts(str(work / name)), "file": f"input/{name}"}],
             logs=[{"tool": (finding.get("raw") or {}).get("tool") or "log", "file": "log.txt", "attached": True}] if log else None,
-            source_root=project if records.changed_since(first) == [] else None,
+            # A program can name any file in its log, such as one with passwords that Git ignores. So only what is in Git is shown.
+            source_files=jobs.in_git(Path(project)), source_root=project if records.changed_since(first) == [] else None,
             program={"name": Path(about["target"]).name, "version": version(first), "repository": origin.of(root) if root.is_dir() else None},
             replay={"spt_command": spt, "plain_command": plain,
-                    "program": f"the folder `program` in {FILES}, which belongs to this report. It is for Linux on {platform.machine()}{f' with glibc {glibc} or newer' if glibc else ''}. "
+                    "program": f"the folder program in {FILES}, which belongs to this report. It is for Linux on {platform.machine()}{f' with glibc {glibc} or newer' if glibc else ''}. "
                                f"Unpack {FILES} in an empty folder, and run the command there. The image belongs to SPT {image['version'] or ''}".rstrip() + ". Who doesn't have it can take the command without SPT"})
         (work / PAGE).write_text(finding_report.render(said), encoding="utf-8")
         (work / name).unlink()
         if log:
             log.unlink()
         for number in range(1, 1000):
-            place = work.with_name(work.name[1:] + (f"-{number}" if number > 1 else ""))
+            place = tickets / (label + (f"-{number}" if number > 1 else ""))
             if (place / PAGE).is_file() and (place / FILES).is_file() and (place / PAGE).read_bytes() == (work / PAGE).read_bytes():
                 break
             if not os.path.lexists(place):
                 packed(work / FILES, files)
+                work.chmod(0o755)
                 work.rename(place)
                 break
     finally:

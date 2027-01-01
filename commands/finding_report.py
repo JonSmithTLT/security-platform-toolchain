@@ -93,6 +93,7 @@ def build_record(
     source: str | None = None,
     source_root: str | None = None,
     source_context: int = 3,
+    source_files: set[str] | None = None,
     reachability: dict[str, Any] | None = None,
     versions: dict[str, Any] | None = None,
     own_fix: dict[str, Any] | None = None,
@@ -122,7 +123,7 @@ def build_record(
     # A huge allocation's size is chosen at the request site or by one of its callers; the stack cannot say
     # which, so offer the callers rather than name one as the fix.
     size_choosers = _size_choosers(finding, stack_frames) if kind == "huge-allocation" else []
-    snippet = source if source is not None else _read_source(source_root, location, source_context)
+    snippet = source if source is not None else _read_source(source_root, location, source_context, source_files)
     record = {
         "schema": SCHEMA,
         "key": finding.get("id", "finding-unknown"),
@@ -180,7 +181,7 @@ def build_record(
     if record["what"]["callers"] and not record["what"]["callers"][0].get("source"):
         # The mistake is often in the first caller.
         caller = record["what"]["callers"][0]
-        record["what"]["callers"][0] = {**caller, "source": _read_source(source_root, caller, source_context)}
+        record["what"]["callers"][0] = {**caller, "source": _read_source(source_root, caller, source_context, source_files)}
     if program is not None:
         record["program"] = program
     if own_fix is not None:
@@ -646,8 +647,8 @@ _SOURCE_FILES = {".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx
                  ".rs", ".go", ".py", ".java", ".f", ".f90"}
 
 
-def _read_source(root: str | None, location: dict[str, Any] | None, context: int) -> str | None:
-    """A few lines around the crash site, numbered, with the line itself marked. None if root or file is missing."""
+def _read_source(root: str | None, location: dict[str, Any] | None, context: int, allowed: set[str] | None = None) -> str | None:
+    """A few lines around the crash site, numbered, with the line itself marked. None if root or file is missing, or if it is not one of `allowed`."""
     if not root or not location or not location.get("file"):
         return None
     line = location.get("line", location.get("line_start"))
@@ -659,6 +660,8 @@ def _read_source(root: str | None, location: dict[str, Any] | None, context: int
     path = next((Path(root) / c for c in candidates if c and (Path(root) / c).is_file()), None)
     # A program writes its own log, and the report goes to other people. So no name in it may bring in another file than source code of this tree.
     if path is None or path.suffix.lower() not in _SOURCE_FILES or not path.resolve().is_relative_to(Path(root).resolve()):
+        return None
+    if allowed is not None and str(path.resolve().relative_to(Path(root).resolve())) not in allowed:
         return None
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()

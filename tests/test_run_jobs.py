@@ -737,23 +737,29 @@ def test_a_live_page_goes_on_for_a_program_until_it_is_stopped(place, monkeypatc
     (place.app / "index.html").write_text("")
     asked = []
     monkeypatch.setattr(run_jobs, "answers_now", lambda address: asked.append(address) or True)
-    place.acts(**{"live.log": f"printf '\\033[32m  Local:   http://localhost:5173/app/\\n' > {place.spt}/results/app/web-1/output/live.log"})
+    place.acts(**{"--strictPort": f"printf '\\033[32m  Local:   http://localhost:5173/app/\\n' > {place.spt}/results/app/web-1/output/live.log"})
     about = place.ask("web", "--live")["data"]
     monkeypatch.setattr(run_record, "process", lambda pid=None: {"pid": 2, "started": 1} if pid is None else None)   # The command is gone.
     port = re.search(r"127\.0\.0\.1:(\d+):5173", " ".join(place.calls()[-1]))[1]
     assert about["state"] == "running" and about["result"]["counts"] == {"address": f"http://127.0.0.1:{port}/app/", "stop": f"spt run stop web 1 --project {place.app}"} and asked[0].endswith("/app/")
-    assert "none" not in place.calls()[-1] and place.ask("list")["data"]["runs"][0]["state"] == "running"
+    page, door = place.calls()
+    assert page[page.index("--network") + 1] == "none" and "-p" not in page and str(place.app) not in " ".join(door), "the project's code has a network"
+    assert place.ask("list")["data"]["runs"][0]["state"] == "running"
     # A second one shows the same page, and the project can be built and tested meanwhile.
-    assert place.ask("web", "--live")["data"]["name"] == "web 1" and len(place.calls()) == 1
+    assert place.ask("web", "--live")["data"]["name"] == "web 1" and len(place.calls()) == 2
     place.ask("build", "--", "true")
     done = place.ask("stop")["data"]
     assert (done["name"], done["state"], done["result"]["counts"]) == ("web 1", "finished", {})
     assert place.ask("stop", "web", "1")["data"]["state"] == "finished" and place.ask("stop", code=2)["error"]["code"] == "NOTHING_RUNS"
+    # Its record says that it ended, and Docker has a container of it all the same.
+    for words in ((), ("web", "1")):
+        (place.folder / "boxes").write_text(about["record"]["id"])
+        assert place.ask("stop", *words)["data"]["name"] == "web 1" and not (place.folder / "boxes").exists()
 
 
 def test_a_live_page_that_does_not_start_says_why(place):
     (place.app / "index.html").write_text("")
-    place.acts(**{"live.log": f"echo 'Error: no such plugin' > {place.spt}/results/app/web-1/output/live.log; rm {place.folder}/boxes"})
+    place.acts(**{"--strictPort": f"echo 'Error: no such plugin' > {place.spt}/results/app/web-1/output/live.log; rm {place.folder}/boxes"})
     answer = place.ask("web", "--live", code=2)
     assert answer["error"]["code"] == "NO_LIVE_PAGE" and "no such plugin" in answer["error"]["message"] and answer["data"]["state"] == "failed"
     (place.app / "index.html").unlink()
@@ -795,6 +801,7 @@ def crashed(place, data, source="reader.c", number="aaaa"):
         (folder / "package" / name).parent.mkdir(exist_ok=True)
         (folder / "package" / name).write_text(name)
     (folder / "package/fuzz-package.json").write_text(json.dumps({"target": "bin/app", "built_on": {"glibc": "2.28"}, "files": [{"path": "bin/app"}, {"path": "lib/libx.so"}]}))
+    return job
 
 
 READER = "int level(int *a) {\n    return a[1] = 7;\n}\n\nint parse(int *a) {\n    return level(a);\n}\n\nint main(void) { return parse(0); }\n"
@@ -802,6 +809,7 @@ READER = "int level(int *a) {\n    return a[1] = 7;\n}\n\nint parse(int *a) {\n 
 
 def test_a_ticket_has_all_that_somebody_without_spt_needs(place, campaigns):
     (place.app / "reader.c").write_text(READER)
+    checkout(place.app)
     data = campaigns("fuzz")
     subprocess.run(["git", "-C", str(place.app), "remote", "add", "origin", "https://me:Lindenblatt9@git.example.test/team/app.git"], check=True)
     crashed(place, data)
@@ -816,6 +824,7 @@ def test_a_ticket_has_all_that_somebody_without_spt_needs(place, campaigns):
     assert str(place.folder) not in page and "Lindenblatt9" not in page and "evidence/" not in page and "raw/" not in page
     with tarfile.open(one["files"]) as archive:
         assert sorted(archive.getnames()) == ["input/crash", "log.txt", "program/bin/app", "program/fuzz-package.json", "program/lib/libx.so"]
+        assert str(place.app).encode() not in archive.extractfile("log.txt").read()
         assert archive.extractfile("input/crash").read() == b"aaaa" and archive.getmember("program/bin/app").mode == 0o755
     # Again it is the same one, and what a person wrote into it stays.
     assert place.ask("ticket", "fuzz", "1")["data"]["tickets"] == [one]
@@ -830,7 +839,9 @@ def test_a_ticket_brings_no_file_that_only_the_program_named(place, campaigns):
     (place.app / ".env").write_text("x\nkey=Lindenblatt9\n")
     (place.folder / "secret.c").write_text("x\nLindenblatt9\n")
     data = campaigns("fuzz")
-    for source in (".env", "../secret.c", "link.c"):
+    (place.app / ".gitignore").write_text("settings_local.py\n")
+    (place.app / "settings_local.py").write_text("x\nkey='Lindenblatt9'\n")
+    for source in (".env", "../secret.c", "settings_local.py", "link.c"):
         if source == "link.c":
             (place.app / "link.c").symlink_to(place.folder / "secret.c")
             data = campaigns("fuzz", "--new")
@@ -840,18 +851,35 @@ def test_a_ticket_brings_no_file_that_only_the_program_named(place, campaigns):
     package = Path(data["folder"]) / "package"
     (package / "bin/app").unlink()
     (package / "bin/app").symlink_to(place.folder / "secret.c")
-    place.ask("ticket", *data["name"].split(), code=2)
+    assert place.ask("ticket", *data["name"].split(), code=2)["error"]["code"] == "NOT_WRITTEN"
     (package / "bin/app").unlink()
     (package / "bin").rmdir()
     (place.folder / "app-bin").mkdir()
     (place.folder / "app-bin/app").write_text("Lindenblatt9")
     (package / "bin").symlink_to(place.folder / "app-bin")
-    assert place.ask("ticket", *data["name"].split(), code=2)["error"]["code"] == "NO_FILES"
+    assert place.ask("ticket", *data["name"].split(), code=2)["error"]["code"] == "NOT_WRITTEN"
     assert not [path for path in (Path(data["folder"]) / "tickets").iterdir() if path.name.startswith(".")]
+
+
+def test_a_finding_can_not_name_a_folder_and_a_bad_one_keeps_no_other_out(place, campaigns):
+    (place.app / "reader.c").write_text(READER)
+    data = campaigns("fuzz")
+    job = crashed(place, data)
+    good = json.loads((job / "tool-result.json").read_text())["findings"][0]
+    victim = place.folder / "victim"
+    victim.mkdir()
+    (victim / "mine").write_text("x")
+    (Path(data["folder"]) / "tickets").mkdir()
+    bad = {**good, "partial_fingerprints": {}, "id": f"./{'../' * 12}{str(victim).lstrip('/')}"}
+    (job / "tool-result.json").write_text(json.dumps({"findings": ["text", bad, {**good, "partial_fingerprints": {"a": "b"}, "evidence": {"file": "raw/none.log"}}, good]}))
+    answer = place.ask("ticket")
+    assert (victim / "mine").is_file() and len(answer["data"]["tickets"]) == 2 and [gap["code"] for gap in answer["gaps"]] == ["NOT_WRITTEN"]
+    assert all(Path(one["page"]).parent.parent == Path(data["folder"]) / "tickets" for one in answer["data"]["tickets"])
 
 
 def test_a_source_that_changed_is_not_shown_as_that_of_the_crash(place, campaigns):
     (place.app / "reader.c").write_text(READER)
+    checkout(place.app)
     data = campaigns("fuzz")
     crashed(place, data)
     (place.app / "reader.c").write_text("/* new */\n" + READER)
@@ -869,6 +897,6 @@ def test_a_campaign_without_a_bug_gets_no_ticket(place, campaigns):
 
 @pytest.mark.parametrize(("address", "told"), [
     ("https://me:word@git.example.test/a/b.git?token=x#y", "https://git.example.test/a/b.git"), ("ssh://git@git.example.test:22/a.git", "ssh://git.example.test:22/a.git"),
-    ("git@git.example.test:a/b.git", "git@git.example.test:a/b.git"), ("/home/me/b.git", None), ("file:///srv/b.git", None), ("me:word@host:a/b", None), ("https://x y/", None), ("ext::sh -c x", None)])
+    ("git@git.example.test:a/b.git", "git@git.example.test:a/b.git"), ("/home/me/b.git", None), ("file:///srv/b.git", None), ("me:word@host:a/b", None), ("ghp_abc@host:a/b.git", None), ("C:/Users/me/b", None), ("https://x y/", None), ("ext::sh -c x", None)])
 def test_the_address_of_a_repository_has_no_password(address, told):
     assert run.tickets.origin.shown(address) == told

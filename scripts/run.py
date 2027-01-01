@@ -450,7 +450,7 @@ def stop(args):
         run = records.find(args.words, project)
     else:
         alive = records.living()
-        now = [one for one in records.every(project) if not one.problem and records.state(one, alive) == "running"]
+        now = [one for one in records.every(project) if not one.problem and (records.state(one, alive) == "running" or one.id in (alive or ()))]
         if not now:
             raise Problem("NOTHING_RUNS", f"Nothing of {project} runs now.")
         names = [one.name for one in now]
@@ -493,7 +493,18 @@ def ticket(args):
             found = found if chosen == "All of them" else [found[names.index(chosen)]]
     if len(found) > tickets.MOST:
         gaps.append(answer.gap("NOT_ALL", f"{run.name.capitalize()} has {len(found)} different bugs. These are the first {tickets.MOST}"))
-    made = [tickets.write(run, one) for one in found[:tickets.MOST]]
+    made, first = [], None
+    for number, one in enumerate(found[:tickets.MOST], 1):
+        try:
+            made.append(tickets.write(run, one))
+        except (Problem, OSError, ValueError, KeyError, TypeError, AttributeError) as problem:   # Its files come from a container, and can be damaged.
+            if getattr(problem, "errno", None) in (errno.ENOSPC, errno.EDQUOT):
+                raise
+            text = f"Bug {number} of {run.name} has no ticket, because its files can't be read: {problem}"
+            first = first or Problem("NOT_WRITTEN", text)
+            gaps.append(answer.gap("NOT_WRITTEN", text))
+    if first and not made:
+        raise first
     if args.json:
         print(json.dumps(answer.found(TICKETS, {"run": run.name, "tickets": made}, gaps=gaps)))
         return 0
@@ -501,7 +512,7 @@ def ticket(args):
         print(visible(f"\n  {ui.sign('good')} {one['title']}\n    {'Paste':<8} {one['page']}\n    {'Attach':<8} {one['files']}"))
     for gap in gaps:
         ui.note("warn", gap["message"])
-    print("\n  Who gets the ticket needs no SPT to see the crash. The files hold your program, so look at who can read the ticket.")
+    print("\n  Who gets the ticket needs no SPT to see the crash. The archive holds your program, and that has the names of your folders in it. So look at who can read the ticket.")
     return 0
 
 

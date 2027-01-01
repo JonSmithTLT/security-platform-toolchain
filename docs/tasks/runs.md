@@ -44,10 +44,11 @@ Go to your project and type one of these:
 One build or web test works in a project at a time. A second one says so and ends.
 
 The live page is open only on this machine, at an address such as `http://127.0.0.1:5173`. In a terminal Ctrl+C ends it. A program gets the address
-as soon as the page answers, and the page goes on until `spt run stop`. You can build and test the app meanwhile. If your page needs an API on this
+as soon as the page answers, and the page goes on until `spt run stop`. You can build and test the app meanwhile. The app itself has no
+network there: a second container, which runs nothing of your project, joins it to that address. If your page needs an API on this
 machine, [start it by hand](frontend-develop.md#with-your-own-api).
 
-The jobs have no network, apart from the live page, no added rights, and cannot change `.git` or the settings of Claude Code and Codex in your project.
+The jobs have no network, no added rights, and cannot change `.git` or the settings of Claude Code and Codex in your project.
 
 ## What SPT does by itself
 
@@ -104,9 +105,9 @@ The [menu](menu.md#do-a-job) offers it after a campaign.
 | `files.tar.gz` | The archive to attach: the input, the log of the crash, and the program with its libraries |
 
 The page has two commands that show the crash: one with SPT's image, and one without SPT. Both work in the folder where the archive was unpacked.
-The lines of your source are in it only if the files are still those of the campaign. A page that you changed stays: the same command then writes another one beside it.
+Lines of your source are in it only from files that Git keeps, and only if they are still those of the campaign. A page that you changed stays: the same command then writes another one beside it.
 
-The archive holds your program, and the page has names and lines of your source. So look at who can read the ticket.
+The archive holds your program, with the paths of your folders in its debug information, and the page has names and lines of your source. So look at who can read the ticket.
 [More facts](finding-report.md), such as the versions that have the bug, need the command of that guide.
 
 ## Look at the runs

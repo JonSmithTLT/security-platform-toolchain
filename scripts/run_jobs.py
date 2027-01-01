@@ -211,7 +211,14 @@ class Job:
         self.run.save()
         self.say(name)
         if detached:
-            done = subprocess.run(line, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            # A signal in this moment would end only Docker's command, and the container could start after that.
+            held = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
+            try:
+                done = subprocess.run(line, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                raise Problem("DOCKER_FAILED", f"Docker did not start the container within {STOP_SECONDS} seconds.") from None
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, held)
             if done.returncode:
                 row["exit_code"] = done.returncode
                 self.run.save()
@@ -988,6 +995,15 @@ def unit_tests(package):
 
 LIVE = 5173   # Vite's own port, in the container. On this machine it is this one or the next free one.
 LIVE_SECONDS = 120   # until the first answer
+# Docker opens no port of a container without a network, and the code of the project gets none. So it has a socket in a folder, and a second container,
+# which runs nothing of the project, joins that to the port.
+PAGE = """const net = require("net"), [log, port, ...line] = process.argv.slice(1);
+const out = require("fs").openSync(log, "w");
+require("child_process").spawn(line[0], line.slice(1), {stdio: ["ignore", out, out]}).on("error", () => process.exit(127)).on("exit", code => process.exit(code ?? 1));
+net.createServer(one => { const other = net.connect(port, "127.0.0.1"); one.pipe(other).pipe(one); one.on("error", () => other.destroy()); other.on("error", () => one.destroy()); }).listen("/door/page");"""
+DOOR = """const net = require("net");
+net.createServer(one => { const other = net.connect("/door/page"); one.pipe(other).pipe(one); one.on("error", () => other.destroy()); other.on("error", () => one.destroy()); }).listen(+process.argv[1]);
+setInterval(() => net.connect("/door/page").on("connect", function () { this.destroy(); }).on("error", () => process.exit(0)), 2000);"""
 VITE = ("vite.config.js", "vite.config.mjs", "vite.config.ts", "vite.config.mts", "vite.config.cjs", "vite.config.cts")
 
 
@@ -996,17 +1012,24 @@ def is_live(run, project):
     return run.kind == "web" and not run.problem and not run.data["ended"] and bool(run.data["options"].get("live")) and run.data["project"] == str(project) and records.state(run) == "running"
 
 
+LOCAL = re.compile(rf"Local:\s+(https?)://[^\s/]+:{LIVE}(/[\w./~%-]*)")
+
+
+def said(run):
+    """What Vite said so far, without colours."""
+    try:
+        with spt_version.opened(run.output / "live.log", links=False) as stream:
+            return re.sub(r"\x1b\[[\d;]*m", "", stream.read(1 << 16).decode("utf-8", "replace"))
+    except OSError:
+        return ""
+
+
 def address_of(run):
     """Where the live page of a run is, by the command that started it and by what Vite said, or None."""
     words = run.data["steps"][-1]["command"] if run.data["steps"] else []
     port = next((match[1] for word in words if (match := re.fullmatch(rf"127\.0\.0\.1:(\d+):{LIVE}", word))), None)
-    try:
-        with spt_version.opened(run.output / "live.log", links=False) as stream:
-            text = re.sub(r"\x1b\[[\d;]*m", "", stream.read(1 << 16).decode("utf-8", "replace"))
-    except OSError:
-        return None
-    said = re.search(rf"Local:\s+(https?)://[^\s/]+:{LIVE}(/[\w./~%-]*)", text) if port else None
-    return f"{said[1]}://127.0.0.1:{port}{said[2]}" if said else None
+    local = LOCAL.search(said(run)) if port else None
+    return f"{local[1]}://127.0.0.1:{port}{local[2]}" if local else None
 
 
 def answers_now(address):
@@ -1056,21 +1079,24 @@ def live(job):
     except browser_tests.Problem as problem:
         raise Problem(problem.code, str(problem)) from None
     job.locks.pop().__exit__(None, None, None)   # It can be built and tested while it is shown.
-    log, port = run.output / "live.log", LIVE
-    while True:
-        port = free_port(port)
-        try:
-            # Other machines can't reach 127.0.0.1. The page has a network, because without one Docker opens no port.
-            job.step("Starting the live page", node, ["bash", "-c", f'exec vite --host 0.0.0.0 --port {LIVE} --strictPort --clearScreen false > "$0" 2>&1', str(log)], detached=True, env=["HOME=/tmp"],
-                     mounts=[*project_mounts(project), bind(run.output, run.output, write=True)], more=["--network", "bridge", "-p", f"127.0.0.1:{port}:{LIVE}"], workdir=project)
-            break
-        except Problem as problem:
-            # Docker can see a port in use that this user can't.
-            if not re.search(r"port is already allocated|address already in use", str(problem)) or port >= LIVE + 99:
-                raise
-            port += 1
+    log, door = run.output / "live.log", run.folder / "door"
+    door.mkdir()
     try:
-        shown(job, log)
+        job.step("Starting the live page", node, ["node", "-e", PAGE, str(log), str(LIVE), "vite", "--host", "127.0.0.1", "--port", str(LIVE), "--strictPort", "--clearScreen", "false"], detached=True, env=["HOME=/tmp"],
+                 mounts=[*project_mounts(project), bind(run.output, run.output, write=True), bind(door, "/door", write=True)], workdir=project)
+        shown(job, log, lambda: LOCAL.search(said(run)))
+        port = LIVE
+        while True:
+            port = free_port(port)
+            try:   # Other machines can't reach 127.0.0.1.
+                job.step("Opening its port on this machine", node, ["node", "-e", DOOR, str(LIVE)], detached=True, mounts=[bind(door, "/door")], more=["--network", "bridge", "-p", f"127.0.0.1:{port}:{LIVE}"])
+                break
+            except Problem as problem:
+                # Docker can see a port in use that this user can't.
+                if not re.search(r"port is already allocated|address already in use", str(problem)) or port >= LIVE + 99:
+                    raise
+                port += 1
+        shown(job, log, lambda: (address := address_of(run)) and answers_now(address))
         address = address_of(run)
         job.say(f"The page is at {address}")
         if job.quiet or not (sys.stdin.isatty() and sys.stderr.isatty()):
@@ -1099,12 +1125,12 @@ def told(job, log, at):
     return at
 
 
-def shown(job, log):
-    """Wait until the page answers."""
+def shown(job, log, there):
+    """Wait until the page is as far as `there` asks."""
     began = time.monotonic()
     while True:
         alive = records.living()
-        if (address := address_of(job.run)) and answers_now(address):
+        if there():
             return
         if alive is not None and job.run.id not in alive:
             told(job, log, 0)
@@ -1140,6 +1166,7 @@ def ended(run, how="finished", code=0, message=None):
         raise Problem("NO_DOCKER", repairs.first_run.docker_problem() or f"Docker does not answer: {found.stderr.strip()[-300:]}")
     if boxes := found.stdout.split():
         subprocess.run(["docker", "stop", "--time", str(5 if run.data["options"].get("live") else STOP_SECONDS), *boxes], capture_output=True, start_new_session=True)
+    shutil.rmtree(run.folder / "door", ignore_errors=True)
     run.data = records.read(run.folder).data or run.data
     if not run.data["ended"]:
         run.end(how, code, message)
@@ -1151,7 +1178,11 @@ def stop(run, say):
     if state == "unknown":
         raise Problem("NOT_HERE", f"{run.name} runs on {run.data['machine']['name']}, or Docker does not answer, so it can't be ended from here.")
     if state != "running":
-        return False
+        # Its record can say that it ended while Docker still has a container of it.
+        if not run.data["ended"] or run.id not in (records.living() or ()):
+            return False
+        ended(run)
+        return True
     say(f"Ending {run.name}")
     live, owner = run.data["options"].get("live"), run.data["process"]
     if records.process(owner["pid"]) == owner:

@@ -11,8 +11,8 @@ def shown(address):
     address = address.strip()
     if not address.isprintable() or " " in address:
         return None
-    if re.fullmatch(r"(?:[\w.-]+@)?[\w.-]+:(?!//)[^:@?#]+", address):
-        return address   # git@host:path, which never has a password.
+    if re.fullmatch(r"(?:git@)?[\w.-]{2,}:(?!//)[^:@?#]+", address):
+        return address   # git@host:path. Another name there can be a token, and one letter is a drive of Windows.
     try:
         parts = urlsplit(address)
         host = parts.hostname and parts.netloc.rpartition("@")[2]

@@ -449,6 +449,9 @@ def within(path, target):
     return path.lstrip("/").removeprefix(target.strip("/") + "/")
 
 
+PACKED = {b"\x1f\x8b\x08": "gzip", b"\x28\xb5\x2f": "zstd"}   # How a compressed layer begins.
+
+
 def image(target):
     """An image that `docker save` wrote, in the form that Syft and Grype can read. Docker 29 saves the layers of a loaded image as they were, and compresses those
     that were built on the machine. The two tools take all layers for the same kind, by the first one, and stop at the others. Such a file also has the form of OCI, which says
@@ -461,7 +464,7 @@ def image(target):
             names = set(saved.getnames())
             if not {"manifest.json", "index.json", "oci-layout"} <= names:
                 return target
-            kinds = {saved.extractfile(layer).read(2) == b"\x1f\x8b" for one in json.load(saved.extractfile("manifest.json")) for layer in one["Layers"]}
+            kinds = {PACKED.get(saved.extractfile(layer).read(4)[:3], "plain") for one in json.load(saved.extractfile("manifest.json")) for layer in one["Layers"]}
     except (*UNREADABLE, KeyError, TypeError, AttributeError):
         return target   # The tool says what is wrong with it.
     return f"oci-archive:{place}" if len(kinds) > 1 else target
