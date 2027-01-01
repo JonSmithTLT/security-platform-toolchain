@@ -374,8 +374,8 @@ def project_mounts(project, source=None):
         # A copy has no history of its own, and a build can ask for it. This is where the real one is mounted.
         (source / ".git").mkdir() if (project / ".git").is_dir() else (source / ".git").touch()
     # SPT's own folder can be in the project, and the records of the runs are in it.
-    home = spt_folder.current()
-    own = [home.relative_to(project)] if home.is_relative_to(project) and home != project else []
+    home, real = spt_folder.current().resolve(), project.resolve()
+    own = [home.relative_to(real)] if home.is_relative_to(real) and home != real else []
     return [bind(source, project, write=True), *(bind(project / name, project / name) for name in (*READ_ONLY, *own) if (source / name).exists()), *([bind(shared, shared)] if shared else [])]
 
 

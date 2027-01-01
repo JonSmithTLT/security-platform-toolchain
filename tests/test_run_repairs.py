@@ -145,14 +145,14 @@ def test_the_question_says_what_the_file_of_the_project_takes_from_outside(tmp_p
     (tmp_path / "private").mkdir()
     (app / "vendor").mkdir()
     (tmp_path / "my.key").write_text("x")
-    (app / "x.repo").write_text(f"[a]\nbaseurl=https://me:word@other.example/r\n  https://second.example/r\nsslclientkey={tmp_path}/my.key\n")
+    (app / "x.repo").write_text(f"[a]\nbaseurl=https://me:word@other.example/r\n  https://second.example/r\ngpgkey=https://second.example/key\nsslclientkey={tmp_path}/my.key\n")
     (app / "repos").mkdir()
     for name, text, place in (("note.txt", "x", "repos/note.txt"), ("x.rpm", "x", "x.rpm"), ("linked.repo", "[b]\nname=b\n", "repos/b.repo")):   # A link leads outside too.
         (tmp_path / name).write_text(text)
         (app / place).symlink_to(tmp_path / name)
     (app / "spt-image.toml").write_text('base = "theirs:1"\ndnf = ["x.rpm"]\nrepo = ["./x.repo", "./repos", "https://mirror.example/8"]\ncopy = ["../private:/opt/a", "./vendor:/opt/b", "team:1:/opt/c"]\nallow-unsigned = true\n')
     mark, outside = repairs.chosen(app)
-    assert outside == ["the image theirs:1 to start from", "packages from https://mirror.example/8", "packages from https://other.example/r", "packages from https://second.example/r", "/opt/c of the image team:1",
+    assert outside == ["the image theirs:1 to start from", "packages from https://mirror.example/8", "packages from https://other.example/r", "packages from https://second.example/r", "the key https://second.example/key", "/opt/c of the image team:1",
                        *(f"a copy of {tmp_path}/{name}" for name in ("linked.repo", "my.key", "note.txt", "private", "x.rpm")), "packages without a signature"]
     job, marks = Job(app, "Yes"), []
     monkeypatch.setattr(repairs, "add", lambda job, options, mark: marks.append(mark) or True)

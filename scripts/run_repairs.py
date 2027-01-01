@@ -239,6 +239,7 @@ def described(project):
             parser = configparser.ConfigParser(interpolation=None, strict=False)
             parser.read_string(lines.decode("utf-8", "replace"))
             outside += [f"packages from {project_image.without_login(one)}" for part in parser.values() for key in ("baseurl", "mirrorlist", "metalink") for one in re.split(r"[\s,]+", part.get(key, "")) if one]
+            outside += [f"the key {project_image.without_login(one)}" for part in parser.values() for one in re.split(r"[\s,]+", part.get("gpgkey", "")) if re.match(r"(?:https?|ftp):", one)]
     outside += [f"{place} of the image {source}" for source, place, from_image in copies if from_image]
     real = {os.path.realpath(one) for one in [*read, *(one for one in files.values() if not isinstance(one, bytes))]}
     outside += [f"a copy of {one}" for one in sorted(real) if not Path(one).is_relative_to(project.resolve())]
@@ -451,7 +452,7 @@ def complete(job):
         return list(dict.fromkeys(tuple(found[0]) for found in ways.values()))
 
     def not_added(why=""):
-        job.lacks("MISSING_IN_IMAGE", f"The image of the build lacks {what}. {why}This adds {it}, if your package source has {it}: {line_for(job, [word for way in firsts() for word in way])}\n"
+        job.lacks("MISSING_IN_IMAGE", f"The image of the build lacks {what}. {why}{'After that is put right, this' if why else 'This'} adds {it}, if your package source has {it}: {line_for(job, [word for way in firsts() for word in way])}\n"
                                       "To take it from an image that has it: spt project-image --copy IMAGE:/FOLDER", at=[name for _, name in ways])
     try:
         mark, outside = chosen(job.project)

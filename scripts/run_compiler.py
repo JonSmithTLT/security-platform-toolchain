@@ -11,6 +11,7 @@ import shlex
 from pathlib import Path
 
 import run_record as records
+import spt_folder
 from run_repairs import bind
 
 # The same file as gcc and g++ under names of its own, so the real ones stay within reach.
@@ -82,8 +83,9 @@ def forget(log):
 def named_in(project, leave_out=(), by_path=BY_PATH):
     """Where the project names a compiler: ["CMakeLists.txt:3"]. By its path first, and by its name only if there is no such line."""
     paths, names = [], []
+    own = spt_folder.current().resolve()   # It can be in the project, with copies of it.
     for place, folders, files in os.walk(project):
-        folders[:] = sorted(name for name in folders if name not in (".git", "node_modules", *leave_out))
+        folders[:] = sorted(name for name in folders if name not in (".git", "node_modules", *leave_out) and Path(place, name).resolve() != own)
         for name in sorted(files):
             path = Path(place, name)
             if not BUILD_FILES.fullmatch(name) or path.is_symlink() or path.stat().st_size > MOST:
