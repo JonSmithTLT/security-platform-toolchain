@@ -1,0 +1,6 @@
+[
+ {"id": "import", "since": "2.1.2", "detail": null, "right": "Ghidra starts and loads the program"},
+ {"id": "added", "since": "2.1.2", "detail": null, "right": "Ghidra opens the copy and adds functions that its analysis missed"},
+ {"id": "open", "since": "2.1.2", "detail": null, "right": "Ghidra opens the saved program and looks for functions that its analysis missed"},
+ {"id": "records", "since": "2.1.2", "detail": "function", "right": "decompiling the functions"}
+]

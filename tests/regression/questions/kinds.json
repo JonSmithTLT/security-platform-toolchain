@@ -1,0 +1,20 @@
+[
+ {"id": "giant", "since": "2.1.2", "right": {"format": "ELF", "kind": "program", "machine": "x86-64", "bits": 64, "linked": true, "damaged": null,
+  "size": 176400, "stripped": false, "named_functions": 14, "compilers": ["GCC 8.5.0"], "build_id": "7248b171bfa4fe1c49a3bd5aaaa286c0b7dc6ba1",
+  "languages": {"C": 1}, "likely": [], "debug_info": {"in_file": true, "versions": [4], "separate": null}}},
+ {"id": "c-plain", "since": "2.1.2", "right": {"format": "ELF", "kind": "program", "machine": "x86-64", "bits": 64, "linked": true, "damaged": null,
+  "size": 9256, "stripped": false, "named_functions": 12, "compilers": ["GCC 8.5.0"], "build_id": "f5d133e4ec0a4af9c7cc85c5f38d091e7d2c648f",
+  "languages": null, "likely": [], "debug_info": {"in_file": false, "versions": [], "separate": null}}},
+ {"id": "c-stripped", "since": "2.1.2", "right": {"format": "ELF", "kind": "program", "machine": "x86-64", "bits": 64, "linked": true, "damaged": null,
+  "size": 6648, "stripped": true, "named_functions": null, "compilers": ["GCC 8.5.0"], "build_id": "04e6d33e5bff038b7970096ab5820805bb33b60e",
+  "languages": null, "likely": [], "debug_info": {"in_file": false, "versions": [], "separate": null}}},
+ {"id": "cpp-debug", "since": "2.1.2", "right": {"format": "ELF", "kind": "program", "machine": "x86-64", "bits": 64, "linked": true, "damaged": null,
+  "size": 116688, "stripped": false, "named_functions": 18, "compilers": ["GCC 8.5.0"], "build_id": "283c314ad27488ed968fc6bf1291f0add42c6a2f",
+  "languages": {"C": 1, "C++": 1}, "likely": [], "debug_info": {"in_file": true, "versions": [4], "separate": null}}},
+ {"id": "cpp-plain", "since": "2.1.2", "right": {"format": "ELF", "kind": "program", "machine": "x86-64", "bits": 64, "linked": true, "damaged": null,
+  "size": 15080, "stripped": false, "named_functions": 18, "compilers": ["GCC 8.5.0"], "build_id": "26c739d2f0229cc0ef4b9d90bcf0448348361aba",
+  "languages": null, "likely": ["C++"], "debug_info": {"in_file": false, "versions": [], "separate": null}}},
+ {"id": "cpp-stripped", "since": "2.1.2", "right": {"format": "ELF", "kind": "program", "machine": "x86-64", "bits": 64, "linked": true, "damaged": null,
+  "size": 11104, "stripped": true, "named_functions": null, "compilers": ["GCC 8.5.0"], "build_id": "283c314ad27488ed968fc6bf1291f0add42c6a2f",
+  "languages": null, "likely": ["C++"], "debug_info": {"in_file": false, "versions": [], "separate": "room.debug"}}}
+]
