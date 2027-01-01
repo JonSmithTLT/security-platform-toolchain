@@ -48,6 +48,8 @@ on:
       - tests/test_image_config_id.py
       - scripts/project_image.py
       - scripts/run.py
+      - scripts/allow_agents.py
+      - scripts/run_guard.py
       - scripts/run_jobs.py
       - scripts/run_compiler.py
       - scripts/run_record.py
@@ -64,6 +66,8 @@ on:
       - common/terminal_ui.py
       - tests/answers.py
       - tests/containers/__init__.py
+      - tests/containers/qualify_agents.py
+      - tests/containers/stand_in_model.py
       - tests/containers/qualify_runs.py
       - tests/containers/qualify_help.py
       - tests/commands.toml
@@ -99,6 +103,7 @@ jobs:
           "$RUNNER_TEMP/ci/bin/python" -m pip install --disable-pip-version-check \
             --require-hashes --only-binary=:all: -r .github/ci/requirements.txt
           "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py web twice-web
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_agents.py web
           "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_help.py web
       - name: Start a separate receiving daemon
         uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5

@@ -91,6 +91,8 @@ on:
       - scripts/project_image.py
       - scripts/project_menu.py
       - scripts/run.py
+      - scripts/allow_agents.py
+      - scripts/run_guard.py
       - scripts/run_jobs.py
       - scripts/run_compiler.py
       - scripts/run_record.py
@@ -102,6 +104,8 @@ on:
       - commands/source_git.py
       - commands/source_http.py
       - commands/source_version.py
+      - tests/containers/qualify_agents.py
+      - tests/containers/stand_in_model.py
       - tests/containers/qualify_runs.py
       - tests/containers/qualify_help.py
       - tests/commands.toml
@@ -161,6 +165,7 @@ jobs:
             docker tag "spt-ci/spt-$name:latest" "registry.internal/security-platform/spt-$name:latest"
           done
           "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py build fuzz menu repairs compiler twice-build twice-fuzz
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_agents.py ways jobs
       - name: Run the examples in the help of these images as they are written
         shell: bash
         run: |

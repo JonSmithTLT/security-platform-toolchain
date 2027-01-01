@@ -41,6 +41,8 @@ on:
       - scripts/browser_tests.py
       - scripts/project_image.py
       - scripts/run.py
+      - scripts/allow_agents.py
+      - scripts/run_guard.py
       - scripts/run_jobs.py
       - scripts/run_compiler.py
       - scripts/run_record.py
@@ -55,6 +57,8 @@ on:
       - commands/source_http.py
       - commands/source_version.py
       - commands/spt_settings.py
+      - tests/containers/qualify_agents.py
+      - tests/containers/stand_in_model.py
       - tests/containers/qualify_runs.py
       - tests/containers/qualify_help.py
       - scripts/check_runtime_mounts.py

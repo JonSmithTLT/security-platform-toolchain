@@ -1,0 +1,118 @@
+"""What `spt allow-agents` writes into the settings of Claude Code and Codex, and that taking it back leaves them as they were."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import answers
+import pytest
+
+from scripts import allow_agents as allow
+
+guard = allow.run_guard
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch, capsys):
+    """A home folder with both clients and a folder of projects."""
+    for name in ("code/app", ".claude", ".codex", "bin"):
+        (tmp_path / name).mkdir(parents=True)
+    for name, value in {"HOME": str(tmp_path), "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin"}.items():
+        monkeypatch.setenv(name, value)
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "DOCKER_HOST"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(guard, "home", lambda: tmp_path)
+    monkeypatch.setattr(allow.first_run, "servers_home", lambda: tmp_path / ".config/spt-mcp")
+    monkeypatch.setattr(allow.first_run, "server_settings", dict)
+    return tmp_path
+
+
+def say_yes(home, folder="code"):
+    return allow.on(str(home / folder), ask=lambda question: "y")
+
+
+BEFORE = [None, '{}', '{"model": "x"}\n', '{\n    "permissions": {\n        "allow": ["Bash(ls *)"],\n        "deny": []\n    },\n    "sandbox": {"enabled": true}\n}',
+          '{"permissions": {"allow": ["Bash(spt run *)"]}}', '{\n\t"note": "Grüße",\n\t"sandbox": {"excludedCommands": ["docker *"]}\n}\n']
+
+
+@pytest.mark.parametrize("before", BEFORE)
+def test_the_settings_are_to_the_letter_what_they_were_after_it_is_taken_back(home, before):
+    file = home / ".claude/settings.json"
+    if before is not None:
+        file.write_text(before)
+        file.chmod(0o640)
+    assert say_yes(home)
+    found = json.loads(file.read_text())
+    assert "Bash(spt run *)" in found["permissions"]["allow"] and "spt run *" in found["sandbox"]["excludedCommands"]
+    assert before is None or file.stat().st_mode & 0o777 == 0o640 and all(found[name] for name in json.loads(before))
+    assert "prefix_rule" in (home / ".codex/rules/spt.rules").read_text()
+    say_yes(home)   # Twice does not count as what was there before.
+    assert allow.off() and not guard.note().exists()
+    assert (file.read_text() if file.exists() else None) == before
+    assert not (home / ".codex/rules").exists()
+
+
+def test_what_somebody_changed_in_between_stays(home):
+    file = home / ".claude/settings.json"
+    file.write_text('{"permissions": {"allow": ["Bash(ls *)"]}}')
+    say_yes(home)
+    now = json.loads(file.read_text())
+    now["permissions"]["allow"].append("Bash(make *)")
+    now["model"] = "y"
+    file.write_text(json.dumps(now))
+    allow.off()
+    assert json.loads(file.read_text()) == {"permissions": {"allow": ["Bash(ls *)", "Bash(make *)"]}, "model": "y"}
+
+
+def test_no_changes_nothing(home):
+    assert not allow.on(str(home / "code"), ask=lambda question: "")
+    assert not guard.note().exists() and not (home / ".claude/settings.json").exists() and not (home / ".codex/rules").exists()
+
+
+def test_settings_in_another_form_stay_and_the_lines_are_named(home):
+    (home / ".claude/settings.json").write_text('{"permissions": ["x"]}')
+    with pytest.raises(allow.Problem, match=r"Bash\(spt run \*\)"):
+        say_yes(home)
+    assert not guard.note().exists() and not (home / ".codex/rules").exists()
+
+
+def test_rules_of_somebody_else_are_not_replaced(home):
+    (home / ".codex/rules").mkdir()
+    (home / ".codex/rules/spt.rules").write_text("# mine\n")
+    with pytest.raises(allow.Problem, match="not from SPT"):
+        say_yes(home)
+    assert (home / ".codex/rules/spt.rules").read_text() == "# mine\n" and not guard.note().exists()
+
+
+@pytest.mark.parametrize("folder", [".", "..", "/", "code/none"])
+def test_the_folder_is_one_of_projects(home, folder):
+    with pytest.raises(allow.Problem):
+        say_yes(home, folder)
+    assert not guard.note().exists()
+
+
+def test_a_note_that_is_damaged_allows_nothing_and_can_be_taken_back(home):
+    say_yes(home)
+    guard.note().write_text("{")
+    assert guard.allowed()["folder"] is None and not allow.state()["allowed"]
+    assert allow.off()
+    assert not (home / ".claude/settings.json").exists() and not (home / ".codex/rules").exists()
+
+
+def test_it_keeps_the_docker_that_the_person_uses_and_closes_its_note(home, monkeypatch):
+    monkeypatch.setenv("DOCKER_HOST", "unix:///run/user/1/docker.sock")
+    say_yes(home)
+    assert guard.allowed()["docker"]["DOCKER_HOST"] == "unix:///run/user/1/docker.sock"
+    assert guard.note().stat().st_mode & 0o777 == 0o600   # Settings can hold a token.
+
+
+def test_only_a_person_in_a_terminal_can_allow_it(tmp_path):
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"]}
+    line = [sys.executable, "-I", "-B", str(ROOT / "scripts/spt"), "allow-agents"]
+    done = subprocess.run([*line, "--folder", "/tmp"], env=env, capture_output=True, text=True, input="y\n")
+    assert done.returncode == 1 and "Only a person" in done.stderr
+    done = subprocess.run([*line, "--json"], env=env, capture_output=True, text=True)
+    assert answers.check(json.loads(done.stdout))["data"]["clients"] == {}

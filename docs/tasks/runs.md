@@ -150,6 +150,8 @@ Nobody is asked: where a person would choose, such as between two programs, `err
 | 10, 20, 30 | Of a scan: [something found, not scanned, not all scanned](../images/scanners.md#read-the-result) |
 | 130 | It was stopped |
 
+Claude Code and Codex ask you before each of these commands. [One line in their settings](agents-allowed.md) ends that.
+
 A campaign that no person watches ends after 10 minutes, unless `--time` or `spt.toml` says something else.
 
 ## Where things are

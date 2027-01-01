@@ -33,6 +33,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "mcp-servers")]
+import run_guard  # noqa: E402
 import spt_folder  # noqa: E402
 import spt_version  # noqa: E402
 
@@ -280,7 +281,7 @@ def find(words, project):
         wanted = f"{found[1]} {found[2]}{f'.{found[3]}' if found[3] else ''}"
         match = [run for run in here if run.name == wanted][-1:]
     elif re.fullmatch(r"[0-9a-f-]{8,36}", text):
-        match = [run for run in every() if (run.id or "").startswith(text)]
+        match = [run for run in (here if run_guard.strict() else every()) if (run.id or "").startswith(text)]
     else:
         raise Problem("NO_SUCH_RUN", f"{text or 'Nothing'} names no run. Give one as `spt run list` shows it, such as: build 3")
     if not match:

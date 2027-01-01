@@ -26,6 +26,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "commands")]
 import answer  # noqa: E402
+import run_guard  # noqa: E402
 import spt_version  # noqa: E402
 from spt_version import REGISTRY, Problem, run, say  # noqa: E402
 
@@ -705,6 +706,7 @@ def make(args, folder):
     if copies:
         say(f"  Libraries   {static} .a and {shared} .so")
     say(f"  Choices     {path}")
+    run_guard.approve(run("docker", "image", "inspect", "--format", "{{.Id}}", tag).strip(), tag)   # Who started this said yes to the image, so agents may use it, if they may start jobs at all.
     args.made = {"image": tag, "base": base, "choices": str(path), "new_packages": len(added), "problems": problems}
     for problem in problems:
         say(f"\nLook at this: {problem}", "33")

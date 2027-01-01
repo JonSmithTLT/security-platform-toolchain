@@ -30,6 +30,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "common"), str(ROOT / "mcp-ser
 import command_help  # noqa: E402
 import check_docs  # noqa: E402
 import git_checkouts  # noqa: E402
+import run_guard  # noqa: E402
 import spt_folder  # noqa: E402
 import terminal_ui  # noqa: E402
 import spt_version  # noqa: E402
@@ -1350,6 +1351,18 @@ def open_job(job):
             example(name, show=True)
 
 
+def let_agents(states):
+    """Offer once more what each client would ask for every job."""
+    import allow_agents   # It uses this file.
+    if run_guard.allowed() or not any(states.get(name) for name in ("build", "fuzz", "scan", "ghidra", "web")) or not allow_agents.found_clients():
+        return
+    if ask("\nLet Claude Code and Codex start SPT's jobs in your projects without a question each time? You see first what that writes. [y/N]: ").lower() in ("y", "yes"):
+        try:
+            allow_agents.on(ask=ask)
+        except (spt_version.Problem, allow_agents.first_run.Problem, OSError) as problem:
+            status("note", str(problem))
+
+
 def workspace(states, interactive):
     names = [name for name in JOBS if states[name]]
     heading("YOUR WORKSPACE", 5)
@@ -1492,6 +1505,8 @@ def main(argv=None):
         for problem in problems:
             say()
             status("PROBLEM", problem)
+        if not args.jobs and not problems:
+            let_agents(states)
         workspace(states, not args.jobs)
         return int(bool(problems))
     except (Stopped, KeyboardInterrupt):

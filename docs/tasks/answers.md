@@ -148,6 +148,7 @@ the seven keys. The tests check the real answers against them.
 | `spt.server-health/2` | `/v1/health`, `server_status` |
 | `spt.servers/1` | `spt servers --json` |
 | `spt.settings/1`, `spt.images/1`, `spt.project-image/1` | `spt settings --json`, `spt images --json`, `spt project-image --json` |
+| `spt.allowed-agents/1` | `spt allow-agents --json` |
 | `spt.installed-tasks/1` | `spt status --json`, and `init`, `update` and `rollback` with `--apply` |
 | `spt.task-choices/1` | `spt tasks --json`, and `init` and `update` without `--select` |
 | `spt.task-plan/1` | `spt init`, `update` and `rollback` before `--apply` |

@@ -83,5 +83,6 @@ docker tag "$base" "$names/spt-tools-base:latest"
 python3 scripts/check_docs.py --run scanners
 python3 scripts/check_docs.py --run tools-base
 "${PYTHON:-python3.12}" -B tests/containers/qualify_runs.py scan twice-scan
+"${PYTHON:-python3.12}" -B tests/containers/qualify_agents.py scan
 "${PYTHON:-python3.12}" -B tests/containers/qualify_help.py scanners tools
 echo "All scanner checks passed"

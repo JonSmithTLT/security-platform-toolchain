@@ -16,6 +16,8 @@ on:
       - commands/ghidra_reader/build.py
       - images/ghidra-reader/Dockerfile.replace
       - requirements/ghidra/cp312/**
+      - scripts/allow_agents.py
+      - scripts/run_guard.py
       - scripts/replace_ghidra.py
       - scripts/spt-init.sh
       - scripts/testing_pack.py

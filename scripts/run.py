@@ -19,6 +19,10 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "common")]
+import run_guard  # noqa: E402
+
+if __name__ == "__main__":
+    run_guard.enter()   # Before anything reads a variable of the caller.
 import run_jobs as jobs  # noqa: E402
 import run_record as records  # noqa: E402
 import run_repairs as repairs  # noqa: E402
@@ -164,6 +168,13 @@ def common(made):
 
 
 def project_of(args, kind=None):
+    """The project that is meant, if this caller may use it."""
+    found = meant(args, kind)
+    run_guard.project(found)
+    return found
+
+
+def meant(args, kind):
     """The project: the one that is named, or the checkout that this folder is in. A web app can be a part of it."""
     if args.project:
         found = Path(args.project)
@@ -605,7 +616,12 @@ def plain(value):
 def which(args):
     if len(args.words) != 1:
         raise Problem("ONE_PROGRAM", "Name one program.")
+    mine = project_of(args) if run_guard.strict() else None
+    if mine:
+        run_guard.guard.inside(args.words[0], "The program")
     found = records.made_by(Path(args.words[0]))
+    if mine:
+        found = [one for one in found if Path(one[0].data["project"]).is_relative_to(mine)]
     rows = [{"name": run.name, "folder": str(run.folder), "state": records.state(run), "problem": None, "record": run.data, "result": result(run)} for run, _, _ in found]
     if args.json:
         print(json.dumps(answer.found(RUNS, {"project": None, "runs": rows}, anything=bool(rows))))

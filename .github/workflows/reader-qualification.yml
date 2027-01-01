@@ -100,6 +100,8 @@ on:
       - scripts/browser_tests.py
       - scripts/project_image.py
       - scripts/run.py
+      - scripts/allow_agents.py
+      - scripts/run_guard.py
       - scripts/run_jobs.py
       - scripts/run_compiler.py
       - scripts/run_record.py
@@ -112,6 +114,8 @@ on:
       - commands/source_git.py
       - commands/source_http.py
       - commands/source_version.py
+      - tests/containers/qualify_agents.py
+      - tests/containers/stand_in_model.py
       - tests/containers/qualify_runs.py
       - tests/containers/qualify_help.py
       - tests/commands.toml
@@ -180,7 +184,9 @@ jobs:
         if: matrix.part == 'tools'
         env:
           DOCKER_CONTEXT: spt-reader-receiver
-        run: '"$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py export twice-export'
+        run: |
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py export twice-export
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_agents.py export
       - name: Run the examples in the help of this image as they are written
         if: matrix.part == 'tools'
         env:

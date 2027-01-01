@@ -32,7 +32,7 @@ SCHEMA = "spt.start/1"
 # The jobs of `spt run`, and the job of first_run.JOBS that has the images of each.
 DAILY = {"build": "build", "fuzz": "fuzz", "replay": "fuzz", "scan": "scan", "export": "ghidra", "web": "web"}
 GROUPS = {"A crash that you have": ["reachability", "find-fix"], "Your project": ["settings", "project-image", "browser-tests"],
-          "SPT itself": ["init", "servers", "images", "replace-ghidra"],
+          "SPT itself": ["init", "servers", "images", "allow-agents", "replace-ghidra"],
           "Parts of SPT from a delivery of files": ["tasks", "update", "rollback", "status", "pack"]}
 GUIDE = "docs/tasks/README.md"
 # What people type for the same.

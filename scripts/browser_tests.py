@@ -271,7 +271,8 @@ def not_compared(folder, package):
 def asked_for(folder, package, doubted):
     """What package.json asks for and node_modules lacks, in the form of `install`, or None if npm can't say it.
     npm decides what fits a range. It knows a tag, a file or a Git address only by its own record, which a copied folder has no more, so what it says of an address goes into `doubted`, as from `not_compared`."""
-    done = subprocess.run(container(folder, NODE, ["npm", "ls", "--json", "--depth=0", "--include=dev"], "--network", "none"), capture_output=True, text=True)
+    line = container(folder, NODE, ["npm", "ls", "--json", "--depth=0", "--include=dev"], "--network", "none")
+    done = subprocess.run(sealed(line, line.index(NODE)), capture_output=True, text=True)
     started(done.returncode, done.stderr)
     other = []
     try:
@@ -345,6 +346,11 @@ export default {{ ...{json.dumps(found)}, ...own, use, projects, reporter, webSe
 def with_count(more, count):
     """Reporters on the command line take the place of those in the settings, so the one that counts is added there too."""
     return [f"{one},{count}" if one.startswith("--reporter=") or number and more[number - 1] == "--reporter" else one for number, one in enumerate(more)]
+
+
+def sealed(line, _at):
+    """`spt run` puts a check of its own here when an agent starts it."""
+    return line
 
 
 def container(folder, image, command, *options):

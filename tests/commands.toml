@@ -14,6 +14,7 @@
 "scripts/run.py" = "image"
 "scripts/project_settings.py" = "here"
 "scripts/image_names.py" = "here"
+"scripts/allow_agents.py" = "tests/containers/qualify_agents.py"
 "scripts/project_image.py" = "tests/containers/qualify_project_image.py"
 "scripts/reachability.py" = "image"
 "scripts/find_fix.py" = "image"
@@ -73,6 +74,7 @@
 [not_typed]
 "scripts/start_page.py" = "spt, which has the same help"
 "scripts/menu.py" = "spt in a terminal"
+"scripts/run_guard.py" = "scripts/run.py, to look after a job that an agent started"
 "scripts/check_agent_text.py" = "make check"
 "scripts/check_docs.py" = "make check"
 "scripts/check_smoke_job.py" = "the checks of the images"

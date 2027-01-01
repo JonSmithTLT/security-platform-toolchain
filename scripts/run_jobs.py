@@ -29,6 +29,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "mcp-servers")]
 import browser_tests  # noqa: E402
 import project_image  # noqa: E402
 import run_compiler  # noqa: E402
+import run_guard  # noqa: E402
 import run_record as records  # noqa: E402
 import run_repairs as repairs  # noqa: E402
 import spt_folder  # noqa: E402
@@ -135,6 +136,8 @@ class Job:
     def image(self, purpose, find):
         """The image for a purpose. To do a run again is to take the same one."""
         self.of = self.earlier(purpose) or self.found(find)
+        if run_guard.guard and purpose == "build":
+            run_guard.image(self, self.of, self.of["name"] == own("native-rocky8") and project_image.LABEL not in (project_image.inspect(self.of["id"], "Labels") or {}))
         return self.of
 
     def earlier(self, purpose):
@@ -210,6 +213,7 @@ class Job:
         self.run.data["steps"].append(row)
         self.run.save()
         self.say(name)
+        line = run_guard.guard.sealed(line, len(line) - len(command) - 1) if run_guard.strict() else line
         if detached:
             # A signal in this moment would end only Docker's command, and the container could start after that.
             held = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
@@ -227,8 +231,9 @@ class Job:
         logs = self.run.folder / "logs"
         logs.mkdir(exist_ok=True)
         self.log = logs / f"{self.count}-{label}.log"
-        said = []
-        with caught():
+        said, moved = [], []
+        writes = run_guard.strict() and any(one == bind(self.project, self.project, write=True) for one in mounts)
+        with caught(), run_guard.watched(self.project, self.run.folder, box, moved) if writes else contextlib.nullcontext():
             # A dashboard needs the terminal. Everything else gets a group of its own, so that Ctrl+C reaches only this program, which then ends the container.
             work = subprocess.Popen(line) if tty else subprocess.Popen(
                 line, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
@@ -248,6 +253,8 @@ class Job:
                     reader.join(timeout=30)
         row["exit_code"] = code
         self.run.save()
+        if moved:
+            self.lacks("SET_ASIDE", f"The job brought {', '.join(moved[:5])}{f' and {len(moved) - 5} more' if len(moved) > 5 else ''} into the project, which could start programs on this machine. So SPT moved that to {self.run.folder / 'set-aside'}.", at=moved[:50])
         if code == 125:
             told = " ".join(said[-3:]).strip()
             raise Problem("DOCKER_FAILED", repairs.why_not_mounted(line, told) or f"Docker could not start the container: {told or 'the lines above say why'}")
@@ -393,8 +400,11 @@ def project_mounts(project, source=None):
         (source / ".git").mkdir() if (project / ".git").is_dir() else (source / ".git").touch()
     # SPT's own folder can be in the project, and the records of the runs are in it.
     home, real = spt_folder.current().resolve(), project.resolve()
+    if shared:
+        run_guard.shared(shared)
+    closed = dict.fromkeys([*READ_ONLY, *run_guard.protected(project)]) if run_guard.strict() else READ_ONLY
     own = [home.relative_to(real)] if home.is_relative_to(real) and home != real else []
-    return [bind(source, project, write=True), *(bind(project / name, project / name) for name in (*READ_ONLY, *own) if (source / name).exists()), *([bind(shared, shared)] if shared else [])]
+    return [bind(source, project, write=True), *(bind(project / name, project / name) for name in (*closed, *own) if (source / name).exists() and not (run_guard.strict() and (project / name).is_symlink())), *([bind(shared, shared)] if shared else [])]
 
 
 def build(job):
@@ -1057,6 +1067,13 @@ def free_port(first):
     raise Problem("NO_PORT", f"The ports {first} to {first + 99} of this machine are all in use, so the page has no place. `spt run list` shows live pages that are still there.")
 
 
+def live_mounts(project):
+    """For an agent, a page that goes on can't change the project: nobody looks at what it leaves until it ends."""
+    if not run_guard.strict():
+        return project_mounts(project)
+    return [bind(project, project), *([bind(project / "node_modules", project / "node_modules", write=True)] if (project / "node_modules").is_dir() else [])]
+
+
 def live(job):
     """Show a web app while somebody works on it: each saved change is there at once. A person ends it with Ctrl+C. For a program it goes on."""
     project = job.project
@@ -1076,6 +1093,7 @@ def live(job):
 
     def step(name, folder, _, command, *options):
         return job.step(name, node, command, mounts=project_mounts(folder), env=["HOME=/tmp"], more=options, workdir=folder)
+    browser_tests.sealed = run_guard.guard.sealed if run_guard.strict() else browser_tests.sealed
 
     def lacks(gap):
         job.gaps.append(gap)
@@ -1089,7 +1107,7 @@ def live(job):
     door.mkdir()
     try:
         job.step("Starting the live page", node, ["node", "-e", PAGE, str(log), str(LIVE), "vite", "--host", "127.0.0.1", "--port", str(LIVE), "--strictPort", "--clearScreen", "false"], detached=True, env=["HOME=/tmp"],
-                 mounts=[*project_mounts(project), bind(run.output, run.output, write=True), bind(door, "/door", write=True)], workdir=project)
+                 mounts=[*live_mounts(project), bind(run.output, run.output, write=True), bind(door, "/door", write=True)], workdir=project)
         shown(job, log, lambda: LOCAL.search(said(run)))
         port = LIVE
         while True:
@@ -1214,6 +1232,7 @@ def web(job):
     node, browser = job.image("web-build", lambda: image("web-build", browser_tests.NODE)), job.image("web-test", lambda: image("web-test", browser_tests.BROWSER))
     job.only(f"build-{records.hashlib.sha256(str(project).encode()).hexdigest()[:12]}", builds(project), f"{project} is built")
     run, failed = job.begin([node, browser]), []
+    browser_tests.sealed = run_guard.guard.sealed if run_guard.strict() else browser_tests.sealed
 
     def start(name, folder, name_of_image, command, *options):
         return job.step(name, node if name_of_image == browser_tests.NODE else browser, command, mounts=project_mounts(folder), env=["HOME=/tmp"], more=options, workdir=folder)
@@ -1244,6 +1263,7 @@ JOBS = {"web": web, "build": build, "scan": scan, "export": export, "fuzz": fuzz
 
 def start(kind, project, options, *, say, again=None, **more):
     """Do a job to its end. Gives back (job, exit code). `job.run` is its record, and `job.gaps` what its result lacks."""
+    run_guard.job(kind, project, options)
     tried, looked = {}, {}
     while True:
         job = Job(kind, project, options, say=say, again=again, **more)

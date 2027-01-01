@@ -17,9 +17,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / part) for part in ("scripts", "common", "mcp-servers")]
+import allow_agents  # noqa: E402
 import check_up  # noqa: E402
 import first_run  # noqa: E402
 import project_menu  # noqa: E402
+import run_guard  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
 KEYS = "123456789abcdefg"
@@ -134,6 +136,9 @@ def home_items():
     if "ghidra-reader" in here:
         items.append(("Connect your Ghidra Server", "for agents, or change its login", connect_ghidra))
         items.append(("Replace Ghidra", "with a zip that you have, or back", replace_ghidra))
+    if here & {"native-rocky8", "qa-native", "scanners", "ghidra-reader", "frontend-node-toolchain"}:
+        items.append(("Agents may start jobs", "take it back, or change the folder", agents) if run_guard.allowed() else
+                     ("Let agents start jobs", "Claude Code and Codex, without a question each time", agents))
     items.append(("Add a job, or set up again", f"{len(jobs)} of {len(first_run.JOBS)} jobs are here", check_up.first_run_again))
     return items
 
@@ -355,6 +360,22 @@ def connect_ghidra():
     repaired(repair, list(check_up.look(whole=False)))
     if not leaving:
         wait()
+
+
+def agents():
+    """Let agents start jobs without a question, or take that back."""
+    ask_here = lambda question: input(ui.question(question, 0)).strip()   # noqa: E731
+    if now := run_guard.allowed():
+        ui.heading("JOBS FROM AGENTS")
+        say(f"Agents may start jobs in the projects of {now['folder'] or 'no folder, because the note about it is damaged'}.")
+        chosen = ask_here("  b to take it back, c to change the folder, or Enter to leave it: ").lower()
+        if chosen == "b":
+            allow_agents.off()
+            show(check_up.Line("good", "Agents have to ask you again, from their next session on."))
+        if chosen != "c":
+            return wait() if chosen else None
+    allow_agents.on(ask=ask_here)
+    wait()
 
 
 def connected():

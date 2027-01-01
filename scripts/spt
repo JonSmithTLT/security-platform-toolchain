@@ -79,6 +79,7 @@ PROGRAMS = {
     "browser-tests": ("scripts/browser_tests.py", "Run the browser tests of a web project in Chromium and Firefox"),
     "images": ("scripts/image_names.py", "Show SPT's images here, or give them the name of your own registry too"),
     "project-image": ("scripts/project_image.py", "Add your repositories, packages and prebuilt libraries to an SPT image"),
+    "allow-agents": ("scripts/allow_agents.py", "Let Claude Code and Codex start the jobs of spt run without a question"),
     "servers": ("mcp-servers/status.py", "Show whether the always-running servers are healthy"),
 }
 
