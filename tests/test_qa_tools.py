@@ -2305,7 +2305,7 @@ def test_the_command_turns_core_dumps_off_for_its_target(tmp_path, hard, expecte
     assert printed.startswith(expected + " ") and "disable_coredump=0" in printed
 
 
-@pytest.mark.parametrize("full", ["job-report.json", "manifest.json", "early", None])
+@pytest.mark.parametrize("full", ["job-report.json", "manifest.json", "early", "before its last state", None])
 def test_a_job_that_cannot_keep_its_report_never_says_that_it_ended_well(tmp_path, monkeypatch, full):
     latest, lines, real, seen = tmp_path / "heartbeat.json", tmp_path / "lines", qa_tools.write_json_atomic, []
 
@@ -2324,6 +2324,8 @@ def test_a_job_that_cannot_keep_its_report_never_says_that_it_ended_well(tmp_pat
         with qa_tools.Ending() as ending:
             beats = qa_tools.HeartbeatWriter(lines, {}, latest=latest, ending=ending)
             beats.emit(state="running", exec_count=1)
+            if full == "before its last state":
+                raise OSError(28, "No space left on device")
             beats.emit(state="completed", exec_count=2)
             held = json.loads(latest.read_text())
             assert held["data"]["state"] == "running" and len(lines.read_text().splitlines()) == 1
@@ -2344,6 +2346,23 @@ def test_a_job_that_cannot_keep_its_report_never_says_that_it_ended_well(tmp_pat
         assert beat["status"] == told[-1] == "ok" and beat["data"]["exec_count"] == 2
         assert (tmp_path / "job-report.json").exists() and (tmp_path / "manifest.json").exists()
     assert full != "job-report.json" or "ok" not in seen
+
+
+def test_a_heartbeat_that_cannot_be_written_at_the_end_does_not_say_running_for_ever(tmp_path, monkeypatch):
+    latest, real, full = tmp_path / "heartbeat.json", qa_tools.write_json_atomic, []
+
+    def write(path, payload):
+        if full and Path(path) == latest:
+            raise OSError(28, "No space left on device")
+        real(path, payload)
+
+    monkeypatch.setattr(qa_tools, "write_json_atomic", write)
+    with qa_tools.Ending() as ending:
+        beats = qa_tools.HeartbeatWriter(None, {}, latest=latest, ending=ending)
+        beats.emit(state="completed")
+        full.append(True)
+        ending.save(tmp_path, {"status": "ok"}, "job")
+    assert not latest.exists() and (tmp_path / "job-report.json").exists()
 
 
 def test_a_last_heartbeat_that_does_not_fit_leaves_none_that_says_ok(tmp_path, monkeypatch):

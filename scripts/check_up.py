@@ -226,16 +226,12 @@ def image_lines(images):
         yield Line("good", f"Ghidra {other}, which you put in")
 
 
-def sees_an_empty_folder(home, name, container):
-    """What the server should find in its folder, if it looks into an empty one although the one here has files. That is so when a drive was
-    mounted on that folder after the server started. For projects and documents spt-search says it itself."""
-    what = {"spt-search": "exports", "spt-source": "projects"}.get(name)
+def sees_an_empty_folder(home, container):
+    """Whether the search server looks into an empty exports folder although the one here has files. That is so when a drive was
+    mounted on that folder after the server started. For projects and documents the server says it itself."""
     with contextlib.suppress(OSError, KeyError):
-        now = settings(home)
-        inside = "/exports" if what == "exports" else now["SPT_PROJECTS_TARGET"]
-        if what and os.listdir(now[f"SPT_{what.upper()}"]) and first_run.output("docker", "exec", container[2], "ls", "-A", inside) == "":
-            return what
-    return None
+        return bool(os.listdir(settings(home)["SPT_EXPORTS"])) and first_run.output("docker", "exec", container[2], "ls", "-A", "/exports") == ""
+    return False
 
 
 def server_lines(home):
@@ -253,9 +249,9 @@ def server_lines(home):
     with ThreadPoolExecutor() as pool:
         asked = {name: pool.submit(question, home, name) for name in fine}
         for name, health in found.items():
-            if name in asked and name in running and (what := sees_an_empty_folder(home, name, running[name])):
-                yield Line("bad", f"{name} runs, but sees an empty folder for {what}, so {'new exports are not' if what == 'exports' else 'no project is'} found. "
-                           f"This happens when their drive comes after the server started{'. What was in the search before is still there' if what == 'exports' else ''}", servers_again(home, restart=True), "FOLDER_NOT_SEEN")
+            if name == "spt-search" and name in asked and name in running and sees_an_empty_folder(home, running[name]):
+                yield Line("bad", "spt-search runs, but sees an empty folder for exports, so new exports are not found. This happens when "
+                           "their drive comes after the server started. What was in the search before is still there", servers_again(home, restart=True), "FOLDER_NOT_SEEN")
             elif name in asked:
                 yield from answered(home, name, health, asked[name].result(), running.get(name))
             else:

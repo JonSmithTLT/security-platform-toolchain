@@ -126,7 +126,8 @@ def is_known(index, collection=None, types=None):
         return {}
     looked = search_jobs.looked(index)
     known = {"doubted": search_index.doubted(index) is not None, "looked": looked is not None, "old": looked is not None and time.time() - looked > OLD_SECONDS,
-             "missing_folders": search_jobs.missing(index), "look_failed": search_jobs.look_failed(index)}
+             "missing_folders": search_jobs.missing(index), "look_failed": search_jobs.look_failed(index),
+             "no_exports": search_jobs.no_exports(index)}
     try:
         return known | search_jobs.pending(index, collection, types)
     except search_index.Problem:
@@ -147,11 +148,13 @@ def _about(known, types, collection=None, exact=False):
     asks about that collection as it is, and not about the exports."""
     kept = dict(known)
     if "program" not in types:
-        kept |= {"unfinished": [], "unreadable": [], "too_deep": {}, "cut": False}
+        kept |= {"unfinished": [], "unreadable": [], "too_deep": {}, "cut": False, "no_exports": False}
     if "repository" not in types:
         kept |= {"no_projects": False, "skipped": []}
         if "documents" not in types:
             kept["look_failed"] = False
+    if exact:
+        kept["no_exports"] = False
     if collection is not None:
         part, programs = collection.lower(), known.get("programs", {})
 
@@ -209,6 +212,8 @@ def search(index, asked, *, brief=False, folders=None, versions=(), late=None, *
                                  retry=answer.SAME if waits else answer.NO, gaps=gaps)
         raise
     cursor = result.pop("next_cursor")
+    if result["hits"]:   # Only who finds nothing has to know it. Many people have no exports.
+        known["no_exports"] = False
     gaps = lacks(known, [row for row in rows if search_index.bears(row, asked.get("kind"), bool(cursor))]) + ([not_newest(late)] if late else [])
     if brief:
         result = search_index.brief_hits(result)

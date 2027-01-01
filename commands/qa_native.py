@@ -652,11 +652,13 @@ def _run_job(args: argparse.Namespace) -> int:
         report["duration_seconds"] = int(time.monotonic() - started)
         tool_result["status"] = report["status"]
         tool_result["stage"] = report["stage"]
-        with ending:
-            qa_tools.write_json(results_dir / "tool-result.json", tool_result)
-            ending.save(artifacts_dir, job_answers.of(report), args.job_id)
+        qa_tools.write_json(results_dir / "tool-result.json", tool_result)
+        ending.save(artifacts_dir, job_answers.of(report), args.job_id)
         if report.get("campaign", {}).get("engine") == "afl" and args.state_dir is not None:
             _share_inputs(args.state_dir / "afl-state", cancel_event)
+    except BaseException as exc:
+        ending.failed(exc)
+        raise
     finally:
         progress.close()
         signal.signal(signal.SIGTERM, prev_sigterm)

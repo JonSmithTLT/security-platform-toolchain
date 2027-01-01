@@ -297,15 +297,7 @@ class Service:
         # Finished work is what collections already says.
         result["jobs"] = [job for job in result["jobs"] if job["state"] in ("queued", "running", "failed")
                           or job["error"] and job["error"]["code"] in search_jobs.REFUSED]
-        # With programs in the index, an empty folder is among the missing ones.
-        known["no_exports"] = "exports" not in known["missing_folders"] and not any(row["type"] == "program" for row in result["collections"]) and self._empty(self._exports)
         return program_search.listed(dict(result, indexing=self._indexing()), known)
-
-    @staticmethod
-    def _empty(folder):
-        with contextlib.suppress(OSError):
-            return not os.listdir(folder)
-        return False
 
     def _in_folders(self):
         """What is in the folders and cannot be indexed."""

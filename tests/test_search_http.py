@@ -305,6 +305,16 @@ def clean(tmp_path, monkeypatch):
     return service, update, ask
 
 
+def test_who_finds_no_program_hears_that_the_folder_for_exports_is_empty(clean, tmp_path):
+    """Its drive can have come after the server started. Who finds something, or asks for other things, needs no such doubt."""
+    _, update, ask = clean
+    (tmp_path / "documents/a.md").write_text("The sensor is old.\n")
+    update()
+    (tmp_path / "missing").write_text(json.dumps([search_jobs.NO_EXPORTS]))
+    assert ask() == ask(kind="function") == ("unknown", "EXPORTS_MAY_BE_AWAY")
+    assert ask("sensor") == ("ok",) and ask(kind="document") == ask(kind="source") == ask(collection="documents/") == ("empty",)
+
+
 def test_a_part_of_a_name_can_mean_something_that_is_not_indexed(clean, tmp_path):
     _, update, ask = clean
     export(tmp_path / "exports/fw")
@@ -376,7 +386,7 @@ def test_a_file_that_is_not_read_counts_only_if_it_can_matter(clean, tmp_path):
     commit({"config.h.in": b"#define other 1\n"})
     assert ask("lever") == ask("8000") == ("empty",)
     status = call(service, "collection_status", {})
-    assert gaps(status) == {"COLLECTION_IN_DOUBT": (1, ["valve"]), "EXPORTS_MAY_BE_AWAY": (None, None)} and status["data"]["collections"][0]["missing"]["closed_count"] == 0
+    assert gaps(status) == {"COLLECTION_IN_DOUBT": (1, ["valve"])} and status["data"]["collections"][0]["missing"]["closed_count"] == 0
 
 
 def test_the_text_of_any_file_counts_or_the_file_is_in_doubt():

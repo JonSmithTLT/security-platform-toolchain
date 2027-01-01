@@ -894,7 +894,12 @@ class Ending:
         return self
 
     def __exit__(self, kind: Any, exc: BaseException | None, trace: Any) -> None:
-        if exc is None or self.saved:
+        if exc is not None:
+            self.failed(exc)
+
+    def failed(self, exc: BaseException) -> None:
+        """The job ends with this error, whatever its heartbeat was told before. After save() it is none of the job's results."""
+        if self.saved:
             return
         # A list of files that is missing must not leave a report that says that all is well.
         for path in (self.report, self.report.with_name("manifest.json")) if self.report is not None else ():
@@ -902,13 +907,7 @@ class Ending:
                 path.unlink()
         if self.writer is None:
             return
-        failed = {**self.fields, "state": "error", "error_code": job_answers.NOT_WRITTEN, "message": f"{type(exc).__name__}: {exc}"[:300]}
-        self._tell(failed)
-        if self.writer.latest_failed and self.writer.latest is not None:
-            # What is left there can say that the job ended well. Without it there is also room for the new one.
-            with contextlib.suppress(OSError):
-                self.writer.latest.unlink()
-            self._tell(failed, lines=False)
+        self._tell({**self.fields, "state": "error", "error_code": job_answers.NOT_WRITTEN, "message": f"{type(exc).__name__}: {exc}"[:300]})
 
     def save(self, artifacts_dir: Path, answer: dict[str, Any], job_id: str) -> None:
         """Write the report, then the last heartbeat, and then the list of files, which has the checksums of both."""
@@ -922,15 +921,19 @@ class Ending:
         emit_manifest(artifacts_dir, job_id)
         self.saved = True
 
-    def _tell(self, fields: dict[str, Any], *, lines: bool = True) -> None:
+    def _tell(self, fields: dict[str, Any]) -> None:
         writer = self.writer
         assert writer is not None
         writer.ending = writer.log_stream = None  # The log is closed by now.
-        if not lines:
-            writer.path = None
         progress, writer.progress = writer.progress, None  # The person has seen it.
         try:
             writer.emit(**fields)
+            if writer.latest_failed and writer.latest is not None:
+                # What is left there says that the job still runs, or how it seemed to end. Without it there is also room for the new one.
+                with contextlib.suppress(OSError):
+                    writer.latest.unlink()
+                writer.path = None
+                writer.emit(**fields)
         finally:
             writer.progress = progress
 
@@ -949,6 +952,8 @@ class HeartbeatWriter:
     ) -> None:
         self.path = path
         self.ending = ending
+        if ending is not None:
+            ending.writer = self  # A job can fail before it has a last state.
         self.latest = latest
         self.base = dict(base)
         self.log_stream = log_stream

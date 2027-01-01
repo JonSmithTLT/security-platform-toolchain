@@ -1043,7 +1043,7 @@ def test_the_indexing_process_ends_when_its_server_is_already_gone(tmp_path):
     search_jobs.watch(tmp_path / "index.sqlite", tmp_path / "exports", 0.1, parent=2 ** 30)
 
 
-@pytest.mark.parametrize(("has_program", "lost"), [(True, ["exports"]), (False, [])])
+@pytest.mark.parametrize(("has_program", "lost"), [(True, ["exports"]), (False, [search_jobs.NO_EXPORTS])])
 def test_an_empty_folder_of_exports_counts_as_away_if_the_index_has_programs(tmp_path, monkeypatch, has_program, lost):
     """A drive that is not mounted leaves an empty folder."""
     index, exports = tmp_path / "index.sqlite", tmp_path / "exports"

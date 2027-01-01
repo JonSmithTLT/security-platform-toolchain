@@ -28,6 +28,7 @@ on:
       - images/tools-base/**
       - schemas/**
       - scripts/check_docs.py
+      - tests/containers/archives_inside.py
       - tests/containers/export_sample.py
       - tests/containers/qualify_answers.py
       - tests/containers/source_sample.py

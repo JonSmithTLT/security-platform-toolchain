@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import sys
+import tarfile
 import tempfile
 import zipfile
 import zlib
@@ -52,8 +53,12 @@ NOT_PACKAGES = re.compile(r"^[^:]*(binary|executable|elf)[^:]*-cataloger: |archi
 # Files that can hold packages and that Syft does not open, or a .zip only to look for .jar files.
 UNOPENED = re.compile(r"\.(tar(\.(gz|bz2?|xz|zst|lz4?|lzma|z|br))?|tgz|taz|tbz2?|txz|tlz|tzst|zip|7z|cpio|whl|egg|pyz|pex|gem|crate|nupkg|conda|apk|aar|vsix|xpi|iso|img|dmg|cab|msi|squashfs|sqsh|snap|appimage|arj|lha|lzh)$", re.IGNORECASE)
 # What Syft opens wherever it is. A .zip it opens only if it lies in the folder itself.
-JAVA = re.compile(r"\.(jar|war|ear|par|sar|nar|jpi|hpi|kar|lpkg)$", re.IGNORECASE)
+# It goes by the ending in small letters only.
+JAVA = re.compile(r"\.(jar|war|ear|par|sar|nar|jpi|hpi|kar|lpkg)$")
+IN_ARCHIVE = re.compile(r"\.(rpm|deb)$", re.IGNORECASE)  # These it opens, but not in an archive.
 MOST_INSIDE = 8  # archives in archives
+DAMAGED = "It is damaged, or packed in a way that SPT can't read"
+UNREADABLE = (OSError, EOFError, ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile, tarfile.TarError, zlib.error, lzma.LZMAError)
 
 
 @functools.lru_cache
@@ -342,14 +347,54 @@ def unopened(files, packages, target, rows):
              if (file.get("metadata") or {}).get("type") == "RegularFile"]
     if not any(found) and os.path.isfile(target.removeprefix("file:")):
         found = [os.path.basename(target)]  # A single file as the target has no path. If Syft opened it, the paths are those in it.
+    look = set()
     for path in found:
         if UNOPENED.search(path) and path not in known:
             yield row("NOT_OPENED", path, "Syft only looks for .jar files in it" if path.lower().endswith(".zip") else "Syft does not open this kind of file")
-        # The files of an image are not here to look at.
-        if path not in known and (JAVA.search(path) or path.lower().endswith(".zip")):
-            whole = target.removeprefix("dir:").removeprefix("file:")
-            with contextlib.suppress(OSError), open(whole if os.path.isfile(whole) else os.path.join(whole, path), "rb") as handle:
-                yield from inside(handle, path)
+        elif java_by_name(path) and path not in known:
+            yield row("NOT_OPENED", path, "Syft opens it only if its ending has small letters")
+        if path not in known and (JAVA.search(path) or path.endswith(".zip")):
+            look.add(path)
+    # The files of an image are not here to look at.
+    for path, handle in contents(target.removeprefix("dir:").removeprefix("file:"), look):
+        yield from inside(handle, path)
+
+
+def java_by_name(path):
+    return JAVA.search(path.lower()) and not JAVA.search(path)
+
+
+def contents(target, wanted):
+    """(path, file) for these paths. If the target is an archive that Syft opened as if it were a folder, they lie in that."""
+    if not os.path.isfile(target):
+        for path in sorted(wanted):
+            with contextlib.suppress(OSError), open(os.path.join(target, path), "rb") as handle:
+                yield path, handle
+    elif wanted == {os.path.basename(target)}:
+        with contextlib.suppress(OSError), open(target, "rb") as handle:
+            yield os.path.basename(target), handle
+    elif wanted:
+        with contextlib.suppress(*UNREADABLE):
+            if zipfile.is_zipfile(target):
+                with zipfile.ZipFile(target) as archive:
+                    for name in archive.namelist():
+                        if name.removeprefix("./") in wanted:
+                            with archive.open(name) as stream, copied_file(stream) as copy:
+                                yield name.removeprefix("./"), copy
+            else:
+                with tarfile.open(target) as archive:
+                    for member in archive:
+                        if member.isfile() and (path := member.name.removeprefix("./")) in wanted and (stream := archive.extractfile(member)):
+                            with copied_file(stream) as copy:
+                                yield path, copy
+
+
+@contextlib.contextmanager
+def copied_file(stream):
+    """A copy in which zipfile can go back and forth."""
+    with tempfile.SpooledTemporaryFile(1 << 26) as copy:
+        shutil.copyfileobj(stream, copy, 1 << 20)
+        yield copy
 
 
 def inside(handle, path, depth=1):
@@ -359,14 +404,14 @@ def inside(handle, path, depth=1):
         items = archive.infolist()
     except (OSError, ValueError, NotImplementedError, zipfile.BadZipFile):
         if depth > 1:  # Syft names one that is in no archive.
-            yield row("PACKAGES_NOT_READ", path, "It is damaged")
+            yield row("PACKAGES_NOT_READ", path, DAMAGED)
         return
     for item in items:
         place = f"{path}!{item.filename}"
         if item.is_dir():
             continue
         if not JAVA.search(item.filename):
-            if UNOPENED.search(item.filename):
+            if UNOPENED.search(item.filename) or IN_ARCHIVE.search(item.filename) or java_by_name(item.filename):
                 yield row("NOT_OPENED", place, "Syft does not open this kind of file in an archive")
         elif item.flag_bits & 1:
             yield row("PACKAGES_NOT_READ", place, "It has a password")
@@ -374,11 +419,10 @@ def inside(handle, path, depth=1):
             yield row("NOT_OPENED", place, "too deep or too large to see what it holds")
         else:
             try:
-                with archive.open(item) as stream, tempfile.SpooledTemporaryFile(1 << 26) as copy:
-                    shutil.copyfileobj(stream, copy, 1 << 20)
+                with archive.open(item) as stream, copied_file(stream) as copy:
                     yield from inside(copy, place, depth + 1)
-            except (OSError, EOFError, ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile, zlib.error, lzma.LZMAError):
-                yield row("PACKAGES_NOT_READ", place, "It is damaged")
+            except UNREADABLE:
+                yield row("PACKAGES_NOT_READ", place, DAMAGED)
 
 
 def osv(log, target):

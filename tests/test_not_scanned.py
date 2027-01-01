@@ -4,6 +4,7 @@ import io
 import json
 import re
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -77,6 +78,26 @@ def test_what_syft_passes_over_in_an_archive_is_named(tmp_path):
         found = unopened(tmp_path, ["/app.zip", "/fat.war", "/alone.jar", "/disk.iso"], target=target)
         assert sorted(found) == ["app.zip", "app.zip!broken.jar", "app.zip!disk.iso", "app.zip!good.jar!deep/broken.jar", "app.zip!good.jar!web/tool.whl", "app.zip!more.tar.gz",
                                  "disk.iso", "fat.war!WEB-INF/lib/a.jar"]
+
+
+@pytest.mark.parametrize("name", ["one.zip", "one.tar.gz"])
+def test_the_paths_of_a_single_archive_are_those_in_it(tmp_path, name):
+    """Syft opens it as if it were a folder."""
+    files = {"lib/good.jar": packed({"a": "x"}), "lib/fat.jar": packed({"in/bad.jar": b"cut", "x.whl": b"x"}), "tool.whl": b"x"}
+    if name.endswith("zip"):
+        (tmp_path / name).write_bytes(packed(files))
+    else:
+        with tarfile.open(tmp_path / name, "w:gz") as archive:
+            for path, data in files.items():
+                member = tarfile.TarInfo(f"./{path}")
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+    assert unopened(tmp_path, [f"/{path}" for path in files], target=str(tmp_path / name)) == ["tool.whl", "lib/fat.jar!in/bad.jar", "lib/fat.jar!x.whl"]
+
+
+def test_what_syft_opens_elsewhere_and_not_in_an_archive_is_named(tmp_path):
+    (tmp_path / "a.zip").write_bytes(packed({"UP.JAR": b"x", "a.rpm": b"x", "a.deb": b"x", "read.me": b"x"}))
+    assert unopened(tmp_path, ["/a.zip", "/M.JAR", "/a.rpm"], target=str(tmp_path)) == ["a.zip", "M.JAR", "a.zip!UP.JAR", "a.zip!a.rpm", "a.zip!a.deb"]
 
 
 def test_an_archive_that_is_accounted_for_is_not_named(tmp_path):

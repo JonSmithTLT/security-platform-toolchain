@@ -28,6 +28,7 @@ DEEP_FOLDERS = 2_000
 MAX_JOBS = 200
 # In the file about missing folders, this says that nobody knows what is new in the projects and documents.
 LOOK_FAILED = "look failed"
+NO_EXPORTS = "no exports"
 PAUSE = 15
 # A run that makes or fills an export writes its heartbeat every 30 seconds, unless someone set another time. An import moves every second.
 SILENT_SECONDS, STILL_SECONDS = 600, 60
@@ -417,21 +418,27 @@ def looked(index):
         return None
 
 
-def missing(index):
-    """Which folders the indexing process could not use when it last looked: projects, documents or exports."""
+def _last_look(index):
     try:
-        found = json.loads(Path(index).with_name("missing").read_text(encoding="ascii") or "[]")
+        return json.loads(Path(index).with_name("missing").read_text(encoding="ascii") or "[]")
     except (OSError, ValueError):
         return []
+
+
+def missing(index):
+    """Which folders the indexing process could not use when it last looked: projects, documents or exports."""
+    found = _last_look(index)
     return [name for name in ("projects", "documents", "exports") if name in found]
 
 
 def look_failed(index):
     """Whether the indexing process could not look at the projects and the documents the last time."""
-    try:
-        return LOOK_FAILED in json.loads(Path(index).with_name("missing").read_text(encoding="ascii") or "[]")
-    except (OSError, ValueError):
-        return False
+    return LOOK_FAILED in _last_look(index)
+
+
+def no_exports(index):
+    """Whether the folder for exports was empty at the last look, and the index has no program either."""
+    return NO_EXPORTS in _last_look(index)
 
 
 def overview(index):
@@ -690,8 +697,10 @@ def watch(index, root, pause=PAUSE, projects=None, documents=None, parent=None):
             except Problem as exc:   # The exports go on when the documents cannot be read.
                 server_state.log("error", f"A look at the projects and documents failed: {exc.code}", "failure")
                 lost.append(LOOK_FAILED)
-            if not os.access(root, os.R_OK | os.X_OK) or not os.listdir(root) and any(row["type"] == "program" for row in search_index.collections(index)):
+            if not os.access(root, os.R_OK | os.X_OK):
                 lost.append("exports")
+            elif not os.listdir(root):   # As after a start without the drive. Perhaps there never was an export.
+                lost.append("exports" if any(row["type"] == "program" for row in search_index.collections(index)) else NO_EXPORTS)
             Path(index).with_name("missing").write_text(json.dumps(lost), encoding="ascii")
             scan(index, root)
             work(index, root, projects, documents)

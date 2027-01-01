@@ -112,7 +112,7 @@ be read with `field`, a long one in parts. For the next page, send the arguments
 | `COLLECTION_NOT_WHOLE` | Something of a collection is missing, such as functions that Ghidra did not finish or a file that is too large |
 | `COLLECTION_IN_DOUBT` | A collection has files that nobody could look into, such as PDF, archives and damaged files, or code that can't be trusted in full. In `collection_status` it stands for every file of a kind that search does not read |
 | `FILES_NOT_READ` | Files of other kinds, such as `config.h.in`, have the words in their name or text, or a word that no record has. `at` names up to five. Open them yourself |
-| `EXPORTS_MAY_BE_AWAY` | Only in `collection_status`: the folder for exports is empty. It may be away, or its drive came after the server started |
+| `EXPORTS_MAY_BE_AWAY` | In `collection_status`, and in a search for programs that found nothing: the folder for exports is empty and the index has no program. The folder may be away, or its drive came after the server started |
 | `FOLDER_MISSING`, `FOLDER_SILENT`, `LOOK_FAILED`, `INDEXER_DOWN`, `INDEXER_STUCK`, `LAST_LOOK_OLD`, `JOBS_UNAVAILABLE` | The server has a problem. The index can be old |
 | `TOO_MANY_HITS` | More records match than the pages can list, so narrow the search |
 | `FUNCTION_NOT_DETECTED` | The program has a function at this address that Ghidra did not find |

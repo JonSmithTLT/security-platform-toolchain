@@ -261,6 +261,8 @@ def search(root, arguments, tool=source_mcp.TOOL, plain=True):
         if code == "REPOSITORY_UNAVAILABLE":
             more = f" and {len(here) - 50} more, see {LIST}" * (len(here) > 50)
             known = f" Repositories here: {', '.join(here[:50]) or 'none'}{more}."
+            if not here:
+                known += " If there should be some, their folder can be away. list_repositories says what to do."
         text = (message or SEARCH_MESSAGES[code]) + known
         return source_mcp.failed(code, text) if plain else {"status": "error", "result": None, "error": {"code": code, "message": text}}
 

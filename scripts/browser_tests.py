@@ -111,15 +111,16 @@ def install(folder, package):
                 other.append((place, about.get("resolved"), None))
             continue
         # npm keeps no record of what is in the folder of a workspace, and other programs keep none at all.
-        has = record.get(place) or read(folder / place / "package.json")
-        now, wanted = has.get("version"), about.get("version")
+        has, itself = record.get(place) or {}, read(folder / place / "package.json").get("version")
+        now, wanted = has.get("version") or itself, about.get("version")
         if now is None and about.get("optional"):
             continue
+        # A folder that somebody replaced keeps its line in the record.
+        if now == wanted and itself and plain(itself) != plain(wanted):
+            now = itself
         # Another copy from Git or an archive often has the same version.
-        if now == wanted and str(about.get("resolved")).startswith(("git", "file:")) and has.get("resolved"):
-            now, wanted = has["resolved"], about["resolved"]
-        if now == wanted and has.get("integrity") and about.get("integrity") and has["integrity"].partition("-")[0] == about["integrity"].partition("-")[0]:
-            now, wanted = (f"{now} ({one['integrity'][:16]}...)" if has["integrity"] != about["integrity"] else now for one in (has, about))
+        if now == wanted and has and another_copy(has, about):
+            now, wanted = (f"{now} from {one.get('resolved')} ({str(one.get('integrity'))[:16]})" for one in (has, about))
         if now != wanted:
             other.append((place, wanted, now))
     return (command, other) if other else None
@@ -129,6 +130,24 @@ def is_range(wanted):
     """Does package.json ask for versions, and not for a tag, a file or an address?"""
     wanted = str(wanted)
     return bool(RANGE.fullmatch(wanted.rpartition("@")[2] if wanted.startswith("npm:") else wanted))
+
+
+def plain(version):
+    """npm writes v1.2.3 as 1.2.3."""
+    return str(version).strip().lstrip("v=")
+
+
+def another_copy(one, other):
+    """Do two lines of a lockfile for the same version name different contents?"""
+    origins = [str(line.get("resolved")) for line in (one, other)]
+    if all(origin.startswith("git") and "#" in origin for origin in origins):
+        # The commit says it all. The address has several forms, and the sum is that of a copy that npm packed.
+        return len({origin.rpartition("#")[2] for origin in origins}) > 1
+    sums = [dict(part.split("-", 1) for part in str(line.get("integrity") or "").split() if "-" in part) for line in (one, other)]
+    shared = sums[0].keys() & sums[1].keys()
+    if shared:
+        return any(sums[0][kind] != sums[1][kind] for kind in shared)
+    return any(origin.startswith("file:") for origin in origins) and len(set(origins)) > 1
 
 
 def upwards(place, name):
@@ -160,15 +179,26 @@ def asks(package, *kinds):
 
 
 def workspaces(folder, package):
-    """The folders of the workspaces that package.json names, as places."""
+    """The folders of the workspaces that package.json names, as places, and the patterns that SPT can't read. As npm does it, `!` takes away what came before."""
     named = package.get("workspaces")
     named = named.get("packages") if isinstance(named, dict) else named
-    found = set()
-    for pattern in named if isinstance(named, list) else []:
-        # Path.glob refuses an absolute or an empty pattern, and such a one is no workspace.
-        if isinstance(pattern, str) and (plain := pattern.removeprefix("./").strip("/")) and not plain.startswith("!"):
-            found |= {one.parent.relative_to(folder).as_posix() for one in folder.glob(f"{plain}/package.json") if "node_modules" not in one.parts}
-    return sorted(found)
+    found, unread = set(), []
+    for written in named if isinstance(named, list) else []:
+        if not isinstance(written, str):
+            continue
+        takes_away, patterns = written.startswith("!"), [written.lstrip("!").removeprefix("./").strip("/")]
+        while braces := next((match for one in patterns if (match := re.search(r"\{([^{}]*,[^{}]*)\}", one))), None):
+            patterns = [one.replace(braces[0], choice) for one in patterns for choice in (braces[1].split(",") if braces[0] in one else [""])]
+        for pattern in filter(None, patterns):
+            try:
+                if set("{}()|") & set(pattern) or ".." in pattern.split("/"):
+                    raise ValueError(pattern)
+                here = {one.parent.relative_to(folder).as_posix() for one in folder.glob(f"{pattern}/package.json") if "node_modules" not in one.relative_to(folder).parts}
+            except (ValueError, NotImplementedError):
+                unread.append(written)
+                break
+            found = found - here if takes_away else found | here
+    return sorted(found), unread
 
 
 def not_compared(folder, package):
@@ -186,8 +216,8 @@ def not_compared(folder, package):
             by = f" by {place}" if place else ""
             if here is None:
                 unsure.setdefault(f"{place}/node_modules/{name}".lstrip("/"), f"{name} {wanted}, which is asked for{by}, is not installed")
-            elif name in known:
-                unsure.setdefault(here, f"{name} {wanted} is asked for{by}, and {file} has {known[name]}")
+            elif lock and name in dict(known):
+                unsure.setdefault(here, f"{name} {wanted} is asked for{by}, and {file} has {dict(known)[name]}")
             elif place and lock:
                 unsure.setdefault(here, f"{name} {wanted} is asked for{by}, and {file} doesn't say so")
             elif not is_range(wanted) and not (folder / here).is_symlink():
@@ -196,11 +226,16 @@ def not_compared(folder, package):
                 unsure.setdefault(here, f"{name} {wanted} is asked for{by}, and no lockfile says which version is right")
 
     # npm compares what the package.json of the project asks for, but for an optional package it says nothing.
-    for place in ("", *workspaces(folder, package)):
+    folders, unread = workspaces(folder, package)
+    for pattern in unread:
+        unsure["package.json"] = f"SPT can't read {pattern} in workspaces, so it doesn't know what the workspaces ask for"
+    addressed = set()
+    for place in ("", *folders):
         now, known = package if not place else read(folder / place / "package.json"), places.get(place, {})
         kinds = every if place or not lock else every[2:]
-        was = dict(asks(known, *every))
-        pairs = [(name, wanted) for name, wanted in asks(now, *kinds) if not lock or was.get(name) != wanted]
+        was = asks(known, *every)
+        pairs = [(name, wanted) for name, wanted in asks(now, *kinds) if not lock or (name, wanted) not in was]
+        addressed |= {name for name, wanted in asks(now, *every) if str(wanted).startswith(("http:", "https:"))}
         if not place and not lock:
             # Those that npm names as missing are in a gap of their own.
             pairs = [(name, wanted) for name, wanted in pairs if name not in packages(package) or found_from(folder, "", name)]
@@ -209,7 +244,7 @@ def not_compared(folder, package):
         if "node_modules/" not in place or about.get("link"):
             continue
         name, here = place.rpartition("node_modules/")[2], (folder / place).exists()
-        if here and place not in record and str(about.get("resolved")).startswith(("git", "file:")):
+        if here and place not in record and (name in addressed or str(about.get("resolved")).startswith(("git", "file:"))):
             unsure.setdefault(place, f"{name} comes from {about['resolved']}, and npm's own record of the install is gone")
     # An optional package may be missing because it is for another system. So may what only such a package needs.
     for place, about in places.items():
@@ -219,13 +254,13 @@ def not_compared(folder, package):
             wanted = next((one for one in upwards(place, name) if one in places), None)
             needs = places.get(wanted, {})
             if needs.get("optional") and not (folder / wanted).exists() and runs_here(wanted, needs):
-                unsure.setdefault(wanted, f"{name} {needs.get('version')} is optional and not installed, though it is made for this system")
+                unsure.setdefault(wanted, f"{name} {needs.get('version')} is optional and not installed")
     return sorted(unsure.items())
 
 
-def asked_for(folder, package):
+def asked_for(folder, package, doubted):
     """What package.json asks for and node_modules lacks, in the form of `install`, or None if npm can't say it.
-    npm decides what fits a range. It knows a tag, a file or a Git address only by its own record, which a copied folder has no more: `not_compared` names those."""
+    npm decides what fits a range. It knows a tag, a file or a Git address only by its own record, which a copied folder has no more, so what it says of an address goes into `doubted`, as from `not_compared`."""
     done = subprocess.run(container(folder, NODE, ["npm", "ls", "--json", "--depth=0", "--include=dev"], "--network", "none"), capture_output=True, text=True)
     started(done.returncode, done.stderr)
     other = []
@@ -235,6 +270,8 @@ def asked_for(folder, package):
             about = found.get(name, {})
             if about.get("missing") or about.get("invalid") and is_range(wanted):
                 other.append((f"node_modules/{name}", wanted, about.get("version")))
+            elif about.get("invalid") and set(":/") & set(str(wanted).removeprefix("npm:@").removeprefix("npm:")):
+                doubted[f"node_modules/{name}"] = f"npm doesn't find what {wanted} gives in {name} {about.get('version')}"
     except (ValueError, KeyError, AttributeError):
         print(done.stderr, file=sys.stderr)
         return None
@@ -357,9 +394,10 @@ def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked:
     if needed and others:
         # The next run must still know whose project it is.
         needed[0].append("--no-package-lock")
+    doubted = {}
     if not needed and packages(package):
         say("Comparing the installed packages with package.json")
-        other = asked_for(folder, package)
+        other = asked_for(folder, package, doubted)
         if other is None:
             lacks(answer.gap("PACKAGES_NOT_COMPARED", "npm could not say whether node_modules has what package.json asks for, so the result can be about other packages."))
         elif other:
@@ -380,7 +418,7 @@ def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked:
     if needed and step("Installing the packages of the project", folder, NODE, needed[0], "--network", "none"):
         raise Problem("INSTALL_FAILED", "The packages could not be installed. The lines above say why." +
                       (f" If {file} doesn't fit package.json, {by_hand} changes it." if "ci" in needed[0] else ""))
-    if unsure := not_compared(folder, package):
+    if unsure := sorted({**({} if needed else doubted), **dict(not_compared(folder, package))}.items()):
         lacks(answer.gap("PACKAGES_NOT_COMPARED", f"SPT can't say whether node_modules has the right packages: {unsure[0][1]}{f', and {len(unsure) - 1} more' if len(unsure) > 1 else ''}. "
                          f"The result is about what is installed. To be sure, remove node_modules and run {by_hand}.", count=len(unsure), at=[place for place, _ in unsure]))
     installed(package)
