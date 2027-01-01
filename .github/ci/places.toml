@@ -1,0 +1,771 @@
+# Where each fact in SPT is. .github/ci/check_places.py compares this list with the programs before each merge.
+#
+# Before you add a table, a file, a command or an address that answers something, look for the fact here. If it has a
+# place, read it from there. docs/ci.md#one-place-for-each-fact has the rules.
+#
+#   fact      what somebody learns there
+#   is        truth    the one place of this fact
+#             copy     made from the place in `of`. `again` says how it is made again after it was thrown away
+#             door     another way to read the place in `of`. It keeps nothing
+#             work     only for the time of a job or a setup. Nobody asks it later
+#             theirs   belongs to another program or to your project
+#   read_by   who reads it. What nobody reads goes
+#   planned   true for a fact whose place is decided and not built yet
+#
+# All but an address are named with their program, also each program that only reads a file: "scripts/spt: status, tasks".
+# In a name, * stands for what the program puts there.
+
+# ---- Runs and their results
+
+[run]
+fact = "Which runs there were: with which inputs, image and options, and how each ended"
+is = "truth"
+read_by = "`spt` and its menu, and sites"
+planned = true  # A record in the folder of each run. Whoever builds it adds its file here. A list of all runs is a copy.
+
+[job-report]
+fact = "How a job ended and what it found"
+is = "truth"
+read_by = "People, agents and sites. docs/tasks/answers.md has its form"
+files = [
+    "commands/file_jobs/validate.py: job-report.json",
+    "commands/file_jobs/workers/schema-validator.py: job-report.json",
+    "commands/ghidra_reader/local_batch.py: job-report.json",
+    "commands/job_folder.py: job-report.json",
+    "commands/native_ci.py: job-report.json",
+    "commands/qa_native.py: job-report.json",
+    "commands/qa_protocol.py: job-report.json",
+    "commands/qa_protocol_replay.py: job-report.json",
+    "commands/qa_protocol_target.py: job-report.json",
+    "common/emit-artifact-manifest.py: job-report.json",
+    "common/emit-job-report.py: job-report.json",
+    "common/logging.sh: job-report.json",
+    "images/scanners/image-scanner/run-image-scanner.sh: job-report.json",
+    "images/scanners/osv-scanner/run-osv-scanner.sh: job-report.json",
+    "images/scanners/sbom/run-sbom.sh: job-report.json",
+    "images/scanners/scan_screen.py: job-report.json",
+    "images/scanners/secrets/run-secrets.sh: job-report.json",
+    "scripts/check_smoke_job.py: job-report.json",
+    "scripts/file_jobs.py: job-report.json",
+]
+
+[job-files]
+fact = "Which files a job left, with their checksums"
+is = "truth"
+read_by = "Whoever passes the results on, and job_folder.py before it moves them"
+files = [
+    "commands/file_jobs/validate.py: manifest.json",
+    "commands/file_jobs/workers/schema-validator.py: manifest.json",
+    "commands/ghidra_reader/local_batch.py: artifact-manifest.json",
+    "commands/job_folder.py: manifest.json",
+    "commands/qa_protocol_target.py: manifest.json",
+    "common/emit-artifact-manifest.py: manifest.json",
+    "scripts/check_smoke_job.py: manifest.json",
+    "scripts/file_jobs.py: manifest.json",
+]
+
+[job-progress]
+fact = "How far a running job is"
+is = "truth"
+read_by = "Sites, the index server and the next job in the same folder. After the end, job-report decides"
+files = [
+    "commands/ghidra_reader/verbose_export.py: heartbeat.json",
+    "commands/job_folder.py: heartbeat.json",
+    "commands/qa_tools.py: heartbeat.json",
+    "commands/search_jobs.py: heartbeat.json",
+]
+
+[job-progress-lines]
+fact = "How far a running fuzzing job is, as a line every few seconds"
+is = "copy"
+of = "job-progress"
+again = "The running job writes both from the same numbers. After the job nobody needs it"
+read_by = "Sites that asked for it with --heartbeat-file"
+commands = ["commands/qa_native.py: --heartbeat-file", "commands/qa_protocol.py: --heartbeat-file", "commands/qa_protocol_target.py: --heartbeat-file"]
+files = [
+    "commands/qa_protocol_target.py: heartbeat.jsonl",
+]
+
+[findings-of-a-job]
+fact = "The single findings of a job"
+is = "truth"
+read_by = "finding_report.py, agents and sites"
+files = [
+    "commands/file_jobs/convert.py: tool-result.json, normalization-summary.json",
+    "commands/file_jobs/diff.py: impact.json, changed-files.txt",
+    "commands/file_jobs/inventory.py: inventory.jsonl, *.strings.txt",
+    "commands/file_jobs/validate.py: tool-result.json, validation-summary.json",
+    "commands/file_jobs/workers/result-normalizers.py: tool-result.json, *.tool-result.json, .tool-result.json",
+    "commands/file_jobs/workers/schema-validator.py: tool-result.json, crashes.json, crash-triage.json, fuzz-campaign.json, corpus-summary.json",
+    "commands/file_jobs/workers/schema-validator.py: replay-result.json, protocol-campaign.json, protocol-replay.json, harness-manifest.json",
+    "commands/ghidra_reader/local_batch.py: tool-result.json, ghidra-export.json",
+    "commands/native_ci.py: tool-result.json",
+    "commands/native_screen.py: coverage.json",
+    "commands/native_tools.py: harness-manifest.json, coverage.json, analysis-summary.json",
+    "commands/qa_native.py: tool-result.json",
+    "commands/qa_protocol.py: tool-result.json, protocol-campaign.json",
+    "commands/qa_protocol_replay.py: tool-result.json, protocol-replay.json",
+    "commands/qa_protocol_target.py: tool-result.json",
+    "commands/qa_result.py: tool-result.json",
+    "commands/qa_tools.py: tool-result.json, crashes.json, crash-triage.json, crash-signature.json, stacktrace.json, fuzz-campaign.json",
+    "commands/qa_tools.py: corpus-summary.json, corpus-delta.json, replay-result.json, replay-results.json",
+    "common/emit-artifact-manifest.py: tool-result.json",
+    "examples/results-site/server.mjs: replay-result.json",
+    "images/scanners/image-scanner/run-image-scanner.sh: tool-result.json, not-scanned.jsonl",
+    "images/scanners/not-scanned.sh: not-scanned.jsonl",
+    "images/scanners/osv-scanner/run-osv-scanner.sh: tool-result.json, not-scanned.jsonl",
+    "images/scanners/sbom/run-sbom.sh: tool-result.json, not-scanned.jsonl",
+    "images/scanners/scan_screen.py: tool-result.json, not-scanned.jsonl",
+    "images/scanners/secrets/run-secrets.sh: not-scanned.jsonl",
+    "scripts/check_smoke_job.py: tool-result.json, impact.json, validation-summary.json",
+    "scripts/file_jobs.py: tool-result.json",
+    "scripts/find_fix.py: replay-result.json, result.json",
+    "scripts/reachability.py: reachability.json",
+]
+
+[findings-for-other-tools]
+fact = "The findings and tests of a job in the form that a build server or a code host reads"
+is = "copy"
+of = "findings-of-a-job"
+again = "The same job writes them from what it found"
+read_by = "Jenkins, GitHub and others that read SARIF or Cobertura"
+files = [
+    "commands/file_jobs/convert.py: result-normalizers.sarif",
+    "commands/file_jobs/workers/result-normalizers.py: *.sarif",
+    "commands/native_tools.py: coverage.xml",
+    "commands/qa_native.py: *.sarif",
+    "commands/qa_protocol.py: protocol-fuzzing.sarif",
+    "commands/qa_protocol_replay.py: protocol-fuzzing.sarif",
+]
+
+[tool-output]
+fact = "What a tool itself wrote, before SPT made its answer from it"
+is = "truth"
+read_by = "People who doubt the answer, and the program that made the answer"
+files = [
+    "commands/file_jobs/convert.py: osv.json",
+    "commands/file_jobs/workers/result-normalizers.py: gitleaks.json, trufflehog.jsonl, semgrep.json, *osv*.json, *sanitizer*.txt, *valgrind*.txt",
+    "commands/file_jobs/workers/result-normalizers.py: *valgrind*.xml",
+    "commands/native_ci.py: ctest.xml",
+    "commands/native_screen.py: clang-tidy.txt, ctest.xml",
+    "commands/native_tools.py: clang-tidy.txt, cppcheck.xml, output-*.txt",
+    "commands/qa_protocol.py: run-boofuzz.db",
+    "commands/qa_protocol_findings.py: run-boofuzz.db",
+    "commands/qa_tools.py: changed-*.json",
+    "images/scanners/image-scanner/run-image-scanner.sh: grype.json, grype-db-status.json",
+    "images/scanners/osv-scanner/run-osv-scanner.sh: osv-scanner.json",
+    "images/scanners/sbom/run-sbom.sh: cyclonedx.json, cyclonedx.xml, spdx.json, .syft.json",
+    "images/scanners/scan_screen.py: gitleaks.json, grype.json, osv-scanner.json, sbom.cyclonedx.json",
+    "images/scanners/secrets/run-secrets.sh: gitleaks.json, trufflehog.jsonl",
+    "scripts/check_smoke_job.py: gitleaks.json, grype.json, osv-scanner.json",
+]
+
+[earlier-builds]
+fact = "What each version said in a search for a fix, so that a second search does not build it again"
+is = "truth"
+read_by = "scripts/find_fix.py"
+files = [
+    "scripts/find_fix.py: baseline.json, result-*.json",
+]
+
+[fuzz-package]
+fact = "What is in a packed fuzz target, and for which machine it was built"
+is = "truth"
+read_by = "qa_native.py before it runs the target, and find_fix.py"
+files = [
+    "commands/fuzz_package.py: fuzz-package.json",
+    "scripts/find_fix.py: fuzz-package.json",
+]
+
+[installed-packages]
+fact = "Which packages and tool versions an image has"
+is = "truth"
+read_by = "`doctor` of each image, and the report of a job"
+files = [
+    "images/native-rocky8/Dockerfile: native-base.txt",
+    "commands/fuzz_package.py: native-rpms.txt, commit.txt",
+    "commands/native_ci.py: native-rpms.txt",
+    "commands/qa_native.py: qa-native-rpms.txt, afl-version.txt",
+    "commands/qa_protocol.py: qa-protocol-rpms.txt, qa-protocol-pip.txt",
+    "common/spt-packages.sh: *-rpms.txt, *-repos.txt",
+    "images/native-rocky8/Dockerfile: commit.txt",
+    "images/qa-native/Dockerfile: afl-version.txt, commit.txt",
+    "images/qa-protocol/Dockerfile: qa-protocol-pip.txt",
+    "scripts/testing_pack.py: *-rpms.txt",
+]
+
+[native-campaign]
+fact = "What a fuzzing campaign with --state-dir has, so that the next job goes on with it"
+is = "truth"
+read_by = "qa_tools.py"
+files = [
+    "commands/qa_tools.py: campaign-state.json, input-corpus-manifest.json, output-corpus-manifest.json",
+]
+
+[protocol-campaign]
+fact = "Where a protocol campaign with --state-dir is, and the traffic that it recorded"
+is = "truth"
+read_by = "qa_protocol.py, its replay, and `qa_protocol.py records`"
+files = [
+    "commands/qa_protocol.py: known-failures.json",
+    "commands/qa_protocol_record.py: protocol-state.json, protocol-state.lock, recording-state.json, part-*.spr, cases-*.spr, cases.spr, index.json",
+    "commands/qa_protocol_replay.py: part-*.spr, answers.jsonl",
+    "commands/qa_protocol_state.py: state-checks.json, state-answers.jsonl",
+]
+
+[inside-a-protocol-job]
+fact = "What the parts of one protocol job tell each other"
+is = "work"
+files = [
+    "commands/qa_protocol.py: campaign-summary.json, progress.json, record-plan.json",
+    "commands/qa_protocol_findings.py: log-*-marked.txt",
+    "commands/qa_protocol_handshake.py: log-*.txt, starts.jsonl, signals.jsonl, case-times.txt, target.json, request.json",
+    "commands/qa_protocol_target.py: fuzzer-output.txt, fuzzer-result.txt, log-left-*.txt, *.lock",
+]
+
+[inside-a-native-job]
+fact = "What the parts of one build, test or fuzzing job tell each other"
+is = "work"
+files = [
+    "commands/native_tools.py: sources.txt, file.txt",
+    "commands/qa_tools.py: plan.json",
+]
+
+[inside-a-scan]
+fact = "What the steps of one scan tell each other"
+is = "work"
+files = [
+    "images/scanners/image-scanner/run-image-scanner.sh: import.json, config.yaml, .rows.jsonl, files.json",
+    "images/scanners/osv-scanner/run-osv-scanner.sh: all.json, app.lock, osv-scanner.toml, rows.jsonl",
+    "images/scanners/sbom/run-sbom.sh: .rows.jsonl, .files.json",
+    "images/scanners/secrets/archive_names.py: archives.jsonl, copied.jsonl, copied.txt, known.txt, left.jsonl, outer.txt, probes.jsonl",
+    "images/scanners/secrets/run-secrets.sh: archives.jsonl, both.json, copied.jsonl, dir.json, git.json, known.txt, left.jsonl, plain.json",
+    "images/scanners/secrets/run-secrets.sh: policy.toml, rows.jsonl",
+]
+
+# ---- Bugs
+
+[bugs]
+files = [
+    "examples/results-site/server.mjs: findings.db",
+]
+fact = "What is known about each bug, what people decided about it, and every earlier state"
+is = "truth"  # People's decisions are nowhere else, so this can't be made again.
+read_by = "People, agents and sites, with finding_store.py"
+tables = ["commands/finding_store.sql: store, finding, crash_key, finding_run, change"]
+commands = ["commands/finding_store.py", "commands/finding_store.py: init, put, get, list, history, match, merge, --since"]
+
+[sample-site]
+fact = "The bugs, results and exports as a page, to copy for a site of your own"
+is = "copy"
+of = ["bugs", "findings-of-a-job", "export"]
+again = "Delete its site.sqlite. It reads all bugs again"
+read_by = "People who build a site"
+tables = ["examples/results-site/server.mjs: bug, look"]
+files = [
+    "examples/results-site/server.mjs: site.sqlite",
+]
+addresses = ["/api/, /api/overview, /api/look, /api/search, /api/bugs/"]
+
+# ---- Exports of Ghidra
+
+[export]
+fact = "What Ghidra found in a program, and what is missing from that"
+is = "truth"
+read_by = "The search index, agents and sites"
+files = [
+    "commands/ghidra_reader/SptVerboseExport.java: *-*.jsonl",
+    "commands/search_jobs.py: manifest.json",
+    "commands/ghidra_sqlite.py: manifest.json",
+    "commands/ghidra_reader/verbose_export.py: manifest.json",
+    "commands/ghidra_reader/screen.py: manifest.json",
+    "commands/ghidra_reader/gaps.py: manifest.json",
+    "commands/ghidra_reader/export_source.py: manifest.json",
+    "commands/ghidra_reader/export_check.py: manifest.json",
+    "commands/ghidra_reader/earlier.py: manifest.json",
+    "commands/ghidra_reader/SptVerboseExport.java: checkpoint.json",
+    "commands/ghidra_reader/export_check.py: checkpoint.json",
+    "commands/ghidra_reader/export_source.py: checkpoint.json, export.sqlite",
+    "commands/ghidra_reader/gaps.py: checkpoint.json",
+    "commands/ghidra_reader/global_access.py: global_access-00001.jsonl",
+    "commands/ghidra_reader/pointer_access.py: pointer_access-00001.jsonl",
+    "commands/ghidra_reader/try_out.py: function-*.jsonl",
+    "commands/ghidra_reader/verbose_export.py: checkpoint.json, export.sqlite, function-*.jsonl, *-*.jsonl, check.json, invalid-records.jsonl",
+    "commands/ghidra_reader/verbose_export.py: analysis-status.txt, analysis-step.json, export-step.json, functions-added.txt, switches.txt",
+    "commands/ghidra_sqlite.py: checkpoint.json",
+    "commands/search_jobs.py: checkpoint.json",
+    "examples/results-site/server.mjs: export.sqlite",
+]
+tables = ["""commands/ghidra_sqlite.sql: program, exported, finding, field_fill, trust, not_found, record, dictionary, derived, export_run, change, \
+          earlier_c, type, member, layout, function, object, variable, constant, comment, enum_value, field, call, reference, function_range, \
+          memory_cover, pointer, memory_use, pointer_object, behind_object, instruction_text, instruction, words, calls, held_functions, \
+          member_uses, pointer_uses, behind_uses, messages, member_uses_through, member_answers, unplaced_uses, citation, gap, kept_c, changes"""]
+commands = ["commands/ghidra_sqlite.py", "commands/ghidra_sqlite.py: save, json, search, show, changes, --progress",
+            "commands/ghidra_reader/verbose_export.py: export-verbose", "commands/ghidra_reader/service.py: export, verify-export",
+            "commands/ghidra_reader/check_page.py", "commands/ghidra_reader/check_page.py: check-export"]
+
+[inside-an-export]
+fact = "How far a Ghidra export is, for the program that started it and for the next try"
+is = "work"  # For others, job-progress says how far it is.
+files = [
+    "commands/ghidra_reader/SptVerboseExport.java: .progress.json, this.json",
+    "commands/ghidra_reader/batch.py: import.txt",
+    "commands/ghidra_reader/gaps.py: ready.json",
+    "commands/ghidra_reader/local_batch.py: import.txt, *.lock",
+    "commands/ghidra_reader/local_project.py: *.lock",
+    "commands/ghidra_reader/verbose_export.py: facts.json, .progress.json, status.txt, *.lock, repair-status.txt, repair-step.json, copy-status.txt",
+    "commands/ghidra_reader/verbose_export.py: copy-step.json, programs.json, ready.json",
+    "commands/ghidra_sqlite.py: export-old-*.sqlite",
+]
+
+[evidence-export]
+fact = "Text with its source bytes, in the draft form for other tools"
+is = "copy"
+of = ["export", "findings-of-a-job"]
+again = "common/write_export.py writes it again"
+read_by = "Programs that quote from it. docs/contributing/evidence-export.md"
+files = [
+    "common/spt_export.py: manifest.json",
+    "common/spt_export.py: spt-export.json",
+    "common/write_export.py: spt-export.json, *.jsonl",
+]
+commands = ["common/spt_export.py"]
+
+[ghidra-project]
+fact = "A program as it is now in a Ghidra project or on a Ghidra Server"
+is = "theirs"
+read_by = "Agents, with the tools of the Ghidra reader"
+commands = ["commands/ghidra_reader/service.py: mcp, repositories, browse, read", "commands/ghidra_reader/shared.py: serve",
+            "commands/ghidra_reader/local_mcp.py: headless, bridge"]
+addresses = ["at_address, calls, field_accesses, find_field, find_function, find_global, find_number, find_string, find_type, program_info",
+             "read_data, read_function, references",
+             "disassemble_function, find_data_types, find_functions, find_type_users, get_change_token, get_enum_values, get_function_pcode",
+             "get_functions, get_metadata, get_program_options, get_struct_layout, get_type_size, get_xrefs_from, get_xrefs_to, list_program_items",
+             "read_memory, search_byte_patterns, search_instructions, search_strings"]
+
+# ---- Search
+
+[index]
+fact = "Where a word, a name or a number is, in all exports, repositories and documents together"
+is = "copy"
+of = ["export", "code", "documents"]
+again = "Delete the files index.sqlite* and nothing else in the folder. Programs whose export is gone do not come back. docs/tasks/program-search.md"
+read_by = "Agents, and sites with the same tools"
+tables = ["""commands/search_index.py: state, program, record, file, term, span, doubt, words, unread, has, hides, hides_unread"""]
+files = [
+    "commands/program_search.py: index.sqlite",
+    "commands/search_http.py: index.sqlite",
+    "commands/search_index.py: damaged-index.sqlite, damaged-again-index.sqlite",
+    "scripts/spt_version.py: index.sqlite",
+]
+commands = ["commands/program_search.py", "commands/program_search.py: search, evidence, import, import-files, remove, status", "commands/search_http.py"]
+addresses = ["search, get_evidence, /v1/search, /v1/evidence, /v1/import"]
+
+[index-imports]
+fact = "What the index server has read, what waits, and what failed"
+is = "truth"
+read_by = "Agents, and `spt servers`"
+tables = ["commands/search_jobs.py: job, belongs"]
+files = [
+    "commands/program_search.py: jobs.sqlite",
+    "commands/search_http.py: jobs.sqlite",
+    "commands/search_index.py: jobs.sqlite",
+    "commands/search_jobs.py: jobs.sqlite",
+]
+addresses = ["collection_status, /v1/status, /v1/job"]
+
+[index-owner]
+fact = "Which server uses the index now, and whether the one before it ended as it should"
+is = "truth"
+read_by = "The next index server"
+files = [
+    "commands/index_owner.py: in-use.json, last-run.json",
+]
+
+[code]
+fact = "The code of your project and its history"
+is = "theirs"  # Read from Git and the files each time.
+read_by = "Agents, with the source tools"
+commands = ["commands/source_read.py", "commands/source_search.py", "commands/source_trace.py", "commands/source_history.py", "commands/source_mcp.py",
+            "commands/source_http.py"]
+addresses = ["search_source, trace_source, source_history, list_changes, list_repositories"]
+
+[documents]
+fact = "The documents that somebody put into the folder for them"
+is = "theirs"
+read_by = "The search index"
+
+# ---- Servers and the setup of a machine
+
+[server-health]
+fact = "Whether an always-running server is well, and what it does now"
+is = "truth"  # Each server answers for itself and keeps nothing on disk.
+read_by = "Docker, sites and agents"
+addresses = ["/v1/health, server_status"]
+
+[server-alive]
+fact = "Whether a server answers at all"
+is = "door"
+of = "server-health"
+read_by = "Docker, which needs an address without a token"
+addresses = ["/healthz"]
+
+[servers-for-people]
+fact = "The state of all servers on one page, and what is wrong on this machine"
+is = "door"
+of = "server-health"
+read_by = "People"
+commands = ["scripts/spt: servers", "mcp-servers/status.py", "scripts/menu.py"]
+
+[report-for-help]
+fact = "What was wrong on this machine when somebody asked for a report"
+is = "copy"
+of = ["server-health", "versions-on-this-machine"]
+again = "The menu writes a new one"
+read_by = "Whoever helps that person"
+files = ["scripts/check_up.py: spt-report-*.txt"]
+
+[mcp]
+fact = "The tools of a server under one address, in the form that agents speak"
+is = "door"
+of = ["code", "ghidra-project", "server-health", "index-imports"]
+read_by = "Claude Code, Codex and sites"
+addresses = ["/mcp"]
+
+[tools-over-http]
+fact = "Each tool of the source server and the Ghidra reader, as an address for a program that does not speak MCP"
+is = "door"
+of = ["code", "ghidra-project"]
+read_by = "Sites"
+addresses = ["commands/source_http.py: /v1/*", "commands/ghidra_reader/shared.py: /v1/*"]
+
+[server-settings]
+fact = "How the servers on this machine are set up: folders, ports and token"
+is = "truth"
+read_by = "Docker Compose, the setup, the menu and `spt_version.py`"
+files = [
+    "examples/results-site/server.mjs: headers.json",
+    "mcp-servers/setup.py: compose.yml, headers.json",
+    "scripts/check_up.py: compose.yml, headers.json",
+    "scripts/first_run.py: compose.yml",
+    "scripts/spt_version.py: compose.yml, headers.json",
+]  # And .env and token beside them.
+commands = ["mcp-servers/setup.py"]
+
+[server-not-started]
+fact = "Why a server was left out at the last setup"
+is = "truth"
+read_by = "connect.py, `spt servers` and spt_version.py, for a server that does not run"
+files = [
+    "mcp-servers/connect.py: not-started.json",
+    "mcp-servers/live.py: not-started.json",
+    "scripts/spt_version.py: not-started.json",
+]
+
+[clients-set-up]
+fact = "Which Claude Code and Codex a person chose at the setup, and which settings of them it wrote into"
+is = "truth"
+read_by = "The next setup, spt_version.py and `spt servers`"
+files = [
+    "mcp-servers/clients.py: clients.json, set-up.json",
+    "scripts/spt_version.py: clients.json",
+]
+
+[ghidra-login]
+fact = "The login of the Ghidra Server, kept so that only SPT can read it"
+is = "truth"
+read_by = "The Ghidra reader"
+files = [
+    "commands/ghidra_reader/config.py: server.json",
+    "mcp-servers/ghidra_login.py: server.json, *.lock",
+    "mcp-servers/setup.py: old-login.json",
+    "scripts/replace_ghidra.py: server.json",
+]
+commands = ["mcp-servers/ghidra_login.py", "commands/ghidra_reader/__main__.py: store-login"]
+
+[setup]
+fact = "What a person chose at the setup, and where SPT's folder is"
+is = "truth"
+read_by = "`spt init`, the menu and spt_version.py"
+files = [
+    "mcp-servers/spt_folder.py: setup.json, .spt-folder.json",
+    "scripts/first_run.py: setup.json",
+    "scripts/spt_version.py: setup.json, .spt-folder.json",
+]
+commands = ["scripts/first_run.py", "scripts/spt-init.sh", "scripts/spt: init"]
+
+[inside-the-setup]
+fact = "Whether the drive can hold an index"
+is = "work"
+tables = ["scripts/first_run.py: t"]
+
+[versions-on-this-machine]
+fact = "Which versions of SPT are on this machine, which one is in use, and which move is not finished"
+is = "truth"
+read_by = "spt_version.py and the menu"
+files = [
+    "scripts/spt_version.py: state.json, pending.json, unpacked.json, image-name.json",
+    "scripts/testing-pack-receive.sh: image-name.json",
+]
+commands = ["scripts/spt_version.py", "scripts/spt_version.py: upgrade, back, follow, finish, remove"]
+
+[images-on-this-machine]
+fact = "Which images of SPT this machine has"
+is = "theirs"  # Docker knows it. Nothing is kept.
+read_by = "People"
+commands = ["scripts/spt: images", "scripts/image_names.py", "scripts/image_config_id.py"]
+
+[own-ghidra]
+fact = "Whether a person put a Ghidra of their own into the reader image, and what was there before"
+is = "truth"
+read_by = "The Ghidra reader, and replace_ghidra.py to go back"
+files = [
+    "commands/ghidra_reader/profile.py: ghidra-replaced.json",
+    "scripts/replace_ghidra.py: ghidra-before.json",
+]
+commands = ["scripts/replace_ghidra.py", "scripts/spt: replace-ghidra", "commands/ghidra_reader/replace.py"]
+
+[skills-installed]
+fact = "Which skills and agents SPT put into the folders of Claude Code and Codex"
+is = "truth"
+read_by = "skills.py, before it changes or removes one"
+files = [
+    "mcp-servers/skills.py: .spt-installed-agents.json, .spt-installed-claude.json, .spt-installed-codex.json, *.toml",
+]
+
+[file-jobs-installed]
+fact = "Which file job components are installed, and which ones were before"
+is = "truth"
+read_by = "`spt status`, `spt tasks`, `spt update` and `spt rollback`"
+files = [
+    "scripts/spt: selection.json",
+]
+commands = ["scripts/spt", "scripts/spt: status, tasks, update, rollback, pack"]
+
+[settings]
+fact = "The limits and switches that a project keeps for SPT"
+is = "truth"
+read_by = "Every job that runs in the project"
+files = [
+    "commands/spt_settings.py: spt.toml",
+    "scripts/project_image.py: spt-image.toml",
+]
+commands = ["scripts/project_settings.py", "scripts/spt: settings", "scripts/project_image.py", "scripts/project_image.py: --show",
+            "scripts/spt: project-image"]
+
+[finding-rules]
+fact = "How a project judges its findings"
+is = "truth"
+read_by = "finding_report.py"
+files = [
+    "commands/finding_rules.py: finding-rules.toml",
+]
+
+# ---- Packs, versions and data
+
+[file-job-catalog]
+fact = "Which file jobs there are, and in which version"
+is = "truth"
+read_by = "file_job_pack.py, file_jobs.py and the check of the versions"
+files = [
+    "scripts/file_job_pack.py: file-jobs.json",
+    "scripts/file_jobs.py: file-jobs.json",
+    "scripts/testing_pack.py: file-jobs.json",
+]
+
+[file-job-delivery]
+fact = "What is in one delivery of file jobs"
+is = "copy"
+of = "file-job-catalog"
+again = "`spt pack` makes the delivery again"
+read_by = "`spt init` and `spt update`, on a machine without the repository"
+files = [
+    "scripts/file_job_pack.py: catalog.json, command-map.json, components.json",
+    "scripts/file_jobs.py: command-map.json",
+    "scripts/spt: catalog.json, components.json",
+    "scripts/testing_pack.py: file-jobs-receipt.json",
+]
+commands = ["scripts/file_job_pack.py"]
+
+[reader-versions]
+fact = "Which versions of Ghidra, Java and the bridge belong together in the reader"
+is = "truth"
+read_by = "The build of the image, `doctor` and the setup"
+files = [
+    "commands/ghidra_reader/__main__.py: compatibility.json",
+    "commands/ghidra_reader/build.py: compatibility.json",
+    "commands/ghidra_reader/profile.py: ghidra-reader.json, dependencies.txt, bridge-*.lock",
+    "commands/ghidra_reader/verbose_export.py: compatibility.json",
+    "scripts/first_run.py: ghidra-reader.json",
+]
+commands = ["commands/ghidra_reader/profile.py", "commands/ghidra_reader/__main__.py", "commands/ghidra_reader/__main__.py: version, doctor, describe"]
+
+[pinned-packages]
+fact = "Which Python packages SPT uses, with version and checksum"
+is = "truth"
+read_by = "The builds"
+files = [
+    "scripts/fetch_wheelhouse.py: *.lock, *.txt, wheelhouse-manifest.json",
+    "scripts/lock_wheels.py: pylock.toml, *.lock, *.txt",
+    "scripts/package_guides.py: core-python.lock",
+    "scripts/wheel_profile.py: *.lock, wheel-profile.json",
+]
+commands = ["scripts/lock_wheels.py", "scripts/fetch_wheelhouse.py", "scripts/wheel_profile.py", "scripts/wheel_profile.py: assemble, verify"]
+
+[pins-to-watch]
+fact = "Which pinned versions are checked for a newer one, and which are held back and why"
+is = "truth"
+read_by = "version_currency.py, every week"
+files = [
+    "scripts/version_currency.py: version-pins.json, version-holds.json",
+]
+commands = ["scripts/version_currency.py"]
+
+[frontend-versions]
+fact = "Which packages and browsers the frontend images have"
+is = "truth"
+read_by = "People and agents in the image, with its `version` and `packages` commands"
+files = [
+    "common/frontend/browser.sh: no-browsers.txt",
+    "common/frontend/no-browser.sh: no-browsers.txt",
+    "common/frontend/no-browsers.cjs: no-browsers.txt",
+    "common/frontend/npm.cjs: lists.json, version.json",
+    "common/frontend/start.sh: no-browsers.txt",
+    "common/frontend/version.cjs: lists.json, version.json",
+    "common/frontend/which-playwright.cjs: no-browsers.txt",
+]
+commands = ["common/frontend/no-browser.sh", "common/frontend/browser.sh", "common/frontend/start.sh", "common/frontend/launch.sh"]
+
+[pack]
+fact = "Which images are in an SPT pack, with their checksums"
+is = "truth"
+read_by = "spt-pack.sh, the setup, the menu and spt_version.py"
+files = [
+    "data-bundles/fetch/fetch-osv-db.sh: ecosystems.txt, ecosystems.selected.txt",
+    "scripts/check_up.py: images.tsv",
+    "scripts/first_run.py: images.tsv",
+    "scripts/spt-init.sh: images.tsv",
+    "scripts/spt_version.py: images.tsv",
+    "scripts/testing-pack-receive.sh: images.tsv",
+    "scripts/testing_pack.py: images.tsv, ecosystems.txt, ecosystems.selected.txt, *.vulnerabilities.tsv",
+]
+commands = ["scripts/testing_pack.py", "scripts/testing-pack-receive.sh", "scripts/release_files.py"]
+
+[inside-a-pack-build]
+fact = "What the steps of making a pack tell each other"
+is = "work"
+files = [
+    "scripts/testing-pack-receive.sh: file.txt",
+    "scripts/testing_pack.py: inputs.json, packages.json, packaging.txt, *.json, found.json",
+]
+
+[vulnerability-data]
+fact = "How old the vulnerability data is, and where it is from"
+is = "truth"
+read_by = "The scans, which put it into their report"
+files = [
+    "data-bundles/fetch/artifact-cache.sh: .spt-manifest.json",
+    "data-bundles/fetch/fetch-frontend-npm-cache.sh: frontend-npm-manifest.json",
+    "data-bundles/fetch/fetch-grype-db.sh: grype-db-manifest.json, .spt-manifest.json",
+    "data-bundles/fetch/fetch-lib.sh: metadata.json",
+    "images/scanners/image-scanner/import-grype-db.sh: grype-db-manifest.json",
+    "images/scanners/image-scanner/run-image-scanner.sh: grype-db-manifest.json",
+    "images/scanners/osv-scanner/run-osv-scanner.sh: metadata.json",
+    "images/scanners/scan_screen.py: grype-db-manifest.json",
+    "scripts/first_run.py: grype-db-manifest.json",
+    "scripts/testing_pack.py: grype-db-manifest.json",
+]
+commands = ["data-bundles/fetch/artifact-cache.sh", "data-bundles/fetch/fetch-frontend-npm-cache.sh", "data-bundles/fetch/fetch-grype-db.sh",
+            "data-bundles/fetch/fetch-lib.sh", "data-bundles/fetch/fetch-osv-db.sh", "images/scanners/image-scanner/import-grype-db.sh"]
+
+[inside-a-download]
+fact = "What a download of data needs until it is done"
+is = "work"
+files = [
+    "data-bundles/fetch/fetch-frontend-npm-cache.sh: *.json, package*.json, package-lock*.json, package-1.0.json, package-lock-1.0.json",
+    "data-bundles/fetch/fetch-grype-db.sh: latest.json",
+]
+
+[inside-browser-tests]
+fact = "What `spt browser-tests` counts while the tests run"
+is = "work"
+files = [
+    "examples/results-site/browser.cjs: seen.json",
+    "scripts/browser_tests.py: places.json, tests.json",
+]
+
+# ---- What belongs to others
+
+[project-files]
+fact = "How your project is built and which packages it has"
+is = "theirs"
+read_by = "The jobs that build, test and scan it"
+files = [
+    "scripts/find_fix.py: README.txt",
+    "commands/compile_db.py: compile_commands.json",
+    "commands/native_ci.py: CMakeCache.txt, CMakePresets.json, CMakeUserPresets.json",
+    "commands/native_tools.py: compile_commands.json",
+    "commands/qa_protocol_target_line.py: compose.json",
+    "commands/search_text.py: cmakelists.txt",
+    "commands/source_trace.py: compile_commands.json",
+    "common/frontend/version.cjs: package-lock.json",
+    "common/frontend/which-playwright.cjs: package.json, package-lock.json",
+    "data-bundles/fetch/fetch-frontend-npm-cache.sh: package.json, package-lock.json",
+    "images/scanners/osv-scanner/run-osv-scanner.sh: conan.lock, requirements.txt",
+    "scripts/browser_tests.py: package.json, package-lock.json, .package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, bun.lock",
+    "scripts/check_smoke_job.py: requirements.txt",
+    "scripts/file_jobs.py: requirements.txt",
+    "scripts/package_guides.py: package.json, package-lock.json",
+    "scripts/source_census.py: compile_commands.json",
+    "scripts/testing_pack.py: requirements.txt",
+    "scripts/wheel_profile.py: requirements.txt",
+]
+
+[other-programs]
+fact = "The settings and lists of other programs"
+is = "theirs"
+read_by = "The setup, which adds SPT's servers there, and the frontend images"
+files = [
+    "scripts/testing_pack.py: manifest.json",
+    "scripts/image_config_id.py: manifest.json",
+    "common/frontend/version.cjs: browsers.json",
+    "images/frontend-browser/check.cjs: browsers.json",
+    "mcp-servers/clients.py: .claude.json, .config.json, config.toml",
+    "mcp-servers/setup.py: config.toml",
+    "mcp-servers/status.py: .mcp.json",
+    "scripts/check_up.py: .claude.json, .mcp.json, config.toml",
+    "scripts/spt_version.py: .claude.json, .config.json, config.toml",
+]
+commands = ["mcp-servers/connect.py"]
+
+# ---- Commands that start work. What they find is in a place above.
+
+[jobs]
+fact = "Nothing of their own: these commands run a job"
+is = "work"
+commands = ["commands/native_ci.py", "commands/qa_native.py", "commands/qa_native.py: doctor, fuzz, replay, triage-log, fixtures", "commands/qa_protocol.py",
+            "commands/qa_protocol.py: doctor, run, replay, session-child, records", "commands/qa_protocol_target.py",
+            "commands/qa_protocol_target.py: run, replay, cleanup", "commands/crash_report.py", "commands/finding_report.py",
+            "commands/finding_report.py: build, answer, render", "commands/fuzz_package.py", "commands/compile_db.py",
+            "commands/ghidra_reader/local_batch.py: analyze, run-script", "commands/file_jobs/workers/result-normalizers.py",
+            "commands/file_jobs/workers/schema-validator.py", "images/scanners/image-scanner/run-image-scanner.sh",
+            "images/scanners/osv-scanner/run-osv-scanner.sh", "images/scanners/sbom/run-sbom.sh", "images/scanners/secrets/run-secrets.sh",
+            "images/scanners/secrets/archive_names.py", "images/scanners/list-scanners.sh", "images/scanners/not-scanned.sh",
+            "images/scanners/not_scanned.py", "images/scanners/scan_screen.py", "scripts/browser_tests.py", "scripts/spt: browser-tests",
+            "scripts/file_jobs.py", "scripts/find_fix.py", "scripts/spt: find-fix", "scripts/reachability.py", "scripts/spt: reachability",
+            "scripts/source_census.py", "common/emit-job-report.py", "common/emit-job-report.py: --status", "common/emit-artifact-manifest.py"]
+
+[builds-and-checks]
+fact = "Nothing of their own: these commands build, start or check SPT"
+is = "work"
+files = [
+    "commands/file_jobs/workers/schema-validator.py: *.json",
+    "scripts/check_smoke_job.py: secrets.txt, *.json",
+    "scripts/container-structure-test.py: container-structure-results.json",
+]
+commands = ["commands/ghidra_reader/bridge.py", "commands/ghidra_reader/build.py", "commands/ghidra_reader/install.py", "commands/ghidra_reader/try_out.py",
+            "common/entrypoint.sh", "common/host_pip.py", "common/logging.sh", "common/spt-packages.sh", "common/spt-packages.sh: list", "images/native-rocky8/afl-gcc-fast.sh",
+            "images/native-rocky8/templates/afl-c/build.sh", "images/native-rocky8/templates/libfuzzer-c/build.sh",
+            "images/native-rocky8/templates/unit-derived/build.sh", "images/native-rocky8/templates/unit-sanitized/build.sh",
+            "scripts/check_agent_text.py", "scripts/check_docs.py", "scripts/check_runtime_mounts.py", "scripts/check_smoke_job.py",
+            "scripts/container-structure-test.py", "scripts/package_guides.py"]

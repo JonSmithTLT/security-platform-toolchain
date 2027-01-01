@@ -31,6 +31,7 @@ and pack, and `make test` runs the tests that need no image.
 
 | Question | Source |
 |---|---|
+| Where is a fact kept that SPT stores or answers, such as how a job ended? | [One list of all places](../../.github/ci/places.toml), with [its rules](../ci.md#one-place-for-each-fact) |
 | Which file jobs are there, and in which version? | The [file job catalog](../../catalog/file-jobs.json) |
 | Which guide fits my delivery or session? | [Find the guide for what you have](../tasks/README.md) covers the SPT pack, code, programs, reports and file job components |
 | How do I select files and their prerequisites? | [Component setup](../tasks/component-setup.md) and the [launcher](../../scripts/spt) read a delivery catalog. Activation selects verified files. Loading and testing a runtime are separate steps. |
