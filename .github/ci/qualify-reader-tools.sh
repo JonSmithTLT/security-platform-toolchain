@@ -60,7 +60,7 @@ echo "Checking what a person sees in a terminal"
 mkdir -m 700 "$work/seen"
 seen=("${mount[@]}" -v "$work/scripts:/scripts:ro,Z" -v "$work/seen:/artifacts:rw,Z" --tmpfs '/tmp:rw,exec,nosuid,nodev,size=512m' "$image")
 functions=$(jq .data.program.function_count "$work/analyze.json")
-see analyze 0 "GHIDRA ANALYSIS" "Read the file" "Analyze the program" ANALYZED "$functions functions" "for the processor x86" Results \
+see analyze 0 "GHIDRA ANALYSIS" "Load the program into Ghidra" "Analyze the program" ANALYZED "$functions functions" "for the processor x86" Results \
     -- "${seen[@]}" analyze /sample/temperature --output /artifacts
 see script 0 "GHIDRA SCRIPT" "Run BenignProbe.java" "SCRIPT RAN" "What the script printed" "spt-benign-probe:temperature" \
     -- "${seen[@]}" run-script /sample/temperature --output /artifacts --script-dir /scripts --post-script BenignProbe.java
