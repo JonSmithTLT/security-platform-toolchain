@@ -81,8 +81,8 @@ that runs already, and where everything is in the image.
 
 Your project doesn't need Playwright itself. If it has one, that one runs, and it must have the version of the browsers.
 
-To write the first test, copy `playwright.config.mjs` and `e2e/` from the [sample app](../../examples/react-app/): open a
-page, click, and say what must appear. [Start an app from that sample](../tasks/frontend-develop.md#i-start-a-new-one).
+To write the first test, copy the [settings](../../examples/react-app/playwright.config.mjs) and the
+[tests](../../examples/react-app/e2e/app.spec.ts) of the sample app: open a page, click, and say what must appear. [Start an app from that sample](../tasks/frontend-develop.md#i-start-a-new-one).
 
 ## Read the result
 
