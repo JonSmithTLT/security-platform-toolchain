@@ -842,6 +842,8 @@ def seeds(job):
         return folder
     found = next((job.project / name for name in SEEDS if (job.project / name).is_dir() and any((job.project / name).iterdir())), None)
     if found:
+        if run_guard.strict():
+            run_guard.guard.inside(found, "The folder")
         job.say(f"Starting with the inputs in {found}")
     return found
 

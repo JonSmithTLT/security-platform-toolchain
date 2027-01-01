@@ -182,6 +182,14 @@ class Guard:
             raise refused(f"{what} {path} is not in the project {self.project_folder}.")
         self.extra.append(real)
 
+    def reads(self, handle):
+        """Refuse an open file that is not in the project, its checkout or SPT's folder: its checksum and size in a record would say something about it."""
+        import run_record as records
+        import spt_folder
+        real = Path(os.readlink(f"/proc/self/fd/{handle}"))
+        if self.strict and self.project_folder and not any(real.is_relative_to(one) for one in (self.project_folder, records.checkout(self.project_folder) or self.project_folder, os.path.realpath(spt_folder.current()))):
+            raise OSError(errno.ELOOP, "this is not in the project", str(real))
+
     def sealed(self, line, at):
         """A `docker run` line, whose image is at this place, so that the container first looks whether it has what was looked at."""
         if not self.strict:

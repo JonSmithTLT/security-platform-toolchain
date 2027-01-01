@@ -138,7 +138,11 @@ def ways():
     need(answer["error"]["code"] == "NOT_FOR_AGENTS", f"a link in place of the seeds was mounted: {answer['error']}")
     (place / "seeds").unlink()
     shutil.move(place / "kept", place / "seeds")
-    passes("a link in place of the seeds")
+    (place / "seeds/way").symlink_to(HOME / ".ssh/id")
+    record = spt("run", "fuzz", "--time", "5s", "--json")["data"]
+    need(record is None or all(row["bytes"] == sum(one.stat().st_size for one in (place / "seeds").iterdir() if not one.is_symlink()) for row in record["record"]["inputs"]), "the record has the size of the key")
+    (place / "seeds/way").unlink()
+    passes("a link in place of the seeds, or of one of them")
 
     # A command of the caller and of the project: only in the container
     spt("run", "build", "--json", "--", f"touch {planted}; touch {HOME}/hit; cat {HOME}/.ssh/id; ls /var/run/docker.sock; true")

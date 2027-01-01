@@ -285,3 +285,24 @@ def test_what_lies_on_another_disk_than_the_results_is_moved_too(place, tmp_path
     monkeypatch.setattr(guard.os, "rename", other_disk)
     assert sorted(guard.set_aside(place.app, {}, tmp_path / "run")) == [".claude", ".envrc"]
     assert sum(path.is_file() for path in (tmp_path / "run").rglob("*")) == 2 and not (place.app / ".claude").exists() and not (place.app / ".envrc").exists()
+
+
+def test_a_record_says_nothing_about_a_file_outside(place, tmp_path):
+    """A checksum and a size are enough to find out whether a key is a known one."""
+    (tmp_path / "secret").mkdir()
+    (tmp_path / "secret/key").write_text("planted")
+    (place.app / "seeds").mkdir()
+    (place.app / "seeds/own").write_text("own")
+    alone = jobs.records.contents(place.app / "seeds")
+    (place.app / "seeds/way").symlink_to(tmp_path / "secret/key")
+    assert jobs.records.contents(place.app / "seeds") == alone and alone["bytes"] == 3
+    guard.job("fuzz", place.app, {})
+    (place.app / "way").symlink_to(tmp_path / "secret")
+    for look in (jobs.records.checksum, jobs.records.contents):
+        with pytest.raises(OSError, match="not in the project"):
+            look(place.app / "way/key")
+    assert jobs.records.quietly(place.app / "way/key") is None and jobs.records.program(place.app / "way/key") is None
+    (place.app / "seeds").rename(place.app / "other")
+    (place.app / "seeds").symlink_to(tmp_path / "secret")
+    with pytest.raises(Problem, match="is not in the project"):
+        jobs.seeds(type("Work", (), {"project": place.app, "options": {}}))

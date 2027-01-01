@@ -437,8 +437,17 @@ def changed_since(run):
     return paths or ["more files than a record names"]
 
 
-def checksum(path):
+@contextlib.contextmanager
+def to_look_at(path):
+    """A file whose facts go into a record. For an agent it has to be one that it may use."""
     with open(path, "rb") as stream:
+        if run_guard.guard:
+            run_guard.guard.reads(stream.fileno())
+        yield stream
+
+
+def checksum(path):
+    with to_look_at(path) as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
@@ -453,7 +462,8 @@ def quietly(path):
 
 
 def contents(path):
-    """A file or a folder as an input: its checksum, which for a folder follows the names and the bytes of all files in it."""
+    """A file or a folder as an input: its checksum, which for a folder follows the names and the bytes of all files in it. A link in it counts
+    as a link, as the fuzzer takes it: what it leads to is not in the folder."""
     path, files, size, total = Path(path), 0, 0, hashlib.sha256()
     if path.is_file():
         return {"path": str(path), "sha256": checksum(path), "files": 1, "bytes": path.stat().st_size}
@@ -462,7 +472,7 @@ def contents(path):
         for name in sorted(found):
             one = Path(place, name)
             with contextlib.suppress(FileNotFoundError):
-                if one.is_file():
+                if one.is_file() and not one.is_symlink():
                     total.update(os.fsencode(one.relative_to(path)) + b"\0" + checksum(one).encode() + b"\n")
                     files, size = files + 1, size + one.stat().st_size
     return {"path": str(path), "sha256": total.hexdigest(), "files": files, "bytes": size}
@@ -608,7 +618,7 @@ def made_since(folder, before):
 def program(path):
     """What tells a program from every other one, and the compilers that wrote their name into it. None if it is no Linux program."""
     try:
-        with open(path, "rb") as stream:
+        with to_look_at(path) as stream:
             if stream.read(4) != b"\x7fELF" or os.fstat(stream.fileno()).st_size < 64:
                 return None
             with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
