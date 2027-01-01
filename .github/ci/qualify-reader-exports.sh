@@ -66,6 +66,48 @@ done
 [[ $(jq .options.cores "$work/verbose/cores-1/manifest.json") == 1 && $(jq .options.cores "$work/verbose/cores-4/manifest.json") -gt 1 ]]
 diff -r "$work/verbose/cores-1/records" "$work/verbose/cores-4/records"
 diff -r "$work/verbose/cores-1/derived" "$work/verbose/cores-4/derived"
+# Functions with a lot of code. Ghidra's own limit for a result is 50 MiB, which takes a function of over 200 KB and minutes
+# to reach. So this image has 2 MiB instead, and the larger limits as they are. `giant` starts with those. `middle` does not,
+# because of its size, so its first result is thrown away, and nearly all of the time that is left goes to the next try.
+# While `giant` holds its lane until its time ends, the small functions behind it go on.
+{
+    echo '#include <stdint.h>'
+    echo 'uint32_t t[4][256], s[64];'
+    body() {
+        echo "__attribute__((noinline)) uint32_t $1(uint32_t *p, uint32_t *q) { uint32_t v[12]; for (int i = 0; i < 12; i++) v[i] = p[i];"
+        for ((n = 0; n < $2; n++)); do
+            a=$((n * 7 % 12)) b=$(((n * 5 + 1) % 12)) c=$(((n * 11 + 3) % 12)) d=$(((n * 7 + 5) % 12))
+            echo "v[$a] = t[$((n % 4))][v[$b] >> $((n % 3 * 8)) & 255] ^ (v[$c] + $((n * 7919))u) ^ q[$((n % 64))]; v[$d] += v[$a] << $((n % 13 + 1)) | v[$a] >> $((31 - n % 13));"
+        done
+        echo 'return v[0] ^ v[1] ^ v[2] ^ v[3] ^ v[4] ^ v[5] ^ v[6] ^ v[7] ^ v[8] ^ v[9] ^ v[10] ^ v[11]; }'
+    }
+    body middle 1000
+    body giant 2100
+    for n in $(seq 60); do
+        echo "__attribute__((noinline)) int small$n(int a, int *b) { for (int i = 0; i < a; i++) if (b[i] > $n) a ^= b[i] * $n; return a; }"
+    done
+    echo 'int main(int c, char **v) { int r = middle(s, s + 8) + giant(s, s + 8);'
+    for n in $(seq 60); do echo "r += small$n(c, (int *)s);"; done
+    echo 'return r; }'
+} > "$work/giant.c"
+cc -O1 -o "$work/input/giant" "$work/giant.c"
+mkdir "$work/limits"
+docker run --rm --network none --entrypoint cat "$image" /opt/spt/commands/ghidra_reader/SptVerboseExport.java > "$work/limits/whole.java"
+awk '{ print } /^        options.grabFromProgram\(program\);$/ { print "        options.setMaxPayloadMBytes(2);" }' "$work/limits/whole.java" \
+    > "$work/limits/SptVerboseExport.java"
+[[ $(diff "$work/limits/whole.java" "$work/limits/SptVerboseExport.java" | grep -c '^>') == 1 ]]
+giants=("${verbose_run[@]}" --memory 3g -v "$work/limits/SptVerboseExport.java:/opt/spt/commands/ghidra_reader/SptVerboseExport.java:ro,Z"
+    "$image" export-verbose /sample/giant --cores 2 --heartbeat-seconds 1)
+"${giants[@]}" --output /artifacts/giant > "$work/giant.json" 2> "$work/giant.err" || verbose_failed giant giant
+jq -es 'map(select(.name == "giant" or .name == "middle")) | length == 2 and all(.[]; .decompiled.c != null and .memory.status == "complete")
+    and (map(select(.name == "giant") | .body_size >= 65536 and (.decompiled | has("tried") | not)) == [true])
+    and (map(select(.name == "middle") | .body_size < 65536 and .decompiled.way == "larger_limits") == [true])' \
+    "$work/verbose/giant/records"/function-*.jsonl
+grep '^{' "$work/giant.err" | jq -es '[.[].data.records | .current, (.slow // [])[] | select(.name == "middle" and .try == "larger_limits" and .try_limit_ms != null)
+    | .try_limit_ms / (.limit_ms - .elapsed_ms + .try_elapsed_ms)] | length > 0 and all(.[]; . > 0.8 and . < 1)'
+"${giants[@]}" --output /artifacts/held --function-seconds 15 --stall-function giant > "$work/held.json" 2> "$work/held.err" || verbose_failed held held
+jq -e '.data.timeouts == 1' "$work/held.json"
+grep '^{' "$work/held.err" | jq -es 'map(.data.records | select(.current.name == "giant" and .current.elapsed_ms > 10000) | .finished.function) | max >= 60'
 # Ghidra takes nearly all of `hidden` for code that never runs, and calls the blank rest a success. The export must bring
 # the code back by itself. `broken` has bytes that are no instruction. No way helps there, so the export must say it.
 {
