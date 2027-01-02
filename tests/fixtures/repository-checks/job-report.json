@@ -1,0 +1,90 @@
+{
+  "schema": "spt.answer/1",
+  "data_schema": "spt.repository-checks/1",
+  "status": "partial",
+  "gaps": [
+    {
+      "code": "CHECK_STOPPED",
+      "message": "The check was stopped by signal 9 and left no report",
+      "check": "sbom"
+    },
+    {
+      "code": "NO_DATABASE",
+      "message": "There is no vulnerability database at /grype-db",
+      "check": "image-scanner"
+    },
+    {
+      "code": "LEFT_OUT",
+      "message": "Files and folders that the project's list leaves out on purpose",
+      "count": 1,
+      "at": [
+        "vendor"
+      ],
+      "check": "secrets"
+    }
+  ],
+  "next": null,
+  "data": {
+    "job": {
+      "id": "example",
+      "tool": "all-checks",
+      "stage": "run",
+      "state": "finished",
+      "started_at": "2026-01-01T00:00:00Z",
+      "seconds": 9,
+      "exit_code": 10,
+      "message": "1 finding. 2 of 5 checks are not complete"
+    },
+    "checks": {
+      "secrets": {
+        "exit_code": 10,
+        "status": "partial",
+        "error": null,
+        "findings": 1,
+        "report": "secrets/job-report.json"
+      },
+      "text": {
+        "exit_code": 0,
+        "status": "ok",
+        "error": null,
+        "findings": null,
+        "report": "text/job-report.json"
+      },
+      "sbom": {
+        "exit_code": 137,
+        "status": "error",
+        "error": "CHECK_STOPPED",
+        "findings": null,
+        "report": null
+      },
+      "osv-scanner": {
+        "exit_code": 20,
+        "status": "error",
+        "error": "NOTHING_TO_CHECK",
+        "findings": null,
+        "report": "osv-scanner/job-report.json"
+      },
+      "image-scanner": {
+        "exit_code": 20,
+        "status": "error",
+        "error": "NO_DATABASE",
+        "findings": null,
+        "report": "image-scanner/job-report.json"
+      }
+    },
+    "not_chosen": [],
+    "missing": [
+      {
+        "check": "sbom",
+        "code": "CHECK_STOPPED",
+        "message": "The check was stopped by signal 9 and left no report"
+      },
+      {
+        "check": "image-scanner",
+        "code": "NO_DATABASE",
+        "message": "There is no vulnerability database at /grype-db"
+      }
+    ]
+  },
+  "error": null
+}

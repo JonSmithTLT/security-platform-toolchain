@@ -1,0 +1,29 @@
+alert
+
+Parcel Portal is down
+
+Open the depot
+
+Parcel {}
+
+late
+
+on time
+
+Open
+
+Talks to the Parcel Portal.
+
+It needs the name of a depot.
+
+
+--depot
+
+name of the depot
+
+No parcel {} here
+
+Parcel %d is on the blacklist, ask the depot
+
+fast
+

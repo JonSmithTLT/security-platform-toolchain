@@ -1,0 +1,23 @@
+{
+  "schema": "spt.answer/1",
+  "data_schema": "spt.text-check/1",
+  "status": "ok",
+  "gaps": [],
+  "next": null,
+  "data": {
+    "job": {
+      "id": "example",
+      "tool": "text",
+      "stage": "run",
+      "state": "finished",
+      "started_at": "2026-01-01T00:00:00Z",
+      "seconds": 1,
+      "exit_code": 0,
+      "message": "13 texts in 3 files, 3 with a word of the list"
+    },
+    "text_count": 13,
+    "marked_count": 3,
+    "file_count": 3
+  },
+  "error": null
+}

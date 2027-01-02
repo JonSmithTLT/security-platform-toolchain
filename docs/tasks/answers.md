@@ -137,6 +137,8 @@ the seven keys. The tests check the real answers against them.
 | `spt.protocol-fuzzing/1`, `spt.protocol-replay/1` | `run` and `replay` of `qa-protocol` |
 | `spt.native-build/1`, `spt.source-analysis/1`, `spt.coverage/1`, `spt.fuzz-fixture/1` | A preset, `analyze-source`, `collect-coverage` and `package-fixture` of `native-rocky8` |
 | `spt.secret-scan/1`, `spt.lockfile-scan/1`, `spt.vulnerability-scan/1`, `spt.package-list/1` | `run-secrets`, `run-osv-scanner`, `run-image-scanner` and `run-sbom` |
+| `spt.text-check/1`, `spt.collected-text/1` | `run-text`: its `job-report.json`, and its `text.json` with every text and its place |
+| `spt.repository-checks/1` | `run-all`: the one answer for all checks of a repository. Each check keeps its own |
 | `spt.file-job/1`, `spt.file-jobs/1` | The file jobs, and their `list` and `check` |
 | `spt.job/1` | `emit-job-report` for any other tool, and the `job-report.json` of `analyze` |
 | `spt.job-progress/1` | `heartbeat.json` and `--heartbeat-file` of the jobs of `qa-native` and `qa-protocol` |
