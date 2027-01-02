@@ -79,7 +79,7 @@ The same command never removes the result of the run before:
 | Job | What the same command does |
 |---|---|
 | `build`, `web`, `scan`, `replay` | A new run with the next number |
-| `fuzz` | Goes on with the last campaign, as fuzz 3.2. [If the source changed](#fuzz-again-after-an-edit), it builds again and starts with the inputs found so far. `--new` starts from nothing |
+| `fuzz` | Goes on with the last campaign, as fuzz 3.2. [If the source or your example inputs changed](#fuzz-again-after-an-edit), it builds again and starts with the inputs found so far. `--new` starts from nothing |
 | `export` | Names the export that is there. One that was stopped or has gaps goes on. If Ghidra's analysis was stopped, it can have missed functions: the answer says so, and `--new` makes an export in one go |
 
 `spt run again build 3` does a run again as it was, with the same image, options and inputs. An option changes one
@@ -111,6 +111,8 @@ Nothing that an earlier campaign learned is lost: an input that the program can'
   So what the build makes itself is no edit, but a `version.h` that was there before, and that each of your own builds writes anew with the time, is one.
   Object files that are new, and ignored files in a hidden folder that are no library, don't count. If your build makes code from another file that Git
   ignores, such as an `.xml`, take `--new` after a change there.
+- **Other example inputs count too,** such as a new file in `seeds`, also if Git ignores it, or another folder that you name with `--inputs`. The new
+  campaign takes them with the inputs found so far.
 - **If the program survives none of its inputs,** SPT can't fuzz it. The run ends soon and says so, with the bugs. Repair them, and the same command starts
   again with all inputs.
 - **An input that takes too long** is no crash, and one endless loop can have hundreds of them. So they are counted apart from the bugs. The fuzzer

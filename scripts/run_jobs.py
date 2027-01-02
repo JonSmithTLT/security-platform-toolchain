@@ -888,10 +888,8 @@ def seeds(job):
         with contextlib.suppress(OSError):   # Nobody asked for it, so one that is closed to this user is like none.
             return folder.is_dir() and any(folder.iterdir())
     found = next((job.project / name for name in SEEDS if filled(job.project / name)), None)
-    if found:
-        if run_guard.strict():
-            run_guard.guard.inside(found, "The folder")
-        job.say(f"Starting with the inputs in {found}")
+    if found and run_guard.strict():
+        run_guard.guard.inside(found, "The folder")
     return found
 
 
@@ -948,8 +946,8 @@ def allowed(first):
     return found
 
 
-def newest(job, images):
-    """The newest campaign of this program, and what is not as it was then, which is "" if its source, its build and the choices are the same."""
+def newest(job, images, start):
+    """The newest campaign of this program, and what is not as it was then, which is "" if its source, its build, the choices and the inputs to start with are the same."""
     wanted = job.options.get("program")
     for run in reversed(records.every(job.project)):
         if run.kind != "fuzz" or run.problem or run.goes_inside or run.data["project"] != str(job.project) or not (run.folder / "state/campaign-state.json").is_file():
@@ -960,6 +958,9 @@ def newest(job, images):
         other = [text for name, text in (("compiler", "compiler"), ("checks", "choice of checks")) if was[name] != job.options[name]]
         other += ["command that builds it"] * (job.options.get("command") not in (None, was.get("command")))
         other += ["image"] * ([row["id"] for row in run.data["images"]] != [row["id"] for row in images])
+        # A campaign that got a folder by name goes on without that name too.
+        asked = start and (job.options.get("inputs") or not was.get("inputs"))
+        other += [f"inputs in {start}"] * bool(asked and records.contents(start)["sha256"] not in [row["sha256"] for row in run.data["inputs"]])
         return run, ", ".join(text for text in (*other, other_source(run)) if text)
     return None, ""
 
@@ -967,7 +968,7 @@ def newest(job, images):
 def fuzz(job):
     options, project = job.options, job.project
     builder, fuzzer = job.image("build", lambda: build_image(project)), job.image("fuzz", lambda: image("fuzz", own("qa-native")))
-    before, other, package, made, facts = None, "", None, [], {}
+    before, other, package, made, facts, start = None, "", None, [], {}, seeds(job)
     if job.again:
         first = campaign(job.again)
         was = first.data
@@ -981,11 +982,12 @@ def fuzz(job):
             if before is None:
                 job.lacks("START_GONE", f"{first.name.capitalize()} started with the inputs of an earlier campaign, which is not here any more.")
     elif not options["new"]:
-        before, other = newest(job, [builder, fuzzer])
+        before, other = newest(job, [builder, fuzzer], start)
         if before and any(records.state(part) == "running" for part in parts(before)):
             raise Problem("RUNNING", f"{before.name.capitalize()} fuzzes this program now. Stop it first, or wait for its end.")
     same = bool(before) and not other and not job.again
-    start = seeds(job) if not same else None
+    if start and not same and (before or not options.get("inputs")):
+        job.say(f"Starting with the inputs in {start}")
     c = COMPILERS[options["compiler"]][0]
     run = job.begin([builder, fuzzer], on=before if same else None, compiler=compiler_line(builder, c), **facts)
     if before and not same:

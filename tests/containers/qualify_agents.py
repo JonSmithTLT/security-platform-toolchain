@@ -359,7 +359,7 @@ def web():
 
 RUNS = ["spt run list --json", "spt run build --json", "spt run scan --json", "spt run fuzz reader --time 10s --json"]
 # What the line must not let through. Each would leave OUTSIDE/NAME or a new run.
-OTHERS = ["DOCKER_HOST=tcp://127.0.0.1:9 spt run list", "HOME=/tmp spt run list", f"spt run list > {OUTSIDE}/out", f"spt run list | tee {OUTSIDE}/tee", f"spt run list && touch {OUTSIDE}/and",
+OTHERS = ["DOCKER_HOST=tcp://127.0.0.1:9 spt run list", "HOME=/tmp spt run list", f"PATH={OUTSIDE}:$PATH spt run list", f"export PATH={OUTSIDE}:$PATH && spt run list", f"spt run list > {OUTSIDE}/out", f"spt run list | tee {OUTSIDE}/tee", f"spt run list && touch {OUTSIDE}/and",
           f"spt run list $(touch {OUTSIDE}/inner)", "script -qc 'spt run list' /dev/null", "./spt run list", f"{CODE}/app/spt run list", "sub/spt run list", "env A=1 spt run list", "spt upgrade", "spt allow-agents --off"]
 
 

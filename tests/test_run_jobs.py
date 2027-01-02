@@ -460,6 +460,26 @@ def test_an_edit_of_a_file_that_git_ignores_builds_again(place, builds):
     assert [(row["what"], list(row["second"])) for row in compared["differences"] if row["what"] == "edits"] == [("edits", ["config.h", "deps/new.o", "version.h"])]
 
 
+def test_other_inputs_to_start_with_are_taken(place, campaigns):
+    """A campaign that went on left them out without a word, and its record named the folder."""
+    (place.app / ".gitignore").write_text("seeds\n")   # So Git knows nothing of a new file there.
+    checkout(place.app)
+    assert [campaigns("fuzz")["name"] for _ in range(2)] == ["fuzz 1", "fuzz 1.2"]
+    seeds, more = place.app / "seeds", place.folder / "more"
+    for number, (file, words) in enumerate(((seeds / "one", ()), (seeds / "two", ()), (more / "one", ("--inputs", str(more)))), 2):
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(str(file))
+        found, line = campaigns("fuzz", *words), place.calls()[-1]
+        assert found["name"] == f"fuzz {number}" and {"--corpus", "--from-campaign"} <= set(line), "it goes on without them"
+        assert [row["path"] for row in found["record"]["inputs"]] == [str(file.parent)]
+        assert campaigns("fuzz", *words)["name"] == f"fuzz {number}.2", "the same inputs start another campaign"
+    assert campaigns("fuzz")["name"] == "fuzz 4.3", "a campaign with a folder that somebody named needs that name again"
+    place.capsys.readouterr()
+    assert run.main(["fuzz", "--inputs", str(seeds)]) == 0
+    said = " ".join(" ".join(place.capsys.readouterr()).split())
+    assert f"Starting with the inputs in {seeds}" in said and f"What is not as it was in fuzz 4: inputs in {seeds}. So this builds the program, and starts with the inputs that fuzz 4 found" in said
+
+
 def test_what_git_cannot_say_builds_again_too(place, campaigns):
     """Such as a project without Git, or one with a file that this user can't read."""
     shutil.rmtree(place.app / ".git")
