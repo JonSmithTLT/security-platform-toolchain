@@ -563,6 +563,8 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["status"] = status
                     report["exit_code"] = 0 if status == "success" else 1
                     report["message"] = f"fuzzing {campaign['engine']} {campaign['stop_reason']}"
+                    if campaign["stop_reason"] in ("timeout", "nothing_to_fuzz") and not campaign.get("fuzzed", True):
+                        report["message"] = "AFL++ did not fuzz"  # the gaps say why
                     report["gaps"] = job_answers.fuzzing_gaps(campaign)
                     if status == "error":
                         report["error_code"] = job_answers.fuzzer_failed(campaign["stop_reason"])

@@ -383,7 +383,10 @@ def of_fuzz(run):
                     known, late = known + earlier[0], late | {row["raw_source"] for row in earlier[1]}
     new, more = [bug for bug in bugs if bug not in known], [row for row in slow if row.get("raw_source") not in late]
     said = ", and ".join([*([bug_list(new)] if new else []), *([too_slow(more, "more " if run.goes_inside else "")] if more else [])])
-    return {"bugs": bugs, "hangs": len(slow)}, said or (f"nothing new since {campaign_name(run)}" if run.goes_inside else "no bug found")
+    report = jobs.loaded(run.output / "job-report.json")
+    if not said and not report.get("error") and report.get("data", {}).get("campaign", {}).get("fuzzed", True):   # Otherwise the error or a gap says why it did not.
+        said = f"nothing new since {campaign_name(run)}" if run.goes_inside else "no bug found"
+    return {"bugs": bugs, "hangs": len(slow)}, said
 
 
 def of_replay(run):

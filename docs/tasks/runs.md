@@ -97,6 +97,7 @@ the files of today. If your files or inputs are not those of that run any more, 
 ### Fuzz again after an edit
 
 The new campaign first tries every input found so far. So a bug that the edit brought shows at once, if one of these inputs reaches it.
+If the time is over before that, SPT says how many are left, and the same command goes on with them.
 Nothing that an earlier campaign learned is lost: an input that the program can't take now is there again for the next build.
 
 ```text
@@ -108,6 +109,8 @@ Nothing that an earlier campaign learned is lost: an input that the program can'
 - **What counts as an edit:** a change in a file that Git keeps, or in one that Git ignores if a build reads files with such a name. That is
   code such as `config.h`, a script, settings such as `local.mk` or `.env`, and a library that your build did not make itself. If your build makes code from
   another file that Git ignores, such as an `.xml`, take `--new` after a change there.
+- **If the program survives none of its inputs,** SPT can't fuzz it. The run ends soon and says so, with the bugs. Repair them, and the same command starts
+  again with all inputs.
 - **An input that takes too long** is no crash, and one endless loop can have hundreds of them. So they are counted apart from the bugs. The fuzzer
   allows 1 second for each input, or `input-timeout` in the `[fuzz]` part of [`spt.toml`](settings.md). What takes longer can be slow or never end.
   `spt run replay` allows the same time. An input that still takes longer is not repaired: the replay says how many seconds it took, or that it did not

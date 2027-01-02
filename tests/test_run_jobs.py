@@ -1346,6 +1346,18 @@ def test_a_replay_allows_an_input_as_long_as_the_fuzzer_did(place, campaigns):
     assert given() == ["0.25"]
 
 
+def test_a_job_that_did_not_fuzz_does_not_say_that_it_found_nothing(place, campaigns):
+    """The program survived none of its inputs, the time was over before AFL++ had tried them all, or the job failed before that."""
+    for number, (data, said) in enumerate(((campaigns("fuzz"), "no bug found"), (campaigns("fuzz"), "nothing new since fuzz 1"))):
+        job = run.records.read(Path(data["folder"]))
+        slow(data, [])
+        for facts, error, text in (({}, None, said), ({"fuzzed": True}, None, said), ({"fuzzed": False}, None, ""), (None, {"code": "EMPTY_CORPUS"}, "")):
+            (job.output / "job-report.json").write_text(json.dumps({"data": facts and {"campaign": facts}, "error": error}))
+            assert run.of_fuzz(job) == ({"bugs": [], "hangs": 0}, text)
+        slow(data, [str(number)])
+        assert "input that doesn't end in time" in run.of_fuzz(job)[1]
+
+
 def test_a_replay_takes_the_inputs_that_took_too_long_too(place, campaigns):
     (place.app / "reader.c").write_text(READER)
     first, second = campaigns("fuzz"), campaigns("fuzz")
