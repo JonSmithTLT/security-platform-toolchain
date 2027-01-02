@@ -88,7 +88,9 @@ def test_a_text_from_a_pipe_or_a_file_reaches_the_program(app, monkeypatch, comm
             monkeypatch.setattr(os, "getppid", os.getpid)
         try:
             assert run.main([command]) == 0
-            assert source != "pipe of a loop" or os.read(0, 99) == b"one\ntwo\n" and "To give it to the command: cat | spt run" in app.capsys.readouterr().err
+            if not arrives:   # It stays for who reads it above, and that is said as long as something is left.
+                assert os.read(0, 99) == (b"two\n" if source == "read already" else b"one\ntwo\n") and "To give it to the command: cat | spt run" in app.capsys.readouterr().err
+                assert run.main([command]) == 0 and "cat | spt run" not in app.capsys.readouterr().err, "in the last turn of a loop, nothing is lost"
         finally:
             os.dup2(before, 0)
             os.close(before)

@@ -777,7 +777,8 @@ files = [
     "scripts/testing_pack.py: requirements.txt",
     "scripts/wheel_profile.py: requirements.txt",
     "scripts/run_guard.py: .mcp.json",
-    "scripts/run_jobs.py: .mcp.json, CMakeCache.txt, CMakeLists.txt",
+    "scripts/run.py: package.json",
+    "scripts/run_jobs.py: .mcp.json, CMakeCache.txt, CMakeLists.txt, package.json, package-lock.json, npm-shrinkwrap.json",
 ]
 
 [other-programs]

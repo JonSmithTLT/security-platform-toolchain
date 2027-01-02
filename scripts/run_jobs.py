@@ -1476,12 +1476,15 @@ def given(job):
     with contextlib.suppress(OSError, ValueError, AttributeError):
         here, pipe = sys.stdin.fileno(), select.poll()
         ours = os.fstat(here)
-        if not stat.S_ISFIFO(ours.st_mode) and (not stat.S_ISREG(ours.st_mode) or os.lseek(here, 0, os.SEEK_CUR)):
+        piped = stat.S_ISFIFO(ours.st_mode)
+        if not piped and not stat.S_ISREG(ours.st_mode):
             return False
-        if not shared(ours):
+        read = 0 if piped else os.lseek(here, 0, os.SEEK_CUR)   # So much of a file, somebody has read before us.
+        if not read and not shared(ours):
             return True
         pipe.register(here, select.POLLIN)
-        if [what for _, what in pipe.poll(0)] != [select.POLLHUP]:   # Not at its end. What is not there yet can still come.
+        ended = read >= ours.st_size if read else [what for _, what in pipe.poll(0)] == [select.POLLHUP]   # What is not there yet can still come.
+        if not ended:
             job.say("What runs this reads from the same place. So a text in it stays there, as a loop needs it. To give it to the command: cat | spt run ...")
     return False
 
