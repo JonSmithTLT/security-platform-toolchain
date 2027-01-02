@@ -2,7 +2,8 @@
 
     python3 -I collect_text.py TARGET ARTIFACTS ROWS WORK
 
-run-text.sh starts it, and makes the report of the job from what it prints: the numbers of texts and of files.
+run-text.sh starts it, and makes the report of the job from what it prints: the numbers of texts, of those with a word of the
+project's list, and of files.
 It adds to ROWS what it could not read, as in not_scanned.py. WORK is a folder that run-text.sh removes, and its file `progress`
 says how far this is. Each language has a reader of its own, see text_form.py, and text.json has the form spt.collected-text/1.
 """
@@ -23,8 +24,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import answer
 import not_scanned
+import project_lists
+import spt_settings
 import text_files
 import text_form
+import text_words
 
 NAMES = ("text.txt", "text.json")
 LOOKS_BINARY = 8000  # Git looks for a zero byte in as many
@@ -89,8 +93,8 @@ class Progress:
 class Collected:
     """The texts as they come: into text.txt, and as lines of text.json into a file without a name."""
 
-    def __init__(self, txt, items):
-        self.txt, self.items, self.line, self.count = txt, items, 1, 0
+    def __init__(self, txt, items, words):
+        self.txt, self.items, self.words, self.line, self.count, self.marked = txt, items, words, 1, 0, 0
         self.left_out = dict.fromkeys(("comment", *text_form.COUNTED), 0)
 
     def add(self, path, found):
@@ -99,12 +103,12 @@ class Collected:
         if kind in self.left_out:
             self.left_out[kind] += 1
             return
-        last = self.line + text.count("\n")
+        last, words = self.line + text.count("\n"), self.words.marked(text, self.line)
         item = {"file": path, "line": found.line, "end_line": found.end_line, "language": found.language, "kind": kind,
-                "used_in": found.used_in, "text": text, "txt_line": self.line, "txt_end_line": last, "words": []}
+                "used_in": found.used_in, "text": text, "txt_line": self.line, "txt_end_line": last, "words": words}
         self.txt.write(text + "\n\n")
         self.items.write((",\n" if self.count else "\n") + json.dumps(item, ensure_ascii=False))
-        self.line, self.count = last + 2, self.count + 1
+        self.line, self.count, self.marked = last + 2, self.count + 1, self.marked + bool(words)
 
 
 def read_all(top, found, collected, progress):
@@ -142,19 +146,28 @@ def whole(collected, files, gaps, file):
     file.write("\n]" + after + "\n")
 
 
+def settings(target):
+    """What [text] of the project's spt.toml says. No other check of the image reads that file."""
+    place = Path(target, spt_settings.FILE_NAME)
+    if os.path.lexists(place) and (place.is_symlink() or not place.is_file()):
+        raise spt_settings.SettingsError(f"{place} is a link or no file. Make it a file")
+    return project_lists.text(spt_settings.load(place)[0], place)
+
+
 def main(target, artifacts, rows, work):
+    wanted = settings(target)
     found = text_files.find(target, work)
     not_scanned.add(rows, found.rows)
     # If this ends early, run-text.sh removes what is there.
     with private(artifacts, NAMES[0]) as txt, private(artifacts, NAMES[1]) as whole_file, \
             tempfile.TemporaryFile("w+", dir=artifacts, encoding="utf-8", newline="") as items:
-        collected = Collected(txt, items)
+        collected = Collected(txt, items, text_words.Words(wanted.words))
         files, more = read_all(target, found, collected, Progress(Path(work, "progress"), len(found.paths)))
         not_scanned.add(rows, more)
         whole(collected, files, not_scanned.report(rows, Path(artifacts, "results/text/not-scanned.jsonl")), whole_file)
     for name in NAMES:
         os.replace(Path(artifacts, f".{name}.new"), Path(artifacts, name))
-    print(collected.count, files["read"])
+    print(collected.count, collected.marked, files["read"])
 
 
 if __name__ == "__main__":

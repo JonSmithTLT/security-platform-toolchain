@@ -242,6 +242,56 @@ def test_what_this_user_cannot_read_is_a_gap(check):
     assert [item["file"] for item in data["items"]] == ["a.c"] and jobs.lacks(job) == [("NOT_READABLE", 2), ("FILE_NOT_READ", 1)]
 
 
+# ---- The words of the project's list
+
+WORDS = {"blacklist": "blocklist", "Parcel Portal": "Parcel Desk", "utilize": "", "Portal key": "key", "C++": "Cpp", "größe": "size", "a": "b", "slave": "helper"}
+
+
+def toml(words):
+    return "[text]\nwords = { " + ", ".join(f"{json.dumps(word, ensure_ascii=False)} = {json.dumps(use)}" for word, use in words.items()) + " }\n"
+
+
+def test_each_word_of_the_list_is_marked_and_nothing_else_changes(check):
+    check.write(a_c=r"""
+say("Blacklist, blacklist and BLACKLIST.");
+say("blacklists, myblacklist, blacklist_2, 2blacklist, ablacklisted, blacklist́ and \"utilized\"".");
+say("black-list, non-blacklist and blacklist-entry {}blacklist{}");
+say("one\n\n  two Parcel\n Portal key");
+say("parcel portal");
+say("Use C++, not C++11, to utilize the GRÖSSE or Größe");
+// blacklist
+#include "blacklist.h"
+""".replace("\\u0301", "\u0301").replace('\"".', '\".'))
+    _, before, plain = check.run()
+    check.file("spt.toml", toml(WORDS))
+    job, data, txt = check.run()
+    found = [[(mark["found"], mark["use"]) for mark in item["words"]] for item in data["items"]]
+    assert found == [[("Blacklist", "blocklist"), ("blacklist", "blocklist"), ("BLACKLIST", "blocklist")], [],
+                     [("blacklist", "blocklist")] * 3, [("Parcel\n Portal", "Parcel Desk"), ("Portal key", "key")], [("parcel portal", "Parcel Desk")],
+                     [("C++", "Cpp"), ("utilize", None), ("GRÖSSE", "size"), ("Größe", "size")]]
+    for item in data["items"]:
+        for mark in item["words"]:
+            assert "\n".join(txt[mark["txt_line"] - 1:])[mark["column"] - 1:].startswith(mark["found"])
+    assert job["marked_count"] == 5 and job["message"].endswith("5 with a word of the list") and job["exit_code"] == 0
+    assert txt == plain and [{**item, "words": []} for item in data["items"]] == before["items"]
+    # Another list changes the marks and nothing else
+    check.file("spt.toml", toml({"key": ""}))
+    _, other, again = check.run()
+    assert again == plain and [len(item["words"]) for item in other["items"]] == [0, 0, 0, 1, 0, 0]
+    assert {**other, "items": []} == {**data, "items": []}
+
+
+def test_a_long_list_and_a_long_text_take_no_time_and_every_script_matches_itself(check):
+    """The run has 20 seconds. With a search for each word it took minutes."""
+    words = {**{f"word{number}": "x" for number in range(3000)}, "İstanbul": "", "ταΐζω": "", "ss+": ""}
+    lines = [f"see word{number} here" for number in range(7500)]
+    check.write(a_c=f"say({json.dumps(chr(10).join(lines))});\n" + "".join(f'say("{text}");' for text in ("İstanbul", "ΤΑΐΖΩ ταΐζω", "İstanbullu", "ß+")))
+    check.file("spt.toml", toml(words))
+    _, data, _ = check.run()
+    assert [(mark["found"], mark["txt_line"], mark["column"]) for mark in data["items"][0]["words"]] == [(f"word{number}", number + 1, 5) for number in range(3000)]
+    assert [[mark["found"] for mark in item["words"]] for item in data["items"][1:]] == [["İstanbul"], ["ΤΑΐΖΩ", "ταΐζω"], [], ["ß+"]]
+
+
 # ---- How it ends
 
 def test_only_this_user_can_read_the_texts(check):
@@ -255,8 +305,8 @@ def test_only_this_user_can_read_the_texts(check):
     assert sorted(path.name for path in check.out.iterdir()) == ["job-report.json", "logs", "results", "text.json", "text.txt"]
 
 
-@pytest.mark.parametrize("kind, said", [("none", "there is no folder"), ("empty", "target folder is empty"), ("option", "unknown word"), ("reader", "could not be collected"),
-                                        ("no-temp", "mount a tmpfs")])
+@pytest.mark.parametrize("kind, said", [("none", "there is no folder"), ("empty", "target folder is empty"), ("option", "unknown word"), ("reader", "No module named"),
+                                        ("no-temp", "mount a tmpfs"), ("list", "needs a word and a text"), ("long", "A word can have 200 at most"), ("link", "spt.toml is a link")])
 def test_what_it_cannot_do_is_an_error(check, kind, said):
     own_names(check, "a.c")
     check.run()  # Its texts must not stand in for the next run
@@ -265,6 +315,12 @@ def test_what_it_cannot_do_is_an_error(check, kind, said):
         (check.project / "a.c").unlink()
     if kind == "reader":  # It is there, but what it needs is not
         (check.tmp_path / "runtime/text_c.py").write_text("import no_such_parser\n")
+    if kind in ("list", "link"):
+        check.file("list.toml" if kind == "link" else "spt.toml", "[text]\nwords = { a = 1 }\n")
+    if kind == "long":
+        check.file("spt.toml", toml({"a" * 200: "", "b" * 201: ""}))
+    if kind == "link":
+        (check.project / "spt.toml").symlink_to("list.toml")
     if kind == "option":
         proc = check.raw("--fast")
         assert proc.returncode == 20 and said in jobs.scanned(proc, check.out / "job-report.json")["reason"]

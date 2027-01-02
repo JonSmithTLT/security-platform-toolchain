@@ -109,13 +109,14 @@ text_step() { cat "${WORK}/progress" 2> /dev/null || printf 'looking for the fil
 log_watch_start text_step
 # -I: do not import from the project, which can be the current folder.
 NUMBERS=$("${TEXT_PYTHON}" -I /usr/local/lib/spt/collect_text.py "${FOLDER}" "${ARTIFACTS_DIR}" "${NOT_SCANNED_ROWS}" "${WORK}" 2> "${WORK}/said") \
-    || { cat "${WORK}/said" >> "${LOG_FILE}"; not_scanned "the texts could not be collected: $(tail -n 1 "${WORK}/said" | cut -c 1-300)"; }
+    || { cat "${WORK}/said" >> "${LOG_FILE}"; not_scanned "$(tail -n 1 "${WORK}/said" | sed 's/^spt_settings.SettingsError: //' | cut -c 1-300)"; }
 log_watch_stop
-read -r TEXTS READ <<< "${NUMBERS}"
+read -r TEXTS MARKED READ <<< "${NUMBERS}"
 collect_gaps "${RESULTS_DIR}" || not_scanned "cannot write what was not read to ${RESULTS_DIR}"
 
 MESSAGE="${TEXTS} texts in ${READ} files" CODE=0 STATUS=success
+(( ! MARKED )) || MESSAGE+=", ${MARKED} with a word of the list"
 (( ! INCOMPLETE )) || CODE=${EXIT_INCOMPLETE} STATUS=failure
-report "${STATUS}" "${CODE}" "${MESSAGE}" --extra "text_count=${TEXTS}" --extra marked_count=0 --extra "file_count=${READ}" "${GAP_ARGS[@]}"
+report "${STATUS}" "${CODE}" "${MESSAGE}" --extra "text_count=${TEXTS}" --extra "marked_count=${MARKED}" --extra "file_count=${READ}" "${GAP_ARGS[@]}"
 say info "${MESSAGE}: ${ARTIFACTS_DIR}/text.txt and text.json"
 exit "${CODE}"
