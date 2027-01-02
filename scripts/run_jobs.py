@@ -56,12 +56,18 @@ class Stopped(Exception):
     """The person or a program ended the run."""
 
 
+def no_docker(error):
+    """Why Docker does not answer. An agent in a sandbox gets the line that it typed, to type it again."""
+    line = records.without_secrets(shlex.join(["spt", "run", *sys.argv[1:]]))[0] if Path(sys.argv[0]).name == "run.py" else None
+    return Problem("NO_DOCKER", repairs.first_run.docker_problem(line) or f"Docker does not answer: {error.strip()[-300:] or 'no reason given'}")
+
+
 def image(purpose, name):
     """An image by its exact ID, so that a later one with the same name changes nothing in this run."""
     done = subprocess.run(["docker", "image", "inspect", "--format", "{{json .}}", name], capture_output=True, text=True)
     if done.returncode:
         if "No such image" not in done.stderr:
-            raise Problem("NO_DOCKER", repairs.first_run.docker_problem() or f"Docker does not answer: {done.stderr.strip()[-300:] or 'no reason given'}")
+            raise no_docker(done.stderr)
         raise Problem("NO_IMAGE", f"The image {name} is not here. In the folder of your SPT pack, this loads it: bash spt-pack.sh load {name.rpartition('/spt-')[2].partition(':')[0]}", image=name)
     about = json.loads(done.stdout)
     labels = about["Config"].get("Labels") or {}
@@ -1274,7 +1280,7 @@ def ended(run, how="finished", code=0, message=None):
     """End what a run still has in Docker, and write down how it ended."""
     found = subprocess.run(["docker", "ps", "-q", "--filter", f"label={records.LABEL}={run.id}"], capture_output=True, text=True, start_new_session=True)
     if found.returncode:
-        raise Problem("NO_DOCKER", repairs.first_run.docker_problem() or f"Docker does not answer: {found.stderr.strip()[-300:]}")
+        raise no_docker(found.stderr)
     if boxes := found.stdout.split():
         subprocess.run(["docker", "stop", "--time", str(5 if run.data["options"].get("live") else STOP_SECONDS), *boxes], capture_output=True, start_new_session=True)
     shutil.rmtree(run.folder / "door", ignore_errors=True)

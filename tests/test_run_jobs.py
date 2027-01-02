@@ -757,6 +757,18 @@ def test_compare_does_not_say_the_same_if_nobody_can_know(place):
     assert "same source" not in place.capsys.readouterr().out
 
 
+def test_an_agent_gets_the_line_that_it_typed_without_its_secret(place, monkeypatch):
+    (place.app / "Makefile").write_text("all:\n")
+    (place.folder / "bin/docker").write_text("#!/bin/sh\necho permission denied while trying to connect >&2\nexit 1\n")
+    monkeypatch.setattr(run_jobs.repairs.first_run, "in_sandbox", lambda: True)
+    monkeypatch.setattr(run_jobs.repairs.first_run, "outside", lambda line: f"Type: {line}")
+    monkeypatch.setattr(sys, "argv", ["/opt/spt/scripts/run.py", "build", "--json", "--", "make", "PASSWORD=Xq7-planted", "-j 2"])
+    error = place.ask("build", "--", "make", code=2)["error"]
+    assert error["code"] == "NO_DOCKER" and error["message"] == f"Type: spt run build --json -- make PASSWORD={run_record.HIDDEN} '-j 2'"
+    monkeypatch.setattr(sys, "argv", ["/opt/spt/scripts/project_menu.py"])
+    assert place.ask("build", "--", "make", code=2)["error"]["message"] == "Type: None"
+
+
 def test_compare_says_if_nobody_looked_at_what_git_ignores(place):
     """With another config.h it said that both had the same source. Only a build for the fuzzer notes such a file."""
     def both():
