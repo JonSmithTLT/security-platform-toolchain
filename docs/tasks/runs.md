@@ -141,7 +141,8 @@ The [menu](menu.md#do-a-job) offers it after a campaign.
 The page has two commands that show the crash: one with SPT's image, and one without SPT. Both work in the folder where the archive was unpacked.
 Lines of your source are in it only from files that Git keeps, and only if they are still those of the campaign. A page that you changed stays: the same command then writes another one beside it.
 
-The archive holds your program, with the paths of your folders in its debug information, and the page has names and lines of your source. So look at who can read the ticket.
+The archive holds your program, with the paths of your folders in its debug information, and the page has names and lines of your source,
+also of a file that `git-crypt` protects. So look at who can read the ticket.
 [More facts](finding-report.md), such as the versions that have the bug, need the command of that guide.
 
 ## Look at the runs
@@ -222,3 +223,5 @@ What your own programs print under another name stays in the logs as it is.
 - Only a build for the fuzzer looks at the files that Git ignores. So `spt run again` doesn't name one that changed since another kind of run, and
   `spt run compare` says that nobody knows it.
 - It builds for fuzzing in a copy of the project, so it needs room for one more while it builds.
+- If somebody ran `./configure` in the checkout on a newer Linux than Rocky 8, the build for the fuzzer can fail, because the copy has that `Makefile`
+  and `config.h` too. The project's target `clean` leaves both, and `distclean` removes them. Or let the image configure: `spt run fuzz -- './configure && make'`.
