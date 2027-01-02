@@ -60,8 +60,8 @@ regexes = ['''^me:\{P\}$''']
 
 [[allowlists]]
 targetRules = ["private-key"]
-description = "The first line of a key as the whole text of a file. No key follows, only the code of the test"
+description = "The first line of a key, twice, without a key. With both ends, so that a real key between them is still found"
 condition = "AND"
 paths = ['''^tests/test_run_record\.py$''']
 regexTarget = "secret"
-regexes = ['''^-{5}BEGIN PRIVATE KEY-{5}"\)\r?\n''']
+regexes = ['''^-{5}BEGIN PRIVATE KEY-{5}"\)\r?\n(?s:.*)\(b"PIN=1234", b"-{5}BEGIN PRIVATE KEY-{5}$''']
