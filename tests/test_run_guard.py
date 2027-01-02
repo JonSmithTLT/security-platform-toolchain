@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -16,6 +17,7 @@ jobs = run.jobs
 Problem = jobs.Problem
 # Each part of SPT takes the same file, whatever its name is there.
 guard = jobs.run_guard
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
@@ -209,6 +211,13 @@ def test_the_caller_can_name_no_other_docker_and_no_other_home(tmp_path, monkeyp
     finally:
         os.environ.clear()
         os.environ.update(before)
+
+
+def test_nothing_else_is_loaded_before_the_variables_of_an_agent_are_gone():
+    """Other parts take the home folder, or the name of an image, from a variable while they are loaded."""
+    before = (ROOT / "scripts/run.py").read_text(encoding="utf-8").partition("run_guard.enter()")[0]
+    own = {path.stem for folder in ("scripts", "commands", "common", "mcp-servers") for path in (ROOT / folder).glob("*.py")} | {"commands", "common", "scripts"}
+    assert own & set(re.findall(r"^(?:import|from) (\w+)", before, re.MULTILINE)) == {"run_guard"}
 
 
 @pytest.mark.parametrize("name", run_guard.MARKS)

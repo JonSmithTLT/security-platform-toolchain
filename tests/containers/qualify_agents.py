@@ -349,7 +349,7 @@ def web():
     (place / "e2e").mkdir()
     (place / "e2e/page.spec.js").write_text('import { test, expect } from "@playwright/test";\ntest("says two", async ({ page }) => { await page.goto("/"); await expect(page.locator("h1")).toHaveText("Two"); });\n')
     (place / "package.json").write_text('{"name": "sample", "private": true, "type": "module"}\n')
-    counts = spt("run", "web", "--json", at=place, code=0)["data"]["result"]["counts"]["browser"]
+    counts = spt("run", "web", "--json", at=place, code=0, env={"HOME": str(OUTSIDE), "SPT_FRONTEND_IMAGE": "theirs:latest"})["data"]["result"]["counts"]["browser"]
     need(counts["tests"] == 2 and not counts["failed"], f"the browser tests gave {counts}")
     mine("The browser tests")
     print("  The live page works for an agent, and can't write into the project", flush=True)

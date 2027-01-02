@@ -47,6 +47,7 @@ on:
       - tests/test_frontend_receiver.cjs
       - tests/test_frontend_receiver.py
       - tests/test_image_config_id.py
+      - scripts/live_api.py
       - scripts/project_image.py
       - scripts/run.py
       - scripts/allow_agents.py

@@ -19,11 +19,11 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "common")]
-import browser_tests  # noqa: E402
 import run_guard  # noqa: E402
 
 if __name__ == "__main__":
     run_guard.enter()   # Before anything reads a variable of the caller.
+import browser_tests  # noqa: E402
 import run_jobs as jobs  # noqa: E402
 import run_record as records  # noqa: E402
 import run_repairs as repairs  # noqa: E402
