@@ -265,6 +265,10 @@
                         "items": {
                           "type": "string"
                         }
+                      },
+                      "exit_code": {
+                        "type": "integer",
+                        "description": "How a command of your own ended. What that means, only the command knows."
                       }
                     }
                   }

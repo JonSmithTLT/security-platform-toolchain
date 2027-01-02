@@ -25,7 +25,7 @@ LIST = tomllib.loads((ROOT / "tests/commands.toml").read_text(encoding="utf-8"))
 SEEN = ROOT / "tests/help/seen.py"
 FOLDERS = ("scripts", "commands", "mcp-servers", "images", "common", "data-bundles/fetch")
 # `spt run` starts its jobs itself, before there is a parser with their names.
-RUN = ("build", "web", "scan", "fuzz", "replay", "export", "list", "show", "ticket", "stop", "compare", "which", "again build 1")
+RUN = ("build", "web", "command", "scan", "fuzz", "replay", "export", "list", "show", "ticket", "stop", "compare", "which", "again build 1")
 
 
 def start(name, *words, parse=False, **options):
@@ -159,7 +159,6 @@ WRONG = [
     ("scripts/spt", "ghidra rev", "spt ghidra", "spt run export rev"),
     ("scripts/spt", "--jsno", "--jsno", "spt --json"),
     ("scripts/spt", "status --jsn", "--jsn", "spt status --json"),
-    ("scripts/run.py", "fuz reader", "spt run fuz", "spt run fuzz reader"),
     ("scripts/run.py", "fuzz reader --tiem 10m", "--tiem", "spt run fuzz reader --time 10m"),
     ("scripts/run.py", "fuzz --timeout 10m", "--timeout", "spt run fuzz --time 10m"),
     ("scripts/run.py", "fuzz --time ten", "ten", "spt run fuzz --time 10m"),
@@ -347,12 +346,13 @@ def test_every_example_that_needs_no_image_runs_as_it_is_written(place, tmp_path
              "finding_store.py match", "finding_store.py merge", "ghidra_sqlite save exports/reader reader.sqlite --label", "ghidra_sqlite", "program_search import", "program_search status",
              "program_search search", "program_search evidence", "program_search remove")
     calls.sort(key=lambda call: next((number for number, part in enumerate(order) if part in call), 99))
+    docker = shutil.which("docker") and subprocess.run(["docker", "info"], capture_output=True).returncode == 0   # A user may have no right to use it.
     for call in calls:
         if "finding_store.py merge" in call:
             go(call.partition(" merge")[0] + " put store.db old.json")
         if call.endswith("images --name registry.example.com/security"):
             continue   # It changes the images of this machine. tests/test_image_names.py does it with a stand-in for Docker.
-        if call.startswith("spt images") and not shutil.which("docker"):
+        if call.startswith("spt images") and not docker:
             continue
         if "source_census" in call:
             shutil.copyfile(ROOT / "scripts/source_census.py", code / "source_census.py")   # Its guide has it in the project.

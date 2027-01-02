@@ -7,9 +7,11 @@ scripts/run.py is the command, and run_record.py has the record. docs/tasks/runs
 
 import contextlib
 import http.client
+import itertools
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -60,6 +62,8 @@ class Stopped(Exception):
 def no_docker(error):
     """Why Docker does not answer. An agent in a sandbox gets the line that it typed, to type it again."""
     line = records.without_secrets(shlex.join(["spt", "run", *sys.argv[1:]]))[0] if Path(sys.argv[0]).name == "run.py" else None
+    if line and sys.argv[1] not in (*records.KINDS, "again") and fed():   # Typed alone, the command would read nothing and end well.
+        line = "spt run 'THE WHOLE LINE, ALSO WHAT COMES BY <<, < OR |'"
     return Problem("NO_DOCKER", repairs.first_run.docker_problem(line) or f"Docker does not answer: {error.strip()[-300:] or 'no reason given'}")
 
 
@@ -127,8 +131,8 @@ def loaded(path):
 class Job:
     """One run while it works. `options` has every choice, also the ones nobody made. `again` is the run that this one does again."""
 
-    def __init__(self, kind, project, options, *, say, pick=lambda question, choices: None, quiet=False, again=None, same_images=True):
-        self.pick = pick
+    def __init__(self, kind, project, options, *, say, pick=lambda question, choices: None, quiet=False, again=None, same_images=True, meant=None):
+        self.pick, self.meant = pick, meant   # What to say about a command that is no program, and reads like the name of a job.
         self.kind, self.project, self.options, self.say, self.quiet = kind, Path(project), dict(options), say, quiet
         self.again, self.same_images = again, same_images
         self.run, self.secrets, self.gaps, self.count, self.locks = None, [], [], 0, []
@@ -143,9 +147,9 @@ class Job:
                 self.run.save()
         self.say(message)
 
-    def image(self, purpose, find):
+    def image(self, purpose, find, bring=True):
         """The image for a purpose. To do a run again is to take the same one."""
-        self.of = self.earlier(purpose) or self.found(find)
+        self.of = self.earlier(purpose) or self.found(find, again=bring)
         if run_guard.guard and purpose == "build":
             run_guard.image(self, self.of, self.of["name"] == own("native-rocky8") and project_image.LABEL not in (project_image.inspect(self.of["id"], "Labels") or {}))
         repairs.reach(self, self.of)
@@ -209,16 +213,17 @@ class Job:
                 self.lacks("INPUT_CHANGED", f"{row['path']} is not what it was for {self.again.name}.")
         return row
 
-    def step(self, name, of, command, *, mounts=(), env=(), more=(), entrypoint=None, workdir=None, screen=False, init=True, detached=False):
+    def step(self, name, of, command, *, mounts=(), env=(), more=(), entrypoint=None, workdir=None, screen=False, init=True, detached=False, apart=False, given=False):
         """Run one container and give back its exit code. What it prints goes to the person and into logs/. With `screen`
-        the program in it gets the terminal, if there is one, because it has a dashboard or a summary of its own. `more` has options for Docker. A `detached` one goes on after this, and its name is in self.box."""
+        the program in it gets the terminal, if there is one, because it has a dashboard or a summary of its own. `more` has options for Docker. A `detached` one goes on after this, and its name is in self.box.
+        With `apart` its standard output goes to ours as it is, and not to standard error. With `given` it reads our standard input."""
         self.count += 1
         label = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
         box = self.box = f"spt-{self.run.id[:8]}-{self.count}"
         tty = screen and not self.quiet and sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()
         line = ["docker", "run", *(["-d"] if detached else []), "--rm", *(["--init"] if init else []), "--pull=never", "--name", box, "--label", f"{records.LABEL}={self.run.id}", *([] if "--network" in more else ["--network", "none"]),
                 "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", "--security-opt=no-new-privileges", *(["--security-opt=label=disable"] if enforcing() else []),
-                *(["-it"] if tty else []), *(["--entrypoint", entrypoint] if entrypoint else []), *(["-w", str(workdir)] if workdir else []),
+                *(["-it"] if tty else ["-i"] if given else []), *(["--entrypoint", entrypoint] if entrypoint else []), *(["-w", str(workdir)] if workdir else []),
                 *(part for pair in (*env, *(["SPT_RUN=1"] if screen else [])) for part in ("-e", pair)), *(part for one in mounts for part in one), *more, of["id"], *command]
         row = {"name": name, "command": [records.scrubbed(word, self.secrets) for word in line], "exit_code": None}
         self.run.data["steps"].append(row)
@@ -249,10 +254,11 @@ class Job:
                 # A dashboard needs the terminal. Everything else gets a group of its own, so that Ctrl+C reaches only this program, which then ends the container.
                 # With a terminal, all that a container prints is standard output, so the other has only what Docker itself says.
                 work = subprocess.Popen(line, stderr=subprocess.PIPE) if tty else subprocess.Popen(
-                    line, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-                reader = threading.Thread(target=self.follow, args=(work.stderr, None, said) if tty else (work.stdout, self.log, said), daemon=True)
+                    line, stdin=None if given else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE if apart else subprocess.STDOUT, start_new_session=True)
+                readers = [threading.Thread(target=self.follow, args=(stream, None if tty else self.log, said, raw), daemon=True) for stream, raw in ((work.stdout, apart), (work.stderr, False)) if stream]
                 try:
-                    reader.start()
+                    for reader in readers:
+                        reader.start()
                     code = work.wait()
                 except (KeyboardInterrupt, Stopped):
                     self.say("Stopping. Ctrl+C once more ends it at once.")
@@ -260,7 +266,8 @@ class Job:
                     row["exit_code"] = work.returncode
                     raise Stopped from None
                 finally:
-                    reader.join(timeout=30)
+                    for reader in readers:
+                        reader.join(timeout=30)
         finally:
             if moved:
                 self.lacks("SET_ASIDE", f"The job brought {', '.join(moved[:5])}{f' and {len(moved) - 5} more' if len(moved) > 5 else ''} into the project, which could start programs on this machine. So SPT moved that to {self.run.folder / 'set-aside'}.", at=moved[:50])
@@ -268,19 +275,19 @@ class Job:
         self.run.save()
         # Docker's own errors end with 125, and some with 126 or 127, as a shell in the container does when it can't start a program. Then the words say whose they are.
         words = [text for text in said if text.strip() and not text.startswith("WARNING")]
-        if code == 125 or code in (126, 127) and words and words[0].startswith("docker: "):
+        if code == 125 and self.kind != "command" or code in (125, 126, 127) and words and words[0].startswith("docker: "):
             raise not_started(line, "".join(words))
         return code
 
-    def follow(self, stream, path, said):
-        """Pass on what a container prints, line by line, and keep it without the secrets of the command."""
+    def follow(self, stream, path, said, raw=False):
+        """Pass on what a container prints, line by line, and keep it without the secrets of the command. If it is `raw`, each byte goes to standard output as it came."""
         log = None
         try:
-            log = path and open(path, "x", encoding="utf-8")   # noqa: SIM115 - closed below, also if the disk is full
+            log = path and open(path, "a", encoding="utf-8")   # noqa: SIM115 - closed below, also if the disk is full
         except OSError as error:
             self.lacks("LOG_CUT", f"{path} can't be written: {error.strerror}.")
-        for raw in stream:
-            text = records.scrubbed(raw.decode("utf-8", "replace"), self.secrets)
+        for line in stream:
+            text = records.scrubbed(line.decode("utf-8", "replace"), self.secrets)
             try:
                 if log:
                     log.write(text)
@@ -294,7 +301,11 @@ class Job:
             said.append(text)
             del said[:-40]
             with contextlib.suppress(OSError):
-                print(text, end="", file=sys.stderr, flush=True)
+                if raw:
+                    sys.stdout.buffer.write(line)
+                    sys.stdout.buffer.flush()
+                else:
+                    print(text, end="", file=sys.stderr, flush=True)
         if log:
             log.close()
 
@@ -1403,7 +1414,227 @@ def web(job):
     return 1 if failed else 0
 
 
-JOBS = {"web": web, "build": build, "scan": scan, "export": export, "fuzz": fuzz, "replay": replay}
+# A command of one's own, once
+
+# For each image: what it is for, how to find it, and programs that the other one lacks.
+IMAGES = {"web": ("web apps", lambda project: image("web", browser_tests.IMAGE), "npm|npx|node"), "build": ("C and C++", build_image, r"cmake|ctest|make|gcc|g\+\+|clang")}
+SERVER = re.compile(r"(?:npx (?:-\S+ )*)?vite(?: (?:dev|serve|preview))?(?: -.*)?")   # Not `vite build`.
+HERE = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n.*?\n[ \t]*\2[ \t]*$", re.DOTALL | re.MULTILINE)   # A text in a script, such as its help.
+# How Bash, make, xargs, Node, env and Python say that a program is not there.
+MISSING = re.compile(r"(?:^|[\s:])([\w.+-]+): [Cc]ommand not found|(?:make(?:\[\d+\])?|xargs): ([\w.+-]+): No such file|spawn ([\w.+-]+) ENOENT|env: \W([\w.+-]+)\W: No such file|No such file or directory: '([\w.+-]+)'$", re.MULTILINE)
+
+
+def command(job):
+    """Do a command as it is, once. The next builds know nothing of it, and only its author knows what it checked."""
+    options, project, folder, line = job.options, job.project, Path(job.options["folder"]), job.options["command"]
+    if not line.strip():
+        raise Problem("NO_COMMAND", "Name the command, such as: spt run npm test")
+    if not folder.is_dir():
+        raise Problem("NO_FOLDER", f"{folder} is no folder any more.")
+    if job.again and records.HIDDEN in line:
+        raise Problem("SECRET_NEEDED", f"The command had a password or a token, which SPT does not keep. Give it again: spt run again {job.again.name} -- {typed(line)}")
+    app = next((place for place in (folder, *folder.parents) if place.is_relative_to(project) and (place / "package.json").is_file()), None)
+    scripts = scripts_of(app)
+    words = [*itertools.dropwhile(lambda word: re.match(r"\w+=", word), first_words(line)), ""]
+    script = next(word for word in words[1:] if not word.startswith("-")) if words[0] in ("bash", "sh") else words[0]
+    text = script_text(folder / script, project) if script else ""
+    if (own := calls(HERE.sub(r"\3", text), "spt")) and not re.search(r"\b(?:command -v|which|type|hash) +spt\b", text):
+        raise Problem("CALLS_SPT", f"{script} calls spt itself, so it belongs on this machine and not in an image. Nothing was started. Type it without `spt run`: {line}\n"
+                                   f"In the sandbox of Codex or Claude Code, type only the line in it: {own}")
+    if serves(line, scripts):
+        raise Problem("NO_ADDRESS", f"{line} starts a server, and no browser can open its address, because the container has no network. This shows the page: spt run web --live")
+    found = image_with(job, words[0], f"{line}\n{text}", app)
+    if not found:   # Only the project can know this name.
+        rest = line.removeprefix(words[0])   # `os.path` also takes a word that is too long for the name of a file.
+        right = (f"./{line}" if os.path.isfile(folder / words[0]) else f"npm run {words[0]}{' --' * rest.startswith(' -')}{rest}" if words[0] in scripts else
+                 f"npx {line}" if app and os.path.exists(app / "node_modules/.bin" / words[0]) else None)
+        if not right or rest == line:
+            raise Problem("INVALID_ARGUMENTS", f"There is no `spt run {words[0]}`: SPT has no such job, and its images and this project have no program of that name. {job.meant or 'What there is: spt run --help'}")
+        job.say(f"This is taken as: {right}")
+        options["command"] = right
+        return command(job)
+    options["in"], of = found
+    if options.get("stdin"):   # Of the run that is done again.
+        raise Problem("INPUT_NEEDED", f"It got a text from a pipe or a file, which SPT does not keep. Type it with that text once more: spt run {typed(line)}")
+    if reads := given(job):
+        options["stdin"] = True
+    run = job.begin([of])
+    # The image for C and C++ sets up its surroundings with `build --`. A browser keeps large pictures in the shared memory.
+    # npx would try a registry for a minute. With `offline` in its place, `npm audit` asks nobody, finds 0 vulnerabilities and ends with 0.
+    begin, more = ([], ["PLAYWRIGHT_HTML_OPEN=never", "npm_config_fetch_retries=0"]) if options["in"] == "web" else (["build", "--"], [])
+    # Docker keeps no order between the two streams of a container. So only who reads them apart gets two.
+    apart = not job.quiet and kept_apart()
+    shell = ["bash", "-c", line] if apart else ["bash", "-c", 'exec bash -c "$0" 2>&1', line]
+    code = job.step(f"Running it in the image {of['name'].rpartition('/')[2].partition(':')[0]}", of, [*begin, *shell], mounts=project_mounts(project), env=["HOME=/tmp", *more], workdir=folder,
+                    more=["--shm-size", browser_tests.MEMORY], screen=run_guard.person(), apart=apart, given=reads)
+    if code == 130:
+        raise Stopped
+    if code and (told := advice(job, typed(run.data["options"]["command"]), script, text, app, code)):
+        job.gaps.append(answer.gap(*told))
+    run.end("failed" if code else "finished", code)
+    return code
+
+
+def calls(text, programs):
+    """The first command in the text of a shell script that starts one of these programs, or None. What is in quotes or in a comment starts nothing."""
+    for line in text.replace("\\\n", " ").splitlines():
+        bare = re.split(r"(?:^|\s)#", re.sub(r"\"[^\"]*\"|'[^']*'", lambda quoted: "_" * len(quoted[0]), line))[0]
+        if found := re.search(rf"(?:^|[;&|({{!`]|\b(?:then|do|else|if|while|until)\b)\s*(?:(?:exec|time|sudo|command|env|nohup|timeout\s+\S+|\w+=\S*)\s+)*((?:{programs})(?![\w./-])[^;&|)`]*)", bare):
+            return line[found.start(1):found.end(1)].strip()
+    return None
+
+
+def script_text(path, project):
+    """What a shell script of the project says, or "" if this is none."""
+    text = ""
+    with contextlib.suppress(OSError), run_guard.held(path, run_guard.place(project)) as handle, open(handle, "rb", closefd=False) as stream:
+        text = stream.read(1 << 20).decode("utf-8", "replace") if stat.S_ISREG(os.fstat(handle).st_mode) else ""
+    return text if re.match(r"#!.*sh\b|(?!#!)", text) and "\0" not in text else ""
+
+
+def first_words(line):
+    """The first command of a line for the shell, as a list. [] if it begins with a bracket, or has a quote too few."""
+    parts = shlex.shlex(line, posix=True, punctuation_chars=True)
+    parts.whitespace_split = True
+    with contextlib.suppress(ValueError):
+        return list(itertools.takewhile(lambda word: not re.fullmatch("[();<>|&]+", word), parts))
+    return []
+
+
+def serves(line, scripts, seen=()):
+    """Whether a line ends with Vite as a server, as far as it and package.json say it. What goes on behind a `&`, such as tests, ends it."""
+    last = re.sub(r"^(?:\w+=\S* +)*", "", re.split(r"&&|;|(?<!>)&(?!>)", line.rstrip("& "))[-1].strip())
+    if re.search(r" (?:-h|--help|-v|--version)$", last):   # It only prints something.
+        return False
+    if (found := re.match(r"npm (?:(?:run|-\S+) )*([\w:.-]+)", last)) and found[1] in scripts and found[1] not in seen:
+        return serves(scripts[found[1]], scripts, (*seen, found[1]))
+    return bool(SERVER.fullmatch(last))
+
+
+def uninstalled(app, project):
+    """Whether a package.json names packages, and none is installed in its folder or above, where Node looks too. Vite makes a folder with a dot there by itself."""
+    with contextlib.suppress(browser_tests.Problem):
+        package = browser_tests.read(app / "package.json")
+        return bool(browser_tests.packages(package) or package.get("workspaces")) and not any(
+            any((place / "node_modules").glob("[!.]*")) for place in (app, *app.parents) if place.is_relative_to(project))
+    return False
+
+
+def scripts_of(app):
+    """The scripts of a package.json, or {}."""
+    with contextlib.suppress(browser_tests.Problem, AttributeError):
+        return {name: str(line) for name, line in browser_tests.read(app / "package.json").get("scripts", {}).items()} if app else {}
+    return {}
+
+
+def typed(line):
+    """A command as somebody types it after `spt run`."""
+    return line if shlex.join(records.words(line)) == line else shlex.quote(line)
+
+
+def has(of, program, how="command -v"):
+    """Whether an image has this program. `type -P` finds files alone, and no words of the shell such as `test`."""
+    line = ["docker", "run", "--rm", "--pull=never", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint", "bash", of["id"],
+            "-c", f'{how} -- "$1"', "bash", program]
+    done = subprocess.run(line, capture_output=True, text=True)
+    if done.returncode == 125:
+        raise not_started(line, done.stderr)
+    return done.returncode == 0
+
+
+def image_with(job, word, text, app):
+    """The image for a command, as (kind, image): the one that a person names, that has the program, that has what a script calls, or that fits the project. None if nobody has the program."""
+    kinds = [job.options["in"]] if job.options.get("in") else sorted(IMAGES, key=lambda kind: (not calls(text, IMAGES[kind][2]), (kind == "web") != bool(app)))
+
+    def found(kind, bring=True):
+        return kind, job.image(kind, lambda: IMAGES[kind][1](job.project), bring)
+    if len(kinds) == 1 or not word or "/" in word or re.fullmatch(IMAGES[kinds[0]][2], word):
+        return found(kinds[0])
+    for kind in kinds:
+        try:
+            if has((one := found(kind, bring=False))[1], word):
+                return one
+        except Problem as problem:   # It is not here, or an agent may not use it. If no container can start, nobody knows what the images have.
+            if problem.code in ("NO_DOCKER", "DOCKER_FAILED", "PROJECT_CLOSED", "RESULTS_CLOSED"):
+                raise
+    return one if not job.meant and has((one := found(kinds[0]))[1], word) else None
+
+
+def fed():
+    """Whether our standard input is a pipe or a file. A socket is none: Claude Code gives an open one to each command."""
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        kind = os.fstat(sys.stdin.fileno()).st_mode
+        return stat.S_ISFIFO(kind) or stat.S_ISREG(kind)
+    return False
+
+
+def given(job):
+    """Whether our standard input is for this command: a pipe, or a file from its start, as in `spt run bash << END`. Without it the program would read nothing and end well.
+    Docker takes all of it at once. So what the shell above us reads too stays there: in a loop, it has the lines of the next turns."""
+    if not fed():
+        return False
+    with contextlib.suppress(OSError):
+        here, pipe = sys.stdin.fileno(), select.poll()
+        ours = os.fstat(here)
+        piped = stat.S_ISFIFO(ours.st_mode)
+        read = 0 if piped else os.lseek(here, 0, os.SEEK_CUR)   # So much of a file, somebody has read before us.
+        if not read and not shared(ours):
+            return True
+        pipe.register(here, select.POLLIN)
+        ended = read >= ours.st_size if read else [what for _, what in pipe.poll(0)] == [select.POLLHUP]   # What is not there yet can still come.
+        if not ended:
+            job.say("What runs this reads from the same place. So a text in it stays there, as a loop needs it. To give it to the command: cat | spt run ...")
+    return False
+
+
+def shared(ours):
+    """Whether what started us reads from there too. `timeout` and `time` only hand it on."""
+    above = os.getppid()
+    with contextlib.suppress(OSError):   # A program of another user does not show what it reads.
+        while os.path.samestat(ours, os.stat(f"/proc/{above}/fd/0")):
+            if Path(f"/proc/{above}/comm").read_text(encoding="utf-8", errors="replace").strip() not in ("timeout", "time"):
+                return True
+            above = int(Path(f"/proc/{above}/stat").read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()[1])
+    return False
+
+
+def kept_apart():
+    """Whether our standard output and our standard error go to two places."""
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        return not os.path.sameopenfile(sys.stdout.fileno(), sys.stderr.fileno())
+    return False
+
+
+def advice(job, line, script, text, app, code):
+    """What helps after a failure that SPT knows, as (code, text), or None."""
+    said, text, folder = None, f"{line}\n{text}", Path(job.options["folder"])
+    with contextlib.suppress(OSError):
+        said = re.sub(r"\x1b\[[\d;]*m", "", records.end_of(job.log, 20000))
+    unseen, said = said is None, said or ""   # What had the terminal of a person left no log.
+    missing = ([name for found in MISSING.findall(said) for name in found if name] or [""])[-1]
+    other = "build" if job.options["in"] == "web" else "web"
+    if "Failed to install browsers" in said or unseen and "playwright install" in text:
+        return "BROWSERS_ARE_HERE", "Chromium and Firefox are in this image already, and it has no network to fetch others. Without `playwright install`, it goes on."
+    if missing in ("spt", "docker", "podman"):
+        return "CALLS_HOST", f"Something in it calls {missing}, which the image does not have. That line belongs on this machine, without `spt run`."
+    if app and other == "build" and uninstalled(app, job.project) and (code in (1, 127) if unseen else re.search("not found|ENOTFOUND|ENOTCACHED|MODULE_NOT_FOUND", said)) and calls(text, IMAGES["web"][2]) and not re.search(r"\bnpm (?:ci|i|install)\b", text):
+        locked = any((app / name).is_file() for name in ("package-lock.json", "npm-shrinkwrap.json"))
+        return "NOT_INSTALLED", f"The packages of {app / 'package.json'} are not installed yet. This does it: spt run npm {'ci' if locked else 'install'}"
+    with contextlib.suppress(Problem):
+        here = job.options["in"]
+        if missing and not has(job.image(here, lambda: IMAGES[here][1](job.project), bring=False), missing, "type -P") and has(job.image(other, lambda: IMAGES[other][1](job.project), bring=False), missing, "type -P"):
+            both = calls(text, IMAGES[here][2])   # The other image lacks this.
+            return "OTHER_IMAGE", f"{missing} is in SPT's image for {IMAGES[other][0]}" + (f", and `{both}` needs this one. So it has to be two commands." if both else f": spt run --in {other} {line}")
+    if re.search(r"(?i)\.git\b.*read-only file system|read-only file system.*\.git\b", said):
+        return "GIT_IS_KEPT", "Something in it writes into .git, which can't be changed from here, because what is there can start on this machine. If a script of package.json does that, such as `prepare`, this goes on without it: spt run npm ci --ignore-scripts"
+    if re.search(r"ENOTFOUND|ENOTCACHED|EAI_AGAIN|ould not resolve host|name resolution", said):
+        return "NO_NETWORK", "The container has no network. It has only what is in the project and in the image."
+    if code == 127 and os.path.isfile(folder / script) and not (folder / script).resolve().is_relative_to(job.project.resolve()):
+        return "OUTSIDE", f"{script} is not in the project {job.project}, and the container has only that folder."
+    return None
+
+
+JOBS = {"web": web, "build": build, "scan": scan, "export": export, "fuzz": fuzz, "replay": replay, "command": command}
 
 
 def start(kind, project, options, *, say, again=None, **more):

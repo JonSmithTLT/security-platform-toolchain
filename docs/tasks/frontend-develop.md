@@ -28,8 +28,11 @@ A good run ends like this, and takes about half a minute:
 If it stops, the lines above its last one say why. For an app that was made with other versions, see
 [the usual places](#bring-an-app-from-elsewhere). No tests yet? [Where they go](frontend-images.md#one-command).
 
-**A script of your own that checks the app** needs only that line: its exit code is 0 if all passed. Call no `npm` there,
-because that runs on your machine and not in the image.
+**A script of your own that checks the app?** Write it as if Node were on your machine, and start it with `spt run` in front. It runs in the image:
+
+```bash
+spt run ./check.sh
+```
 
 ## I start a new one
 
@@ -57,29 +60,15 @@ spt run web
 | Step | Command |
 |---|---|
 | A live page that shows each change that you save | `spt run web --live` |
-| Add a package | Name it in `package.json`, such as `"zod": "*"`. The next `spt run web` installs it |
+| Add or remove a package | `spt run npm install NAME`, `spt run npm uninstall NAME` |
+| Install again after a change of the lockfile | `spt run npm ci` |
+| Unit tests that run again on each save | `spt run npx vitest` |
+| Lint | `spt run npm run lint` |
+| Build | `spt run npm run build` |
+| Browser tests of the built app | `spt run npx playwright test` |
 | Everything, before you commit | `spt run web` |
 
-For a single step, paste this in the folder of your app. It runs a command in the image:
-
-```bash
-app=$PWD
-image=registry.internal/security-platform/spt-frontend:latest
-web() {
-    docker run --rm -i$([ -t 0 ] && echo t) --init --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$app:$app" -w "$app" "$@"
-}
-```
-
-| Step | Command |
-|---|---|
-| Remove a package, or add one without a run | `web --network none $image npm uninstall NAME`, or `install` in place of `uninstall` |
-| Install again after a change of the lockfile | `web $image npm ci --offline --ignore-scripts` |
-| Unit tests that run again on each save | `web $image npx vitest` |
-| Lint | `web $image npm run lint` |
-| Build | `web $image npm run build` |
-| Browser tests of the built app | `web $image npx playwright test` |
-
-`--network none` keeps npm from a registry on the internet, which could give a version that the image lacks.
+[Any other command](runs.md#run-your-own-command) runs in the image in the same way.
 
 **The live page shows no change?** If the project is on a Windows drive, such as `/mnt/c` in WSL, Vite does not hear of
 changes there. Keep the project in the Linux home folder. Not tested here: Vite's setting `server.watch.usePolling`.
@@ -131,10 +120,10 @@ sudo chown -R "$(id -u):$(id -g)" dist node_modules
 ## Bring an app from elsewhere
 
 **First its packages.** The image has one or two versions of each. If yours asks for others, npm stops with `ETARGET`, `ERESOLVE` or
-`ENOTCACHED`. This takes the versions of the image. Commit `package.json` before, so that you can go back. `web` and `$image` here and below are [from this block](#every-day):
+`ENOTCACHED`. This takes the versions of the image. Commit `package.json` before, so that you can go back:
 
 ```bash
-web $image node -e '
+spt run node -e '
   const app = JSON.parse(fs.readFileSync("package.json"));
   for (const list of [app.dependencies, app.devDependencies])
     for (const name in list) if (/^[~^<>= ]*\d/.test(list[name])) list[name] = "*";
@@ -149,7 +138,7 @@ spt run web
 
 | You see | Change |
 |---|---|
-| `directly as a PostCSS plugin` | It was made for Tailwind 3. Remove `postcss.config` and `tailwind.config`, run `web --network none $image npm install -D @tailwindcss/vite`, add `tailwindcss()` of `@tailwindcss/vite` to the plugins in [the Vite settings](../../examples/react-app/vite.config.mts), and put `@import "tailwindcss";` in place of the three `@tailwind` lines. Own colors go into the CSS: `@theme { --color-brand: #36a; }` |
+| `directly as a PostCSS plugin` | It was made for Tailwind 3. Remove `postcss.config` and `tailwind.config`, run `spt run npm install -D @tailwindcss/vite`, add `tailwindcss()` of `@tailwindcss/vite` to the plugins in [the Vite settings](../../examples/react-app/vite.config.mts), and put `@import "tailwindcss";` in place of the three `@tailwind` lines. Own colors go into the CSS: `@theme { --color-brand: #36a; }` |
 | `Playwright Test did not expect test() to be called here` | Vitest took the browser tests. Name the unit tests in the Vite settings: `test: { include: ["src/**/*.test.{ts,tsx}"] }` |
 | `Chromium distribution 'chrome' is not found` | Remove `channel: "chrome"` from the Playwright settings. The image has Chromium |
 | `Executable doesn't exist at /ms-playwright/webkit-...` | Remove the project `webkit`. The image has no WebKit |
@@ -169,12 +158,12 @@ A vulnerability scan of `package-lock-1.0.json`, or of an app that uses it, name
 Only the lint tools use them, and no built page has them. They stay, because that lockfile promises the versions of 1.0. The current lockfile
 has repaired versions.
 
-To move, take the new lockfile with [`web` and `$image`](#every-day), install, and then [change what the new versions ask for](../../MIGRATING-2.0.md#frontend-packages):
+To move, take the new lockfile, install, and then [change what the new versions ask for](../../MIGRATING-2.0.md#frontend-packages):
 
 ```bash
 cp package-lock.json package-lock.before.json
-web $image cp /opt/spt-frontend/package/package-lock.json .
-web $image npm ci --offline --ignore-scripts
+spt run --in web cp /opt/spt-frontend/package/package-lock.json .
+spt run npm ci
 ```
 
 To go back, copy `package-lock.before.json` over `package-lock.json` and install again.
@@ -183,13 +172,13 @@ This works while `package.json` allows the new versions, as the one of this repo
 change those too: npm says which one does not fit.
 
 **An app with older versions than 1.0** fails with `ENOTCACHED`. If you still have the image that it was made with, take its
-packages along. This copies them to `~/old-npm-cache` and installs from there:
+packages along. This copies them to `old-npm-cache` in your project, which should stay out of Git, and installs from there:
 
 ```bash
 old=$(docker create OLD_IMAGE)
-docker cp "$old:/opt/spt-frontend/npm-cache" ~/old-npm-cache
+docker cp "$old:/opt/spt-frontend/npm-cache" old-npm-cache
 docker rm "$old"
-web -v ~/old-npm-cache:/old-cache -e npm_config_cache=/old-cache $image npm ci --offline --ignore-scripts
+spt run npm ci --offline --cache old-npm-cache
 ```
 
 Loading a new image takes the name `:latest` away from the old one. To keep the old one, give it a name of its own first,

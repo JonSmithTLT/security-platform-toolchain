@@ -790,8 +790,7 @@ ELSEWHERE = {
 
 def an_app_from_elsewhere(case):
     """It stops where the guide says, with the words that the guide has, and passes after the repairs of the guide."""
-    whole = (ROOT / "docs/tasks/frontend-develop.md").read_text()
-    guide = whole[whole.index("## Bring an app"):whole.index("## Move an app")]
+    guide = re.search("(?s)## Bring an app.*?(?=## Move an app)", (ROOT / "docs/tasks/frontend-develop.md").read_text())[0]
     repairs = dict(re.findall(r"^\| `([^`]+)` \| (.+) \|$", guide, re.MULTILINE))
     folder = case.work / "board"
     for name, text in ELSEWHERE.items():
@@ -805,9 +804,9 @@ def an_app_from_elsewhere(case):
 
     done = case.run("web", "npm install --ignore-scripts", folder)
     need(done.returncode and any(f"`{word}`" in guide and word in done.said for word in ("ETARGET", "ERESOLVE", "ENOTCACHED")), f"the old versions: {done.said[-2000:]}")
-    web = re.search(r"```bash\n(app=.*?)```", whole, re.DOTALL)[1].replace("registry.internal/security-platform/spt-frontend:latest", case.images["web"])
     take = re.search(r"```bash\n(.*?)spt run web\n```", guide, re.DOTALL)[1]
-    subprocess.run(["bash", "-ec", web + take], cwd=folder, check=True, stdin=subprocess.DEVNULL)
+    spt_here = f'spt() {{ {shlex.quote(sys.executable)} -I -B {shlex.quote(str(ROOT / "scripts/spt"))} "$@"; }}\n'
+    subprocess.run(["bash", "-ec", spt_here + take], cwd=folder, check=True, stdin=subprocess.DEVNULL, env={**os.environ, "SPT_FRONTEND_IMAGE": case.images["web"]})
     package = json.loads((folder / "package.json").read_text())
     need({*package["dependencies"].values(), *package["devDependencies"].values()} == {"*"} and package["scripts"] == json.loads(ELSEWHERE["package.json"])["scripts"], f"the line of the guide left {package}")
     case.good("web", "npm install --ignore-scripts", folder)
@@ -816,7 +815,7 @@ def an_app_from_elsewhere(case):
     for name in ("postcss.config.js", "tailwind.config.js"):
         need(name.partition(".js")[0] in told, f"the guide does not remove {name}")
         (folder / name).unlink()
-    case.good("web", re.search(r"`web --network none \$image (npm install [^`]+)`", told)[1], folder)
+    case.good("web", re.search(r"`spt run (npm install [^`]+)`", told)[1], folder)
     (folder / "src/index.css").write_text(f'{re.search(r"`(@import [^`]+)`", told)[1]}\n{re.search(r"`(@theme [^`]+)`", told)[1]}\n')
     inside = re.search(r"`test: (\{[^`]+\})`", repairs["Playwright Test did not expect test() to be called here"])[1].replace("{ts,tsx}", "{js,jsx}")
     (folder / "vite.config.js").write_text('import tailwindcss from "@tailwindcss/vite";\nimport react from "@vitejs/plugin-react";\nimport { defineConfig } from "vitest/config";\n'

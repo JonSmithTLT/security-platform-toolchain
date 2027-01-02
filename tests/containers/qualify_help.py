@@ -26,7 +26,7 @@ from containers.terminal import Terminal  # noqa: E402
 
 LIST = tomllib.loads((ROOT / "tests/commands.toml").read_text(encoding="utf-8"))
 REGISTRY = "registry.internal/security-platform/spt-"
-SUBCOMMANDS = {"run": ("build", "web", "scan", "fuzz", "replay", "export", "list", "show", "ticket", "stop", "compare", "which", "again build 1")}
+SUBCOMMANDS = {"run": ("build", "web", "command", "scan", "fuzz", "replay", "export", "list", "show", "ticket", "stop", "compare", "which", "again build 1")}
 # What the two sides of a server say to each other first.
 HELLO = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "check", "version": "1"}}},
          {"jsonrpc": "2.0", "method": "notifications/initialized"}, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
@@ -121,6 +121,9 @@ ROWS = {
         ("spt run web --live", [], BACKGROUND, "http://127.0.0.1:"),
         ("spt run stop web 1", ["web 1"]),
         ("spt run web", ["web 2"]),
+        ("spt run npm run lint", ["main.js is right", "npm run lint ended with 0"]),
+        ("spt run ./check.sh", ["main.js is right", "pass 1", "./check.sh ended with 0"]),
+        ("spt run 'npm ci && npm test'", ["up to date", "pass 1", "ended with 0"]),
     ],
 }
 # Without the vulnerability data, a scan does the rest. Without the commits, find-fix has only a part of the answer.
@@ -333,9 +336,14 @@ def prepared(place, part):
         return lambda example: folder
     if part == "web":
         site = place.work / "site"
-        for path, text in {"index.html": "<!doctype html><title>Sample</title><h1>Hello</h1>\n", "package.json": '{"name": "sample", "private": true, "type": "module"}\n'}.items():
+        about = {"name": "sample", "private": True, "type": "module", "scripts": {"lint": "node --check main.js && echo main.js is right", "test": "node --test"}}
+        for path, text in {"index.html": "<!doctype html><title>Sample</title><h1>Hello</h1>\n", "package.json": json.dumps(about), "main.js": "export const two = 2;\n",
+                           "package-lock.json": json.dumps({"name": "sample", "lockfileVersion": 3, "requires": True, "packages": {"": {"name": "sample"}}}),
+                           "main.test.js": 'import test from "node:test";\nimport { two } from "./main.js";\ntest("two", () => { if (two !== 2) throw new Error("not two"); });\n',
+                           "check.sh": "#!/bin/bash\nset -e\nnpm run lint\nnpm test\n"}.items():
             site.mkdir(exist_ok=True)
             (site / path).write_text(text)
+        (site / "check.sh").chmod(0o755)
         return lambda example: site
     folder = place.project()
     if part == "reader":   # The checks of that image have no build image.

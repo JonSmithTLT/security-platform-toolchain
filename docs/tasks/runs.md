@@ -1,7 +1,8 @@
 # Start a job with one command, and find it again
 
 **Bottom line:** `spt run` builds, tests, scans, fuzzes or exports with one short command in your project's
-folder. Each run gets a number and a record, so that you can do it again, compare two, or find the run that made a program.
+folder, and runs [any command of your own](#run-your-own-command) in SPT's image. Each run gets a number and a record, so that
+you can do it again, compare two, or find the run that made a program.
 
 You need SPT [set up](menu.md), with the image of the job. [The menu](menu.md#do-a-job) starts the same jobs with a few keys. You never type a `docker` line, a folder or a name for a result.
 
@@ -19,6 +20,7 @@ Go to your project and type one of these:
 | `spt run replay fuzz 3` | Runs what fuzz 3 found again, with your source of today, and says which bugs are still there and in which line |
 | `spt run ticket fuzz 3` | Writes each bug that fuzz 3 found as a page for a ticket, with the files that show it |
 | `spt run export PROGRAM` | Writes all that Ghidra sees in a program into files |
+| `spt run npm test` | Runs [a command of your own](#run-your-own-command) in SPT's image, once |
 
 `spt run fuzz --help` shows the options of a job with their defaults, such as `--time 2h`, `--cores all` or
 `--compiler gcc16`. `spt run` alone shows all commands.
@@ -52,6 +54,36 @@ network there: other containers, which run nothing of your project, join it to t
 
 The jobs have no network, no added rights, and cannot change `.git` or the settings of Claude Code and Codex in your project.
 
+## Run your own command
+
+Your machine has no `npm`, `node` or `cmake`? Put `spt run` in front of what you would type with them. The same for a script of yours that calls them:
+
+```bash
+spt run npm run lint
+spt run ./check.sh
+spt run 'npm ci && npm test'
+```
+
+It runs once, in the folder that you are in, and ends with the exit code of the command.
+
+- **More than one command** is a text in quotes, as in the last line. A variable goes in front of the command: `spt run CI=1 npm test`.
+- **A pipe** goes into the quotes too. Its exit code is that of its last part, so a failed test needs this to count: `spt run 'set -o pipefail; npm test | tail'`.
+- **Options of SPT** stand before the command: `spt run --json npm test`.
+- **The image** is the one that has the program. For a script, SPT looks at what the script calls. To choose yourself, say `--in web` or `--in build`: `spt run --in build ./check.sh`.
+- **It gets** your project, to read and to write, and a text from a pipe or a file, as in `spt run node < list.js`. It doesn't get anything else of your machine: no
+  network, no variables of your shell, no file outside of the project.
+- **`spt run bash`** in a terminal is a shell in the image. What runs in your terminal has it for itself, so SPT keeps no log of it.
+
+If it fails for a reason that SPT knows, the last lines say what helps, such as the command that installs the packages.
+Two kinds are not started, and the message has the right line:
+
+| Command | What to type |
+|---|---|
+| A script that calls `spt` itself | The script alone, without `spt run`. It belongs on your machine |
+| A server, such as `npm run dev` | `spt run web --live`. Nobody could open a page in there |
+
+`spt run build -- COMMAND` is something else: [the command of your build](#start-a-job), which the next builds take too.
+
 ## What SPT does by itself
 
 Some things stop a job although SPT can remove them. It does that before the job starts, or right after the step that failed:
@@ -77,7 +109,7 @@ The same command never removes the result of the run before:
 
 | Job | What the same command does |
 |---|---|
-| `build`, `web`, `scan`, `replay` | A new run with the next number |
+| `build`, `web`, `scan`, `replay`, a command of your own | A new run with the next number |
 | `fuzz` | Goes on with the last campaign, as fuzz 3.2. [If the source or your example inputs changed](#fuzz-again-after-an-edit), it builds again and starts with the inputs found so far. `--new` starts from nothing |
 | `export` | Names the export that is there. One that was stopped or has gaps goes on. If Ghidra's analysis was stopped, it can have missed functions: the answer says so, and `--new` makes an export in one go |
 
@@ -183,6 +215,7 @@ Nobody is asked: where a person would choose, such as between two programs, `err
 | 2 | It did not start, or could not go on. `error` says why |
 | 10, 20, 30 | Of a scan: [something found, not scanned, not all scanned](../images/scanners.md#read-the-result) |
 | 130 | It was stopped |
+| 125 | SPT did not start [your own command](#run-your-own-command), or that ended so itself. `--json` tells the two apart. Any other code is that of the command |
 
 Claude Code and Codex ask you before each of these commands. [One line in their settings](agents-allowed.md) ends that.
 
@@ -216,6 +249,8 @@ What your own programs print under another name stays in the logs as it is.
 - A project that names GCC itself, such as `/usr/bin/gcc` in a `CMakeLists.txt`, is built by the compiler of the run all the same: it takes
   that place in the container, and SPT says where the project names it. Nothing takes the place of `clang` or of a GCC 16 that the project
   names, so SPT names the files that the fuzzer can't see into.
+- If a script or a `while read` loop reads from a pipe or a file, `spt run` in it leaves that text alone, because Docker would take all of it. SPT says so, and
+  `cat | spt run COMMAND` gives the text to the command.
 - Without Git, SPT doesn't know whether you edited a file. So it builds before each campaign and each replay, and says so when you compare.
 - SPT notices a change in a file over 32 MB, or in one that can hold a password, by its size and time. If a project has more than 2,000 files that
   Git ignores, it notices a change in the others too, but can't say in which one.

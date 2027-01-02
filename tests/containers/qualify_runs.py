@@ -13,6 +13,7 @@ import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -248,6 +249,15 @@ def build(place):
     name, then, after = place.killed(app, "Building", "build", "--", "sleep 30", number=signal.SIGTERM)
     need((then, after) == ("stopped", "stopped") and not place.boxes(app, name), f"a stopped build is {then}, then {after}")
     place.spt(app, "again", "build", "3")
+    # A command of one's own, once. The next build knows nothing of it, in a project where nobody gave one to build.
+    mine = place.project("mine", **{"reader.c": READER, "CMakeLists.txt": CMAKE, "seeds/one": b"T\1a",
+                                    "check.sh": "#!/bin/bash\nset -e\ncmake -S . -B /tmp/b\ncmake --build /tmp/b\nctest --test-dir /tmp/b\nprintf '%s|' \"$@\"\nexit 4\n"})
+    (mine / "check.sh").chmod(0o755)
+    said = own(place, mine, "./check.sh", *ARGUMENTS, code=4)
+    need("100% tests passed" in said and said.endswith("|".join([*ARGUMENTS, ""])), f"the script with cmake: {said[-2000:]}")
+    need("8.5.0" in own(place, mine, "gcc", "--version") and own(place, mine, "cat", "-", text="from a pipe") == "from a pipe", "not the compiler of the image, or no text from a pipe")
+    need((found := told(place, mine, "cc -c nope.c", 1)) == [], f"a file that is not there, for the compiler: {found}")
+    need((line := place.spt(mine, "build")["data"]["record"]["options"].get("command")) is None, f"the build took a command that was for once: {line}")
 
 
 def fuzz(place):
@@ -490,9 +500,72 @@ def web(place):
     reasons(place, page)
     planted(place, page)
     api(place)
+    commands(place)
     for option in ((), ("--packages",)):   # What the image says of itself has the form that SPT promises.
         said = subprocess.run(["docker", "run", "--rm", "--network", "none", "registry.internal/security-platform/spt-frontend:latest", "spt-frontend-version", *option], capture_output=True, text=True, check=True)
         answers.check(json.loads(said.stdout))
+
+
+# What a command gets has to be this to the letter.
+ARGUMENTS = ["a b", "it's", "*", "", "--", "$HOME", "two\nlines", "--json", "\\", "ü"]
+
+
+def own(place, folder, *words, code=0, text=None):
+    """What a command of one's own says on standard output, where the next program reads it."""
+    done = subprocess.run(["python3.12", "-I", "-B", str(ROOT / "scripts/spt"), "run", *words], cwd=folder, env={**place.env, "MINE": "1"}, capture_output=True, text=True, timeout=300,
+                          **({"stdin": subprocess.DEVNULL} if text is None else {"input": text}))
+    need(done.returncode == code, f"spt run {shlex.join(words)} ended with {done.returncode}, not {code}:\n{(done.stdout + done.stderr)[-4000:]}")
+    return done.stdout
+
+
+def told(place, folder, line, code):
+    """The gaps, or the reason why it did not start, of a command that fails."""
+    answer = answers.check(json.loads(own(place, folder, "--json", line, code=code)))
+    need(not answer["data"] or answer["data"]["result"]["counts"] == {"exit_code": code}, f"{line}: {answer['data']}")
+    return [gap["code"] for gap in answer["gaps"]] if answer["data"] else answer["error"]["code"]
+
+
+def commands(place):
+    """Commands of one's own. Each ends as on a machine with Node, and one that can't work says why."""
+    scripts = {"say": "node say.js", "bad": "exit 3", "killed": "kill -9 $$", "types": "tsc --noEmit --strict main.ts", "e2e": "npx playwright install && npx playwright test"}
+    app = place.project("own", **{"package.json": json.dumps({"name": "own", "private": True, "scripts": scripts, "devDependencies": {"typescript": "*"}}), "main.ts": "const two: number = 'two';\n",
+                                  "say.js": "console.log(JSON.stringify(process.argv.slice(2)));\n", "sub/check.sh": "#!/bin/bash\nset -e\nnpm run say -- \"$@\"\necho made > made\nnpm run bad\necho never\n",
+                                  "ours.sh": "#!/bin/bash\nnpm run say\nexec spt run web\n"})
+    for name in ("sub/check.sh", "ours.sh"):
+        (app / name).chmod(0o755)
+    need(json.loads(own(place, app, "node", "say.js", *ARGUMENTS)) == ARGUMENTS, "node did not get each argument to the letter")
+    need(json.loads(own(place, app, "npm", "run", "say", "--", *ARGUMENTS).splitlines()[-1]) == ARGUMENTS, "a script of npm did not get each argument to the letter")
+    said = own(place, app / "sub", "./check.sh", *ARGUMENTS, code=3)
+    need(json.dumps(ARGUMENTS, ensure_ascii=False, separators=(",", ":")) in said and "never" not in said and (app / "sub/made").owner() == place.home.owner(), f"the script in a folder below: {said}")
+    need(own(place, app, "node", text="console.log(6 * 7)") == "42\n" and own(place, app, "bash", text="exit 9", code=9) == "" and own(place, app, "npm", "exec", "-c", "cat", text="to npm") == "to npm", "a text from a pipe did not arrive")
+    loop = subprocess.run(["bash", "-c", 'printf "%s\\n" 1 2 3 | while read -r n; do python3.12 -I -B "$0" run node -p "$n"; done', str(ROOT / "scripts/spt")], cwd=app, env=place.env, capture_output=True, text=True, timeout=300)
+    need(loop.stdout == "1\n2\n3\n", f"a loop over the lines of a pipe lost some: {loop.stdout}{loop.stderr[-2000:]}")
+    need(own(place, app, "node", "-p", "process.env.MINE") == "undefined\n", "it gets a variable of the caller")
+    for line, code in (("npm run bad", 3), ("npm run nope", 1), ("npm run killed", 137), ("node -e 'process.exit(7)'", 7), ("npm run say && npm run bad || exit 5", 5), ("./say.js", 126)):
+        need(not (hint := told(place, app, line, code)), f"{line} got a hint that does not fit: {hint}")
+    need(told(place, app, "npm run types", 127) == ["NOT_INSTALLED"], "it does not say that the packages are not installed")
+    own(place, app, "npm", "install")
+    need("main.ts(1,7): error TS2322" in own(place, app, "npm", "run", "types", code=2), "the wrong type is not named")
+    (app / "main.ts").write_text("const two: number = 2;\n")
+    own(place, app, "npm ci && npm run types")
+    need(told(place, app, "npm run e2e", 1) == ["BROWSERS_ARE_HERE"], "it does not say that the browsers are in the image")
+    began = time.monotonic()
+    need(told(place, app, "npx nope-nope", 1) == ["NO_NETWORK"] and time.monotonic() - began < 40, "npx waits for a registry, or nothing says why it failed")
+    need(told(place, app, "npm audit", 1) == ["NO_NETWORK"], "npm audit finds nothing, and nobody was asked")
+    need(told(place, app, "git config core.hooksPath hooks", 255) == ["GIT_IS_KEPT"], "nothing says why .git can't be changed")
+    need([told(place, app, line, 125) for line in ("./ours.sh", "npx vite", "nope-nope")] == ["CALLS_SPT", "NO_ADDRESS", "INVALID_ARGUMENTS"], "what can't work was started")
+    need(place.spt(app, "again", "command", "1")["data"]["record"]["options"] == place.of(app, "command 1")["record"]["options"], "done again, it is another command")
+    terminal = Terminal("bash", "-c", f'HOME="{place.home}" exec python3.12 -I -B "{ROOT}/scripts/spt" run bash', folder=app)
+    try:   # A person's own shell in the image.
+        terminal.until("$ ")
+        terminal.press("node -p '6 * 7'\n")
+        terminal.until("42")
+        terminal.press("exit 4\n")
+        terminal.until("ended with 4")
+    finally:
+        terminal.close()
+    runs = place.spt(app, "list")["data"]["runs"]
+    need({one["record"]["kind"] for one in runs} == {"command"} and not subprocess.run(["docker", "ps", "-q", "--filter", f"label=spt.run={runs[-1]['record']['id']}"], capture_output=True, text=True).stdout, f"the runs: {runs}")
 
 
 def reasons(place, page):

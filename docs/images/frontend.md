@@ -89,9 +89,11 @@ In the folder of your web app, this installs, tests and builds it, and tests it 
 spt run web
 ```
 
-**[Make, test and change a web app](../tasks/frontend-develop.md)** has the rest: a sample app to copy, a live page while
-you work, and the repairs for an app from elsewhere. [Test in both browsers](../tasks/frontend-images.md) has one
-plain `docker` command for CI, and where everything is in the image.
+With `spt run` in front, your own command runs in the image too: `spt run npm run lint`.
+
+**[Make, test and change a web app](../tasks/frontend-develop.md)** has the rest: a sample app, a live page, and repairs
+for an app from elsewhere. [Test in both browsers](../tasks/frontend-images.md) has one plain `docker` command for CI, and
+where everything is in the image.
 
 **Without internet, your app can use only the packages and versions in the image.**
 [Which package to use for what](../tasks/frontend-choose-packages.md) lists them all. For another one,
@@ -130,10 +132,10 @@ Received: "Release 1.9 is ready"
 ## Limits
 
 - `--ignore-scripts` skips the install scripts of packages. A package that needs its script may not work.
-- It has no `git`, `pnpm`, Python or C compiler, so npm can't compile a native package.
+- It has no `pnpm`, and no C compiler for native packages.
 - It has no WebKit, so it can't test Safari.
-- The browsers are Playwright's build for Ubuntu 22.04, because there is none for Rocky Linux 8. The image build starts both
-  as a check. The local AI features of Firefox don't work.
+- The browsers are Playwright's build for Ubuntu 22.04, because there is none for Rocky Linux 8. The local AI features of
+  Firefox don't work.
 
 ## More
 

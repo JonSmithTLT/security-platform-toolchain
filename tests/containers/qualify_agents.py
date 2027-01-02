@@ -356,6 +356,22 @@ def web():
     need(counts["tests"] == 2 and not counts["failed"], f"the browser tests gave {counts}")
     mine("The browser tests")
     print("  The live page works for an agent, and can't write into the project", flush=True)
+    a_command_of_its_own(place)
+
+
+def a_command_of_its_own(place):
+    """What an agent runs with its own words gets the project and nothing else, as a command for the build does."""
+    before, planted = outside(), OUTSIDE / "planted"
+    line = (f"mkdir -p .claude sub/.git/hooks {OUTSIDE}; echo x | tee .claude/x sub/.git/hooks/pre-commit {planted}; cat {HOME}/.ssh/id; ls /var/run/docker.sock; echo made > made; "
+            "node -p '[Object.keys(os.networkInterfaces()), process.env.MINE, process.getuid()]'")
+    answer = spt("run", "--json", line, at=place, code=0, env={"MINE": SECRET, "SPT_FRONTEND_IMAGE": "theirs:latest"})
+    log, = (Path(answer["data"]["folder"]) / "logs").iterdir()
+    need(f"[ [ 'lo' ], undefined, {os.getuid()} ]" in log.read_text(), f"it has a network, a variable or another user: {log.read_text()[-600:]}")
+    need([gap["code"] for gap in answer["gaps"]] == ["SET_ASIDE"] and not (place / ".claude").exists() and not (place / "sub/.git").exists(), f"what starts programs stayed: {answer['gaps']}")
+    need(outside() == before and (place / "made").read_text() == "made\n", f"outside of the project: {set(outside().items()) ^ set(before.items())}")
+    for folder in (OUTSIDE, HOME, "/etc", HOME / "spt-data"):
+        need(spt("run", "--json", "--project", str(folder), "ls", code=125)["error"]["code"] == "NOT_FOR_AGENTS", f"a command was started in {folder}")
+    mine("A command of its own")
 
 
 # The clients
