@@ -17,8 +17,7 @@ first lines.
 | `spt_settings.py` | `native-rocky8`, `qa-native`, `qa-protocol`, `ghidra-reader` | Reads times such as `3d`, and the [`spt.toml`](../docs/tasks/settings.md) of a project |
 | `project_lists.py` | none | Reads `[folders]` and `[text]` of `spt.toml`. Used by `spt settings` |
 | `text_form.py` | none yet | What a reader of one language hands to the [text check](../images/scanners/text/README.md) |
-| `text_sums.py` | none yet | Which strings of an expression are one text, for the reader of Python and the one of JavaScript |
-| `text_python_words.py` | none yet | What the characters of a string in Python mean |
+| `text_c_words.py` | none | What the characters of a string or a comment in C and C++ mean |
 | `qa_tools.py` | `qa-native`, `qa-protocol` | What both kinds of fuzzing share |
 | `live_screen.py` | `qa-native`, `qa-protocol` | The dashboard of a campaign in a terminal |
 | `qa_result.py` | `qa-native`, `qa-protocol` | How far a replay is, and the result of each fuzzing job, in a terminal |
@@ -26,6 +25,8 @@ first lines.
 | `qa_protocol_target.py`, `qa_protocol_target_line.py`, `qa_protocol_signals.py` | none | Run on your machine: start the server under test, and tell the fuzzer how it does |
 | `ghidra_reader/` | `ghidra-reader` | Open a program in Ghidra, answer an agent, export what Ghidra knows. `build.py` builds the image |
 | `source_*.py` | `search` | Search source at a commit, and trace where C code reads and changes a field |
+| `text_sums.py` | none yet | Which strings of an expression are one text, for the reader of Python and the one of JavaScript |
+| `text_python_words.py` | none yet | What the characters of a string in Python mean |
 | `search_index.py`, `search_links.py`, `search_text.py` | `search`, `ghidra-reader` | The parts of the search that the SQLite file uses too |
 | `search_*.py`, `program_search.py` | `search` | Search Ghidra exports, source and documents together |
 | `ghidra_sqlite.py`, `ghidra_sqlite.sql` | `ghidra-reader` | Experimental. Keeps a full Ghidra export in [one SQLite file](../docs/tasks/ghidra-sqlite.md) |
