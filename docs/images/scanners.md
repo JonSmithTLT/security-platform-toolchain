@@ -13,6 +13,8 @@ without internet and tells you by its exit code what it found.
 
 ## Use it for
 
+**Short way in your project:** [`spt run scan`](../tasks/runs.md).
+
 | Command | Finds | Needs data |
 |---|---|---|
 | `run-secrets` | Keys, tokens and many passwords in a folder and its git history | No |
@@ -139,7 +141,6 @@ vulnerabilities without a fix. Look at `fixable` in the job report first.
 | `the vulnerability database is missing` | The Grype data isn't mounted | The same |
 | `more than 90 days ago, which is over the limit` | The Grype data is old | [Fetch a new one](../tasks/vulnerability-check.md#the-monthly-routine) |
 | `error while creating mount source path` | Docker can't open your folder | [Use another](README.md#when-a-container-cant-use-your-folder) |
-| `failed to index layer` | Docker 29 compressed only some layers | Write `oci-archive:` for `docker-archive:` |
 
 ## Limits
 

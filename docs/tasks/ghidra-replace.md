@@ -26,14 +26,15 @@ ends like this:
   + Export everything, with C code
   + Answer an agent's questions
   + Sign in to your Ghidra Server ghidra.example. The account sees 4 repositories
-  ! The MCP extension 7.1.0 in this image was made for Ghidra 12.2, not 12.1.4.
+  ! SPT's own part for agents was made for Ghidra 12.2. Whether it works with 12.1.4 was tried just now, and the lines
+    above say so.
 ```
 
 Nothing uses the new image yet. In a terminal, SPT now asks whether it shall use it from now on. Yes gives the image
 the name that all commands of SPT use, starts `spt-ghidra` again with it, and asks that server a question. If it gave
 an answer before and gives none now, SPT goes back to the old image by itself.
 
-A script is not asked. `spt replace-ghidra --use IMAGE` does the same later, and `spt replace-ghidra --back` goes back to
+A script is not asked. `spt replace-ghidra --use 12.1.4` does the same later, and `spt replace-ghidra --back` goes back to
 the Ghidra before the last change. SPT keeps that image under another name. An image with a replaced
 Ghidra takes about 1.5 GB more space, because the old Ghidra stays in a layer below.
 

@@ -14,12 +14,19 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `qualify_project_image.py` | [`spt project-image`](../../docs/tasks/project-image.md) takes changed libraries out of another image, and a program built with it uses exactly those. Wrong input is named |
 | `qualify_qa.py` | `qa-native` and `qa-protocol`: every planted bug is found, sorted and replayed |
 | `qualify_chain.py` | A build goes through `native-rocky8`, `qa-native` and the file jobs, and so does a job of `qa-protocol` |
+| `qualify_agents.py` | [The line that lets agents start jobs](../../docs/tasks/agents-allowed.md): each way out of it that was planned for, each job through it, and with `clients` the real Claude Code and Codex. It needs a user who never used SPT |
+| `stand_in_model.py` | Plays the model behind Claude Code and Codex for `qualify_agents.py`, so that no account is needed |
+| `qualify_runs.py` | [`spt run`](../../docs/tasks/runs.md): each job with a known right answer, done again from its record, compared, and killed. `twice-*` does each a second time and after three kills, and no earlier result is lost. A copied and a stripped program lead back to their build, and a planted password is in no file |
+| `qualify_help.py` | The examples in the help of each command that needs an image, run as they are written in a small project, each with a known right answer. Each `--help` in an image comes within two seconds |
 | `qualify_find_fix.py` | [`spt find-fix`](../../docs/tasks/find-fix.md) names the right commit, line and releases in a small project, which it builds at each version |
 | `qualify_research_chain.py` | One program goes through build, crash, Ghidra, search and source |
 | `qualify_results_site.py` | [A web site](../../examples/results-site/README.md) shows the bugs, the export and the search of one program with planted bugs, and shows them right |
 | `qualify_mcp_servers.py` | The always-running search servers: each tool, several clients, a restart |
+| `terminal.py` | Part of the checks of the menu: a terminal, and the keys that a person presses |
+| `archives_inside.py` | Parts of the checks of the scans in `.github/ci`: archives that a scan can't read, inside one that it opens |
+| `mixed_image.py` | Writes a saved image with one plain and one compressed layer, for the two checks of the scans that read images |
 | `check_ghidra_login.py` | The hidden password of a Ghidra Server, and that a program of the same user cannot read it without Docker |
-| `qualify_menu.py` | [The menu](../../docs/tasks/menu.md) repairs a stopped server, old entries, a wrong token, a taken port and a missing or refused Ghidra login, each with one key. A repair that fails or is stopped leaves what worked |
+| `qualify_menu.py` | [The menu](../../docs/tasks/menu.md) repairs a stopped server, old entries, a wrong token, a taken port and a missing or refused Ghidra login, each with one key. A repair that fails or is stopped leaves what worked. `kill-*` kills each change at ten moments, and the next start brings back what worked |
 | `check_newest_revision.py` | A program opens without its revision, before and after somebody saves a newer one |
 | `check_shared_reader.py`, `check_stdio_reader.py` | The Ghidra tools, on the always-running server and started by one agent |
 | `qualify_file_jobs.py` | The file jobs, in `spt-search` |

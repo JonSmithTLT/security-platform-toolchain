@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "spt.run-tickets/1: the bugs of a campaign as pages for a ticket",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run", "tickets"],
+  "properties": {
+    "run": {"type": "string", "description": "The campaign, such as fuzz 3"},
+    "tickets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "file", "line", "page", "files"],
+        "properties": {
+          "title": {"type": "string"},
+          "file": {"type": ["string", "null"], "description": "The file of the source in which the program stopped"},
+          "line": {"type": ["integer", "null"]},
+          "page": {"type": "string", "description": "The page, in Markdown"},
+          "files": {"type": "string", "description": "An archive to attach: the input, the log, and the program with its libraries"}
+        }
+      }
+    }
+  }
+}

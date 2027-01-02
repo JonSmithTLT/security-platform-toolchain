@@ -16,6 +16,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/fetch-lib.sh"
+fetch_help "Downloads today's vulnerability data of OSV, for run-osv-scanner. Run it with internet." \
+    data-bundles/README.md "Mount FOLDER/osv at /osv-db for run-osv-scanner, or pack it with SPT." \
+    "OSV_ECOSYSTEMS  only these, with a comma between them, such as PyPI,npm (default: all)" -- "$@"
 
 OUT_ROOT="${1:-data-bundles/sources}"
 OUT_DIR="${OUT_ROOT}/osv"

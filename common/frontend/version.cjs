@@ -48,10 +48,27 @@ if (option === "--write") {
   const chosen = Object.keys({ ...app.dependencies, ...app.devDependencies }).sort();
   process.stdout.write(answer("spt.frontend-packages/1", { count: Object.keys(packages).length, chosen, packages }));
 } else if (option === "--help") {
-  console.log(fs.readFileSync(__filename, "utf8").split("\n").slice(1, 5).map((line) => line.slice(3)).join("\n"));
+  const { data } = JSON.parse(fs.readFileSync(`${HOME}/version.json`, "utf8"));
+  const line = `docker run --rm --network none registry.internal/security-platform/spt-${data.image}:latest spt-frontend-version`;
+  console.log(`usage: docker run [DOCKER'S OPTIONS] IMAGE spt-frontend-version [--packages]
+
+Tells a program what this image has. The answer is always the same for the same image.
+
+Most often
+  The versions, where the tools are, and the commands to list and to add packages:
+    ${line}
+  Each package that npm can install without a network:
+    ${line} --packages
+
+Options
+  --packages  each package with its versions. \`chosen\` names those that an app asks for. The others are there because
+              these need them (default: the versions of the image)
+
+Guide: docs/tasks/frontend-images.md in SPT's folder
+Next:  Start a tool in the same way, in the folder of the app: vite build, vitest run${data.image === "frontend-browser" ? ", playwright test" : ", npm install NAME"}`);
 } else if (option === undefined) {
   process.stdout.write(fs.readFileSync(`${HOME}/version.json`));
 } else {
-  process.stdout.write(answer(null, null, { code: "INVALID_ARGUMENTS", message: `There is no ${option}. There is --packages, and nothing else.`, retry: "no" }));
+  process.stdout.write(answer(null, null, { code: "INVALID_ARGUMENTS", message: `There is no ${option}. Did you mean --packages? This works: spt-frontend-version --packages`, retry: "no" }));
   process.exitCode = 2;
 }

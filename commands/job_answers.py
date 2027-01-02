@@ -6,7 +6,6 @@ where it is written to job-report.json and printed, here it becomes an answer. A
 What a job could not do becomes a gap here, from the same records that the summary for a person is made of.
 """
 
-import argparse
 import contextlib
 import json
 import math
@@ -18,8 +17,9 @@ from typing import Any, NoReturn, TextIO
 
 try:
     import answer
+    import command_help
 except ImportError:
-    from commands import answer
+    from commands import answer, command_help
 
 
 # From the tool and the stage that a job gives itself.
@@ -78,8 +78,9 @@ class Parser(answer.Parser):
     """Mistakes in the options are told on standard error as always. A program that reads standard output gets an answer too."""
 
     def error(self, message: str) -> NoReturn:
-        self.refused("INVALID_ARGUMENTS", f"{self.prog}: {message}")
-        argparse.ArgumentParser.error(self, message)
+        if self._reading or not for_a_program():
+            command_help.Parser.error(self, message)
+        super().error(message)
 
     def refused(self, code: str, message: str) -> None:
         if for_a_program():
@@ -136,10 +137,10 @@ def beat(fields: dict[str, Any]) -> dict[str, Any]:
     """A heartbeat of a job. `state` says how it ended, or that it goes on, and the other fields are its numbers."""
     state = fields["state"]
     data = {key: value for key, value in fields.items() if key not in ("finished", "error_code", "message")}
-    if state in RUNNING_STATES:
-        return answer.running(PROGRESS, data, *_step(fields))
     if data.get("planned_seconds", 0) < 0:  # a job that was refused for this time limit
         del data["planned_seconds"]
+    if state in RUNNING_STATES:
+        return answer.running(PROGRESS, data, *_step(fields))
     data["progress"] = None
     if state in GOOD_ENDS:
         return answer.found(PROGRESS, data)
@@ -213,9 +214,10 @@ def replay_gaps(replay: dict[str, Any]) -> list[dict[str, Any]]:
     """The inputs that a replay cannot say anything about."""
     gaps, slow = [], replay.get("timeout_count", 0)
     if left := replay.get("not_run_count"):
-        gaps.append(gap("INPUTS_NOT_RUN", "The job was asked to end before these inputs ran", count=left))
+        gaps.append(gap("INPUTS_NOT_RUN", "The job was asked to end before these inputs ran" if replay.get("cancelled") else
+                        "These inputs were not tried, because others before them did not finish in time. To try all, leave out --max-timeouts", count=left))
     if slow:
-        gaps.append(gap("INPUTS_TIMED_OUT", "These inputs did not finish in time. For more time, set --timeout", count=slow))
+        gaps.append(gap("INPUTS_TIMED_OUT", f"These inputs did not finish in time. For more time, set {'--slow-after' if replay.get('slow_after_seconds') else '--timeout'}", count=slow))
     if (broken := replay["environment_error_count"] - slow) > 0:
         gaps.append(gap("INPUTS_FAILED_TO_RUN", "These inputs could not be run. The log says why", count=broken))
     if cut := replay.get("output_cut_count"):

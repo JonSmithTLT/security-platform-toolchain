@@ -72,9 +72,9 @@ def test_a_replay_shows_its_steps_and_then_what_crashed(tmp_path):
     assert report["replay"]["reproduced_count"] == 2 and report["replay"]["timeout_count"] == 1 and report["exit_code"] == 1
     while_it_ran, _, result = plain(shown).partition("OF 6 INPUTS CRASHED")
     assert "CRASH REPLAY" in while_it_ran and "5 of 6 inputs" in while_it_ran and "83 %" in while_it_ran and "Now slow" in while_it_ran
-    assert re.search(r"! Did not finish\n    slow\n", re.sub(" +\n", "\n", plain(shown)))
+    assert re.search(r"! Did not finish in time\n    slow\n", re.sub(" +\n", "\n", plain(shown)))
     assert while_it_ran.endswith(" 2 ") and "1 different bug, after" in result
-    assert re.search(r"2 crashed .* 1 did not finish .* 3 did not crash", result)
+    assert re.search(r"2 crashed .* 1 did not finish in time .* 3 did not crash", result)
     assert re.search(r"Heap buffer overflow +packet.c:6  2 times\n +read_name < parse_packet  ·  raw/case-000\d.stderr.log", result)
     # Neither the text for a program nor that of the summary is there too.
     assert "# Replay Summary" not in shown and '"schema_version"' not in shown and "[INFO]" not in shown
@@ -186,7 +186,7 @@ Not listed here: 1 of the saved crashes, because no log says why they crash. Rep
 
 @pytest.mark.parametrize("report, band", [
     ({"campaign": CAMPAIGN | {"crash_count": 1}}, "1 CRASH FOUND"),
-    ({"campaign": CAMPAIGN | {"crash_count": 0, "hang_count": 2}}, "2 INPUTS DID NOT FINISH"),
+    ({"campaign": CAMPAIGN | {"crash_count": 0, "hang_count": 2}}, "2 INPUTS DID NOT FINISH IN TIME"),
     ({"campaign": CAMPAIGN | {"crash_count": 0}}, "NO CRASH FOUND"),
     ({"campaign": CAMPAIGN | {"crash_count": 0, "exec_count": 0}}, "NOTHING RAN"),
     ({"campaign": CAMPAIGN, "status": "error", "exit_code": 1, "message": "engine \x1b[31mgone"}, "NO RESULT"),
@@ -250,6 +250,16 @@ def test_no_finding_is_only_counted(result):
     counts = {"case_count": 5, "reproduced_count": 0, "timeout_count": 0, "environment_error_count": 5, "not_reproduced_count": 0}
     shown = plain(result("# Replay Summary\n", [late | {"id": str(number)} for number in range(5)], replay=counts, status="error", exit_code=2))
     assert "5 INPUTS DID NOT RUN" in shown and re.search(r"! Could not be run +5 times\n +Exec format error", shown)
+
+
+def test_a_slow_input_says_when_it_ended(result):
+    counts = {"case_count": 2, "reproduced_count": 0, "timeout_count": 2, "environment_error_count": 2, "not_reproduced_count": 0}
+    slow = {"rule_id": "replay-timeout", "title": "A replayed input did not finish in time", "severity": "medium", "message": "", "raw_source": "one"}
+    for times, said in ([{}, {}], ""), ([{"waited_seconds": 15}, {}], ""), ([{"took_seconds": 1.4}, {"took_seconds": 3.1}], "one, one  ·  With more time it ended after 3.1 seconds"):
+        rows = [slow | {"id": str(number), **({"input_time": {"allowed_seconds": 1, **time}} if time else {})} for number, time in enumerate(times)]   # An older SPT wrote none.
+        shown = plain(result("# Replay Summary\n", rows, replay=counts, status="error", error_code="NO_INPUT_RAN", exit_code=2))
+        assert re.search(r"! Did not finish in time +2 times\n +one, one", shown) and "2 INPUTS DID NOT FINISH IN TIME" in shown
+        assert ("more time" in shown) == bool(said) and said in shown
 
 
 def test_a_replay_that_broke_off_is_no_success(result, tmp_path, monkeypatch, capsys):

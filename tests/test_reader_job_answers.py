@@ -101,7 +101,7 @@ def run(monkeypatch, capsys, *words, terminal=False):
     return code, capsys.readouterr()
 
 
-@pytest.mark.parametrize("words", [["export-verbose", "/x"], ["export-verbose", "/x", "--output", "/o", "--no-such"], ["check-export"],
+@pytest.mark.parametrize("words", [["export-verbose"], ["export-verbose", "/x", "--output", "/o", "--no-such"], ["check-export"],
                                    ["analyze"], ["no-such-command"], []])
 def test_wrong_options_give_a_program_an_answer(monkeypatch, capsys, words):
     code, told = run(monkeypatch, capsys, *words)

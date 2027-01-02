@@ -17,7 +17,6 @@ off from use-after-free: all other keys stayed, and compare_runs() knows its ear
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import itertools
 import json
@@ -2165,7 +2164,14 @@ def job_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="crash_report.py", description="Read a crash log and print a JSON report.")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))   # `python -I` leaves it out, and only the command line needs this.
+    import command_help
+
+    parser = command_help.Parser(
+        prog=command_help.typed(), description="Read the log of a crash and print what it shows as JSON: the kind of error, the place and the call stack.",
+        calls=[(f"{command_help.typed()} crash.log", "The log of a sanitizer, libFuzzer, Valgrind or gdb")], guide="docs/tasks/finding-report.md",
+        parts={"The log": ["log", "--exit-code", "--binary"], "What is written": ["--copy", "--job-id", "--hash"]},
+        then="commands/finding_report.py build makes a report from it that you can paste into a ticket.")
     parser.add_argument("log", type=Path, nargs="?", help="Sanitizer, libFuzzer, Valgrind or gdb log")
     parser.add_argument("--binary", type=Path, default=None, help="The program, for frames without a function name")
     parser.add_argument("--job-id", default=None, help="Add an identity object that names this triage job")

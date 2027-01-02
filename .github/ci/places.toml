@@ -19,9 +19,25 @@
 
 [run]
 fact = "Which runs there were: with which inputs, image and options, and how each ended"
-is = "truth"
-read_by = "`spt` and its menu, and sites"
-planned = true  # A record in the folder of each run. Whoever builds it adds its file here. A list of all runs is a copy.
+is = "truth"  # A record in the folder of each run. There is no list of them: run_record.py reads the records each time.
+read_by = "`spt`, its menu and `spt run`, agents and sites. docs/tasks/runs.md has its form"
+files = ["scripts/run_record.py: run.json, .*.lock"]
+commands = ["scripts/run.py", "scripts/spt: run"]
+
+[ticket]
+fact = "One bug of a run as a page for somebody who doesn't have SPT, with its files"
+is = "copy"
+of = ["findings-of-a-job", "tool-output", "fuzz-package"]
+again = "spt run ticket"
+read_by = "Whoever gets the ticket"
+files = ["scripts/run_ticket.py: log.txt"]
+
+[what-is-ready]
+fact = "Which jobs can start here, which runs there are, and what is wrong, on one page for a program"
+is = "door"
+of = ["run", "server-health", "images-on-this-machine"]
+read_by = "Agents and scripts that type `spt`"
+commands = ["scripts/start_page.py"]
 
 [job-report]
 fact = "How a job ended and what it found"
@@ -33,10 +49,9 @@ files = [
     "commands/ghidra_reader/local_batch.py: job-report.json",
     "commands/job_folder.py: job-report.json",
     "commands/native_ci.py: job-report.json",
-    "commands/qa_native.py: job-report.json",
-    "commands/qa_protocol.py: job-report.json",
     "commands/qa_protocol_replay.py: job-report.json",
     "commands/qa_protocol_target.py: job-report.json",
+    "commands/qa_tools.py: job-report.json",
     "common/emit-artifact-manifest.py: job-report.json",
     "common/emit-job-report.py: job-report.json",
     "common/logging.sh: job-report.json",
@@ -47,6 +62,8 @@ files = [
     "images/scanners/secrets/run-secrets.sh: job-report.json",
     "scripts/check_smoke_job.py: job-report.json",
     "scripts/file_jobs.py: job-report.json",
+    "scripts/run.py: job-report.json",
+    "scripts/run_jobs.py: job-report.json",
 ]
 
 [job-files]
@@ -62,6 +79,7 @@ files = [
     "common/emit-artifact-manifest.py: manifest.json",
     "scripts/check_smoke_job.py: manifest.json",
     "scripts/file_jobs.py: manifest.json",
+    "commands/qa_tools.py: manifest.json",
 ]
 
 [job-progress]
@@ -73,6 +91,7 @@ files = [
     "commands/job_folder.py: heartbeat.json",
     "commands/qa_tools.py: heartbeat.json",
     "commands/search_jobs.py: heartbeat.json",
+    "scripts/run_jobs.py: heartbeat.json",
 ]
 
 [job-progress-lines]
@@ -121,6 +140,9 @@ files = [
     "scripts/file_jobs.py: tool-result.json",
     "scripts/find_fix.py: replay-result.json, result.json",
     "scripts/reachability.py: reachability.json",
+    "scripts/run.py: tool-result.json, replay-result.json",
+    "scripts/run_jobs.py: fuzz-campaign.json",
+    "scripts/run_ticket.py: tool-result.json, crashes.json",
 ]
 
 [findings-for-other-tools]
@@ -158,6 +180,9 @@ files = [
     "images/scanners/scan_screen.py: gitleaks.json, grype.json, osv-scanner.json, sbom.cyclonedx.json",
     "images/scanners/secrets/run-secrets.sh: gitleaks.json, trufflehog.jsonl",
     "scripts/check_smoke_job.py: gitleaks.json, grype.json, osv-scanner.json",
+    "scripts/browser_tests.py: browser-tests.json",
+    "scripts/run.py: browser-tests.json, gitleaks.json, sbom.cyclonedx.json, tests.xml",
+    "scripts/run_jobs.py: tests.xml",
 ]
 
 [earlier-builds]
@@ -175,6 +200,7 @@ read_by = "qa_native.py before it runs the target, and find_fix.py"
 files = [
     "commands/fuzz_package.py: fuzz-package.json",
     "scripts/find_fix.py: fuzz-package.json",
+    "scripts/run_ticket.py: fuzz-package.json",
 ]
 
 [installed-packages]
@@ -200,6 +226,7 @@ is = "truth"
 read_by = "qa_tools.py"
 files = [
     "commands/qa_tools.py: campaign-state.json, input-corpus-manifest.json, output-corpus-manifest.json",
+    "scripts/run_jobs.py: campaign-state.json",
 ]
 
 [protocol-campaign]
@@ -241,6 +268,7 @@ files = [
     "images/scanners/secrets/archive_names.py: archives.jsonl, copied.jsonl, copied.txt, known.txt, left.jsonl, outer.txt, probes.jsonl",
     "images/scanners/secrets/run-secrets.sh: archives.jsonl, both.json, copied.jsonl, dir.json, git.json, known.txt, left.jsonl, plain.json",
     "images/scanners/secrets/run-secrets.sh: policy.toml, rows.jsonl",
+    "images/scanners/not_scanned.py: index.json, manifest.json",
 ]
 
 # ---- Bugs
@@ -248,6 +276,7 @@ files = [
 [bugs]
 files = [
     "examples/results-site/server.mjs: findings.db",
+    "commands/finding_store.py: record.json",
 ]
 fact = "What is known about each bug, what people decided about it, and every earlier state"
 is = "truth"  # People's decisions are nowhere else, so this can't be made again.
@@ -295,6 +324,9 @@ files = [
     "commands/ghidra_sqlite.py: checkpoint.json",
     "commands/search_jobs.py: checkpoint.json",
     "examples/results-site/server.mjs: export.sqlite",
+    "scripts/project_menu.py: manifest.json",
+    "scripts/run.py: manifest.json, check.json",
+    "scripts/run_jobs.py: manifest.json",
 ]
 tables = ["""commands/ghidra_sqlite.sql: program, exported, finding, field_fill, trust, not_found, record, dictionary, derived, export_run, change, \
           earlier_c, type, member, layout, function, object, variable, constant, comment, enum_value, field, call, reference, function_range, \
@@ -471,6 +503,18 @@ files = [
     "scripts/spt_version.py: clients.json",
 ]
 
+[agents-allowed]
+fact = "Which folder agents may start jobs in without a question, which images a person approved for that, and what was written into the clients"
+is = "truth"
+read_by = "run_guard.py before each job that an agent starts, and `spt allow-agents`"
+files = ["scripts/run_guard.py: agents.json", "scripts/allow_agents.py: settings.json"]
+commands = ["scripts/allow_agents.py", "scripts/run_guard.py", "scripts/spt: allow-agents"]
+
+[change-not-finished]
+fact = "What a repair or a change of the setup had to put back if it is cut off"
+is = "work"
+files = ["scripts/check_up.py: *.json", "scripts/menu.py: *.json", "scripts/start_page.py: *.json"]
+
 [ghidra-login]
 fact = "The login of the Ghidra Server, kept so that only SPT can read it"
 is = "truth"
@@ -549,6 +593,7 @@ read_by = "Every job that runs in the project"
 files = [
     "commands/spt_settings.py: spt.toml",
     "scripts/project_image.py: spt-image.toml",
+    "scripts/run_jobs.py: spt.toml, run-settings.toml",
 ]
 commands = ["scripts/project_settings.py", "scripts/spt: settings", "scripts/project_image.py", "scripts/project_image.py: --show",
             "scripts/spt: project-image"]
@@ -674,6 +719,8 @@ files = [
     "images/scanners/scan_screen.py: grype-db-manifest.json",
     "scripts/first_run.py: grype-db-manifest.json",
     "scripts/testing_pack.py: grype-db-manifest.json",
+    "scripts/run_jobs.py: grype-db-manifest.json, metadata.json",
+    "scripts/run_repairs.py: grype-db-manifest.json",
 ]
 commands = ["data-bundles/fetch/artifact-cache.sh", "data-bundles/fetch/fetch-frontend-npm-cache.sh", "data-bundles/fetch/fetch-grype-db.sh",
             "data-bundles/fetch/fetch-lib.sh", "data-bundles/fetch/fetch-osv-db.sh", "images/scanners/image-scanner/import-grype-db.sh"]
@@ -719,6 +766,9 @@ files = [
     "scripts/source_census.py: compile_commands.json",
     "scripts/testing_pack.py: requirements.txt",
     "scripts/wheel_profile.py: requirements.txt",
+    "scripts/run_guard.py: .mcp.json",
+    "scripts/run_jobs.py: .mcp.json, CMakeCache.txt, CMakeLists.txt",
+    "scripts/run_record.py: CMakeCache.txt, compile_commands.json",
 ]
 
 [other-programs]
@@ -753,7 +803,8 @@ commands = ["commands/native_ci.py", "commands/qa_native.py", "commands/qa_nativ
             "images/scanners/secrets/archive_names.py", "images/scanners/list-scanners.sh", "images/scanners/not-scanned.sh",
             "images/scanners/not_scanned.py", "images/scanners/scan_screen.py", "scripts/browser_tests.py", "scripts/spt: browser-tests",
             "scripts/file_jobs.py", "scripts/find_fix.py", "scripts/spt: find-fix", "scripts/reachability.py", "scripts/spt: reachability",
-            "scripts/source_census.py", "common/emit-job-report.py", "common/emit-job-report.py: --status", "common/emit-artifact-manifest.py"]
+            "scripts/source_census.py", "common/emit-job-report.py", "common/emit-job-report.py: --status", "common/emit-artifact-manifest.py",
+            "images/scanners/scan_help.py", "images/scanners/scan_help.py: import-grype-db, run-image-scanner, run-osv-scanner, run-sbom, run-secrets"]
 
 [builds-and-checks]
 fact = "Nothing of their own: these commands build, start or check SPT"

@@ -12,7 +12,7 @@ search="spt-search:$tag"
 # scripts and schemas even when the builder used owner-only input files.
 parent_context="$work/base"
 for file in common/{spt-packages.sh,entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
-            commands/{answer,job_answers}.py schemas/*.schema.json images/tools-base/{Dockerfile,own-name.c,requirements.txt}; do
+            commands/{answer,command_help,job_answers}.py schemas/*.schema.json images/tools-base/{Dockerfile,own-name.c,requirements.txt}; do
     install -D -m 0600 "$file" "$parent_context/$file"
 done
 # The report writer must refuse an invalid report. Without jsonschema it only warns.

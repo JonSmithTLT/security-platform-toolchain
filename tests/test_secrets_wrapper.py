@@ -480,6 +480,19 @@ def test_an_archive_that_gitleaks_never_opens_is_named(scan):
         ("NOT_OPENED", "all.zip!in/b.whl"), ("NOT_OPENED", "lib/a.jar"), ("NOT_OPENED", "old.whl"), ("NOT_OPENED", "run.jar")]
 
 
+@pytest.mark.parametrize("name", ["a.iso", "a.dmg", "a.deb"])
+def test_a_disk_image_or_package_in_an_archive_is_named_as_not_opened(scan, name):
+    write_zip(scan.target / "all.zip", **{f"in/{name}": b"\1\2"})
+    (scan.target / name).write_bytes(b"\1\2")
+    _, job, _ = scan()
+    assert [row[:2] for row in missing(scan)] == [("NOT_OPENED", name), ("NOT_OPENED", f"all.zip!in/{name}")] and jobs.lacks(job) == [("NOT_OPENED", 2)]
+
+
+def test_a_damaged_jar_in_an_archive_is_named(scan):
+    write_zip(scan.target / "out.zip", **{"in/inner.jar": b"PK\3\4\0\0"})
+    scan()
+    assert "out.zip!in/inner.jar" in [row[1] for row in missing(scan)]
+
 def test_an_archive_in_the_history_is_named_whatever_has_its_name_now(scan):
     names = ("text.jar", "empty.jar", "link.jar", "folder.jar")
     for name in names:

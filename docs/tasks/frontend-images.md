@@ -48,12 +48,15 @@ code stays 0. Each gap says why:
 | Gap | Meaning |
 |---|---|
 | `OTHER_PACKAGES` | `node_modules` is not what the lockfile or `package.json` names. `at` has the packages, and the message how to repair it |
-| `PACKAGES_NOT_COMPARED` | The lockfile is from npm 6 or older, or from pnpm, yarn or bun. Or npm could not say what is installed |
+| `PACKAGES_NOT_COMPARED` | The lockfile is from npm 6 or older, or from pnpm, yarn or bun. Or npm could not say what is installed. Or SPT can't say of some packages whether they are the right ones. `at` has those, and the message why |
 | `NO_TEST_RAN` | Every test was skipped. `data.passed` is false then. If Playwright finds no test at all, the answer is an `error` |
 | `TESTS_NOT_COUNTED` | An option after `--`, such as `--config`, took the place of SPT's settings |
 
-**What SPT doesn't notice:** another copy of a package that is asked for by a tag, a file or a Git address, a difference in an optional package,
-and what the `package.json` of a workspace asks for beyond the lockfile. Without a lockfile, it compares only what your
+**Packages that SPT names because it can't compare them:** one that is asked for by a tag, a file or a Git address, if no lockfile
+says which copy is right or npm's own record is gone, as after a copy of the folder. An optional one for this system that is not installed.
+And what the `package.json` of a workspace asks for beyond the lockfile.
+
+**What SPT doesn't notice:** without a lockfile, it compares only what your
 `package.json` names, and not what those packages need. A setup project of Playwright counts as a test.
 
 ## In CI, without SPT's command

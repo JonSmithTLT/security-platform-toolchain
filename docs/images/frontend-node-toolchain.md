@@ -13,6 +13,8 @@ that can't reach the npm registry.
 
 ## Use it for
 
+**Short way in your project:** [`spt run web`](../tasks/runs.md).
+
 - Installing, testing and building a web app with React, Vite, TypeScript, Tailwind and Vitest
 - Looking at the built app in your own browser
 

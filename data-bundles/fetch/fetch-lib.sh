@@ -15,6 +15,25 @@ warn() {
     printf 'WARN: %s\n' "$*" >&2
 }
 
+# fetch_help WHAT GUIDE NEXT [NAME=MEANING...] -- ARGUMENT...: the help, for somebody who asks for it or gives a word that is no folder.
+fetch_help() {
+    local what=$1 guide=$2 next=$3 settings=()
+    shift 3
+    while [[ "$1" != -- ]]; do settings+=("$1"); shift; done
+    shift
+    [[ $# -gt 1 || "${1:-}" == -* ]] || return 0
+    local call="bash ${0}" code=0
+    [[ "${1:-}" == -h || "${1:-}" == --help ]] || code=2
+    {
+        (( ! code )) || printf '%s takes one folder, not %s. This works: %s data-bundles/sources\n\n' "${0##*/}" "$*" "${call}"
+        printf 'usage: %s [FOLDER]\n\n%s\n\nMost often\n  %s data-bundles/sources\n\n' "${call}" "${what}" "${call}"
+        printf 'Options\n  FOLDER  where the data goes (default: data-bundles/sources)\n\n'
+        (( ! ${#settings[@]} )) || { printf 'Settings, each as NAME=VALUE before the command\n'; printf '  %s\n' "${settings[@]}"; printf '\n'; }
+        printf 'Guide: %s\nNext:  %s\n' "${FETCH_ROOT_DIR}/${guide}" "${next}"
+    } >&$(( code ? 2 : 1 ))
+    exit "${code}"
+}
+
 require_cmd() {
     local cmd="$1"
     if ! command -v "${cmd}" >/dev/null 2>&1; then

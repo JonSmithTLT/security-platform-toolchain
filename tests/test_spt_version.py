@@ -1140,3 +1140,11 @@ def test_a_folder_that_a_newer_version_changed_stops_the_way_back_first(world, t
     for text in ("{", "[]", '{"layout": null}'):
         (tmp_path / "spt-data/.spt-folder.json").write_text(text)
         assert world.run("back").returncode == 0 and world.upgrade().returncode == 0, text
+
+
+def test_a_link_beside_a_file_does_not_lead_the_writing_elsewhere(tmp_path):
+    """The folder can be somebody else's project, with a link of a name that could be expected."""
+    (tmp_path / "mine").write_text("mine")
+    (tmp_path / "file.new").symlink_to(tmp_path / "mine")
+    spt_version.write(tmp_path / "file", "new")
+    assert (tmp_path / "file").read_text() == "new" and (tmp_path / "mine").read_text() == "mine" and sorted(path.name for path in tmp_path.iterdir()) == ["file", "file.new", "mine"]

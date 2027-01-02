@@ -20,7 +20,7 @@ FROM scratch AS aflpp-source
 FROM ${COMPILERS_IMAGE} AS app
 USER root
 COPY common/emit-artifact-manifest.py common/result_screen.py common/terminal_ui.py /opt/spt/common/
-COPY commands/answer.py commands/changed_lines.py commands/cores.py commands/crash_report.py commands/engine_options.py commands/finding_report.py commands/finding_rules.py commands/finding_store.py commands/finding_store.sql commands/fuzz_cores.py commands/fuzz_package.py commands/job_answers.py commands/job_folder.py commands/live_screen.py commands/qa_native.py commands/qa_result.py commands/qa_tools.py commands/replay_command.py commands/spt_settings.py commands/watch_lines_gdb.py /opt/spt/commands/
+COPY commands/answer.py commands/changed_lines.py commands/command_help.py commands/cores.py commands/crash_report.py commands/engine_options.py commands/finding_report.py commands/finding_rules.py commands/finding_store.py commands/finding_store.sql commands/fuzz_cores.py commands/fuzz_package.py commands/job_answers.py commands/job_folder.py commands/live_screen.py commands/qa_native.py commands/qa_result.py commands/qa_tools.py commands/replay_command.py commands/spt_settings.py commands/watch_lines_gdb.py /opt/spt/commands/
 COPY commands/file_jobs/workers/result-normalizers.py /opt/spt/commands/file_jobs/workers/
 COPY examples/qa/native/ /opt/spt/examples/qa/native/
 RUN /usr/libexec/platform-python -c 'import os, pathlib; r = pathlib.Path("/opt/spt"); os.chmod(r, 0o755); [os.chmod(p, 0o755 if p.is_dir() else 0o644) for p in r.rglob("*") if not p.is_symlink()]'

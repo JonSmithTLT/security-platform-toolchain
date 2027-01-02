@@ -127,15 +127,20 @@ def compose(args):
 
 class Parser(spt.Parser):
     def error(self, message):
-        raise spt.Problem("INVALID_ARGUMENTS", f"{message}. See file_job_pack.py --help.")
+        if self._reading:
+            return super(spt.Parser, self).error(message)
+        raise spt.Problem("INVALID_ARGUMENTS", f"{self.sentence(message)}. All options: {self.prog} --help")
 
 
 def main():
     os.umask(0o077)
-    parser = Parser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--profile", required=True, type=Path, action=spt.Once)
-    parser.add_argument("--manifest-sha256", required=True, action=spt.Once)
-    parser.add_argument("--delivery", required=True, type=Path, action=spt.Once)
+    me = spt.HELPER.typed()
+    parser = Parser(prog=me, description=__doc__, allow_abbrev=False, guide="docs/tasks/file-jobs.md",
+                    then="Carry the folder over, and send the checksums that it printed on another way.",
+                    calls=[(f"{me} --profile wheels --manifest-sha256 SHA256 --delivery delivery --select report-directory file-inventory", "Two jobs, for a machine without internet")])
+    parser.add_argument("--profile", required=True, type=Path, action=spt.Once, help="folder with the approved wheels")
+    parser.add_argument("--manifest-sha256", required=True, action=spt.Once, help="checksum of the manifest in that folder, from the person who approved it")
+    parser.add_argument("--delivery", required=True, type=Path, action=spt.Once, help="new folder for the delivery")
     parser.add_argument("--select", required=True, nargs="+", action=spt.Once,
                         help="one or more task IDs from docs/tasks/file-jobs.md")
     try:

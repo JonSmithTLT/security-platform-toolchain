@@ -1,14 +1,19 @@
 """What the four scans say about things that they could not read."""
 
+import io
 import json
 import re
 import sys
+import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.path.insert(0, str(Path(__file__).parents[1] / "images" / "scanners"))
 import not_scanned  # noqa: E402
+from tests.containers import mixed_image  # noqa: E402
 
 
 @pytest.mark.parametrize("written, name", [
@@ -19,6 +24,20 @@ import not_scanned  # noqa: E402
 ])
 def test_names_in_the_log_of_gitleaks_are_read_as_go_writes_them(written, name):
     assert not_scanned.quoted(written) == name
+
+
+def test_an_image_with_plain_and_compressed_layers_is_read_by_its_other_form(tmp_path):
+    files, place = mixed_image.image(), tmp_path / "i.tar"
+    place.write_bytes(mixed_image.packed(files))
+    assert not_scanned.image(f"docker-archive:{place}") == f"oci-archive:{place}"
+    for other in (str(place), "registry.example/one:1", f"docker-archive:{tmp_path}/none.tar"):
+        assert not_scanned.image(other) == other
+    # All of one kind, without the other form, and damaged: as the person said it.
+    layers = json.loads(files["manifest.json"])
+    layers[0]["Layers"].pop()
+    for changed in ({**files, "manifest.json": json.dumps(layers).encode()}, {name: data for name, data in files.items() if name != "index.json"}, {**files, "manifest.json": b"[1]"}):
+        place.write_bytes(mixed_image.packed(changed))
+        assert not_scanned.image(f"docker-archive:{place}") == f"docker-archive:{place}"
 
 
 def test_the_gaps_fit_a_command_line(tmp_path):
@@ -53,6 +72,48 @@ def test_an_archive_that_syft_does_not_open_is_named(tmp_path):
     others = ["a.jar", "a.war", "a.rpm", "a.deb", "page.1.gz", "a.tar.gz.sig", "a.tar.md", "tar", "zip", "a.whl/x.py", "main.c"]
     assert unopened(tmp_path, [f"/{name}" for name in named + others]) == named
     assert unopened(tmp_path, ["/a.whl"], kind="SymbolicLink") == []
+
+
+def packed(files):
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return raw.getvalue()
+
+
+def test_what_syft_passes_over_in_an_archive_is_named(tmp_path):
+    good = packed({"META-INF/MANIFEST.MF": "x", "deep/broken.jar": b"PK no", "web/tool.whl": b"PK"})
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "app.zip").write_bytes(packed({"good.jar": good, "broken.jar": b"PK\3\4 cut", "more.tar.gz": b"x", "disk.iso": b"x", "read.me": b"x"}))
+    (tree / "fat.war").write_bytes(packed({"WEB-INF/lib/a.jar": good[:-30]}))
+    (tree / "alone.jar").write_bytes(b"cut")      # Syft names this one by itself.
+    (tree / "disk.iso").write_bytes(b"x")
+    for target in (str(tree), f"dir:{tree}"):
+        found = unopened(tmp_path, ["/app.zip", "/fat.war", "/alone.jar", "/disk.iso"], target=target)
+        assert sorted(found) == ["app.zip", "app.zip!broken.jar", "app.zip!disk.iso", "app.zip!good.jar!deep/broken.jar", "app.zip!good.jar!web/tool.whl", "app.zip!more.tar.gz",
+                                 "disk.iso", "fat.war!WEB-INF/lib/a.jar"]
+
+
+@pytest.mark.parametrize("name", ["one.zip", "one.tar.gz"])
+def test_the_paths_of_a_single_archive_are_those_in_it(tmp_path, name):
+    """Syft opens it as if it were a folder."""
+    files = {"lib/good.jar": packed({"a": "x"}), "lib/fat.jar": packed({"in/bad.jar": b"cut", "x.whl": b"x"}), "tool.whl": b"x"}
+    if name.endswith("zip"):
+        (tmp_path / name).write_bytes(packed(files))
+    else:
+        with tarfile.open(tmp_path / name, "w:gz") as archive:
+            for path, data in files.items():
+                member = tarfile.TarInfo(f"./{path}")
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+    assert unopened(tmp_path, [f"/{path}" for path in files], target=str(tmp_path / name)) == ["tool.whl", "lib/fat.jar!in/bad.jar", "lib/fat.jar!x.whl"]
+
+
+def test_what_syft_opens_elsewhere_and_not_in_an_archive_is_named(tmp_path):
+    (tmp_path / "a.zip").write_bytes(packed({"UP.JAR": b"x", "a.rpm": b"x", "a.deb": b"x", "read.me": b"x"}))
+    assert unopened(tmp_path, ["/a.zip", "/M.JAR", "/a.rpm"], target=str(tmp_path)) == ["a.zip", "M.JAR", "a.zip!UP.JAR", "a.zip!a.rpm", "a.zip!a.deb"]
 
 
 def test_an_archive_that_is_accounted_for_is_not_named(tmp_path):

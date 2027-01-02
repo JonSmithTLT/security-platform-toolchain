@@ -15,13 +15,13 @@ reach that code through a program that really uses the library. This answers it 
 is not even built into your program, the verdict is `not_in_build`. docs/tasks/reachability.md is the guide.
 """
 
-import argparse
 import contextlib
 import hashlib
 import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -120,11 +120,7 @@ def symbolizer():
 
 
 def _which(name):
-    for folder in os.environ.get("PATH", "").split(os.pathsep):
-        candidate = Path(folder) / name
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return ""
+    return shutil.which(name) or ""   # It passes over folders that the user may not enter.
 
 
 def run_recipe(recipe, input_path, work, env, timeout, log_path, recipe_cwd):
@@ -986,8 +982,8 @@ def _check(args, scratch):
         if args.function:
             static_gaps.append(answer.gap(
                 "INDIRECT_CALL",
-                f"The hop into {args.function} is chosen through a function pointer at run time, so the static trace "
-                "can only call a path possible. The replay below is what proves it.", at=[args.function]))
+                f"The hop into {args.function} is chosen through a function pointer at run time, so the source alone "
+                "can only show that a way is possible. Only a run of the program with the input proves it.", at=[args.function]))
 
     findings, gaps, counts = [], list(static_gaps), dict.fromkeys(VERDICTS, 0)
     total = len(inputs)
@@ -1102,12 +1098,17 @@ def _summary(counts, compared):
 
 
 def build_parser():
-    parser = answer.Parser(prog="spt reachability", description=__doc__.split("\n\n")[0], allow_abbrev=False,
-                           formatter_class=argparse.RawDescriptionHelpFormatter, epilog=(
-                               "The run recipe gets one crash input. Use {input} for its path, and {dir} for a scratch "
-                               "folder.\nExample for a media server that scans a folder:\n"
-                               "  --run 'cp {input} {dir}/clip.mov && ./mediascan --root {dir}'\n"
-                               "For a program that reads a socket, write a small driver that reads {input} and sends it."))
+    parser = answer.Parser(prog="spt reachability", description="Ask whether a crash that the fuzzer found can also be reached in your real program.",
+                           allow_abbrev=False, guide="docs/tasks/reachability.md",
+                           calls=[("spt reachability --cases crashes --run './reader {input}'", "A program that reads a file"),
+                                  ("spt reachability --cases crashes --run 'cp {input} {dir}/one.bin && ./reader {dir}/one.bin' --program reader",
+                                   "One that looks into a folder, with its binary to see whether the code is in it at all")],
+                           parts={"What it tries": ["--cases", "--run", "--program", "--timeout", "--max-allocation-mb"],
+                                  "What it compares with": ["--original", "--symbol", "--built-symbol"],
+                                  "The ways from main, from the source": ["--repo", "--repository", "--commit", "--function"],
+                                  "The result": ["--output", "--json"]},
+                           epilog="For a program that reads a socket, write a small driver that reads {input} and sends it.",
+                           then="Give reachability.json to commands/finding_report.py build --reachability, for a report with the answer in it.")
     parser.add_argument("--cases", type=Path, required=True,
                         help="a crash input, or a folder of them, such as results/fuzzing/evidence/crashes")
     parser.add_argument("--run", required=True, metavar="RECIPE",

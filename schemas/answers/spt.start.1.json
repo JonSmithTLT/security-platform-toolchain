@@ -1,0 +1,45 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of spt --json",
+  "type": "object",
+  "required": ["folder", "version", "program", "jobs", "servers", "help", "put_back"],
+  "properties": {
+    "folder": {"type": "string", "description": "Where SPT is on this machine"},
+    "version": {"type": "string", "description": "Its version, or its commit if it is a checkout"},
+    "program": {"type": "string", "description": "The file to start if the shell knows no spt"},
+    "help": {"type": "string", "description": "The call that lists all commands"},
+    "put_back": {"type": "array", "items": {"type": "string"}, "description": "Changes to SPT that were cut off, and that this call took back"},
+    "jobs": {
+      "type": "array",
+      "description": "The daily jobs",
+      "items": {
+        "type": "object",
+        "required": ["job", "what", "start", "where", "help", "guide", "ready", "missing", "add"],
+        "properties": {
+          "job": {"type": "string"},
+          "what": {"type": "string", "description": "What it does"},
+          "start": {"type": "string", "description": "The shortest call. A word in capitals stands for a value"},
+          "where": {"enum": ["project", "spt"], "description": "The folder to start it in: that of the project, or that of SPT"},
+          "help": {"type": "string", "description": "The call that shows its options"},
+          "guide": {"type": "string", "description": "The file with its guide"},
+          "ready": {"type": ["boolean", "null"], "description": "Whether its images are here. null if Docker does not answer"},
+          "missing": {"type": "array", "items": {"type": "string"}, "description": "The images that are not here"},
+          "add": {"type": ["string", "null"], "description": "The call that gets them"}
+        }
+      }
+    },
+    "servers": {
+      "type": ["array", "null"],
+      "description": "The always-running servers. null if they are not set up",
+      "items": {
+        "type": "object",
+        "required": ["name", "state", "problem"],
+        "properties": {
+          "name": {"type": "string"},
+          "state": {"type": "string", "description": "As spt servers --json has it: ready, starting, or what is wrong"},
+          "problem": {"type": ["string", "null"], "description": "Why it is not ready"}
+        }
+      }
+    }
+  }
+}

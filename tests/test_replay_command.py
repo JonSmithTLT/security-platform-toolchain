@@ -72,7 +72,38 @@ def test_an_unknown_folder_is_a_name_to_replace(where):
     assert "/home/me" not in "\n".join(lines)
     assert lines[-1] == ("Replace FOLDER_AT_WORKSPACE with the full path of the folder that you mounted at /workspace and "
                          "FOLDER_AT_ARTIFACTS with the full path of the folder that you mounted at /artifacts. "
-                         "This container can't see it.")
+                         "This container can't see it. To have it filled in next time, start the job with "
+                         '-e HOST_WORKSPACE="FOLDER" and -e HOST_ARTIFACTS="FOLDER".')
+
+
+def test_the_person_who_starts_the_job_can_name_the_folders(monkeypatch):
+    monkeypatch.setenv("HOST_WORKSPACE", "/scratch/me/tiff")
+    monkeypatch.setenv("HOST_ARTIFACTS", "/scratch/me/out 1")
+    lines = _lines(device="8:1")
+    made, run = _command(lines)
+    assert "/scratch/me/tiff:/workspace:ro" in run and "/scratch/me/out 1:/fuzzed:ro" in run and made[-1] == "/scratch/me/out 1-replay"
+    assert "FOLDER_AT" not in "\n".join(lines)
+
+
+def test_a_job_of_spt_run_has_its_own_short_command(monkeypatch):
+    monkeypatch.setenv("SPT_REPLAY", "cd '/my code' && spt run replay fuzz 3")
+    lines = _lines(device="8:1")
+    assert lines[lines.index("```bash") + 1:] == ["cd '/my code' && spt run replay fuzz 3", "```"]
+
+
+def test_a_job_that_found_only_hangs_says_how_to_replay_those(monkeypatch):
+    lines = _lines(hangs=True)
+    assert lines[1] == "## Replay the hangs" and "says where the program is when their time is over" in lines[3] and "different bugs" not in lines[3]
+    assert _command(lines)[1][-2:] == ["--cases", "/fuzzed/results/fuzzing/evidence/hangs"]
+    monkeypatch.setenv("SPT_REPLAY", "spt run replay fuzz 3")
+    lines = _lines(hangs=True)
+    assert lines[1] == "## Replay the hangs" and lines[3] == "This builds the program from the source of now, runs them again, and says where the program is when their time is over:"
+    # A slow program is as slow as it was, also if it ends within the time of the replay.
+    lines = _lines(hangs=True, slow_after=0.5)
+    assert lines[3] == "This builds the program from the source of now, runs them again, and says which still take longer than 0.5 seconds, and where the program is then:"
+    monkeypatch.delenv("SPT_REPLAY")
+    lines = _lines(hangs=True, slow_after=1.0, timeout="2m")
+    assert lines[3].startswith("This runs them again, and says which still take longer than 1 second, and where") and "--settings=none --timeout=2m --slow-after=1 " in " ".join(_command(lines)[1])
 
 
 def test_a_folder_that_a_mount_cannot_take_is_not_printed():

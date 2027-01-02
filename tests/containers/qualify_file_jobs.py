@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 # Copy only what the file jobs load in a checkout. Never mount the checkout itself.
 FILES = ("scripts/file_jobs.py", "scripts/spt", "catalog/file-jobs.json",
-         "common/emit-job-report.py", "common/emit-artifact-manifest.py", "commands/answer.py", "commands/job_answers.py",
+         "common/emit-job-report.py", "common/emit-artifact-manifest.py", "commands/answer.py", "commands/command_help.py", "commands/job_answers.py",
          "scripts/check_smoke_job.py")
 FOLDERS = ("commands/file_jobs", "commands/file_jobs/workers", "schemas", "schemas/answers")
 SAMPLES = ROOT / "examples/validate-job-report"

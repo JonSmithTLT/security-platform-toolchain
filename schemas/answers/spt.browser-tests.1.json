@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of spt browser-tests",
+  "type": "object",
+  "required": [
+    "folder",
+    "passed",
+    "steps",
+    "address",
+    "settings",
+    "report",
+    "results"
+  ],
+  "properties": {
+    "folder": {
+      "type": "string",
+      "description": "The web project"
+    },
+    "passed": {
+      "type": "boolean",
+      "description": "False if a test failed or none ran"
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "step",
+          "exit_code"
+        ],
+        "properties": {
+          "step": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "address": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The page that was tested, if --address named one"
+    },
+    "settings": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The project's own settings for Playwright"
+    },
+    "report": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The report of this run as a page"
+    },
+    "results": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The folder with the screenshots of this run"
+    }
+  }
+}

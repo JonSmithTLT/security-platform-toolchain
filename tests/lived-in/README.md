@@ -71,7 +71,8 @@ Every fault that somebody reports becomes a check here, before it is repaired.
 ## What it can't show
 
 - **A real network drive, SELinux and systemd**, without `--vm`. The home folder is then a FUSE mount, which keeps root out as
-  NFS does with `root_squash`. With `--vm`, Docker runs as it does after an install, without SELinux labels on its containers.
+  NFS does with `root_squash`. With `--vm`, Docker runs as it does after an install, without SELinux labels on its containers. Only
+  the check `runs-labels` turns them on, and only for `spt run`.
 - **The frontend images** on a project of the company. Only their examples run here.
 - **A wrapper that the setup can't see**: one that is not on the `PATH`, an alias, or a name without `claude` or `codex`.
 - **Real company software**: its wrappers, proxy, package server and Ghidra Server are stand-ins, or missing. Programs that watch

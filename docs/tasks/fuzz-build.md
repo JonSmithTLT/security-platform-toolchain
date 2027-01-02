@@ -174,11 +174,13 @@ Give `qa-native` the package. The build tree and the project image are not neede
 
 ```bash
 mkdir out
-docker run --rm --network=none --read-only --user "$(id -u):$(id -g)" --cap-drop=ALL \
+docker run --rm -it --network=none --read-only --user "$(id -u):$(id -g)" --cap-drop=ALL \
     --security-opt=no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m \
     -v "$PWD:/workspace:ro" -v "$PWD/out:/artifacts" -e JOB_ID=parser-1 \
     <qa-native image> fuzz --engine afl --package fuzz-package --corpus seeds --timeout 3600
 ```
+
+It shows [a dashboard](qa-rocky8.md#the-dashboard). Scripts omit `-it`.
 
 `replay`, `triage-log` and `fixtures --mode minimise` take `--package` too. `--target-arg` passes arguments to the
 program, for example `--target-arg=-U`. The other options are in [Rocky 8 QA](qa-rocky8.md).

@@ -2,6 +2,14 @@
 
 **Bottom line:** the main point of each version, newest first. The title of a version links to all that changed in it.
 
+## [2.2.0-rc.1](docs/releases/v2.2.0-rc.1.md)
+
+**`spt` starts the daily jobs of a project: build, test, fuzz, scan, export, and a web app.** Nobody fills in paths or images any more,
+and every run can be found, compared and done again. Every command explains itself with `--help`, and agents can start jobs without a question.
+
+**You need to:** run [one command to upgrade](docs/tasks/testing-pack.md#move-to-a-newer-pack). If a script of yours runs `spt` alone
+or reads `ok`, [read two points](docs/releases/v2.2.0-rc.1.md#what-you-need-to-do).
+
 ## [2.1.2-rc.1](docs/releases/v2.1.2-rc.1.md)
 
 **A Ghidra export now says truthfully what it is doing, and what program it reads.** Each step is named after its real work, a slow

@@ -1,0 +1,32 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of spt-frontend-version --packages: what can be installed without a network",
+  "type": "object",
+  "required": [
+    "count",
+    "chosen",
+    "packages"
+  ],
+  "properties": {
+    "count": {
+      "type": "integer"
+    },
+    "chosen": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Those that an app asks for. The others are there because these need them"
+    },
+    "packages": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "description": "Each package with its versions"
+    }
+  }
+}

@@ -12,9 +12,14 @@ The status follows from the rest, so that it cannot say more than the answer has
 docs/tasks/answers.md has the promise to those who read these answers.
 """
 
-import argparse
 import json
 import sys
+from typing import NoReturn
+
+try:
+    import command_help
+except ImportError:
+    from commands import command_help
 
 
 SCHEMA = "spt.answer/1"
@@ -61,13 +66,13 @@ def failed(data_schema, code, message, *, retry=NO, data=None, gaps=(), **detail
     return _answer(data_schema, ERROR, data, gaps=gaps, error={"code": code, "message": message, "retry": retry, **details})
 
 
-class Parser(argparse.ArgumentParser):
-    """Command-line options whose mistakes give an answer too, on standard output. The usage for a person goes to standard error."""
+class Parser(command_help.Parser):
+    """Command-line options whose mistakes give an answer too, on standard output. What a person reads goes to standard error."""
 
-    def error(self, message):
-        self.print_usage(sys.stderr)
-        self.refused("INVALID_ARGUMENTS", f"{self.prog}: {message}")
-        self.exit(2)
+    def error(self, message) -> NoReturn:
+        if not self._reading:
+            self.refused("INVALID_ARGUMENTS", self.sentence(message))
+        super().error(message)
 
     def refused(self, code, message):
         """Say to a program why nothing was started. spt_settings.py calls it too."""
@@ -75,5 +80,5 @@ class Parser(argparse.ArgumentParser):
 
 
 def parser(argv=None, **options):
-    """The options of a command that answers a program only with --json: without it, a mistake gives a person the usage alone."""
-    return (Parser if "--json" in (sys.argv[1:] if argv is None else argv) else argparse.ArgumentParser)(**options)
+    """The options of a command that answers a program only with --json: without it, a mistake is told to a person alone."""
+    return (Parser if "--json" in (sys.argv[1:] if argv is None else argv) else command_help.Parser)(**options)

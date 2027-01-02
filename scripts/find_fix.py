@@ -24,9 +24,12 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands")]
+sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands"), str(ROOT / "scripts")]
 import answer  # noqa: E402
+import command_help  # noqa: E402
+import origin  # noqa: E402
 import crash_report  # noqa: E402
+import run_record  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
 SCHEMA = "spt.find-fix/1"
@@ -1176,7 +1179,7 @@ def reply(hunt):
             "releases": bug["releases"], "alike": bug.get("alike", [])})
     versions = [{"name": hunt.name(commit), "commit": commit, "problem": result["problem"],
                  "bugs": {bug["id"]: state_of(result, bug["inputs"]) for bug in hunt.bugs}} for commit, result in shown_versions(hunt)]
-    return answer.found(SCHEMA, {"bad": {"name": hunt.bad_name, "commit": hunt.bad}, "newest": {"name": hunt.newest_name, "commit": hunt.newest},
+    return answer.found(SCHEMA, {"bad": {"name": hunt.bad_name, "commit": hunt.bad}, "newest": {"name": hunt.newest_name, "commit": hunt.newest}, "repository": origin.of(hunt.repository.folder),
                                  "bugs": bugs, "versions": versions}, gaps=gaps)
 
 
@@ -1235,7 +1238,15 @@ def collect(path, output, control):
 
 
 def arguments(argv=None):
-    parser = answer.parser(argv, prog="spt find-fix", description=__doc__.split("\n\n")[0], allow_abbrev=False, epilog=(
+    parser = answer.parser(argv, prog="spt find-fix", description="Find the version and the commit that fixed a crash.", allow_abbrev=False, guide="docs/tasks/find-fix.md",
+                           calls=[(f"spt find-fix --cases crashes --bad v1.0 --build build.sh --build-image {command_help.IMAGES}native-rocky8:latest", "Which commit fixed these crashes, and since when"),
+                                  (f"spt find-fix --cases crashes --bad v1.0 --build build.sh --build-image {command_help.IMAGES}native-rocky8:latest --releases 'v*' --only-versions", "Only which releases have them")],
+                           parts={"The crash, and how to build": ["--repo", "--cases", "--bad", "--build", "--build-image"],
+                                  "Which versions it tries": ["--releases", "--skip", "--version", "--every-release", "--newest", "--only-versions"],
+                                  "How an input is run": ["--control", "--target-arg", "--timeout", "--max-allocation-mb", "--qa-image"],
+                                  "The result, and another run": ["--output", "--keep-packages", "--retry", "--json"]},
+                           then="Give the answer of --json to commands/finding_report.py build --find-fix, for a report with the versions in it.",
+                           epilog=(
         "Exit code 0: there is an answer for every bug, also when it is \"not fixed\". 3: an answer with gaps. 1: no answer. 130: you stopped it. "
         "The same command again goes on where it stopped."))
     parser.add_argument("--repo", type=Path, default=Path("."), help="your Git repository (default: this folder). It is not changed")
@@ -1243,7 +1254,7 @@ def arguments(argv=None):
     parser.add_argument("--bad", required=True, metavar="VERSION", help="the version that crashes: a tag, branch or commit")
     parser.add_argument("--build", type=Path, required=True, metavar="SCRIPT", help="your script that builds the fuzz target in the folder where it starts, and packs it with spt-fuzz-package --output \"$SPT_PACKAGE\"")
     parser.add_argument("--build-image", metavar="IMAGE", help="run the script in this build image, without a network. Otherwise it runs on this machine, and can start its own containers")
-    parser.add_argument("--output", type=Path, required=True, metavar="FOLDER", help="where the results go. Give the same one again to go on")
+    parser.add_argument("--output", type=Path, metavar="FOLDER", help="where the results go. The same one again goes on (default: a folder of its own for these inputs and this version, in SPT's folder)")
     parser.add_argument("--releases", action="append", default=[], metavar="PATTERN", help="tags that are releases, such as 'v*'. Tries the last one of each line, and says which are affected. Can be repeated")
     parser.add_argument("--skip", action="append", default=[], metavar="PATTERN", help="tags to leave out of --releases, such as '*-rc*'. Can be repeated")
     parser.add_argument("--version", action="append", default=[], metavar="VERSION", dest="versions", help="one more version to try. Can be repeated")
@@ -1255,16 +1266,27 @@ def arguments(argv=None):
     parser.add_argument("--control", type=Path, metavar="FILE", help="an input that your program reads without an error (default: an empty file). It shows that the program runs")
     parser.add_argument("--target-arg", action="append", default=[], help="an argument of your program, as for qa-native. Can be repeated")
     parser.add_argument("--timeout", default="15", metavar="TIME", help="time for one input, such as 30 or 2m (default: 15 seconds)")
-    parser.add_argument("--max-allocation-mb", type=int, help="the limit for one memory request, as for qa-native")
+    parser.add_argument("--max-allocation-mb", type=int, help="the limit for one memory request (default: that of qa-native, 1024 MB)")
     parser.add_argument("--qa-image", default=QA_IMAGE, help="the image that replays (default: %(default)s)")
     parser.add_argument("--json", action="store_true", help="print the answer as JSON, and the progress on standard error")
     return parser.parse_args(argv)
 
 
+def own_folder(args):
+    """The results folder when nobody names one: the same again for the same inputs and version, so that the same command goes on."""
+    files = sorted(path for path in ([args.cases] if args.cases.is_file() else args.cases.rglob("*")) if path.is_file())
+    sums = sorted(hashlib.sha256(path.read_bytes()).hexdigest() for path in files)
+    mark = hashlib.sha256("\n".join([str(args.repo.resolve()), args.bad, *sums]).encode()).hexdigest()[:8]
+    folder = run_record.results() / run_record.place_of(args.repo) / f"find-fix-{mark}"
+    ui.note("dim", f"The results go to {folder}")
+    return folder
+
+
 def prepare(args):
     if not os.getuid():
         raise Problem("ROOT", "Run this as an ordinary user who may use Docker, not as root. The images don't work as root.")
-    args.repo, args.cases, args.build, args.output = (path.expanduser().absolute() for path in (args.repo, args.cases, args.build, args.output))
+    args.repo, args.cases, args.build = (path.expanduser().absolute() for path in (args.repo, args.cases, args.build))
+    args.output = args.output.expanduser().absolute() if args.output else own_folder(args)
     if not args.build.is_file():
         raise Problem("BUILD_SCRIPT", f"There is no build script {args.build}")
     if ":" in str(args.output):

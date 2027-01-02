@@ -57,7 +57,8 @@ A site or a script that reads these answers has to change its reader once. 2.0 g
 | `JOB_ID` of fuzzing, replays, builds and tests | Needed | Optional. Without it, the report has a name that SPT made |
 | An output folder with the results of an older one of these jobs | Refused | The older results move to `earlier/1`, the next to `earlier/2`, unchanged. A folder in use, or with other files, is refused as before |
 | `revision` of `open_program`, `read` and `export-verbose` of the reader | Needed | Optional. Without it, the newest one is read, and the answer names it. With an older one the refusal is as before |
-| `spt` without anything after it, in a terminal | The status of the file job components | [The menu](docs/tasks/menu.md). `spt status` shows the status, and a script or a pipe gets it as before |
+| `spt` without anything after it, in a terminal | The status of the file job components | [The menu](docs/tasks/menu.md). `spt status` shows the status |
+| `spt` without anything after it, in a script or a pipe | The status of the file job components | [What is ready here](docs/tasks/menu.md#without-a-terminal), and how each job starts. `spt status` shows the status |
 | `spt replace-ghidra` with a Ghidra before 12.0 | A new image that doesn't work, exit code 3 | Refused before anything is made, exit code 1 |
 | Wrong options, or an output folder that is refused | Only a text | Also an answer on standard output, if that is no terminal |
 | `heartbeat.json` and `--heartbeat-file` of these jobs | The numbers at the top, and `finished` | The numbers in `data`. `finished` is gone: `status` is `running` until the end. `data.progress` has the step and how far it is |
