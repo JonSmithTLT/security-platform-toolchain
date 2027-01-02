@@ -29,7 +29,7 @@ Once this is allowed, the client asks nobody. So `spt run` itself refuses what a
 
 | What an agent starts | What SPT does |
 |---|---|
-| A project | It has to be below your folder. Links are followed first. SPT's own folders and your settings are never a project |
+| A project | It has to be below your folder. Links are followed first. SPT's own folders, its pack and your settings are never a project |
 | A program to export, or a folder with inputs | It has to be in the project |
 | A command that builds the project | It runs only in the container, without a network and without added rights |
 | The project's own image | It counts only if you said yes to exactly this one: when you make it with `spt project-image`, or when you start a job with it in a terminal |
@@ -64,7 +64,8 @@ spt allow-agents --json
 spt allow-agents --off
 ```
 
-If nobody changed the settings since, they are to the letter what they were. Otherwise only SPT's lines go.
+If nobody changed the settings since, they are to the letter what they were. Otherwise only the lines above go. They go too if you
+had written them yourself before: without this permission nothing would look at what an agent starts.
 
 ## When it goes wrong
 

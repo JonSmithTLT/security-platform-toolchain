@@ -180,7 +180,7 @@ files = [
     "images/scanners/secrets/run-secrets.sh: gitleaks.json, trufflehog.jsonl",
     "scripts/check_smoke_job.py: gitleaks.json, grype.json, osv-scanner.json",
     "scripts/browser_tests.py: browser-tests.json",
-    "scripts/run.py: browser-tests.json, tests.xml",
+    "scripts/run.py: browser-tests.json, gitleaks.json, sbom.cyclonedx.json, tests.xml",
     "scripts/run_jobs.py: tests.xml, browser-tests.json",
 ]
 

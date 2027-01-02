@@ -13,6 +13,8 @@ without internet and tells you by its exit code what it found.
 
 ## Use it for
 
+**Short way in your project:** [`spt run scan`](../tasks/runs.md).
+
 | Command | Finds | Needs data |
 |---|---|---|
 | `run-secrets` | Keys, tokens and many passwords in a folder and its git history | No |

@@ -205,6 +205,15 @@ def many(count, word):
     return f"{count:,} {word}{'' if count == 1 else 's'}"
 
 
+def skipped(suite):
+    """The tests of a report in JUnit's form that did not run. Its own count of tests has them too."""
+    return sum(case.find("skipped") is not None or case.get("status") in ("notrun", "disabled") for case in suite.iter("testcase") if case.find("failure") is None)
+
+
+def not_run(count):
+    return f", {count} did not run" if count else ""
+
+
 def of_build(run):
     made, counts, said = len(run.data["made"]), {}, []
     if made:
@@ -212,22 +221,52 @@ def of_build(run):
         said.append(f"{many(made, 'program')} made")
     with contextlib.suppress(FileNotFoundError):
         suite = ElementTree.fromstring(jobs.text_of(run.output / "tests.xml"))
-        counts["tests"], counts["failed"] = int(suite.get("tests", 0)), int(suite.get("failures", 0))
         failed = [case.get("name", "") for case in suite.iter("testcase") if case.find("failure") is not None]
-        if counts["tests"]:
-            said.append(f"{counts['failed']} of {many(counts['tests'], 'test')} failed: {', '.join(failed[:5])}" if failed else f"{many(counts['tests'], 'test')} passed")
+        counts["skipped"] = skipped(suite)
+        counts["tests"], counts["failed"] = int(suite.get("tests", 0)) - counts["skipped"], int(suite.get("failures", 0))
+        if counts["tests"] or counts["skipped"]:
+            said.append((f"{counts['failed']} of {many(counts['tests'], 'test')} failed: {', '.join(failed[:5])}" if failed else f"{many(counts['tests'], 'test')} passed") + not_run(counts["skipped"]))
     return counts, ", ".join(said)
 
 
+def report_of(path):
+    """What a scanner itself wrote, which can be a list, or None."""
+    try:
+        return json.loads(jobs.text_of(path))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def first_of(names):
+    names = list(dict.fromkeys(names))
+    return (": " + ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")) if names else ""
+
+
+def secrets_in(rows):
+    """Each place once, as the scan's own screen counts: one that is in a file now is in its commits too."""
+    now = [f"{row['File']}:{row['StartLine']}" for row in rows if not row.get("Commit")]
+    files = {(row["File"], row["RuleID"]) for row in rows if not row.get("Commit")}
+    old = list(dict.fromkeys((row["File"], row["RuleID"]) for row in rows if (row["File"], row["RuleID"]) not in files))
+    return len(now) + len(old), first_of([*now, *(f"{name} in an older commit" for name, _ in old)])
+
+
 def of_scan(run):
-    counts = {}
+    counts, more = {}, {}
     for part in jobs.SCANS:
         report = jobs.loaded(run.output / part / "job-report.json")
         if report and not report.get("error"):
             data = report["data"]
             counts[part] = data["component_count"] if part == "package-list" else data["results"]["summary"]["total"] if part == "libraries" else data["finding_count"]
-    names = {"secrets": "possible secrets", "libraries": "vulnerabilities in lockfiles (OSV)", "packages": "vulnerabilities in packages (Grype)", "package-list": "packages listed"}
-    return counts, ", ".join(f"{counts[part]} {name}" if part in counts else f"{part} not scanned" for part, name in names.items())
+            with contextlib.suppress(AttributeError, KeyError, TypeError):   # A report of another form leaves the count above.
+                if part == "secrets":
+                    counts[part], more[part] = secrets_in(report_of(run.output / part / "results/secrets/raw/gitleaks.json"))
+                elif part == "libraries":
+                    more[part] = first_of(row["title"].partition(": ")[0] for row in data["results"]["findings"])
+                elif part == "package-list":
+                    counts[part] = sum(one.get("type") not in ("file", "operating-system") for one in report_of(run.output / part / "sbom/sbom.cyclonedx.json")["components"])
+    names = {"secrets": ("possible secret", "possible secrets"), "libraries": ("vulnerability in lockfiles (OSV)", "vulnerabilities in lockfiles (OSV)"),
+             "packages": ("vulnerability in packages (Grype)", "vulnerabilities in packages (Grype)"), "package-list": ("package listed", "packages listed")}
+    return counts, ", ".join(f"{counts[part]} {name[counts[part] != 1]}{more.get(part, '')}" if part in counts else f"{part} not scanned" for part, name in names.items())
 
 
 # Ghidra goes on with the half of an analysis that it has, and can find less than in one go.
@@ -290,8 +329,8 @@ def of_web(run):
     with contextlib.suppress(FileNotFoundError):
         units = ElementTree.fromstring(jobs.text_of(run.output / "tests.xml"))
         failed = [f"{case.get('classname')}: {case.get('name')}" for case in units.iter("testcase") if case.find("failure") is not None]
-        counts["unit"] = {"tests": int(units.get("tests", 0)), "failed": failed}
-        said.append(f"unit tests: {outcome(counts['unit'])}")
+        counts["unit"] = {"tests": int(units.get("tests", 0)) - (left := skipped(units)), "failed": failed, "skipped": left}
+        said.append(f"unit tests: {outcome(counts['unit'])}{not_run(left)}")
     file = run.output / "browser-tests.json"
     if report := jobs.loaded(file):
         counts["browser"] = browser_tests.outcomes(Path(run.data["project"]), report, file, kept=run.output)
@@ -334,9 +373,14 @@ def say(text):
         print(ui.paint(f"  {text}", "accent", stream=sys.stderr) if ui.styled(sys.stderr) else f"  {text}", file=sys.stderr, flush=True)
 
 
+def can_answer():
+    """Whether a person is there. An agent can have a terminal too, and would say yes for the person."""
+    return sys.stdin.isatty() and sys.stderr.isatty() and not run_guard.strict()
+
+
 def pick(question, choices):
     """Let a person choose, or return None if nobody is there."""
-    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+    if not can_answer():
         return None
     question = visible(question)
     if choices == ["Yes", "No"]:
@@ -538,7 +582,7 @@ def ticket(args):
     if len(found) > 1 and not args.json:
         names = [bug["what"] + f" in {bug['file'] or 'an unknown file'}:{bug['line'] or '?'}" for bug in map(named, (one[0] for one in found))]
         names = [f"{name} ({number})" if names.count(name) > 1 else name for number, name in enumerate(names, 1)]
-        if sys.stdin.isatty() and sys.stderr.isatty():
+        if can_answer():
             chosen = pick("Which bug?", ["All of them", *names])
             if chosen is None:
                 return 130

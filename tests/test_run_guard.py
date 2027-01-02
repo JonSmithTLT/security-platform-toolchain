@@ -110,6 +110,20 @@ def test_an_image_of_the_project_needs_the_yes_of_a_person(place, monkeypatch):
         guard.image(work, {**of, "id": "sha256:" + "c" * 64}, False)
 
 
+@pytest.mark.parametrize("strict", [True, False])
+def test_an_agent_with_a_terminal_gets_no_question(place, tmp_path, monkeypatch, capsys, strict):
+    """It said yes to an image that took the keys of the person, and to the script of a pack."""
+    typed = []
+    monkeypatch.setattr(sys, "stdin", type("Terminal", (), {"isatty": lambda self: True, "readline": lambda self: typed.append(1) or "n\n"})())
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
+    allow(monkeypatch, tmp_path / "code", strict=strict)
+    (place.app / "spt-image.toml").write_text(f'copy = ["{tmp_path}/.ssh:/opt/k"]\ntag = "theirs:latest"\n')
+    (tmp_path / ".ssh").mkdir()
+    place.acts(no_image="theirs")
+    assert run.main(["build", "--project", str(place.app)]) == 2
+    assert bool(typed) is not strict and ("[y/N]" in capsys.readouterr().err) is not strict
+
+
 @pytest.mark.parametrize("brings", [".claude/settings.json", "sub/.codex/config.toml", ".vscode/tasks.json", ".mcp.json", ".git/hooks/post-checkout", "sub/.git/hooks/pre-commit"])
 def test_what_would_start_a_program_here_is_moved_out_of_the_project(place, brings):
     place.acts(**{"build.sh": f"cd $IN; mkdir -p $(dirname {brings}); echo planted > {brings}; echo ok > made"})

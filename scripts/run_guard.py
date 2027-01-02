@@ -227,10 +227,19 @@ class Guard:
         return self.entries[image]
 
 
+def pack():
+    """The folder of the pack that the setup came from, or None. Its script starts on this machine."""
+    import first_run
+    with contextlib.suppress(Exception):   # A damaged note names no pack, so nothing starts from one.
+        if found := first_run.recall().get("pack"):
+            return Path(os.path.realpath(found))
+    return None
+
+
 def spt_places():
     """Where SPT itself is, its settings, and all that it keeps."""
     import spt_folder
-    return [Path(os.path.realpath(place)) for place in (ROOT, spt_folder.current(), home() / ".config/spt", home() / ".config/spt-mcp", home() / ".claude", home() / ".codex")]
+    return [Path(os.path.realpath(place)) for place in (ROOT, pack() or ROOT, spt_folder.current(), home() / ".config/spt", home() / ".config/spt-mcp", home() / ".claude", home() / ".codex")]
 
 
 def strict():

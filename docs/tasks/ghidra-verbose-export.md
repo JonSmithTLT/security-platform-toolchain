@@ -20,6 +20,9 @@ start when a Ghidra Server variable is set in its environment.
 
 ## Export a local binary
 
+**The short way:** [`spt run export PROGRAM`](runs.md) in the project's folder does this section for you. The commands here
+are for an export with choices of your own.
+
 Use the image and launch flags from the [reader guide](ghidra-reader.md).
 Mount the binary read-only and give the export a writable directory. Take the one that the
 [search server](program-search.md#add-a-program) reads: `exports` in [SPT's folder](../images/README.md#where-your-files-go). Then agents can search the program as soon as the export is complete, and you copy nothing. An export can

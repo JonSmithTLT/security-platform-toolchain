@@ -8,8 +8,10 @@ import contextlib
 import os
 import shlex
 import signal
+import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -330,7 +332,7 @@ def after(project, one, new=False):
         earlier = [other for other in records.every(project) if other.kind == one.kind and other.data.get("project") == str(project) and other.id != one.id and bool(other.data["options"].get("live")) == bool(one.data["options"].get("live")) and records.order(other) < records.order(one) and not other.problem]
         rows = []
         if one.kind == "fuzz" and bugs:
-            rows.append(("r", "Try a fix: run its crashes again", "with the source of today", lambda: start(project, "replay", ["replay", *one.name.split()])))
+            rows.append(("r", "Run its crashes again", "with the source of today, so it also shows whether a fix helps", lambda: start(project, "replay", ["replay", *one.name.split()])))
         if one.kind == "fuzz" and bugs:
             rows.append(("t", "Write a ticket", "a page for somebody else, with the files that show the crash", lambda: ticket(project, one)))
         if about["state"] != "running" and (choices := goes_on(project, one)):
@@ -414,6 +416,25 @@ def made(project):
     return list(found)
 
 
+def lying(project, known, seconds=5):
+    """Other programs in the project, such as one without its source, the newest first. And whether all folders were looked at:
+    a large project on a network drive can take minutes."""
+    found, until = [], time.monotonic() + seconds
+    for place, names, files in os.walk(project):
+        if time.monotonic() > until:
+            break
+        names[:] = [name for name in names if name not in records.SKIPPED]
+        for name in files:
+            path = Path(place, name)
+            with contextlib.suppress(OSError):
+                about = path.lstat()
+                if stat.S_ISREG(about.st_mode) and (about.st_mode & 0o111 or ".so" in name) and path not in known and records.is_program(path):
+                    found.append((-about.st_mtime_ns, path))
+    else:
+        return [path for _, path in sorted(found)], True
+    return [path for _, path in sorted(found)], False
+
+
 def exported(program):
     """What is there of a program, and so what a start would do."""
     try:
@@ -436,20 +457,31 @@ def exported(program):
 
 
 def programs(project, kind):
-    everything = made(project)
-    found, rows = everything[:len(KEYS)], []
-    with ui.Progress("Looking at the programs") if ui.styled() else contextlib.nullcontext():
+    with ui.Progress("Looking for programs") if ui.styled() else contextlib.nullcontext():
+        everything = made(project)
+        others, whole = lying(project, set(everything))
+        everything += others
+        found, rows = everything[:len(KEYS)], []
         for key, path in zip(KEYS, found):
             rows.append((key, short(path) if not path.is_relative_to(project) else str(path.relative_to(project)), exported(path)))
-    more = f", the {len(found)} newest of {len(everything)}. Type the path of another one" if len(everything) > len(found) else ""
+    more = f", the first {len(found)} of {len(everything)}. Type the path of another one" if len(everything) > len(found) else ""
+    if not found:
+        more = " SPT found none in this project"
+    if not whole:
+        more += ". It did not look into all folders, because that takes too long here"
     at = ui.choose([*rows, ("o", "Type the path of another one", "")], lambda: say(f"WHICH PROGRAM?{more}", "bold"))
     if at is None:
         return
-    path = found[at] if at < len(found) else Path(os.path.expanduser(ask("The program: ") or "")).resolve()
+    if at < len(found):
+        path = found[at]
+    else:
+        typed = ask("The program: ")
+        if not typed:
+            return
+        path = Path(os.path.expanduser(typed)).resolve()
     if not os.path.isfile(path):
-        if path != Path.cwd():
-            say(f"{path} is no file", "bad")
-            ask("Enter goes back ")
+        say(f"{path} is no file", "bad")
+        ask("Enter goes back ")
         return
     if not page(project, kind, {"program": str(path)}):
         programs(project, kind)   # Back from there is another choice.

@@ -10,10 +10,12 @@ packages ready to install, Vite, Vitest, Playwright, and real Chromium and Firef
 | **Network** | None to run it. Building the image needs internet |
 | **Size** | 2 GB, or 900 MB to transfer. An installed project takes about 500 MB more |
 
-Until version 2.2.0 these were two images. **Both old names, `spt-frontend-node-toolchain` and `spt-frontend-browser`,
+Until 2.2.0 these were two images. **Both old names, `spt-frontend-node-toolchain` and `spt-frontend-browser`,
 lead to this one** until SPT 3.
 
 ## Use it for
+
+**In your project:** [`spt run web`](../tasks/runs.md).
 
 - Installing, testing and building a web app with React, Vite, TypeScript, Tailwind and Vitest
 - Testing it, or any page, in Chromium and Firefox, with a report and screenshots
@@ -128,7 +130,7 @@ Received: "Release 1.9 is ready"
 ## Limits
 
 - `--ignore-scripts` skips the install scripts of packages. A package that needs its script may not work.
-- It has no `git`, Python or C compiler, so npm can't compile a native package. It has no `pnpm` command.
+- It has no `git`, `pnpm`, Python or C compiler, so npm can't compile a native package.
 - It has no WebKit, so it can't test Safari.
 - The browsers are Playwright's build for Ubuntu 22.04, because there is none for Rocky Linux 8. The image build starts both
   as a check. The local AI features of Firefox don't work.

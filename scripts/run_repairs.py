@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "mcp-servers")]
 import first_run  # noqa: E402
 import project_image  # noqa: E402
+import run_guard  # noqa: E402
 import run_record as records  # noqa: E402
 import spt_folder  # noqa: E402
 import spt_version  # noqa: E402
@@ -195,14 +196,22 @@ def why_not_mounted(mounts, said):
 
 # Images
 
+def pack():
+    """The folder of the setup's pack, or None. An agent could have changed what is in the folder of its projects, and this starts on this machine, outside of a container."""
+    with contextlib.suppress(ValueError):
+        place = Path(first_run.recall().get("pack") or "/nowhere")
+        if (place / "spt-pack.sh").is_file() and not (run_guard.strict() and place.resolve().is_relative_to(run_guard.guard.folder)):
+            return place
+    return None
+
+
 def image(job, name):
     """Bring an image of SPT that is not here: from the pack of the setup without a question, or built, if a person wants that."""
     short = name.rpartition("/spt-")[2].partition(":")[0]
     if short not in testing_pack.IMAGES:
         return False
     with contextlib.suppress(first_run.Problem, OSError, ValueError):
-        place = Path(first_run.recall().get("pack") or "/nowhere")
-        if (place / "spt-pack.sh").is_file() and short in first_run.pack_images(place):
+        if (place := pack()) and short in first_run.pack_images(place):
             job.say(f"Loading the image {short} from your pack in {place}. This takes about a minute")
             return shown(["bash", place / "spt-pack.sh", "check", "--once"], job) and shown(["bash", place / "spt-pack.sh", "load", short], job)
     if (ROOT / "Makefile").is_file() and sure(job, f"The image {short} is not here. Build it now? That needs internet, and takes from some minutes to an hour."):
@@ -267,18 +276,16 @@ def project_image_of(job, name):
 def data(job, part, of):
     """Get the data of a scan. Gives back whether it may be here now."""
     home = spt_folder.current()
-    unpacked, pack = spt_folder.part(home, "vulnerability-data"), None
-    with contextlib.suppress(ValueError):
-        pack = Path(first_run.recall().get("pack") or "/nowhere")
-    packed = pack and list((pack / testing_pack.DATA).parent.glob(f"{Path(testing_pack.DATA).name}.tar.gz*"))
+    unpacked, place = spt_folder.part(home, "vulnerability-data"), pack()
+    packed = place and list((place / testing_pack.DATA).parent.glob(f"{Path(testing_pack.DATA).name}.tar.gz*"))
     raw = unpacked / "grype-db/grype-db-manifest.json"
     if not (raw.is_file() if part == "packages" else (unpacked / "osv").is_dir()):
         if unpacked.exists():
             return False
         # The data quotes exploit code, which can set off the virus scanner of a machine. So a person decides.
-        if not packed or not sure(job, f"The data of known vulnerabilities is not unpacked. Unpack it from {pack}? It takes some minutes and several GB, and can set off antivirus programs."):
+        if not packed or not sure(job, f"The data of known vulnerabilities is not unpacked. Unpack it from {place}? It takes some minutes and several GB, and can set off antivirus programs."):
             return False
-        if not (shown(["bash", pack / "spt-pack.sh", "check", "--once"], job) and shown(["bash", pack / "spt-pack.sh", "unpack", home, testing_pack.DATA], job)):
+        if not (shown(["bash", place / "spt-pack.sh", "check", "--once"], job) and shown(["bash", place / "spt-pack.sh", "unpack", home, testing_pack.DATA], job)):
             return False
     if part == "packages" and raw.is_file():
         target = home / "grype-db"

@@ -51,7 +51,8 @@ def test_the_settings_are_to_the_letter_what_they_were_after_it_is_taken_back(ho
     assert "prefix_rule" in (home / ".codex/rules/spt.rules").read_text()
     say_yes(home)   # Twice does not count as what was there before.
     assert allow.off() and not guard.note().exists()
-    assert (file.read_text() if file.exists() else None) == before
+    # A line of the person's own goes too: nothing would look at what an agent starts with it.
+    assert (file.read_text() if file.exists() else None) == ("{}" if before and "spt run" in before else before)
     assert not (home / ".codex/rules").exists()
 
 
@@ -65,6 +66,50 @@ def test_what_somebody_changed_in_between_stays(home):
     file.write_text(json.dumps(now))
     allow.off()
     assert json.loads(file.read_text()) == {"permissions": {"allow": ["Bash(ls *)", "Bash(make *)"]}, "model": "y"}
+
+
+@pytest.mark.parametrize("before", ['{"model": "x"}\n', None])
+def test_a_second_yes_after_a_change_does_not_take_the_line_for_what_was_there(home, before):
+    """It took the settings with the line for those of before. So --off left the line, and took the guard away."""
+    file = home / ".claude/settings.json"
+    if before:
+        file.write_text(before)
+    say_yes(home)
+    now = json.loads(file.read_text())
+    now["model"] = "y"
+    file.write_text(json.dumps(now, indent=2) + "\n")
+    say_yes(home)
+    allow.off()
+    assert json.loads(file.read_text()) == {"model": "y"} and not guard.note().exists()
+
+
+def test_the_line_goes_from_the_file_that_a_client_no_longer_reads(home, monkeypatch, capsys):
+    say_yes(home)
+    (home / "other").mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / "other"))
+    assert not allow.on(str(home / "code"), ask=lambda question: "") and "spt run" in (home / ".claude/settings.json").read_text()
+    say_yes(home)
+    assert f"reads another file now: {home / '.claude/settings.json'}" in capsys.readouterr().out
+    assert not (home / ".claude/settings.json").exists() and "spt run" in (home / "other/settings.json").read_text()
+    allow.off()
+    assert not (home / "other/settings.json").exists()
+
+
+@pytest.mark.parametrize("note", ["{", None])
+def test_the_line_goes_also_if_the_note_was_lost_in_between(home, note):
+    """SPT itself says to start it again after that. The file with the line then counted as the one of before."""
+    (home / ".claude/settings.json").write_text('{"model": "x"}\n')
+    say_yes(home)
+    guard.note().write_text(note) if note else guard.note().unlink()
+    say_yes(home)
+    allow.off()
+    assert json.loads((home / ".claude/settings.json").read_text()) == {"model": "x"} and not guard.note().exists() and not (home / ".codex/rules").exists()
+
+
+def test_a_pack_in_the_folder_of_the_projects_is_named(home, monkeypatch, capsys):
+    monkeypatch.setattr(allow.first_run, "recall", lambda: {"pack": str(home / "code/pack")})
+    say_yes(home)
+    assert "never loads an image from it" in " ".join(capsys.readouterr().out.split())
 
 
 def test_no_changes_nothing(home):
@@ -100,6 +145,17 @@ def test_a_note_that_is_damaged_allows_nothing_and_can_be_taken_back(home):
     assert guard.allowed()["folder"] is None and not allow.state()["allowed"]
     assert allow.off()
     assert not (home / ".claude/settings.json").exists() and not (home / ".codex/rules").exists()
+
+
+def test_it_is_taken_back_also_without_a_note(home):
+    """It said that nothing was allowed, and the clients went on without a question and without the guard."""
+    (home / ".claude/settings.json").write_text('{"model": "x"}\n')
+    assert not allow.off() and (home / ".claude/settings.json").read_text() == '{"model": "x"}\n'
+    say_yes(home)
+    guard.note().unlink()
+    assert set(allow.state()["clients"]) == {"claude", "codex"} and not allow.state()["allowed"]
+    assert allow.off() and allow.state()["clients"] == {}
+    assert json.loads((home / ".claude/settings.json").read_text()) == {"model": "x"} and not (home / ".codex/rules").exists()
 
 
 def test_it_keeps_the_docker_that_the_person_uses_and_closes_its_note(home, monkeypatch):

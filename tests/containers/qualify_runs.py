@@ -367,7 +367,7 @@ def reasons(place, page):
     counts, text = answer["result"]["counts"]["browser"], answer["result"]["text"]
     reason, = counts["reasons"]
     need((counts["skipped_tests"], reason["test"], reason["at"]) == (["page.spec.js:3 one only (firefox)"], "page.spec.js:2 counts (firefox)", "e2e/page.spec.js:2"), f"the tests: {counts}")
-    need("Expected: 0" in reason["reason"] and "Received: 138" in reason["reason"] and "expected 0, received 138" in text and "1 skipped" in text and "one only (firefox)" in text, f"the reason: {reason}, in text: {text}")
+    need("Expected: 0" in reason["reason"] and "Received: 138" in reason["reason"] and "expected 0, received 138" in text and "1 did not run" in text and "one only (firefox)" in text, f"the reason: {reason}, in text: {text}")
     need(any(one.endswith(".png") for one in reason["files"]) and all(Path(one).is_relative_to(Path(answer["record"]["results"])) for one in reason["files"]), f"Firefox's files: {reason['files']}")
     shutil.rmtree(app / "out")
     need(all(Path(one).is_file() for one in reason["files"]), "the run has no files of its own")

@@ -66,6 +66,11 @@ def shown(text, found):
     return json.dumps(found, indent=line[:len(line) - len(line.lstrip())] or 2, ensure_ascii=False) + ("\n" if text is None or text.endswith("\n") else "")
 
 
+def has_line(file, text):
+    found = settings(file, text)
+    return RULE in found.get("permissions", {}).get("allow", []) or OUTSIDE in found.get("sandbox", {}).get("excludedCommands", [])
+
+
 def with_line(name, file, text):
     """What the file of a client is with the line."""
     if name == "codex":
@@ -122,11 +127,16 @@ def good_folder(value):
     return folder
 
 
+def with_lines(found):
+    """{client: its settings file, and what was there before} for those with SPT's lines now. A lost or damaged note names none, and the lines still count for the client."""
+    known = {name: {"file": str(file), "before": None} for name, file in found_clients().items()} | (found["clients"] if found else {})
+    return {name: about for name, about in known.items() if (text := read(Path(about["file"]))) and (RULE in text or OUTSIDE in text or text.startswith(MARK))}
+
+
 def state():
     """What is allowed now, for a program."""
     found = run_guard.allowed()
-    have = {name: about for name, about in (found["clients"] if found else {}).items() if (text := read(Path(about["file"]))) and (RULE in text or text.startswith(MARK))}
-    return {"allowed": bool(found and found["folder"]), "folder": found and found["folder"], "clients": {name: about["file"] for name, about in have.items()},
+    return {"allowed": bool(found and found["folder"]), "folder": found and found["folder"], "clients": {name: about["file"] for name, about in with_lines(found).items()},
             "images": sorted(name for name in found["images"].values() if name) if found else []}
 
 
@@ -137,12 +147,15 @@ def on(folder=None, ask=first_run.ask):
         raise Problem("Neither Claude Code nor Codex is on this machine.")
     proposed = folder or before["folder"] or first_run.server_settings().get("SPT_PROJECTS")
     folder = good_folder(folder) if folder else Path(first_run.choose_folder("Which folder has the projects that agents may work on?", proposed, good_folder, skip=False))
-    new, kept = {}, dict(before["clients"])
+    new, kept, left = {}, dict(before["clients"]), {}
     for name, file in here.items():
         text = read(file)
-        # What was there before the first time stays the one to go back to.
-        was = kept[name]["before"] if name in kept and kept[name]["file"] == str(file) and without_line(name, file, text, kept[name]["before"]) == kept[name]["before"] else \
-            without_line(name, file, text, None) if name == "codex" else text
+        if name in kept and kept[name]["file"] != str(file):
+            # A client has one line, where it looks now. In a file that the note no longer names, --off would leave it, without the guard.
+            old = Path(kept[name]["file"])
+            left[name] = old, without_line(name, old, read(old), kept.pop(name)["before"])
+        # To go back to, and so always without the line: without the guard it would let an agent start anything. A lost note can't say who wrote it.
+        was = without_line(name, file, text, kept[name]["before"]) if name in kept else text if name == "claude" and not has_line(file, text) else without_line(name, file, text, None)
         new[name] = (file, with_line(name, file, text))
         kept[name] = {"file": str(file), "before": was}
     ui.heading("JOBS FROM AGENTS")
@@ -156,15 +169,23 @@ def on(folder=None, ask=first_run.ask):
         say(f"  {clients.TITLES[name]}   {file}")
         for line in ([f'permissions.allow: "{RULE}"', f'sandbox.excludedCommands: "{OUTSIDE}"   because Docker does not work in its sandbox'] if name == "claude" else RULES.splitlines()[1:]):
             say(f"      {line}")
+        if name in left:
+            say(f"      Here it goes away, because {clients.TITLES[name]} reads another file now: {left[name][0]}")
     if ROOT.is_relative_to(folder):
         say()
         ui.note("warn", f"SPT itself is in that folder: {ROOT}. An agent that you start there, or in a folder above it, can change SPT, and with it this guard.")
+    if (pack := run_guard.pack()) and pack.is_relative_to(folder):
+        say()
+        ui.note("warn", f"Your SPT pack is in that folder: {pack}. So a job of an agent never loads an image from it.")
     say()
     if ask("Write this? [y/N]: ").lower() not in ("y", "yes"):
         say("  Nothing was changed.")
         return False
     docker = {name: value for name, value in os.environ.items() if run_guard.OF_DOCKER.fullmatch(name)}
     # First what guards, and then what lets them in.
+    for file, text in left.values():
+        if read(file) != text:
+            put(file, text)
     run_guard.write({**before, "folder": str(folder), "docker": docker, "clients": kept}, spt_version)
     for file, text in new.values():
         put(file, text)
@@ -174,17 +195,15 @@ def on(folder=None, ask=first_run.ask):
 
 def off():
     """Take the lines back, and then the note."""
-    found = run_guard.allowed()
-    if not found:
-        return False
-    # A note that can't be read does not say which files there are.
-    known = found["clients"] or {name: {"file": str(file), "before": None} for name, file in found_clients().items()}
-    for name, about in known.items():
+    found, changed = run_guard.allowed(), False
+    for name, about in with_lines(found).items():
         file = Path(about["file"])
         if (text := read(file)) != (new := without_line(name, file, text, about["before"])):
             put(file, new)
-    run_guard.note().unlink()
-    return True
+            changed = True
+    if found:
+        run_guard.note().unlink()
+    return bool(found) or changed
 
 
 def say(text=""):
