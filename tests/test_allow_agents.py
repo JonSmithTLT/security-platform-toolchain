@@ -291,7 +291,7 @@ def test_codex_gets_the_note_in_the_one_file_that_it_reads(home, capsys):
     assert "codex" not in allow.state()["notes"]
     capsys.readouterr()
     say_yes(home)
-    assert f"nobody reads this file now: {usual}" in capsys.readouterr().out
+    assert f"nobody reads this file then: {usual}" in capsys.readouterr().out
     assert usual.read_text() == "Mine\n" and allow.NOTE in other.read_text() and allow.state()["notes"]["codex"] == str(other)
     allow.off()
     assert other.read_text() == "For now\n"
@@ -302,6 +302,54 @@ def test_a_file_that_somebody_removes_while_the_question_waits_stops_nothing(hom
     (home / ".codex/AGENTS.override.md").write_text("For now\n")   # So the note goes out of the other one.
     assert allow.on(str(home / "code"), ask=lambda question: (home / ".codex/AGENTS.md").unlink() or "y")
     assert allow.NOTE in (home / ".codex/AGENTS.override.md").read_text() and not (home / ".codex/AGENTS.md").exists()
+
+
+@pytest.mark.parametrize("was, left", [("For now\n", None), ("For now\n", ""), (None, "For now\n")])
+@pytest.mark.parametrize("alone", [False, True])
+def test_the_note_goes_to_what_codex_reads_after_the_question(home, was, left, alone):
+    """Somebody can remove, empty or make the second file meanwhile. With only the note in it, Codex would read that, and not what the person wrote in the other one."""
+    other, usual = home / ".codex/AGENTS.override.md", home / ".codex/AGENTS.md"
+    usual.write_text("Mine\n")
+
+    def change(text):
+        other.unlink(missing_ok=True) if text is None else other.write_text(text)
+        return "y"
+    change(was)
+    say_yes(home)
+    if alone:
+        allow.take_note_out()
+        allow.offer_note(ask=lambda question: change(left))
+    else:
+        allow.on(str(home / "code"), ask=lambda question: change(left))
+    reads, rest = (other, usual) if left else (usual, other)
+    assert reads.read_text() == allow.with_note(left or "Mine\n") and (rest.read_text() if rest.exists() else None) == ("Mine\n" if left else left)
+    assert guard.allowed()["clients"]["codex"]["note"] == allow.state()["notes"]["codex"] == str(reads)
+
+
+def test_a_file_with_nothing_but_the_note_counts_as_empty(home):
+    """The person took their own lines out of it, and left those of SPT."""
+    other, usual = home / ".codex/AGENTS.override.md", home / ".codex/AGENTS.md"
+    other.write_text("For now\n")
+    usual.write_text("Mine\n")
+    say_yes(home)
+    other.write_text(other.read_text().replace("For now\n", ""))
+    assert allow.state()["notes"]["codex"] == str(other)
+    say_yes(home)
+    assert usual.read_text() == allow.with_note("Mine\n") and not other.read_text()
+
+
+def test_a_file_that_cannot_lose_the_note_is_named_and_stops_nothing(home, monkeypatch, capsys):
+    say_yes(home)
+    other, usual, put = home / ".codex/AGENTS.override.md", home / ".codex/AGENTS.md", allow.put
+    other.write_text("For now\n")
+
+    def closed(file, text):
+        if file == usual:
+            raise PermissionError(13, "Permission denied")
+        put(file, text)
+    monkeypatch.setattr(allow, "put", closed)
+    assert say_yes(home) and allow.state()["notes"]["codex"] == str(other)
+    assert f"The note stays in {usual}, because it can't be changed: Permission denied" in " ".join(capsys.readouterr().out.split())
 
 
 def test_the_note_goes_from_the_folder_that_a_client_no_longer_uses(home, monkeypatch):

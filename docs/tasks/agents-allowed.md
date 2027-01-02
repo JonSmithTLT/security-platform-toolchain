@@ -30,6 +30,7 @@ does not know that SPT has it:
 > front of it: `spt run npm test`, `spt run ./check.sh`. `spt --help` has the rest.
 
 It stands between two marks. Write your own rules above or below them, because what is between them goes when you take this back.
+If you no longer need your text in `AGENTS.override.md`, remove the whole file: with only the note in it, Codex would still read it in place of `AGENTS.md`.
 
 Start a new session of the agent after that, and tell it what to build, scan, fuzz or export. It needs no `docker` line.
 

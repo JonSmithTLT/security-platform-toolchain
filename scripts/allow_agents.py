@@ -155,9 +155,14 @@ def seen(file):
     return ""
 
 
-def read_first(files):
+def read_first(files, text_of=seen):
     """The one that a client reads now."""
-    return next((file for file in files if seen(file).strip()), files[-1])
+    return next((file for file in files if text_of(file).strip()), files[-1])
+
+
+def places(here):
+    """{client: the file for its note}. One with nothing but the note counts as empty: Codex would read only that, and not what the person wrote in the other one."""
+    return {name: read_first(notes, lambda file: without_note(seen(file)) or "") for name, (_, notes) in here.items()}
 
 
 def with_notes(found, here):
@@ -213,9 +218,11 @@ def person():
     return run_guard.person() and sys.stdout.isatty()
 
 
-def planned(here, before, told):
-    """What to write: {client: (its settings file, what that is with the lines)}, what the record has of each client, and what becomes of a file that a client no longer reads."""
-    new, kept, left = {}, dict(before["clients"]), {}
+def planned(here, before):
+    """What to write: {client: (its settings file, what that is with the lines)}, what the record has of each client, and what becomes of a file that a client no longer reads.
+    And then where the note goes, and where it goes away."""
+    new, kept, left, told = {}, dict(before["clients"]), {}, places(here)
+    gone = [file for file in with_notes({"clients": {name: about for name, about in before["clients"].items() if name in here}}, here) if file not in told.values()]
     for name, (file, _) in here.items():
         text = read(file)
         if name in kept and kept[name]["file"] != str(file):
@@ -226,7 +233,7 @@ def planned(here, before, told):
         was = without_line(name, file, text, kept[name]["before"]) if name in kept else text if name == "claude" and not has_line(file, text) else without_line(name, file, text, None)
         new[name] = (file, with_line(name, file, text))
         kept[name] = {"file": str(file), "before": was, "note": str(told[name])}
-    return new, kept, left
+    return new, kept, left, told, gone
 
 
 def on(folder=None, ask=first_run.ask):
@@ -238,9 +245,7 @@ def on(folder=None, ask=first_run.ask):
         raise Problem("Neither Claude Code nor Codex is on this machine.")
     proposed = folder or before["folder"] or first_run.server_settings().get("SPT_PROJECTS")
     folder = good_folder(folder) if folder else Path(first_run.choose_folder("Which folder has the projects that agents may work on?", proposed, good_folder, skip=False))
-    told = {name: read_first(notes) for name, (_, notes) in here.items()}
-    new, _, left = planned(here, before, told)
-    gone = [file for file in with_notes({"clients": {name: about for name, about in before["clients"].items() if name in here}}, here) if file not in told.values()]
+    new, _, left, told, gone = planned(here, before)
     ui.heading("JOBS FROM AGENTS")
     say("  Agents can then build, test, scan, fuzz and export without a question to you. This is what SPT looks at each time:\n"
         f"    - only projects in {folder}, and no file outside of them\n"
@@ -267,7 +272,7 @@ def on(folder=None, ask=first_run.ask):
         say("  Nothing was changed.")
         return False
     before = recorded() or before   # The question can wait for hours, and the files and the record can change meanwhile.
-    new, kept, left = planned(here, before, told)
+    new, kept, left, told, gone = planned(here, before)
     docker = {name: value for name, value in os.environ.items() if run_guard.OF_DOCKER.fullmatch(name)}
     # First what guards, and then what lets them in.
     for file, text in left.values():
@@ -276,9 +281,7 @@ def on(folder=None, ask=first_run.ask):
     run_guard.write({**before, "folder": str(folder), "docker": docker, "clients": kept}, spt_version)
     for file, text in new.values():
         put(file, text)
-    for file in gone:
-        put(file, without_note(read(file)))
-    tell(told)
+    tell(told, gone)
     ui.note("good", "Agents may start `spt run` now, from their next session on. To take it back: spt allow-agents --off")
     return True
 
@@ -290,11 +293,11 @@ def show_note(told, gone=()):
     for name, file in told.items():
         say(f"  {clients.TITLES[name]:<11}   {file}{', below what is in it' if (without_note(seen(file)) or '').strip() else ''}")
     for file in gone:
-        say(f"      Here it goes away, because nobody reads this file now: {file}")
+        say(f"      Here it goes away, because nobody reads this file then: {file}")
 
 
-def tell(told):
-    """Write the note, and give back who gets it. A file that can't be changed takes nothing from the permission."""
+def tell(told, gone=()):
+    """Write the note, take it out of what nobody reads, and give back who gets it. A file that can't be changed takes nothing from the permission."""
     done = []
     for name, file in told.items():
         try:
@@ -302,6 +305,11 @@ def tell(told):
             done.append(name)
         except OSError as error:
             ui.note("warn", f"{clients.TITLES[name]} doesn't get the note, because {file} can't be changed: {error.strerror}")
+    for file in gone:
+        try:
+            put(file, without_note(read(file)))
+        except OSError as error:
+            ui.note("warn", f"The note stays in {file}, because it can't be changed: {error.strerror}")
     return done
 
 
@@ -315,17 +323,18 @@ def offer_note(ask=first_run.ask):
     """Ask for the note alone, once. Who allowed agents to start jobs in a version without the note has never seen it."""
     if not person() or not (found := unasked()):
         return
-    told = {name: read_first(notes) for name, (_, notes) in found_clients().items() if name in found["clients"]}
-    if not told:
+    here = {name: about for name, about in found_clients().items() if name in found["clients"]}
+    if not here:
         return
     ui.heading("TELL AGENTS ABOUT SPT")
     say("  Agents may start `spt run` already. Now it also runs a command of their own, such as npm test, in SPT's image.")
-    show_note(told)
+    show_note(places(here))
     say()
     ui.forget_typed()   # An upgrade takes minutes, and what somebody typed meanwhile is no answer.
     yes = ask("Write this? [y/N]: ").lower() in ("y", "yes")
     if not (found := unasked()):   # The question can wait for hours, and the permission can change meanwhile.
         return say("  Nothing was changed.")
+    told = places(here)
     run_guard.write({**found, "clients": {name: {**about, "note": str(told[name]) if yes and name in told else None} for name, about in found["clients"].items()}}, spt_version)
     if not yes:
         say("  Nothing was changed. For later: spt allow-agents")
