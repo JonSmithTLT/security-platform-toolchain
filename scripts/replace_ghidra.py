@@ -283,7 +283,7 @@ def ask_server(before, image, ghidra):
     with ui.Progress("Sign in to the server") as work:
         work.text = f"{server['host']}, port {server['port']}"
         try:
-            server |= {"signed_in": True, "repositories": len(ghidra_login.sign_in(image, volume, ghidra_login.owner(), "bridge"))}
+            server |= {"signed_in": True, "repositories": len(ghidra_login.sign_in(image, volume, ghidra_login.owner(image), "bridge"))}
         except ghidra_login.Refused as exc:
             server |= {"code": exc.code, "problem": why_not(exc.code, ghidra)}
         except ghidra_login.Failure as exc:
@@ -346,8 +346,9 @@ def check_age(package):
     """Refuse a Ghidra that cannot work before anything is made."""
     ghidra = version_in(package)
     if ghidra and too_old(ghidra):
-        raise Problem(f"Don't use this one. Ghidra {ghidra} is too old for this SPT, which can't analyze or export with it. Nothing has "
-                      "changed.\nTake the zip of Ghidra 12.0.4 instead. It also connects to a Ghidra Server from 9.0 on.")
+        now = ghidra_in(USED) if number(USED) else None
+        raise Problem(f"Don't use this one. Ghidra {ghidra} is too old for this SPT, which can't analyze or export with it. "
+                      f"{f'SPT keeps Ghidra {now}' if now else 'Nothing has changed'}.\nTake the zip of Ghidra 12.0.4 instead. It also connects to a Ghidra Server from 9.0 on.")
 
 
 def advise(name, ghidra):
@@ -422,7 +423,14 @@ def works_now():
 def use(image, former=None):
     """Take an image into use. The one of before keeps a name, and comes back when this does not work or is stopped.
     `former` is what before() says, on the way back."""
+    import check_up
+    if folder := check_up.folder_away():
+        # The setup of the servers would make an empty one in its place.
+        raise Problem(f"SPT's folder, {folder}, {check_up.absent(folder) or 'has no settings of the servers'}. Nothing has changed. {check_up.NOT_CONNECTED}")
+    check_up.settle(Problem)
     now = number(USED)
+    if re.fullmatch(r"\d[\w.-]*", image) and not number(image):
+        image = f"{READER}:ghidra-{image}"   # A person names the version.
     if not number(image):
         raise Problem(f"There is no image {image} on this machine.")
     ghidra = ghidra_in(image)
@@ -439,7 +447,21 @@ def use(image, former=None):
         if docker("tag", USED, kept).returncode:
             raise Problem(f"Docker could not name the image {kept}")
     # A person can have chosen an image of their own for the server.
-    worked, own = works_now(), served()
+    worked, own, home = works_now(), served(), check_up.first_run.servers_home()
+    # If this is killed, the next start of SPT finds the note and goes back.
+    with check_up.Kept(check_up.Repair("ghidra", "Replace Ghidra", "", None, [*check_up.client_files(home), BEFORE], servers=True, images=[USED])):
+        problem = put(image, former, kept, was, now, own, worked, noted, ghidra)
+    print()
+    ui.note("good", f"SPT uses Ghidra {ghidra} now: new exports, and the always-running server if you have it")
+    if problem:
+        ui.note("warn", f"spt-ghidra still gives no answer, as before: {problem}")
+    if was:
+        ui.note("dim", f"Ghidra {was} stays here. An unfinished export goes on only with the Ghidra that began it.\n"
+                       f"To go back, use the menu of spt, or:\n    {COMMAND} --back")
+
+
+def put(image, former, kept, was, now, own, worked, noted, ghidra):
+    """The change itself. Return what is wrong with the answer of a server that gave none before either."""
     try:
         problem = lead(image, (former or {}).get("server") or USED)
         if problem and worked:
@@ -471,13 +493,7 @@ def use(image, former=None):
                 ui.note("warn" if "NOT back" in ended or "But" in ended else "good", ended)
             raise
         raise Problem(f"{exc}\n{ended}".rstrip()) from None
-    print()
-    ui.note("good", f"SPT uses Ghidra {ghidra} now: new exports, and the always-running server if you have it")
-    if problem:
-        ui.note("warn", f"spt-ghidra still gives no answer, as before: {problem}")
-    if was:
-        ui.note("dim", f"Ghidra {was} stays here. An unfinished export goes on only with the Ghidra that began it.\n"
-                       f"To go back, use the menu of spt, or:\n    {COMMAND} --back")
+    return problem
 
 
 def offer(name, ghidra, good):
@@ -485,20 +501,25 @@ def offer(name, ghidra, good):
     print()
     ui.forget_typed()
     try:
-        typed = input(f"  {ui.paint(ui.sign('point'), 'accent', 'bold')} " + (
+        typed = input(f"  {ui.paint(ui.sign('point'), 'accent', 'bold')} " + ui.question(
             f"Use Ghidra {ghidra} from now on? Nothing has changed yet. [Y/n]: " if good else
-            f"Not everything works with it. Use Ghidra {ghidra} anyway? [y/N]: ")).strip().lower()
+            f"Not everything works with it. Use Ghidra {ghidra} anyway? [y/N]: ", 4)).strip().lower()
     except EOFError:
         typed = "n"
     if typed in ("y", "yes") or good and not typed:
         use(name)
     else:
-        ui.note("dim", f"Nothing has changed. The new image stays here as {name}. To use it later:\n    {COMMAND} --use {name}\n"
-                       f"To remove it:\n    docker image rm {name}")
+        ui.note("dim", f"Nothing has changed: SPT uses Ghidra {ghidra_in(USED)}. Ghidra {ghidra} stays on this machine. To use it "
+                       f"later:\n    {COMMAND} --use {ghidra}\nTo remove it:\n    docker image rm {name}")
 
 
 def main():
-    parser = answer.parser(prog="spt replace-ghidra", description=__doc__.split("\n\n")[0],
+    parser = answer.parser(prog="spt replace-ghidra", description="Put the Ghidra that you have into SPT's reader image, in place of its own.", guide="docs/tasks/ghidra-replace.md",
+                           calls=[("spt replace-ghidra ghidra_12.2_PUBLIC.zip", "Take this Ghidra, try it, and ask whether SPT shall use it"),
+                                  ("spt replace-ghidra --back", "Use the one from before again")],
+                           parts={"The new Ghidra": ["package", "--image", "--without-plugins"], "The one that SPT uses": ["--use", "--back"],
+                                  "The try, and the result": ["--without-server", "--json"]},
+                           then="spt run export PROGRAM uses the new Ghidra.",
                            epilog="Exit code 0: everything works. 3: the image is there, but a part of it does not "
                                   "work or it cannot sign in to your Ghidra Server. 1: there is no new image. 130: you stopped it.")
     parser.add_argument("package", type=Path, nargs="?", help="zip or tar of Ghidra, or its unpacked folder")
@@ -507,7 +528,7 @@ def main():
     parser.add_argument("--without-server", action="store_true",
                         help="do not sign in to your Ghidra Server with the login that SPT keeps")
     parser.add_argument("--json", action="store_true", help="print the result as JSON, and the progress on stderr")
-    parser.add_argument("--use", metavar="IMAGE", help="let all SPT commands and servers use an image that this command made. In a "
+    parser.add_argument("--use", metavar="IMAGE", help="let all SPT commands and servers use a Ghidra that this command put into an image: its version, or the image. In a "
                         "terminal, the command asks for that itself")
     parser.add_argument("--back", action="store_true", help="use the image from before the last change again")
     args = parser.parse_args()
@@ -525,6 +546,9 @@ def main():
             signal.signal(signum, stop)
     try:
         if args.use or args.back:
+            if args.back:
+                import check_up
+                check_up.settle(Problem)   # It can change which one was before.
             if args.back and not before():
                 raise Problem("There is no image from before, so there is nothing to go back to.")
             use(args.use) if args.use else use(before()["image"], before())
@@ -556,7 +580,8 @@ def main():
         good = good and (server is None or server["signed_in"])
         show(result, tried, why_without, server, args.without_server)
         if earlier and earlier != number(name):
-            ui.note("dim", f"An earlier image had this name. It is still there as {earlier}.")
+            ui.note("dim", f"You put a Ghidra {result['ghidra']} in before. It is still on this machine. If you don't need it, this frees its space:\n"
+                           f"    docker image rm {earlier}")
         if args.image == USED and not args.json and sys.stdin.isatty() and sys.stdout.isatty() and not too_old(result["ghidra"]):
             offer(name, result["ghidra"], good)
         else:

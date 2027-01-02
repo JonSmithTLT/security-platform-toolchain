@@ -11,6 +11,7 @@ on:
       - .github/ci/requirements.txt
       - .dockerignore
       - commands/answer.py
+      - commands/command_help.py
       - commands/compile_db.py
       - commands/cores.py
       - commands/fuzz_package.py

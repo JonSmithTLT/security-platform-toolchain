@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import functools
 import json
 import os
 import platform
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import command_help  # noqa: E402
 import job_answers  # noqa: E402
 import job_folder  # noqa: E402
 import native_screen  # noqa: E402
@@ -33,6 +35,31 @@ SUBCOMMANDS = frozenset({"analyze-source", "collect-coverage", "package-fixture"
 # Build mode ends with this code when it stops before the command (EX_CONFIG in sysexits.h). Build tools,
 # shells and container engines use other codes.
 BUILD_STOPPED = 78
+
+
+IN_IMAGE = functools.partial(command_help.in_image, "native-rocky8")
+IN_PLACE = '-v "$PWD:$PWD" -w "$PWD"'
+GUIDE, FOUND = "docs/tasks/native-ci.md", "job-report.json in the output folder has the result for a program, and raw/ what each tool said."
+# What the help of each command has beside its options. tests/commands.toml has the files of these calls.
+USE = {
+    "preset": {"guide": "docs/images/native-rocky8.md", "image": True,
+               "calls": [(IN_IMAGE("build -- ./build.sh", IN_PLACE, makes=""), "Run your own build command in your folder, with GCC 8.5, GCC 16, Clang, CMake and Ninja"),
+                         (IN_IMAGE("debug --expect-tests 1", command_help.IN_OUT), "Build a copy of the project with its CMake preset debug, run its tests, and write a report"),
+                         (IN_IMAGE("analyze-source", command_help.IN_OUT), "Only look for errors in the source. So do collect-coverage and package-fixture what they say, and each has its own --help")],
+               "parts": {"What is built": ["preset", "--build-preset", "--test-preset", "--expect-tests", "--revision"], "What is looked at too": ["--with-coverage", "--with-analysis"],
+                         "How fast, and with which settings": ["--cores", "--analysis-timeout", "--settings"]},
+               "epilog": "On the machine itself, `spt run build` starts this image, finds out how the project is built, and keeps a record of each run.",
+               "then": FOUND},
+    "analyze-source": {"guide": GUIDE, "calls": [(IN_IMAGE("analyze-source", command_help.IN_OUT), "Look for errors in the source with cppcheck and clang-tidy. It reads compile_commands.json in the folder"),
+                                                (IN_IMAGE("analyze-source --allow-missing-compile-commands", command_help.IN_OUT), "Without that file: cppcheck alone")],
+                       "parts": {"What is looked for": ["--checks", "--allow-missing-compile-commands"], "How fast, and with which settings": ["--cores", "--analysis-timeout", "--settings"]}, "then": FOUND},
+    "collect-coverage": {"guide": GUIDE, "calls": [(IN_IMAGE("collect-coverage", command_help.IN_OUT), "Which lines ran, from the .gcda files that a build with --coverage and its tests left in the folder")], "then": FOUND},
+    "package-fixture": {"guide": GUIDE, "calls": [(IN_IMAGE("package-fixture --template unit-derived --smoke", command_help.IN_OUT), "Build the harness of this template, run it once and pack it"),
+                                                 (IN_IMAGE("package-fixture --template libfuzzer-c --from-workspace --name parse", command_help.IN_OUT), "With your own harness.c")],
+                        "parts": {"What is packed": ["--template", "--name", "--from-workspace"], "Try it": ["--smoke"]}, "then": FOUND},
+}
+DOES = {"analyze-source": "Look for errors in the source of a project, without building it.", "collect-coverage": "Write down which lines of a project its tests ran.",
+        "package-fixture": "Build a small test or fuzz program from a template, and pack it with its libraries."}
 
 
 def _read(parser, tokens, mode, settings):
@@ -138,8 +165,9 @@ def parse_args(argv):
         sub = tokens[0]
         parser = job_answers.Parser(
             prog=f"native_ci.py {sub}",
-            description=f"Run Rocky 8 Native {sub} workflow.",
+            description=DOES[sub],
             allow_abbrev=False,
+            **{**USE[sub], "image": True},
         )
         settings = None
         if sub == "analyze-source":
@@ -151,7 +179,7 @@ def parse_args(argv):
             parser.add_argument(
                 "--checks",
                 default=native_tools.DEFAULT_CLANG_TIDY_CHECKS,
-                help="clang-tidy checks expression",
+                help="which checks clang-tidy does, in its own form",
             )
             settings = add_settings(parser, "check")
         elif sub == "collect-coverage":
@@ -159,32 +187,31 @@ def parse_args(argv):
                 "--coverage-root",
                 type=Path,
                 default=None,
-                help="optional subdirectory inside /workspace containing .gcda files",
+                help="the folder in /workspace with the .gcda files (default: all of it)",
             )
         elif sub == "package-fixture":
-            parser.add_argument("--template", required=True, help="harness template name (e.g. unit-derived)")
-            parser.add_argument("--name", default="spt_harness", help="output fixture binary name")
-            parser.add_argument("--from-workspace", action="store_true", help="replace harness.c from /workspace/harness.c")
-            parser.add_argument("--smoke", action="store_true", help="execute built fixture once and require exit 0")
+            parser.add_argument("--template", required=True, help="unit-derived, unit-sanitized, libfuzzer-c or afl-c")
+            parser.add_argument("--name", default="spt_harness", help="the name of the new program")
+            parser.add_argument("--from-workspace", action="store_true", help="take /workspace/harness.c in place of the one of the template")
+            parser.add_argument("--smoke", action="store_true", help="run it once, and fail if its exit code is not 0")
         args = _read(parser, tokens[1:], sub, settings)
     else:
         parser = job_answers.Parser(
-            description="Build and test a clean, read-only /workspace with Ninja on Rocky 8.",
-            epilog="Mount a writable /artifacts for the results. Example: debug --expect-tests 2. "
-                   "To run your own build script in a mounted project instead: build -- ./build.sh",
+            description="Build a C or C++ project on Rocky Linux 8. With `build -- COMMAND`, your command runs in your own folder. With the name of a CMake preset, a copy of /workspace is built and tested, and /artifacts gets a report.",
             allow_abbrev=False,
+            **USE["preset"],
         )
-        parser.add_argument("preset", help="configure preset (also the default build and test preset)")
-        parser.add_argument("--build-preset", help="build preset for the same tree")
-        parser.add_argument("--test-preset", help="CTest preset for the same tree")
-        parser.add_argument("--expect-tests", type=int, help="required number executed, excluding skips")
-        parser.add_argument("--revision", help="source revision declared by the caller")
-        parser.add_argument("--with-coverage", action="store_true", help="collect gcov/lcov coverage after CTest")
-        parser.add_argument("--with-analysis", action="store_true", help="run cppcheck and clang-tidy after build")
+        parser.add_argument("preset", help="the CMake preset to configure, and to build and test with")
+        parser.add_argument("--build-preset", help="another preset for the build (default: the same)")
+        parser.add_argument("--test-preset", help="another preset for the tests (default: the same)")
+        parser.add_argument("--expect-tests", type=int, help="fail if another number of tests ran (default: any number)")
+        parser.add_argument("--revision", help="the commit, to name it in the report")
+        parser.add_argument("--with-coverage", action="store_true", help="say which lines the tests ran")
+        parser.add_argument("--with-analysis", action="store_true", help="look for errors in the source with cppcheck and clang-tidy")
         settings = add_settings(parser, "build and check")
         # Every usage error also shows build mode: a command without "build --" in front looks like a preset.
         parser.usage = (parser.format_usage().removeprefix("usage: ").rstrip()
-                        + "\n       native_ci.py build -- COMMAND ...  (run a command in your mounted project)")
+                        + "\n       docker run [DOCKER'S OPTIONS] IMAGE build -- COMMAND ...  (run a command in your mounted project)")
         if tokens[:1] == ["build"] and len(tokens) > 1 and not tokens[1].startswith("-"):
             parser.error("to run a command, put -- after build, for example: build -- ./build.sh")
         args = _read(parser, tokens, "preset", settings)

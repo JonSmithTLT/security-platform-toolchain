@@ -13,6 +13,7 @@
 
 set -euo pipefail
 source /usr/local/lib/spt/logging.sh
+[[ " $* " != *" --help "* && " $* " != *" -h "* ]] || exec python3 -I /usr/local/lib/spt/scan_help.py import-grype-db
 spt_screen "$@"
 spt_stoppable "$@"
 
@@ -25,6 +26,7 @@ fail() {
     exit 1
 }
 
+(( $# < 2 )) && [[ "${BUNDLE}" != -* ]] || fail "$(python3 -I /usr/local/lib/spt/scan_help.py import-grype-db --unknown "$(printf '%s' "${*: -1}" | tr -c 'A-Za-z0-9_.=-' '?' | cut -c 1-40)")"
 [[ -n "${GRYPE_DB_CACHE_DIR:-}" ]] || fail "set GRYPE_DB_CACHE_DIR to the folder to import into"
 [[ -d "${GRYPE_DB_CACHE_DIR}" && -w "${GRYPE_DB_CACHE_DIR}" ]] \
     || fail "${GRYPE_DB_CACHE_DIR} is not a folder that this user can write (run as its owner with --user)"

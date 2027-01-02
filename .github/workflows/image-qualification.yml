@@ -25,6 +25,7 @@ on:
       - schemas/**
       - scripts/check_smoke_job.py
       - commands/answer.py
+      - commands/command_help.py
       - commands/job_answers.py
       - commands/index_owner.py
       - commands/mcp_http.py

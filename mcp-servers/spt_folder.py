@@ -67,7 +67,9 @@ def record(folder):
         (folder / MARK).write_text(json.dumps({"layout": LAYOUT}) + "\n", encoding="utf-8")
     if recorded() != folder:
         NOTE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        NOTE.write_text(f"{folder}\n", encoding="utf-8")
+        new = NOTE.with_name(f"{NOTE.name}.new")
+        new.write_text(f"{folder}\n", encoding="utf-8")
+        new.replace(NOTE)   # In one step, for a setup that is killed.
 
 
 def part(folder, name):

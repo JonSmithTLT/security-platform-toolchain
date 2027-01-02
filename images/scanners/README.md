@@ -32,7 +32,8 @@ lines in a terminal too.
 Give each command its own artifacts folder, because each writes a
 `job-report.json`. It has the [form of every SPT answer](../../docs/tasks/answers.md), and
 standard output has the same as one line, if it is no terminal. What a scan could not check is in `gaps`.
-Without a command the image lists its commands and exits 20.
+Without a command the image lists its commands and exits 20. Each has a `--help`, which
+[`scan_help.py`](scan_help.py) writes.
 
 | Exit | Meaning |
 |---|---|
@@ -75,10 +76,13 @@ jq -r '"\(.path): \(.why)"' $spt/results/secrets/results/secrets/not-scanned.jso
 
 `NOT_OPENED` goes by the ending of a file. For `run-sbom` and `run-image-scanner` it is `.tar` and what is compressed after it, such as
 `.tar.gz` and `.tgz`, `.zip`, `.7z`, `.cpio`, `.whl`, `.egg`, `.pyz`, `.pex`, `.gem`, `.crate`,
-`.nupkg`, `.conda`, `.apk`, `.aar`, `.vsix` and `.xpi`. `run-secrets` opens
+`.nupkg`, `.conda`, `.apk`, `.aar`, `.vsix`, `.xpi`, and disk images and installers such as `.iso`, `.img`, `.dmg`, `.cab` and `.msi`. `run-secrets` opens
 `.zip`, `.7z`, `.tar` and most kinds of `.tar.*`. It names the rest of these, and `.jar`, `.war` and `.ear`,
 but not `.gem`, which its policy skips. `run-osv-scanner` reads lockfiles only and names no archives.
-Other kinds, such as `.iso`, are not named, and damage in a file that a scan does not open is not noticed.
+An ending that is on neither list is not named, and damage in a file that a scan does not open is not noticed.
+
+A file in an archive has a `!` in its path, such as `tools.zip!lib/parser.jar`. `run-sbom` and `run-image-scanner` name what they
+pass over in a `.zip` or `.jar` of a folder. In a container image they name only files that lie in no archive.
 
 A check that could read nothing at all exits 20.
 

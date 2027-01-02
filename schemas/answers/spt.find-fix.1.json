@@ -474,6 +474,10 @@
           }
         }
       }
+    },
+    "repository": {
+      "type": ["string", "null"],
+      "description": "The origin of the checkout, without a password. null: it has none that another machine can use. Since 2.2"
     }
   }
 }

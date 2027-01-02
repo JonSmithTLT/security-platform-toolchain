@@ -684,7 +684,7 @@ def checksums(pack):
 def bytes_of(value):
     found = re.fullmatch(r"([1-9]\d*)([MG]?)", value)
     if not found:
-        raise argparse.ArgumentTypeError("give bytes, or a number with M or G, such as 1900M")
+        raise argparse.ArgumentTypeError(f"{value!r} is no size. Give bytes, or a number with M or G, such as 1900M")
     return int(found[1]) * {"": 1, "M": 1 << 20, "G": 1 << 30}[found[2]]
 
 
@@ -815,14 +815,21 @@ def fill(args, version, commit, work):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    sys.path.insert(0, str(ROOT / "commands"))
+    import command_help
+
+    parser = command_help.Parser(
+        prog=command_help.typed(), description=__doc__.split("\n\n")[0], allow_abbrev=False, guide="docs/tasks/testing-pack.md",
+        then="Carry the folder over. There, bash spt-pack.sh init sets it up.", epilog="It needs Docker, internet and a checkout without changes.",
+        calls=[("make testing-pack", "Pack this version of SPT, with all images"), (f"{command_help.typed()} --output ~/pack --data", "The same into a folder of your own, without vulnerability data")],
+        parts={"The pack": ["--output", "--version", "--split"], "What goes in beside SPT": ["--data", "--data-dir", "--extra-rpm"]})
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts/testing-pack", help="folder for the pack")
-    parser.add_argument("--version", help="default: testing-DATE-COMMIT. A release is a number, such as 1.0.0-rc.1")
-    parser.add_argument("--split", type=bytes_of, default="1900M", metavar="SIZE", help="largest file (default 1900M)")
-    parser.add_argument("--data-dir", type=Path, default=ROOT / "data-bundles/sources")
+    parser.add_argument("--version", help="its name. A release is a number, such as 1.0.0-rc.1 (default: testing-DATE-COMMIT)")
+    parser.add_argument("--split", type=bytes_of, default="1900M", metavar="SIZE", help="largest file (default: 1900M)")
+    parser.add_argument("--data-dir", type=Path, default=ROOT / "data-bundles/sources", help="folder with the fetched data")
     parser.add_argument("--data", nargs="*", default=["grype-db", "osv"], metavar="NAME",
-                        help="folders of --data-dir to pack as the vulnerability data. Without a name: none")
-    parser.add_argument("--extra-rpm", nargs="+", default=[], metavar="NAME", help="more Rocky packages for project images")
+                        help="folders of --data-dir to pack as the vulnerability data. Without a name: none (default: grype-db osv)")
+    parser.add_argument("--extra-rpm", nargs="+", default=[], metavar="NAME", help="more Rocky packages for project images (default: none)")
     args = parser.parse_args()
     args.data = [name.rstrip("/") for name in args.data]
     try:

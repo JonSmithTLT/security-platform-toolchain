@@ -19,6 +19,7 @@ These answer in this form now:
 | `spt status --json` and the other [install commands](component-setup.md#scripted-use), and `file_job_pack.py` | What is installed, what a delivery offers, and the plan before a change |
 | [`check_runtime_mounts.py`](linux-container-access.md), and the checks of a [frontend](frontend-build.md) and a [browser](frontend-browser-smoke.md) | Whether they passed |
 | `spt-frontend-version` in the two frontend images, and [`spt browser-tests --json`](frontend-images.md) | The versions and packages of an image, and whether the browser tests passed |
+| [`spt run ... --json`](runs.md#read-it-in-a-program) | One run with its record and result, the list of runs, or what was different between two. Experimental: the form can still change |
 | [`spt find-fix --json`](find-fix.md) | Which commit fixed a crash, and which releases have it |
 | [`spt replace-ghidra --json`](ghidra-replace.md#read-the-result) | The new image, and which of its parts work |
 | [`spt reachability --json`](reachability.md) | Whether a real program has the same crash as the fuzzing run |
@@ -139,12 +140,17 @@ the seven keys. The tests check the real answers against them.
 | `spt.secret-scan/1`, `spt.lockfile-scan/1`, `spt.vulnerability-scan/1`, `spt.package-list/1` | `run-secrets`, `run-osv-scanner`, `run-image-scanner` and `run-sbom` |
 | `spt.text-check/1`, `spt.collected-text/1` | `run-text`: its `job-report.json`, and its `text.json` with every text and its place |
 | `spt.repository-checks/1` | `run-all`: the one answer for all checks of a repository. Each check keeps its own |
+| `spt.run-result/1`, `spt.runs/1`, `spt.run-comparison/1` | A job of `spt run` and `show`, `list` and `which`, `compare`. `record` in them has the form [`spt.run/1`](../../schemas/answers/spt.run.1.json) |
+| `spt.run-tickets/1` | `spt run ticket` |
+| `spt.start/1` | `spt --json`: the jobs that are ready here, and the line that starts each |
 | `spt.file-job/1`, `spt.file-jobs/1` | The file jobs, and their `list` and `check` |
 | `spt.job/1` | `emit-job-report` for any other tool, and the `job-report.json` of `analyze` |
 | `spt.job-progress/1` | `heartbeat.json` and `--heartbeat-file` of the jobs of `qa-native` and `qa-protocol` |
 | `spt.installed-tools/1` | `doctor` of `qa-native` and `qa-protocol` |
 | `spt.server-health/2` | `/v1/health`, `server_status` |
 | `spt.servers/1` | `spt servers --json` |
+| `spt.settings/1`, `spt.images/1`, `spt.project-image/1` | `spt settings --json`, `spt images --json`, `spt project-image --json` |
+| `spt.allowed-agents/1` | `spt allow-agents --json` |
 | `spt.installed-tasks/1` | `spt status --json`, and `init`, `update` and `rollback` with `--apply` |
 | `spt.task-choices/1` | `spt tasks --json`, and `init` and `update` without `--select` |
 | `spt.task-plan/1` | `spt init`, `update` and `rollback` before `--apply` |
@@ -153,6 +159,8 @@ the seven keys. The tests check the real answers against them.
 | `spt.snapshot/1` | `common/spt_export.py`, for the [draft export](../contributing/evidence-export.md) |
 | `spt.find-fix/1` | `spt find-fix --json`, and its `result.json` |
 | `spt.ghidra-replacement/1` | `spt replace-ghidra --json` |
+| `spt.browser-tests/1` | `spt browser-tests --json` |
+| `spt.frontend-version/1`, `spt.frontend-packages/1` | `spt-frontend-version` in the two frontend images, without an option and with `--packages` |
 | `spt.reachability/2` | `spt reachability --json` |
 | `spt.finding/1` | `finding_report.py answer`, and `get` and `put` of the finding store. `build` prints only the record itself, which the other commands read |
 | `spt.finding-store/1` | `finding_store.py init` |

@@ -95,7 +95,7 @@ def test_a_mismatch_is_a_warning(image, tmp_path):
     replace.install(package(tmp_path / "mine.zip", content), opt=image)
     extension, java, server, decompiler = record()["warnings"]
     assert replace.decompiler_problem(tmp_path) == "it is not in the package"
-    assert "made for Ghidra 12.2, not 12.1.4" in extension and "Java 21 or older" in java
+    assert "made for Ghidra 12.2. Whether it works with 12.1.4 was tried" in extension and "Java 21 or older" in java
     assert "ca.crt" in server and "GLIBC_2.34" in decompiler
 
 
@@ -361,7 +361,7 @@ def test_a_second_run_never_reuses_the_name_that_keeps_the_first_image(lab):
     (lab.home / "images").write_text(json.dumps(images))
     code, _ = lab.run("--without-plugins")
     assert code == 0
-    assert f"It is still there as {'a' * 12}" in lab.said
+    assert "It is still on this machine" in lab.said and f"docker image rm {'a' * 12}" in lab.said
 
 
 LOGIN = json.dumps({"id": "team", "host": "ghidra.example", "port": 13100, "username": "reader"})

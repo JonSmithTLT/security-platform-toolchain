@@ -23,7 +23,7 @@ import time
 import zlib
 from pathlib import Path
 
-from commands import search_index
+from commands import command_help, search_index
 from commands.ghidra_reader import export_check, export_source, trust
 from commands.ghidra_reader.export_source import APPLICATION, CHECKSUM, SourceError
 from commands.ghidra_reader.global_access import LIBRARY
@@ -1247,27 +1247,40 @@ def history(db, name):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Keep a full Ghidra export in one SQLite file (experimental).", allow_abbrev=False)
+    me, guide = "python3.12 -m commands.ghidra_sqlite", "docs/tasks/ghidra-sqlite.md"
+    parser = command_help.Parser(
+        prog=me, description="Keeps a full Ghidra export in one SQLite file, with what each new export changed (experimental).", allow_abbrev=False, guide=guide,
+        then="Any program that reads SQLite can use the file. The guide has its tables.",
+        calls=[(f"{me} save exports/reader reader.sqlite", "Write an export to a file, or bring the file up to date"),
+               (f"{me} show reader.sqlite main", "The C of a function"), (f"{me} changes reader.sqlite", "What the exports changed")],
+        parts={"Write": ["save", "json"], "Look": ["search", "show", "changes"]})
     commands = parser.add_subparsers(dest="command", required=True)
+    about = {"save": ("save exports/reader reader.sqlite --label 'first look'", "Keep an export, with a name for what was done", "Look: show FILE main"),
+             "json": ("json reader.sqlite reader-json", "Make the JSON files again, in a new folder", "Use the folder like any export."),
+             "search": ("search reader.sqlite sensor", "Find all that has this word", "Open one: show FILE NAME"),
+             "show": ("show reader.sqlite main", "The C of the function main", "See its older versions: changes FILE NAME"),
+             "changes": ("changes reader.sqlite", "What each export changed", "For one record, give its name too: changes FILE NAME")}
     command = commands.add_parser("save", help="write an export to a file, or update the file with a newer export", allow_abbrev=False)
     command.add_argument("export", type=Path, help="folder that export-verbose wrote")
-    command.add_argument("file", type=Path)
-    command.add_argument("--label", help="a name for what was done in Ghidra since the last export, such as 'agent pass 1'")
+    command.add_argument("file", type=Path, help="the SQLite file")
+    command.add_argument("--label", help="a name for what was done in Ghidra since the last export, such as 'agent pass 1' (default: none)")
     command.add_argument("--moved", action="store_true", help="the program has another path in its Ghidra project than at the last export")
     command.add_argument("--progress", action="store_true", help=argparse.SUPPRESS)     # For the exporter: JSON lines, and room for a new file.
     command = commands.add_parser("json", help="write the JSON export back into a new folder", allow_abbrev=False)
-    command.add_argument("file", type=Path)
-    command.add_argument("folder", type=Path)
+    command.add_argument("file", type=Path, help="the SQLite file")
+    command.add_argument("folder", type=Path, help="the new folder")
     command = commands.add_parser("search", help="find functions, types, strings and globals by words", allow_abbrev=False)
-    command.add_argument("file", type=Path)
+    command.add_argument("file", type=Path, help="the SQLite file")
     command.add_argument("words", help="words, or a query of SQLite's FTS5")
-    command.add_argument("--limit", type=int, default=20)
+    command.add_argument("--limit", type=int, default=20, help="the most results")
     command = commands.add_parser("show", help="print the decompiled C of a function, or another record as JSON", allow_abbrev=False)
-    command.add_argument("file", type=Path)
+    command.add_argument("file", type=Path, help="the SQLite file")
     command.add_argument("name", help="a name or an address")
     command = commands.add_parser("changes", help="list what the exports changed, or the old values of one record", allow_abbrev=False)
-    command.add_argument("file", type=Path)
+    command.add_argument("file", type=Path, help="the SQLite file")
     command.add_argument("name", nargs="?", help="a name or an address, for its old values as JSON")
+    for name, (call, what, then) in about.items():
+        commands.choices[name].about(calls=[(f"{me} {call}", what)], guide=guide, then=then)
     args = parser.parse_args(argv)
     try:
         if args.command == "save":
@@ -1338,6 +1351,8 @@ def _answer(db, args):
             require(rows, f"Nothing with the name or address {args.name} has changed.")
             print(json.dumps(rows, indent=2))
             return 0
+        if not db.execute("SELECT 1 FROM changes LIMIT 1").fetchone():
+            print("Nothing has changed since the first export. The next save into this file says what is new.", file=sys.stderr)
         for created, label, key, what, before, after, old, new, person in db.execute("SELECT created, label, key, what, old_name, new_name, "
                                                                                     "old_source, new_source, replaces_a_person FROM changes ORDER BY run, key"):
             names = " -> ".join(dict.fromkeys(name for name in (before, after) if name))

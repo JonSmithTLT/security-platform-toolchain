@@ -114,9 +114,6 @@ before it is built. The order after 2.5 can change.
 
 ## Commands that need a fix
 
-- **The setup of the servers trusts Docker's word on rootless mode.** It should try
-  whether the container can read a private file, and say so when it can't. See
-  [the known limitation](KNOWN_LIMITATIONS.md#always-running-servers).
 - **`make container-structure-test`** fails on the frontend build image, which
   runs as root. It does not check files or their permissions.
 

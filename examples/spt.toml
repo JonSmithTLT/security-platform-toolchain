@@ -18,7 +18,7 @@
 # all, half or a number
 # cores = "half"
 
-# Optional maximum executions cap
+# End the campaign after this many runs (default: no such end)
 # max-runs = 1000000   # an example: it has no fixed default
 
 # How long the target may take for one input, such as 0.2 (default 0: the engine's own limit, with

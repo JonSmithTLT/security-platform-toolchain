@@ -26,6 +26,7 @@
       "guide": "docs/tasks/file-runner.md",
       "files": [
         "commands/answer.py",
+        "commands/command_help.py",
         "commands/job_answers.py",
         "common/emit-job-report.py",
         "common/emit-artifact-manifest.py",

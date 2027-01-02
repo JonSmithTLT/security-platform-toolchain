@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from commands import answer, source_answer, source_git, source_search
+from commands import answer, command_help, source_answer, source_git, source_search
 from containers import source_sample as sample
 from tests import answers
 
@@ -35,7 +35,10 @@ def error(reply, code):
 
 
 def told(reply, code):
-    """The same error as the command line gives it."""
+    """The same error as the command line gives it. A mistake in the options themselves comes with a call that works."""
+    if "This works:" in str(reply["error"]):
+        assert (reply["status"], reply["error"]["code"], reply["data"]) == ("error", code, None)
+        return
     assert reply == source_answer.searched(source_search._error(code), {})
 
 
@@ -317,7 +320,7 @@ def test_transferred_cli_matches_python_and_rejects_invalid_selection(meter, tmp
     root, first, _ = meter
     folder = tmp_path / "delivery"
     (folder / "commands").mkdir(parents=True)
-    for module in (source_search, source_git, source_answer, answer):
+    for module in (source_search, source_git, source_answer, answer, command_help):
         shutil.copyfile(module.__file__, folder / "commands" / Path(module.__file__).name)
 
     def call(*args, expected=0):
@@ -326,7 +329,7 @@ def test_transferred_cli_matches_python_and_rejects_invalid_selection(meter, tmp
              "--repository", "spt-meter", "--commit", first, *args],
             cwd=folder, check=False, env=dict(PATH=os.defpath), capture_output=True, timeout=25,
         )
-        assert result.returncode == expected and not result.stderr
+        assert result.returncode == expected and bool(result.stderr) == (b"This works:" in result.stdout)
         return answers.check(json.loads(result.stdout))
 
     def same(reply, **asked):

@@ -20,6 +20,9 @@ start when a Ghidra Server variable is set in its environment.
 
 ## Export a local binary
 
+**The short way:** [`spt run export PROGRAM`](runs.md) in the project's folder does this section for you. The commands here
+are for an export with choices of your own.
+
 Use the image and launch flags from the [reader guide](ghidra-reader.md).
 Mount the binary read-only and give the export a writable directory. Take the one that the
 [search server](program-search.md#add-a-program) reads: `exports` in [SPT's folder](../images/README.md#where-your-files-go). Then agents can search the program as soon as the export is complete, and you copy nothing. An export can
@@ -148,6 +151,7 @@ Several exports can share that one, so after a kill, delete the `spt-verbose-…
 | `--cores` | `half` | [CPU cores](#cpu-cores) to use: a number, `half` or `all`. |
 | `--max-file-mib` | 0 | Refuse a larger program. 0 means no limit. |
 | `--backend-log` | none | With `--repository`: a new private file for Ghidra's raw output during the copy. It can name the server and the account. A resume that needs no copy makes no file. |
+| `--output` | `/artifacts/PROGRAM` | The folder of the export. |
 | `--resume` | off | Continue the export in `--output`. |
 | `--export-now` | off | With `--resume`: [export a stopped analysis as it is](#stop-an-analysis-and-go-on). |
 | `--fill-gaps` | off | [Export only the missing items](#fill-the-gaps-of-an-export) of a finished export again. |

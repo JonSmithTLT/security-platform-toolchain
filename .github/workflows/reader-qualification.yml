@@ -25,6 +25,7 @@ on:
       - commands/ghidra_sqlite.sql
       - commands/listing_client.py
       - commands/answer.py
+      - commands/command_help.py
       - commands/mcp_http.py
       - commands/replay_command.py
       - commands/search_index.py
@@ -96,6 +97,30 @@ on:
       - tests/test_reader_profile.py
       - tests/test_reader_replace.py
       - tests/test_reader_verbose_export.py
+      - scripts/browser_tests.py
+      - scripts/project_image.py
+      - scripts/run.py
+      - scripts/allow_agents.py
+      - scripts/run_guard.py
+      - scripts/run_jobs.py
+      - scripts/run_compiler.py
+      - scripts/run_record.py
+      - scripts/run_repairs.py
+      - scripts/run_ticket.py
+      - scripts/spt_version.py
+      - scripts/testing_pack.py
+      - mcp-servers/spt_folder.py
+      - commands/fuzz_package.py
+      - commands/source_git.py
+      - commands/source_http.py
+      - commands/source_version.py
+      - tests/containers/qualify_agents.py
+      - tests/containers/stand_in_model.py
+      - tests/containers/qualify_runs.py
+      - tests/containers/qualify_help.py
+      - tests/commands.toml
+      - tests/help/seen.py
+      - tests/containers/terminal.py
 
 permissions: {}
 
@@ -155,6 +180,18 @@ jobs:
         env:
           DOCKER_CONTEXT: spt-reader-receiver
         run: '"$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_answers.py --ghidra-reader "$(cat "$RUNNER_TEMP/spt-reader/loaded-id")"'
+      - name: Export with spt run, also after a stop, and compare its answers with known right ones
+        if: matrix.part == 'tools'
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: |
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py export twice-export
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_agents.py export
+      - name: Run the examples in the help of this image as they are written
+        if: matrix.part == 'tools'
+        env:
+          DOCKER_CONTEXT: spt-reader-receiver
+        run: '"$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_help.py reader'
       - name: Find every field of a large global and the functions that use it
         if: matrix.part == 'exports'
         env:

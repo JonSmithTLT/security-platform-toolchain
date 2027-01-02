@@ -2,8 +2,10 @@
 tests/containers/qualify_project_image.py makes real images."""
 
 import io
+import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 
@@ -13,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT)]
 
 from scripts import project_image, spt_version  # noqa: E402
+from tests import answers  # noqa: E402
 
 Problem = project_image.Problem
 NATIVE = "registry.internal/security-platform/spt-native-rocky8:latest"
@@ -176,6 +179,13 @@ def test_the_build_gets_everything_and_links_stay_links(folder):
     ("Error: Failed to download metadata for repo 'x': Curl error (60): SSL peer for https://m.example/repodata/repomd.xml [", "--ca"),
     ("Error: Failed to download metadata for repo 'x': Status code: 404 for https://m.example/repodata/repomd.xml (IP: 1)", "arranged in another way"),
     ("Error: Failed to download metadata for repo 'x': Status code: 401 for https://m.example/repodata/repomd.xml (IP: 1)", "wants a login"),
+    ("Error: Failed to download metadata for repo 'x': Cannot download repomd.xml: Curl error (35): SSL connect error for https://m.example/repodata/repomd.xml "
+     "[error:04067084:rsa routines:rsa_ossl_public_decrypt:data too large for modulus]", "is not trusted.*--ca"),
+    ("Error: Failed to download metadata for repo 'x': Curl error (35): SSL connect error for https://m.example/repodata/repomd.xml [OpenSSL SSL_connect: "
+     "SSL_ERROR_SYSCALL in connection to m.example:443 ]", r"dnf says: Curl error \(35\).*SSL_ERROR_SYSCALL"),
+    ("Error: Failed to download metadata for repo 'x': Cannot download repomd.xml: Status code: 503 for https://m.example/repodata/repomd.xml (IP: 1)",
+     "could not read the repository x at https://m.example/repodata/repomd.xml.*Status code: 503"),
+    ("Error: Failed to download metadata for repo 'x'", "dnf says: no reason"),
     ("Package acme-1.rpm is not signed\nError: GPG check FAILED", "acme-1.rpm.*--allow-unsigned"),
     ("Public key for acme-1.rpm is not installed\nError: GPG check FAILED", "gpgkey="),
 ])
@@ -194,3 +204,15 @@ def test_a_failed_build_says_what_to_do(output, words):
 def test_loose_files_are_offered_by_folder_and_never_a_whole_system_folder(path, place, folder):
     assert project_image.place_of(path, {"/usr/lib64/python3.6", "/etc/ld.so.conf.d"}) == place
     project_image.split(f"our:1:{place}", folder)
+
+
+def test_a_program_gets_an_answer_also_when_no_image_is_made(folder, tmp_path):
+    """tests/containers/qualify_project_image.py makes one, and reads that answer."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/docker").write_text("#!/bin/sh\nexit 1\n")
+    (tmp_path / "bin/docker").chmod(0o755)
+    done = subprocess.run([sys.executable, "-I", "-B", Path(__file__).resolve().parents[1] / "scripts/spt", "project-image", "--json"], cwd=folder,
+                          env={"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "HOME": str(tmp_path)}, capture_output=True, text=True, timeout=60)
+    said = answers.check(json.loads(done.stdout))
+    assert done.returncode == 1 and (said["data_schema"], said["error"]["code"]) == ("spt.project-image/1", "NOT_POSSIBLE")
+    assert "Docker does not answer" in said["error"]["message"] and said["error"]["message"] in done.stderr

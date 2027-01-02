@@ -10,6 +10,7 @@ end of the time budget.
 from __future__ import annotations
 
 import argparse
+import functools
 import importlib.metadata
 import importlib.util
 import json
@@ -35,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import command_help  # noqa: E402
 import job_answers  # noqa: E402
 import job_folder  # noqa: E402
 import qa_protocol_findings  # noqa: E402
@@ -1307,26 +1309,62 @@ def _session_child_command(
 # --------------------------------------------------------------------------------------------------
 
 
+IN_IMAGE = functools.partial(command_help.in_image, "qa-protocol")
+SAMPLE = "/opt/spt/examples/qa/protocol"
+# What the help of each command has beside its options. tests/commands.toml has the files of these calls.
+USE: dict[str, dict[str, Any]] = {
+    "": {"guide": "docs/images/qa-protocol.md", "image": True,
+         "calls": [(IN_IMAGE(f"run --campaign {SAMPLE}/campaign_template.py --target-script {SAMPLE}/stateful_target.py --timeout 20", command_help.IN_OUT),
+                    "Try it: fuzz a sample server with a planted bug, both from the image")],
+         "epilog": "To fuzz a server of your own in its own container, start commands/qa_protocol_target.py on the machine itself, from SPT's folder. It starts this image, the server, and a new server after each crash.",
+         "then": "python3.12 commands/qa_protocol_target.py run --help"},
+    "doctor": {"guide": "docs/images/qa-protocol.md", "calls": [(IN_IMAGE("doctor", makes=""), "Which tools are in the image, and whether each answers")],
+               "then": "run has a sample campaign and a sample server to try."},
+    "run": {"guide": "docs/tasks/qa-rocky8.md",
+            "description": "Send a server odd messages, field by field, and keep each one that it answers wrongly or dies of.",
+            "calls": [(IN_IMAGE(f"run --campaign {SAMPLE}/campaign_template.py --target-script {SAMPLE}/stateful_target.py --timeout 20", command_help.IN_OUT),
+                       "The sample campaign and server of the image"),
+                      (IN_IMAGE("run --campaign campaign.py --target-script server.py --timeout 20", command_help.IN_OUT), "Your own campaign, and a server that is a Python script"),
+                      (IN_IMAGE("run --builtin-benign --max-cases 20", command_help.IN_OUT), "A small server of SPT's own, to see that the image works. One finding is right")],
+            "parts": {"The messages, and the server": ["--campaign", "--target-script", "--builtin-benign", "--mode", "--protocol"],
+                      "Where the server is": ["--host", "--port", "--transport", "--tls-server-name", "--allow-non-loopback"],
+                      "How long, and in which order": ["--timeout", "--max-cases", "--boundary-first"], "To go on later": ["--state-dir", "--resume"],
+                      "What is kept": ["--record", "--record-max-bytes", "--record-artifact-max-bytes", "--db-pass-cases", "--log-max-bytes", "--pcap", "--require-pcap"],
+                      "Folders and files": ["--workspace", "--artifacts-dir", "--heartbeat-file", "--heartbeat-interval", "--settings"]},
+            "meant": {"--time": "--timeout", "--duration": "--timeout", "--script": "--campaign", "--target": "--target-script", "--output": "--artifacts-dir", "--state": "--state-dir"},
+            "then": "results/protocol-fuzzing/reports in the output folder has the summary. The exit code does not say whether something was found."},
+    "replay": {"guide": "docs/tasks/qa-rocky8.md", "description": "Send the messages of each finding again. Only commands/qa_protocol_target.py replay starts this, because each try needs a new server.",
+               "calls": [("python3.12 commands/qa_protocol_target.py replay -- docker run our-server:latest", "On the machine itself, not in the image")],
+               "parts": {"Which findings, and how": ["--finding", "--attempts", "--settle-seconds", "--pace"], "How long": ["--timeout", "--heartbeat-interval"]},
+               "then": "python3.12 commands/qa_protocol_target.py replay --help"},
+    "records": {"guide": "docs/tasks/qa-rocky8.md",
+                "calls": [(IN_IMAGE("records --file /job/results/protocol-fuzzing/raw/segments/cases.spr", '-v "$PWD/results:/job:ro"', makes=""), "Every message of this file, one JSON object each")],
+                "parts": {"Which messages": ["--file", "--case"], "What of them": ["--hex"]},
+                "then": "python3.12 commands/qa_protocol_target.py replay sends those of a finding again."},
+}
+
+
 def parser_and_settings() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]:
     """The parser, and the settings of run and of replay, which spt.toml can have too."""
     parser = job_answers.Parser(
         prog="qa_protocol.py",
-        description="SPT Rocky Linux 8 protocol QA runtime (Boofuzz + Scapy).",
+        description="Fuzz a server over the network with Boofuzz, and watch what it does.",
         allow_abbrev=False,
+        **USE[""],
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    subparsers.add_parser("doctor", help="Inspect installed Boofuzz, Scapy, and system tools")
+    subparsers.add_parser("doctor", help="Say which tools are here, and whether they work", **USE["doctor"])
 
-    run = subparsers.add_parser("run", help="Run a Boofuzz protocol QA campaign")
-    run.add_argument("--protocol", default="spt-line")
-    run.add_argument("--host", default="127.0.0.1")
-    run.add_argument("--port", type=int, default=0, help="Target port (0 picks an ephemeral port)")
-    run.add_argument("--allow-non-loopback", action="store_true", help="Explicitly allow non-loopback target hosts")
-    run.add_argument("--builtin-benign", action="store_true", help="Run built-in benign TCP target + Boofuzz campaign")
+    run = subparsers.add_parser("run", help="Send a server odd messages, field by field", **USE["run"])
+    run.add_argument("--protocol", default="spt-line", help="A name for the protocol, for the reports")
+    run.add_argument("--host", default="127.0.0.1", help="Where the server is")
+    run.add_argument("--port", type=int, default=0, help="Its port (default 0: a free one, which the server script gets)")
+    run.add_argument("--allow-non-loopback", action="store_true", help="Allow a --host that is another machine")
+    run.add_argument("--builtin-benign", action="store_true", help="Fuzz a small server of SPT's own that has no bug")
     run.add_argument("--mode", choices=["fault", "clean"], default="fault",
                      help="Passed to the campaign script as ctx.mode (the built-in campaign uses it)")
-    run.add_argument("--target-script", type=Path, default=None, help="Optional Python target script to spawn")
+    run.add_argument("--target-script", type=Path, default=None, help="A Python script that is the server. It is started, and again after each crash")
     run.add_argument("--campaign", type=Path, default=None,
                      help=f"Campaign script that defines {CAMPAIGN_HOOK}(session, ctx)")
     run.add_argument("--max-cases", type=int, default=0,
@@ -1341,10 +1379,10 @@ def parser_and_settings() -> tuple[argparse.ArgumentParser, dict[str, spt_settin
     run.add_argument("--transport", choices=TRANSPORTS, default="tcp",
                      help="How the target is reached. tls: the messages go inside a TLS connection (default tcp)")
     run.add_argument("--tls-server-name", default="", metavar="NAME", help="The server name that TLS asks for (SNI; default: none)")
-    run.add_argument("--pcap", action="store_true", help="Attempt optional loopback pcap capture")
-    run.add_argument("--require-pcap", action="store_true", help="Fail if pcap capture is unavailable")
-    run.add_argument("--state-dir", type=Path, default=None, help="Writable directory for persistent campaign state")
-    run.add_argument("--resume", action="store_true", help="Resume from existing --state-dir checkpoint")
+    run.add_argument("--pcap", action="store_true", help="Try to keep the packets in a pcap file too")
+    run.add_argument("--require-pcap", action="store_true", help="Fail if that is not possible")
+    run.add_argument("--state-dir", type=Path, default=None, help="Folder that keeps the campaign, so that it can go on later (default: none, and it cannot)")
+    run.add_argument("--resume", action="store_true", help="Go on with the campaign in --state-dir")
     run.add_argument("--record", choices=["on", "off"], default="on",
                      help="Record every message that is sent and received (default on)")
     run.add_argument("--boundary-first", choices=["on", "off"], default="on",
@@ -1353,16 +1391,16 @@ def parser_and_settings() -> tuple[argparse.ArgumentParser, dict[str, spt_settin
                      help="Limit on the traffic records kept in --state-dir (default %(default)s, 8 GiB)")
     run.add_argument("--record-artifact-max-bytes", type=int, default=qa_protocol_record.DEFAULT_ARTIFACT_MAX_BYTES,
                      help="Limit on the traffic records in this job's artifacts, raw/segments (default %(default)s, 256 MiB)")
-    run.add_argument("--heartbeat-file", type=Path, default=None, help="Optional JSONL progress heartbeat file")
+    run.add_argument("--heartbeat-file", type=Path, default=None, help="Also write the progress as JSON lines into this file (default: only heartbeat.json in the output folder)")
     run.add_argument("--heartbeat-interval", type=spt_settings.exact_seconds, default=5.0, metavar="TIME",
                      help="How often the progress files are written (default 5s)")
     spt_settings.add_option(run)
-    run.add_argument("--workspace", type=Path, default=None)
-    run.add_argument("--artifacts-dir", type=Path, default=None)
+    run.add_argument("--workspace", type=Path, default=None, help="Where the files named here are, if their names do not begin with / (default: /workspace)")
+    run.add_argument("--artifacts-dir", type=Path, default=None, help="Where the results go. Older ones in it move to earlier/ (default: /artifacts)")
     # Set by qa_protocol_target.py, the host command that runs the target's container: where they meet.
     run.add_argument("--target-container", type=Path, default=None, help=argparse.SUPPRESS)
 
-    replay = subparsers.add_parser("replay", help="Replay the findings of a job (started by qa_protocol_target.py replay)",
+    replay = subparsers.add_parser("replay", help="Send the findings of a job again (qa_protocol_target.py replay starts it)", **USE["replay"],
                                    allow_abbrev=False)
     replay.add_argument("--finding", action="append", default=[], metavar="ID",
                         help="Only the finding with this ID or fingerprint. Can be given more than once (default: all)")
@@ -1386,7 +1424,7 @@ def parser_and_settings() -> tuple[argparse.ArgumentParser, dict[str, spt_settin
     replay.add_argument("--artifacts-dir", type=Path, default=Path(os.environ.get("ARTIFACTS_DIR", "/artifacts")), help=argparse.SUPPRESS)
 
     # No abbreviations: a flag the run command passes under another name must fail, not match a prefix.
-    child = subparsers.add_parser("session-child", help="Internal: run SPT's boofuzz Session (started by run)",
+    child = subparsers.add_parser("session-child", help=argparse.SUPPRESS,
                                   allow_abbrev=False)
     child.add_argument("--campaign", type=Path, required=True)
     child.add_argument("--host", required=True)
@@ -1408,9 +1446,9 @@ def parser_and_settings() -> tuple[argparse.ArgumentParser, dict[str, spt_settin
     child.add_argument("--timeout", type=int, default=qa_tools.NO_LIMIT, help="The time budget of the campaign. The session does not end itself")
     child.add_argument("--boundary-first", choices=["on", "off"], default="on")
 
-    records = subparsers.add_parser("records", help="List the traffic records of one .spr file as JSON lines",
+    records = subparsers.add_parser("records", help="List the recorded messages of one .spr file as JSON lines", **USE["records"],
                                     allow_abbrev=False)
-    records.add_argument("--file", type=Path, required=True)
+    records.add_argument("--file", type=Path, required=True, help="A .spr file, such as of raw/segments")
     records.add_argument("--case", type=int, default=None, help="Only the records of this case number")
     records.add_argument("--hex", action="store_true",
                          help="Also print the bytes and texts. They hold whatever was exchanged, credentials included")
@@ -1426,8 +1464,9 @@ def _workspace(args: argparse.Namespace) -> Path:
     return args.workspace if args.workspace is not None else Path(os.environ.get("WORKSPACE", "/workspace"))
 
 
-def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+def _parse_args(argv: list[str] | None = None, about: Callable[[argparse.ArgumentParser], None] = lambda parser: None) -> argparse.Namespace:
     parser, sections = parser_and_settings()
+    about(parser)
     args = spt_settings.parse(parser, argv, {"run": sections["run"]}, folder=_workspace)
     args.job_id = job_folder.job_id()
     return args
@@ -1551,8 +1590,10 @@ class _JobHeartbeat:
             args.heartbeat_file,
             {"job_id": args.job_id, "tool": "protocol-fuzzing", "protocol": args.protocol, "planned_seconds": args.timeout,
              **({"planned_cases": args.max_cases} if getattr(args, "max_cases", 0) else {})},
-            progress=qa_tools.campaign_progress() if args.command == "run" else qa_tools.Progress(),
+            # With a target in a container of its own, qa_protocol_target.py has the dashboard.
+            progress=qa_tools.campaign_progress() if args.command == "run" and args.target_container is None else qa_tools.Progress(),
         )
+        self.ending = self.writer.ending = qa_tools.Ending()
         self.started = time.monotonic()
         self.resumed = False
         self.final_sent = False
@@ -1710,10 +1751,12 @@ def _report_after_an_error(
 def _run_campaign(args: argparse.Namespace) -> int:
     hb = _JobHeartbeat(args)
     try:
-        return _run_campaign_body(args, hb)
+        with hb.ending:
+            return _run_campaign_body(args, hb)
     except BaseException as exc:
         # An error outside the job's own handling, such as a non-empty ARTIFACTS_DIR, still ends the
-        # heartbeat with an error line.
+        # heartbeat with an error line. If the job had its last line already, `ending` has told the error.
+        hb.writer.ending = None
         hb.final("error", error_code=str(getattr(exc, "code", "") or ""),
                  message=f"{type(exc).__name__}: {exc}"[:300])
         raise
@@ -2372,10 +2415,12 @@ def _run_campaign_body(args: argparse.Namespace, hb: _JobHeartbeat) -> int:
       tool_result["status"] = report["status"]
       tool_result["stage"] = report["stage"]
       qa_tools.write_json(results_dir / "tool-result.json", tool_result)
-      qa_tools.write_json(artifacts_dir / "job-report.json", job_answers.of(report))
-      qa_tools.emit_manifest(artifacts_dir, args.job_id)
+      hb.ending.save(artifacts_dir, job_answers.of(report), args.job_id)
       if state is not None and state_ended and report["status"] == "success":
-          state.reported()
+          try:
+              state.reported()
+          except (qa_tools.QAToolError, OSError) as exc:
+              qa_tools.say(f"The state folder does not know that these findings were reported ({exc}). The next job reports them again.")
     finally:
         hb.writer.progress.close()
         if state is not None:

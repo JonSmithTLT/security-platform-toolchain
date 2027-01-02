@@ -12,6 +12,7 @@ Each command adds lines to ROWS, a file of JSON lines with `code`, `path`, `why`
     not_scanned.py patterns                                    print the list as this scanner wants it
     not_scanned.py lockfiles TARGET REPORT LOG                 take what the list names out of OSV Scanner's result
     not_scanned.py compared TARGET REPORT                      print how many packages OSV Scanner compared, without those
+    not_scanned.py image TARGET                                print the target as Syft and Grype can read it
     not_scanned.py report ROWS FILE                            write each once to FILE. Print the gaps as one JSON list
 
 KNOWN has names that are looked at in another way, or are named already: each `COMMIT`, a tab, the path and a NUL.
@@ -19,11 +20,18 @@ COPIES has the copies that gitleaks read in place of files, and their names, see
 SPT_EXCLUDES in the environment is the user's list of what to leave out, and SPT_EXCLUDES_FOR is gitleaks, syft or osv. Each scanner has its own way for that, see `patterns`.
 """
 
+import contextlib
 import functools
 import json
+import lzma
 import os
 import re
+import shutil
 import sys
+import tarfile
+import tempfile
+import zipfile
+import zlib
 from pathlib import Path
 
 MESSAGES = {
@@ -44,7 +52,14 @@ PLACES_SIZE = 10_000  # The gaps go through a command line, which has a limit.
 NOT_PACKAGES = re.compile(r"^[^:]*(binary|executable|elf)[^:]*-cataloger: |archive not cataloged|no package identified", re.IGNORECASE)
 
 # Files that can hold packages and that Syft does not open, or a .zip only to look for .jar files.
-UNOPENED = re.compile(r"\.(tar(\.(gz|bz2?|xz|zst|lz4?|lzma|z|br))?|tgz|taz|tbz2?|txz|tlz|tzst|zip|7z|cpio|whl|egg|pyz|pex|gem|crate|nupkg|conda|apk|aar|vsix|xpi)$", re.IGNORECASE)
+UNOPENED = re.compile(r"\.(tar(\.(gz|bz2?|xz|zst|lz4?|lzma|z|br))?|tgz|taz|tbz2?|txz|tlz|tzst|zip|7z|cpio|whl|egg|pyz|pex|gem|crate|nupkg|conda|apk|aar|vsix|xpi|iso|img|dmg|cab|msi|squashfs|sqsh|snap|appimage|arj|lha|lzh)$", re.IGNORECASE)
+# What Syft opens wherever it is. A .zip it opens only if it lies in the folder itself.
+# It goes by the ending in small letters only.
+JAVA = re.compile(r"\.(jar|war|ear|par|sar|nar|jpi|hpi|kar|lpkg)$")
+IN_ARCHIVE = re.compile(r"\.(rpm|deb)$", re.IGNORECASE)  # These it opens, but not in an archive.
+MOST_INSIDE = 8  # archives in archives
+DAMAGED = "It is damaged, or packed in a way that SPT can't read"
+UNREADABLE = (OSError, EOFError, ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile, tarfile.TarError, zlib.error, lzma.LZMAError)
 
 
 @functools.lru_cache
@@ -333,9 +348,82 @@ def unopened(files, packages, target, rows):
              if (file.get("metadata") or {}).get("type") == "RegularFile"]
     if not any(found) and os.path.isfile(target.removeprefix("file:")):
         found = [os.path.basename(target)]  # A single file as the target has no path. If Syft opened it, the paths are those in it.
+    look = set()
     for path in found:
         if UNOPENED.search(path) and path not in known:
             yield row("NOT_OPENED", path, "Syft only looks for .jar files in it" if path.lower().endswith(".zip") else "Syft does not open this kind of file")
+        elif java_by_name(path) and path not in known:
+            yield row("NOT_OPENED", path, "Syft opens it only if its ending has small letters")
+        if path not in known and (JAVA.search(path) or path.endswith(".zip")):
+            look.add(path)
+    # The files of an image are not here to look at.
+    for path, handle in contents(target.removeprefix("dir:").removeprefix("file:"), look):
+        yield from inside(handle, path)
+
+
+def java_by_name(path):
+    return JAVA.search(path.lower()) and not JAVA.search(path)
+
+
+def contents(target, wanted):
+    """(path, file) for these paths. If the target is an archive that Syft opened as if it were a folder, they lie in that."""
+    if not os.path.isfile(target):
+        for path in sorted(wanted):
+            with contextlib.suppress(OSError), open(os.path.join(target, path), "rb") as handle:
+                yield path, handle
+    elif wanted == {os.path.basename(target)}:
+        with contextlib.suppress(OSError), open(target, "rb") as handle:
+            yield os.path.basename(target), handle
+    elif wanted:
+        with contextlib.suppress(*UNREADABLE):
+            if zipfile.is_zipfile(target):
+                with zipfile.ZipFile(target) as archive:
+                    for name in archive.namelist():
+                        if name.removeprefix("./") in wanted:
+                            with archive.open(name) as stream, copied_file(stream) as copy:
+                                yield name.removeprefix("./"), copy
+            else:
+                with tarfile.open(target) as archive:
+                    for member in archive:
+                        if member.isfile() and (path := member.name.removeprefix("./")) in wanted and (stream := archive.extractfile(member)):
+                            with copied_file(stream) as copy:
+                                yield path, copy
+
+
+@contextlib.contextmanager
+def copied_file(stream):
+    """A copy in which zipfile can go back and forth."""
+    with tempfile.SpooledTemporaryFile(1 << 26) as copy:
+        shutil.copyfileobj(stream, copy, 1 << 20)
+        yield copy
+
+
+def inside(handle, path, depth=1):
+    """What Syft passes over without a word in an archive that it opens: archives of other kinds, and Java packages that are damaged."""
+    try:
+        archive = zipfile.ZipFile(handle)
+        items = archive.infolist()
+    except (OSError, ValueError, NotImplementedError, zipfile.BadZipFile):
+        if depth > 1:  # Syft names one that is in no archive.
+            yield row("PACKAGES_NOT_READ", path, DAMAGED)
+        return
+    for item in items:
+        place = f"{path}!{item.filename}"
+        if item.is_dir():
+            continue
+        if not JAVA.search(item.filename):
+            if UNOPENED.search(item.filename) or IN_ARCHIVE.search(item.filename) or java_by_name(item.filename):
+                yield row("NOT_OPENED", place, "Syft does not open this kind of file in an archive")
+        elif item.flag_bits & 1:
+            yield row("PACKAGES_NOT_READ", place, "It has a password")
+        elif depth == MOST_INSIDE or item.file_size > shutil.disk_usage(tempfile.gettempdir()).free // 2:
+            yield row("NOT_OPENED", place, "too deep or too large to see what it holds")
+        else:
+            try:
+                with archive.open(item) as stream, copied_file(stream) as copy:
+                    yield from inside(copy, place, depth + 1)
+            except UNREADABLE:
+                yield row("PACKAGES_NOT_READ", place, DAMAGED)
 
 
 def osv(log, target):
@@ -359,6 +447,27 @@ def osv(log, target):
 def within(path, target):
     """The path in the target. OSV Scanner names it from / without the first slash."""
     return path.lstrip("/").removeprefix(target.strip("/") + "/")
+
+
+PACKED = {b"\x1f\x8b\x08": "gzip", b"\x28\xb5\x2f": "zstd"}   # How a compressed layer begins.
+
+
+def image(target):
+    """An image that `docker save` wrote, in the form that Syft and Grype can read. Docker 29 saves the layers of a loaded image as they were, and compresses those
+    that were built on the machine. The two tools take all layers for the same kind, by the first one, and stop at the others. Such a file also has the form of OCI, which says
+    the kind of each layer."""
+    place = target.removeprefix("docker-archive:")
+    if place == target:
+        return target
+    try:
+        with tarfile.open(place) as saved:
+            names = set(saved.getnames())
+            if not {"manifest.json", "index.json", "oci-layout"} <= names:
+                return target
+            kinds = {PACKED.get(saved.extractfile(layer).read(4)[:3], "plain") for one in json.load(saved.extractfile("manifest.json")) for layer in one["Layers"]}
+    except (*UNREADABLE, KeyError, TypeError, AttributeError):
+        return target   # The tool says what is wrong with it.
+    return f"oci-archive:{place}" if len(kinds) > 1 else target
 
 
 def report(place, file):
@@ -398,6 +507,8 @@ def main(command, *given):
         lockfiles(*given)
     elif command == "compared":
         print(compared(*given))
+    elif command == "image":
+        print(image(*given))
     elif command == "paths":
         add(given[1], paths(given[0], *given[2:]))
     elif command == "gitleaks":

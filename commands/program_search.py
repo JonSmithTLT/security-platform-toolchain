@@ -67,6 +67,9 @@ def lacks(known, collections):
 
     add("FOLDER_MISSING", "These folders are missing, empty or not readable. The index keeps what it had from there, which can be old.",
         known.get("missing_folders"))
+    if known.get("no_exports"):
+        gaps.append(answer.gap("EXPORTS_MAY_BE_AWAY", "The folder for exports is empty. If there should be some, the folder can be away, or its drive came after this server "
+                                                      "started, which then sees an empty folder. Tell the person to check the folder, and then to run spt, which restarts the servers."))
     if known.get("doubted"):
         gaps.append(answer.gap("INDEX_BEING_CHECKED", "The machine stopped suddenly or the index seems damaged, so it is checked now. Until that ends, an answer can "
                                                       "be wrong or lack something. Ask again in a while."))
@@ -123,7 +126,8 @@ def is_known(index, collection=None, types=None):
         return {}
     looked = search_jobs.looked(index)
     known = {"doubted": search_index.doubted(index) is not None, "looked": looked is not None, "old": looked is not None and time.time() - looked > OLD_SECONDS,
-             "missing_folders": search_jobs.missing(index), "look_failed": search_jobs.look_failed(index)}
+             "missing_folders": search_jobs.missing(index), "look_failed": search_jobs.look_failed(index),
+             "no_exports": search_jobs.no_exports(index)}
     try:
         return known | search_jobs.pending(index, collection, types)
     except search_index.Problem:
@@ -144,11 +148,13 @@ def _about(known, types, collection=None, exact=False):
     asks about that collection as it is, and not about the exports."""
     kept = dict(known)
     if "program" not in types:
-        kept |= {"unfinished": [], "unreadable": [], "too_deep": {}, "cut": False}
+        kept |= {"unfinished": [], "unreadable": [], "too_deep": {}, "cut": False, "no_exports": False}
     if "repository" not in types:
         kept |= {"no_projects": False, "skipped": []}
         if "documents" not in types:
             kept["look_failed"] = False
+    if exact:
+        kept["no_exports"] = False
     if collection is not None:
         part, programs = collection.lower(), known.get("programs", {})
 
@@ -206,6 +212,8 @@ def search(index, asked, *, brief=False, folders=None, versions=(), late=None, *
                                  retry=answer.SAME if waits else answer.NO, gaps=gaps)
         raise
     cursor = result.pop("next_cursor")
+    if result["hits"]:   # Only who finds nothing has to know it. Many people have no exports.
+        known["no_exports"] = False
     gaps = lacks(known, [row for row in rows if search_index.bears(row, asked.get("kind"), bool(cursor))]) + ([not_newest(late)] if late else [])
     if brief:
         result = search_index.brief_hits(result)
@@ -371,9 +379,20 @@ def _named(command, name, text):
 
 
 def main(argv=None):
-    parser = answer.Parser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--index", type=Path, default=INDEX, help="default: %(default)s")
+    me, guide = "python3.12 -m commands.program_search", "docs/tasks/program-search.md"
+    parser = answer.Parser(
+        prog=me, description=__doc__, allow_abbrev=False, guide=guide, then="Agents search by themselves, through the servers: spt servers",
+        calls=[(f"{me} import exports/reader", "Add a finished export of Ghidra"), (f"{me} search 'sensor value'", "Find it in all that was added"),
+               (f"{me} status", "What was added, and what is missing")],
+        parts={"Fill": ["import", "import-files", "remove"], "Look": ["status", "search", "evidence"], "Where": ["--index"]})
+    parser.add_argument("--index", type=Path, default=INDEX, help="the file of the index")
     commands = parser.add_subparsers(dest="command", required=True)
+    about = {"import": ("import exports/reader", "Add an export, or update it", "Search it: search 'WORDS'"),
+             "import-files": ("import-files --projects ~/code --documents ~/notes", "Add all repositories and documents in these folders", "Search them: search 'WORDS'"),
+             "status": ("status", "Show what is in the index", "Add what is missing with import or import-files."),
+             "search": ("search 'sensor value' --limit 5", "Find the five best places", "Open one: evidence, with the evidence value of a result"),
+             "evidence": ("evidence EVIDENCE", "Open one result. Each result of a search has its evidence value", "For the next part, give --offset as next of the answer says."),
+             "remove": ("remove COLLECTION", "Take one out. status has the names", "The export and the files themselves stay.")}
     command = commands.add_parser("import", help="add or update the program of one finished export", allow_abbrev=False)
     command.add_argument("export", type=Path, help="folder that export-verbose wrote")
     command = commands.add_parser("import-files", help="add or update repositories and documents", allow_abbrev=False)
@@ -383,7 +402,7 @@ def main(argv=None):
     command = commands.add_parser("search", help="find code, strings, types and text", allow_abbrev=False)
     _named(command, "query", "words, a number, an address or \"a phrase\"; a final * matches any ending")
     command.add_argument("--collection", help="a name from status, or a part of one")
-    command.add_argument("--kind", choices=search_index.GROUPS)
+    command.add_argument("--kind", choices=search_index.GROUPS, help="only results of this kind (default: all)")
     command.add_argument("--field", choices=search_index.FIELDS, help="search only this part of each record")
     command.add_argument("--limit", type=int, default=10, help="1 to 50, default: %(default)s")
     command.add_argument("--cursor", help="the cursor in next of the page before")
@@ -393,6 +412,8 @@ def main(argv=None):
     command.add_argument("--offset", type=int, default=0, help="the offset in next of the page before")
     command = commands.add_parser("remove", help="take one collection out of the index", allow_abbrev=False)
     command.add_argument("collection", help="the full name from status")
+    for name, (call, what, then) in about.items():
+        commands.choices[name].about(calls=[(f"{me} {call}", what)], guide=guide, then=then)
     args = parser.parse_args(argv)
     try:
         reply = run(args)

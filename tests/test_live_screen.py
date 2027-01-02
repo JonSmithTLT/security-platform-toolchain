@@ -351,6 +351,33 @@ def test_the_processes_are_shown_and_the_ended_ones_come_first(clock):
     assert re.search(r"and \d+ more", many) and "128 of 128 run" in many
 
 
+@pytest.mark.parametrize("count, columns, rows", [(16, 100, 24), (16, 80, 24), (16, 130, 30), (64, 100, 24), (64, 72, 24)])
+def test_a_process_that_found_a_crash_is_on_the_screen(clock, count, columns, rows):
+    workers = [{"name": f"core{number}", "state": "running", "execs_per_second": 1000.0, "crash_count": 0} for number in range(count)]
+    made = board({**AFL, "workers": workers})
+    before = text(made, columns, rows)
+    if count == 64:
+        assert re.search(r"and \d+ more +│|and \d+ more +\|", before)
+    workers[-1]["crash_count"] = 2
+    made.update({**AFL, "workers": workers, "crash_count": 2})
+    shown = text(made, columns, rows)
+    assert re.search(rf"core{count - 1} +1,000/s +2 ", shown), shown
+    # More crashes of the same one move no row.
+    workers[-1]["crash_count"] = 3
+    made.update({**AFL, "workers": workers, "crash_count": 3})
+    assert re.findall(r"core\d+", text(made, columns, rows)) == re.findall(r"core\d+", shown)
+
+
+@pytest.mark.parametrize("columns", [72, 80, 100, 130])
+def test_the_line_for_the_other_processes_says_what_they_found(clock, columns):
+    workers = [{"name": f"core{number}", "state": "running", "execs_per_second": 1000.0, "crash_count": 1} for number in range(64)]
+    made = board({**AFL, "workers": workers, "crash_count": 64})
+    shown = text(made, columns, 24)
+    found = re.search(r"(?:and |\+)(\d+)(?: more)?, (\d+) cr", shown)
+    assert found, shown
+    assert found[1] == found[2] and int(found[1]) + len(re.findall(r"core\d+ ", shown)) == 64
+
+
 def test_text_of_a_target_cannot_control_the_terminal():
     assert live_screen.plain("a\u0e31\u0941\u20dd\ufe0f\u1161\u0301b") == "a??????b"  # they take no column of their own
     bad = "a\x1b[2J\x9b2J\r\n\u202e\x07b"
@@ -639,9 +666,54 @@ qa_tools.say("The summary")
     assert same and "TypeError" in after and "echo True" in after and re.search(r"0:05 of 1:00 +1,000 ", after) and "The summary" in after
 
 
-def test_without_a_terminal_there_is_only_the_table(capfd):
-    assert type(qa_tools.campaign_progress()) is qa_tools.Progress and qa_tools.dashboard is None
-    assert not live_screen.usable() and capfd.readouterr().err == ""
+NO_DASHBOARD = """import os, signal, sys
+signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+sys.path.insert(0, sys.argv[1])
+import qa_tools
+job = os.fork() if sys.argv[2] == "behind" else 0
+if job:
+    os.waitpid(job, 0)
+    sys.exit()
+if sys.argv[2] == "behind":
+    os.setpgid(0, 0)
+assert type(qa_tools.campaign_progress()) is qa_tools.Progress and qa_tools.dashboard is None
+print("the answer")
+"""
+
+
+@pytest.mark.parametrize("way, why", [
+    ("pipe", "this job has no terminal. Start it in a terminal window."),
+    ("spt run", "this job has no terminal. Start it in a terminal window, without a pipe and without --json."),
+    ("file", "what this job says goes into a file. Leave out the > or 2> to see it here."),
+    ("dumb", "TERM is not set, or dumb, so nothing can be drawn."), ("behind", "this job runs in the background. Start it without & at the end."),
+    ("no size", "this terminal has no size")])
+def test_a_job_without_its_dashboard_says_once_why(tmp_path, way, why):
+    if Path("/.dockerenv").exists() and way == "pipe":
+        why = "this job has no terminal. Add -it to docker run."
+    line = [sys.executable, "-c", NO_DASHBOARD, str(ROOT / "commands"), way]
+    if way in ("pipe", "spt run", "file"):
+        with (tmp_path / "said").open("w+") as said:
+            done = subprocess.run(line, stdout=subprocess.PIPE, stderr=said if way == "file" else subprocess.PIPE, text=True, timeout=30,
+                                  env=os.environ | ({"SPT_RUN": "1"} if way == "spt run" else {}))
+            assert done.returncode == 0 and done.stdout == "the answer\n"
+            told = (tmp_path / "said").read_text() if way == "file" else done.stderr
+        assert told == f"No dashboard: {why}\n"
+        return
+    ours, theirs = os.openpty()
+    if way != "no size":
+        fcntl.ioctl(theirs, termios.TIOCSWINSZ, b"\x28\0\x78\0\0\0\0\0")
+    done = subprocess.run(line, stdin=theirs, stdout=subprocess.PIPE, stderr=theirs, text=True, timeout=30, start_new_session=True,
+                          preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0), env=os.environ | {"TERM": "dumb" if way == "dumb" else "xterm"})
+    os.close(theirs)
+    told = os.read(ours, 4096).decode()
+    os.close(ours)
+    assert done.stdout == "the answer\n" and told.startswith(f"No dashboard: {why}") and told.count("\n") == 1
+
+
+def test_a_replay_without_its_picture_says_why(capsys):
+    assert type(qa_tools.replay_progress()) is qa_tools.Progress
+    said = capsys.readouterr()
+    assert said.out == "" and re.fullmatch(r"No drawn result: this job has no terminal\..*\n", said.err)
 
 
 def test_that_the_job_saves_is_in_the_file_at_once(tmp_path, monkeypatch, capfd):

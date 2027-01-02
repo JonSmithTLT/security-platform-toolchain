@@ -71,6 +71,7 @@ choose changes for review. To review undoing the last file selection, run
 
 # Commands with a program of their own, which a checkout and an SPT pack have. The launcher of a delivery travels without them.
 PROGRAMS = {
+    "run": ("scripts/run.py", "Build, test, scan, fuzz or export, and look at the runs so far"),
     "settings": ("scripts/project_settings.py", "Write or check the spt.toml of your project"),
     "replace-ghidra": ("scripts/replace_ghidra.py", "Put your own Ghidra into the reader image"),
     "find-fix": ("scripts/find_fix.py", "Find the version and the commit that fixed a crash"),
@@ -78,8 +79,22 @@ PROGRAMS = {
     "browser-tests": ("scripts/browser_tests.py", "Run the browser tests of a web project in Chromium and Firefox"),
     "images": ("scripts/image_names.py", "Show SPT's images here, or give them the name of your own registry too"),
     "project-image": ("scripts/project_image.py", "Add your repositories, packages and prebuilt libraries to an SPT image"),
+    "allow-agents": ("scripts/allow_agents.py", "Let Claude Code and Codex start the jobs of spt run without a question"),
     "servers": ("mcp-servers/status.py", "Show whether the always-running servers are healthy"),
 }
+
+
+# The commands that this file does itself.
+COMPONENTS = [
+    ("init", "Choose what you want to do and set up only that"),
+    ("update", "Add or replace components in an existing selection"),
+    ("tasks", "Check installed files and compare tasks with an optional delivery"),
+    ("status", "Verify the files of components from a delivery, and find their guides"),
+    ("rollback", "Restore the previous selection"),
+    ("pack", "Build an offline delivery from a curated directory"),
+]
+# What `spt run` takes, so that `spt help fuzz` finds it without loading it.
+JOBS = ("build", "web", "scan", "fuzz", "replay", "export", "list", "show", "ticket", "stop", "again", "compare", "which")
 
 
 # What `data` of an answer holds. The interactive "cancelled" never comes with --json.
@@ -754,9 +769,37 @@ def display(result, *, prompt=False):
         print("To confirm, repeat the command with --apply", result["plan_sha256"])
 
 
-class Parser(argparse.ArgumentParser):
+def helper():
+    """commands/command_help.py of the checkout or pack that this launcher is in. One that travels alone has only what argparse says."""
+    home = Path(__file__).resolve().parents[1]
+    if Path(__file__).resolve() != home / "scripts/spt" or not (home / "commands/command_help.py").is_file():
+        return None
+    sys.path.insert(0, str(home / "commands"))
+    import command_help
+    return command_help
+
+
+HELPER = helper()
+
+
+class Parser(HELPER.Parser if HELPER else argparse.ArgumentParser):
     def error(self, message):
-        raise Problem("INVALID_ARGUMENTS", "Check arguments with spt --help or spt COMMAND --help.")
+        if HELPER:
+            if self._reading:
+                super().error(message)
+            raise Problem("INVALID_ARGUMENTS", f"{self.sentence(message)}. All options: {self.prog} --help")
+        raise Problem("INVALID_ARGUMENTS", f"{message[:1].upper()}{message[1:]}. Look at {self.prog} --help.")
+
+
+# For the help of each: the usual calls, and the next step.
+USE = {
+    "init": ([("spt init", "Ask what you want to do, and set it up"), ("spt init FOLDER", "Choose file jobs from a delivery in this folder")], "spt status checks what is there."),
+    "update": ([("spt update FOLDER", "Choose from the delivery in this folder")], "spt rollback goes back to what was there before."),
+    "tasks": ([("spt tasks", "Check what is installed"), ("spt tasks FOLDER", "Compare it with the delivery in this folder")], "spt update FOLDER takes what is new."),
+    "status": ([("spt status", "Check what is installed"), ("spt status --json", "The same for a program")], "Follow the guide that it names for each part."),
+    "rollback": ([("spt rollback", "Show what would come back, and ask")], "spt status shows what is active then."),
+    "pack": ([("spt pack parts delivery", "Make the folder delivery from the folder parts")], "Carry the folder over, and send its checksums on another way."),
+}
 
 
 class Once(argparse.Action):  # for file_job_pack.py
@@ -766,32 +809,27 @@ class Once(argparse.Action):  # for file_job_pack.py
 
 
 def arguments():
-    parser = Parser(prog="spt", description=__doc__)
+    more = {"guide": "docs/tasks/component-setup.md"} if HELPER else {}
+    parser = Parser(prog="spt", description=__doc__, **more)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command, help_text in [
-        ("pack", "Build an offline delivery from a curated directory"),
-        ("init", "Choose what you want to do and set up only that"),
-        ("update", "Add or replace components in an existing selection"),
-        ("tasks", "Check installed files and compare tasks with an optional delivery"),
-        ("status", "Verify the files of components from a delivery, and find their guides"),
-        ("rollback", "Restore the previous selection"),
-    ]:
-        op = commands.add_parser(command, help=help_text)
+    for command, help_text in COMPONENTS:
+        op = commands.add_parser(command, help=help_text, **(more | {"calls": USE[command][0], "then": USE[command][1]} if HELPER else {}))
         op.add_argument("--json", action="store_true", help="Print one JSON response and never prompt")
         if command == "pack":
-            op.add_argument("source", type=Path)
-            op.add_argument("--part-bytes", type=int, default=1024 * BLOCK)
+            op.add_argument("source", type=Path, help="Folder with components.json and a folder for each component")
+            op.add_argument("--part-bytes", type=int, default=1024 * BLOCK, help="Largest file of the delivery, in bytes")
         else:
             op.add_argument("--root", type=Path, default=Path.home() / ".spt", help="Private installation directory")
         if command == "pack":
-            op.add_argument("delivery", type=Path)
+            op.add_argument("delivery", type=Path, help="New folder for the delivery")
         if command in ("init", "update", "tasks"):
-            op.add_argument("delivery", type=Path, nargs="?", default=None if command == "tasks" else Path("."))
-            op.add_argument("--sha256", help="Independently trusted SHA-256 of catalog.json")
+            op.add_argument("delivery", type=Path, nargs="?", default=None if command == "tasks" else Path("."),
+                            help="Folder that was delivered" + (" (default: none)" if command == "tasks" else ""))
+            op.add_argument("--sha256", help="Independently trusted SHA-256 of catalog.json (default: it asks)")
         if command in ("init", "update"):
-            op.add_argument("--select", nargs="+", action="extend", help="One or more component IDs")
+            op.add_argument("--select", nargs="+", action="extend", help="One or more component IDs (default: it asks)")
         if command in ("init", "update", "rollback"):
-            op.add_argument("--apply", metavar="PLAN_SHA256", help="Confirm an exact preview")
+            op.add_argument("--apply", metavar="PLAN_SHA256", help="Confirm an exact preview (default: it asks)")
     for command, (_, help_text) in PROGRAMS.items():
         if program(command):
             commands.add_parser(command, help=help_text)  # Only for the list of commands: main starts the program.
@@ -822,14 +860,31 @@ def program(command):
     return path if path and path.is_file() else None
 
 
+def page(*words):
+    """The help of spt, what is here, or what was meant. A launcher that travels alone has none of that."""
+    path = Path(__file__).resolve().with_name("start_page.py")
+    if HELPER and path.is_file():
+        os.execv(sys.executable, [sys.executable, "-I", "-B", str(path), *words])
+
+
 def main():
-    own = program(sys.argv[1]) if sys.argv[1:] else None
+    words = sys.argv[1:]
+    if words[:1] == ["help"]:
+        words = [word for word in words[1:] if word not in ("-h", "--help")]
+        words = [*(["run"] if words[:1] and words[0] in JOBS and program("run") else []), *words, "--help"]
+    if words in (["--help"], ["-h"]):
+        page("help")
+    sys.argv[1:] = words
+    own = program(words[0]) if words else None
     if own:
         os.execv(sys.executable, [sys.executable, "-I", "-B", str(own), *sys.argv[2:]])
     menu = Path(__file__).resolve().with_name("menu.py")
-    # A script or a pipe gets what `status` says, as before.
     if not sys.argv[1:] and menu.is_file() and sys.stdin.isatty() and sys.stdout.isatty():
         os.execv(sys.executable, [sys.executable, "-I", "-B", str(menu)])
+    if not words or words == ["--json"]:
+        page(*words)   # For a script, a pipe and an agent.
+    elif words[0] not in dict(COMPONENTS) and words[0] != "--":
+        page("unknown", *words)
     setup = first_run(sys.argv[1:])
     if setup:
         os.execv(setup[0], setup)

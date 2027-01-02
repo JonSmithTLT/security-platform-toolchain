@@ -1251,8 +1251,11 @@ def run(args: Any, beats: Any, sarif_writer: Callable[[], dict[str, Any]]) -> in
         beats.final(final.pop("state"), findings_done=len(results), **_counts(), **client.progress(), **final)
         report["duration_seconds"] = int(time.monotonic() - beats.started)
         qa_tools.write_json(base / "tool-result.json", tool_result)
-        qa_tools.write_json(artifacts / "job-report.json", job_answers.of(report))
-        qa_tools.emit_manifest(artifacts, args.job_id)
+        beats.ending.save(artifacts, job_answers.of(report), args.job_id)
+    except BaseException as exc:
+        beats.ending.writer = beats.writer   # It can have failed before its last state.
+        beats.ending.failed(exc)
+        raise
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)

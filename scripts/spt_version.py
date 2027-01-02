@@ -21,9 +21,11 @@ import shlex
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -120,15 +122,32 @@ def attempt(*command, **options):
         return None
 
 
+def opened(path, links=True):
+    """A file to read, which has to be one. A pipe that somebody put there would never answer."""
+    stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | (0 if links else os.O_NOFOLLOW)), "rb")
+    if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        return stream
+    stream.close()
+    raise OSError(errno.EINVAL, "this is no file", str(path))
+
+
 def write(path, text):
     """Replace a file so that a stop or a power cut leaves the old one or the new one."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    new = path.with_name(path.name + ".new")
-    with new.open("w", encoding="utf-8") as stream:
-        stream.write(text)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(new, path)
+    # A name that nobody can know: somebody else's project could have a link of a known one, which leads to another file.
+    number, new = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
+    try:
+        with open(number, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+            umask = os.umask(0)
+            os.umask(umask)
+            os.fchmod(stream.fileno(), 0o666 & ~umask)
+        os.replace(new, path)
+    except BaseException:
+        os.unlink(new)
+        raise
     folder = os.open(path.parent, os.O_RDONLY)
     os.fsync(folder)
     os.close(folder)
@@ -1376,19 +1395,25 @@ def remove(version, pack):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="spt-version", description="Show the versions of SPT on this machine, or change the one in use.",
-                                     allow_abbrev=False)
+    # This file travels alone as spt-version, without command_help.py.
+    parser = argparse.ArgumentParser(
+        prog="spt-version", allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Shows the versions of SPT on this machine, or changes the one in use.\n\nMost often\n"
+                    "  spt-version                 which versions are here, and which one is in use\n"
+                    "  spt-version back            go back to the version before this one\n"
+                    "  spt-version remove 1.0.0    remove one that is not in use",
+        epilog="Guide: docs/tasks/testing-pack.md in SPT's folder\nNext:  To move to a newer version, run bash spt-pack.sh upgrade in the folder of its pack.")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     up = commands.add_parser("upgrade", help="move to the version of a pack; its spt-pack.sh upgrade calls this")
     up.add_argument("--pack", type=Path, required=True, help="folder of the new pack")
-    up.add_argument("--yes", action="store_true", help="start without a question")
+    up.add_argument("--yes", action="store_true", help="start without a question (default: it asks)")
     commands.add_parser("back", help="go back to the version before this one")
     # For spt-pack.sh, after it loaded images. No help text, so that it is not listed.
     commands.add_parser("follow")
     commands.add_parser("finish", help="finish a move that was cut off")
     down = commands.add_parser("remove", help="remove a version that is not in use")
     down.add_argument("--pack", type=Path, help=argparse.SUPPRESS)
-    down.add_argument("version", nargs="?", help="such as 1.0.0")
+    down.add_argument("version", nargs="?", help="such as 1.0.0 (default: none; it shows what is here)")
     args = parser.parse_args(argv)
     try:
         if args.command == "follow":

@@ -3,11 +3,6 @@
 
 What you ask for is kept in spt-image.toml in your project. `spt project-image` without options makes the image again
 from that file, for example after a newer SPT or on the machine of a colleague.
-
-  spt project-image --compare our-build:latest
-        look at the image that your project uses today, and print the command that adds what SPT's image lacks
-  spt project-image --repo company.repo --dnf openssl-devel git-core --copy our-build:latest:/opt/vendor --tag my-build
-        make the image
 """
 
 import argparse
@@ -29,10 +24,13 @@ import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "scripts")]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "commands")]
+import answer  # noqa: E402
+import run_guard  # noqa: E402
 import spt_version  # noqa: E402
 from spt_version import REGISTRY, Problem, run, say  # noqa: E402
 
+FORM = "spt.project-image/1"
 FILE = "spt-image.toml"
 SPT = ROOT / "scripts/spt"
 GUIDE = ROOT / "docs/tasks/project-image.md"
@@ -133,11 +131,14 @@ fi
 def load(path):
     """The choices in the file, or None if there is no file."""
     try:
-        found = tomllib.loads(path.read_text(encoding="utf-8"))
+        with spt_version.opened(path) as stream:
+            found = tomllib.load(stream)
     except FileNotFoundError:
         return None
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise Problem(f"{path}: {exc}") from None
+    except OSError as exc:
+        raise Problem(f"{path} could not be read: {exc.strerror}.") from None
     for key, value in found.items():
         if key not in KEYS:
             raise Problem(f"{path}: there is no {key!r}. The file can have: {', '.join(KEYS)}.")
@@ -145,6 +146,17 @@ def load(path):
             kind = {str: "text", bool: "true or false", list: 'a list such as ["one", "two"]'}[KEYS[key]]
             raise Problem(f"{path}: {key} must be {kind}.")
     return found
+
+
+def mark(path):
+    """What tells one state of the file from another."""
+    try:
+        with spt_version.opened(path) as stream:
+            return hashlib.sha256(stream.read()).hexdigest()
+    except FileNotFoundError:
+        return "none"
+    except OSError as exc:
+        raise Problem(f"{path} could not be read: {exc.strerror}.") from None
 
 
 def text(choices):
@@ -220,7 +232,8 @@ def check(choices, folder):
 
 def contents(path, option):
     try:
-        return path.read_bytes()
+        with spt_version.opened(path) as stream:
+            return stream.read()
     except OSError as exc:
         raise Problem(f"{option} {path} could not be read: {exc.strerror}.") from None
 
@@ -228,11 +241,11 @@ def contents(path, option):
 # What the build gets
 
 def repositories(choices, folder):
-    """(secrets, files) for dnf, both as {name: contents or path}. They are there only while it runs, and never part of the image.
+    """(secrets, files, what was read) for dnf, the first two as {name: contents or path}. They are there only while it runs, and never part of the image.
 
     The .repo files and the keys that they name can hold passwords. As secrets they are not in Docker's build cache either.
     """
-    secrets, files, named = {}, {}, set()
+    secrets, files, named, read = {}, {}, set(), set()
     for number, entry in enumerate(choices.get("repo", [])):
         if "://" in entry:
             address = entry.rstrip("/")
@@ -250,10 +263,11 @@ def repositories(choices, folder):
         for place, one in enumerate(found):
             secrets[f"{number}-{place}.repo"], brought = with_files(contents(one, "--repo"), one, secrets)
             named |= brought
+            read |= {one.resolve(), *brought}
         if path.is_dir():
             files |= {str(one.relative_to(path)): one for one in sorted(path.rglob("*"))
                       if one.is_file() and one.suffix != ".repo" and one.resolve() not in named}
-    return secrets, files
+    return secrets, files, read
 
 
 def with_files(raw, path, secrets):
@@ -299,8 +313,8 @@ def made_here(tag):
     return spt_version.attempt("docker", "image", "inspect", tag) is None or (inspect(tag, "Labels") or {}).get(LABEL) == full(tag)
 
 
-def recipe(choices, copies, base, user, listed, folder):
-    """The Dockerfile, {name: bytes, or a path on this machine} for the build, and {name: bytes} that must not stay anywhere."""
+def recipe(choices, copies, base, user, listed, folder, read=None):
+    """The Dockerfile, {name: bytes, or a path on this machine} for the build, and {name: bytes} that must not stay anywhere. `read` gets the files that the last ones come from."""
     files, secrets, lines, images = {}, {}, [], {}
     for source, _, from_image in copies:
         if from_image:
@@ -321,7 +335,9 @@ def recipe(choices, copies, base, user, listed, folder):
                 name = f"/run/spt/rpms/{path.name}"
             packages.append(name)
         files |= {"install/packages": "".join(f"{name}\n" for name in packages).encode(), "install/install.sh": INSTALL.encode()}
-        secrets, found = repositories(choices, folder)
+        secrets, found, used = repositories(choices, folder)
+        if read is not None:
+            read |= used
         mounts = ["--mount=type=bind,source=install,target=/run/spt", "--mount=type=tmpfs,target=/run/site-dnf"]
         # Docker does not look at a secret to see whether a step has to run again. So the step names what the files say without a login.
         said = hashlib.sha256(b"".join(re.sub(rb"(?m)^\s*(user(name)?|(proxy_)?password|proxy_username)\s*=.*$", b"", without_login(
@@ -445,8 +461,9 @@ def explain(output, tail):
         why = ""
         if "Curl error (77)" in output:
             why = "\nThe .repo file names a certificate that is not on this machine. Correct its path, or give the certificate with --ca."
-        elif "Curl error (60)" in output or "SSL certificate problem" in output:
-            why = "\nThe certificate of this address is not trusted. Give your company's CA file with --ca."
+        elif re.search(r"Curl error \(60\)|SSL certificate problem|Curl error \(35\).*(?:rsa routines|certificate)", output):
+            # 35: this machine trusts an authority of the same name with another key, such as one that was renewed.
+            why = "\nThe certificate of this address is not trusted. Give your company's CA file of now with --ca."
         elif "Status code: 401" in output or "Status code: 403" in output:
             why = "\nThe server wants a login. Write username= and password= into a .repo file that only you can read, and give it with --repo."
         elif "Status code: 404" in output:
@@ -454,6 +471,8 @@ def explain(output, tail):
                    "PowerTools/x86_64/os/ below it. If your mirror is arranged in another way, give its .repo file.")
         elif re.search(r"Curl error \((6|7|28)\)", output):
             why = "\nThe address does not answer from inside a container. Try it with curl on this machine first."
+        else:
+            why = f"\ndnf says: {failed[2].strip(' :') or 'no reason'}"
         address = re.search(r"for (https?://\S+)", output)
         return f"dnf could not read the repository {failed[1]}{f' at {address[1]}' if address else ''}.{why}"
     unsigned = sorted(set(re.findall(r"Package (\S+) is not signed", output)))
@@ -637,6 +656,8 @@ def default_tag(folder):
 
 def make(args, folder):
     path = folder / FILE
+    if args.part and mark(path) != args.part:
+        raise Problem(f"{path} changed after you said yes. Start again to see what is in it now.")
     before = load(path)
     given = {key: value for key in KEYS if (value := getattr(args, key.replace("-", "_")))}
     if before is None and not any(given.get(key) for key in LISTS):
@@ -685,8 +706,12 @@ def make(args, folder):
     if copies:
         say(f"  Libraries   {static} .a and {shared} .so")
     say(f"  Choices     {path}")
+    run_guard.approve(run("docker", "image", "inspect", "--format", "{{.Id}}", tag).strip(), tag)   # Who started this said yes to the image, so agents may use it, if they may start jobs at all.
+    args.made = {"image": tag, "base": base, "choices": str(path), "new_packages": len(added), "problems": problems}
     for problem in problems:
         say(f"\nLook at this: {problem}", "33")
+    if args.part:
+        return 0
     if listed == "native":
         say("\nBuild your project with it, in the folder of the project:\n"
             f'    docker run --rm --init --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" {tag} build -- ./build.sh')
@@ -696,8 +721,14 @@ def make(args, folder):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="spt project-image", description=__doc__, allow_abbrev=False,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = answer.parser(argv, prog="spt project-image", description=__doc__, allow_abbrev=False, guide="docs/tasks/project-image.md",
+                           calls=[("spt project-image --dnf libpng-devel", "An image that has this package too, for the project in this folder"),
+                                  ("spt project-image", "Make it again from spt-image.toml, which the first call wrote"),
+                                  ("spt project-image --compare our-build:latest", "What SPT's image lacks against one that you build in today")],
+                           parts={"What to add": ["--dnf", "--copy", "--env", "--ca"], "Where packages come from": ["--repo", "--allow-unsigned", "--fresh"],
+                                  "The image": ["--base", "--tag", "folder"], "Only look": ["--compare", "--show"], "For a program": ["--json"]},
+                           meant={"--package": "--dnf", "--packages": "--dnf", "--install": "--dnf", "--yum": "--dnf", "--image": "--base", "--from": "--base", "--name": "--tag"},
+                           then="spt run build takes the new image by itself.")
     parser.add_argument("folder", nargs="?", type=Path, default=Path("."), help=f"the folder of the project, where {FILE} is (default: this one)")
     parser.add_argument("--base", metavar="IMAGE", help="SPT's image to start from: native-rocky8 (the default), qa-native, qa-protocol, or the "
                                                         "name that one of them has in your registry")
@@ -714,21 +745,37 @@ def main(argv=None):
     parser.add_argument("--fresh", action="store_true", help="install the packages again, to get the newest ones")
     parser.add_argument("--compare", metavar="IMAGE", help="only look at an image that you build in today, and print what SPT's image lacks")
     parser.add_argument("--show", action="store_true", help="only print the Dockerfile")
+    parser.add_argument("--json", action="store_true", help="answer for a program, on standard output, and everything else on standard error")
+    parser.add_argument("--part", metavar="MARK", help=argparse.SUPPRESS)   # `spt run` goes on with the build itself. A person said yes to the file with this mark.
     args = parser.parse_args(argv)
+    args.made = {}
+    if not args.json:
+        return work(args)
+    with contextlib.redirect_stdout(sys.stderr):
+        code = work(args)
+    print(json.dumps(answer.failed(FORM, "STOPPED" if code == 130 else "NOT_POSSIBLE", args.why) if code else answer.found(FORM, args.made)))
+    return code
+
+
+def work(args):
     try:
         folder = args.folder.expanduser().resolve()
         if not folder.is_dir():
             raise Problem(f"There is no folder {folder}. Packages go after --dnf.")
         if spt_version.attempt("docker", "info") is None:
             raise Problem("Docker does not answer. Start it, or ask for access to it.")
+        if args.json and (args.compare or args.show):
+            raise Problem("--json goes only with making an image, not with --compare or --show.")
         if args.compare:
             compare(args.compare, find_base(args.base or "native-rocky8")[0], folder, ["--base", args.base] if args.base else [])
             return 0
         return make(args, folder)
     except KeyboardInterrupt:
-        print("\nStopped. No new image was made.", file=sys.stderr)
+        args.why = "Stopped. No new image was made."
+        print(f"\n{args.why}", file=sys.stderr)
         return 130
     except spt_version.FAILURES as exc:
+        args.why = str(exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

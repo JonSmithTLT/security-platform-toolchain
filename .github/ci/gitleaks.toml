@@ -1,5 +1,6 @@
 # The first path is where the test was until December 2026: old commits are scanned too.
-# Only exact values: the intentionally invalid three-line control in the scanner smoke test, one version label, one made-up argument, and the keys of a menu.
+# Only exact values: the intentionally invalid three-line control in the scanner smoke test, one version label, one made-up argument, the keys of a menu,
+# the made-up passwords that the tests of `spt run` look for in its records, and the first line of a key without a key after it.
 [extend]
 useDefault = true
 
@@ -29,6 +30,38 @@ regexes = ['''^s3cret-argument$''']
 targetRules = ["generic-api-key"]
 description = "The keys that choose an item in the menu, not a credential"
 condition = "AND"
-paths = ['''^scripts/menu\.py$''']
+paths = ['''^scripts/(?:project_)?menu\.py$''']
 regexTarget = "secret"
-regexes = ['''^123456789abcdefg$''']
+regexes = ['''^123456789abcdefg(?:hilmnprtuvwxyz)?$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Made-up password that a run's record must not keep, not a credential"
+condition = "AND"
+paths = ['''^tests/containers/qualify_runs\.py$''']
+regexTarget = "secret"
+regexes = ['''^Lindenblatt-9417$''']
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+description = "Made-up password that a run's record must not keep, not a credential"
+condition = "AND"
+paths = ['''^tests/test_run_jobs\.py$''']
+regexTarget = "secret"
+regexes = ['''^tok-987654321$''']
+
+[[allowlists]]
+targetRules = ["curl-auth-user"]
+description = "Made-up password that a run's record must not keep, not a credential"
+condition = "AND"
+paths = ['''^tests/test_run_record\.py$''']
+regexTarget = "secret"
+regexes = ['''^me:\{P\}$''']
+
+[[allowlists]]
+targetRules = ["private-key"]
+description = "The first line of a key, twice, without a key. With both ends, so that a real key between them is still found"
+condition = "AND"
+paths = ['''^tests/test_run_record\.py$''']
+regexTarget = "secret"
+regexes = ['''^-{5}BEGIN PRIVATE KEY-{5}"\)\r?\n(?s:.*)\(b"PIN=1234", b"-{5}BEGIN PRIVATE KEY-{5}$''']

@@ -1,0 +1,234 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "spt.runs/1: runs of spt run",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "project",
+    "runs"
+  ],
+  "properties": {
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "folder",
+          "state",
+          "problem",
+          "record",
+          "result"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "What a person calls it, such as build 3 or fuzz 3.2"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "finished",
+              "failed",
+              "stopped",
+              "running",
+              "killed",
+              "unknown",
+              "damaged"
+            ],
+            "description": "Worked out each time. killed: it has no end, and it does not run. unknown: another machine started it, or Docker does not answer."
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the record can't be read, or that the results are gone"
+          },
+          "record": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "run.json, in the form of schemas/answers/spt.run.1.json"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "text",
+                  "counts"
+                ],
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "counts": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "What the job counted. A kind of job has only its own ones, and a job that did not get that far has none.",
+                    "properties": {
+                      "programs": {
+                        "type": "integer"
+                      },
+                      "tests": {
+                        "type": "integer"
+                      },
+                      "failed": {
+                        "type": "integer"
+                      },
+                      "skipped": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "The tests that did not run. They are not in tests."
+                      },
+                      "secrets": {
+                        "type": "integer"
+                      },
+                      "libraries": {
+                        "type": "integer"
+                      },
+                      "packages": {
+                        "type": "integer"
+                      },
+                      "package-list": {
+                        "type": "integer"
+                      },
+                      "functions": {
+                        "type": "integer"
+                      },
+                      "missing": {
+                        "type": "integer"
+                      },
+                      "bugs": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "what",
+                            "file",
+                            "line"
+                          ],
+                          "properties": {
+                            "what": {
+                              "type": "string"
+                            },
+                            "file": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "line": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "hangs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Inputs of a campaign or a replay that took longer than the fuzzer allows. They are not in bugs."
+                      },
+                      "inputs": {
+                        "type": "integer"
+                      },
+                      "unit": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "tests",
+                          "failed",
+                          "skipped"
+                        ],
+                        "properties": {
+                          "tests": {
+                            "type": "integer"
+                          },
+                          "failed": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "skipped": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "The tests that did not run. They are not in tests."
+                          }
+                        }
+                      },
+                      "browser": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "tests",
+                          "failed",
+                          "flaky",
+                          "skipped"
+                        ],
+                        "properties": {
+                          "tests": {
+                            "type": "integer"
+                          },
+                          "failed": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "flaky": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "skipped": {
+                            "type": "integer"
+                          }
+                        }
+                      },
+                      "address": {
+                        "type": "string",
+                        "description": "Where the live page is. Only while it is there."
+                      },
+                      "stop": {
+                        "type": "string",
+                        "description": "The command that ends the live page."
+                      },
+                      "doubts": {
+                        "type": "array",
+                        "description": "What the export says about itself that nobody should trust in full.",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

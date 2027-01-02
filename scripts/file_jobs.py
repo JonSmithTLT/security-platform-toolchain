@@ -2,12 +2,14 @@
 """Run a selected SPT file job in a private directory, without a container engine."""
 
 import argparse
+import difflib
 import hashlib
 import importlib.metadata
 import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -52,17 +54,36 @@ class Once(argparse.Action):
 
 class Parser(argparse.ArgumentParser):
     def __init__(self, **kw):
-        super().__init__(allow_abbrev=False, **kw)
+        self.works = ""
+        super().__init__(allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter, **kw)
         self.seen = set()
         self.register("action", None, Once)
         self.register("type", Path, path_argument)
 
     def error(self, message):
-        raise Problem("INVALID_ARGUMENTS", f"{message}. See {self.prog} --help.")
+        # argparse misses a required option first, also if it is there and mistyped.
+        wrong = [word.partition("=")[0] for word in sys.argv if word.startswith("--") and word.partition("=")[0] not in self._option_string_actions]
+        if wrong and "required" in message:
+            close = difflib.get_close_matches(wrong[0], self._option_string_actions, 1)
+            message = f"there is no option {wrong[0]}" + (f". Did you mean {close[0]}?" if close else "")
+        raise Problem("INVALID_ARGUMENTS", f"{message}{'.' * (message[-1] != '?')} This works: {self.works}. All options: {self.prog} --help")
+
+
+# The usual call of each job. This file travels without command_help.py, and checks its own parts before it loads one.
+CALLS = {"convert": "--input report.sarif", "diff": "--input . --base HEAD~1", "validate": "--input results", "inventory": "--input package",
+         "verify": "--input package --inventory inventory.jsonl --inventory-sha256 SHA256"}
+
+
+def usual(name):
+    return f"python3.12 {shlex.quote(sys.argv[0])} {name} {CALLS[name]} --artifacts out" if name in CALLS else f"python3.12 {shlex.quote(sys.argv[0])} {name} --help"
 
 
 def load(path):
     return json.loads(path.read_bytes())
+
+
+def place(guide):
+    return BASE / guide if (BASE / guide).is_file() else f"{guide} in SPT's folder"
 
 
 def sha(path):
@@ -248,11 +269,14 @@ def failure(code, message):
 
 
 def execute():
-    parser = Parser(description=__doc__, prog="file_jobs.py",
-                    epilog="Use list for selected commands and their guides. Use COMMAND --help for arguments.")
-    parser.add_argument("--root", type=Path, help="private component selection root")
-    parser.add_argument("--launcher", type=Path, help="retained spt launcher")
-    parser.add_argument("--receipt", type=Path, help="separately trusted file delivery receipt")
+    me = f"python3.12 {shlex.quote(sys.argv[0])}"
+    parser = Parser(description=f"{__doc__}\n\nMost often\n  {me} list    the jobs that are here, and their guides\n"
+                                f"  {me} inventory --help    the options of one job", prog=me,
+                    epilog=f"Guide: {place('docs/tasks/file-jobs.md')}\nNext:  Each job prints where its report is.")
+    parser.works = f"{me} list"
+    parser.add_argument("--root", type=Path, help="private component selection root (default: this checkout)")
+    parser.add_argument("--launcher", type=Path, help="retained spt launcher, with --root")
+    parser.add_argument("--receipt", type=Path, help="separately trusted file delivery receipt, with --root")
     parser.add_argument("command", help="list, check or a command shown by list")
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     options = parser.parse_args()
@@ -280,12 +304,17 @@ def execute():
                          for key, role in commands.items() if role in paths},
         })
     if name not in commands:
-        parser.error("unknown command, use list")
+        close = difflib.get_close_matches(name, [*commands, "list", "check"], 1)
+        if close:
+            parser.works = usual(close[0])
+        parser.error(f"there is no job {name}{f'. Did you mean {close[0]}?' if close else ''}")
     role = commands[name]
     require(role in paths, f"Select {role} and verify its matching receipt first.", "NOT_INSTALLED")
     entry = roles[role]
     module = runpy.run_path(str(paths[role] / entry["module"]))
-    sub = Parser(prog=f"file_jobs.py {name}", description=module["__doc__"])
+    sub = Parser(prog=f"{me} {name}", description=f"{module['__doc__'].strip()}\n\nMost often\n  {usual(name)}",
+                 epilog=f"Guide: {paths[role] / entry['guide']}\nNext:  The answer names the report. Its job-report.json says how the job ended.")
+    sub.works = usual(name)
     sub.add_argument("--artifacts", type=Path, required=True, help="new directory outside all inputs")
     module["configure"](sub, name)
     args = sub.parse_args(options.arguments)

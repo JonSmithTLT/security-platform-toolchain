@@ -1,14 +1,9 @@
 #!/usr/bin/env bash
 # images/scanners/list-scanners.sh
-# The image's default command: name the checks. Nothing was scanned, so exit 20, as the checks do.
-cat >&2 << 'TEXT'
-Name the check to run after the image:
-
-  run-secrets         secrets in a folder and its git history
-  run-osv-scanner     known vulnerabilities in lockfiles (mount the OSV data at /osv-db)
-  run-image-scanner   known vulnerabilities in an image or folder (mount a Grype database at /grype-db)
-  run-sbom            the list of packages in an image or folder
-
-  import-grype-db     prepare a Grype database for run-image-scanner
-TEXT
+# The image's default command: name the checks. Nothing was scanned, so exit 20, as the checks do. Somebody who asks for
+# the help gets 0.
+case "${1:-}" in
+    -h | --help) exec python3 -I /usr/local/lib/spt/scan_help.py list-scanners ;;
+esac
+python3 -I /usr/local/lib/spt/scan_help.py list-scanners >&2
 exit 20

@@ -7,6 +7,9 @@ your browser at once, and the finished app is an ordinary folder in your project
 You need the images `frontend-node-toolchain` and, for browser tests,
 [`frontend-browser`](../images/frontend-browser.md).
 
+**Only the live page?** `spt run web --live` in the folder of your app shows it, and brings the packages first. `spt run web` builds and tests the app.
+Neither needs the function below. [All about these two](runs.md).
+
 ## Start
 
 Paste this in the folder of your app. It holds the app's `package.json` and

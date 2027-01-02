@@ -12,6 +12,7 @@ on:
       - .dockerignore
       - catalog/file-jobs.json
       - commands/answer.py
+      - commands/command_help.py
       - commands/compile_db.py
       - commands/cores.py
       - commands/changed_lines.py
@@ -52,6 +53,7 @@ on:
       - commands/replay_command.py
       - common/emit-artifact-manifest.py
       - common/terminal_ui.py
+      - common/origin.py
       - common/result_screen.py
       - common/terminal_ui.py
       - examples/qa/native/**
@@ -82,6 +84,33 @@ on:
       - tests/containers/qualify_qa.py
       - tests/jobs.py
       - scripts/spt
+      - scripts/browser_tests.py
+      - scripts/check_up.py
+      - scripts/first_run.py
+      - scripts/menu.py
+      - scripts/project_image.py
+      - scripts/project_menu.py
+      - scripts/run.py
+      - scripts/allow_agents.py
+      - scripts/run_guard.py
+      - scripts/run_jobs.py
+      - scripts/run_compiler.py
+      - scripts/run_record.py
+      - scripts/run_repairs.py
+      - scripts/run_ticket.py
+      - scripts/spt_version.py
+      - scripts/testing_pack.py
+      - mcp-servers/spt_folder.py
+      - commands/source_git.py
+      - commands/source_http.py
+      - commands/source_version.py
+      - tests/containers/qualify_agents.py
+      - tests/containers/stand_in_model.py
+      - tests/containers/qualify_runs.py
+      - tests/containers/qualify_help.py
+      - tests/commands.toml
+      - tests/help/seen.py
+      - tests/containers/terminal.py
 
 permissions: {}
 
@@ -102,7 +131,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.11'
+          python-version: '3.12'
       - name: Install pinned check dependencies
         run: |
           python -m venv "$RUNNER_TEMP/ci"
@@ -128,6 +157,21 @@ jobs:
             --native-image "spt-chain-native:$tag" \
             --qa-image "spt-chain-qa-native:$tag" \
             --protocol-image "spt-chain-qa-protocol:$tag"
+      - name: Start each job of spt run that needs these images, and compare its answers with known right ones
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in native-rocky8 qa-native; do
+            docker tag "spt-ci/spt-$name:latest" "registry.internal/security-platform/spt-$name:latest"
+          done
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_runs.py build fuzz menu repairs compiler twice-build twice-fuzz
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_agents.py ways jobs
+      - name: Run the examples in the help of these images as they are written
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker tag spt-ci/spt-qa-protocol:latest registry.internal/security-platform/spt-qa-protocol:latest
+          "$RUNNER_TEMP/ci/bin/python" -B tests/containers/qualify_help.py native protocol runs
       - name: Find the known fix in a small project with a history
         shell: bash
         run: |

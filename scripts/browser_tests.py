@@ -8,6 +8,7 @@ docs/tasks/frontend-images.md says what the images promise, and has the plain do
 
 import json
 import os
+import platform
 import re
 import socket
 import subprocess
@@ -18,8 +19,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "common"), str(ROOT / "commands")]
+sys.path[:0] = [str(ROOT / part) for part in ("common", "commands", "scripts")]
 import answer  # noqa: E402
+import run_repairs  # noqa: E402
+import spt_version  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
 SCHEMA = "spt.browser-tests/1"
@@ -27,6 +30,8 @@ REGISTRY = "registry.internal/security-platform"
 NODE, BROWSER = (os.environ.get(f"SPT_FRONTEND_{kind}_IMAGE") or f"{REGISTRY}/spt-frontend-{name}:latest" for kind, name in (("NODE", "node-toolchain"), ("BROWSER", "browser")))
 # Docker gives a container 64 MB, and a browser keeps large pictures there.
 MEMORY = "1g"
+# A range of versions in package.json, and no tag, file or address.
+RANGE = re.compile(r"\s*|[\^~<>=v\s]*(\d|[xX*](?![a-zA-Z]))[^:/]*")
 CONFIGS = [f"playwright.config.{end}" for end in ("ts", "mts", "cts", "js", "mjs", "cjs")]
 
 # Playwright ends well if each test was skipped. It gives the number of tests only to a reporter.
@@ -67,12 +72,21 @@ def is_project(folder):
 
 def read(path):
     try:
-        found = json.loads(path.read_text(encoding="utf-8"))
+        with spt_version.opened(path) as stream:   # A container can put a pipe there, and that would never answer.
+            found = json.loads(stream.read().decode("utf-8"))
     except (FileNotFoundError, NotADirectoryError):
         return {}
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise Problem("UNREADABLE", f"{path} can't be read: {error}") from None
     return found if isinstance(found, dict) else {}
+
+
+def installed_version(place):
+    """The version that an installed package names itself. Some have a file that is no clean text, and npm takes them."""
+    try:
+        return read(place / "package.json").get("version")
+    except Problem:
+        return None
 
 
 def lockfile(folder):
@@ -101,32 +115,179 @@ def install(folder, package):
         return command, []
     record, other = listed(read(installed / ".package-lock.json")) or {}, []
     for place, about in (listed(lock) or {}).items():
-        if "node_modules/" not in place or about.get("optional"):
+        if "node_modules/" not in place:
             continue
         if about.get("link"):
             if not (folder / place).exists():
                 other.append((place, about.get("resolved"), None))
             continue
         # npm keeps no record of what is in the folder of a workspace, and other programs keep none at all.
-        now = (record.get(place) or read(folder / place / "package.json")).get("version")
-        if now != about.get("version"):
-            other.append((place, about.get("version"), now))
+        has, itself = record.get(place) or {}, installed_version(folder / place)
+        now, wanted = has.get("version") or itself, about.get("version")
+        if now is None and about.get("optional"):
+            continue
+        # A folder that somebody replaced keeps its line in the record.
+        if now == wanted and itself and plain(itself) != plain(wanted):
+            now = itself
+        if now and wanted and plain(now) == plain(wanted):
+            now = wanted
+        # Another copy from Git or an archive often has the same version.
+        if now == wanted and has and another_copy(has, about):
+            now, wanted = (f"{now} from {one.get('resolved')} ({str(one.get('integrity'))[:16]})" for one in (has, about))
+        if now != wanted:
+            other.append((place, wanted, now))
     return (command, other) if other else None
 
 
-def asked_for(folder, package):
+def is_range(wanted):
+    """Does package.json ask for versions, and not for a tag, a file or an address?"""
+    wanted = str(wanted)
+    return bool(RANGE.fullmatch(wanted.rpartition("@")[2] if wanted.startswith("npm:") else wanted))
+
+
+def plain(version):
+    """npm writes v1.2.3 as 1.2.3. What follows a plus is no part of the version, and some registries leave it out."""
+    return str(version).strip().lstrip("v=").partition("+")[0]
+
+
+def another_copy(one, other):
+    """Do two lines of a lockfile for the same version name different contents?"""
+    origins = [str(line.get("resolved")) for line in (one, other)]
+    if all(origin.startswith("git") and "#" in origin for origin in origins):
+        # The commit says it all. The address has several forms, and the sum is that of a copy that npm packed.
+        return len({origin.rpartition("#")[2] for origin in origins}) > 1
+    sums = [dict(part.split("-", 1) for part in str(line.get("integrity") or "").split() if "-" in part) for line in (one, other)]
+    shared = sums[0].keys() & sums[1].keys()
+    if shared:
+        return any(sums[0][kind] != sums[1][kind] for kind in shared)
+    return any(origin.startswith("file:") for origin in origins) and len(set(origins)) > 1
+
+
+def upwards(place, name):
+    """Where the package at `place` looks for `name`: in its own node_modules, and then further up."""
+    while place:
+        yield f"{place}/node_modules/{name}"
+        place = place.rpartition("/node_modules/")[0]
+    yield f"node_modules/{name}"
+
+
+def found_from(folder, place, name):
+    return next((here for here in upwards(place, name) if (folder / here).exists()), None)
+
+
+def runs_here(place, about):
+    """Is an optional package made for the system of the image? Not every lockfile says it, so the name counts too."""
+    machine = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
+    for kind, ours in (("os", "linux"), ("cpu", machine), ("libc", "glibc")):
+        named = about.get(kind) or []
+        named = [named] if isinstance(named, str) else named
+        if f"!{ours}" in named or any(not one.startswith("!") for one in named) and not {ours, "any"} & set(named):
+            return False
+    return not re.search("musl|wasm32", place)
+
+
+def asks(package, *kinds):
+    """(name, what is asked for) in these parts of a package.json."""
+    return [pair for kind in kinds if isinstance(package.get(kind), dict) for pair in package[kind].items()]
+
+
+def workspaces(folder, package):
+    """The folders of the workspaces that package.json names, as places, and the patterns that SPT can't read. As npm does it, `!` takes away what came before."""
+    named = package.get("workspaces")
+    named = named.get("packages") if isinstance(named, dict) else named
+    found, unread = set(), []
+    for written in named if isinstance(named, list) else []:
+        if not isinstance(written, str):
+            continue
+        takes_away, patterns = written.startswith("!"), [written.lstrip("!").removeprefix("./").strip("/")]
+        while braces := next((match for one in patterns if (match := re.search(r"\{([^{}]*,[^{}]*)\}", one))), None):
+            patterns = [one.replace(braces[0], choice) for one in patterns for choice in (braces[1].split(",") if braces[0] in one else [""])]
+        for pattern in filter(None, patterns):
+            try:
+                if set("{}()|") & set(pattern) or ".." in pattern.split("/"):
+                    raise ValueError(pattern)
+                here = {one.parent.relative_to(folder).as_posix() for one in folder.glob(f"{pattern}/package.json") if "node_modules" not in one.relative_to(folder).parts}
+            except (ValueError, NotImplementedError):
+                unread.append(written)
+                break
+            found = found - here if takes_away else found | here
+    return sorted(found), unread
+
+
+def not_compared(folder, package):
+    """The packages of which SPT can't say whether they are the right ones, as (place, why). Nothing if the lockfile is not in npm's form: that is said as a whole."""
+    file, lock = lockfile(folder)
+    places, every = listed(lock), ("dependencies", "devDependencies", "optionalDependencies")
+    if file and places is None:
+        return []
+    places, record, unsure = places or {}, listed(read(folder / "node_modules/.package-lock.json")) or {}, {}
+
+    def asked(place, pairs, known):
+        """What a package.json asks for, where no lockfile says what is right."""
+        for name, wanted in pairs:
+            here = found_from(folder, place, name)
+            by = f" by {place}" if place else ""
+            if here is None:
+                unsure.setdefault(f"{place}/node_modules/{name}".lstrip("/"), f"{name} {wanted}, which is asked for{by}, is not installed")
+            elif lock and name in dict(known):
+                unsure.setdefault(here, f"{name} {wanted} is asked for{by}, and {file} has {dict(known)[name]}")
+            elif place and lock:
+                unsure.setdefault(here, f"{name} {wanted} is asked for{by}, and {file} doesn't say so")
+            elif not is_range(wanted) and not (folder / here).is_symlink():
+                unsure.setdefault(here, f"{name} comes from {wanted}, and no lockfile says which copy is right")
+            elif place and str(wanted).strip() not in ("", "*") and not (folder / here).is_symlink():
+                unsure.setdefault(here, f"{name} {wanted} is asked for{by}, and no lockfile says which version is right")
+
+    # npm compares what the package.json of the project asks for, but for an optional package it says nothing.
+    folders, unread = workspaces(folder, package)
+    for pattern in unread:
+        unsure["package.json"] = f"SPT can't read {pattern} in workspaces, so it doesn't know what the workspaces ask for"
+    addressed = set()
+    for place in ("", *folders):
+        now, known = package if not place else read(folder / place / "package.json"), places.get(place, {})
+        kinds = every if place or not lock else every[2:]
+        was = asks(known, *every)
+        pairs = [(name, wanted) for name, wanted in asks(now, *kinds) if not lock or (name, wanted) not in was]
+        addressed |= {name for name, wanted in asks(now, *every) if str(wanted).startswith(("http:", "https:"))}
+        if not place and not lock:
+            # Those that npm names as missing are in a gap of their own.
+            pairs = [(name, wanted) for name, wanted in pairs if name not in packages(package) or found_from(folder, "", name)]
+        asked(place, pairs, was)
+    for place, about in places.items():
+        if "node_modules/" not in place or about.get("link"):
+            continue
+        name, here = place.rpartition("node_modules/")[2], (folder / place).exists()
+        if here and place not in record and (name in addressed or str(about.get("resolved")).startswith(("git", "file:"))):
+            unsure.setdefault(place, f"{name} comes from {about['resolved']}, and npm's own record of the install is gone")
+    # An optional package may be missing because it is for another system. So may what only such a package needs.
+    for place, about in places.items():
+        if place and not about.get("link") and not (folder / place).exists():
+            continue
+        for name, _ in asks(about, *every):
+            wanted = next((one for one in upwards(place, name) if one in places), None)
+            needs = places.get(wanted, {})
+            if needs.get("optional") and not (folder / wanted).exists() and runs_here(wanted, needs):
+                unsure.setdefault(wanted, f"{name} {needs.get('version')} is optional and not installed")
+    return sorted(unsure.items())
+
+
+def asked_for(folder, package, doubted):
     """What package.json asks for and node_modules lacks, in the form of `install`, or None if npm can't say it.
-    npm decides what fits a range. It knows a tag, a file or a Git address only by its own record, which a copied folder has no more, so those are left out."""
-    done = subprocess.run(container(folder, NODE, ["npm", "ls", "--json", "--depth=0", "--include=dev"], "--network", "none"), capture_output=True, text=True)
+    npm decides what fits a range. It knows a tag, a file or a Git address only by its own record, which a copied folder has no more, so what it says of an address goes into `doubted`, as from `not_compared`."""
+    # It only reads, so it gets the project without the right to write.
+    line = [f"{word},readonly" if word.startswith("type=bind,") else word
+            for word in container(folder, NODE, ["npm", "ls", "--json", "--depth=0", "--include=dev"], "--network", "none", "--cap-drop=ALL", "--security-opt=no-new-privileges")]
+    done = subprocess.run(sealed(line, line.index(NODE)), capture_output=True, text=True)
     started(done.returncode, done.stderr)
     other = []
     try:
         found = json.loads(done.stdout)["dependencies"]
         for name, wanted in sorted(packages(package).items()):
             about = found.get(name, {})
-            spec = str(wanted).rpartition("@")[2] if str(wanted).startswith("npm:") else str(wanted)
-            if about.get("missing") or about.get("invalid") and re.fullmatch(r"[\^~<>=v\s]*(\d|[xX*](?![a-zA-Z]))[^:/]*", spec):
+            if about.get("missing") or about.get("invalid") and is_range(wanted):
                 other.append((f"node_modules/{name}", wanted, about.get("version")))
+            elif about.get("invalid") and set(":/") & set(str(wanted).removeprefix("npm:@").removeprefix("npm:")):
+                doubted[f"node_modules/{name}"] = f"npm doesn't find what {wanted} gives in {name} {about.get('version')}"
     except (ValueError, KeyError, AttributeError):
         print(done.stderr, file=sys.stderr)
         return None
@@ -157,9 +318,9 @@ def network(address):
     return ["--network", "host"]
 
 
-def settings(folder, address, serve, places, count):
+def settings(folder, address, serve, places, count, tries=None):
     """A Playwright configuration that takes the one of the project, and adds only what is missing. It writes into `places` where the results go,
-    and `count` is one more reporter."""
+    and `count` is one more reporter. `tries` is a file for Playwright's JSON report, which has each try of a test."""
     own = next((name for name in CONFIGS if (folder / name).is_file()), None)
     served = {"command": "vite preview --port 4173 --strictPort --host 127.0.0.1", "url": "http://127.0.0.1:4173"} if serve else None
     # Without settings Playwright takes *.test.js too, which are the unit tests in most projects.
@@ -174,7 +335,7 @@ const address = {json.dumps(address)};
 const served = own.webServer ?? (own.use?.baseURL || address ? undefined : {json.dumps(served)} ?? undefined);
 const named = own.reporter === undefined ? [["list"]] : typeof own.reporter === "string" ? [[own.reporter]] : own.reporter;
 const shown = named.some(([name]) => name === "html") ? named : [...named, ["html", {{ open: "never", outputFolder: "playwright-report" }}]];
-const reporter = [...shown, [{json.dumps(str(count))}]];
+const reporter = [...shown, [{json.dumps(str(count))}]{f', ["json", {{ outputFile: {json.dumps(str(tries))} }}]' if tries else ''}];
 const use = {{ screenshot: "only-on-failure", ...own.use }};
 if (address) use.baseURL = address;
 else if (!own.webServer && served) use.baseURL ??= served.url;
@@ -190,6 +351,11 @@ export default {{ ...{json.dumps(found)}, ...own, use, projects, reporter, webSe
 def with_count(more, count):
     """Reporters on the command line take the place of those in the settings, so the one that counts is added there too."""
     return [f"{one},{count}" if one.startswith("--reporter=") or number and more[number - 1] == "--reporter" else one for number, one in enumerate(more)]
+
+
+def sealed(line, _at):
+    """`spt run` puts a check of its own here when an agent starts it."""
+    return line
 
 
 def container(folder, image, command, *options):
@@ -218,29 +384,14 @@ def mount(folder):
 
 
 def written(folder, named, begin):
-    """Where this run wrote, and not an earlier one."""
+    """Where this run wrote, and not an earlier one. The project's own code says the name, and can name what is not in the project."""
     place = Path(os.path.normpath(folder / named))
-    return str(place) if place.exists() and place.stat().st_mtime >= begin else None
+    return str(place) if place.resolve().is_relative_to(folder.resolve()) and place.exists() and place.stat().st_mtime >= begin else None
 
 
-def tested(folder, address, more, say, ask, gaps):
-    """Run the steps. What the answer will lack goes into `gaps`, also if a later step fails."""
+def ready(folder, step, say, ask, lacks):
+    """Bring the packages of the project, or say what differs. Gives back its package.json. `step(name, folder, image, command, *options)` runs a container."""
     package = read(folder / "package.json")
-    for image in (NODE, BROWSER):
-        if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
-            raise Problem("NO_IMAGE", f"The image {image} is not here, or Docker doesn't answer. `spt` says which, and how to get it.")
-    steps = []
-
-    def step(name, *asked):
-        say(name)
-        code = run(*asked)
-        steps.append({"step": name, "exit_code": code})
-        return code
-
-    def lacks(gap):
-        gaps.append(gap)
-        say(gap["message"])
-
     needed, (file, lock) = install(folder, package), lockfile(folder)
     wrong, changes, repair = file, "", "Remove node_modules and run this again to test with the right packages."
     by_hand = f"`npm install --ignore-scripts` in the image {NODE}"
@@ -248,9 +399,10 @@ def tested(folder, address, more, say, ask, gaps):
     if needed and others:
         # The next run must still know whose project it is.
         needed[0].append("--no-package-lock")
+    doubted = {}
     if not needed and packages(package):
         say("Comparing the installed packages with package.json")
-        other = asked_for(folder, package)
+        other = asked_for(folder, package, doubted)
         if other is None:
             lacks(answer.gap("PACKAGES_NOT_COMPARED", "npm could not say whether node_modules has what package.json asks for, so the result can be about other packages."))
         elif other:
@@ -271,6 +423,32 @@ def tested(folder, address, more, say, ask, gaps):
     if needed and step("Installing the packages of the project", folder, NODE, needed[0], "--network", "none"):
         raise Problem("INSTALL_FAILED", "The packages could not be installed. The lines above say why." +
                       (f" If {file} doesn't fit package.json, {by_hand} changes it." if "ci" in needed[0] else ""))
+    if unsure := sorted({**({} if needed else doubted), **dict(not_compared(folder, package))}.items()):
+        lacks(answer.gap("PACKAGES_NOT_COMPARED", f"SPT can't say whether node_modules has the right packages: {unsure[0][1]}{f', and {len(unsure) - 1} more' if len(unsure) > 1 else ''}. "
+                         f"The result is about what is installed. To be sure, remove node_modules and run {by_hand}.", count=len(unsure), at=[place for place, _ in unsure]))
+    return package
+
+
+def tested(folder, address, more, say, ask, gaps, *, start=lambda _name, *asked: run(*asked), installed=lambda _package: None, kept=None):
+    """Run the steps. What the answer will lack goes into `gaps`, also if a later step fails. `spt run web` uses this too: `start` then
+    runs a step with its name, `installed` is called once the packages are there, and the folder `kept` gets the JSON report."""
+    for image in (NODE, BROWSER):
+        if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
+            raise Problem("NO_IMAGE", f"The image {image} is not here, or Docker doesn't answer. `spt` says which, and how to get it.")
+    steps = []
+
+    def step(name, *asked):
+        say(name)
+        code = start(name, *asked)
+        steps.append({"step": name, "exit_code": code})
+        return code
+
+    def lacks(gap):
+        gaps.append(gap)
+        say(gap["message"])
+
+    package = ready(folder, step, say, ask, lacks)
+    installed(package)
     built = False
     if not address:
         scripts = package.get("scripts")
@@ -280,17 +458,21 @@ def tested(folder, address, more, say, ask, gaps):
         # A script of the project's own can build anything. Where Vite put its page, only its settings know.
         built = (folder / "dist").is_dir() or bool(build) and (build[0] == "vite" or any(folder.glob("vite.config.*")))
     # Beside the project's own settings, so that every relative path in them stays right. A new file, whatever is there.
-    with tempfile.TemporaryDirectory(prefix="spt-browser-tests-") as kept, \
+    with tempfile.TemporaryDirectory(prefix="spt-browser-tests-") as notes, \
             tempfile.NamedTemporaryFile("w", dir=folder, prefix=".spt-playwright-", suffix=".config.mjs", encoding="utf-8") as ours:
-        places, counts, count = (Path(kept) / name for name in ("places.json", "tests.json", "count.cjs"))
+        places, counts, count = (Path(notes) / name for name in ("places.json", "tests.json", "count.cjs"))
         count.write_text(COUNT.replace("FILE", json.dumps(str(counts))), encoding="utf-8")
-        own, text = settings(folder, address, built, places, count)
+        own, text = settings(folder, address, built, places, count, kept and kept / "browser-tests.json")
         ours.write(text)
         ours.flush()
         begin = int(time.time())
         code = step("Testing in the browsers", folder, BROWSER, ["playwright", "test", "--config", Path(ours.name).name, *with_count(more, str(count))],
-                    *(network(address) if address else ["--network", "none"]), "--shm-size", MEMORY, "-e", "PLAYWRIGHT_HTML_OPEN=never", *mount(kept))
+                    *(network(address) if address else ["--network", "none"]), "--shm-size", MEMORY, "-e", "PLAYWRIGHT_HTML_OPEN=never", *mount(notes), *(mount(kept) if kept else []))
         wrote, tests = read(places), read(counts)
+        # The code of the project could write there too.
+        if wrote and not (isinstance(wrote.get("html"), str) and isinstance(wrote.get("results", []), list) and all(isinstance(one, str) for one in wrote.get("results", []))) or \
+                tests and not all(isinstance(tests.get(name), int) for name in ("ran", "skipped")):
+            raise Problem("UNREADABLE", "What the browser tests wrote about themselves is not in the form that SPT knows. Something in the project changed it.")
     if code == 3:
         raise Problem("OTHER_PLAYWRIGHT", "The Playwright of the project doesn't fit the browsers. The lines above say what to run.")
     if code == 0 and not tests:
@@ -304,7 +486,10 @@ def tested(folder, address, more, say, ask, gaps):
 
 
 def main():
-    parser = answer.parser(prog="spt browser-tests", description=__doc__.split("\n", maxsplit=1)[0],
+    parser = answer.parser(prog="spt browser-tests", description="Run the browser tests of a web project in Chromium and Firefox, without internet.",
+                           calls=[("spt browser-tests", "All tests of the project in this folder, in both browsers"), ("spt browser-tests -- --project firefox", "Only one browser")],
+                           parts={"What is tested": ["folder", "--address"], "For a program": ["--json"]}, guide="docs/tasks/frontend-develop.md", meant={"--url": "--address", "--base-url": "--address"},
+                           then="spt run web builds the app too, runs its unit tests, and keeps a record of the run.",
                            epilog="Options after -- go to Playwright, such as -- --project firefox.")
     parser.add_argument("folder", nargs="?", default=".", help="the web project (default: this folder)")
     parser.add_argument("--address", help="test a page that runs already, such as http://localhost:3000")
@@ -328,6 +513,8 @@ def main():
             raise Problem("NO_FOLDER", f"{folder} is no folder.")
         if not any((folder / name).is_file() for name in ("package.json", "index.html", *CONFIGS)):
             raise Problem("NO_PROJECT", f"{folder} has no package.json, no index.html and no settings for Playwright. Name the folder of the web project.")
+        if run_repairs.refused([folder]):
+            raise Problem("PROJECT_CLOSED", run_repairs.why_closed(folder))
         data, code = tested(folder, args.address, more, lambda text: print(ui.paint(f"  {text}", "accent"), file=sys.stderr, flush=True), ask, gaps)
     except KeyboardInterrupt:
         print("\nStopped", file=sys.stderr)

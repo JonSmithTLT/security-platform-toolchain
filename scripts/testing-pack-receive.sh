@@ -7,7 +7,15 @@ pack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 usage() {
     cat <<'TEXT'
-Usage: ./spt-pack.sh COMMAND
+usage: bash spt-pack.sh COMMAND [OPTION...]
+
+Brings SPT to this machine from the folder that this file is in. It uses no network.
+
+Most often
+  bash spt-pack.sh init                Ask what you want to do, and set it up
+  bash spt-pack.sh upgrade             Move from an older version to this one
+
+Commands
   init [OPTION...]     Do all of this for the jobs that you choose, try them and show how to start.
                        With --for JOB... it asks nothing. The other commands do one step each
   check [--once]       Compare every file that is here with SHA256SUMS. With --once, not if that was done before
@@ -21,6 +29,9 @@ Usage: ./spt-pack.sh COMMAND
                        version stays until you remove it, and `spt-version back` brings it back
   remove [VERSION]     Remove an older version, except what is still needed. Without a version, only show which
                        versions are here
+
+Guide: START-HERE.md in this folder
+Next:  Type spt in the folder of a project.
 TEXT
 }
 
@@ -461,5 +472,17 @@ case $command in
     prepare) prepare "$@" ;;
     upgrade) check_once; versions upgrade "$@" ;;
     remove) versions remove "$@" ;;
-    *) usage; [[ $command == -h || $command == --help || $command == help ]] || exit 2 ;;
+    -h | --help | help) usage ;;
+    "") usage; exit 2 ;;
+    *)
+        right=init
+        for name in init check host unpack load test upgrade remove; do
+            [[ ${name:0:2} != "${command:0:2}" ]] || { right=$name; break; }
+        done
+        case $command in setup | install | start) right=init ;; update) right=upgrade ;; verify) right=check ;; esac
+        [[ $right != unpack ]] || right="unpack FOLDER"
+        usage >&2
+        printf '\nThere is no command %s. This works: bash spt-pack.sh %s\n' "$command" "$right" >&2
+        exit 2
+        ;;
 esac

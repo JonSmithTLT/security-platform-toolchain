@@ -23,7 +23,7 @@ trap cleanup EXIT
 # Stage only the files the two Dockerfiles copy, with owner-only modes.
 stage="$work/stage"
 for file in common/{spt-packages.sh,entrypoint.sh,logging.sh,emit-job-report.py,emit-artifact-manifest.py} \
-            common/terminal_ui.py common/result_screen.py commands/{answer,job_answers,replay_command}.py \
+            common/terminal_ui.py common/result_screen.py commands/{answer,command_help,job_answers,replay_command}.py \
             schemas/*.schema.json images/tools-base/{Dockerfile,own-name.c,requirements.txt} \
             images/scanners/{,secrets/,osv-scanner/,image-scanner/,sbom/}*.* images/scanners/Dockerfile; do
     install -D -m 0600 "$file" "$stage/$file"
@@ -82,4 +82,7 @@ docker tag "$SCANNERS_IMAGE" "$names/spt-scanners:latest"
 docker tag "$base" "$names/spt-tools-base:latest"
 python3 scripts/check_docs.py --run scanners
 python3 scripts/check_docs.py --run tools-base
+"${PYTHON:-python3.12}" -B tests/containers/qualify_runs.py scan twice-scan
+"${PYTHON:-python3.12}" -B tests/containers/qualify_agents.py scan
+"${PYTHON:-python3.12}" -B tests/containers/qualify_help.py scanners tools
 echo "All scanner checks passed"
