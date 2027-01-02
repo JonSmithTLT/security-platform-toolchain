@@ -54,6 +54,14 @@ def beat(folder, state, age=0.0):
     os.utime(path, (time.time() - age,) * 2)
 
 
+def test_a_job_killed_while_it_wrote_its_manifest_does_not_stop_the_next(out):
+    job(out)
+    (out / "manifest.json").rename(out / "manifest.json.partial")
+    before = files(out)
+    place = job_folder.take(out, lambda text: None)
+    assert place == out / "earlier/1" and files(place) == before and os.listdir(out) == ["earlier"]
+
+
 def test_the_results_of_each_job_stay_as_they_were(out):
     said, before = [], []
     for number, text in enumerate(("first", "second", "third"), 1):

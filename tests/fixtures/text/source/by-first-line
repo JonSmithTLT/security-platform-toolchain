@@ -1,0 +1,4 @@
+#!/bin/bash
+# The first line says what this is.
+say() { printf '%s\x1e' "$1"; }
+say "known by its first line"

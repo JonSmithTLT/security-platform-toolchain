@@ -29,7 +29,7 @@ SCHEMAS = {
     "preset": "spt.native-build/1", "analyze-source": "spt.source-analysis/1", "collect-coverage": "spt.coverage/1",
     "package-fixture": "spt.fuzz-fixture/1",
     "secrets": "spt.secret-scan/1", "osv-scanner": "spt.lockfile-scan/1", "image-scanner": "spt.vulnerability-scan/1",
-    "sbom": "spt.package-list/1",
+    "sbom": "spt.package-list/1", "text": "spt.text-check/1", "all-checks": "spt.repository-checks/1",
     **dict.fromkeys(("result-normalizers", "diff-impact", "schema-validator", "re-lightweight"), "spt.file-job/1"),
 }
 OTHER_JOB = "spt.job/1"  # a job with no more than the facts of every job, or with a tool that SPT does not know

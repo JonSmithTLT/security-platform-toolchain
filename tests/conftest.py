@@ -50,7 +50,7 @@ def installed(tmp_path):
     """Stage the image commands with only the installed library path relocated."""
     lib = tmp_path / "runtime"
     lib.mkdir()
-    for module in ("common/logging.sh", "commands/answer.py", "commands/job_answers.py"):
+    for module in ("common/logging.sh", "commands/answer.py", "commands/job_answers.py", "commands/text_form.py"):
         shutil.copy(ROOT / module, lib)
     for program in ("emit-job-report", "emit-artifact-manifest"):
         shutil.copy(ROOT / f"common/{program}.py", lib / program)
@@ -59,7 +59,7 @@ def installed(tmp_path):
         text = (ROOT / "images/scanners" / file).read_text(encoding="utf-8")
         (lib / file).write_text(text.replace("/usr/local/lib/spt/", '"$SPT_LIB"/'), encoding="utf-8")
     for image in (
-        "secrets", "osv-scanner", "image-scanner", "sbom",
+        "secrets", "osv-scanner", "image-scanner", "sbom", "text",
     ):
         directory = ROOT / "images/scanners" / image
         for program in directory.glob("*.py"):

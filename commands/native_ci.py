@@ -1,6 +1,7 @@
 """Run trusted CMake presets, source analysis, coverage, fixture packaging or a project's own build in Rocky 8."""
 
 import argparse
+import contextlib
 import json
 import os
 import platform
@@ -549,13 +550,16 @@ def run(args, output):
         report["gaps"] = job_answers.native_gaps(report)
         write_json(results / "tool-result.json", result)
         write_json(output / "job-report.json", job_answers.of(report))
-        subprocess.run(
+        listed = subprocess.run(
             [sys.executable, "-I", str(ROOT / "common/emit-artifact-manifest.py"),
              "--artifacts-dir", str(output), "--job-id", args.job_id],
             check=True, stdout=subprocess.PIPE if screen else sys.stderr, stderr=subprocess.PIPE if screen else None,
         )
         if screen:
             native_screen.show(report, result, output, summary_text(report))
+            # What the list of files lacks. Without a screen, it was said already.
+            with contextlib.suppress(OSError, ValueError):  # Nobody has to read it.
+                print(end=listed.stderr.decode("utf-8", "replace"), file=sys.stderr, flush=True)
         elif sys.stdout.isatty():
             says.say(summary_text(report))
         else:

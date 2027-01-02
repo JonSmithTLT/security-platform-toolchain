@@ -1251,10 +1251,24 @@ def emit_manifest(artifacts_dir: Path, job_id: str, *, quiet: bool = False) -> N
         stderr=subprocess.PIPE,
         text=True,
     )
-    said = (proc.stdout + proc.stderr).rstrip("\n")
+    watched = drawn()
     # A drawn result says where the files are.
-    if said and not quiet and not (said.startswith("[INFO]") and drawn()):
-        say(said)
+    if proc.stdout and not quiet and not watched:
+        say(proc.stdout.rstrip("\n"))
+    # What the list lacks is never kept back. A dashboard or a drawn result would hide it now, so there it waits for the end.
+    if proc.stderr:
+        UNLISTED.append(proc.stderr.rstrip("\n"))
+    if quiet or dashboard is None and not watched:
+        say_unlisted()
+
+
+UNLISTED: list[str] = []
+
+
+def say_unlisted() -> None:
+    """Name the files that are there and that the list of files does not have."""
+    while UNLISTED:
+        say(UNLISTED.pop(0))
 
 
 def has_crash_marker(text: str) -> bool:
@@ -1665,6 +1679,7 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
     stderr, after the line, so that it is the last thing on a screen that shows both."""
     if sys.stdout is not None and sys.stdout.isatty():
         give_screen()
+        say_unlisted()
         if drawn_result(report, summary, log):
             return
         stream = sys.stdout
@@ -1675,6 +1690,7 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
             time.sleep(0.01)
         print(json.dumps(job_answers.of(report)) + "\n", end="", flush=True)  # in one piece: stderr can go to the same place
         give_screen()
+        say_unlisted()
         stream = sys.stderr
         time.sleep(STREAM_ORDER_SECONDS)
     if summary.is_file():

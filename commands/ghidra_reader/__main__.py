@@ -133,6 +133,8 @@ def main():
         return 0 if result["status"] in ("ok", "empty") else 1
     if drawn():
         verbose_export.SCREEN.succeeded(result)
+        if local_batch.UNLISTED:
+            tell("\n".join(local_batch.UNLISTED))
         return 0
     if args.task != "export-verbose" or not sys.stdout.isatty():
         print(json.dumps(job_answers.done(args.task, result)))
@@ -140,6 +142,8 @@ def main():
         if args.settings_note and not sys.stdout.isatty():
             tell(args.settings_note)
         tell(verbose_export.summary(result))
+    if local_batch.UNLISTED:
+        tell("\n".join(local_batch.UNLISTED))
     return 0
 
 

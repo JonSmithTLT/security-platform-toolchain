@@ -45,6 +45,7 @@ files = [
     "images/scanners/sbom/run-sbom.sh: job-report.json",
     "images/scanners/scan_screen.py: job-report.json",
     "images/scanners/secrets/run-secrets.sh: job-report.json",
+    "images/scanners/text/run-text.sh: job-report.json",
     "scripts/check_smoke_job.py: job-report.json",
     "scripts/file_jobs.py: job-report.json",
 ]
@@ -117,10 +118,23 @@ files = [
     "images/scanners/sbom/run-sbom.sh: tool-result.json, not-scanned.jsonl",
     "images/scanners/scan_screen.py: tool-result.json, not-scanned.jsonl",
     "images/scanners/secrets/run-secrets.sh: not-scanned.jsonl",
+    "images/scanners/text/collect_text.py: not-scanned.jsonl",
+    "images/scanners/text/run-text.sh: not-scanned.jsonl",
     "scripts/check_smoke_job.py: tool-result.json, impact.json, validation-summary.json",
     "scripts/file_jobs.py: tool-result.json",
     "scripts/find_fix.py: replay-result.json, result.json",
     "scripts/reachability.py: reachability.json",
+]
+
+[project-text]
+fact = "The text in the source code of a project, each with its place"
+is = "copy"
+of = "code"
+again = "`run-text` of the scanners image writes both files again from the source"
+read_by = "People, and programs outside SPT that check wording. Nothing in SPT reads it"
+files = [
+    "images/scanners/text/collect_text.py: text.json, text.txt",
+    "images/scanners/text/run-text.sh: text.json, text.txt",
 ]
 
 [findings-for-other-tools]
@@ -241,6 +255,7 @@ files = [
     "images/scanners/secrets/archive_names.py: archives.jsonl, copied.jsonl, copied.txt, known.txt, left.jsonl, outer.txt, probes.jsonl",
     "images/scanners/secrets/run-secrets.sh: archives.jsonl, both.json, copied.jsonl, dir.json, git.json, known.txt, left.jsonl, plain.json",
     "images/scanners/secrets/run-secrets.sh: policy.toml, rows.jsonl",
+    "images/scanners/text/run-text.sh: rows.jsonl",
 ]
 
 # ---- Bugs
@@ -751,7 +766,8 @@ commands = ["commands/native_ci.py", "commands/qa_native.py", "commands/qa_nativ
             "commands/file_jobs/workers/schema-validator.py", "images/scanners/image-scanner/run-image-scanner.sh",
             "images/scanners/osv-scanner/run-osv-scanner.sh", "images/scanners/sbom/run-sbom.sh", "images/scanners/secrets/run-secrets.sh",
             "images/scanners/secrets/archive_names.py", "images/scanners/list-scanners.sh", "images/scanners/not-scanned.sh",
-            "images/scanners/not_scanned.py", "images/scanners/scan_screen.py", "scripts/browser_tests.py", "scripts/spt: browser-tests",
+            "images/scanners/not_scanned.py", "images/scanners/scan_screen.py", "images/scanners/text/run-text.sh",
+            "images/scanners/text/collect_text.py", "scripts/browser_tests.py", "scripts/spt: browser-tests",
             "scripts/file_jobs.py", "scripts/find_fix.py", "scripts/spt: find-fix", "scripts/reachability.py", "scripts/spt: reachability",
             "scripts/source_census.py", "common/emit-job-report.py", "common/emit-job-report.py: --status", "common/emit-artifact-manifest.py"]
 
