@@ -140,8 +140,15 @@ def state():
             "images": sorted(name for name in found["images"].values() if name) if found else []}
 
 
+def person():
+    """Whether a person sees the question and answers it. An agent can have a terminal too, in the setup and in the menu."""
+    return run_guard.person() and sys.stdout.isatty()
+
+
 def on(folder=None, ask=first_run.ask):
     """Ask, and write the lines. Gives back whether it is allowed now."""
+    if not person():
+        raise Problem("Only a person can allow this, in a terminal: spt allow-agents")
     here, before = found_clients(), run_guard.allowed() or {"folder": None, "images": {}, "docker": {}, "clients": {}}
     if not here:
         raise Problem("Neither Claude Code nor Codex is on this machine.")
@@ -230,8 +237,6 @@ def main(argv=None):
             else:
                 ui.note("good", "Agents have to ask you again, from their next session on." if was else "Nothing was allowed, so nothing was changed.")
             return 0
-        if not run_guard.person() or not sys.stdout.isatty():
-            raise Problem("Only a person can allow this, in a terminal: spt allow-agents")
         on(args.folder)
         return 0
     except first_run.Stopped:

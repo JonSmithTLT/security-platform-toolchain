@@ -1383,7 +1383,7 @@ def open_job(job):
 def let_agents(states):
     """Offer once more what each client would ask for every job."""
     import allow_agents   # It uses this file.
-    if run_guard.allowed() or recall().get("agents") is False or not any(states.get(name) for name in ("build", "fuzz", "scan", "ghidra", "web")) or not allow_agents.found_clients():
+    if not allow_agents.person() or run_guard.allowed() or recall().get("agents") is False or not any(states.get(name) for name in ("build", "fuzz", "scan", "ghidra", "web")) or not allow_agents.found_clients():
         return
     try:
         if ask("\nLet Claude Code and Codex start SPT's jobs in your projects without a question each time? You see first what that writes. [y/N]: ").lower() not in ("y", "yes"):
