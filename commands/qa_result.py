@@ -22,6 +22,7 @@ import terminal_ui as ui  # noqa: E402
 from result_screen import (  # noqa: E402
     ROWS, Live, band, cut, fact, fit, host_path, many, note, out, paint, rest, sign, title, took, width,
 )
+from spt_settings import seconds_text  # noqa: E402
 
 # The names for the facts of a summary, as its lines start. None: the outcome or the bar above says it already.
 FACTS = {
@@ -29,7 +30,7 @@ FACTS = {
     "Crashes": None, "Stop reason": "Ended", "Left out as repeats": "Repeats", "Earlier jobs of this campaign": "Earlier",
     "Seeds in/out": "Inputs", "Edges reached": "Edges", "Full rounds through the inputs": "Rounds", "Stability": "Stable",
     "Last new input": "New find", "Runtime errors that did not stop the campaign": "Errors",
-    "Inputs": None, "Crashed again": None, "Did not crash this time": None, "Did not finish in": None, "Could not be run": None,
+    "Inputs": None, "Crashed again": None, "Did not crash this time": None, "Did not finish in": None, "Could not be run": None, "Not tried": "Skipped",
     "Output shortened": "Output", "Compared with the baseline": "Baseline",
     "Parse status": None, "Sanitizer": "Tool", "Crash type": None, "Signal": "Signal", "Top frame": "Place", "Stack hash": None,
     "Dedup hash": None, "Crash key": "Key", "Reports in the log": "Reports", "Reproduction": "Rerun", "Debugger": "gdb",
@@ -71,7 +72,7 @@ class ReplayProgress(Live, qa_tools.Progress):
     def replayed(self, elapsed: float, done: int, total: int, crashed: int, hung: int, now: str) -> None:
         with self.lock:
             self.progress.text = f"{done:,} of {total:,} inputs"
-            found = [f"{crashed:,} crashed again" if crashed else "", f"{hung:,} did not finish" if hung else ""]
+            found = [f"{crashed:,} crashed again" if crashed else "", f"{hung:,} did not finish in time" if hung else ""]
             below = list(filter(None, (", ".join(filter(None, found)), f"Now {qa_tools.shown_text(now)}",
                                        "Ctrl+C ends it early and keeps the results")))
             if not self.progress.stopped:
@@ -160,8 +161,10 @@ def problems(findings: list[dict[str, Any]]) -> list[Problem]:
     found.sort(key=lambda one: (one.role != "bad", -one.count))
     for names, items in sorted(hangs.items(), key=lambda hang: -len(hang[1])):
         inputs = ", ".join(str(item.get("raw_source") or "") for item in items[:3]) + (" and others" if len(items) > 3 else "")
-        found.append(Problem("warn", "Did not finish", qa_tools._stack_text(items[0])[0], len(items),
-                             [names, items[0]["evidence"]["file"]] if names else [inputs], False))
+        late = max((item.get("input_time") or {}).get("took_seconds", 0) for item in items)
+        found.append(Problem("warn", "Did not finish in time", qa_tools._stack_text(items[0])[0], len(items),
+                             [*([names, items[0]["evidence"]["file"]] if names else [inputs]),
+                              f"With more time it ended after {seconds_text(late)}" if late else ""], False))
     if not_run:
         found.append(Problem("warn", "Could not be run", "", len(not_run), [not_run[0]["message"]], False))
     return found
@@ -231,12 +234,12 @@ def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], r
             said("bad", f"{crashed:,} OF {many(total, 'INPUT', 'INPUTS')} CRASHED",
                  ", ".join(filter(None, (many(different, "different bug") if different else "", after))))
         elif late or failed:
-            said("warn", f"{many(late, 'INPUT', 'INPUTS')} DID NOT FINISH" if late else f"{many(failed, 'INPUT', 'INPUTS')} DID NOT RUN", after)
+            said("warn", f"{many(late, 'INPUT', 'INPUTS')} DID NOT FINISH IN TIME" if late else f"{many(failed, 'INPUT', 'INPUTS')} DID NOT RUN", after)
         elif stopped:
             said("warn", "STOPPED", f"{many(total, 'input')} without a crash")
         else:
             said("good", "NO INPUT CRASHED", f"{many(total, 'input')}, {after}")
-        shares(((crashed, "bad", "crashed"), (late, "warn", "did not finish"), (failed, "warn", "did not run"),
+        shares(((crashed, "bad", "crashed"), (late, "warn", "did not finish in time"), (failed, "warn", "did not run"),
                 (replay["not_reproduced_count"], "good", "did not crash")))
         if replay["not_reproduced_count"]:
             note("dim", "An input that did not crash this time is no proof that its bug is fixed.")
@@ -266,7 +269,7 @@ def outcome(report: dict[str, Any], kind: str, findings: list[dict[str, Any]], r
         elif bad:
             said("bad", f"{many(bad, 'PROBLEM', 'PROBLEMS')} FOUND", ran)
         elif hangs:
-            said("warn", f"{many(hangs, 'INPUT', 'INPUTS')} DID NOT FINISH", ran)
+            said("warn", f"{many(hangs, 'INPUT', 'INPUTS')} DID NOT FINISH IN TIME", ran)
         else:
             said("good" if runs and not rows and not early else "warn", "NOTHING RAN" if not runs
                  else f"NO CRASH, BUT {many(len(rows), 'PROBLEM', 'PROBLEMS')}" if rows else "NO CRASH FOUND", ran)
@@ -359,7 +362,7 @@ def command(name: str, about: str, words: str) -> None:
 
 def show_section(name: str, lines: list[str]) -> None:
     """A part of a summary that has no form of its own here."""
-    if name == "Replay the crashes":
+    if name in ("Replay the crashes", "Replay the hangs"):
         about, _, words = "\n".join(lines).partition("```bash\n")
         words, _, after = words.partition("\n```")
         command(name, about.strip(), words)

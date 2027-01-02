@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Set up SPT's always-running MCP servers once: token, containers, Codex and Claude Code."""
 
-import argparse
 import contextlib
 import getpass
 import hashlib
 import json
 import os
 import re
+import shlex
 import secrets
 import shutil
 import stat
@@ -19,6 +19,8 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parents[1] / "commands"))
+import command_help  # noqa: E402
 import clients  # noqa: E402
 import ghidra_login  # noqa: E402
 import live  # noqa: E402
@@ -101,7 +103,7 @@ def ghidra_storage(args):
     if subprocess.run(["docker", "image", "inspect", args.ghidra_image], capture_output=True).returncode:
         raise Failure(f"There is no image {args.ghidra_image} on this machine. Build it, load it from a bundle, or name the one "
                       "that you have with --ghidra-image.")
-    volume, user = ghidra_login.storage(), owner()[0]
+    volume, user = ghidra_login.storage(), owner(args.ghidra_image)[0]
     if args.ghidra is True:
         if ghidra_login.before(args.ghidra_image, volume):
             return volume
@@ -198,15 +200,17 @@ def target(folder):
     return str(folder) if os.name == "posix" and len(parts) > 2 and parts[1] not in SYSTEM else TARGET
 
 
-def owner():
+def owner(image):
     """The user of the container: yours, so that it can read your checkouts and nothing else."""
     if os.name != "posix":
         return 1001, 1001
     options = subprocess.run(["docker", "info", "--format", "{{.SecurityOptions}}"], capture_output=True, text=True)
     if options.returncode:
         raise Failure("Docker does not answer. Start Docker, or ask for access to it, then run this again.")
-    # Rootless Docker shows your user as root inside the container.
-    return (0, 0) if "name=rootless" in options.stdout else (os.getuid(), os.getgid())
+    try:
+        return (0, 0) if ghidra_login.owner(image) == 0 else (os.getuid(), os.getgid())
+    except ghidra_login.Failure as exc:
+        raise Failure(str(exc)) from None
 
 
 def kept(home, args):
@@ -265,7 +269,7 @@ def configure(home, args):
     folder = folder_of(home, args, "projects")
     ghidra = args.ghidra
     remembered = kept(home, args)
-    uid, gid = owner()
+    uid, gid = owner(args.image)
     exports, documents = folder_of(home, args, "exports"), folder_of(home, args, "documents")
     compose = (HERE / "compose.yml").read_text(encoding="utf-8")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -322,7 +326,13 @@ class Taken(Failure):
 
 def confirmed(question):
     """Ask yes or no. Without a person at the terminal, the answer is no."""
-    return sys.stdin.isatty() and sys.stdout.isatty() and input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    return sys.stdin.isatty() and sys.stdout.isatty() and input(person.question(f"{question} [y/N] ")).strip().lower() in ("y", "yes")
+
+
+def stopping(home):
+    """The whole command that keeps only this setup. Another command can have started this one, and has no such option."""
+    usual = (Path.home() / ".config/spt-mcp").resolve()
+    return f"python3.12 {HERE / 'setup.py'}{'' if home == usual else f' --home {shlex.quote(str(home))}'} --stop-others"
 
 
 def free_ports(home, args):
@@ -339,7 +349,7 @@ def free_ports(home, args):
         return taken
     use = f"To go on with the servers that run, add --home {taken[0]['folder']} . " if (taken[0]["folder"] / ".env").is_file() else ""
     raise Taken("Nothing was changed. Do not take other ports: two setups have two tokens, and a client can end up with the wrong one. "
-                f"{use}To replace them with the ones of {home}, add --stop-others .")
+                f"{use}To replace them with the ones of {home}:\n    {stopping(home)}")
 
 
 def can_start(args):
@@ -371,7 +381,7 @@ def look_at_others(home, args):
         if args.stop_others or confirmed(f"Stop the servers of {one['folder']}? A folder with its settings stays."):
             stop_other(one)
         else:
-            say(f"The servers of {one['folder']} go on. One setup is enough: to stop the others, run this again with --stop-others.")
+            say(f"The servers of {one['folder']} go on. One setup is enough. To stop the others:\n    {stopping(home)}")
 
 
 def looked_at_others(home, args):
@@ -517,6 +527,7 @@ def start(home, args):
         if subprocess.run([*old, "ps", "--all", "--quiet", "ghidra"], env=env, capture_output=True, text=True).stdout:
             subprocess.run([*old, "rm", "--stop", "--force", "ghidra"], env=env, capture_output=True)
             say("spt-ghidra was removed, because this setup is without it. Clients that have it are told so.")
+    live.clear(home)
     failed, started = dict(args.broken), {}
     for name in ("spt-source", "spt-search", *(["spt-ghidra"] if args.ghidra else [])):
         if name in failed:
@@ -919,7 +930,16 @@ def answers(home, names):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = command_help.Parser(prog=command_help.typed(), description=__doc__, allow_abbrev=False, guide="docs/tasks/mcp-servers.md",
+                                 calls=[(f"{command_help.typed()} --projects ~/src", "The first time: for the checkouts in this folder"),
+                                        (command_help.typed(), "Again with what was set up before, such as after an update"),
+                                        (f"{command_help.typed()} --ghidra", "With your Ghidra Server too. It asks for the login")],
+                                 parts={"What the servers read": ["--projects", "--exports", "--documents"],
+                                        "Your Ghidra Server": ["--ghidra", "--no-ghidra", "--ghidra-image", "--ghidra-cores", "--ghidra-heap-mb"],
+                                        "Memory, ports and logs": ["--source-memory-mb", "--search-memory-mb", "--source-port", "--search-port", "--ghidra-port", "--log-level", "--log-format"],
+                                        "Claude Code and Codex": ["--claude", "--codex", "--no-clients", "--clients-only", "--replace-entries"],
+                                        "The setup itself": ["--image", "--home", "--new-token", "--stop-others"]},
+                                 then="spt servers shows whether they are well. Start a new session of your agent, so that it sees them.")
     parser.add_argument("--projects", help="folder that contains your Git checkouts; agents can read "
                         "every committed file in all of them, including old commits. Needed the first time")
     parser.add_argument("--exports", help="folder for finished Ghidra exports, which spt-search indexes by itself; "
@@ -974,6 +994,10 @@ def main(argv=None):
             say(f"Your servers run from {other}, which a setup with another HOME made. This setup uses that one, with its token, so that "
                 "there is only one.")
             home = other.resolve()
+        if os.environ.get("SPT_SETTINGS_REPEATED") != "1":   # An upgrade and `spt init` look at it themselves.
+            sys.path.append(str(Path(__file__).resolve().parents[1] / "scripts"))
+            import check_up  # It uses this file.
+            check_up.settle(Failure)   # Before the settings are read.
         if args.clients_only and not (home / ".env").is_file():
             raise Failure(f"There is no setup in {home}. Run this without --clients-only first.")
         remember(home, args)

@@ -52,13 +52,23 @@ class EngineOptions:
     checked_env: dict[str, str] = field(default_factory=dict)
     dictionary: Path | None = None  # all of them in one file
     words: list[tuple[str, bytes]] = field(default_factory=list)  # what they held at the start
+    engine: str = "afl"  # as check() gets it
 
     @property
     def input_ms(self) -> int:
         return math.ceil(self.input_seconds * 1000)
 
+    @property
+    def allowed_seconds(self) -> float:
+        """How long the target may take for one input. What takes longer counts as a hang."""
+        if self.engine == "libfuzzer":
+            return math.ceil(self.input_seconds) or 1200
+        own = self.checked_env.get("AFL_HANG_TMOUT", "")
+        return self.input_seconds or min(1.0, int(own) / 1000 if own.isdecimal() else 1.0)
+
     def check(self, engine: str) -> None:
         """Refuse what the engine would not take, or what would take a part of the campaign away from SPT."""
+        self.engine = engine
         bad = qa_tools.QAToolError
         if not (self.input_seconds == 0 or 0.005 <= self.input_seconds <= 86400):
             raise bad("BAD_INPUT_TIMEOUT", "--input-timeout must be from 0.005 to 86400 seconds, or 0 for the engine's own limit")
@@ -146,5 +156,5 @@ class EngineOptions:
         """For fuzz-campaign.json."""
         return {
             "dictionaries": [{"name": name, "sha256": hashlib.sha256(words).hexdigest()} for name, words in self.words],
-            "input_timeout_seconds": self.input_seconds or None, "engine_args": list(self.args), "engine_env": list(self.env),
+            "input_timeout_seconds": self.input_seconds or None, "allowed_seconds": self.allowed_seconds, "engine_args": list(self.args), "engine_env": list(self.env),
         }

@@ -53,8 +53,8 @@ GRACE_SECONDS = 3600
 
 
 def _add_common_args(parser) -> None:
-    parser.add_argument("file", type=Path, help="local binary file to analyze")
-    parser.add_argument("--output", type=Path, required=True, help="output directory for reports and logs")
+    parser.add_argument("file", type=Path, help="the program")
+    parser.add_argument("--output", type=Path, required=True, help="the folder for the report and the logs")
     parser.add_argument("--max-file-mib", type=int, default=0, help="maximum binary size in MiB, or 0 for no limit (default 0)")
     parser.add_argument("--timeout", "--timeout-seconds", dest="timeout_seconds", metavar="TIME",
                         type=spt_settings.seconds, default=0,
@@ -64,21 +64,21 @@ def _add_common_args(parser) -> None:
                              f"{LOW_HEAP_MB}-{HIGH_HEAP_MB})")
     cores.add_option(parser)
     parser.add_argument("--no-analysis", action="store_true", help="skip automatic analysis")
-    parser.add_argument("--project-dir", type=Path, default=None, help="existing local directory for persistent project")
-    parser.add_argument("--project-name", default="spt-local", help="Ghidra project name")
-    parser.add_argument("--scratch-dir", type=Path, default=Path("/tmp"), help="local scratch directory")
-    parser.add_argument("--job-id", default=None, help="optional job identifier for job-report.json")
+    parser.add_argument("--project-dir", type=Path, default=None, help="keep the Ghidra project in this folder, which exists (default: it is thrown away)")
+    parser.add_argument("--project-name", default="spt-local", help="its name")
+    parser.add_argument("--scratch-dir", type=Path, default=Path("/tmp"), help="folder for Ghidra's temporary files")
+    parser.add_argument("--job-id", default=None, help="a name for the job in job-report.json (default: a new one)")
 
 
 def arguments(commands) -> None:
-    analyze = commands.add_parser("analyze", help="analyze one local binary and emit SPT artifacts")
+    analyze = commands.add_parser("analyze", help="analyze a program, and say what was found")
     _add_common_args(analyze)
 
-    script = commands.add_parser("run-script", help="analyze one local binary and run an allowlisted post-script")
+    script = commands.add_parser("run-script", help="analyze a program, and run a script of yours on it")
     _add_common_args(script)
-    script.add_argument("--script-dir", type=Path, required=True, help="local directory containing the post-script")
-    script.add_argument("--post-script", required=True, help="leaf .java or .py script filename inside --script-dir")
-    script.add_argument("--script-arg", action="append", default=[], help="argument passed to the post-script")
+    script.add_argument("--script-dir", type=Path, required=True, help="the folder with the script")
+    script.add_argument("--post-script", required=True, help="its name there, ending with .java or .py")
+    script.add_argument("--script-arg", action="append", default=[], help="an argument for the script. Repeat it for more")
 
 
 def _stage_binary(source_path: Path, target_path: Path, max_file_mib: int) -> str:

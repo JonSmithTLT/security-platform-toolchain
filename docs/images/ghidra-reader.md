@@ -13,6 +13,8 @@ the programs on your Ghidra Server without being able to change them.
 
 ## Use it for
 
+**Short way in your project:** [`spt run export PROGRAM`](../tasks/runs.md).
+
 | To | Command |
 |---|---|
 | Get everything about a program as text: C, callers, strings, types | `export-verbose` |
@@ -105,17 +107,15 @@ With `-t`, the end shows what was exported and what is missing. Without it, the 
 is [the answer](../tasks/answers.md) as JSON. Exit code 0 comes with `"status": "ok"`, or with
 `"partial"` and the `gaps` of the export. Any other comes with `"status": "error"` and a `code` and `message`.
 
-| In the export's folder | What it has |
+| In the export's folder | [What it has](../tasks/ghidra-verbose-export.md#what-the-export-contains) |
 |---|---|
-| `manifest.json` | The counts, and what timed out or failed. It is there only when the export is complete |
+| `manifest.json` | The counts, and what timed out or failed. Only there when the export is complete |
 | `records/function-*.jsonl` | One line for each function: its C, instructions, callers, callees and strings |
 | `records/data_type-*`, `global-*`, `string-*`, `memory-*` | The same for types, globals, strings and the program's bytes |
 | `logs/` | What Ghidra said |
 
 Before you rely on it, run `check-export /artifacts/MY_PROGRAM`: it says which functions have
 [no C that can be trusted](../tasks/ghidra-verbose-export.md#see-what-an-export-really-contains).
-
-[All fields](../tasks/ghidra-verbose-export.md#what-the-export-contains) are in the guide.
 
 ## When it goes wrong
 
@@ -133,7 +133,7 @@ Before you rely on it, run `check-export /artifacts/MY_PROGRAM`: it says which f
 - Decompiled C is Ghidra's reading of a program and can be wrong.
 - **C++ with debug data:** [parameters can be shifted by one](../tasks/ghidra-verbose-export.md#parameters-that-are-shifted-by-one), without a warning.
 - It reads a Ghidra Server and never writes to it, neither its programs nor its accounts. The image has Ghidra 12.2. For a server before 12.1, [put Ghidra 12.0.4 into the image](../tasks/ghidra-server.md#an-older-server).
-- Python scripts don't run, only Java.
+- Scripts must be Java, not Python.
 - The format of the export is experimental and can still change.
 
 ## More

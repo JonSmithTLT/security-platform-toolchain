@@ -27,7 +27,9 @@
             "properties": { "kind": { "type": "string", "enum": ["crash", "hang"] }, "process": { "type": "string" }, "build": { "type": "string" } },
             "description": "What AFL++ saved the input as, and which process with which build of the target. kind of the item is what the target itself does. Only from a campaign that compares the inputs of several processes."
           },
-          "run_again": { "type": "string", "enum": ["crash", "hang", "ended", "failed", "not_run"], "description": "What the target itself did when SPT ran the input again: it crashed, did not end in time, or ended without either. failed or not_run: nothing is known, so kind is that of AFL++." }
+          "run_again": { "type": "string", "enum": ["crash", "hang", "ended", "failed", "not_run"], "description": "What the target itself did when SPT ran the input again: it crashed, did not end in time, or ended without either. failed or not_run: nothing is known, so kind is that of AFL++." },
+          "took_seconds": { "type": "number", "description": "Of a hang that ended when SPT ran the input again: after how long." },
+          "waited_seconds": { "type": "number", "description": "Of a hang that did not end when SPT ran the input again: how long SPT waited." }
         }
       }
     }

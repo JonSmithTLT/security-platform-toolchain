@@ -106,6 +106,14 @@ def container(folder, server):
         return None
 
 
+def clear(folder):
+    """Remove the containers of this setup that Docker made and never started. A setup that was killed can leave one beside the one of
+    before, and Compose then leaves it as it is. Nothing is in them."""
+    left = containers("--all", "--quiet", "--no-trunc", "--filter", f"label={FOLDER}={folder.resolve()}", "--filter", "status=created", every=True)
+    if left:
+        subprocess.run(["docker", "rm", *left], capture_output=True)
+
+
 def healthy(told):
     """True when a container can answer, None when that is not known yet, and False when it does not run or failed its check."""
     if not told or told["State"]["Status"] not in ("running", "restarting"):

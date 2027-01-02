@@ -5,6 +5,7 @@ with them. Run it as an ordinary user. Usage: python3.12 qualify_project_image.p
 """
 
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -85,8 +86,12 @@ def main():
             print("Making it again from the file", flush=True)
             before = (folder / "spt-image.toml").read_text()
             (folder / "spt-image.toml").write_text(before + "# a note\n")
-            require(spt(folder).returncode == 0 and (folder / "spt-image.toml").read_text() == before + "# a note\n",
+            again = spt(folder, "--json")
+            require(again.returncode == 0 and (folder / "spt-image.toml").read_text() == before + "# a note\n",
                     "the file does not make the image again, or lost a note")
+            told = json.loads(again.stdout)
+            require((told["status"], told["data"]["image"], told["data"]["problems"]) == ("ok", made, [])
+                    and told["data"]["choices"] == str(folder.resolve() / "spt-image.toml"), f"wrong answer: {told}")
             subprocess.run(["docker", "build", "-q", "-t", child, "-"], input=f"FROM {made}\n", text=True, check=True, timeout=60)
             require(spt(folder, "--tag", child).returncode == 1, "an image built from the new one was replaced")
             taken = spt(folder, "--tag", team)

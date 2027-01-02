@@ -82,7 +82,7 @@ COPY common/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY common/emit-job-report.py /usr/local/bin/emit-job-report
 COPY common/emit-artifact-manifest.py /usr/local/bin/emit-artifact-manifest
 # The form of every SPT answer, which emit-job-report gives to its report.
-COPY --chmod=0644 commands/answer.py commands/job_answers.py /usr/local/lib/spt/
+COPY --chmod=0644 commands/answer.py commands/command_help.py commands/job_answers.py /usr/local/lib/spt/
 COPY schemas/             /usr/local/share/spt/schemas/
 
 RUN sed -i 's/\r$//' \

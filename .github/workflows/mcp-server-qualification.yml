@@ -12,7 +12,17 @@ on:
       - .github/ci/requirements.txt
       - .github/workflows/mcp-server-qualification.yml
       - Makefile
+      - catalog/versions/ghidra-reader.json
+      - commands/ghidra_reader/build.py
+      - images/ghidra-reader/Dockerfile.replace
+      - requirements/ghidra/cp312/**
+      - scripts/allow_agents.py
+      - scripts/run_guard.py
+      - scripts/replace_ghidra.py
+      - scripts/spt-init.sh
+      - scripts/testing_pack.py
       - commands/answer.py
+      - commands/command_help.py
       - commands/job_answers.py
       - commands/index_owner.py
       - commands/mcp_http.py
@@ -65,6 +75,7 @@ on:
       - tests/client_stand_ins.py
       - tests/containers/qualify_mcp_servers.py
       - tests/containers/qualify_menu.py
+      - tests/containers/terminal.py
       - tests/containers/source_sample.py
 
 permissions: {}
@@ -77,7 +88,7 @@ jobs:
   servers:
     name: Always-running MCP servers
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -109,3 +120,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/person"
           HOME="$RUNNER_TEMP/person" python -B tests/containers/qualify_menu.py --set-up
+      - name: Kill each change to the setup at three moments, and look whether the next start brings back what worked
+        run: |
+          HOME="$RUNNER_TEMP/person" PATH="$RUNNER_TEMP/person/.local/bin:$PATH" python -B tests/containers/qualify_menu.py \
+            --tries 3 kill-servers kill-entries kill-port kill-stop kill-use kill-set-up

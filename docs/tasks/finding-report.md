@@ -76,6 +76,9 @@ pieces also travel as the answer's `gaps`, so no reader mistakes a gap for safet
 
 ## Build a record
 
+For a campaign of `spt run fuzz`, [`spt run ticket`](runs.md#hand-a-bug-to-somebody-else) does all of this by itself: it writes the page and packs the files for it.
+For any other job, or to add what you know about versions and reachability, go on here.
+
 Give it **one** finding from a crash report. `FINDING.json` is a single entry of
 the `findings` array in a crash job's `tool-result.json` (each entry is one
 finding, with its own `id`), not the whole `tool-result.json` and not a
@@ -87,7 +90,8 @@ made-up record.
 python3 commands/finding_report.py build FINDING.json \
     --where library --found-by fuzzing \
     --committed-bytes 629145600 --measured-on "a test build" \
-    [--frames FRAMES.txt] [--source-root DIR] \
+    [--log CRASH.log] [--source-root DIR] \
+    [--program NAME --program-version TEXT --repository ADDRESS] \
     [--reachability REACH.json] [--find-fix FINDFIX.json] \
     [--input CRASH.bin --replay-command COMMAND --replay-program TEXT] \
     [--fix-check replay-result.json]
@@ -97,9 +101,9 @@ python3 commands/finding_report.py build FINDING.json \
 `--found-by` is `fuzzing`, `sanitizer-test`, `valgrind`, `protocol-fuzzing` or
 `scan`. `--committed-bytes` is the memory a replay really committed (peak RSS),
 and without it an allocation bug stays low with a gap saying the memory was never
-measured. `--frames` is a file of the crash stack (one frame per line, as
-`crash_report` writes them); with it the place of the crash and its callers are
-named with file and line.
+measured. `--log` is the log of the crash. From it come the place of the crash and all its callers
+with file and line, and how many bytes were read or written at once. If you have no log but
+the crash stack, give that as `--frames`, with one frame per line, as `crash_report` writes them.
 
 `--reachability` takes a `spt.reachability` answer (schema `/1` or `/2`, from
 `spt reachability`) and `--find-fix` a `spt.find-fix/1` answer (from
@@ -143,17 +147,20 @@ commit and what was not confirmed, and doesn't call it fixed.
 |---|---|
 | `--input FILE` | The name, size and SHA-256 of an input that crashes. Give it again for more inputs. The file itself has to go with the report |
 | `--replay-command TEXT` | The whole command, as your colleague runs it. The summary of a fuzzing job has one to start from |
+| `--plain-command TEXT` | The command that shows the crash without SPT, such as the program with the input behind it |
+| `--log FILE` | The log of the crash. It has to go with the report too |
+| `--program NAME`, `--program-version TEXT`, `--repository ADDRESS` | Which program it is. The address comes from the `--find-fix` answer if you leave it out and the checkout has one |
 | `--replay-program TEXT` | Where to get the program, for example "the folder `package` beside this report", or a version and how to build it |
 
 With the command, the report also says which crash is the right one. SPT keeps what
-you give and does not run it, so try the command in an empty folder first. If one of
-the three is missing, the report says so, and the record has the gap `REPLAY_INCOMPLETE`.
+you give and does not run it, so try the command in an empty folder first. If the
+input, the replay command or the place of the program is missing, the report says so, and the record has the gap `REPLAY_INCOMPLETE`.
 
 ### Say whether your own fix helped
 
 Replay the crashes on the changed program with [`--baseline`, `--control` and
 `--change`](crash-key.md#did-the-changed-lines-run), and give its `replay-result.json`
-with `--fix-check`. The section "Your own fix" then names the diff and says whether this
+with `--fix-check`. The section "A fix that was tried" then names the diff and says whether this
 bug stopped, still crashes or crashes in another place, and whether the changed lines
 ran. The bug is found by its crash key. What makes the answer unsure, such as a replay
 without a good file, stands there too, with the gap `OWN_FIX_NOT_SURE`. Your own fix
@@ -169,7 +176,7 @@ python3 commands/finding_report.py render RECORD.json
 # Huge memory request in sample_reader.c
 
 ## So what
-A crafted input makes the program really take 600 MiB of memory, so it can be killed or starve others where memory is limited. How bad 2/3, how easy not yet known (reachability unchecked) — Soon. Fix this cycle.
+A crafted input makes the program really take 600 MiB of memory, so it can be killed or starve others where memory is limited. How bad 2/3, how easy not yet known (nobody checked whether input from outside gets there) — Soon. Fix this cycle.
 
 ## Triage
 - What it is: a huge-allocation bug in library code
@@ -177,21 +184,22 @@ A crafted input makes the program really take 600 MiB of memory, so it can be ki
 
 ## How bad and how easy
 - How bad: 2/3 — 600 MiB really committed per file, a real memory bite
-- How easy: not yet known — reachability not yet checked [guess]
+- How easy: not yet known — nobody checked whether input from outside gets there [guess]
 - How sure: The memory that the program really took was measured. What can come of it, and so how bad it is, comes from a fixed rule of SPT and was not measured. How easy it is to abuse has not been checked yet.
 ```
 
 (Feed `--reachability` to replace "not yet known" with a computed "how easy" and
 a firmer verdict.)
 
-So what leads with the plain consequence, then the two scores and the verdict. The
+So what leads with the plain consequence, then the two scores and the verdict. If `find-fix` named a version
+in which the crash stops, the advice is to update to it. The
 title names the place so two reports can be told apart. Where names the function in
 which the program crashes, or in which it asked for a huge allocation. That is not
 always the place to fix: the mistake can be in a caller. So the callers follow, up to
-`main` and with file and line if the crash stack is given as `--frames`. Without it the report has only
+`main` and with file and line if the log is given as `--log`. Without it the report has only
 the first names, and says so. With a source tree
-as `--source-root`, a few lines around the crash are shown too (and it says plainly when
-none is attached). Memory is shown in one unit (MiB).
+as `--source-root`, a few lines around the crash and around the call of it are shown too (and it says plainly when
+none is attached). Only source files in that tree are read, because the program itself writes the log that names them. Memory is shown in one unit (MiB).
 
 So what comes first, then the triage of what it is and how it was found, then the
 two scales, what, where, versions, your own fix, known-as (CVE), not-known, and proof. Each
@@ -232,7 +240,7 @@ record with any gap answers `partial`, not `ok`.
   reachability check flags run-time loading (a plugin, `dlopen`), the report shows
   that as a caveat and treats the verdict as a judgement, not a proof; a replay is
   the real proof.
-- There is no automatic crash-to-CVE match. First-party code has no public CVE,
+- SPT does not look for a CVE, and the report says so. First-party code has no public CVE,
   so for it the finding store (a later command) is the registry.
 - "How bad" for a non-memory bug, and "how easy" across the library boundary, are
   guesses, marked as such. The environment (memory limit, restart, whether the

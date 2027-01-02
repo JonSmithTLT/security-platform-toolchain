@@ -4,16 +4,18 @@
 The images keep SPT's own name, which every guide and command uses. Nothing is copied or sent anywhere.
 """
 
-import argparse
+import json
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "scripts")]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "commands")]
+import answer  # noqa: E402
 import spt_version  # noqa: E402
 from spt_version import REGISTRY, Problem, say  # noqa: E402
 
+FORM = "spt.images/1"
 EXAMPLE = "registry.example.com/security"
 
 
@@ -85,9 +87,11 @@ def show(second):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="spt images", description=__doc__, allow_abbrev=False,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = answer.parser(argv, prog="spt images", description="Show SPT's images on this machine, or give them the name of your own registry too. They keep SPT's own name, which every guide and command uses, and nothing is copied or sent anywhere.", allow_abbrev=False, guide="docs/tasks/image-names.md",
+                           calls=[("spt images", "Show the images that are here"), (f"spt images --name {EXAMPLE}", "Give them this name too")],
+                           then="spt says which jobs these images can do.")
     parser.add_argument("--name", metavar="NAME", help=f"what comes before /spt-NAME, such as {EXAMPLE}, or none to have only SPT's own name")
+    parser.add_argument("--json", action="store_true", help="answer for a program, on standard output")
     args = parser.parse_args(argv)
     try:
         if spt_version.attempt("docker", "info") is None:
@@ -95,16 +99,22 @@ def main(argv=None):
         if args.name:
             rename(args.name)
         differ = spt_version.follow()[1]
-        show(spt_version.second_name()["name"])
+        second = spt_version.second_name()["name"]
+        if args.json:
+            print(json.dumps(answer.found(FORM, {
+                "names": [name for name in (REGISTRY, second) if name], "other_names": elsewhere(second), "different": [list(pair) for pair in differ],
+                "images": {name: sorted(tags) for name, tags in sorted(spt_version.images().items())}})))
+            return 1 if differ else 0
+        show(second)
         for own, second in differ:
             say(f"\nThese are two different images:\n    {own}\n    {second}\nSPT's commands use the first. To have the other one for both names:\n"
                 f"    docker tag {second} {own}\nTo have the first one for both:\n    docker tag {own} {second}", "33")
         return 1 if differ else 0
     except KeyboardInterrupt:
-        print("\nStopped. Run it again to finish.", file=sys.stderr)
+        print(json.dumps(answer.failed(FORM, "STOPPED", "Stopped. Run it again to finish.", retry=answer.SAME))) if args.json else print("\nStopped. Run it again to finish.", file=sys.stderr)
         return 130
     except spt_version.FAILURES as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(json.dumps(answer.failed(FORM, "NOT_POSSIBLE", str(exc)))) if args.json else print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
 

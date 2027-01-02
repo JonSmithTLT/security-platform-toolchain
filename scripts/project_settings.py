@@ -1,21 +1,21 @@
 #!/usr/bin/env -S python3.12 -I -B
-"""Write the settings file of a project, or check the one it has: `spt settings FOLDER`.
-
-The new spt.toml lists every setting with its default, switched off. Remove the # in front of one to change it.
-"""
+"""Write the settings file of a project, or check the one it has: `spt settings FOLDER`."""
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "commands"))
+import answer  # noqa: E402
 import project_lists  # noqa: E402
 import spt_settings  # noqa: E402
 
 EXAMPLE = ROOT / "examples" / spt_settings.FILE_NAME
 GUIDE = "docs/tasks/settings.md"
+FORM = "spt.settings/1"
 
 
 def show(path):
@@ -59,27 +59,40 @@ def show(path):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="spt settings", description=__doc__, allow_abbrev=False,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = answer.parser(argv, prog="spt settings", description="Write the settings file of a project, spt.toml, or check the one that is there. The new file lists every setting with its default, switched off.", allow_abbrev=False, guide=GUIDE,
+                           calls=[("spt settings", "Write spt.toml into this folder, or say what the one here sets"), ("spt settings reader", "The same for another folder")],
+                           then="Remove the # in front of a setting in spt.toml to change it. Every job reads the file by itself.")
     parser.add_argument("folder", type=Path, nargs="?", default=Path("."),
                         help="the folder that you mount into the images (default: this folder)")
-    path = (parser.parse_args(argv).folder.expanduser() / spt_settings.FILE_NAME).absolute()
+    parser.add_argument("--json", action="store_true", help="answer for a program, on standard output")
+    args = parser.parse_args(argv)
+    path = (args.folder.expanduser() / spt_settings.FILE_NAME).absolute()
+
+    def failed(code, text):
+        print(json.dumps(answer.failed(FORM, code, text))) if args.json else print(text, file=sys.stderr)
+        return 1
+
+    def done(made):
+        print(json.dumps(answer.found(FORM, {"file": str(path), "made": made, "settings": {} if made else spt_settings.load(path)[0]})))
+        return 0
     try:
         try:
             with path.open("x", encoding="utf-8") as stream:
                 stream.write(EXAMPLE.read_text(encoding="utf-8"))
+            if args.json:
+                return done(True)
             print(f"Wrote {path}. Every setting is in it with its default, switched off.\n"
                   f"Remove the # in front of a setting to change it. {ROOT / GUIDE} explains them.")
         except FileExistsError:
             changed = show(path)
+            if args.json:
+                return done(False)
             print(f"{path} is there already and was not changed. " + (
                 "It sets:\n" + "\n".join(changed) if changed else "It sets nothing yet, so the defaults hold."))
     except spt_settings.SettingsError as exc:
-        print(exc, file=sys.stderr)
-        return 1
+        return failed("INVALID_SETTINGS", str(exc))
     except OSError as exc:
-        print(f"{path} could not be written: {exc.strerror}", file=sys.stderr)
-        return 1
+        return failed("NOT_WRITTEN", f"{path} could not be written: {exc.strerror}")
     return 0
 
 

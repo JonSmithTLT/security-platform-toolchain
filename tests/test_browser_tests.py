@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import answers
 import pytest
 
 from scripts import browser_tests, menu
@@ -72,9 +73,9 @@ def test_the_menu_offers_it_in_a_web_project_only(tmp_path, monkeypatch, files, 
     monkeypatch.setattr(menu.first_run, "docker_problem", lambda: None)
     monkeypatch.setattr(menu.first_run, "image_id", lambda _: "sha256:1")
     titles = [item[0] for item in menu.home_items() if not isinstance(item, str)]
-    assert ("Run the browser tests of this folder" in titles) is is_one
+    assert ("Build and test the web app" in titles) is is_one
     monkeypatch.setattr(menu.first_run, "image_id", lambda name: None if "frontend-browser" in name else "sha256:1")
-    assert "Run the browser tests of this folder" not in [item[0] for item in menu.home_items() if not isinstance(item, str)]
+    assert "Build and test the web app" not in [item[0] for item in menu.home_items() if not isinstance(item, str)]
 
 
 def without_docker(monkeypatch, folder, *options, code=0, tree=None, tests=(2, 0)):
@@ -97,7 +98,7 @@ def without_docker(monkeypatch, folder, *options, code=0, tree=None, tests=(2, 0
 
 def answered(capsys, monkeypatch, folder, code=0, **more):
     ended, ran = without_docker(monkeypatch, folder, "--json", code=code, **more)
-    return ended, json.loads(capsys.readouterr().out), ran
+    return ended, answers.check(json.loads(capsys.readouterr().out)), ran
 
 
 OLD = {"devDependencies": {"vite": "^8"}}, {"vite": "8.1.0", "rolldown": "1.1.0"}, {"vite": "8.0.0"}
@@ -109,7 +110,7 @@ def test_a_program_hears_that_other_packages_were_tested(tmp_path, capsys, monke
     project(tmp_path, *OLD)
     was, _ = without_docker(monkeypatch, tmp_path, "--json", code=code)
     said = capsys.readouterr()
-    answer = json.loads(said.out)
+    answer = answers.check(json.loads(said.out))
     assert (was, answer["status"]) == (ended, status)
     [gap] = answer["gaps"]
     assert (gap["code"], gap["count"], gap["at"]) == ("OTHER_PACKAGES", 2, ["node_modules/vite", "node_modules/rolldown"])
@@ -150,11 +151,8 @@ def test_what_package_json_asks_for_is_compared_too(tmp_path, capsys, monkeypatc
 @pytest.mark.parametrize(("asks", "about"), [
     ("^8", {"version": "8.0.0"}),
     ("^8", {"version": "8.0.0", "extraneous": True}),
-    ("npm:vite@latest", {"version": "8.0.0", "invalid": "x"}),
-    # npm compares these with its own record of the install, and that is gone after a copy of the folder.
-    ("github:some/vite#main", {"version": "8.0.0", "invalid": '"github:some/vite#main" from the root project'}),
-    ("file:vite.tgz", {"version": "8.0.0", "invalid": '"file:vite.tgz" from the root project'}),
-    ("latest", {"version": "8.0.0", "invalid": '"latest" from the root project'}),
+    ("", {"version": "8.0.0"}),
+    (">=7 <9 || 9.x", {"version": "8.0.0"}),
 ])
 def test_a_healthy_project_has_no_gap(tmp_path, capsys, monkeypatch, asks, about):
     project(tmp_path, {"devDependencies": {"vite": asks}}, None, {})
@@ -162,6 +160,143 @@ def test_a_healthy_project_has_no_gap(tmp_path, capsys, monkeypatch, asks, about
     tree = {"vite": about, "react": {"required": "*", "missing": True}, "fsevents": {}}
     _, answer, _ = answered(capsys, monkeypatch, tmp_path, tree=tree)
     assert (answer["status"], answer["gaps"]) == ("ok", [])
+
+
+def tree(folder, files):
+    """A project from the texts of its files, each given as an object."""
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(json.dumps(text))
+
+
+@pytest.mark.parametrize("asks", ["npm:vite@latest", "github:some/vite#main", "file:vite.tgz", "https://pages.example.test/vite.tgz", "latest"])
+def test_a_package_of_which_no_file_says_the_right_copy_is_named(tmp_path, capsys, monkeypatch, asks):
+    """npm compares these with its own record of the install. That is gone after a copy of the folder, and it never says whether the copy is the newest."""
+    project(tmp_path, {"devDependencies": {"vite": asks}}, None, {})
+    _, answer, _ = answered(capsys, monkeypatch, tmp_path, tree={"vite": {"version": "8.0.0", "invalid": f'"{asks}" from the root project'}})
+    [gap] = answer["gaps"]
+    assert (answer["status"], gap["code"], gap["at"]) == ("partial", "PACKAGES_NOT_COMPARED", ["node_modules/vite"])
+    assert f"vite comes from {asks}" in gap["message"] and "remove node_modules" in gap["message"]
+
+
+GIT = "git+ssh://git@pages.example.test/some/a.git#"
+
+
+@pytest.mark.parametrize(("lock", "now", "differs"), [
+    ({"resolved": GIT + "1111"}, {"resolved": GIT + "1111"}, []),
+    ({"resolved": GIT + "2222"}, {"resolved": GIT + "1111"}, [("node_modules/a", f"1.0.0 from {GIT}2222 (None)", f"1.0.0 from {GIT}1111 (None)")]),
+    ({"resolved": "file:a.tgz", "integrity": "sha512-new"}, {"resolved": "file:a.tgz", "integrity": "sha512-old"}, [("node_modules/a", "1.0.0 from file:a.tgz (sha512-new)", "1.0.0 from file:a.tgz (sha512-old)")]),
+    # The same package from a mirror, which names another sum.
+    ({"resolved": "https://a.example.test/a", "integrity": "sha512-x"}, {"resolved": "https://b.example.test/a", "integrity": "sha1-y"}, []),
+    ({"optional": True, "version": "2.0.0"}, {}, [("node_modules/a", "2.0.0", "1.0.0")]),
+    # The same commit by another address, and a sum of two kinds.
+    ({"resolved": GIT + "1111", "integrity": "sha512-x"}, {"resolved": "git+https://pages.example.test/some/a.git#1111", "integrity": "sha512-y"}, []),
+    ({"integrity": "sha1-a sha512-x"}, {"integrity": "sha512-x"}, []),
+])
+def test_another_copy_of_the_same_version_is_noticed(tmp_path, lock, now, differs):
+    tree(tmp_path, {"package-lock.json": {"packages": {"node_modules/a": {"version": "1.0.0", **lock}}}, "node_modules/a/package.json": {"version": "1.0.0"},
+                    "node_modules/.package-lock.json": {"packages": {"node_modules/a": {"version": "1.0.0", **now}}}})
+    found = browser_tests.install(tmp_path, {"dependencies": {"a": "x"}})
+    assert (found[1] if found else []) == differs
+
+
+@pytest.mark.parametrize(("itself", "differs"), [("v1.0.0", []), ("1.0.0+build7", []), ("9.9.9", [("node_modules/a", "1.0.0", "9.9.9")])])
+def test_a_folder_that_somebody_replaced_is_noticed_although_the_record_of_npm_is_old(tmp_path, itself, differs):
+    line = {"packages": {"node_modules/a": {"version": "1.0.0", "resolved": GIT + "1"}}}
+    tree(tmp_path, {"package-lock.json": line, "node_modules/.package-lock.json": line, "node_modules/a/package.json": {"version": itself}})
+    found = browser_tests.install(tmp_path, {"dependencies": {"a": "x/a"}})
+    assert (found[1] if found else []) == differs
+
+
+@pytest.mark.parametrize("text", [b'\xef\xbb\xbf{"version": "9.9.9"}', b'{"version": "1.0.0", "author": "J\xf6rg"}', b"{"])
+def test_an_installed_package_that_cannot_be_read_does_not_stop_the_job(tmp_path, text):
+    """npm itself takes the first two. The record of npm says what is there."""
+    line = {"packages": {"node_modules/a": {"version": "1.0.0"}}}
+    tree(tmp_path, {"package-lock.json": line, "node_modules/.package-lock.json": line, "node_modules/a/package.json": {}})
+    (tmp_path / "node_modules/a/package.json").write_bytes(text)
+    assert browser_tests.install(tmp_path, {"dependencies": {"a": "1"}}) is None
+
+
+def test_what_npm_doubts_of_an_address_is_said_also_with_a_lockfile(tmp_path, capsys, monkeypatch):
+    package = {"dependencies": {"a": "x/a"}}
+    sure(tmp_path, package, {"": package, "node_modules/a": {"version": "1.0.0", "resolved": GIT + "1"}}, "node_modules/a")
+    _, answer, _ = answered(capsys, monkeypatch, tmp_path, tree={"a": {"version": "1.0.0", "invalid": "x"}})
+    [gap] = answer["gaps"]
+    assert (gap["code"], gap["at"]) == ("PACKAGES_NOT_COMPARED", ["node_modules/a"]) and "x/a" in gap["message"]
+
+
+def sure(tmp_path, package, lock, *installed, record=None, **files):
+    """What `not_compared` names. `installed` are the places that are there."""
+    tree(tmp_path, {"package.json": package, **{f"{place}/package.json": {"version": "1.0.0"} for place in installed}, **files})
+    if lock is not None:
+        tree(tmp_path, {"package-lock.json": {"packages": lock}, "node_modules/.package-lock.json": {"packages": lock if record is None else record}})
+    return dict(browser_tests.not_compared(tmp_path, package))
+
+
+def test_a_package_from_git_without_the_record_of_npm_is_named(tmp_path):
+    package, lock = {"dependencies": {"a": "x/a"}}, {"": {"dependencies": {"a": "x/a"}}, "node_modules/a": {"version": "1.0.0", "resolved": GIT + "1"}}
+    assert not sure(tmp_path, package, lock, "node_modules/a")
+    assert f"a comes from {GIT}1" in sure(tmp_path, package, lock, "node_modules/a", record={})["node_modules/a"]
+
+
+@pytest.mark.parametrize(("about", "is_named"), [
+    ({}, True), ({"os": ["linux"]}, True), ({"os": ["!win32"]}, True), ({"libc": ["glibc"]}, True), ({"cpu": "any"}, True),
+    ({"os": ["darwin"]}, False), ({"os": ["!linux"]}, False), ({"cpu": ["none"]}, False), ({"libc": ["musl"]}, False),
+])
+def test_an_optional_package_that_is_missing_is_named_only_if_it_is_for_this_system(tmp_path, about, is_named):
+    optional = {"version": "1.0.0", "optional": True}
+    lock = {"": {"dependencies": {"a": "1"}}, "node_modules/a": {"version": "1.0.0", "optionalDependencies": {"fast": "1"}},
+            # What only a missing package needs is missing as well, and says nothing.
+            "node_modules/fast": {**optional, **about, "dependencies": {"inner": "1"}}, "node_modules/inner": optional}
+    assert list(sure(tmp_path, {"dependencies": {"a": "1"}}, lock, "node_modules/a")) == (["node_modules/fast"] if is_named else [])
+
+
+def test_an_optional_package_that_the_lockfile_lacks_is_named(tmp_path):
+    package = {"optionalDependencies": {"fast": "^2"}}
+    assert "fast ^2" in sure(tmp_path, package, {"": {}, "node_modules/a": {"version": "1"}}, "node_modules/a")["node_modules/fast"]
+    assert "package-lock.json has ^1" in sure(tmp_path, package, {"": {"optionalDependencies": {"fast": "^1"}}}, "node_modules/fast")["node_modules/fast"]
+
+
+@pytest.mark.parametrize("named", [["packages/*"], {"packages": ["./packages/a/"]}])
+def test_what_a_workspace_asks_for_beyond_the_lockfile_is_named(tmp_path, named):
+    package = {"workspaces": named}
+    lock = {"": package, "packages/a": {"version": "1.0.0", "dependencies": {"x": "^1"}}, "node_modules/a": {"link": True, "resolved": "packages/a"}, "node_modules/x": {"version": "1.0.0"}}
+
+    def asks(**wanted):
+        return sure(tmp_path, package, lock, "node_modules/x", **{"packages/a/package.json": {"dependencies": wanted}})
+    assert not asks(x="^1")
+    assert asks(x="^2") == {"node_modules/x": "x ^2 is asked for by packages/a, and package-lock.json has ^1"}
+    assert list(asks(x="^1", y="*")) == ["packages/a/node_modules/y"]
+    (tmp_path / "package-lock.json").unlink()
+    assert "no lockfile says which version" in sure(tmp_path, package, None)["node_modules/x"]
+
+
+def test_patterns_of_workspaces_that_npm_never_takes_do_not_stop_it(tmp_path):
+    assert sure(tmp_path, {"workspaces": ["", "/", "!x", 3, None]}, {}) == {} == sure(tmp_path, {"workspaces": 7}, {})
+
+
+@pytest.mark.parametrize(("patterns", "places", "unread"), [
+    (["packages/*"], ["packages/new", "packages/old"], []),
+    (["packages/*", "!packages/old"], ["packages/new"], []),
+    (["!packages/old", "packages/*"], ["packages/new", "packages/old"], []),
+    (["{apps,packages}/{one,new}"], ["apps/one", "packages/new"], []),
+    (["**"], ["apps/one", "packages/new", "packages/old"], []),
+    (["apps/*", "packages/**foo"], ["apps/one"], ["packages/**foo"]),
+    (["@(apps|packages)/*", "../*"], [], ["@(apps|packages)/*", "../*"]),
+])
+def test_the_workspaces_are_those_of_npm(tmp_path, patterns, places, unread):
+    tree(tmp_path, {f"{place}/package.json": {} for place in ("apps/one", "packages/new", "packages/old", "node_modules/x", "apps/one/node_modules/y")})
+    assert browser_tests.workspaces(tmp_path, {"workspaces": patterns}) == (places, unread)
+
+
+def test_a_pattern_that_spt_cannot_read_is_named(tmp_path):
+    assert "packages/**foo" in sure(tmp_path, {"workspaces": ["packages/**foo"]}, {})["package.json"]
+
+
+def test_an_archive_from_an_address_without_the_record_of_npm_is_named(tmp_path):
+    package = {"dependencies": {"a": "https://pages.example.test/a.tgz"}}
+    lock = {"": package, "node_modules/a": {"version": "1.0.0", "resolved": "https://pages.example.test/a.tgz"}}
+    assert not sure(tmp_path, package, lock, "node_modules/a") and list(sure(tmp_path, package, lock, "node_modules/a", record={})) == ["node_modules/a"]
 
 
 @pytest.mark.parametrize(("lock", "installed", "differs"), [
@@ -218,7 +353,7 @@ def test_what_cannot_be_compared_is_said(tmp_path, capsys, monkeypatch, lock, tr
         (tmp_path / "package-lock.json").write_text(json.dumps(lock))
     was, _ = without_docker(monkeypatch, tmp_path, "--json", tree=tree)
     said = capsys.readouterr()
-    answer = json.loads(said.out)
+    answer = answers.check(json.loads(said.out))
     [gap] = answer["gaps"]
     assert (was, answer["status"], gap["code"]) == (0, "partial", "PACKAGES_NOT_COMPARED")
     assert says in gap["message"] and gap["message"] in said.err
@@ -300,3 +435,12 @@ def test_a_folder_that_cannot_be_written_gets_an_answer(tmp_path, capsys, monkey
     monkeypatch.setattr(browser_tests.tempfile, "NamedTemporaryFile", refused)
     ended, answer, _ = answered(capsys, monkeypatch, tmp_path)
     assert ended == 2 and answer["error"]["code"] == "NOT_POSSIBLE" and "Permission denied" in answer["error"]["message"]
+
+
+def test_results_that_the_project_names_outside_of_itself_do_not_count(tmp_path):
+    """Its own code writes the names of the folders, and `spt run web` copies them."""
+    (tmp_path / "app/test-results").mkdir(parents=True)
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "app/way").symlink_to(tmp_path / "keys")
+    for named, there in (("test-results", True), (str(tmp_path / "app/test-results"), True), ("../keys", False), (str(tmp_path / "keys"), False), ("way", False), (f"/{'x' * 300}", False)):
+        assert bool(browser_tests.written(tmp_path / "app", named, 0)) == there, named

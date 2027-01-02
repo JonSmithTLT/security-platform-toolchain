@@ -524,7 +524,8 @@ def lockfile_of_another_program(case):
 
 
 def a_healthy_project_has_no_gap(case):
-    """Workspaces, a folder, an archive, another name, a tag, Git, a peer that is left out, and an optional package for another system."""
+    """Workspaces, a folder, an archive, another name, a tag, Git, a peer that is left out, and an optional package for another system.
+    After that the same project without its lockfile, where some of these can't be compared."""
     folder = case.project("healthy")
     for name, more in (("packages/a", {"dependencies": {"clsx": "*"}}), ("packages/b", {"dependencies": {"a": "*"}}), ("lib", {}), ("packed", {})):
         (folder / name).mkdir(parents=True)
@@ -537,15 +538,17 @@ def a_healthy_project_has_no_gap(case):
     case.good("node", "npm install --ignore-scripts", folder)
     reading, said = spt(case, folder)
     need(reading.status == "ok" and "6 passed" in said, f"with a lockfile: {reading}")
+    # Without a lockfile, nothing says which copy of an archive or a tag is right, or why an optional package is missing.
     (folder / "package-lock.json").unlink()
-    need(spt(case, folder)[0].status == "ok", "without a lockfile")
+    reading, said = spt(case, folder)
+    need(reading.lacks == {"PACKAGES_NOT_COMPARED": 3} and "fsevents *" in said, f"without a lockfile: {reading}")
     # npm's own record does not count any more once a folder is younger. The Git package is only as npm leaves it, because nothing answers here.
     (folder / "node_modules/git").mkdir()
     (folder / "node_modules/git/package.json").write_text('{"name": "git", "version": "1.0.0"}')
     package["devDependencies"]["git"] = "github:example/git#main"
     file.write_text(json.dumps({**package, "peerDependencies": {"react": "*"}}))
     reading, _ = spt(case, folder)
-    need(reading.status == "ok", f"without npm's record: {reading}")
+    need(reading.status == "partial" and reading.lacks == {"PACKAGES_NOT_COMPARED": 4}, f"without npm's record: {reading}")
 
 
 def a_run_without_a_test(case):

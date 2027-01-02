@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import getpass
 import json
+import os
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -33,6 +35,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import answer  # noqa: E402
+import command_help  # noqa: E402
 import finding_report  # noqa: E402
 
 FINDING = "spt.finding/1"
@@ -285,8 +288,16 @@ def match(conn: sqlite3.Connection, version: str, value: str) -> dict[str, Any]:
 def _crash_key(text: str) -> tuple[str, str]:
     version, sep, value = text.partition(":")
     if not sep:
-        raise argparse.ArgumentTypeError("a crash key is VERSION:VALUE")
+        raise argparse.ArgumentTypeError(f"{text!r} is no crash key. It is VERSION:VALUE, as in the finding")
     return version, value
+
+
+def _user() -> str:
+    """Who stores something when nobody says it: the user of this machine. A container can have one without a name."""
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):   # Python 3.12 and 3.13.
+        return f"user {os.getuid()}"
 
 
 def _tell(reply: dict[str, Any]) -> int:
@@ -294,41 +305,60 @@ def _tell(reply: dict[str, Any]) -> int:
     return 1 if reply["status"] == answer.ERROR else 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = answer.Parser(prog="finding_store.py", description=__doc__)
+GUIDE = "docs/tasks/finding-store.md"
+
+
+def _options() -> answer.Parser:
+    me = command_help.typed()
+    parser = answer.Parser(
+        prog=me, description="Keeps one record for each bug, with its whole history, in a file on this machine.", guide=GUIDE,
+        then="Make a record of a crash with finding_report.py build, and put it in.",
+        calls=[(f"{me} init store.db", "Make the store, once"), (f"{me} put store.db record.json", "Keep what finding_report.py wrote about a bug, or update it"),
+               (f"{me} list store.db", "All bugs, the most urgent first"), (f"{me} get store.db KEY", "All about one bug. KEY is a key of the list")],
+        parts={"Keep": ["init", "put", "merge"], "Look": ["list", "get", "history", "match"]})
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("init").add_argument("db")
-    p_put = sub.add_parser("put")
-    p_put.add_argument("db")
-    p_put.add_argument("record")
-    p_put.add_argument("--who", required=True)
-    p_put.add_argument("--why")
-    p_put.add_argument("--label")
-    p_put.add_argument("--crash-key", action="append", type=_crash_key, default=[], dest="crash_keys")
-    for name in ("get", "history"):
-        sp = sub.add_parser(name)
-        sp.add_argument("db")
-        sp.add_argument("key")
-    p_list = sub.add_parser("list")
-    p_list.add_argument("db")
-    p_list.add_argument("--haste", choices=list(HASTE_ORDER))
+
+    def command(name: str, what: str, call: str, then: str | None = None) -> command_help.Parser:
+        made = sub.add_parser(name, help=what, calls=[(f"{me} {name} store.db{' ' * bool(call)}{call}", what[:1].upper() + what[1:])], guide=GUIDE, then=then)
+        made.add_argument("db", metavar="STORE.db", help="the file of the store")
+        return made
+
+    command("init", "make a new, empty store", "", "Put a record in: put STORE.db RECORD.json")
+    p_put = command("put", "keep the record of a bug, or update it", "record.json", "See it in the list: list STORE.db")
+    p_put.add_argument("record", metavar="RECORD.json", help="a record that finding_report.py build wrote")
+    p_put.add_argument("--who", help="who stores it (default: your user name on this machine)")
+    p_put.add_argument("--why", metavar="TEXT", help="why it is stored or changed, for the history")
+    p_put.add_argument("--label", metavar="TEXT", help="a name for this change, for the history")
+    p_put.add_argument("--crash-key", action="append", type=_crash_key, default=[], dest="crash_keys", metavar="VERSION:VALUE",
+                       help="another crash that is this bug; the key in the record is taken by itself. Can be given again")
+    for name, what in (("get", "show all about one bug"), ("history", "show each change of one bug, with who did it and why")):
+        sp = command(name, what, "KEY", "The list has the keys: list STORE.db")
+        sp.add_argument("key", help="the key of the bug, as the list has it")
+    p_list = command("list", "list the bugs, the most urgent first", "", "Open one: get STORE.db KEY")
+    p_list.add_argument("--haste", choices=list(HASTE_ORDER), help="only those of this urgency (default: all)")
     p_list.add_argument("--since", type=int, metavar="CURSOR",
-                        help="only findings changed after this cursor (the `cursor` from an earlier list); "
-                             "includes merged-away keys with their merged_into")
+                        help="only bugs that changed after this cursor, which an earlier list gave; also names those "
+                             "that were merged into another (default: all)")
     p_list.add_argument("--accepted", dest="accepted", action="store_const", const=True, default=None,
-                        help="only findings a project rule accepted and quieted")
+                        help="only those that a rule of the project accepted")
     p_list.add_argument("--not-accepted", dest="accepted", action="store_const", const=False,
-                        help="only findings not accepted by a project rule")
-    p_match = sub.add_parser("match")
-    p_match.add_argument("db")
-    p_match.add_argument("--crash-key", required=True, type=_crash_key, dest="crash_key")
-    p_merge = sub.add_parser("merge")
-    p_merge.add_argument("db")
-    p_merge.add_argument("source")
-    p_merge.add_argument("--into", required=True)
-    p_merge.add_argument("--who", required=True)
-    p_merge.add_argument("--why")
-    args = parser.parse_args(argv)
+                        help="only those that no rule accepted")
+    p_match = command("match", "find the bug that a crash belongs to", "--crash-key sptCrashKey/v1:VALUE", "Open it: get STORE.db KEY")
+    p_match.add_argument("--crash-key", required=True, type=_crash_key, dest="crash_key", metavar="VERSION:VALUE",
+                         help="the key of the crash, as the job that found it wrote it")
+    p_merge = command("merge", "say that two records are the same bug", "OLD_KEY --into KEY", "Both histories stay: history STORE.db KEY")
+    p_merge.add_argument("source", metavar="OLD_KEY", help="the record that goes into the other one")
+    p_merge.add_argument("--into", required=True, metavar="KEY", help="the record that stays")
+    p_merge.add_argument("--who", help="who says so (default: your user name on this machine)")
+    p_merge.add_argument("--why", metavar="TEXT", help="why they are the same, for the history")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _options().parse_args(argv)
+    if args.cmd in ("put", "merge") and args.who is None:
+        args.who = _user()
+        print(f"Stored as {args.who}. Another name: --who NAME", file=sys.stderr)
 
     try:
         return _run(args)

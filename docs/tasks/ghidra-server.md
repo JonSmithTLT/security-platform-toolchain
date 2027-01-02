@@ -48,7 +48,7 @@ open that new revision, only the ones before it.
    It asks for the server, the account, the certificate and the password.
    The password is not shown while you type. It then signs in, and stores
    the login only if that works. No file in your home folder has it.
-   Run it again to change the password: Enter keeps the other answers.
+   Run it again to change the password: Enter keeps the other answers, and `q` leaves it.
 
 Set up the `reader` array and list the repositories.
 

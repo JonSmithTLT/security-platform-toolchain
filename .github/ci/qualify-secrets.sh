@@ -333,6 +333,10 @@ run rare 30 "$rare" "$ran"' and .finding_count == 0'
 missing rare secrets 'ARCHIVE_NOT_CHECKED all.zip!app.tar.br' 'ARCHIVE_NOT_READ log.zz'
 run closed 0 "$closed" "$ran"' and .finding_count == 0 and [.gaps[].code] == ["NOT_OPENED"]'
 missing closed secrets 'NOT_OPENED lib.jar' 'NOT_OPENED all.zip!tool.whl' 'NOT_OPENED old.tgz'
+mkdir "$work/inside"
+python3 -I tests/containers/archives_inside.py "$work/inside"
+run inside 0 "$work/inside" '.gitleaks_dir_state == "ran" and [.gaps[].code] == ["NOT_OPENED"]'
+missing inside secrets 'NOT_OPENED disk.iso' 'NOT_OPENED tools.zip!disk.iso' 'NOT_OPENED tools.zip!lib/bad.jar' 'NOT_OPENED tools.zip!lib/good.jar' 'NOT_OPENED tools.zip!tool.whl'
 run history 30 "$history" "$ran"' and .finding_count == 0 and .not_scanned_count == 5'
 missing history secrets 'ARCHIVE_NOT_READ password.zip' 'ARCHIVE_NOT_READ nested.zip' 'ARCHIVE_NOT_READ nested.zip!broken.zip' 'ARCHIVE_NOT_READ cut.zip' 'ARCHIVE_NOT_READ lzma.zip'
 OPTIONS=(-v "$work/some.toml:/policy.toml:ro" -e SECRETS_CONFIG=/policy.toml)

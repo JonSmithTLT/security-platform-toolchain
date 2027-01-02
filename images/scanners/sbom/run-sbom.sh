@@ -6,6 +6,7 @@
 set -euo pipefail
 # shellcheck source=/usr/local/lib/spt/logging.sh
 source /usr/local/lib/spt/logging.sh
+[[ " $* " != *" --help "* && " $* " != *" -h "* ]] || exec python3 -I /usr/local/lib/spt/scan_help.py run-sbom
 # shellcheck source=images/scanners/not-scanned.sh
 source /usr/local/lib/spt/not-scanned.sh
 spt_screen "$@"
@@ -99,7 +100,7 @@ rm -f -- "${SBOM_DIR}"/sbom.* "${RAW_DIR}"/sbom.* "${RESULT}" "${LOG_FILE}" "${A
 # A mistyped option must not look like a clean scan.
 if (( $# )); then
     ERROR_CODE=INVALID_ARGUMENTS
-    not_scanned "unknown word after the command: $(printf '%s' "${1//[^A-Za-z0-9_.=-]/?}" | cut -c 1-40) (it takes settings with -e, such as -e NAME=value)"
+    not_scanned "$(python3 -I /usr/local/lib/spt/scan_help.py run-sbom --unknown "$(printf '%s' "${1//[^A-Za-z0-9_.=-]/?}" | cut -c 1-40)")"
 fi
 
 log_info "Generating SBOM"
@@ -136,11 +137,12 @@ syft_step() {
 }
 
 # Only Syft's own format says which files it did not understand.
+SCANNED_TARGET=$(unread image "${TARGET_REPO}")
 OUTPUTS=(--output "${SBOM_FORMAT}=${SBOM_FILE}")
 if [[ "${SBOM_FORMAT}" == syft-json || "${SBOM_FORMAT}" == json ]]; then DETAILS_FROM="${SBOM_FILE}"; else DETAILS_FROM="${DETAILS}"; OUTPUTS+=(--output "syft-json=${DETAILS}"); fi
 set +e
 log_watch_start syft_step
-syft "${TARGET_REPO}" "${OUTPUTS[@]}" "${EXCLUDE_ARGS[@]}" -v 2>&1 | tee "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d' >&2
+syft "${SCANNED_TARGET}" "${OUTPUTS[@]}" "${EXCLUDE_ARGS[@]}" -v 2>&1 | tee "${LOG_FILE}" | sed -u '/^\[[0-9]*\] *INFO /d' >&2
 SYFT_RC=${PIPESTATUS[0]}
 log_watch_stop
 log_step_note ""
@@ -164,7 +166,7 @@ cp -- "${SBOM_FILE}" "${RAW_DIR}/${SBOM_FILE##*/}"
 # What it says goes to the log only if it fails: a warning would count twice.
 all_files() {
     local said
-    said=$(SYFT_FILE_METADATA_SELECTION=all SYFT_FILE_METADATA_DIGESTS="" SYFT_SELECT_CATALOGERS="" syft "${TARGET_REPO}" --output "syft-json=${FILES}" \
+    said=$(SYFT_FILE_METADATA_SELECTION=all SYFT_FILE_METADATA_DIGESTS="" SYFT_SELECT_CATALOGERS="" syft "${SCANNED_TARGET}" --output "syft-json=${FILES}" \
         --override-default-catalogers file-metadata-cataloger "${EXCLUDE_ARGS[@]}" 2>&1) || { tail -n 20 <<< "${said}" >> "${LOG_FILE}"; return 1; }
 }
 files_step() { printf 'looking for archives that were not opened'; }

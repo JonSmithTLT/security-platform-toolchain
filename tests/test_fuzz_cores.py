@@ -1017,7 +1017,7 @@ while [ $# -gt 0 ]; do case "$1" in -t) limit=$2;; -o) map=$2;; esac; last=$1; s
 read -r crashes ends edges < "$last"
 for edge in $edges; do echo "$edge:1"; done > "$map"
 [ "$limit" -ge "$crashes" ] && exit 2
-[ "$limit" -ge "$ends" ] && { sleep "$(( ends / 1000 ))"; exit 0; }
+[ "$limit" -ge "$ends" ] && { sleep "$(( ends / 1000 )).$(( ends % 1000 ))"; exit 0; }
 exit 1
 """)
     (tmp_path / "afl-showmap").chmod(0o755)
@@ -1086,6 +1086,23 @@ def test_a_hang_is_left_out_only_after_it_had_time_to_crash(tmp_path, monkeypatc
     hurried, _ = looked_at(tmp_path, monkeypatch, [])
     assert hurried.look_at(items[1][0], "hang", hurry=True) == ("hang", True) and hurried.hangs_not_run == 1
     assert hurried.look_at(items[4][0], "hang", hurry=True) == ("crash", True) and hurried.hangs_not_run == 1
+
+
+def test_it_is_known_how_long_a_hang_took_when_it_ran_again(tmp_path, monkeypatch):
+    # One never ends, one ends after two seconds, and one was slow only once.
+    distinct, items = looked_at(tmp_path, monkeypatch, [
+        ("hang", f"{NEVER} {NEVER} 5"), ("hang", f"{NEVER} 2000 6"), ("hang", f"{NEVER} 0 7"), ("crash", f"{NEVER} 2000 8"), ("hang", f"100 {NEVER} 9")])
+    distinct.split(items)
+    hashes = [qa_tools.hash_regular_file(item) for item, _ in items]
+    assert list(distinct.times) == hashes[:3] and distinct.times[hashes[0]] == {"waited_seconds": 5}
+    assert 2 < distinct.times[hashes[1]]["took_seconds"] < 4 and distinct.times[hashes[2]]["took_seconds"] < 1
+    assert [distinct.run_again[digest, "hang"] for digest in hashes[:3]] == ["hang", "hang", "ended"]
+
+    # With another limit of AFL++.
+    for allowed, ends, again in ((8, NEVER, "hang"), (3, 1100, "ended"), (0.2, 500, "hang")):
+        distinct, items = looked_at(tmp_path, monkeypatch, [("hang", f"{NEVER} {ends} 5")], allowed_seconds=allowed)
+        distinct.split(items)
+        assert list(distinct.run_again.values()) == [again] and (distinct.times[qa_tools.hash_regular_file(items[0][0])] == {"waited_seconds": 8}) == (allowed == 8)
 
 
 def test_a_crash_that_waits_for_its_core_dump_is_no_hang(tmp_path, monkeypatch):
@@ -1721,6 +1738,17 @@ def test_what_would_break_a_campaign_is_refused(engine, options, code):
     with pytest.raises(qa_tools.QAToolError) as error:
         engine_options.EngineOptions(**options).check(engine)
     assert error.value.code == code
+
+
+@pytest.mark.parametrize(("engine", "options", "seconds"), [
+    ("afl", {}, 1), ("afl", {"input_seconds": 0.2}, 0.2), ("afl", {"input_seconds": 3.5}, 3.5),
+    ("afl", {"env": ["AFL_HANG_TMOUT=300"]}, 0.3), ("afl", {"env": ["AFL_HANG_TMOUT=9000"]}, 1),  # an input to begin with still gets a second
+    ("libfuzzer", {}, 1200), ("libfuzzer", {"input_seconds": 3.5}, 4),
+])
+def test_it_is_known_how_long_an_input_may_take(engine, options, seconds):
+    asked = engine_options.EngineOptions(**options)
+    asked.check(engine)
+    assert asked.allowed_seconds == asked.record()["allowed_seconds"] == seconds
 
 
 def test_the_engine_gets_what_the_person_says(campaign, tmp_path):

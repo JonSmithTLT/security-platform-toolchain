@@ -32,18 +32,18 @@ def _commit(git, text):
     git("commit", "-q", "--allow-empty", "-m", text)
 
 
-@pytest.mark.parametrize("left", ["main", "3.0"])
-def test_it_compares_with_the_branch_that_the_work_left(repo, left):
+@pytest.mark.parametrize("left, version", [("main", "3.0"), ("3.0", "3.0"), ("3.0.1", "3.0.1")])
+def test_it_compares_with_the_branch_that_the_work_left(repo, left, version):
     _commit(repo, "first")
     repo("update-ref", "refs/remotes/origin/main", "HEAD")
     _commit(repo, "for the next version")
-    repo("update-ref", "refs/remotes/origin/3.0", "HEAD")
+    repo("update-ref", f"refs/remotes/origin/{version}", "HEAD")
     # main goes on too, and further than the version that already has it.
     repo("checkout", "-q", "--detach", "origin/main")
     _commit(repo, "a fix")
     _commit(repo, "another fix")
     repo("update-ref", "refs/remotes/origin/main", "HEAD")
-    repo("checkout", "-q", "--detach", "origin/3.0" if left == "3.0" else "HEAD~2")
+    repo("checkout", "-q", "--detach", f"origin/{version}" if left == version else "HEAD~2")
     _commit(repo, "work")
     # A branch of somebody is no place that work goes into, however close it is.
     repo("update-ref", "refs/remotes/origin/some-work", "HEAD")

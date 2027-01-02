@@ -112,7 +112,10 @@ def test_a_missing_projects_folder_is_an_error_and_not_an_empty_list(tmp_path):
     reply = source_http.list_repositories(tmp_path / "gone")
     answers.check(source_answer.listed(reply))
     assert reply["status"] == "error" and str(tmp_path) not in str(reply)
-    assert source_http.list_repositories(tmp_path)["status"] == "empty"
+    # A drive that came after the server started looks like an empty folder.
+    empty = source_http.list_repositories(tmp_path)
+    told = answers.check(source_answer.listed(empty))
+    assert (empty["status"], told["status"], [gap["code"] for gap in told["gaps"]]) == ("empty", "unknown", ["PROJECTS_MAY_BE_AWAY"])
 
 
 def test_search_uses_the_commit_checked_out_now(projects, tmp_path):
@@ -229,7 +232,7 @@ def test_the_image_has_every_module_the_server_needs():
         name = new.pop()
         needed.add(name)
         text = (ROOT / f"commands/{name}.py").read_text(encoding="utf-8")
-        for line in re.findall(r"^from commands import (.+)$", text, re.MULTILINE):
+        for line in re.findall(r"^(?:except \w+:.*\n    )?from commands import (.+)$", text, re.MULTILINE):
             new |= {item.strip() for item in line.split(",")} - needed
         new |= set(re.findall(r"^from commands\.(\w+) import", text, re.MULTILINE)) - needed - {"ghidra_reader"}
         # An import inside a function is for what the image can do without.
@@ -555,7 +558,7 @@ def test_a_program_gets_a_list_and_a_trace(projects, tmp_path):
     root, (_, second, _) = projects
     status, reply = ask(root, "list_repositories", {})
     assert (status, reply["status"], codes(reply), reply["gaps"][0]["count"]) == (200, "partial", ["REPOSITORY_NOT_READABLE"], 3)
-    assert ask(tmp_path, "list_repositories", {})[1]["status"] == "empty"
+    assert codes(ask(tmp_path, "list_repositories", {})[1]) == ["PROJECTS_MAY_BE_AWAY"]
     assert ask(tmp_path / "gone", "list_repositories", {})[0] == 503
     status, reply = ask(root, "trace_source", {"repository": "meter", "function": "meter_report"})
     # Two files have it. That is an answer with choices, and no failure of the server.

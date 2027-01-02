@@ -198,4 +198,5 @@ def test_a_scan_refuses_a_word_that_it_does_not_know(command, tmp_path, installe
     said = jobs.told(out / "job-report.json")
     assert jobs.told(proc.stdout) == said
     assert (proc.returncode, said["status"], said["error"]["code"]) == (20, "error", "INVALID_ARGUMENTS")
-    assert "--offline" in said["error"]["message"] and "-e NAME=value" in said["error"]["message"]
+    assert "--offline" in said["error"]["message"] and f"{command} takes settings, no options" in said["error"]["message"]
+    assert said["error"]["message"].endswith(f"spt-scanners:latest {command}")   # a call that works

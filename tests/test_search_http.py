@@ -305,6 +305,16 @@ def clean(tmp_path, monkeypatch):
     return service, update, ask
 
 
+def test_who_finds_no_program_hears_that_the_folder_for_exports_is_empty(clean, tmp_path):
+    """Its drive can have come after the server started. Who finds something, or asks for other things, needs no such doubt."""
+    _, update, ask = clean
+    (tmp_path / "documents/a.md").write_text("The sensor is old.\n")
+    update()
+    (tmp_path / "missing").write_text(json.dumps([search_jobs.NO_EXPORTS]))
+    assert ask() == ask(kind="function") == ("unknown", "EXPORTS_MAY_BE_AWAY")
+    assert ask("sensor") == ("ok",) and ask(kind="document") == ask(kind="source") == ask(collection="documents/") == ("empty",)
+
+
 def test_a_part_of_a_name_can_mean_something_that_is_not_indexed(clean, tmp_path):
     _, update, ask = clean
     export(tmp_path / "exports/fw")

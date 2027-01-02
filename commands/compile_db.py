@@ -161,7 +161,14 @@ def run(command, log, library):
 
 
 def main(argv=None, library=LIBRARY):
-    parser = argparse.ArgumentParser(prog="record-compile-commands", description=__doc__)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))   # `python -I` leaves it out, and only the command line needs this.
+    import command_help
+
+    parser = command_help.Parser(
+        prog="record-compile-commands", description=__doc__, guide="docs/tasks/native-build.md",
+        calls=[(command_help.in_image("native-rocky8", "build -- record-compile-commands make -B", '-v "$PWD:$PWD" -w "$PWD"', makes=""),
+                "Build everything with make, and write compile_commands.json beside the Makefile")],
+        then="clang-tidy, and SPT's search of source, find the file in the folder of the project by themselves.")
     parser.add_argument("--output", type=Path, default=Path("compile_commands.json"), help="default: %(default)s")
     parser.add_argument("--append", action="store_true",
                         help="keep the entries of sources that this build did not compile again")

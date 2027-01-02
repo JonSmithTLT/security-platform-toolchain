@@ -1,0 +1,530 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "spt.run/1: the record of a run",
+  "description": "run.json in the folder of each run. docs/tasks/runs.md explains it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "kind",
+    "number",
+    "started",
+    "ended",
+    "spt",
+    "machine",
+    "process",
+    "project",
+    "source",
+    "images",
+    "options",
+    "compiler",
+    "inputs",
+    "data",
+    "goes_on_from",
+    "same_as",
+    "results",
+    "steps",
+    "made",
+    "gaps"
+  ],
+  "properties": {
+    "schema": {
+      "const": "spt.run/1"
+    },
+    "id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Made by SPT. No other run on any machine has it, and it never changes."
+    },
+    "kind": {
+      "enum": [
+        "build",
+        "scan",
+        "export",
+        "fuzz",
+        "replay",
+        "web"
+      ]
+    },
+    "number": {
+      "type": "string",
+      "pattern": "^[1-9]\\d*(\\.[1-9]\\d*)?$",
+      "description": "For people, and only within the project. 3.2 belongs to run 3."
+    },
+    "started": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$"
+    },
+    "ended": {
+      "description": "Null while it runs. It also stays null if the run was killed.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "at",
+            "how",
+            "exit_code",
+            "message"
+          ],
+          "properties": {
+            "at": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$"
+            },
+            "how": {
+              "enum": [
+                "finished",
+                "failed",
+                "stopped"
+              ]
+            },
+            "exit_code": {
+              "type": "integer"
+            },
+            "message": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "spt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "commit"
+      ],
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "machine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "id",
+        "boot"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "boot": {
+          "type": "string"
+        }
+      }
+    },
+    "process": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pid",
+        "started"
+      ],
+      "properties": {
+        "pid": {
+          "type": "integer"
+        },
+        "started": {
+          "type": "integer"
+        }
+      }
+    },
+    "project": {
+      "type": "string",
+      "description": "The folder of the project."
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "commit",
+        "branch",
+        "files",
+        "edits",
+        "edits_total",
+        "left_out",
+        "ignored",
+        "ignored_total",
+        "ignored_rest",
+        "unknown"
+      ],
+      "properties": {
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The ID of all files as they were, with the edits. The same files on the same commit have the same ID."
+        },
+        "edits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "sha256": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "description": "Files that differ from the commit, and new ones. Null: the file is gone."
+        },
+        "edits_total": {
+          "type": "integer"
+        },
+        "left_out": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "bytes",
+              "modified"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "modified": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Seconds since 1970."
+              }
+            }
+          },
+          "description": "Files with edits that are only named, because they are too large or can hold a password. Their size and time tell whether they changed."
+        },
+        "ignored": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "sha256": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "made_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
+                "description": "Only of a file that the build made itself and that no compiler makes, such as a config.h from a configure script: what the build made. If the project then has this file with another checksum, that counts as an edit."
+              }
+            }
+          },
+          "description": "Files that Git does not keep, such as an ignored config.h, and that the build for the fuzzer could read. Of a link, it is the checksum of its text. Of a file over 32 MB, or that can hold a password, it is the checksum of its size and time. It is what the build found when it began. Null as checksum: the build made this file itself. Null: this run has no such build."
+        },
+        "ignored_total": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "All of them, also if ignored has only the first ones."
+        },
+        "ignored_rest": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "One checksum for all the files that the build found and that ignored does not name. Null if it names them all."
+        },
+        "unknown": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the commit or the edits are not known."
+        }
+      }
+    },
+    "images": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "for",
+          "name",
+          "id",
+          "version",
+          "commit"
+        ],
+        "properties": {
+          "for": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "options": {
+      "type": "object",
+      "description": "What the run was asked for, with each default that it took. A value that looked like a password is ***."
+    },
+    "compiler": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "sha256",
+          "files",
+          "bytes"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "files": {
+            "type": "integer"
+          },
+          "bytes": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "for",
+          "version",
+          "sha256"
+        ],
+        "properties": {
+          "for": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "description": "The vulnerability data of a scan."
+    },
+    "goes_on_from": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The ID of the run whose work this one continues."
+    },
+    "same_as": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The ID of the run that this one does again."
+    },
+    "results": {
+      "type": "string",
+      "description": "The folder with what the job wrote."
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "command",
+          "exit_code"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What was started on this machine."
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "made": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "sha256",
+          "build_id",
+          "compilers",
+          "bytes"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "build_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "compilers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "bytes": {
+            "type": "integer"
+          }
+        }
+      },
+      "description": "The programs that the run made, by their path in the project."
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ]
+      },
+      "description": "What SPT did not do for this run, such as files that it could not copy, in the form of the gaps in spt.answer.1.json. What a tool in an image did not do is in that tool's own report."
+    }
+  }
+}

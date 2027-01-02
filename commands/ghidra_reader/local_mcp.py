@@ -162,7 +162,7 @@ def _run_with_signals(command: list[str], env: dict[str, str], cwd: Path) -> int
 def arguments(commands) -> None:
     headless = commands.add_parser(
         "headless",
-        help="run local-only Bethington headless server on a local project directory (no Ghidra Server env)",
+        help="start the GhidraMCP server on a project of this machine",
     )
     headless.add_argument("--project-dir", type=Path, required=True, help="existing local project directory")
     headless.add_argument("--bind", default="127.0.0.1", help="bind address (loopback unless --allow-non-loopback)")
@@ -176,7 +176,7 @@ def arguments(commands) -> None:
 
     bridge = commands.add_parser(
         "bridge",
-        help="run Bethington stdio MCP bridge against a loopback Ghidra endpoint (no Ghidra Server env)",
+        help="connect an agent with that server",
     )
     bridge.add_argument("--url", default="http://127.0.0.1:8089", help="loopback Ghidra HTTP endpoint URL")
     bridge.add_argument("--auth-token-file", type=Path, default=None, help="read auth token from file")

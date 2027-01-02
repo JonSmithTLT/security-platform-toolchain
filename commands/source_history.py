@@ -1,6 +1,5 @@
 """Say which commit changed a line or a text, what it changed, and which tags have it, from a local Git repository."""
 
-import argparse
 import hashlib
 import json
 import os
@@ -560,24 +559,27 @@ def source_history(repo, commit, *, repository="local", at=None, change=None, te
 def main(argv=None):
     from commands import source_answer
     once = source_search.Once
-    parser = source_search.Parser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
-    parser.add_argument("--repo", required=True, action=once, help="root of the selected local checkout")
-    parser.add_argument("--repository", action=once, help="stable repository ID, default local")
-    parser.add_argument("--commit", required=True, action=once, help="full lowercase commit object ID, whose history is read")
+    me = "python3.12 -m commands.source_history"
+    parser = source_search.command_line(
+        "source_history", description="Shows which commit changed a line or a text, and what that commit changed. Start it in SPT's folder.", guide="docs/tasks/source-history.md",
+        then="Read the code around it: python3.12 -m commands.source_trace --at FILE:LINE",
+        calls=[(f"{me} --repo ~/code/reader --at src/reader.c:12", "The commit that last changed this line"),
+               (f"{me} --repo ~/code/reader --text 'sensor value'", "The commits that added or removed this text"), (f"{me} --repo ~/code/reader --change COMMIT", "What a commit changed. git log has its ID")],
+        parts={"What to ask, one of these": ["--at", "--text", "--change"], "Less of it": ["--path", "--limit", "--skip"], "Where": source_search.WHERE})
+    source_search.add_source(parser)
     parser.add_argument("--at", action=once, help="path:line, for the commit that last changed this line")
     parser.add_argument("--change", action=once, help="a commit ID, 7 digits or more, for what it changed")
     parser.add_argument("--text", action=once, help="one line of text, for the commits that added or removed it")
-    parser.add_argument("--path", action=once, help="with --change or --text: only this file or directory")
-    parser.add_argument("--limit", type=int, action=once, help=f"with --text: 1 to {MAX_CHANGES} commits, default 5")
+    parser.add_argument("--path", action=once, help="with --change or --text: only this file or folder (default: all)")
+    parser.add_argument("--limit", type=int, action=once, help=f"with --text: 1 to {MAX_CHANGES} commits (default: 5)")
     parser.add_argument("--skip", type=int, action=once, help="skip in next of the page before")
     try:
-        args = vars(parser.parse_args(argv))
+        args = source_search.find_source(vars(parser.parse_args(argv)))
         # The servers know the commit themselves. Here the next call has to name it again.
         asked = {key: value for key, value in args.items() if key != "repo"}
         reply = source_history(**args)
     except SourceError as exc:
         asked, reply = {}, _error(str(exc))
-        reply["error"]["message"] += " The command also needs --repo and --commit, the full ID."
     print(json.dumps(source_answer.history(reply, asked)))
     return int(reply["status"] == "error")
 

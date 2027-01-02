@@ -667,9 +667,9 @@ class _Refused(Exception):
 
 
 def arguments(commands):
-    keep = commands.add_parser("serve", help="keep the mcp tools running over HTTP for several agents, as Compose starts it")
+    keep = commands.add_parser("serve", help="the same tools over HTTP for several agents")
     keep.add_argument("--token-file", type=Path, default="/run/secrets/spt_mcp_token", help="file with the shared token")
-    keep.add_argument("--port", type=int, default=PORT)
+    keep.add_argument("--port", type=int, default=PORT, help="its port in the container")
     keep.add_argument("--heap-mb", type=int, default=HEAP_MB, help="JVM max heap in MiB (512-32768), default %(default)s")
     cores.add_option(keep)
     keep.add_argument("--here", action="store_true", help="serve in this process, without the process that watches it")

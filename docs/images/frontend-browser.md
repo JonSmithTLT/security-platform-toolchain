@@ -12,6 +12,8 @@ internet, and gives you a report with screenshots.
 
 ## Use it for
 
+**Short way in your project:** [`spt run web`](../tasks/runs.md).
+
 - Testing a web page or a built web app in Chromium and Firefox
 - Taking screenshots of it
 

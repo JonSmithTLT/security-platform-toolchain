@@ -11,6 +11,7 @@
 
 set -euo pipefail
 source /usr/local/lib/spt/logging.sh
+[[ " $* " != *" --help "* && " $* " != *" -h "* ]] || exec python3 -I /usr/local/lib/spt/scan_help.py run-image-scanner
 # shellcheck source=images/scanners/not-scanned.sh
 source /usr/local/lib/spt/not-scanned.sh
 spt_screen "$@"
@@ -113,7 +114,7 @@ rm -rf -- "${SYFT_WORK}"
 # A mistyped option must not look like a clean scan.
 if (( $# )); then
     ERROR_CODE=INVALID_ARGUMENTS
-    not_scanned "unknown word after the command: $(printf '%s' "${1//[^A-Za-z0-9_.=-]/?}" | cut -c 1-40) (it takes settings with -e, such as -e NAME=value)"
+    not_scanned "$(python3 -I /usr/local/lib/spt/scan_help.py run-image-scanner --unknown "$(printf '%s' "${1//[^A-Za-z0-9_.=-]/?}" | cut -c 1-40)")"
 fi
 
 day_limit() {
@@ -268,9 +269,10 @@ grype_step() {
 }
 
 log_step "Read and compare the packages"
+SCANNED_TARGET=$(unread image "${IMAGE_SCAN_TARGET}")
 set +e
 log_watch_start grype_step
-grype "${IMAGE_SCAN_TARGET}" \
+grype "${SCANNED_TARGET}" \
     -v \
     -o json \
     "${EXCLUDE_ARGS[@]}" \
@@ -345,7 +347,7 @@ unread_packages() (
     # All files, to see which archives it did not open.
     export SYFT_CHECK_FOR_APP_UPDATE=false SYFT_FILE_METADATA_SELECTION=all SYFT_FILE_METADATA_DIGESTS=""
     mkdir "${SYFT_WORK}" && printf '{}\n' > "${SYFT_WORK}/config.yaml" || exit 1
-    syft "${IMAGE_SCAN_TARGET}" --config "${SYFT_WORK}/config.yaml" --output "syft-json=${SYFT_WORK}/files.json" "${EXCLUDE_ARGS[@]}" \
+    syft "${SCANNED_TARGET}" --config "${SYFT_WORK}/config.yaml" --output "syft-json=${SYFT_WORK}/files.json" "${EXCLUDE_ARGS[@]}" \
         > "${SYFT_WORK}/log" 2>&1 || exit 1
     unread syft "${SYFT_WORK}/log" "${SYFT_WORK}/files.json" "${FOLDER}" "${NOT_SCANNED_ROWS}" || exit 1
     unread unopened "${SYFT_WORK}/files.json" "${SYFT_WORK}/files.json" "${FOLDER}" "${NOT_SCANNED_ROWS}"

@@ -13,6 +13,8 @@ line, and keeps the inputs.
 
 ## Use it for
 
+**In your project:** [`spt run fuzz`](../tasks/runs.md).
+
 - Fuzzing a function, or a program that reads a file and ends
 - Seeing how many different bugs are behind a pile of crashes, and where they are
 - Checking that a fix works, with the inputs that crashed before
@@ -90,7 +92,7 @@ docker run --rm -it --network none --user "$(id -u):$(id -g)" \
     -v "$PWD:/workspace:ro" -v "$results/fuzz:/artifacts" \
     -v "$results/state:/state" \
     registry.internal/security-platform/spt-qa-native:latest \
-    fuzz --engine afl --package fuzz-package --corpus seeds \
+    fuzz --package fuzz-package --corpus seeds \
     --state-dir /state
 ```
 
@@ -130,8 +132,8 @@ These are below
 | Exit code | `fuzz` | `replay` |
 |---|---|---|
 | 0 | It ran, **with or without crashes** | Nothing crashed this time |
-| 1 | It failed. The last lines say why | An input still crashes, or did not run to its end |
-| 2 | A wrong option | No input ran to its end, or a wrong option |
+| 1 | It failed. The last lines say why | An input still crashes, or did not end in time |
+| 2 | A wrong option | No input ended in time, or a wrong option |
 
 ## When it goes wrong
 

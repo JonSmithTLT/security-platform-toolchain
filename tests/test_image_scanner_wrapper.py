@@ -482,13 +482,13 @@ def test_the_image_sets_grypes_limit_to_the_scanner_limit():
 
 def test_the_image_installs_every_command():
     dockerfile = (ROOT / "images/scanners/Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
-    usage = (ROOT / "images/scanners/list-scanners.sh").read_text(encoding="utf-8")
+    usage = (ROOT / "images/scanners/scan_help.py").read_text(encoding="utf-8")
     for folder, command in (("secrets/", "run-secrets"), ("osv-scanner/", "run-osv-scanner"), ("sbom/", "run-sbom"),
                             ("image-scanner/", "run-image-scanner"), ("image-scanner/", "import-grype-db"),
                             ("", "list-scanners")):
         assert re.search(rf"^COPY images/scanners/{folder}{command}\.sh /usr/local/bin/{command}$", dockerfile, re.M)
         assert re.search(rf"^RUN .*chmod 0755 [^&]*\b{command}\b", dockerfile, re.M)
-        assert command == "list-scanners" or f"  {command} " in usage
+        assert command == "list-scanners" or f'    "{command}": {{' in usage
 
 
 def test_results_from_an_earlier_run_are_not_reused(scan):

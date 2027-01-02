@@ -386,11 +386,13 @@ def run(
     end_all can set, it starts again at once. All end when enough() is true, which is asked once a second. thin_log
     leaves out what a log repeats, each time that it has grown by THIN_LOG_BYTES and has doubled. Of very long logs only the end is kept.
 
-    The first starts alone, and the others when main_ready() is true. The time is measured on the monotonic clock.
-    Returns (timed_out, cancelled).
+    The first starts alone, and the others when main_ready() is true. None starts if it is enough already. The time is measured
+    on the monotonic clock. Returns (timed_out, cancelled).
     """
     if cancel_event is not None and cancel_event.is_set():
         return False, True
+    if enough():
+        return False, False
     started = time.monotonic()
     next_beat = started + heartbeat_interval
     timed_out = cancelled = found = False
@@ -979,6 +981,84 @@ REPORTED = "reported"  # in the name of a folder with findings that an earlier j
 SPARE = ".spt-spare"  # an input on its way to its name in the queue
 
 
+LEFT_OUT = "left-out"  # the inputs that a copy of another one replaced in the queue, see Rest
+
+
+def first_inputs(folder: Path) -> list[str]:
+    """The names of the inputs that an AFL++ process began with."""
+    return [item.name for item in qa_tools._afl_queue(folder) if ",orig:" in item.name]
+
+
+class Rest:
+    """The inputs that an AFL++ process began with and that no job has tried yet, and another AFL++ that tries them.
+
+    AFL++ runs each of its inputs before it fuzzes. One that is stopped on the way writes fastresume.bin all the same, and with that
+    file the next one runs none of them. Nobody would hear which of the others the target does not survive. Without the file it
+    begins with the first again, and never gets further in the same time. So this one runs only those that are left, in a folder of
+    its own, and ends before it fuzzes."""
+
+    def __init__(self, worker: Worker, folder: Path, names: Collection[str], arguments: Sequence[str]) -> None:
+        """worker is the process that is to fuzz, and arguments are what it has in common with this one."""
+        self.worker, self.folder, home = worker, folder, worker.cwd / "first-inputs"
+        queue, names = qa_tools._afl_queue(folder), set(names)
+        self.inputs = [item for item in queue if item.name in names]
+        self.left = len(self.inputs)
+        # And one that was tried before, for take_over: most often the target survives it.
+        self.inputs += [item for item in queue if item.name not in names][:1]
+        for name in ("in", "tmp"):
+            (home / name).mkdir(parents=True)
+        for number, item in enumerate(self.inputs):
+            shutil.copyfile(item, home / "in" / f"{number:06d}")  # with a name like its own ones AFL++ would go on with a campaign
+        self.out = home / "out/default"
+        self.tries = Worker(worker.name, "", [worker.command[0], "-i", str(home / "in"), "-o", str(home / "out"), "-E", "1", *arguments], {
+            **{key: value for key, value in worker.env.items() if key != "AFL_AUTORESUME"},
+            "AFL_TMPDIR": str(home / "tmp"), "AFL_CRASHING_SEEDS_AS_NEW_CRASH": "1", "AFL_FAST_CAL": "1",
+        }, home, worker.log.with_name(f"{worker.log.stem}-first-inputs.log"))
+
+    def over(self) -> bool:
+        """Whether it has tried them all. If all crash in one way, AFL++ goes round without an input and does not end."""
+        return self.tries.by_itself or (self.out / "fuzzer_stats").is_file()
+
+    def crashes(self) -> dict[int, Path]:
+        """What it saved, by the place in inputs. As always, AFL++ saves only the first of several that crash in the same way."""
+        found = {int(item.name.rpartition(",orig:")[2]): item for item in (self.out / "crashes").glob("id:*,orig:*")}
+        return {number: item for number, item in found.items() if number < self.left}
+
+    def take_over(self) -> dict[str, str]:
+        """Put the crashes and hangs to those of the campaign, and say what became of each input that was left, as _afl_tried does.
+
+        AFL++ would change such an input too, and find the same once more. So a copy of one that the target survives takes its
+        place in the queue, where the number of files must stay. The input itself is kept for a later build."""
+        tried = {int(name.rpartition(",orig:")[2]): result for name, result in qa_tools._afl_tried([self.tries.log]).items()}
+        good = next((self.inputs[number] for number, result in tried.items() if not result), None)
+        saved, spare = self.crashes(), self.folder / SPARE
+        for number, result in tried.items():
+            if not result or number >= self.left:
+                continue
+            item = self.inputs[number]
+            places = [self.folder / LEFT_OUT / item.name]
+            if result == "timeout":
+                places.append(self.folder / "hangs" / item.name)
+            elif number in saved:
+                places.append(self.folder / "crashes" / f"{saved[number].name.rpartition(',orig:')[0]},orig:{item.name.partition(',orig:')[2]}")
+            for place in places:
+                place.parent.mkdir(exist_ok=True)
+                shutil.copyfile(item, place)
+            if good is not None:
+                spare.unlink(missing_ok=True)
+                shutil.copyfile(good, spare)
+                spare.replace(item)
+        # AFL++ goes on with a time limit that it took from the inputs that it had tried. A slower one would never end in that.
+        needs = self.stats().get("exec_timeout", 0)
+        at = self.worker.command.index("--")
+        if "-t" not in self.worker.command[:at] and needs > qa_tools._parse_afl_stats(self.folder / "fuzzer_stats").get("exec_timeout", 0):
+            self.worker.command[at:at] = ["-t", str(needs)]
+        return {self.inputs[number].name: result for number, result in tried.items() if number < self.left}
+
+    def stats(self) -> dict[str, int]:
+        return qa_tools._parse_afl_stats(self.out / "fuzzer_stats")
+
+
 def _queue_files(folder: Path) -> Iterable[tuple[Path, os.stat_result]]:
     """The inputs in the queue of one process."""
     queue = folder / "queue"
@@ -1218,17 +1298,20 @@ class Distinct:
     a huge memory request can look like a hang there. A hang that crashes the target here is a crash.
     """
 
-    def __init__(self, command: Callable[[str], list[str]], env: dict[str, str], work_dir: Path, input_ms: int = 0,
+    def __init__(self, command: Callable[[str], list[str]], env: dict[str, str], work_dir: Path, allowed_seconds: float = 1.0,
                  explain: Callable[[Path, str], dict[str, Any] | None] | None = None) -> None:
-        """explain runs an input of this hash on the target once more and gives the report of the crash, if there is one."""
+        """allowed_seconds is how long AFL++ lets an input take. explain runs an input of this hash on the target once more and gives
+        the report of the crash, if there is one."""
         self.command, self.env, self.work_dir, self.explain = command, env, work_dir, explain
-        self.limit_ms = {kind: max(limit, input_ms) for kind, limit in SHOWMAP_MS.items()}
+        self.allowed_seconds = allowed_seconds
+        self.limit_ms = {kind: max(limit, math.ceil(allowed_seconds * 1000)) for kind, limit in SHOWMAP_MS.items()}
         # Without AFL_ALLOW_CORES, as for root, a target that crashed is still there until its core dump is read.
         self.waits_for_dumps = "AFL_ALLOW_CORES" not in env and collects_core_dumps()
         self.edges: dict[str, set[int]] = {"crash": set(), "hang": set(), "hang that crashes": set()}
         # What each input is and whether to keep it, by its hash and the kind that AFL++ saved it as.
         self.verdicts: dict[tuple[str, str], tuple[str, bool]] = {}
         self.run_again: dict[tuple[str, str], str] = {}  # what the run here showed: crash, hang, ended, failed or not_run
+        self.times: dict[str, dict[str, float]] = {}  # of the hangs, by their hash: took_seconds if the run here ended, else waited_seconds
         self.reports: dict[str, dict[str, Any]] = {}  # of the hangs that crash here, by their hash
         self.places: set[str] = set()  # their crash keys
         self.not_compared = 0
@@ -1293,7 +1376,10 @@ class Distinct:
             hang_ms = self.limit_ms["hang"]
             limit_ms = self.limit_ms["crash"] if kind == "crash" else hang_ms if hurry else self.limit_ms["crash"]
             ended, reached = self._run(item, limit_ms) if compare else ("", None)
-            if kind == "hang" and not ended and time.monotonic() - began >= hang_ms / 1000:
+            seconds = time.monotonic() - began
+            if kind == "hang" and compare and ended in ("", "hang"):
+                self.times[digest] = {"waited_seconds": limit_ms / 1000} if ended else {"took_seconds": math.ceil(seconds * 10) / 10}
+            if kind == "hang" and not ended and seconds >= self.allowed_seconds:
                 ended = "hang"  # it ended, but too late
             place = ""
             if kind == "hang" and ended == "hang" and self.waits_for_dumps and not self.ending.is_set():

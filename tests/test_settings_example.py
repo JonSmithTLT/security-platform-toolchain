@@ -4,6 +4,7 @@ After a change to an option: python3.12 tests/test_settings_example.py
 """
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -24,6 +25,7 @@ import qa_protocol_target  # noqa: E402
 import spt_settings  # noqa: E402
 
 from commands.ghidra_reader import verbose_export  # noqa: E402
+from tests import answers  # noqa: E402
 
 EXAMPLE = ROOT / "examples/spt.toml"
 GUIDE = ROOT / "docs/tasks/settings.md"
@@ -155,6 +157,21 @@ def test_the_command_shows_folders_and_words(tmp_path):
 def test_the_command_says_that_there_is_no_folder(tmp_path):
     done = settings(tmp_path / "gone")
     assert done.returncode == 1 and "could not be written" in done.stderr
+
+
+def test_a_program_gets_what_the_file_sets(tmp_path):
+    def told(code=0):
+        done = subprocess.run([sys.executable, "-I", "-B", ROOT / "scripts/spt", "settings", "--json"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+        assert done.returncode == code and done.stdout.count("\n") == 1, done
+        return answers.check(json.loads(done.stdout))
+
+    place = tmp_path / "spt.toml"
+    first = told()
+    assert first["data_schema"] == "spt.settings/1" and first["data"] == {"file": str(place), "made": True, "settings": {}} and place.is_file()
+    place.write_text('[fuzz]\ntimeout = "3d"\n')
+    assert told()["data"] == {"file": str(place), "made": False, "settings": {"fuzz": {"timeout": "3d"}}}
+    place.write_text('[fuzz]\ntimeuot = "3d"\n')
+    assert "timeuot" in told(1)["error"]["message"]
 
 
 if __name__ == "__main__":

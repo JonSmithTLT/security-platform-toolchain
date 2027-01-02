@@ -19,8 +19,11 @@ FORMAT = "spt.search-text/1"
 SOURCE = ("source_function", "source_type", "source_variable", "source_macro", "source_text")
 DOCUMENT = "document"
 C = {".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".inc", ".ipp", ".tcc"}
-# A new number makes the index read the HTML files again. 2: a merged cell stands in each of its rows.
-READING = 2
+# A new number makes the index look at each repository and each folder of documents again, also at one that it could not import.
+# 2: a merged cell stands in each of its rows. 3: a "]" in a class, as in a[{1, 2}], no longer stops the import of its project.
+READING = 3
+# What cuts HTML files in another way takes that number here too, and the index reads them again.
+READING_HTML = 2
 HTML = {".html", ".htm", ".xhtml"}
 DOCUMENTS = {".md", ".markdown", ".rst", ".txt", ".adoc", ".html", ".htm", ".xhtml"}
 CODE = {".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".java", ".go", ".rs", ".sh", ".bash", ".zsh", ".ps1", ".bat", ".pl",
@@ -86,6 +89,10 @@ class TooMuch(ValueError):
     """The file has more parts than a file with code or text has."""
 
 
+OWN = (LookupError, TypeError, AttributeError)   # A mistake of this program, which a strange file brings out.
+ODD = (ValueError, RecursionError, AssertionError, *OWN)   # What records() can raise. One odd file must not keep out the others.
+
+
 def kind_of(path):
     """What a file is, by its name: c, code, data, document, or None for a file that is not text we know."""
     path = PurePosixPath(path)
@@ -100,7 +107,7 @@ def kind_of(path):
 
 def reading(path):
     """What the index adds to the state of a file, so that it reads the file again when a new version cuts it in another way."""
-    return f"-{READING}" if PurePosixPath(path).suffix.lower() in HTML else ""
+    return f"-{READING_HTML}" if PurePosixPath(path).suffix.lower() in HTML else ""
 
 
 def _packed(part):
@@ -525,10 +532,10 @@ def _members(plain, begin, end):
             if words[-2:-1] == [":"]:
                 words = words[:-2]
             stop = len(words)
-            while stop and words[stop - 1] == "]":
-                while stop and words[stop - 1] != "[":
+            while stop > 0 and words[stop - 1] == "]":
+                while stop > 0 and words[stop - 1] != "[":
                     stop -= 1
-                stop -= 1
+                stop -= 1   # Without a "[", as in the second part of a[{1, 2}], there is no name.
             name = words[stop - 1] if stop > 0 else None
         if name and _name(name) and name not in ("struct", "union", "enum", *TYPES):
             found[name] = None

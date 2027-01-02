@@ -31,7 +31,7 @@ def git(*words):
 def goes_into():
     """The main or version branch that this work left last."""
     names = git("for-each-ref", "--format=%(refname:short)", "refs/remotes/origin").split()
-    bases = [name for name in names if re.fullmatch(r"origin/(main|\d+\.\d+)", name)]
+    bases = [name for name in names if re.fullmatch(r"origin/(main|\d+(\.\d+)+)", name)]
     # Work that left main is just as far from a version branch that has all of main.
     return min(bases, key=lambda name: (int(git("rev-list", "--count", f"{name}..HEAD")), name != "origin/main", name), default=None)
 

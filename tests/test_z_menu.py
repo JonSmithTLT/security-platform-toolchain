@@ -1,5 +1,7 @@
 """The menu of `spt`, its checks and its repairs. tests/containers/qualify_menu.py tries them on real servers."""
 
+import ast
+import fcntl
 import json
 import os
 import pty
@@ -8,6 +10,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import tomllib
 from pathlib import Path
 
@@ -47,12 +50,6 @@ def test_the_list_fits_every_window(size):
     shown, _ = in_terminal(CHOOSE, typed=b"2", after="q back", columns=80, rows=30, resizes=[size])
     last = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", shown.split("\x1b[H")[-3])
     assert "Fuzz" in last and all(len(line) <= size[0] for line in last.splitlines())
-
-
-def test_a_script_gets_what_status_says():
-    command = [sys.executable, "-I", "-B", str(ROOT / "scripts/spt")]
-    told, status = (subprocess.run([*command, *more], capture_output=True, text=True, stdin=subprocess.DEVNULL) for more in ([], ["status"]))
-    assert (told.returncode, told.stdout, told.stderr) == (status.returncode, status.stdout, status.stderr)
 
 
 # The command in ~/.local/bin
@@ -118,6 +115,13 @@ def line(servers, name, code, state=None, port=8801):
 
 def keys(line):
     return [repair.key for repair in check_up.repairs(line)]
+
+
+def test_a_window_of_80_columns_shows_what_a_repair_does():
+    """A new terminal has 80 columns, and beside "Write a report to send to someone" 37 of them are left."""
+    repairs = [call.args[2] for call in ast.walk(ast.parse(Path(check_up.__file__).read_text())) if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "Repair"]
+    does = [text.value for text in repairs if isinstance(text, ast.Constant)]
+    assert len(does) > 7 and not [text for text in does if len(text) > 37]
 
 
 def test_every_image_that_can_be_here_can_be_compared(monkeypatch):
@@ -260,6 +264,103 @@ def test_codex_gets_its_entries_back(tmp_path, servers, own):
         assert tomllib.loads(path.read_text()) == tomllib.loads(CODEX) | {"tui": {"theme": "dark"}}
     else:
         assert path.read_text() == CODEX
+
+
+CLAUDE = {"first": 1, "mcpServers": {"spt-source": {"url": "old"}}, "projects": {"/code": {"mcpServers": None, "history": [1]}}, "last": "é"}
+
+
+def claude_changed(path):
+    told = json.loads(path.read_text())
+    told["mcpServers"] |= {"spt-source": {"command": "new"}, "spt-search": {"command": "new"}}
+    path.write_text(json.dumps(told))
+
+
+def codex_changed(path):
+    text = check_up.setup.codex_text(path.read_bytes().decode().replace("\r\n", "\n"), "spt-source", "http://127.0.0.1:8801/mcp", "python", ["connect.py", "spt-source"], replace=True)
+    path.write_bytes(text.replace("\n", "\r\n").encode())
+
+
+@pytest.mark.parametrize("name, before, change", [
+    (".claude.json", json.dumps(CLAUDE | {"projects": {}}, indent=4), Path.unlink), (".claude.json", json.dumps(CLAUDE, ensure_ascii=False), claude_changed),
+    (".claude.json", '{"mcpServers": null, "starts": 7}\n', lambda path: path.write_text('{"mcpServers": {"spt-source": {"command": "new"}}, "starts": 7}')),
+    ("config.toml", "CODEX", Path.unlink), ("config.toml", "CODEX", codex_changed)], ids=["claude gone", "no servers in a project", "no servers", "codex gone", "windows lines"])
+def test_the_settings_of_a_client_come_back_with_the_same_bytes(tmp_path, servers, name, before, change):
+    path, before = tmp_path / name, (CODEX.replace("\n", "\r\n") if before == "CODEX" else before).encode()
+    path.write_bytes(before)
+    kept = check_up.Kept(repair(path))
+    change(path)
+    assert not path.exists() or path.read_bytes() != before
+    assert kept.back() == [] and path.read_bytes() == before
+
+
+def test_what_codex_got_meanwhile_keeps_its_windows_lines(tmp_path, servers):
+    path = tmp_path / "config.toml"
+    path.write_bytes(CODEX.replace("\n", "\r\n").encode())
+    kept = check_up.Kept(repair(path))
+    codex_changed(path)
+    path.write_bytes(path.read_bytes() + b'\r\n[tui]\r\ntheme = "dark"\r\n')
+    assert kept.back() == []
+    data = path.read_bytes()
+    assert data.count(b"\n") == data.count(b"\r\n") and tomllib.loads(data.decode()) == tomllib.loads(CODEX) | {"tui": {"theme": "dark"}}
+
+
+@pytest.mark.parametrize("profile, goes", [("", True), ("ghidra", False)])
+def test_a_first_connection_that_failed_leaves_no_server(servers, monkeypatch, profile, goes):
+    (servers[0] / ".env").write_text(ENV.replace("PROFILES='ghidra'", f"PROFILES='{profile}'"))
+    said = []
+    monkeypatch.setattr(check_up, "containers", lambda home: {"spt-source": ("running", "i", "1"), "spt-ghidra": ("running", "i", "2")})
+    monkeypatch.setattr(check_up, "docker", lambda *words: said.append([str(word) for word in words]))
+    monkeypatch.setattr(check_up, "settled", lambda *_, **__: None)
+    assert check_up.Kept.servers_back(servers[0]) is None
+    assert (["rm", "--force", "2"] in said) is goes and said[-1][0] == "compose" and ["rm", "--force", "1"] not in said
+
+
+@pytest.mark.parametrize("answer, replaced, failed", [(3, True, None), (3, False, "the same Ghidra"), (1, True, check_up.ABOVE)])
+def test_a_server_of_another_version_leads_to_another_ghidra(servers, monkeypatch, answer, replaced, failed):
+    """The login was typed once. The setup of the server follows when the Ghidra is there."""
+    done, ids = [], ["old"]
+    monkeypatch.setattr(check_up.ghidra_login, "stored", lambda volume: False)
+    monkeypatch.setattr(check_up.first_run, "image_id", lambda image: ids[-1])
+    monkeypatch.setattr(check_up, "run_and_wait", lambda command, **_: done.append("login") or answer)
+    monkeypatch.setattr(check_up, "again", lambda home, *options: done.append("setup"))
+    monkeypatch.setattr(check_up, "containers", lambda home: {})
+    one = check_up.login_again(servers[0], connect=True)
+    one.replace = lambda: (done.append("replace"), ids.append("new") if replaced else None)
+    if failed:
+        with pytest.raises(check_up.Failed, match=failed):
+            one.run()
+        assert done == ["login", "replace"][:1 + (answer == 3)] and bool(one.stays) == (answer == 3)
+    else:
+        one.run()
+        assert done == ["login", "replace", "setup"]
+
+
+def test_a_drive_that_hangs_is_named_soon_and_ctrl_c_works(servers, tmp_path, monkeypatch):
+    """The program that looks is one that never ends, as with a file server that is gone. Killing it does not help at once there."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/stat").write_text("#!/bin/sh\ncase $3 in */hangs*) exec sleep 60 ;; esac\n")
+    (tmp_path / "bin/stat").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}/bin:{os.environ['PATH']}")
+    monkeypatch.setattr(check_up, "SECONDS", 0.5)
+    monkeypatch.setattr(check_up, "HUNG", {})
+    monkeypatch.setattr(check_up.first_run, "docker_problem", lambda: None)
+    monkeypatch.setattr(check_up, "here", lambda: ["search"])
+    monkeypatch.setattr(check_up, "containers", lambda home: pytest.fail("it went on"))
+    for name in ("projects", "documents"):
+        (tmp_path / f"hangs/{name}").mkdir(parents=True)
+    (servers[0] / ".env").write_text(ENV + f"SPT_PROJECTS='{tmp_path}/hangs/projects'\nSPT_EXPORTS='{tmp_path}'\nSPT_DOCUMENTS='{tmp_path}/hangs/documents'\n")
+    monkeypatch.setattr(check_up.first_run, "FOLDER", tmp_path)
+    began = check_up.time.monotonic()
+    bad = [line for line in check_up.look(whole=False) if line.role == "bad"]
+    assert [line.code for line in bad] == ["FOLDER_HANGS"] * 2 and f"{tmp_path}/hangs/projects does not answer. Its network drive hangs" in bad[0].text
+    monkeypatch.setattr(check_up.first_run, "FOLDER", tmp_path / "hangs/spt-data")
+    assert [(line.code, f"{tmp_path}/hangs/spt-data" in line.text) for line in check_up.look()] == [("FOLDER_HANGS", True)]
+    assert check_up.time.monotonic() - began < 20   # It took 5 s on a busy machine. The program would hang for 60 s each time.
+    monkeypatch.setattr(check_up, "SECONDS", 60)
+    check_up.HUNG.clear()
+    threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT)).start()
+    with pytest.raises(KeyboardInterrupt):
+        check_up.folder_away()
 
 
 def test_the_setup_that_was_used_instead_is_left_as_it_was(tmp_path, servers, monkeypatch):
@@ -554,6 +655,20 @@ def test_a_ghidra_that_breaks_the_server_goes_again(ghidra, answer):
     assert used(ghidra) == "a" and replace_ghidra.before() is None
 
 
+def test_a_ghidra_is_named_by_its_version(ghidra):
+    replace_ghidra.use("12.0.4")
+    assert used(ghidra) == "b"
+    with pytest.raises(replace_ghidra.Problem, match="no image .*ghidra-9.9 "):
+        replace_ghidra.use("9.9")
+
+
+def test_no_ghidra_is_used_while_the_drive_of_spts_folder_is_missing(ghidra, monkeypatch, tmp_path):
+    monkeypatch.setattr(check_up, "folder_away", lambda: tmp_path / "drive/spt-data")
+    with pytest.raises(replace_ghidra.Problem, match="(?s)drive/spt-data, is not there. Nothing has changed.*network drive"):
+        replace_ghidra.use("12.0.4")
+    assert used(ghidra) == "a" and not (tmp_path / "drive").exists()
+
+
 def test_a_way_back_that_fails_is_no_success(ghidra):
     ghidra[1].update({"b" * 12: "no answer"})
     first = replace_ghidra.lead
@@ -642,6 +757,11 @@ def test_a_folder_of_the_servers_whose_drive_is_missing(servers, tmp_path, monke
     values = {"SPT_PROJECTS": drive / "code", "SPT_EXPORTS": own / "exports", "SPT_DOCUMENTS": drive / "documents"}
     (servers[0] / ".env").write_text(ENV + "".join(f"{key}='{value}'\n" for key, value in values.items()))
     assert check_up.folders_away(servers[0]) == {"projects": drive / "code", "documents": drive / "documents"}   # The setup makes the other one.
+    # A home folder that is a link gives the same folder two names.
+    (tmp_path / "link").symlink_to(tmp_path)
+    monkeypatch.setattr(check_up.first_run, "FOLDER", tmp_path / "link/spt-data")
+    assert "exports" not in check_up.folders_away(servers[0])
+    monkeypatch.setattr(check_up.first_run, "FOLDER", own)
     lines = [line for line in check_up.server_lines(servers[0]) if line.role == "bad"]
     assert [line.code for line in lines[:2]] == ["FOLDER_AWAY"] * 2 and str(drive / "code") in lines[0].text
     told = {line.about: line for line in lines[2:]}
@@ -669,3 +789,167 @@ def test_a_setup_from_the_menu_can_choose_another_place(tmp_path, monkeypatch):
     monkeypatch.setattr(check_up.subprocess, "run", set_up)
     check_up.first_run_again()
     assert check_up.first_run.FOLDER == tmp_path / "disk/spt-data" and check_up.folder_away() is None
+
+
+# A repair that was killed
+
+@pytest.fixture
+def notes(tmp_path, servers, monkeypatch):
+    monkeypatch.setattr(check_up.first_run, "SAVED", tmp_path / "config/setup.json")
+    monkeypatch.setattr(check_up.first_run, "docker_problem", lambda: None)
+    monkeypatch.setattr(check_up, "folder_away", lambda: None)
+    return tmp_path / "config/unfinished"
+
+
+def killed(repair, change):
+    """Run the change in a process of its own, which is gone in the middle of it."""
+    child = os.fork()
+    if not child:
+        try:
+            check_up.Kept(repair).__enter__()
+            change()
+        finally:
+            os._exit(9)
+    os.waitpid(child, 0)
+
+
+def test_the_next_start_puts_back_what_a_killed_repair_changed(tmp_path, servers, docker, notes):
+    changed, gone, new = (tmp_path / name for name in ("changed", "gone", "new"))
+    changed.write_text("before")
+    gone.write_text("here")
+    docker[0].update({"other-source": "running"})
+    repair = check_up.Repair("stop", "Stop those", "", None, [changed, gone, new], servers=True, images=["one"], setups=(servers[0], tmp_path / "other/spt-mcp"))
+
+    def change():
+        changed.write_text("after")
+        gone.unlink()
+        new.write_text("half")
+        os._exit(9)
+    killed(repair, change)
+    note, = notes.iterdir()
+    assert note.stat().st_mode & 0o777 == 0o600   # It can hold a token.
+    docker[0].update({"other-source": "exited"})
+    docker[1]["one"] = "another"
+    assert check_up.finish() == [("good", '"Stop those" was cut off in the middle. What was there before is back.')]
+    assert (changed.read_text(), gone.read_text(), new.exists()) == ("before", "here", False)
+    assert docker[0]["other-source"] == "running" and docker[1]["one"] == "new"
+    assert check_up.finish() == [] and not list(notes.iterdir())
+
+
+def test_a_repair_within_another_comes_back_first(tmp_path, notes):
+    path = tmp_path / "file"
+
+    def outer():
+        path.write_text("2")
+        with check_up.Kept(repair(path)):
+            path.write_text("3")
+            os._exit(9)
+    path.write_text("1")
+    killed(repair(path), outer)
+    assert len(check_up.finish()) == 2 and path.read_text() == "1"
+
+
+def test_what_a_killed_menu_started_is_waited_for(tmp_path, notes):
+    path, child = tmp_path / "file", None
+    path.write_text("before")
+    with check_up.Kept(repair(path)):
+        child = subprocess.Popen(["sleep", "60"], pass_fds=check_up.NOTED)
+        note, = notes.iterdir()
+        kept = note.read_bytes()
+        path.write_text("after")
+        assert "still going on" in check_up.finish()[0][1] and path.read_text() == "after"
+        os.link(note, tmp_path / "note")   # As if this process was killed here: the note stays, and only the child holds it.
+    (tmp_path / "note").rename(note)
+    try:
+        assert note.read_bytes() == kept and "still going on" in check_up.finish()[0][1] and path.read_text() == "after"
+    finally:
+        child.kill()
+        child.wait()
+    assert "is back" in check_up.finish()[0][1] and path.read_text() == "before"
+
+
+@pytest.mark.parametrize("name, value", [("docker_problem", "Docker does not run"), ("folder_away", Path("/gone"))])
+def test_a_note_stays_until_docker_and_the_folder_are_there(tmp_path, notes, monkeypatch, name, value):
+    path = tmp_path / "file"
+    path.write_text("before")
+    killed(repair(path), lambda: path.write_text("after"))
+    with monkeypatch.context() as patch:
+        patch.setattr(check_up.first_run if name == "docker_problem" else check_up, name, lambda: value)
+        assert "comes back at the first start" in check_up.finish()[0][1] and path.read_text() == "after"
+    assert check_up.finish() and path.read_text() == "before"
+
+
+def test_a_change_that_was_done_again_stays(tmp_path, notes, capsys):
+    """Another command does it after the kill. Without settle(), the next start of SPT would undo its good work."""
+    path = tmp_path / "file"
+    path.write_text("before")
+    killed(repair(path), lambda: path.write_text("half"))
+    check_up.settle(ValueError)
+    assert "is back" in capsys.readouterr().out and path.read_text() == "before"
+    with check_up.Kept(repair(path)):
+        check_up.settle(ValueError)   # As the setup of the servers does within another change.
+        path.write_text("good")
+    assert not capsys.readouterr().out and check_up.finish() == [] and path.read_text() == "good"
+
+
+@pytest.mark.parametrize("program, calls", [("scripts/first_run.py", "use_folder(args.work)"), ("scripts/replace_ghidra.py", "now = number(USED)"), ("mcp-servers/setup.py", 'remember(home, args)\n        given')])
+def test_each_command_that_changes_the_setup_puts_back_first(program, calls):
+    text = (Path(check_up.ROOT) / program).read_text(encoding="utf-8")
+    assert 0 < text.find("check_up.settle(") < text.index(calls)
+
+
+@pytest.mark.parametrize("still", ["away", "going on"])
+def test_no_other_change_begins_before_it_is_put_back(tmp_path, notes, monkeypatch, still):
+    """Its good work would be undone once the folder is there again, or if the other one is killed."""
+    path = tmp_path / "file"
+    path.write_text("before")
+    killed(repair(path), lambda: path.write_text("half"))
+    note, = notes.glob("*.json")
+    with note.open() as held, monkeypatch.context() as patch:
+        if still == "away":
+            patch.setattr(check_up, "folder_away", lambda: Path("/gone"))
+        else:
+            fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(ValueError, match="cut off" if still == "away" else "still going on"):
+            check_up.settle(ValueError)
+    check_up.settle(ValueError)
+    assert path.read_text() == "before" and check_up.finish() == []
+
+
+def test_a_repair_of_the_open_menu_waits_for_it_too(tmp_path, notes, monkeypatch):
+    path = tmp_path / "file"
+    path.write_text("before")
+    killed(repair(path), lambda: path.write_text("half"))
+    looked = [check_up.Line("good", "looked again")]
+    monkeypatch.setattr(menu, "checked", lambda: looked)
+    good = check_up.Repair("port", "Ports", "", lambda: path.write_text("good"), [path])
+    with monkeypatch.context() as patch:
+        patch.setattr(check_up, "folder_away", lambda: Path("/gone"))
+        lines, said = menu.repaired(good, ["as it was"])
+        assert lines == ["as it was"] and said[1].endswith("Nothing has changed.") and path.read_text() == "half"
+    assert menu.repaired(good, []) == (looked, None) and path.read_text() == "before"
+    monkeypatch.setattr(check_up, "better", lambda *_: True)
+    menu.repaired(good, [])
+    assert check_up.finish() == [] and path.read_text() == "good"
+
+
+def test_a_note_that_was_never_whole_goes_after_an_hour(notes):
+    notes.mkdir(parents=True)
+    for name, age in (("old.new", 4000), ("fresh.new", 10)):
+        (notes / name).write_text("{")
+        os.utime(notes / name, (time.time() - age,) * 2)
+    assert check_up.finish() == [] and [path.name for path in notes.iterdir()] == ["fresh.new"]
+
+
+def test_a_note_of_the_version_before_an_upgrade_undoes_nothing(tmp_path, notes, monkeypatch):
+    path = tmp_path / "file"
+    path.write_text("before")
+    killed(repair(path), lambda: path.write_text("of the new version"))
+    monkeypatch.setattr(check_up.spt_version, "state", lambda: {"active": "9.0.0"})
+    assert "moved to another version" in check_up.finish()[0][1] and check_up.finish() == [] and path.read_text() == "of the new version"
+
+
+def test_a_damaged_note_does_not_stop_the_menu(notes):
+    notes.mkdir(parents=True)
+    (notes / "1.json").write_text("{")
+    assert "can't read it" in check_up.finish()[0][1] and check_up.finish() == []

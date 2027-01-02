@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of spt project-image --json",
+  "type": "object",
+  "required": [
+    "image",
+    "base",
+    "choices",
+    "new_packages",
+    "problems"
+  ],
+  "properties": {
+    "image": {
+      "type": "string",
+      "description": "The new image"
+    },
+    "base": {
+      "type": "string",
+      "description": "SPT's image that it was made from"
+    },
+    "choices": {
+      "type": "string",
+      "description": "The file with what was added"
+    },
+    "new_packages": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What to look at before you use it"
+    }
+  }
+}
