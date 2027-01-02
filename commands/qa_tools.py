@@ -3224,10 +3224,18 @@ def run_fuzz_native(
             rest_seconds = time.monotonic() - engine_started
 
             def has_no_input(worker: fuzz_cores.Worker) -> bool:
-                """Whether AFL++ goes round without an input that it can change, because the target survived none of them."""
+                """Whether AFL++ goes round without an input that it can change, because the target survived none of them.
+
+                Its numbers alone do not say so. Before AFL++ fuzzes, it always writes that it reached nothing, and with a slow
+                program or large inputs it takes many seconds to write again."""
                 found = became.get(worker.name, {})
-                return (all(found.get(name) for name in left.get(worker.name, [])) and numbers.is_new(worker.name)
-                        and _parse_afl_stats(numbers.stats_file(worker.name)).get("edges_found", 1) == 0)
+                if not (all(found.get(name) for name in left.get(worker.name, [])) and numbers.is_new(worker.name)
+                        and _parse_afl_stats(numbers.stats_file(worker.name)).get("edges_found", 1) == 0):
+                    return False
+                if worker.name in left:  # it tries none of its inputs again, and goes on with what the last job reached
+                    return numbers.earlier.get(worker.name, {}).get("edges_found", 1) == 0
+                own = _afl_tried([worker.log])
+                return bool(own) and all(own.values())
 
             print(f"--- run AFL++ ({target_label}, resumed={resumed}) ---", file=log_stream, flush=True)
             # AFL++'s own -V limit reads the wall clock, so a clock step ends a campaign at once or

@@ -1424,9 +1424,9 @@ def save(sub, place, text, how):
     (home / sub / f"id:{len(known['ways']) - 1:06d},sig:11,src:{place:06d},time:1,execs:1,{how}").write_text(text)
     return True
 
-def stats():
+def stats(edges=None):
     lazy = any(queue[place].read_text()[:4] == "lazy" for place in known["tried"])
-    (home / "fuzzer_stats").write_text(f"execs_done        : 4242\nedges_found       : {known['edges']}\nexec_timeout      : {limit or (320 if lazy else 40)}\n")
+    (home / "fuzzer_stats").write_text(f"execs_done        : 4242\nedges_found       : {known['edges'] if edges is None else edges}\nexec_timeout      : {limit or (320 if lazy else 40)}\n")
 
 def end(*_):
     stats()
@@ -1461,7 +1461,8 @@ for place in [] if resumes else sorted(range(len(queue)), reverse=given == "-"):
         known["off"].append(place)
 if len(known["off"]) == len(queue) and not resumes:
     sys.exit("[-] PROGRAM ABORT : We need at least one valid input seed that does not crash!")
-stats()
+# The first time it always writes that it reached nothing. With a slow program it takes seconds before it writes again.
+stats(edges=0)
 for place in set(range(len(queue))) - {*known["off"], *known["tried"]}:
     # It changes also the inputs that it did not try, and then it finds what is near to them.
     text = queue[place].read_text()
