@@ -151,7 +151,7 @@ def bugs(answer):
 def build(place):
     app = place.project("app", **{"reader.c": READER, "CMakeLists.txt": CMAKE, "seeds/one": b"T\1a"})
     first = place.spt(app, "build")["data"]
-    need(first["result"]["counts"] == {"programs": 1, "tests": 1, "failed": 0}, f"not one program and one test: {first['result']}")
+    need(first["result"]["counts"] == {"programs": 1, "tests": 1, "failed": 0, "skipped": 0}, f"not one program and one test: {first['result']}")
     need(first["record"]["compiler"].startswith("gcc (GCC) 8.5") and first["record"]["source"]["edits"] == [], f"{first['record']['compiler']}, {first['record']['source']}")
     row, = first["record"]["made"]
     program = app / row["path"]
@@ -317,7 +317,7 @@ def menu(place):
     try:
         terminal.until("Is everything OK?")
         go(("1", "s Start"), ("s", "Enter goes on"), ("\r", "b Back"), ("b", "build 1 finished: 1 program made, 1 test passed"))
-        go(("2", "s Start"), ("2", "Stop after"), ("10s\r", "10s"), ("s", "Enter goes on"), ("\r", "Try a fix"))
+        go(("2", "s Start"), ("2", "Stop after"), ("10s\r", "10s"), ("s", "Enter goes on"), ("\r", "Run its crashes again"))
         (app / "reader.c").write_text(READER.replace("size > 2 && data[0]", "size > 2 && data[1] <= 8 && data[0]"))
         go(("r", "Enter goes on"), ("\r", "1 bug: out-of-bounds in reader.c:20"), ("b", "Runs so far"))
         go(("2", "s Start"), ("s", "Fuzzing reader"), ("\x03", "Enter goes on"), ("\r", "b Back"), ("b", "Runs so far"))
