@@ -600,21 +600,41 @@ async function save(page, saved) {
   expect(saved.at(-1)).toMatch(/\S\n$|^$/); // A file ends with a line break.
   return saved.at(-1).trimEnd();
 }
-/** Selects a word as a person does with a double click. */
-async function select(page, word) {
-  await editor(page).evaluate((root, wanted) => {
-    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    while (walk.nextNode()) {
-      const at = walk.currentNode.data.indexOf(wanted);
-      // The hidden label of a task box repeats its text.
-      if (at < 0 || walk.currentNode.parentElement.closest("[contenteditable=false]")) continue;
+/** Selects a word as a person does with a double click, or only the place before or after a source mark. */
+async function select(page, word, side) {
+  await editor(page).evaluate(
+    async (root, [wanted, where]) => {
+      const range = document.createRange();
+      if (where)
+        range[where === "after" ? "setStartAfter" : "setStartBefore"](
+          root.querySelector(`[data-source=${wanted}]`),
+        );
+      else {
+        const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let at = -1;
+        while (at < 0 && walk.nextNode())
+          // The hidden label of a task box repeats its text.
+          if (!walk.currentNode.parentElement.closest("[contenteditable=false]"))
+            at = walk.currentNode.data.indexOf(wanted);
+        if (at < 0) throw new Error(`${wanted} is not in the note`);
+        range.setStart(walk.currentNode, at);
+        range.setEnd(walk.currentNode, at + wanted.length);
+      }
+      const { view } = root.editor;
+      const [from, to] = [
+        [range.startContainer, range.startOffset],
+        [range.endContainer, range.endOffset],
+      ].map((place) => view.posAtDOM(...place, 1));
       root.focus();
-      getSelection().setBaseAndExtent(walk.currentNode, at, walk.currentNode, at + wanted.length);
-      return;
-    }
-    throw new Error(`${wanted} is not in the note`);
-  }, word);
-  await page.waitForTimeout(50);
+      // The editor hears of it a moment later. Just after the focus, it can put its own selection back instead.
+      while (view.state.selection.anchor !== from || view.state.selection.head !== to) {
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        await new Promise((done) => setTimeout(done, 50));
+      }
+    },
+    [word, side],
+  );
 }
 
 for (const [i, { text, change, names }] of notes.entries())
@@ -635,14 +655,6 @@ for (const [i, { text, change, names }] of notes.entries())
 test("a source mark goes as a whole or not at all", async ({ page }) => {
   const saved = await openNote(page, "The copy is too long [E1] here.\n");
   const mark = editor(page).locator("[data-source=E1]");
-  const beside = (side) =>
-    mark.evaluate((el, where) => {
-      const range = document.createRange();
-      range[where === "after" ? "setStartAfter" : "setStartBefore"](el);
-      getSelection().removeAllRanges();
-      getSelection().addRange(range);
-      el.closest("[contenteditable=true]").focus();
-    }, side);
   const whole = (text) => expect((text.match(/\[?E1\]?|\[\]/g) ?? []).join()).toMatch(/^(\[E1\])?$/);
   for (const [side, ...keys] of [
     ["after", "Backspace"],
@@ -651,8 +663,7 @@ test("a source mark goes as a whole or not at all", async ({ page }) => {
     ["before", "Shift+ArrowRight", "x"],
   ]) {
     await expect(mark).toHaveText("E1");
-    await beside(side);
-    await page.waitForTimeout(50);
+    await select(page, "E1", side);
     for (const key of keys) await page.keyboard.press(key);
     await expect(mark).toHaveCount(0);
     whole(await save(page, saved));
@@ -661,8 +672,7 @@ test("a source mark goes as a whole or not at all", async ({ page }) => {
     expect(await save(page, saved)).toBe("The copy is too long [E1] here.");
   }
   // The arrow keys step over it: what is typed beside it does not split it.
-  await beside("after");
-  await page.waitForTimeout(50);
+  await select(page, "E1", "after");
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.type("now ");
   expect(await save(page, saved)).toContain("[E1]");

@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / part) for part in ("common", "commands", "scripts")]
 import answer  # noqa: E402
+import run_repairs  # noqa: E402
 import spt_version  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
@@ -193,6 +194,13 @@ def in_the_way(folder, lock, found):
         else:
             todo.append(place / "node_modules")
     return sorted(places)
+
+
+def below(folder, lock, package):
+    """The same for an install with nothing at the top: with a lockfile, npm also empties the folders of the workspaces, and somebody can have something of their own there."""
+    known = listed(lock) or {}
+    return sorted({*(in_the_way(folder, lock, {}) if known else ()), *(f"{place}/node_modules" for place in workspaces(folder, package)[0]
+                                                                       if lock and place not in known and any((folder / place / "node_modules").glob("[!.]*")))})
 
 
 def beyond(folder, package, lock):
@@ -476,7 +484,7 @@ def mount(folder):
 def written(folder, named, begin):
     """Where this run wrote, and not an earlier one. The project's own code says the name, and can name what is not in the project."""
     place = Path(os.path.normpath(folder / named))
-    return str(place) if place.exists() and place.resolve().is_relative_to(folder.resolve()) and place.stat().st_mtime >= begin else None
+    return str(place) if place.resolve().is_relative_to(folder.resolve()) and place.exists() and place.stat().st_mtime >= begin else None
 
 
 # What can go wrong with a report that the tests of the project changed.
@@ -594,6 +602,8 @@ def ready(folder, step, say, ask, lacks):
     if adds and (also := some(in_the_way(folder, lock, found))):
         adds, changes = False, f" npm could also replace or remove {also}.{changes}"
         repair = f"SPT adds nothing by itself, because npm could also replace or remove {also}. If nobody needs that: {repair}"
+    if needed and not needed[1] and (also := some(below(folder, lock, package))) and not ask(f"npm installs the packages of {folder}, and could also replace or remove {also}. Go on?"):
+        raise Problem("OWN_PACKAGES", f"Nothing was installed, because npm could also replace or remove {also}. If nobody needs that, remove it and run this again.")
     if needed and needed[1] and not adds and (others or not ask(f"node_modules in {folder} is not what {wrong} names. Replace it?{changes}")):
         lacks(other_packages(wrong, needed[1], repair))
         needed = None
@@ -716,6 +726,8 @@ def main():
             raise Problem("NO_FOLDER", f"{folder} is no folder.")
         if not any((folder / name).is_file() for name in ("package.json", "index.html", *CONFIGS)):
             raise Problem("NO_PROJECT", f"{folder} has no package.json, no index.html and no settings for Playwright. Name the folder of the web project.")
+        if run_repairs.refused([folder]):
+            raise Problem("PROJECT_CLOSED", run_repairs.why_closed(folder))
         data, code = tested(folder, args.address, more, lambda text: print(ui.paint(f"  {text}", "accent"), file=sys.stderr, flush=True), ask, gaps)
     except KeyboardInterrupt:
         print("\nStopped", file=sys.stderr)

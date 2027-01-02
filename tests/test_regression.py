@@ -484,7 +484,7 @@ def test_runs_are_asked_only_of_a_version_with_them_and_only_with_its_own_images
 
 
 def test_what_a_record_says_of_this_machine_is_left_out():
-    record = {"project": "/home/a/app", "ended": None, "compiler": "gcc", "source": {"edits": [{"path": "new.h"}]}, "options": {"program": "/home/a/app/build-spt/gcc-0123456789ab/reader"},
+    record = {"kind": "build", "project": "/home/a/app", "ended": None, "compiler": "gcc", "source": {"edits": [{"path": "new.h"}]}, "options": {"program": "/home/a/app/build-spt/gcc-0123456789ab/reader"},
               "images": [], "inputs": [{"files": 1, "bytes": 2, "sha256": "x"}], "data": [], "steps": [], "made": [{"path": "build-spt/gcc16-0123456789ab/reader", "compilers": ["a"], "build_id": None}]}
     said = runs.told({"data": {"name": "build 1", "record": record}, "gaps": ["B", "A"]})
     assert said["options"] == {"program": "PROJECT/build-spt/gcc-IMAGE/reader"}

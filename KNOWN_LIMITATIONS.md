@@ -60,6 +60,7 @@ built yet is in [Future Work](FUTURE_WORK.md).
 - [`qa-native`](docs/tasks/qa-rocky8.md) fuzzes with AFL++ and libFuzzer. There is
   no Honggfuzz. If you used the fuzzing image of v0.1.2, see
   [the migration guide](MIGRATING-1.0.md#images-that-qa-native-replaces).
+- `spt run fuzz` can fail in a checkout that somebody configured on a newer Linux than Rocky 8. [Two ways out](docs/tasks/runs.md#limits).
 
 ## Ghidra
 
@@ -197,7 +198,13 @@ built yet is in [Future Work](FUTURE_WORK.md).
   needs only the tests without an image. The image checks run on a pull request
   that changes their files, and every night. See [what CI checks](docs/ci.md).
 - CI installs the SPT pack on a bare Rocky Linux 8 container without a
-  network. Podman, SELinux in enforcing mode and a real transfer were not tried.
+  network, and takes each release through an invented workplace where SELinux
+  enforces its rules and the home folder is on NFS. Podman and a real transfer
+  were not tried.
+- [`spt run`](docs/tasks/runs.md) was tried on a network drive only with a build, and where Docker labels
+  its containers for SELinux only with a build and a scan.
+- Agents that were told nothing about SPT were tried with Claude only, not with Codex. Nobody who is new
+  to SPT has tried to replace Ghidra or to change a login.
 - Images are not signed.
 
 ## A newer SPT pack

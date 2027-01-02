@@ -1,5 +1,7 @@
 """What `spt allow-agents` writes into the settings of Claude Code and Codex, and that taking it back leaves them as they were."""
 
+import importlib
+import io
 import json
 import os
 import subprocess
@@ -12,6 +14,8 @@ import pytest
 from scripts import allow_agents as allow
 
 guard = allow.run_guard
+MODULES = allow, importlib.import_module("allow_agents")   # first_run.py imports it by this name.
+PERSON = allow.person
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -25,9 +29,16 @@ def home(tmp_path, monkeypatch, capsys):
     for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "DOCKER_HOST"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(guard, "home", lambda: tmp_path)
+    for module in MODULES:
+        monkeypatch.setattr(module, "person", lambda: True)
     monkeypatch.setattr(allow.first_run, "servers_home", lambda: tmp_path / ".config/spt-mcp")
     monkeypatch.setattr(allow.first_run, "server_settings", dict)
     return tmp_path
+
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
 
 
 def say_yes(home, folder="code"):
@@ -172,6 +183,30 @@ def test_only_a_person_in_a_terminal_can_allow_it(tmp_path):
     assert done.returncode == 1 and "Only a person" in done.stderr
     done = subprocess.run([*line, "--json"], env=env, capture_output=True, text=True)
     assert answers.check(json.loads(done.stdout))["data"]["clients"] == {}
+
+
+@pytest.mark.parametrize("sign", ["CLAUDECODE", "codex"])
+def test_an_agent_with_a_terminal_gives_itself_nothing(home, monkeypatch, sign):
+    """The setup and the menu ask in a terminal, and an agent can have one. It could say yes there."""
+    above = []
+    monkeypatch.setattr(guard, "above", lambda process: above)
+    monkeypatch.setattr(allow.first_run, "SAVED", home / "saved.json")
+    monkeypatch.setattr(allow.first_run, "ask", lambda question: pytest.fail("it asked"))
+    for name in guard.MARKS:
+        monkeypatch.delenv(name, raising=False)
+    with monkeypatch.context() as meanwhile:
+        for module in MODULES:
+            meanwhile.setattr(module, "person", PERSON)
+        meanwhile.setattr(sys, "stdout", io.StringIO())
+        for name in ("stdin", "stderr", "stdout"):
+            assert not PERSON()   # Nobody would see the question.
+            meanwhile.setattr(sys, name, Terminal())
+        assert PERSON()
+        meanwhile.setenv(sign, "1") if sign in guard.MARKS else above.append(sign)
+        allow.first_run.let_agents({"build": True})
+        with pytest.raises(allow.Problem, match="Only a person"):
+            allow.on(str(home / "code"), ask=lambda question: "y")
+    assert not guard.note().exists()
 
 
 def test_it_asks_again_after_a_folder_that_is_not_there(home, monkeypatch, capsys):

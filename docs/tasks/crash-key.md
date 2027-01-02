@@ -223,6 +223,8 @@ Functions in an anonymous namespace are named without it, because GCC 8 does not
   first one has the functions and the line where it was at the time limit, and the summary counts them. That is one
   moment of the run, so an endless loop can show several lines, and it is one thread, mostly the main one. The program
   gets `SIGABRT` for this. One that does not answer is ended without a place.
+- `input_time` of a finding says how long an input took that was too slow. `allowed_seconds` is the limit. If SPT ran the
+  input again, it ended after `took_seconds`, or it had not ended after `waited_seconds`.
 - If the log of a libFuzzer campaign cannot be read, the finding `engine-log-not-read` says so. All other results of the
   job stay.
 - One job lists at most 200 findings, the crashes first. One more finding then counts the rest.

@@ -116,7 +116,8 @@
           "type": [
             "integer",
             "null"
-          ]
+          ],
+          "description": "Inputs that did not end in time: within --slow-after, or within --timeout if that is not given or the input was saved for a crash"
         },
         "environment_error_count": {
           "type": "integer",
@@ -138,7 +139,7 @@
         "not_run_count": {
           "type": "integer",
           "minimum": 0,
-          "description": "Inputs that did not run because the job was asked to end"
+          "description": "Inputs that did not run because the job was asked to end, or because of --max-timeouts"
         },
         "output_cut_count": {
           "type": "integer",

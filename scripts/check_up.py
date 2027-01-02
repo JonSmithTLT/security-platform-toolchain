@@ -235,7 +235,7 @@ def folder_line(version, images):
     if "chcon" in why:
         repair = Repair("label", "Give the folder that label", "changes no file in it", lambda: label(folder))
     else:
-        repair = Repair("folder", "Choose another place for SPT's folder", "what is in the old one stays there", another_folder, [spt_version.FOLDER])
+        repair = Repair("folder", "Choose another place for SPT's folder", "the old one keeps its files", another_folder, [spt_version.FOLDER])
     return Line("bad", f"Docker cannot use SPT's folder, {folder}. {problem}\n{why}", repair, "FOLDER")
 
 
@@ -257,7 +257,7 @@ def image_lines(images):
             repair = Repair("images", f"Load {'it' if len(old) == 1 else 'them'} from the pack again", f"about a minute each, from {source}",
                             lambda: load(old, source), image_files(), servers=True, images=[first_run.tag(name) for name in old])
         else:
-            repair = Repair("images", f"Build {'it' if len(old) == 1 else 'them'} again", "needs internet, and takes minutes for each",
+            repair = Repair("images", f"Build {'it' if len(old) == 1 else 'them'} again", "needs internet, and minutes for each",
                             lambda: build(old), image_files(), servers=True, images=[first_run.tag(name) for name in old])
         yield Line("warn", f"{count}. Not of the version of this SPT: {names}", repair, "OLD_IMAGES", about="images")
     else:
@@ -377,11 +377,11 @@ def silent(home, name, problem, port, container):
     if state != "running" and in_use(port):
         if other := neighbor(home, port):
             return Line("bad", f"{name} does not run: the servers of another setup of yours have its port, {port}. That one is in {other}",
-                        [Repair("use", "Use the servers of that setup", "Claude Code and Codex get them, and yours stay stopped",
+                        [Repair("use", "Use the servers of that setup", "clients get them, yours stay stopped",
                                 lambda: use_other(other), [*client_files(home), *client_files(other)], servers=True), stop_other(home, other)], "OTHER_SETUP")
         new = free_port(home)
         return Line("bad", f"{name} does not run: another program has its port, {port}",
-                    Repair(f"port-{name}", f"Use port {new} for {name}", "clients that SPT set up find it by themselves",
+                    Repair(f"port-{name}", f"Use port {new} for {name}", "your clients find it by themselves",
                            lambda: again(home, f"--{SERVICES[name]}-port", new), client_files(home), servers=True) if new else None, "PORT_TAKEN")
     if state == "running" and code in ("WRONG_TOKEN", "OLDER_SERVER"):
         why = "with another token than the one in SPT's settings" if code == "WRONG_TOKEN" else "from an older image"
@@ -426,7 +426,7 @@ def client_lines(home, silent=()):
         # SPT does not write into a file of a project, which others share.
         by_hand = all(".mcp.json" in name for name in bad)
         yield Line("bad", text, None if by_hand else
-                   Repair("clients", "Repair the entries", "in the settings of Claude Code and Codex", lambda: entries(home), client_files(home)), "CLIENT", one)
+                   Repair("clients", "Repair the entries", "for Claude Code and Codex", lambda: entries(home), client_files(home)), "CLIENT", one)
 
 
 # The repairs
@@ -543,7 +543,7 @@ def restarted(home):
 
 
 def servers_again(home, restart=False):
-    repair = Repair("servers", "Start and repair the servers", "keeps your settings, takes up to half a minute",
+    repair = Repair("servers", "Start and repair the servers", "keeps your settings, up to 30 seconds",
                     lambda: restarted(home) if restart else again(home), client_files(home), servers=True)
     repair.restarts = restart
     return repair
@@ -608,7 +608,7 @@ def stop_other(home, other):
         # By their numbers, because a variable of this shell can lead `docker compose` to another project.
         quietly("Stop the other servers", "docker", "stop", *running(other).values())
         again(home)
-    return Repair("stop", "Stop those, and start these", "clients of the other setup lose their servers", run, client_files(home), servers=True, setups=(home, other))
+    return Repair("stop", "Stop those, and start these", "clients of the other setup lose them", run, client_files(home), servers=True, setups=(home, other))
 
 
 def running(folder):
@@ -640,13 +640,13 @@ def login_again(home, connect=False, same=False):
         # A server that never ran can get any port: no client knows it yet.
         again(home, "--ghidra", *(["--ghidra-port", free_port(home)] if not running and in_use(port) else []))
     title, does = (("Connect your Ghidra Server", "asks for its address and your login") if connect else
-                   ("Give the login again", "SPT tries it before it replaces the one it has"))
+                   ("Give the login again", "SPT tries it first"))
     repair = Repair("connect" if connect else "login", title, does, ask, client_files(home), servers=True)
     return repair
 
 
 def set_up():
-    return Repair("set-up", "Set up SPT", "asks what you want to do, and sets up only that", first_run_again)
+    return Repair("set-up", "Set up SPT", "asks what you want to do first", first_run_again)
 
 
 def first_run_again(*options):
@@ -656,11 +656,7 @@ def first_run_again(*options):
 
 def another_folder():
     with contextlib.suppress(first_run.Stopped):
-        first_run.ask_for_folder()
-        images = here()
-        if problem := first_run.find_work(first_run.tag(images[0]), True):
-            raise Failed(problem)
-        first_run.settle()
+        first_run.another_folder()
 
 
 def label(folder):

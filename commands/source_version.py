@@ -6,6 +6,7 @@ stays as it is. So every answer is about one commit, whatever somebody edits mea
 
 import atexit
 import contextlib
+import functools
 import os
 import re
 import shutil
@@ -50,7 +51,7 @@ class Version(NamedTuple):
     on: str | None = None           # for files that are not committed: the commit that is checked out
     files: int = 0                  # how many files differ from it
     left_out: tuple = ()            # files that are too large or too many
-    secrets: tuple = ()             # new files that look as if they hold a password or a key
+    secrets: tuple = ()             # files that may hold a password or a key, and that are in no commit as they are
     missed: str | None = None       # why edits in the checkout are not in it, if that is so
 
     def told(self):
@@ -69,7 +70,7 @@ class Version(NamedTuple):
             return f"{name + ', ' if name else ''}WITHOUT uncommitted edits: {self.missed}"
         if self.on is not None:
             left = f", {len(self.left_out)} left out because of their size or number" if self.left_out else ""
-            left += f", {len(self.secrets)} left out that may hold a password or key" if self.secrets else ""
+            left += f", {len(self.secrets)} left out that may hold a password or key: {', '.join(self.secrets[:3])}{' and others' * (len(self.secrets) > 3)}" if self.secrets else ""
             return f"{name or 'no branch'}, " + (f"with {self.files:,} uncommitted file{'s' * (self.files != 1)} on {self.on[:12]}{left}" if self.files or left else "nothing uncommitted")
         return name
 
@@ -358,6 +359,16 @@ def _doubt(index):
     os.utime(index, (second, second))
 
 
+def _there(root):
+    """A question for whether a file of the checkout is there. Whole trees can be missing, and then nothing below them is looked for."""
+    root = os.fsencode(root)
+
+    @functools.cache
+    def folder(path):
+        return not path or folder(os.path.dirname(path)) and os.path.isdir(os.path.join(root, path))
+    return lambda path: folder(os.path.dirname(path)) and os.path.lexists(os.path.join(root, path))
+
+
 def _fitting(root, paths):
     """Those of the files that are within the limits, and the others."""
     fine, others, total = [], [], 0
@@ -374,8 +385,11 @@ def _fitting(root, paths):
     return fine, others
 
 
-def freeze(checkout, deadline):
-    """Make a commit of the files as they are now, with new files that Git does not ignore. Nothing in the checkout changes."""
+def freeze(checkout, deadline, overlooked=False):
+    """Make a commit of the files as they are now, with new files that Git does not ignore. Nothing in the checkout changes.
+
+    Who has Git overlook their edit of a file most often has their own password in it. Whoever reads the source gets that file as it was committed,
+    and `secrets` names it. A build reads the edit all the same, so the record of a run asks for what is `overlooked`."""
     from commands import source_http
     head = source_http.head(checkout, deadline)
     store = source_git.open_store(checkout, deadline)
@@ -414,13 +428,36 @@ def freeze(checkout, deadline):
                 requests.seek(0)
                 return run(*command, requests=requests)
 
-        def fitting(paths, status):
-            """Those of the files that can be read, and the others."""
+        def unmark():
+            """Have Git see the edits that somebody told it to overlook, in this copy of the index. Return the files that had a mark for that, and those that a sparse checkout lacks."""
+            rows = source_git._git(directory, env, ["ls-files", "-v", "-z"], MAX_INDEX, deadline).getvalue().split(b"\0")
+            marks = {row[2:]: row[:1] for row in rows if row[:1] in (b"h", b"S", b"s")}
+            # A sparse checkout has one of these marks on each file that it lacks, and nobody deleted those.
+            sparse, there = os.path.lexists(git / "info/sparse-checkout"), _there(store.root)
+            lacks = {path for path, mark in marks.items() if sparse and mark != b"h" and not there(path)}
+            marked = marks.keys() - lacks
+            # Git takes off one kind at a time.
+            for option in ("--no-assume-unchanged", "--no-skip-worktree"):
+                # When Git writes an index, it compares each file again that is not older than the last one, and would note one with a filter as changed.
+                later = time.time() + 3600
+                os.utime(directory / "index", (later, later))
+                tell(("update-index", option, "-z", "--stdin"), marked)
+            return marked, lacks
+
+        def fitting(paths, gone, status):
+            """Those of the files that can be read, those that are gone, and the others."""
             rows = status.split(b"\0")
             # What Git keeps of a file with a filter differs from the file, such as encrypted text. Only the filter could tell what it would be.
             answer = tell(("check-attr", "-z", "--stdin", "filter"), paths).split(b"\0")
             filtered = {path for path, value in zip(answer[::3], answer[2::3]) if value not in (b"unspecified", b"unset")}
-            fine, others = _fitting(store.root, [path for path in paths if path not in filtered])
+            private = {path for path in paths if path in marked and path not in filtered and (not overlooked or _secret(store.root, path))}
+            secrets.extend(sorted(private))
+            # One that is gone has nothing to hide. It counts like what a sparse checkout lacks.
+            hidden = set() if overlooked else marked.intersection(gone)
+            settled.update(hidden)
+            # What a sparse checkout lacks is as the index has it. In the middle of a merge that is not as it was committed.
+            apart = filtered | private | lacks
+            fine, others = _fitting(store.root, [path for path in paths if path not in apart])
             if filtered:
                 # Such a file always differs in content, so only its size and time tell whether somebody changed it.
                 index = directory / "index"
@@ -431,16 +468,19 @@ def freeze(checkout, deadline):
                 os.utime(index, (before, before))
                 settled.update(filtered - changed)
                 others += sorted(filtered & changed)
-            # Git makes no version of files with a conflict. Those that are left out count as they were committed.
-            torn = {row.split(b" ", 10)[10] for row in rows if row[:2] == b"u "}.intersection(others)
+            # Git makes no version of files with a conflict, and a password can be staged already. Those that are left out count as they were committed.
+            staged = {row.split(b" ", 8)[8] for row in rows if row[:2] == b"1 " and row[2:3] != b"."}
+            torn = {row.split(b" ", 10)[10] for row in rows if row[:2] == b"u "}.intersection(others) | (private | hidden) & staged
             tell(("update-index", "--force-remove", "-z", "--stdin"), sorted(torn))
             for path in sorted(torn):
                 tell(("update-index", "-z", "--index-info"), run("ls-tree", "-z", head, "--", os.fsdecode(path)).split(b"\0")[:-1])
-            return fine, others
+            return fine, [path for path in gone if path not in hidden], others
 
+        marked = lacks = frozenset()
         if not _copy(git / "index", directory / "index", MAX_INDEX):
             run("read-tree", head)
         else:
+            marked, lacks = unmark()
             shutil.copystat(git / "index", directory / "index")
         settled = set()         # files with a filter that nobody changed
         paths, gone, inner, secrets = _changed(first := status(), store.root)
@@ -448,14 +488,14 @@ def freeze(checkout, deadline):
         known = {str(folder.relative_to(store.root)) for folder in worktrees(checkout, deadline) if folder != store.root and folder.is_relative_to(store.root)}
         inner = [path for path in inner if os.fsdecode(path).rstrip("/") not in known]
         branch = _branch(git)
-        fine, others = fitting(paths, first)
+        new = [*secrets]
+        fine, gone, others = fitting(paths, gone, first)
         end = min(deadline, time.monotonic() + SETTLE)
-        new = secrets
         # Without edits nothing was read that has to belong to one moment. Looking twice would double the wait on a network drive.
-        while paths or gone or new:
-            # First what is gone: a folder can have become a file or a link.
+        while fine or gone or new:
+            # First what is gone: a folder can have become a file or a link. One that is hidden still counts, and what took its place replaces it.
             tell(("update-index", "--force-remove", "-z", "--stdin"), gone + new)
-            tell(("update-index", "--add", "--remove", "-z", "--stdin"), fine)
+            tell(("update-index", "--add", "--remove", "--replace", "-z", "--stdin"), fine)
             # Somebody can save another file meanwhile. Then the files that were read belong to no single moment.
             paths, gone, _, new = _changed(now := status(), store.root, read=True)
             done = {*others, *secrets, *settled}
@@ -465,13 +505,14 @@ def freeze(checkout, deadline):
                 break
             if time.monotonic() > end:
                 raise Changing
-            fine, more = fitting(paths, now)
+            fine, gone, more = fitting(paths, gone, now)
             others += more
         left_out = tuple(path.decode("utf-8", "replace") for path in (*others, *inner))
         secrets = tuple(path.decode("utf-8", "replace") for path in secrets)
         with _STORES:
             _SIZES.pop(source_git.frozen_at(store.objects), None)
-        tree = run("write-tree").decode().strip()
+        # A clone can lack the files that its sparse checkout leaves out. Their names are enough here.
+        tree = run("write-tree", "--missing-ok").decode().strip()
         if tree == run("rev-parse", f"{head}^{{tree}}").decode().strip():
             return Version(head, branch, on=head, left_out=left_out, secrets=secrets)
         # The same files on the same commit always give the same ID, so what was read of them is of use again.

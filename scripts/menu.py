@@ -132,13 +132,13 @@ def home_items():
         return [("Set up SPT", "asks what you want to do", check_up.first_run_again),
                 ("Is everything OK?", "checks this machine", everything_ok)]
     jobs = [job for job, (_, names, _) in first_run.JOBS.items() if here.issuperset(names)]
-    items = [*project_menu.items(jobs), "SPT itself", ("What else SPT can do", "the guide of each job, with examples", lambda: guides(jobs)), ("Is everything OK?", "checks, and repairs what is not", everything_ok)]
+    items = [*project_menu.items(jobs), "SPT itself", ("What else SPT can do", "a guide for each job", lambda: guides(jobs)), ("Is everything OK?", "checks, and repairs what is not", everything_ok)]
     if "ghidra-reader" in here:
         items.append(("Connect your Ghidra Server", "for agents, or change its login", connect_ghidra))
-        items.append(("Replace Ghidra", "with a zip that you have, or back", replace_ghidra))
+        items.append(("Replace Ghidra", "with your own zip, or back", replace_ghidra))
     if here & {"native-rocky8", "qa-native", "scanners", "ghidra-reader", "frontend"}:
         items.append(("Agents may start jobs", "take it back, or change the folder", agents) if run_guard.allowed() else
-                     ("Let agents start jobs", "Claude Code and Codex, without a question each time", agents))
+                     ("Let agents start jobs", "without asking you each time", agents))
     items.append(("Add a job, or set up again", f"{len(jobs)} of {len(first_run.JOBS)} jobs are here", check_up.first_run_again))
     return items
 

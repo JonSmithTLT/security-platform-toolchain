@@ -13,19 +13,20 @@ spt
   SPT   ~/code/weather   ✓ the servers and their clients work
 
   weather
-  › 1 Build it and run its tests                  build 3 finished: 2 programs made, 14 tests passed
+  › 1 Build it and run its tests                  2 programs made, 14 tests passed
     2 Find bugs by fuzzing it
-    3 Look for secrets and known vulnerabilities
+    3 Look for secrets and vulnerabilities
     4 Look inside a program with Ghidra
     5 Runs so far                                 3, with their results
     6 Another project
 
   SPT itself
-    7 What else SPT can do                        the guide of each job, with examples
+    7 What else SPT can do                        a guide for each job
     8 Is everything OK?                           checks, and repairs what is not
     9 Connect your Ghidra Server                  for agents, or change its login
-    a Replace Ghidra                              with a zip that you have, or back
-    b Add a job, or set up again                  7 of 7 jobs are here
+    a Replace Ghidra                              with your own zip, or back
+    b Let agents start jobs                       without asking you each time
+    c Add a job, or set up again                  7 of 7 jobs are here
 ```
 
 Press the key in front of a line, or use the arrow keys and Enter. `q` or Escape goes back. The menu shows only the

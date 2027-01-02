@@ -40,6 +40,16 @@
         "title": {"type": "string"},
         "kind": {"type": "string"},
         "message": {"type": "string"},
+        "input_time": {
+          "type": ["object", "null"],
+          "description": "How long an input took that was too slow, as input_time of the finding says. Without took_seconds and waited_seconds SPT did not run it again, so nobody knows whether it ends. null for each other finding",
+          "required": ["allowed_seconds"],
+          "properties": {
+            "allowed_seconds": {"type": "number", "description": "How long an input may take. The fuzzer saves one that takes longer as a hang"},
+            "took_seconds": {"type": "number", "description": "It ended after this time when SPT ran it again"},
+            "waited_seconds": {"type": "number", "description": "It had not ended after this time when SPT ran it again"}
+          }
+        },
         "cwe": {"type": "array", "items": {"type": "string"}},
         "location": {"type": ["object", "null"], "description": "file+line of the innermost program frame (where the crash fired, or where a huge allocation was requested), or null"},
         "function": {"type": ["string", "null"], "description": "the function at `location`, from the crash key; null if it could not be named"},
