@@ -22,6 +22,7 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `qualify_menu.py` | [The menu](../../docs/tasks/menu.md) repairs a stopped server, old entries, a wrong token, a taken port and a missing or refused Ghidra login, each with one key. A repair that fails or is stopped leaves what worked |
 | `check_newest_revision.py` | A program opens without its revision, before and after somebody saves a newer one |
 | `check_shared_reader.py`, `check_stdio_reader.py` | The Ghidra tools, on the always-running server and started by one agent |
+| `text_readers.py`, `text_readers.cjs` | No check of their own: readers by other people, such as Clang and TypeScript, that say which texts stand in the source code of a project |
 | `qualify_file_jobs.py` | The file jobs, in `spt-search` |
 | `qualify_frontend_tools.py` | The tools of the frontend images, their package lists and `spt browser-tests` work for many kinds of projects, without a network |
 | `qualify_frontend.py` | A React app is built and opened in a browser, without a network |
