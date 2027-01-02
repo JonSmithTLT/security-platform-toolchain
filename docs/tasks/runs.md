@@ -215,7 +215,7 @@ Nobody is asked: where a person would choose, such as between two programs, `err
 | 2 | It did not start, or could not go on. `error` says why |
 | 10, 20, 30 | Of a scan: [something found, not scanned, not all scanned](../images/scanners.md#read-the-result) |
 | 130 | It was stopped |
-| 125 | SPT did not start [your own command](#run-your-own-command). Any other code is that of the command |
+| 125 | SPT did not start [your own command](#run-your-own-command), or that ended so itself. `--json` tells the two apart. Any other code is that of the command |
 
 Claude Code and Codex ask you before each of these commands. [One line in their settings](agents-allowed.md) ends that.
 

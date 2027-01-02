@@ -1534,8 +1534,12 @@ def typed(line):
 
 def has(of, program, how="command -v"):
     """Whether an image has this program. `type -P` finds files alone, and no words of the shell such as `test`."""
-    return subprocess.run(["docker", "run", "--rm", "--pull=never", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint", "bash", of["id"],
-                           "-c", f'{how} -- "$1"', "bash", program], capture_output=True).returncode == 0
+    line = ["docker", "run", "--rm", "--pull=never", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint", "bash", of["id"],
+            "-c", f'{how} -- "$1"', "bash", program]
+    done = subprocess.run(line, capture_output=True, text=True)
+    if done.returncode == 125:
+        raise not_started(line, done.stderr)
+    return done.returncode == 0
 
 
 def image_with(job, word, text, app):
@@ -1547,9 +1551,12 @@ def image_with(job, word, text, app):
     if len(kinds) == 1 or not word or "/" in word or re.fullmatch(IMAGES[kinds[0]][2], word):
         return found(kinds[0])
     for kind in kinds:
-        with contextlib.suppress(Problem):   # It is not here, or an agent may not use it.
+        try:
             if has((one := found(kind, bring=False))[1], word):
                 return one
+        except Problem as problem:   # It is not here, or an agent may not use it. If no container can start, nobody knows what the images have.
+            if problem.code in ("NO_DOCKER", "DOCKER_FAILED", "PROJECT_CLOSED", "RESULTS_CLOSED"):
+                raise
     return one if not job.meant and has((one := found(kinds[0]))[1], word) else None
 
 

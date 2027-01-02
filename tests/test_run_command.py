@@ -94,6 +94,18 @@ def test_who_types_the_line_again_outside_of_the_sandbox_gets_the_same(app, monk
     assert (error["code"], error["message"]) == ("NO_DOCKER", line)
 
 
+@pytest.mark.parametrize("word", ["timeout", "eslint", "sh", "tsc"])
+@pytest.mark.parametrize(("docker", "reason"), [
+    ("echo permission denied >&2; exit 1", "may not use Docker"), ("[ $1 = run ] || exec {real} \"$@\"; echo 'docker: Error response from daemon: no space left on device' >&2; exit 125", "could not start the container: no space")])
+def test_what_nobody_could_look_up_is_no_missing_program(app, word, docker, reason):
+    """`timeout` reads like `ticket`, and `eslint` like `list`."""
+    real, before = app.folder / "bin/docker", app.folder / "bin/docker-before"
+    real.rename(before)
+    real.write_text(f"#!/bin/sh\n{docker.format(real=before)}\n")
+    real.chmod(0o755)
+    assert run.main([word, "x"]) == 125 and reason in (said := app.capsys.readouterr().err) and "There is no" not in said
+
+
 @pytest.mark.parametrize(("command", "source", "arrives"), [
     ("node", "file", True), ("bash", "pipe", True), ("./check.sh", "pipe", True), ("npm", "pipe", True), ("bash", "pipe of a loop", False), ("bash", "read already", False)])
 def test_a_text_from_a_pipe_or_a_file_reaches_the_program(app, monkeypatch, command, source, arrives):
