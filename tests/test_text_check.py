@@ -281,6 +281,17 @@ say("Use C++, not C++11, to utilize the GRÖSSE or Größe");
     assert {**other, "items": []} == {**data, "items": []}
 
 
+def test_a_long_list_and_a_long_text_take_no_time_and_every_script_matches_itself(check):
+    """The run has 20 seconds. With a search for each word it took minutes."""
+    words = {**{f"word{number}": "x" for number in range(3000)}, "İstanbul": "", "ταΐζω": "", "ss+": ""}
+    lines = [f"see word{number} here" for number in range(7500)]
+    check.write(a_c=f"say({json.dumps(chr(10).join(lines))});\n" + "".join(f'say("{text}");' for text in ("İstanbul", "ΤΑΐΖΩ ταΐζω", "İstanbullu", "ß+")))
+    check.file("spt.toml", toml(words))
+    _, data, _ = check.run()
+    assert [(mark["found"], mark["txt_line"], mark["column"]) for mark in data["items"][0]["words"]] == [(f"word{number}", number + 1, 5) for number in range(3000)]
+    assert [[mark["found"] for mark in item["words"]] for item in data["items"][1:]] == [["İstanbul"], ["ΤΑΐΖΩ", "ταΐζω"], [], ["ß+"]]
+
+
 # ---- How it ends
 
 def test_only_this_user_can_read_the_texts(check):
