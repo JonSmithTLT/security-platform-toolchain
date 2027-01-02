@@ -89,9 +89,9 @@ def plant(folder, names):
         file.write_text(f"{folder.name}: {name}\n", encoding="utf-8")
 
 
-def start(folder, *words, **env):
+def start(folder, *words, isolated=True, **env):
     """Run the program as an image does, and return what it printed, which has to be UTF-8."""
-    done = subprocess.run([sys.executable, "-I", "-B", PROGRAM, "--artifacts-dir", folder, "--job-id", "job-01", *words],
+    done = subprocess.run([sys.executable, *(["-I"] if isolated else []), "-B", PROGRAM, "--artifacts-dir", folder, "--job-id", "job-01", *words],
                           env={**os.environ, **env}, capture_output=True, timeout=60)
     printed = (done.stdout + done.stderr).decode("utf-8")
     assert done.returncode == 0, printed
@@ -185,10 +185,12 @@ def test_a_name_that_is_not_utf8_does_not_break_the_list(out, named):
     assert set(read(out / "manifest.json")) == {"job-report.json", *GOOD_NAMES}
 
 
+# The images start it with and without -I. Only without it does Python heed the last two, and then read every name as ASCII.
+@pytest.mark.parametrize("isolated", [True, False])
 @pytest.mark.parametrize("env", [{}, {"LC_ALL": "C", "LANG": "C"}, {"LC_ALL": "POSIX", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}],
                          ids=["as-here", "c", "posix"])
-def test_each_name_that_is_not_utf8_is_named(out, named, env):
-    printed = start(out, **env)
+def test_each_name_that_is_not_utf8_is_named(out, named, env, isolated):
+    printed = start(out, isolated=isolated, **env)
     assert [part for part in ("broken-", "-file.txt", "-folder", "cut-") if part not in printed] == []
     assert set(read(out / "manifest.json")) == {"job-report.json", *GOOD_NAMES}
 
