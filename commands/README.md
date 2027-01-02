@@ -17,6 +17,7 @@ first lines.
 | `spt_settings.py` | `native-rocky8`, `qa-native`, `qa-protocol`, `ghidra-reader` | Reads times such as `3d`, and the [`spt.toml`](../docs/tasks/settings.md) of a project |
 | `project_lists.py` | none | Reads `[folders]` and `[text]` of `spt.toml`. Used by `spt settings` |
 | `text_form.py` | none yet | What a reader of one language hands to the [text check](../images/scanners/text/README.md) |
+| `text_c.py` | none | The reader for C and C++: every string and comment of a file, with no build and no package |
 | `text_c_words.py` | none | What the characters of a string or a comment in C and C++ mean |
 | `qa_tools.py` | `qa-native`, `qa-protocol` | What both kinds of fuzzing share |
 | `live_screen.py` | `qa-native`, `qa-protocol` | The dashboard of a campaign in a terminal |
