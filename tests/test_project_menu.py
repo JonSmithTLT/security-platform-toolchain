@@ -33,7 +33,7 @@ def project(tmp_path, monkeypatch):
 
 
 def made(project, kind, options=None, ended="finished", **facts):
-    one = records.begin(kind, project, options={"compiler": "gcc", **(options or {})}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": [], "ignored": None, "ignored_total": 0}, **facts)
+    one = records.begin(kind, project, options={"compiler": "gcc", **(options or {})}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": [], "ignored": None, "ignored_total": 0, "ignored_rest": None}, **facts)
     one.end(ended, 0)
     return one
 
@@ -257,7 +257,7 @@ def test_a_live_page_has_a_line_of_its_own(project, monkeypatch):
     line = next(row for row in project_menu.items(ALL) if row[0] == project_menu.LIVE)
     line[2]()
     assert started == [(project, "web", ["web", "--live"])]
-    one = records.begin("web", project, options={"live": True}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": [], "ignored": None, "ignored_total": 0})
+    one = records.begin("web", project, options={"live": True}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": [], "ignored": None, "ignored_total": 0, "ignored_rest": None})
     keys, ends = Keys(monkeypatch, "eb"), []
     monkeypatch.setattr(project_menu, "alone", lambda words: ends.append(words[4:]) or one.end("finished", 0))
     next(row for row in project_menu.items(ALL) if row[0] == project_menu.LIVE)[2]()

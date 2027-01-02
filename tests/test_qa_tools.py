@@ -1554,10 +1554,10 @@ def test_each_job_goes_on_where_the_last_one_ended_among_the_first_inputs(seeded
     assert first.ended == ("error", "timeout", False) and first.left == {"default": ["b", "c", "d", "e"]}
     assert first.said == ["AFL++ did not fuzz, because its time was over before it had tried every input that it begins with. It got through 1 of 5. "
                           "The next job goes on from there. Start it again, or give it more time."]
-    second = seeded("second", {}, state=state, resume=True, heartbeat_file=tmp_path / "beats.jsonl", heartbeat_interval=0.5)
+    second = seeded("second", {}, state=state, resume=True, timeout_seconds=4, heartbeat_file=tmp_path / "beats.jsonl", heartbeat_interval=0.5)
     assert second.ended == ("success", "completed", True) and second.left == {"default": ["d", "e"]} and second.said == [LEFT.format(2, 5)]
     times = [beat["elapsed_seconds"] for beat in jobs.beats(tmp_path / "beats.jsonl")]
-    assert times == sorted(times) and 1 < times[-2] < 2.5 and second.campaign["engine_seconds"] < 3   # One clock for both halves of the time.
+    assert times == sorted(times) and 2 < times[-2] < 5 and second.campaign["engine_seconds"] < 5.5   # One clock for both halves of the time.
     third = seeded("third", {}, state=state, resume=True)
     assert third.ended == ("success", "completed", True) and third.left == {} and not third.said
     assert seeded("fourth", {}, state=state, resume=True).ended == ("success", "completed", True) and not list(tmp_path.glob("fourth/raw/*first*"))
