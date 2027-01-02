@@ -306,7 +306,7 @@ def test_only_this_user_can_read_the_texts(check):
 
 
 @pytest.mark.parametrize("kind, said", [("none", "there is no folder"), ("empty", "target folder is empty"), ("option", "unknown word"), ("reader", "No module named"),
-                                        ("no-temp", "mount a tmpfs"), ("list", "needs a word and a text"), ("link", "spt.toml is a link")])
+                                        ("no-temp", "mount a tmpfs"), ("list", "needs a word and a text"), ("long", "A word can have 200 at most"), ("link", "spt.toml is a link")])
 def test_what_it_cannot_do_is_an_error(check, kind, said):
     own_names(check, "a.c")
     check.run()  # Its texts must not stand in for the next run
@@ -317,6 +317,8 @@ def test_what_it_cannot_do_is_an_error(check, kind, said):
         (check.tmp_path / "runtime/text_c.py").write_text("import no_such_parser\n")
     if kind in ("list", "link"):
         check.file("list.toml" if kind == "link" else "spt.toml", "[text]\nwords = { a = 1 }\n")
+    if kind == "long":
+        check.file("spt.toml", toml({"a" * 200: "", "b" * 201: ""}))
     if kind == "link":
         (check.project / "spt.toml").symlink_to("list.toml")
     if kind == "option":

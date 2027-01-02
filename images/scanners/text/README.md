@@ -70,6 +70,7 @@ column in `text.txt`:
 "words": [{"found": "Blacklist", "use": "blocklist", "txt_line": 26, "column": 21}]
 ```
 
+- An entry can have 200 characters.
 - Only whole words count. `blacklist` is not in `blacklists` or `blacklist_2`, but it is in `blacklist-entry`.
 - Upper and lower case are the same. Between two words of one entry can be any white space, also a line break.
 - If one entry is inside another, such as `Portal` and `Parcel Portal`, the longer one is marked.
