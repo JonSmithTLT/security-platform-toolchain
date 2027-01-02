@@ -96,6 +96,7 @@ def test_a_project_without_a_text_is_no_error(check):
 def test_each_file_is_read_as_its_bytes_say(check):
     check.file("bom.c", b'\xef\xbb\xbfsay("bom");')
     check.file("crlf.c", b'\r\nsay("line");\r\nsay("next");\r\n')
+    check.file("mac.c", b'// one\rsay("two");\r')
     check.file("old.c", b'say("Stra\xdfe \x80 \xe2\x82 \xc3\xa9");')
     check.file("half.c", 'say("half \\ud800");')
     check.file("broken.c", 'say("text"); BROKEN')
@@ -104,8 +105,8 @@ def test_each_file_is_read_as_its_bytes_say(check):
     check.file("fails.c", "RAISE")
     job, data, _ = check.run(30)
     assert {(item["file"], item["line"]): item["text"] for item in data["items"]} == {
-        ("bom.c", 1): "bom", ("crlf.c", 2): "line", ("crlf.c", 3): "next", ("old.c", 1): "Straße € â‚ é", ("half.c", 1): "half \\ud800", ("broken.c", 1): "text"}
-    assert data["files"] == {"read": 5, "parse_errors": 1, "not_utf8": 1, "unknown": {}, "git_ignored": None}
+        ("bom.c", 1): "bom", ("crlf.c", 2): "line", ("crlf.c", 3): "next", ("mac.c", 2): "two", ("old.c", 1): "Straße € â‚ é", ("half.c", 1): "half \\ud800", ("broken.c", 1): "text"}
+    assert data["files"] == {"read": 6, "parse_errors": 1, "not_utf8": 1, "unknown": {}, "git_ignored": None}
     assert jobs.lacks(job) == [("FILE_NOT_READ", 4)] and job["gaps"][0]["at"] == ["fails.c", "program.c", "wide-le.c", "wide.c"]
     assert "RecursionError" in (check.out / "results/text/not-scanned.jsonl").read_text()
 

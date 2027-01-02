@@ -60,7 +60,8 @@ def source(data):
         data.decode("utf-8")
     except UnicodeDecodeError:
         good, data = False, data.decode("utf-8", "windows-1252").encode("utf-8")
-    return data.replace(b"\r\n", b"\n"), good
+    data = data.replace(b"\r\n", b"\n")
+    return data if b"\n" in data else data.replace(b"\r", b"\n"), good  # Only \r, as on old Macs
 
 
 def reader(name):
