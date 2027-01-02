@@ -10,6 +10,7 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+import stat
 import sys
 
 
@@ -63,21 +64,46 @@ def tool_for(relative: str) -> str | None:
     return None
 
 
-def stop(error: OSError) -> None:
-    raise error
+def shown(path: Path, artifacts_dir: Path) -> str:
+    # From the bytes, because Python reads each letter outside ASCII as broken under some settings of the language.
+    return os.fsencode(path.relative_to(artifacts_dir)).decode("utf-8", "backslashreplace")
 
 
-def places(artifacts_dir: Path, leave_out: list[str]) -> list[Path]:
-    """Each link and each file. A folder that cannot be read stops the program, or the manifest would miss its files without a word."""
-    found = []
-    for folder, folders, files in os.walk(artifacts_dir, onerror=stop) if artifacts_dir.exists() else ():
+def places(artifacts_dir: Path, leave_out: list[str]) -> tuple[list[Path], list[Path]]:
+    """Each link and each file, and what cannot be looked at."""
+    found: list[Path] = []
+    closed: list[Path] = []
+
+    def cannot_open(error: OSError) -> None:
+        if Path(error.filename) == artifacts_dir:
+            raise error
+        closed.append(Path(error.filename))
+
+    for folder, folders, files in os.walk(artifacts_dir, onerror=cannot_open) if artifacts_dir.exists() else ():
         here = Path(folder)
         if here == artifacts_dir:
             # What earlier jobs left in this folder has manifests of its own.
             folders[:], files = ([name for name in names if name not in ("earlier", *leave_out)] for names in (folders, files))
-        found += [path for name in folders if (path := here / name).is_symlink()]
-        found += [path for name in files if (path := here / name).is_symlink() or path.is_file()]
-    return sorted(found)
+        found += [here / name for name in folders if os.path.islink(here / name)]
+        for path in (here / name for name in files):
+            try:
+                mode = path.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            except OSError:
+                closed.append(path)
+                continue
+            if stat.S_ISLNK(mode) or stat.S_ISREG(mode):
+                found.append(path)
+    return sorted(found), sorted(closed)
+
+
+def readable(path: Path) -> bool:
+    try:
+        path.open("rb").close()
+    except OSError:
+        return False
+    return True
 
 
 def own_part(relative: str, artifacts_dir: Path) -> str:
@@ -92,10 +118,11 @@ def own_part(relative: str, artifacts_dir: Path) -> str:
 
 
 # Why something is not in the manifest: for one place on stderr, and for all of them in a gap.
-LINK, NAME = "LINKS_LEFT_OUT", "NAMES_NOT_UTF8"
+LINK, NAME, CLOSED = "LINKS_LEFT_OUT", "NAMES_NOT_UTF8", "NOT_READABLE"
 WHY = {
     LINK: ("it is a link", "The manifest does not list these links, because what they lead to can be outside the folder."),
     NAME: ("its name is not valid UTF-8", "The manifest does not list these files, because their names are not valid UTF-8."),
+    CLOSED: ("it cannot be read", "The manifest does not list these files, or what is in these folders, because they cannot be read."),
 }
 MAX_PLACES = 20  # As in commands/answer.py, which is not beside this program in every image.
 
@@ -108,8 +135,10 @@ def leads_elsewhere(output: Path, artifacts_dir: Path) -> bool:
     """Whether somebody named a device, a pipe or a link, such as /dev/stdout, and wants the manifest where that leads.
 
     A link among the artifacts can be from anyone, so it is replaced."""
-    outside = artifacts_dir.resolve() not in (output.parent.resolve(), *output.parent.resolve().parents)
-    return outside and (output.is_symlink() or output.exists() and not output.is_file())
+    top = artifacts_dir.resolve()
+    # Also each folder on the way: one of them can be a link among the artifacts that leads out of them.
+    inside = any(top in (place, *place.parents) for place in (folder.resolve() for folder in output.absolute().parents))
+    return not inside and (output.is_symlink() or output.exists() and not output.is_file())
 
 
 def write_whole(output: Path, partial: Path, text: str) -> None:
@@ -139,29 +168,43 @@ def main() -> int:
     # A name that stays the same, so that what a killed start left is known here and in job_folder.py.
     partial = output.with_name(output.name + ".partial")
     entries = []
-    left_out: dict[str, list[str]] = {LINK: [], NAME: []}
+    found, closed = places(artifacts_dir, args.leave_out)
+    left_out: dict[str, list[str]] = {LINK: [], NAME: [], CLOSED: []}
 
-    for path in places(artifacts_dir, args.leave_out):
+    def leave(path: Path, why: str) -> None:
+        left_out[why].append(shown(path, artifacts_dir))
+        if not args.gaps:
+            print(f"[WARN] Not in the manifest, because {WHY[why][0]}: {json.dumps(left_out[why][-1])}", file=sys.stderr)
+
+    # What a long job found must not get lost over a file that nobody can read, so none of these ends the program.
+    for path in closed:
+        leave(path, CLOSED)
+    for path in found:
         if path in (output, partial):
             continue
-        # The bytes of the name, because Python reads each letter outside ASCII as broken under some settings of the language.
-        name = os.fsencode(path.relative_to(artifacts_dir))
-        relative = name.decode("utf-8", "backslashreplace")
+        relative = shown(path, artifacts_dir)
         # What is behind a link can be outside this folder, and is not in it when somebody copies the folder.
-        why = LINK if path.is_symlink() else NAME if relative.encode() != name else None
-        if why:
-            left_out[why].append(relative)
-            if not args.gaps:
-                print(f"[WARN] Not in the manifest, because {WHY[why][0]}: {json.dumps(relative)}", file=sys.stderr)
+        if path.is_symlink():
+            leave(path, LINK)
+            continue
+        if relative.encode() != os.fsencode(path.relative_to(artifacts_dir)):
+            leave(path, NAME)
             continue
         if args.gaps:
+            if not readable(path):
+                leave(path, CLOSED)
+            continue
+        try:
+            digest, size = sha256(path), path.stat().st_size
+        except OSError:
+            leave(path, CLOSED)
             continue
         own = own_part(relative, artifacts_dir)
         mime_type = TYPES.guess_type(path.name)[0] or "application/octet-stream"
         entry = {
             "path": relative,
-            "sha256": sha256(path),
-            "size_bytes": path.stat().st_size,
+            "sha256": digest,
+            "size_bytes": size,
             "mime_type": mime_type,
             "role": role_for(own),
         }

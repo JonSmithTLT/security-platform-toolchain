@@ -57,7 +57,7 @@ archived, with SHA-256 checksums and MIME types.
 
 It is written last, as `manifest.json.partial`, and then gets its name. So a job that is stopped leaves no half manifest.
 
-Links, and files whose names are not valid UTF-8, are not in it. The program that writes it names each of them on stderr.
+Links, files whose names are not valid UTF-8, and what cannot be read are not in it. The program that writes it names each of them on stderr.
 `emit-artifact-manifest --gaps` writes nothing and prints them as `gaps` for a `job-report.json`, which comes before the manifest.
 
 Some folders hold a whole job each, such as `secrets/` with a `job-report.json`, or with `results/` and `logs/`. There, `role`

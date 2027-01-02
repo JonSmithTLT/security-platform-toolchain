@@ -227,7 +227,8 @@ class Job:
                 sys.executable, "-I", "-B", BASE / "common/emit-artifact-manifest.py",
                 "--artifacts-dir", self.artifacts, "--output", staged, f"--job-id={self.job_id}",
             ], stdin=subprocess.DEVNULL, capture_output=True)
-            require(proc.returncode == 0, "Manifest incomplete. Check access and retry in a new directory.",
+            # On stderr it names what it left out, such as a file that cannot be read.
+            require(proc.returncode == 0 and not proc.stderr, "Manifest incomplete. Check access and retry in a new directory.",
                     "INCOMPLETE_JOB")
             self.validate("artifact-manifest", load(staged))
             staged.replace(manifest)

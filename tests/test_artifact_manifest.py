@@ -155,23 +155,44 @@ def test_letters_outside_ascii_are_read_right_when_python_expects_only_ascii(tmp
     assert done.stderr == b'[WARN] Not in the manifest, because its name is not valid UTF-8: "broken-\\\\xff"\n'
 
 
-def test_a_folder_that_cannot_be_read_stops_the_list(tmp_path):
-    put(tmp_path, "results/a/raw/closed/data", "earlier/1/data")
-    closed = tmp_path / "results/a/raw/closed"
-    closed.chmod(0)
-    (tmp_path / "earlier").chmod(0)
+@pytest.fixture
+def closed(tmp_path):
+    """Two folders and a file that nobody can open. The names in one of the folders can be seen, but no more."""
+    put(tmp_path, "data", "results/a/raw/closed/data", "results/a/raw/half/data", "results/a/raw/file", "earlier/1/data")
+    modes = {"results/a/raw/closed": 0, "results/a/raw/half": 0o400, "results/a/raw/file": 0, "earlier": 0}
+    for name, mode in modes.items():
+        (tmp_path / name).chmod(mode)
     try:
-        if os.access(closed, os.R_OK):
-            pytest.skip("root can read every folder")
-        for words in ([], ["--gaps"]):
-            done = subprocess.run([sys.executable, SCRIPT, "--artifacts-dir", tmp_path, *words], capture_output=True, text=True, timeout=20)
-            assert done.returncode == 1 and "raw/closed" in done.stderr and not done.stdout
-        assert not (tmp_path / "manifest.json").exists()
-        closed.chmod(0o700)
-        assert {row["path"] for row in listed(tmp_path)[0]} == {"results/a/raw/closed/data"}
+        if os.access(tmp_path / "earlier", os.R_OK):
+            pytest.skip("root can read everything")
+        yield
     finally:
-        closed.chmod(0o700)
-        (tmp_path / "earlier").chmod(0o700)
+        for name in modes:
+            (tmp_path / name).chmod(0o700)
+
+
+def test_what_cannot_be_read_is_named_and_the_rest_is_listed(tmp_path, closed):
+    names = ["results/a/raw/closed", "results/a/raw/file", "results/a/raw/half/data"]
+    done = subprocess.run([sys.executable, SCRIPT, "--artifacts-dir", tmp_path, "--gaps"], check=True, capture_output=True, timeout=20)
+    gap, = json.loads(done.stdout)
+    assert (gap["code"], gap["count"], sorted(gap["at"]), done.stderr) == ("NOT_READABLE", 3, names, b"")
+    rows, done = listed(tmp_path)
+    assert [row["path"] for row in rows] == ["data"]
+    assert sorted(done.stderr.splitlines()) == [f'[WARN] Not in the manifest, because it cannot be read: "{name}"' for name in names]
+
+
+@pytest.mark.parametrize("words", ["way/m.json", "way/../m.json", "way/down/m.json"])
+def test_a_list_is_not_written_through_a_link_behind_a_link_among_the_artifacts(tmp_path, words):
+    put(tmp_path, "out/data", "elsewhere/inner/down/other", "other")
+    (tmp_path / "out/way").symlink_to(tmp_path / "elsewhere/inner")
+    for place in ("out", "elsewhere", "elsewhere/inner", "elsewhere/inner/down"):
+        (tmp_path / place / "m.json").symlink_to(tmp_path / "other")
+    # Also when the folder itself is reached by another name.
+    (tmp_path / "door").symlink_to("out")
+    for start in ("out", "door"):
+        subprocess.run([sys.executable, SCRIPT, "--artifacts-dir", tmp_path / "out", "--output", f"{tmp_path}/{start}/{words}"],
+                       check=True, capture_output=True, timeout=20)
+        assert (tmp_path / "other").read_text() == "sample\n"
 
 
 @pytest.mark.parametrize("to", ["pipe", "file"])

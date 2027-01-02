@@ -532,3 +532,17 @@ def test_lines_that_a_job_asked_for_under_the_same_name_are_kept(tmp_path):
     for state in ("starting", "running", "completed"):
         beats.emit(state=state, elapsed_seconds=1.0)
     assert [beat["state"] for beat in jobs.beats(path)] == ["starting", "running", "completed"]
+
+
+def test_a_folder_that_nobody_can_read_does_not_cost_a_replay_its_report(tmp_path, job):  # noqa: F811
+    closed = tmp_path / "replay-1/results/closed"
+    _exe(tmp_path / "closes", f"#!/bin/sh\nmkdir -p '{closed}'\nchmod 0 '{closed}'\n")
+    (tmp_path / "cases").mkdir()
+    (tmp_path / "cases/one").write_bytes(b"x")
+    try:
+        code, out, _result = job("replay-1", "replay", "--target", "closes", "--cases", "cases")
+    finally:
+        closed.chmod(0o700)
+    told = jobs.told(out / "job-report.json")
+    assert (code, told["error"], told["data"]["job"]["exit_code"]) == (0, None, 0)
+    assert "job-report.json" in {row["path"] for row in json.loads((out / "manifest.json").read_bytes())["artifacts"]}
