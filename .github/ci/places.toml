@@ -768,7 +768,7 @@ files = [
     "scripts/wheel_profile.py: requirements.txt",
     "scripts/run_guard.py: .mcp.json",
     "scripts/run_jobs.py: .mcp.json, CMakeCache.txt, CMakeLists.txt",
-    "scripts/run_record.py: CMakeCache.txt",
+    "scripts/run_record.py: CMakeCache.txt, compile_commands.json",
 ]
 
 [other-programs]

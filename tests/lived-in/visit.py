@@ -437,7 +437,7 @@ def runs(machine):
     scanned(machine, answer["data"]["result"]["text"], answer)
     # In a terminal it asks whether the folders of root should be the person's. The other checks need them as they are.
     code, said = machine.person(f"cd {CODE} && echo n | script -qec '{machine.spt()} run scan' /dev/null")
-    if code != 10 or "Give them to you?" not in said:
+    if code != 10 or "Give them to you" not in said:
         raise Failed(f"In a terminal it ends with {code}: {end(said)}")
     scanned(machine, " ".join(said.split()))
     folders = [Path(one["data"]["record"]["results"]).parent for one in (found, answer)]
@@ -474,9 +474,11 @@ def runs_agent(machine):
     code, said = machine.person(f"echo y | script -qec '{machine.spt()} allow-agents --folder {WORK}/code' /dev/null")
     if code:
         raise Failed(f"spt allow-agents ends with {code}: {end(said)}")
+    # After the checks with the company's wrapper, the setup knows that one as Claude Code.
+    client = f"{WRAPPERS}/harbour-claude" if "/.harbour/claude/" in said else "claude"
     try:
         # Claude Code shows its model both outputs as one text, and cuts the middle of a long one.
-        scanned(machine, machine.ask("claude", [{"tool": "Bash", "input": {"command": "spt run scan --json", "description": "Scan the project"}}])[1][0])
+        scanned(machine, machine.ask(client, [{"tool": "Bash", "input": {"command": "spt run scan --json", "description": "Scan the project"}}])[1][0])
     finally:
         machine.must(f"echo y | script -qec '{machine.spt()} allow-agents --off' /dev/null")
     return "It gets the same answer as the person"

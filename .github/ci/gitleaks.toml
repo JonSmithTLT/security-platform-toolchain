@@ -1,6 +1,6 @@
 # The first path is where the test was until December 2026: old commits are scanned too.
 # Only exact values: the intentionally invalid three-line control in the scanner smoke test, one version label, one made-up argument, the keys of a menu,
-# and the made-up passwords that the tests of `spt run` look for in its records.
+# the made-up passwords that the tests of `spt run` look for in its records, and the first line of a key without a key after it.
 [extend]
 useDefault = true
 
@@ -57,3 +57,11 @@ condition = "AND"
 paths = ['''^tests/test_run_record\.py$''']
 regexTarget = "secret"
 regexes = ['''^me:\{P\}$''']
+
+[[allowlists]]
+targetRules = ["private-key"]
+description = "The first line of a key as the whole text of a file. No key follows, only the code of the test"
+condition = "AND"
+paths = ['''^tests/test_run_record\.py$''']
+regexTarget = "secret"
+regexes = ['''^-{5}BEGIN PRIVATE KEY-{5}"\)\r?\n''']

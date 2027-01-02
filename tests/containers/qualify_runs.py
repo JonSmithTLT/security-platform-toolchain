@@ -6,6 +6,7 @@
 Each part needs its images under the names that SPT gives them, and `repairs` needs internet. All projects here are made up, with planted bugs.
 """
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -324,20 +325,35 @@ def after_an_edit(place):
     need((name, found, slow) == ("fuzz 3", [], 0) and old["used_count"] == old["input_count"] > 6, f"after the repair: {name} {found} {slow} {old}")
 
 
+@contextlib.contextmanager
+def left_by_root(app, image):
+    """Root left a folder in a project that nobody else may look into, beside a program that runs as root."""
+    as_root = ["docker", "run", "--rm", "--network", "none", "--user", "0:0", "-v", f"{app}:/app", "--entrypoint", "sh", f"registry.internal/security-platform/spt-{image}:latest", "-c"]
+    subprocess.run([*as_root, "install -d -m 700 /app/left && touch /app/left/inside && install -m 4755 /usr/bin/true /app/helper"], check=True)
+    try:
+        yield
+    finally:
+        subprocess.run([*as_root, "rm -rf /app/left /app/helper"], check=True)
+
+
 def own_library(place):
-    """CMake names the folder of a project's own library in the program, and root left a folder that nobody else may look into, beside a program that runs as root."""
+    """CMake names the folder of a project's own library in the program, and a folder of root is not in the copy."""
     main = READER.partition("static int tag")[0] + "int level(const unsigned char *, unsigned long);\n" + READER[READER.index("int main("):].replace("tag(data, size) + ", "")
     app = place.project("own-library", **{"lib/level.c": LEVEL, "reader.c": main, "seeds/one": b"L\1", "CMakeLists.txt": CMAKE.replace(
         "add_executable(reader reader.c)", "add_library(level SHARED lib/level.c)\nadd_executable(reader reader.c)\ntarget_link_libraries(reader level)")})
-    as_root = ["docker", "run", "--rm", "--network", "none", "--user", "0:0", "-v", f"{app}:/app", "--entrypoint", "sh", "registry.internal/security-platform/spt-native-rocky8:latest", "-c"]
-    subprocess.run([*as_root, "install -d -m 700 /app/left && touch /app/left/inside && install -m 4755 /usr/bin/true /app/helper"], check=True)
-    try:
+    with left_by_root(app, "native-rocky8"):
         found = place.spt(app, "fuzz", "--time", "10s")
         need(bugs(found) == [("level.c", 4)], f"the bug in the library: {found['data']['result']}")
         need((Path(found["data"]["folder"]) / "package/lib/liblevel.so").is_file(), "the library is not in the package")
         need([(gap["code"], gap["count"]) for gap in found["gaps"]] == [("FILES_OF_ROOT", 1), ("NOT_COPIED", 1)], f"the folder of root: {found['gaps']}")
         shown = place.spt(app, "show", "fuzz", "1")
         need(shown["gaps"] == found["gaps"] and shown["data"]["result"]["text"].endswith("Files that you can't read were not in the build"), f"the campaign says that only once: {shown}")
+
+
+def of_root(place):
+    """A scan names what root closed. In a terminal one yes gives it to the person, and nothing else of root."""
+    app = place.project("of-root", **{"notes.txt": "x"})
+    with left_by_root(app, "scanners"):
         scanned = place.spt(app, "scan", code=20)
         need(scanned["data"]["result"]["text"].endswith("Not all could be read") and ["left"] in [gap.get("at") for gap in scanned["gaps"] if gap["code"] == "NOT_READABLE"], f"the scan: {scanned}")
         os.environ.update(place.env)
@@ -355,8 +371,6 @@ def own_library(place):
         need((app / "helper").owner() == "root" and (app / "helper").stat().st_mode & 0o4000, "the yes for a folder took the rights of a program beside it")
         text = place.spt(app, "show", "scan", "2")["data"]["result"]["text"]
         need("Not all could be read" not in text, f"the scan after the yes: {text}")
-    finally:
-        subprocess.run([*as_root, "rm -rf /app/left /app/helper"], check=True)
 
 
 def ticket(place, app):
@@ -404,6 +418,7 @@ def scan(place):
     need((Path(first["data"]["record"]["results"]) / "secrets/job-report.json").is_file(), "the first result is gone")
     _, then, after = place.killed(app, "Scanning", "scan")
     need(after == "killed", f"a killed scan is {then}, then {after}")
+    of_root(place)
 
 
 def export(place):
