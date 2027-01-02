@@ -45,7 +45,7 @@ elif words[0] == "stop":
     os.unlink(place + "/boxes")
 elif words[-1] == "--version":
     print("cc 1.0")
-elif words[-2] == "bash" and words[-3].startswith("command -v"):   # Whether an image has this program.
+elif words[-2] == "bash" and words[-3].startswith(("command -v", "type -P")):   # Whether an image has this program.
     sys.exit(words[-1] in acts.get("lacks", {{}}).get("web" if "f" * 64 in "".join(words) else "build", "").split())
 elif words[0] == "run":
     if "-d" in words:

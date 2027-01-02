@@ -423,12 +423,12 @@ def pick(question, choices):
             return choices[int(typed) - 1]
 
 
-def line(about):
+def line(about, stream=None):
     role = "warn" if about["problem"] and about["state"] == "finished" else ROLES[about["state"]]
     started = ((about["record"] or {}).get("started") or "")[:16].replace("T", " ")
     said = (((about["record"] or {}).get("ended") or {}).get("message"), (about["result"] or {}).get("text"))
     text = about["problem"] or ". ".join(part for part in said if part)
-    return f"  {ui.paint(ui.sign("point" if role == "accent" else role), role)} {about['name']:<12} {about['state']:<9} {started:<17} {ui.cut(text, 300)}"
+    return f"  {ui.paint(ui.sign("point" if role == "accent" else role, stream), role, stream=stream)} {about['name']:<12} {about['state']:<9} {started:<17} {ui.cut(text, 300, stream)}"
 
 
 def page(about, gaps=()):
@@ -443,7 +443,8 @@ def page(about, gaps=()):
     rows = [("Project", data["project"]), ("Commit", source["commit"] and source["commit"][:12] + (f" with {source['edits_total']} edited files: {', '.join(row['path'] for row in edits[:5])}{' ...' if len(edits) > 5 else ''}" if edits else "") or source["unknown"]),
             ("Options", shown), ("Compiler", data["compiler"]), *((f"Image to {row['for']}", f"{row['name']} {row['id'][7:19]}") for row in data["images"]),
             *(("Input", f"{row['path']}, {row['files']} files") for row in data["inputs"]), *((f"Data on {row['for']}", f"of {row['version']}") for row in data["data"]),
-            *(("Made", f"{row['path']}  {row['sha256'][:12]}") for row in data["made"][:10]), ("SPT", data["spt"]["version"]), ("Results", data["results"]), ("Record", f"{about['folder']}/{records.FILE}")]
+            *(("Made", f"{row['path']}  {row['sha256'][:12]}") for row in data["made"][:10]), ("SPT", data["spt"]["version"]),
+            *((("Log", path) for path in sorted(Path(about["folder"]).glob("logs/*.log"))) if data["kind"] == "command" else [("Results", data["results"])]), ("Record", f"{about['folder']}/{records.FILE}")]
     for name, value in rows:
         if value:
             print(f"    {name:<17} {value}")
@@ -473,13 +474,13 @@ def job(kind, argv, project=None, again=None, meant=None):
             options["command_from"] = options.get("command_from") or again.name   # Nobody gave it now.
     if kind == "replay" and not again:
         options["of"] = " ".join(options["of"]) or None
-    if kind == "command" and not again:
-        options["folder"] = args.project or str(Path.cwd().resolve())
-        if " " in command and (Path(options["folder"]) / command).is_file():
-            options["command"] = shlex.quote(command if "/" in command else f"./{command}")   # A script whose name has spaces, and no line for the shell.
 
     def work():
         try:
+            if kind == "command" and not again:
+                options["folder"] = args.project or str(Path.cwd().resolve())
+                if " " in command and os.path.isfile(os.path.join(options["folder"], command)):   # Path.is_file() fails for a long line.
+                    options["command"] = shlex.quote(command if "/" in command else f"./{command}")   # A script whose name has spaces, and no line for the shell.
             done, code = jobs.start(kind, project or project_of(args, kind), options, say=say, pick=(lambda *_: None) if args.json else pick, quiet=args.json, again=again,
                                     same_images=not getattr(args, "new_image", False), meant=meant)
         except (Problem, OSError) as problem:
@@ -495,7 +496,7 @@ def job(kind, argv, project=None, again=None, meant=None):
             else:
                 print(json.dumps(answer.found(RUN, about, gaps=done.gaps)))
         elif about and kind == "command":   # Standard output has only what the command itself says.
-            print(f"\n{line(about)}", file=sys.stderr)
+            print(f"\n{line(about, sys.stderr)}", file=sys.stderr)
             for gap in done.gaps:
                 ui.note("warn", gap["message"], sys.stderr)
         elif about:
@@ -516,7 +517,7 @@ def own_scripts(project):
     inside = here.is_relative_to(project)
     begin = "spt run " + ("" if inside else f"--project {shlex.quote(str(project))} ")
     for path in (*sorted(project.glob("*.sh")), *sorted(project.glob("scripts/*.sh"))):
-        text = jobs.script_text(path, project)
+        text = jobs.script_text(path, project) if any(word in path.stem for word in ("check", "test", "verif", "valid", "lint", "build", "ci")) else ""   # And not to deploy it.
         if jobs.calls(text, jobs.IMAGES["web"][2]) and not jobs.calls(text, "spt|docker|podman"):
             name = os.path.relpath(path, here if inside else project)
             return f"{path.name} calls npm, which this machine lacks. In the image it runs like this: {begin}{shlex.quote(name if name.startswith('../') else f'./{name}')}"
@@ -776,7 +777,8 @@ def once(argv, meant=None):
         at += 2 if argv[at] in ("--in", "--project") else 1
     own, words = argv[:at], argv[at + (argv[at:at + 1] == ["--"]):]
     if words and words[0] in names() and "--" not in argv[:at + 1]:
-        return main([words[0], *own, *words[1:]])   # A job, with its options in front.
+        end = words.index("--") if "--" in words else len(words)
+        return main([*words[:end], *own, *words[end:]])   # A job, with its options in front.
     try:
         return job("command", [*own, "--", *words], meant=meant)
     except SystemExit as wrong:   # A mistake in the options.
@@ -813,7 +815,7 @@ def main(argv=None):
     right = OTHER_COMMANDS.get(name) or command_help.near(name, names())
     right = "web" if right == "build" and browser_tests.is_project(Path.cwd()) else right
     hint = right and f"Did you mean {right}? This works: {shlex.join(['spt', 'run', right, *rest]) if works(right, rest) else USE.get(right, USE['show'])[0][0][0]}"
-    if name not in OTHER_COMMANDS:
+    if name not in OTHER_COMMANDS or name == "ls" and set(rest) - {"--json"}:   # `ls -l` is the program.
         return once(argv, hint)
     text = f"There is no `spt run {name}`. It can be: {', '.join(names())}. {hint}"
     if "--json" in rest:

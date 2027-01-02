@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -1334,9 +1335,10 @@ def web(job):
 
 # For each image: what it is for, how to find it, and programs that the other one lacks.
 IMAGES = {"web": ("web apps", lambda project: image("web", browser_tests.IMAGE), "npm|npx|node"), "build": ("C and C++", build_image, r"cmake|ctest|make|gcc|g\+\+|clang")}
-SERVER = re.compile(r"(?:npx )?vite(?: (?:dev|serve|preview))?(?: -.*)?")   # Not `vite build`.
-# How a shell, env, make, Node and Python say that a program is not there.
-MISSING = re.compile(r"(?:^|[\s:])([\w.+-]+): (?:[Cc]ommand )?not found|make(?:\[\d+\])?: ([\w.+-]+): No such file|spawn ([\w.+-]+) ENOENT|(?:env|directory): \W([\w.+-]+)\W", re.MULTILINE)
+SERVER = re.compile(r"(?:npx (?:-\S+ )*)?vite(?: (?:dev|serve|preview))?(?: -.*)?")   # Not `vite build`.
+HERE = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2[ \t]*$", re.DOTALL | re.MULTILINE)   # A text in a script, such as its help.
+# How Bash, make, xargs, Node, env and Python say that a program is not there.
+MISSING = re.compile(r"(?:^|[\s:])([\w.+-]+): [Cc]ommand not found|(?:make(?:\[\d+\])?|xargs): ([\w.+-]+): No such file|spawn ([\w.+-]+) ENOENT|env: \W([\w.+-]+)\W: No such file|No such file or directory: '([\w.+-]+)'$", re.MULTILINE)
 
 
 def command(job):
@@ -1353,7 +1355,7 @@ def command(job):
     words = [*itertools.dropwhile(lambda word: re.match(r"\w+=", word), first_words(line)), ""]
     script = next(word for word in words[1:] if not word.startswith("-")) if words[0] in ("bash", "sh") else words[0]
     text = script_text(folder / script, project) if script else ""
-    if (own := calls(text, "spt")) and not re.search(r"\b(?:command -v|which|type|hash) +spt\b", text):
+    if (own := calls(HERE.sub("", text), "spt")) and not re.search(r"\b(?:command -v|which|type|hash) +spt\b", text):
         raise Problem("CALLS_SPT", f"{script} calls spt itself, so it belongs on this machine and not in an image. Nothing was started. Type it without `spt run`: {line}\n"
                                    f"In the sandbox of Codex or Claude Code, type only the line in it: {own}")
     if serves(line, scripts):
@@ -1361,8 +1363,9 @@ def command(job):
     found = image_with(job, words[0], f"{line}\n{text}", app)
     if not found:   # Only the project can know this name.
         rest = line.removeprefix(words[0])
-        right = (f"./{line}" if (folder / words[0]).is_file() else f"npm run {words[0]}{' --' * rest.startswith(' -')}{rest}" if words[0] in scripts else
-                 f"npx {line}" if app and (app / "node_modules/.bin" / words[0]).exists() else None)
+        # `os.path` also takes a word that is too long for a name of a file.
+        right = (f"./{line}" if os.path.isfile(folder / words[0]) else f"npm run {words[0]}{' --' * rest.startswith(' -')}{rest}" if words[0] in scripts else
+                 f"npx {line}" if app and os.path.exists(app / "node_modules/.bin" / words[0]) else None)
         if not right or rest == line:
             raise Problem("INVALID_ARGUMENTS", f"There is no `spt run {words[0]}`: SPT has no such job, and its images and this project have no program of that name. {job.meant or 'What there is: spt run --help'}")
         job.say(f"This is taken as: {right}")
@@ -1371,11 +1374,11 @@ def command(job):
     options["in"], of = found
     if options.get("stdin"):   # Of the run that is done again.
         raise Problem("INPUT_NEEDED", f"It got a text from a pipe or a file, which SPT does not keep. Type it with that text once more: spt run {typed(line)}")
-    if reads := given(words[0]):
+    if reads := given(job):
         options["stdin"] = True
     run = job.begin([of])
-    # The image for C and C++ sets up its surroundings with `build --`. A browser keeps large pictures in the shared memory.
-    begin, more = ([], ["PLAYWRIGHT_HTML_OPEN=never"]) if options["in"] == "web" else (["build", "--"], [])
+    # The image for C and C++ sets up its surroundings with `build --`. A browser keeps large pictures in the shared memory. npx would wait a minute for a registry.
+    begin, more = ([], ["PLAYWRIGHT_HTML_OPEN=never", "npm_config_offline=true"]) if options["in"] == "web" else (["build", "--"], [])
     # Docker keeps no order between the two streams of a container. So only who reads them apart gets two.
     apart = not job.quiet and kept_apart()
     shell = ["bash", "-c", line] if apart else ["bash", "-c", 'exec bash -c "$0" 2>&1', line]
@@ -1415,12 +1418,21 @@ def first_words(line):
     return []
 
 
-def serves(line, scripts):
-    """Whether a line ends with Vite as a server, as far as it and package.json say it."""
-    last = re.split("&&|;", line)[-1].strip()
-    if found := re.match(r"npm (?:run )?([\w:.-]+)", last):
-        last = re.split("&&|;", scripts.get(found[1], ""))[-1].strip()
+def serves(line, scripts, seen=()):
+    """Whether a line ends with Vite as a server, as far as it and package.json say it. What goes on behind a `&`, such as tests, ends it."""
+    last = re.sub(r"^(?:\w+=\S* +)*", "", re.split(r"&&|;|(?<!>)&(?!>)", line.rstrip("& "))[-1].strip())
+    if (found := re.match(r"npm (?:(?:run|-\S+) )*([\w:.-]+)", last)) and found[1] in scripts and found[1] not in seen:
+        return serves(scripts[found[1]], scripts, (*seen, found[1]))
     return bool(SERVER.fullmatch(last))
+
+
+def uninstalled(app, project):
+    """Whether a package.json names packages, and none is installed in its folder or above, where Node looks too. Vite makes a folder with a dot there by itself."""
+    with contextlib.suppress(browser_tests.Problem):
+        package = browser_tests.read(app / "package.json")
+        return bool(browser_tests.packages(package) or package.get("workspaces")) and not any(
+            any((place / "node_modules").glob("[!.]*")) for place in (app, *app.parents) if place.is_relative_to(project))
+    return False
 
 
 def scripts_of(app):
@@ -1435,10 +1447,10 @@ def typed(line):
     return line if shlex.join(records.words(line)) == line else shlex.quote(line)
 
 
-def has(of, program):
-    """Whether an image has this program."""
+def has(of, program, how="command -v"):
+    """Whether an image has this program. `type -P` finds files alone, and no words of the shell such as `test`."""
     return subprocess.run(["docker", "run", "--rm", "--pull=never", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint", "bash", of["id"],
-                           "-c", 'command -v -- "$1"', "bash", program], capture_output=True).returncode == 0
+                           "-c", f'{how} -- "$1"', "bash", program], capture_output=True).returncode == 0
 
 
 def image_with(job, word, text, app):
@@ -1456,18 +1468,27 @@ def image_with(job, word, text, app):
     return one if not job.meant and has((one := found(kinds[0]))[1], word) else None
 
 
-def given(word):
-    """Whether our standard input is for this program: a pipe, or a file from its start, as in `spt run bash << END`. Without it the program would read nothing and end well.
-    Docker takes all of it at once. So what only starts others gets none: in a loop, that would be the lines of the next turns. A socket is none: Claude Code gives an open one to each command."""
+def given(job):
+    """Whether our standard input is for this command: a pipe, or a file from its start, as in `spt run bash << END`. Without it the program would read nothing and end well.
+    Docker takes all of it at once. So a pipe that the shell above us reads too stays there: in a loop, it has the lines of the next turns. A socket is none: Claude Code gives an open one to each command."""
     with contextlib.suppress(OSError, ValueError, AttributeError):
-        kind = os.fstat(sys.stdin.fileno()).st_mode
-        return word not in ("npm", "npx", "make", "cmake", "ctest") and (stat.S_ISFIFO(kind) or stat.S_ISREG(kind) and not os.lseek(sys.stdin.fileno(), 0, os.SEEK_CUR))
+        ours = os.fstat(sys.stdin.fileno())
+        if not stat.S_ISFIFO(ours.st_mode):
+            return stat.S_ISREG(ours.st_mode) and not os.lseek(sys.stdin.fileno(), 0, os.SEEK_CUR)
+        with contextlib.suppress(OSError):   # A program of another user does not show what it reads.
+            if os.path.samestat(ours, os.stat(f"/proc/{os.getppid()}/fd/0")):
+                waiting = select.poll()
+                waiting.register(sys.stdin.fileno(), select.POLLIN)
+                if any(what & select.POLLIN for _, what in waiting.poll(0)):
+                    job.say("What runs this reads from the same pipe. So the text in it stays there, as a loop needs it. To give it to the command: cat | spt run ...")
+                return False
+        return True
     return False
 
 
 def kept_apart():
     """Whether our standard output and our standard error go to two places."""
-    with contextlib.suppress(OSError, ValueError):
+    with contextlib.suppress(OSError, ValueError, AttributeError):
         return not os.path.sameopenfile(sys.stdout.fileno(), sys.stderr.fileno())
     return False
 
@@ -1484,15 +1505,19 @@ def advice(job, line, script, text, app, code):
         return "BROWSERS_ARE_HERE", "Chromium and Firefox are in this image already, and it has no network to fetch others. Without `playwright install`, it goes on."
     if missing in ("spt", "docker", "podman"):
         return "CALLS_HOST", f"Something in it calls {missing}, which the image does not have. That line belongs on this machine, without `spt run`."
-    if app and other == "build" and not (app / "node_modules").is_dir() and (code in (1, 127) if unseen else re.search("not found|ENOTFOUND|MODULE_NOT_FOUND", said)) and calls(text, IMAGES["web"][2]) and not re.search(r"\bnpm (?:ci|i|install)\b", text):
+    if app and other == "build" and uninstalled(app, job.project) and (code in (1, 127) if unseen else re.search("not found|ENOTCACHED|MODULE_NOT_FOUND", said)) and calls(text, IMAGES["web"][2]) and not re.search(r"\bnpm (?:ci|i|install)\b", text):
         locked = any((app / name).is_file() for name in ("package-lock.json", "npm-shrinkwrap.json"))
         return "NOT_INSTALLED", f"The packages of {app / 'package.json'} are not installed yet. This does it: spt run npm {'ci' if locked else 'install'}"
     with contextlib.suppress(Problem):
-        if missing and has(job.image(other, lambda: IMAGES[other][1](job.project), bring=False), missing):
-            return "OTHER_IMAGE", f"{missing} is in SPT's image for {IMAGES[other][0]}: spt run --in {other} {line}\nWhat needs programs of both images has to be two commands."
-    if re.search(r"ENOTFOUND|EAI_AGAIN|[Cc]ould not resolve|name resolution", said):
+        here = job.options["in"]
+        if missing and not has(job.image(here, lambda: IMAGES[here][1](job.project), bring=False), missing, "type -P") and has(job.image(other, lambda: IMAGES[other][1](job.project), bring=False), missing, "type -P"):
+            both = calls(text, IMAGES[here][2])   # The other image lacks this.
+            return "OTHER_IMAGE", f"{missing} is in SPT's image for {IMAGES[other][0]}" + (f", and `{both}` needs this one. So it has to be two commands." if both else f": spt run --in {other} {line}")
+    if re.search(r"(?i)\.git\b.*read-only file system|read-only file system.*\.git\b", said):
+        return "GIT_IS_KEPT", "Something in it writes into .git, which can't be changed from here, because what is there can start on this machine. If a script of package.json does that, such as `prepare`, this goes on without it: npm ci --ignore-scripts"
+    if re.search(r"ENOTFOUND|ENOTCACHED|EAI_AGAIN|ould not resolve host|name resolution", said):
         return "NO_NETWORK", "The container has no network. It has only what is in the project and in the image."
-    if code == 127 and (folder / script).is_file() and not (folder / script).resolve().is_relative_to(job.project.resolve()):
+    if code == 127 and os.path.isfile(folder / script) and not (folder / script).resolve().is_relative_to(job.project.resolve()):
         return "OUTSIDE", f"{script} is not in the project {job.project}, and the container has only that folder."
     return None
 

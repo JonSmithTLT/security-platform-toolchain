@@ -14,14 +14,14 @@ from test_run_jobs import Place, checkout, place as place
 from scripts import run
 
 run_guard = run.run_guard
-SCRIPTS = {"dev": "vite", "preview": "npm run build && vite preview", "build": "tsc --noEmit && vite build", "lint": "eslint .", "e2e": "vite preview & playwright test", "watch": "tsc --watch"}
+SCRIPTS = {"dev": "vite", "start": "npm run -s dev", "preview": "npm run build && vite preview", "build": "tsc --noEmit && vite build", "lint": "eslint .", "e2e": "vite preview & playwright test", "watch": "tsc --watch"}
 LACKS = {"web": "make cmake gdb lint eslint check.sh fuz sudo", "build": "npm node npx lint eslint check.sh fuz sudo"}
 
 
 @pytest.fixture
 def app(place: Place):
     """A web app in the project. What no image has is as in the real ones."""
-    (place.app / "package.json").write_text(json.dumps({"scripts": SCRIPTS}))
+    (place.app / "package.json").write_text(json.dumps({"scripts": SCRIPTS, "devDependencies": {"vitest": "*"}}))
     place.acts(lacks=LACKS)
     return place
 
@@ -55,6 +55,10 @@ def test_one_word_is_a_line_for_the_shell(app):
     assert given(app, "npm ci && npm test")[0] == "npm ci && npm test"
     script(app, "", "my check.sh")
     assert given(app, "my check.sh")[0] == "'./my check.sh'", "a file whose name has a space is no line"
+    long = "x" * 300   # No file can have such a name.
+    assert given(app, f"node -e {long}")[0] == given(app, "node", "-e", long)[0] == f"node -e {long}"
+    app.acts(lacks={"web": long, "build": long})
+    assert own(app, long, code=125)["error"]["code"] == "INVALID_ARGUMENTS"
 
 
 @pytest.mark.parametrize("status", [0, 1, 3, 126, 127, 139])
@@ -68,7 +72,7 @@ def test_its_exit_status_comes_back(app, status):
 
 
 @pytest.mark.parametrize(("command", "source", "arrives"), [
-    ("node", "file", True), ("bash", "pipe", True), ("./check.sh", "pipe", True), ("npm", "file", False), ("make", "pipe", False), ("bash", "read already", False)])
+    ("node", "file", True), ("bash", "pipe", True), ("./check.sh", "pipe", True), ("npm", "pipe", True), ("bash", "pipe of a loop", False), ("bash", "read already", False)])
 def test_a_text_from_a_pipe_or_a_file_reaches_the_program(app, monkeypatch, command, source, arrives):
     """`spt run bash << END` without its text would do nothing and end with 0. In a loop, the text is the lines of the next turns."""
     script(app, "")
@@ -77,10 +81,14 @@ def test_a_text_from_a_pipe_or_a_file_reaches_the_program(app, monkeypatch, comm
     text.write_text("one\ntwo\n")
     with open(text, "rb") as file, subprocess.Popen(["cat", text], stdout=subprocess.PIPE) as cat:
         os.lseek(file.fileno(), 4 if source == "read already" else 0, os.SEEK_SET)
-        os.dup2((cat.stdout if source == "pipe" else file).fileno(), 0)
+        os.dup2((cat.stdout if "pipe" in source else file).fileno(), 0)
         monkeypatch.setattr(sys, "stdin", SimpleNamespace(fileno=lambda: 0, isatty=lambda: False))
+        if source == "pipe of a loop":   # The shell above reads from it too.
+            cat.wait()
+            monkeypatch.setattr(os, "getppid", os.getpid)
         try:
-            own(app, command)
+            assert run.main([command]) == 0
+            assert source != "pipe of a loop" or os.read(0, 99) == b"one\ntwo\n" and "To give it to the command: cat | spt run" in app.capsys.readouterr().err
         finally:
             os.dup2(before, 0)
             os.close(before)
@@ -116,6 +124,7 @@ def test_a_command_gets_the_image_that_has_what_it_calls(place, words, text, web
     call, options = place.calls()[-1], answer["data"]["record"]["options"]
     assert [one["for"] for one in answer["data"]["record"]["images"]] == [options["in"]] == [kind]
     assert ("build" in call) == (kind == "build"), "the image for C and C++ sets up its compilers with this word"
+    assert ("npm_config_offline=true" in call) == (kind == "web"), "npx waits a minute for a registry"
     assert call[call.index("-w") + 1] == options["folder"] == str(place.app) and call[call.index("--network") + 1] == "none"
 
 
@@ -127,18 +136,19 @@ def test_a_name_that_only_the_project_knows_is_found_there(app, words, line):
     assert given(app, *words)[0] == line
 
 
-@pytest.mark.parametrize(("words", "right"), [(["fuz", "reader"], "spt run fuzz reader"), (["lint"], "spt run list"), (["sudo", "make"], "spt run --help"), (["test"], "spt run web")])
+@pytest.mark.parametrize(("words", "right"), [(["fuz", "reader"], "spt run fuzz reader"), (["lint"], "spt run list"), (["sudo", "make"], "spt run --help"), (["test"], "spt run web"), (["ls"], "spt run list")])
 def test_a_word_that_nobody_knows_starts_nothing(app, words, right):
     (app.app / "package.json").write_text("{}")
     (app.app / "index.html").touch()
-    assert run.main(words) == (2 if words == ["test"] else 125)
+    assert run.main(words) == (2 if words in (["test"], ["ls"]) else 125)
     assert f"This works: {right}" in (said := app.capsys.readouterr().err) or right == "spt run --help" and said.rstrip().endswith(right)
     assert not app.calls() and not app.ask("list")["data"]["runs"]
+    assert run.main(["ls", "-l"]) == 0 and app.calls()[-1][-1] == "ls -l", "with more words it is the program"
 
 
 @pytest.mark.parametrize(("text", "starts"), [
     ("#!/bin/sh\nset -eu\nexec spt run web\n", False), ("cd site && spt run web | tee log\n", False), ("if ! timeout 60 spt run web; then\n", False), ("CI=1 spt \\\n  run web\n", False), ("#!/usr/bin/env bash\nout=$(spt run web)\n", False),
-    ("# spt run web\nnpm test\n", True), ("echo 'spt run web'\n", True), ("cat spt.toml\n./spt\n", True), ("command -v spt > /dev/null && exec spt run web\nnpm test\n", True), ("#!/usr/bin/env python3\nspt = 1\n", True)])
+    ("# spt run web\nnpm test\n", True), ("echo 'spt run web'\n", True), ("cat <<'END'\nusage:\n  spt run web\nEND\nnpm test\n", True), ("cat <<END\nhelp\nEND\nspt run web\n", False), ("cat spt.toml\n./spt\n", True), ("command -v spt > /dev/null && exec spt run web\nnpm test\n", True), ("#!/usr/bin/env python3\nspt = 1\n", True)])
 def test_a_script_that_calls_spt_is_not_started_in_an_image(app, text, starts):
     script(app, text)
     if starts:
@@ -150,25 +160,54 @@ def test_a_script_that_calls_spt_is_not_started_in_an_image(app, text, starts):
     assert not app.calls()
 
 
-@pytest.mark.parametrize(("line", "starts"), [("npm run dev", False), ("npm run dev -- --host", False), ("npm run preview", False), ("npx vite", False), ("npm ci && npm run dev", False),
-                                             ("npm run build", True), ("npm run e2e", True), ("npm run watch", True), ("npm run dev & sleep 2; npm test", True), ("timeout 5 npm run dev", True)])
+@pytest.mark.parametrize(("line", "starts"), [("npm run dev", False), ("npm run dev -- --host", False), ("npm run preview", False), ("npx vite", False), ("npm ci && npm run dev", False), ("npm start", False), ("CI=1 npx --no-install vite", False), ("npm run dev 2>&1", False), ("npm run dev &", False),
+                                             ("npm run build", True), ("npm run e2e", True), ("npm run watch", True), ("npm run dev & sleep 2; npm test", True), ("npm run dev & npx playwright test", True), ("timeout 5 npm run dev", True)])
 def test_a_server_that_nobody_can_open_is_not_started(app, line, starts):
     answer = own(app, line, code=0 if starts else 125)
     assert bool(app.calls()) == starts and (starts or answer["error"]["code"] == "NO_ADDRESS" and "spt run web --live" in answer["error"]["message"])
 
 
 @pytest.mark.parametrize(("said", "gap", "helps"), [
-    ("Failed to install browsers\nError: spawn sudo ENOENT", "BROWSERS_ARE_HERE", "Without `playwright install`"), ("sh: line 1: tsc: command not found", "NOT_INSTALLED", "spt run npm install"), ("Error [ERR_MODULE_NOT_FOUND]: Cannot find package", "NOT_INSTALLED", "spt run npm install"),
-    ("./check.sh: line 2: spt: command not found", "CALLS_HOST", "without `spt run`"), ("env: 'docker': No such file or directory", "CALLS_HOST", "calls docker"), ("make: cmake: No such file or directory", "OTHER_IMAGE", "spt run --in build ./check.sh"),
-    ("No such file or directory: 'cmake'", "OTHER_IMAGE", "spt run --in build ./check.sh"), ("curl: (6) Could not resolve host: example.test", "NO_NETWORK", "no network"), ("1 failed", None, ""), ("", None, "")])
+    ("Failed to install browsers\nError: spawn sudo ENOENT", "BROWSERS_ARE_HERE", "Without `playwright install`"), ("sh: line 1: tsc: command not found", "NOT_INSTALLED", "spt run npm install"), ("Error [ERR_MODULE_NOT_FOUND]: Cannot find package", "NOT_INSTALLED", "spt run npm install"), ("npm error code ENOTCACHED", "NOT_INSTALLED", "npm install"),
+    ("./check.sh: line 2: spt: command not found", "CALLS_HOST", "without `spt run`"), ("env: 'docker': No such file or directory", "CALLS_HOST", "calls docker"), ("make: cmake: No such file or directory", "OTHER_IMAGE", "`npm test` needs this one. So it has to be two commands"),
+    ("No such file or directory: 'cmake'", "OTHER_IMAGE", "two commands"), ("curl: (6) Could not resolve host: example.test", "NO_NETWORK", "no network"), ("npm error code ENOTCACHED", "NO_NETWORK", "no network"),
+    ("error: could not lock config file .git/config: Read-only file system", "GIT_IS_KEPT", "npm ci --ignore-scripts"), ("EROFS: read-only file system, open '/app/.git/hooks/pre-commit'", "GIT_IS_KEPT", "`prepare`"),
+    ("[UNRESOLVED_IMPORT] Could not resolve './nope.js' in src/main.ts", None, ""), ("{ env: 'test', port: 3000 }", None, ""), ("No such file or directory: 'test'", None, ""), ("AssertionError: expected cmake: not found", None, ""), ("404 page not found", None, ""), ("1 failed", None, ""), ("", None, "")])
 def test_a_failure_that_spt_knows_names_what_helps(app, said, gap, helps):
     script(app, "npm test\n")
     if gap != "NOT_INSTALLED" and said:
-        (app.app / "node_modules").mkdir()
+        (app.app / "node_modules/vitest").mkdir(parents=True)
     (app.folder / "said").write_text(said)
     app.acts(**{"check.sh": f"cat {app.folder}/said; exit 1"}, lacks=LACKS)
     _, answer = given(app, "./check.sh", code=1)
     assert [one["code"] for one in answer["gaps"]] == ([gap] if gap else []) and helps in "".join(one["message"] for one in answer["gaps"])
+
+
+def test_who_has_all_packages_is_not_sent_to_install_them(app, monkeypatch):
+    def hint(said="sh: line 1: tsc: command not found"):
+        app.acts(npm=f"echo '{said}'; exit 1", lacks=LACKS)
+        return [one["code"] for one in own(app, "npm", "test", code=1)["gaps"]]
+    part = app.app / "packages/a"
+    part.mkdir(parents=True)
+    (part / "package.json").write_text('{"dependencies": {"zod": "*"}}')
+    checkout(app.app)
+    monkeypatch.chdir(part)
+    (app.app / "node_modules/.vite").mkdir(parents=True)
+    assert hint() == ["NOT_INSTALLED"], "Vite makes this folder also without an install"
+    (app.app / "node_modules/zod").mkdir()
+    assert hint() == [], "the packages of a workspace lie at its top"
+    monkeypatch.chdir(app.app)
+    (app.app / "node_modules").rename(app.folder / "away")
+    (app.app / "package.json").write_text("{}")
+    assert hint("404 page not found") == [], "it names no package"
+
+
+@pytest.mark.parametrize(("words", "missing", "says"), [
+    (["make", "test"], "npm", "npm is in SPT's image for web apps, and `make test` needs this one. So it has to be two commands."),
+    (["python3", "a.py"], "cmake", "cmake is in SPT's image for C and C++: spt run --in build python3 a.py")])
+def test_no_hint_sends_a_command_back_and_forth(app, words, missing, says):
+    app.acts(**{words[0]: f"echo 'sh: line 1: {missing}: command not found'; exit 127"}, lacks=LACKS)
+    assert [one["message"] for one in own(app, *words, code=127)["gaps"]] == [says]
 
 
 def test_a_script_outside_of_the_project_is_named(app):
@@ -224,13 +263,26 @@ def test_who_asks_for_an_answer_in_a_form_gets_one(app):
     (app.app / "Makefile").write_text("all:\n")
     app.capsys.readouterr()
     assert run.main(["--json", "build"]) == 0 and json.loads(app.capsys.readouterr().out)["data"]["name"] == "build 1", "an option of a job can stand before it"
+    assert run.main(["--json", "again", "build", "1"]) == 0 and json.loads(app.capsys.readouterr().out)["data"]["name"] == "build 2"
+
+
+def test_the_log_is_named_also_if_nobody_reads_the_output(app):
+    app.acts(npm="echo one line")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sys, "stdout", None)   # As with `>&-`.
+        assert run.main(["npm", "test"]) == 0
+    app.capsys.readouterr()
+    assert run.main(["show", "command", "1"]) == 0
+    log = next(line.split()[1] for line in app.capsys.readouterr().out.splitlines() if line.split()[:1] == ["Log"])
+    assert Path(log).read_text() == "one line\n"
 
 
 def test_a_tested_web_app_says_how_its_own_scripts_run(app, monkeypatch):
     monkeypatch.setattr(run.shutil, "which", lambda name: None)
     assert run.own_scripts(app.app) == "Your own scripts and npm commands run in the same image: spt run npm run lint"
-    script(app, "exec spt run web\n", "a.sh")
-    script(app, "docker run image npm test\nnpm test\n", "b.sh")
+    script(app, "exec spt run web\n", "check-a.sh")
+    script(app, "docker run image npm test\nnpm test\n", "check-b.sh")
+    script(app, "npm run build\n", "deploy.sh")
     assert run.own_scripts(app.app).endswith("spt run npm run lint")
     (app.app / "scripts").mkdir()
     script(app, "npm test\n", "scripts/ci.sh")

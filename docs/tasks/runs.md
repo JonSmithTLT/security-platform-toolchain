@@ -64,7 +64,8 @@ spt run 'npm ci && npm test'
 
 It runs once, in the folder that you are in, and ends with the exit code of the command.
 
-- **More than one command** is a text in quotes, as in the last line. So is a pipe. A variable goes in front of the command: `spt run CI=1 npm test`.
+- **More than one command** is a text in quotes, as in the last line. A variable goes in front of the command: `spt run CI=1 npm test`.
+- **A pipe** goes into the quotes too. Its exit code is that of its last part, so a failed test needs this to count: `spt run 'set -o pipefail; npm test | tail'`.
 - **Options of SPT** stand before the command: `spt run --json npm test`.
 - **The image** is the one that has the program. For a script, SPT looks at what the script calls. To choose yourself, say `--in web` or `--in build`: `spt run --in build ./check.sh`.
 - **It gets** your project, to read and to write, and a text from a pipe or a file, as in `spt run node < list.js`. It doesn't get anything else of your machine: no
@@ -214,8 +215,8 @@ What your own programs print under another name stays in the logs as it is.
 - A project that names GCC itself, such as `/usr/bin/gcc` in a `CMakeLists.txt`, is built by the compiler of the run all the same: it takes
   that place in the container, and SPT says where the project names it. Nothing takes the place of `clang` or of a GCC 16 that the project
   names, so SPT names the files that the fuzzer can't see into.
-- A command of your own in a `while read` loop takes the lines of the next turns, as `ssh` does: end it with `< /dev/null`. `npm`, `npx`, `make`, `cmake` and
-  `ctest` leave them alone, and so get no text from a pipe.
+- If a script or a `while read` loop reads from a pipe, `spt run` in it leaves that text alone, because Docker would take all of it. SPT says so, and
+  `cat | spt run COMMAND` gives the text to the command.
 - Without Git, SPT doesn't know which files you edited, and says so when you compare. It notices a file over 32 MB, or one that can hold a
   password, by its size and time.
 - It builds for fuzzing in a copy of the project, so it needs room for one more while it builds.
