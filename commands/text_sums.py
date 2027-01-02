@@ -31,6 +31,8 @@ class Term:
         self.name, self.end = self.name + more, end
         if len(self.name) > longest:
             self.name = self.name[-longest:].partition(".")[2] or self.name.rpartition(".")[2]
+            if len(self.name) > 2 * longest and more[-1] in ")]":  # x()()()
+                self.name = self.name[:longest]
 
 
 class Open:
