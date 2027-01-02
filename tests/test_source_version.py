@@ -369,6 +369,10 @@ def test_a_question_looks_at_every_file_no_more_than_it_has_to(projects, monkeyp
     seen.clear()
     (projects / "demo/a.c").write_text("int edited;\n")
     assert found(ask(projects, "search_source", query="edited")) == [("a.c", 1)] and len(seen) == 2
+    # Nothing is read of an edit that Git was told to overlook.
+    git(projects / "demo", "update-index", "--skip-worktree", "a.c")
+    seen.clear()
+    assert found(ask(projects, "search_source", query="helper")) and len(seen) == 1
 
 
 @pytest.mark.parametrize("tool, wrong", [("search_source", {"query": "x", "regex": True}), ("search_source", {}), ("trace_source", {"function": "x", "deep": True}),
@@ -654,6 +658,10 @@ def test_a_secret_stays_out_however_git_knows_of_it(projects):
     assert ask(projects, "search_source", query="hunter2")["status"] == answer.EMPTY
     (repo / "secrets.json").write_text("hunter2\n")
     git(repo, "add", "-N", "secrets.json")
+    # No name moves the cursor of whoever reads the answer.
+    (strange := repo / "x\x1b[2K.key").write_text("hunter2\n")
+    assert "2 left out that may hold a password or key: secrets.json, x\\u001b[2K.key)" in text(projects, query="hunter2")[1]
+    strange.unlink()
     with open(os.fsencode(repo) + b"/k\xff.key", "w") as stream:
         stream.write("hunter2\n")
     subprocess.run([b"git", b"-C", os.fsencode(repo), b"add", b"k\xff.key"], check=True)
@@ -868,13 +876,25 @@ def overlooked(repo):
     return [row for row in out(repo, "ls-files", "-v").splitlines() if row[0] != "H"]
 
 
+def kept_back(reply):
+    """The files that an answer names because it has them only as they were committed."""
+    return [gap["at"] for gap in reply["gaps"] if gap["code"] == "SECRETS_LEFT_OUT"]
+
+
+def edited(repo):
+    """The files with edits for the record of a run. A build reads those that Git was told to overlook, too."""
+    version = source_version.freeze(repo, time.monotonic() + 30, overlooked=True)
+    return sorted(source_version.between(repo, version.on, version.commit, time.monotonic() + 30))
+
+
 @pytest.mark.parametrize("marks", [["skip-worktree"], ["assume-unchanged"], ["skip-worktree", "assume-unchanged"]], ids=" ".join)
-def test_an_edit_that_git_was_told_to_overlook_counts(projects, marks):
+def test_an_edit_that_git_was_told_to_overlook_is_named_and_counts_for_a_run(projects, marks):
     repo, once = projects / "demo", (1_700_000_000, 1_700_000_000)
     os.utime(repo / "a.c", once)
     commit(repo, {"gone.c": "int gone;\n"})
     marked = overlook(repo, marks, "a.c", "b.c", "gone.c")
-    assert len(marked) == 3 and ask(projects, "search_source", query="helper")["data"]["source"]["uncommitted"] == 0
+    reply = ask(projects, "search_source", query="helper")
+    assert len(marked) == 3 and reply["data"]["source"]["uncommitted"] == 0 and not reply["gaps"] and edited(repo) == []
     # An edit as long as the old text, in the second in which Git wrote its index.
     (repo / "a.c").write_text(MAIN.replace("return 1", "return 7"))
     os.utime(repo / "a.c", once)
@@ -882,14 +902,20 @@ def test_an_edit_that_git_was_told_to_overlook_counts(projects, marks):
     (repo / "gone.c").unlink()
     assert out(repo, "--no-optional-locks", "status", "--short") == ""
     before = state(repo)
-    reply = ask(projects, "search_source", query=["return 7", "gone"])
-    assert found(reply) == [("a.c", 3)] and reply["data"]["source"]["uncommitted"] == 2 and not reply["gaps"]
-    assert [row["path"] for row in ask(projects, "list_changes")["data"]["files"]] == ["a.c", "gone.c"]
+    reply = ask(projects, "search_source", query=["return 1", "return 7", "gone"])
+    assert [(row["path"], row["text"]) for row in reply["data"]["records"]] == [("a.c", "int other(void) { return 1; }"), ("gone.c", "int gone;")]
+    assert reply["data"]["source"]["uncommitted"] == 0 and kept_back(reply) == [["a.c"]]   # Nobody can have hidden anything in the other one.
+    assert "1 left out that may hold a password or key: a.c). 1 line.]" in text(projects, query="return 1")[1]
+    for more in ({}, {"path": "a.c"}):
+        reply = ask(projects, "list_changes", **more)
+        assert (reply["status"], reply["data"]["files"], kept_back(reply)) == (answer.UNKNOWN, [], [["a.c"]])
+    assert ask(projects, "list_changes", path="b.c")["error"]["code"] == "PATH_NOT_FOUND"
+    assert edited(repo) == ["a.c", "gone.c"]
     assert state(repo) == before and overlooked(repo) == marked
 
 
 @pytest.mark.parametrize("way", [["--cone", "near"], ["--cone", "--sparse-index", "near"], ["--no-cone", "/near/"]], ids=" ".join)
-def test_what_a_sparse_checkout_lacks_is_not_deleted_and_an_edit_there_counts(projects, way):
+def test_what_a_sparse_checkout_lacks_is_not_deleted_and_an_edit_there_is_named(projects, way):
     repo, linked = projects / "demo", projects / "linked"
     commit(repo, dict.fromkeys(("near/x.c", "near/y.c", "away/x.c", "away/z.c", "away/deep/y.c", "far/y.c"), "int as_committed;\n"))
     # Only this folder of the project is sparse.
@@ -898,16 +924,16 @@ def test_what_a_sparse_checkout_lacks_is_not_deleted_and_an_edit_there_counts(pr
     assert sorted(path.name for path in linked.iterdir() if path.is_dir()) == ["near"]
     every = [("away/deep/y.c", 1), ("away/x.c", 1), ("away/z.c", 1), ("far/y.c", 1), ("near/x.c", 1), ("near/y.c", 1)]
     reply = ask(projects, "search_source", repository="linked", query="as_committed")
-    assert found(reply) == every and reply["data"]["source"]["uncommitted"] == 0
+    assert found(reply) == every and reply["data"]["source"]["uncommitted"] == 0 and not reply["gaps"] and edited(linked) == []
     overlook(linked, ["assume-unchanged"], "away/z.c", "near/x.c", "near/y.c")
     (linked / "near/x.c").write_text("int edited;\n")
     (linked / "near/y.c").unlink()
     (linked / "away").mkdir()
     (linked / "away/x.c").write_text("int edited;\n")
     before = state(projects)
-    reply = ask(projects, "search_source", repository="linked", query="as_committed")
-    assert found(reply) == [row for row in every if row[0] not in ("away/x.c", "near/x.c", "near/y.c")] and reply["data"]["source"]["uncommitted"] == 3
-    assert found(ask(projects, "search_source", repository="linked", query="edited")) == [("away/x.c", 1), ("near/x.c", 1)]
+    reply = ask(projects, "search_source", repository="linked", query=["as_committed", "edited"])
+    assert found(reply) == every and "edited" not in str(reply["data"]["records"]) and reply["data"]["source"]["uncommitted"] == 0
+    assert kept_back(reply) == [["away/x.c", "near/x.c"]] and edited(linked) == ["away/x.c", "near/x.c", "near/y.c"]
     assert state(projects) == before
 
 
@@ -939,10 +965,10 @@ def test_a_clone_without_the_files_that_its_sparse_checkout_lacks_has_its_edits_
     (projects / "part/away").mkdir()
     (projects / "part/away/x.c").write_text("int away_x;\n")
     version = source_version.freeze(projects / "part", time.monotonic() + 30)
-    assert (version.files, version.commit) == (0, version.on)
+    assert (version.files, version.commit, version.secrets) == (0, version.on, ()) and edited(projects / "part") == []
     (projects / "part/away/x.c").write_text("int edited;\n")
     version = source_version.freeze(projects / "part", time.monotonic() + 30)
-    assert list(source_version.between(projects / "part", version.on, version.commit, time.monotonic() + 30)) == ["away/x.c"]
+    assert (version.files, version.commit, version.secrets) == (0, version.on, ("away/x.c",)) and edited(projects / "part") == ["away/x.c"]
 
 
 @pytest.mark.parametrize("kind", ["split", "version 4", "conflict", "new", "sha256"])
@@ -969,8 +995,11 @@ def test_an_index_of_any_kind_says_what_it_overlooks(projects, kind):
     overlook(repo, ["assume-unchanged"], "a.c")
     (repo / "a.c").write_text("int edited;\n")
     before = state(repo)
-    assert found(ask(projects, "search_source", query=["edited", "new_edit", "theirs"])) == [
-        ("a.c", 1), *([("b.c", 2)] if kind == "conflict" else []), *([("new.c", 1)] if kind == "new" else [])]
+    reply = ask(projects, "search_source", query=["edited", "new_edit", "theirs", "other"])
+    # Nobody committed the new file, so there is nothing of it.
+    assert found(reply) == [("a.c", 3), *([("b.c", 2)] if kind == "conflict" else [])] and "edit" not in str(reply["data"]["records"])
+    assert kept_back(reply) == [["a.c", *(["new.c"] if kind == "new" else [])]]
+    assert edited(repo) == ["a.c", *(["b.c"] if kind == "conflict" else []), *(["new.c"] if kind == "new" else [])]
     assert state(repo) == before
 
 
@@ -988,32 +1017,69 @@ def test_a_mark_makes_no_edit_of_a_file_that_git_converts(projects):
     git(repo, "commit", "-qm", "converted")
     overlook(repo, ["skip-worktree", "assume-unchanged"], "a.c", "w.c", "q.bin", "r.bin")
     reply = ask(projects, "search_source", query="line")
-    assert found(reply) == [("w.c", 2)] and reply["data"]["source"]["uncommitted"] == 0 and not reply["gaps"]
+    assert found(reply) == [("w.c", 2)] and reply["data"]["source"]["uncommitted"] == 0 and not reply["gaps"] and edited(repo) == []
     (repo / "w.c").write_bytes(b"int windows;\r\nint other_line;\r\n")
     (repo / "q.bin").write_text("something else\n")
-    reply = ask(projects, "search_source", query=["line", "other_line"])
-    assert found(reply) == [("w.c", 2)] and reply["data"]["source"]["uncommitted"] == 1
-    assert [(gap["code"], gap["at"]) for gap in reply["gaps"]] == [("FILES_LEFT_OUT", ["q.bin"])]
+    reply = ask(projects, "search_source", query="line")
+    assert [(row["path"], row["text"]) for row in reply["data"]["records"]] == [("w.c", "int line;")] and reply["data"]["source"]["uncommitted"] == 0
+    assert [(gap["code"], gap["at"]) for gap in reply["gaps"]] == [("SECRETS_LEFT_OUT", ["w.c"]), ("FILES_LEFT_OUT", ["q.bin"])]
+    assert edited(repo) == ["w.c"]
 
 
 def test_a_password_that_git_was_told_to_overlook_is_not_read(projects, tmp_path):
     """Everybody has the file, each writes their own password into it, and the mark keeps that out of every commit."""
     repo = projects / "demo"
-    commit(repo, dict.fromkeys((".env", "other.env", "staged.env"), "PASSWORD=choose_one\n"))
-    overlook(repo, ["skip-worktree"], ".env", "other.env", "a.c")
-    assert not ask(projects, "search_source", query="PASSWORD")["gaps"]
-    for name in (".env", "staged.env"):
-        (repo / name).write_text("PASSWORD=hunter2\n")
-    git(repo, "add", "staged.env")
-    overlook(repo, ["skip-worktree"], "staged.env")
-    (repo / "a.c").write_text("int edited;\n")
-    reply = ask(projects, "search_source", query=["hunter2", "choose_one", "edited"])
-    # It counts as it was committed, and the answer says so.
-    assert found(reply) == [(".env", 1), ("a.c", 1), ("other.env", 1), ("staged.env", 1)] and "hunter2" not in str(reply["data"]["records"])
-    assert [(gap["code"], gap["at"]) for gap in reply["gaps"]] == [("SECRETS_LEFT_OUT", [".env", "staged.env"])]
-    assert "with 1 uncommitted file on" in (words := text(projects, query="edited")[1]) and "2 left out that may hold a password or key" in words
+    # Only some of these names say what is in there.
+    names = [".env", "settings.py", "staged.env", "staged.ini"]
+    commit(repo, {**dict.fromkeys((*names, "other.env"), "LOGIN = choose_one\n"), "login.c": 'char *login(void) { return "choose_one"; }\n'})
+    names.insert(1, "login.c")
+    overlook(repo, ["skip-worktree"], ".env", "login.c", "other.env", "settings.py")
+    assert not ask(projects, "search_source", query="choose_one")["gaps"]
+    for name in names:
+        (repo / name).write_text("LOGIN = hunter2!\n" if name != "login.c" else 'char *login(void) { return "hunter2!"; }\nvoid own(void) {}\n')
+    git(repo, "add", "staged.env", "staged.ini")
+    overlook(repo, ["skip-worktree"], "staged.env", "staged.ini")
+    (repo / "b.c").write_text("int plain_edit;\n")
+    # They count as they were committed, and every answer says so.
+    reply = ask(projects, "search_source", query=["hunter2", "choose_one", "plain_edit"])
+    assert found(reply) == [(name, 1) for name in sorted([*names, "b.c", "other.env"])]
+    words = text(projects, query="plain_edit")[1]
+    assert "with 1 uncommitted file on" in words and "5 left out that may hold a password or key: .env, login.c, settings.py and others)" in words
+    replies = [reply, ask(projects, "list_changes"), ask(projects, "trace_source", function="login"), ask(projects, "source_history", at="settings.py:1")]
+    for name in names:
+        replies.append(ask(projects, "search_source", query="LOGIN", ignore_case=True, path=name, commit=reply["data"]["source"]["commit"]))
+        assert found(replies[-1]) == [(name, 1)]
+    assert [kept_back(given) for given in replies[:4]] == [[names]] * 4 and [row["path"] for row in replies[1]["data"]["files"]] == ["b.c"]
+    # Neither does the combined search have them, nor what stays on the disk for it.
+    fill(index := tmp_path / "index.sqlite", projects)
+    service = search_http.Service(index, tmp_path, projects=projects)
+    for query in ("hunter2", "choose_one", "plain_edit"):
+        replies.append(answers.check(asyncio.run(service.call("search", {"query": query, "limit": 50}))))
+        assert kept_back(replies[-1]) == [[f"demo/{name}" for name in names]]
+        assert sorted({hit["path"] for hit in replies[-1]["data"]["hits"]}) == {"hunter2": [], "choose_one": ["login.c", "settings.py", "staged.ini"], "plain_edit": ["b.c"]}[query], query
+    assert "hunter2!" not in str(replies)   # An answer also has the words that were asked.
     stored = {path.parent.name + path.name for path in (tmp_path / "frozen").rglob("*") if path.is_file()}
-    assert out(repo, "hash-object", "a.c") in stored and out(repo, "hash-object", ".env") not in stored
+    assert out(repo, "hash-object", "b.c") in stored and not {out(repo, "hash-object", name) for name in names} & stored
+
+
+def test_what_takes_the_place_of_a_file_that_git_was_told_to_overlook(projects, tmp_path):
+    repo = projects / "demo"
+    (tmp_path / "private.txt").write_text("int word_outside;\n")
+    commit(repo, dict.fromkeys(("d/x.c", "link.c", "staged.c"), "int word_old;\n"))
+    (repo / "staged.c").write_text("int word_staged;\n")
+    git(repo, "add", "staged.c")
+    overlook(repo, ["skip-worktree"], "a.c", "d/x.c", "link.c", "staged.c")
+    for name in ("a.c", "link.c", "staged.c"):
+        (repo / name).unlink()
+    shutil.rmtree(repo / "d")
+    (repo / "a.c").mkdir()
+    (repo / "a.c/new.c").write_text("int word_new;\n")
+    (repo / "d").write_text("int word_file;\n")
+    (repo / "link.c").symlink_to(tmp_path / "private.txt")
+    reply = ask(projects, "search_source", query="word_")
+    assert [(row["path"], row["text"]) for row in reply["data"]["records"]] == [
+        ("a.c/new.c", "int word_new;"), ("d", "int word_file;"), ("link.c", "int word_old;"), ("staged.c", "int word_old;")]
+    assert [(gap["code"], gap["at"]) for gap in reply["gaps"]] == [("SECRETS_LEFT_OUT", ["link.c"])]
 
 
 def test_nobody_looks_for_each_file_that_a_sparse_checkout_lacks(projects, monkeypatch):

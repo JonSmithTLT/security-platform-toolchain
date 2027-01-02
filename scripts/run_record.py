@@ -365,7 +365,7 @@ def source(project):
     known["repository"] = str(root)
     deadline = time.monotonic() + GIT_SECONDS
     try:
-        frozen = source_version.freeze(root, deadline)
+        frozen = source_version.freeze(root, deadline, overlooked=True)
         changed = sorted(source_version.between(root, frozen.on, frozen.commit, deadline))
     except FileNotFoundError:
         return {**known, "unknown": "Git is not installed here, so the commit is not known"}

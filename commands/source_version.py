@@ -51,7 +51,7 @@ class Version(NamedTuple):
     on: str | None = None           # for files that are not committed: the commit that is checked out
     files: int = 0                  # how many files differ from it
     left_out: tuple = ()            # files that are too large or too many
-    secrets: tuple = ()             # files that look as if they hold a password or a key, and that are in no commit as they are
+    secrets: tuple = ()             # files that may hold a password or a key, and that are in no commit as they are
     missed: str | None = None       # why edits in the checkout are not in it, if that is so
 
     def told(self):
@@ -70,7 +70,7 @@ class Version(NamedTuple):
             return f"{name + ', ' if name else ''}WITHOUT uncommitted edits: {self.missed}"
         if self.on is not None:
             left = f", {len(self.left_out)} left out because of their size or number" if self.left_out else ""
-            left += f", {len(self.secrets)} left out that may hold a password or key" if self.secrets else ""
+            left += f", {len(self.secrets)} left out that may hold a password or key: {', '.join(self.secrets[:3])}{' and others' * (len(self.secrets) > 3)}" if self.secrets else ""
             return f"{name or 'no branch'}, " + (f"with {self.files:,} uncommitted file{'s' * (self.files != 1)} on {self.on[:12]}{left}" if self.files or left else "nothing uncommitted")
         return name
 
@@ -385,8 +385,11 @@ def _fitting(root, paths):
     return fine, others
 
 
-def freeze(checkout, deadline):
-    """Make a commit of the files as they are now, with new files that Git does not ignore. Nothing in the checkout changes."""
+def freeze(checkout, deadline, overlooked=False):
+    """Make a commit of the files as they are now, with new files that Git does not ignore. Nothing in the checkout changes.
+
+    Who has Git overlook their edit of a file most often has their own password in it. Whoever reads the source gets that file as it was committed,
+    and `secrets` names it. A build reads the edit all the same, so the record of a run asks for what is `overlooked`."""
     from commands import source_http
     head = source_http.head(checkout, deadline)
     store = source_git.open_store(checkout, deadline)
@@ -441,15 +444,17 @@ def freeze(checkout, deadline):
                 tell(("update-index", option, "-z", "--stdin"), marked)
             return marked, lacks
 
-        def fitting(paths, status):
-            """Those of the files that can be read, and the others."""
+        def fitting(paths, gone, status):
+            """Those of the files that can be read, those that are gone, and the others."""
             rows = status.split(b"\0")
             # What Git keeps of a file with a filter differs from the file, such as encrypted text. Only the filter could tell what it would be.
             answer = tell(("check-attr", "-z", "--stdin", "filter"), paths).split(b"\0")
             filtered = {path for path, value in zip(answer[::3], answer[2::3]) if value not in (b"unspecified", b"unset")}
-            # The mark is how somebody keeps their own password in a file that all have. Such a file counts as it was committed.
-            private = {path for path in paths if path in marked and path not in filtered and _secret(store.root, path)}
+            private = {path for path in paths if path in marked and path not in filtered and (not overlooked or _secret(store.root, path))}
             secrets.extend(sorted(private))
+            # One that is gone has nothing to hide. It counts like what a sparse checkout lacks.
+            hidden = set() if overlooked else marked.intersection(gone)
+            settled.update(hidden)
             # What a sparse checkout lacks is as the index has it. In the middle of a merge that is not as it was committed.
             apart = filtered | private | lacks
             fine, others = _fitting(store.root, [path for path in paths if path not in apart])
@@ -464,11 +469,12 @@ def freeze(checkout, deadline):
                 settled.update(filtered - changed)
                 others += sorted(filtered & changed)
             # Git makes no version of files with a conflict, and a password can be staged already. Those that are left out count as they were committed.
-            torn = {row.split(b" ", 10)[10] for row in rows if row[:2] == b"u "}.intersection(others) | private
+            staged = {row.split(b" ", 8)[8] for row in rows if row[:2] == b"1 " and row[2:3] != b"."}
+            torn = {row.split(b" ", 10)[10] for row in rows if row[:2] == b"u "}.intersection(others) | (private | hidden) & staged
             tell(("update-index", "--force-remove", "-z", "--stdin"), sorted(torn))
             for path in sorted(torn):
                 tell(("update-index", "-z", "--index-info"), run("ls-tree", "-z", head, "--", os.fsdecode(path)).split(b"\0")[:-1])
-            return fine, others
+            return fine, [path for path in gone if path not in hidden], others
 
         marked = lacks = frozenset()
         if not _copy(git / "index", directory / "index", MAX_INDEX):
@@ -483,13 +489,13 @@ def freeze(checkout, deadline):
         inner = [path for path in inner if os.fsdecode(path).rstrip("/") not in known]
         branch = _branch(git)
         new = [*secrets]
-        fine, others = fitting(paths, first)
+        fine, gone, others = fitting(paths, gone, first)
         end = min(deadline, time.monotonic() + SETTLE)
         # Without edits nothing was read that has to belong to one moment. Looking twice would double the wait on a network drive.
-        while paths or gone or new:
-            # First what is gone: a folder can have become a file or a link.
+        while fine or gone or new:
+            # First what is gone: a folder can have become a file or a link. One that is hidden still counts, and what took its place replaces it.
             tell(("update-index", "--force-remove", "-z", "--stdin"), gone + new)
-            tell(("update-index", "--add", "--remove", "-z", "--stdin"), fine)
+            tell(("update-index", "--add", "--remove", "--replace", "-z", "--stdin"), fine)
             # Somebody can save another file meanwhile. Then the files that were read belong to no single moment.
             paths, gone, _, new = _changed(now := status(), store.root, read=True)
             done = {*others, *secrets, *settled}
@@ -499,7 +505,7 @@ def freeze(checkout, deadline):
                 break
             if time.monotonic() > end:
                 raise Changing
-            fine, more = fitting(paths, now)
+            fine, gone, more = fitting(paths, gone, now)
             others += more
         left_out = tuple(path.decode("utf-8", "replace") for path in (*others, *inner))
         secrets = tuple(path.decode("utf-8", "replace") for path in secrets)

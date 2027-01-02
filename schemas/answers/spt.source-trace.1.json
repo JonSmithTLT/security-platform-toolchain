@@ -44,7 +44,7 @@
         "secrets_left_out": {
           "type": "integer",
           "minimum": 1,
-          "description": "New files that may hold a password or a key, and edits of such files that Git was told to overlook"
+          "description": "New files that may hold a password or a key, and files with an edit that Git was told to overlook"
         }
       },
       "required": [

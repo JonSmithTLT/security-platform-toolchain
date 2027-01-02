@@ -26,7 +26,7 @@ folders deeper, such as `PROJECT/CHECKOUT` or `PROJECT/BRANCH/CHECKOUT`. That pa
 the name of the checkout for the tools, and its last part is enough if no other checkout has it. A new checkout
 shows up by itself. Agents can read every committed file in all of them,
 old commits and all branches included, so choose a folder that holds only what they may see.
-They also read files that you have not committed yet, except those that `.gitignore` names, and those that look as if they
+They also read files that you have not committed yet, except those that `.gitignore` names, edits that you told Git to overlook, and files that look as if they
 hold a password or a key, such as `.env`, `id_rsa` or `secrets.json`. That is a guess by the name, so put such files into `.gitignore`. [Search a branch or your edits](#search-a-branch-or-your-edits) says more.
 Only a trace also uses a `compile_commands.json` that it finds in the checkout.
 
@@ -395,8 +395,8 @@ answer is about the last commit, says so, and has the gap `EDITS_NOT_READ`.
 Files over 32 MiB, and those after the first 20,000 files or 128 MiB, are left out, and the gap `FILES_LEFT_OUT` names them.
 So are edits of a file that Git changes with a filter, such as `git-lfs` or `git-crypt`.
 A new file that may hold a password or a key is left out too, with the gap `SECRETS_LEFT_OUT`.
-An edit that you told Git to overlook, with `git update-index --skip-worktree` or `--assume-unchanged`, is read like any other. If that file may hold a
-password or a key, the edit is left out in the same way.
+So is an edit that you told Git to overlook, with `git update-index --skip-worktree` or `--assume-unchanged`, because that is how many people keep their
+own password out of Git. The answer then has the file as it was committed, and names it if it is still there.
 Edits inside a submodule are not read.
 The look for edits may take 8 seconds. On a network drive it needs about as long as `git status` there, and twice that if there are edits. If that takes longer than 8 seconds, answers are about the last commit and have `EDITS_NOT_READ`.
 Several checkouts of one project, such as one for each branch, are searched together. Text that is the same in the same place is one hit of `search`, and its `also_in` names the other checkouts.

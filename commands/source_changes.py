@@ -194,7 +194,8 @@ def changes(checkout, version, base=None, *, repository, path=None, limit=20, sk
             files = _files(history, start, commit)
             if path is not None:
                 files = [row for row in files if any(f"{row.get(key, '')}/".startswith(f"{path}/") for key in ("path", "old_path"))]
-                check(files, "PATH_NOT_FOUND")
+                # An edit that is not read is a change all the same.
+                check(files or any(f"{name}/".startswith(f"{path}/") for name in (*version.secrets, *version.left_out)), "PATH_NOT_FOUND")
             result = {"source": {"repository": repository, "commit": commit, **version.told()},
                       "base": {"commit": base.commit, **base.told()}, "since": start, "commits": _count(history, start, commit) - (version.on is not None and version.files > 0),
                       "behind": _count(history, commit, base.commit), "files_total": len(files), "files": files[skip:skip + limit]}
