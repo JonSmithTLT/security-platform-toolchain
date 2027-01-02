@@ -405,6 +405,21 @@ def test_a_job_goes_on_after_a_crash_and_leaves_nothing(bench, capfd):
     assert jobs.told(capfd.readouterr().out) == jobs.told(bench.out / "job-report.json")
 
 
+def test_a_folder_that_nobody_can_read_does_not_cost_the_fuzzer_its_report(bench):
+    play = GO_ON.replace("report()", """report(finding_count=1)
+(OUT / "manifest.json").unlink()
+(OUT / "closed").mkdir(mode=0)
+qa_tools.emit_manifest(OUT, "unit-job")
+(OUT.parent / "before").write_bytes((OUT / "job-report.json").read_bytes())
+""")
+    try:
+        assert bench.run(play) == 0, (bench.home / "play.log").read_text()
+    finally:
+        (bench.out / "closed").chmod(0o700)
+    assert (bench.out / "job-report.json").read_bytes() == (bench.base / "before").read_bytes()
+    assert [row["path"] for row in json.loads((bench.out / "manifest.json").read_bytes())["artifacts"] if row["role"] == "job-report"] == ["job-report.json"]
+
+
 def test_the_private_folder_goes_also_on_a_network_drive(bench, monkeypatch):
     """There, a deleted file that is still open keeps a name, so its folder could not be deleted."""
     seen, rmtree, OUTPUTS = [], shutil.rmtree, (qpt.FUZZER_OUTPUT, qpt.FUZZER_RESULT)

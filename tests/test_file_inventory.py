@@ -79,6 +79,20 @@ def test_complete_tree_relocates_without_a_file_limit(tmp_path):
     run("verify", moved, tmp_path / "missing", *expected, failure="Missing file: .hidden")
 
 
+def test_only_a_file_that_the_list_lacks_makes_a_job_incomplete(tmp_path, monkeypatch):
+    (tmp_path / "source").write_bytes(b"x")
+    # The loader says on stderr that there is no such library, and goes on.
+    monkeypatch.setenv("LD_PRELOAD", "/nowhere/lib.so")
+    run("inventory", tmp_path / "source", tmp_path / "out")
+    monkeypatch.delenv("LD_PRELOAD")
+    job = Job("re-lightweight", ROOT)
+    job.prepare(SimpleNamespace(input=tmp_path / "source", artifacts=tmp_path / "other"), ROOT / "schemas", [])
+    (job.raw / "link").symlink_to("/nowhere")
+    with pytest.raises(Exception, match="Manifest incomplete"):
+        job.finish(0, "x")
+    assert not (tmp_path / "other/manifest.json").exists()
+
+
 def test_single_file_rejects_wrong_digest_scope_name_and_changes(tmp_path):
     source, sent = tmp_path / "file.txt", tmp_path / "sent"
     source.write_text("abc")

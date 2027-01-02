@@ -4,6 +4,7 @@ import hashlib
 import json
 import signal
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -13,7 +14,7 @@ import jobs
 import jsonschema
 import pytest
 
-from commands.ghidra_reader import batch, local_batch, verbose_export
+from commands.ghidra_reader import __main__ as cli, batch, local_batch, verbose_export
 
 
 DATA = b"local batch binary fixture"
@@ -127,6 +128,27 @@ def test_analyze_emits_schema_valid_artifacts(tmp_path, fake_headless):
     assert "tool-result.json" in manifest_paths
     assert "job-report.json" in manifest_paths
     assert "raw/analyzeHeadless.log" in manifest_paths
+
+
+@pytest.mark.parametrize("drawn", [False, True])
+def test_analyze_says_what_its_list_of_files_lacks(tmp_path, fake_headless, monkeypatch, capfd, drawn):
+    args = _make_args(tmp_path)
+    args.output.mkdir()
+    (args.output / "link").symlink_to("/nowhere")
+    results = []
+    execute = local_batch.execute
+
+    def run(asked):
+        result = execute(asked)
+        monkeypatch.setattr(verbose_export, "SCREEN", SimpleNamespace(succeeded=results.append) if drawn else None)
+        return result
+
+    monkeypatch.setattr(local_batch, "execute", run)
+    monkeypatch.setattr(sys, "argv", ["reader", "analyze", str(args.file), "--output", str(args.output), "--scratch-dir", str(tmp_path)])
+    assert cli.main() == 0
+    said = capfd.readouterr()
+    assert said.err.count('[WARN] Not in the manifest, because it is a link: "link"\n') == 1
+    assert results if drawn else answers.check(json.loads(said.out))["status"] in ("ok", "partial")
 
 
 def test_analyze_reports_analysis_cut_by_the_time_limit(tmp_path, fake_headless):

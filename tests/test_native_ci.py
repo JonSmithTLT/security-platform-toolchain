@@ -142,6 +142,24 @@ def test_job_preserves_actual_outcome(project, monkeypatch, capfd, control,
     assert sorted(runner.WORKSPACE.iterdir()) == before
 
 
+@pytest.mark.parametrize("screen", [False, True])
+def test_a_person_sees_what_the_list_of_files_lacks(project, monkeypatch, capfd, screen):
+    (runner.WORKSPACE / "CMakeCache.txt").touch()  # so that the job ends at once
+    real = runner.write_json
+
+    def write(path, data):
+        real(path, data)
+        if path.name == "job-report.json":
+            (path.parent / "logs/link").symlink_to("/nowhere")
+
+    monkeypatch.setattr(runner, "write_json", write)
+    monkeypatch.setattr(runner.native_screen, "wanted", lambda: screen)
+    assert runner.run(runner.parse_args(["project default", "--revision", "sample-42"]), project) == 1
+    said = capfd.readouterr()
+    assert said.err.count('[WARN] Not in the manifest, because it is a link: "logs/link"\n') == 1
+    assert ("[INFO]" in said.err) is not screen
+
+
 @pytest.mark.parametrize("inconsistent", [
     PASS.replace('tests="1"', 'tests="2"'),
     PASS.replace('tests="1"', 'tests="1" failures="1"'),

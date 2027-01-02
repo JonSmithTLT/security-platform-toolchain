@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import pty
 import shutil
 import struct
 import subprocess
@@ -532,3 +533,42 @@ def test_lines_that_a_job_asked_for_under_the_same_name_are_kept(tmp_path):
     for state in ("starting", "running", "completed"):
         beats.emit(state=state, elapsed_seconds=1.0)
     assert [beat["state"] for beat in jobs.beats(path)] == ["starting", "running", "completed"]
+
+
+def test_a_folder_that_nobody_can_read_does_not_cost_a_replay_its_report(tmp_path, job):  # noqa: F811
+    closed = tmp_path / "replay-1/results/closed"
+    _exe(tmp_path / "closes", f"#!/bin/sh\nmkdir -p '{closed}'\nchmod 0 '{closed}'\n")
+    (tmp_path / "cases").mkdir()
+    (tmp_path / "cases/one").write_bytes(b"x")
+    try:
+        code, out, _result = job("replay-1", "replay", "--target", "closes", "--cases", "cases")
+    finally:
+        closed.chmod(0o700)
+    told = jobs.told(out / "job-report.json")
+    assert (code, told["error"], told["data"]["job"]["exit_code"]) == (0, None, 0)
+    assert "job-report.json" in {row["path"] for row in json.loads((out / "manifest.json").read_bytes())["artifacts"]}
+
+
+def test_a_person_sees_what_the_list_of_files_lacks(tmp_path):
+    """In a terminal the result is drawn, and nothing of what the job says on the way may get lost."""
+    out = tmp_path / "out"
+    (tmp_path / "cases").mkdir()
+    (tmp_path / "cases/one").write_bytes(b"x")
+    out.mkdir()
+    _exe(tmp_path / "links", f"#!/bin/sh\nmkdir -p '{out}/results/more'\nln -s /nowhere '{out}/results/more/link'\n")
+    ours, theirs = pty.openpty()
+    replay = subprocess.Popen([sys.executable, str(ROOT / "commands/qa_native.py"), "replay", "--target", "links", "--cases", "cases",
+                               "--workspace", str(tmp_path), "--artifacts-dir", str(out)], stdin=subprocess.DEVNULL, stdout=theirs, stderr=theirs,
+                              env={**os.environ, "TERM": "xterm-256color", "PYTHONIOENCODING": "utf-8", "JOB_ID": "replay-1"})
+    os.close(theirs)
+    data = b""
+    try:
+        while part := os.read(ours, 65536):
+            data += part
+    except OSError:  # The terminal has closed.
+        pass
+    os.close(ours)
+    assert replay.wait(20) == 0
+    shown = data.decode()
+    assert "\x1b[" in shown and "INFO" not in shown  # it was drawn
+    assert shown.count('[WARN] Not in the manifest, because it is a link: "results/more/link"') == 1
