@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Parcel Portal</title>
+  <style>body::before { content: "no text"; }</style>
+  <script>
+    // no "text"
+    document.title = "from a script";
+    say(`Hello ${name}`);
+  </script>
+  <script type="application/json">{"no": "text"}</script>
+  <script type="text/template"><p>no text</p></script>
+</head>
+<body>
+  <!-- A "comment" -->
+  <h1>Parcels &amp; caf&eacute;</h1>
+  <p>
+    This text goes on
+    over two lines.
+  </p>
+  <p>Click <b>here</b> now<br>and wait
+  <p>1 &lt; 2
+  <img src="van.png" alt="A parcel &amp; a van">
+  <pre>first line
+  second line</pre>
+  <textarea placeholder='Write "here"'>kept
+  lines</textarea>
+  <pre>
+after a line break</pre>
+  <p>a comment <!-- in the middle --> ends no text</p>
+  <input value=unquoted disabled title="">
+</body>
+</html>
