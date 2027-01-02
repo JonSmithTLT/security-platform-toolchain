@@ -160,15 +160,16 @@ def read_first(files, text_of=seen):
     return next((file for file in files if text_of(file).strip()), files[-1])
 
 
-def places(here):
-    """{client: the file for its note}. One with nothing but the note counts as empty: Codex would read only that, and not what the person wrote in the other one."""
-    return {name: read_first(notes, lambda file: without_note(seen(file)) or "") for name, (_, notes) in here.items()}
-
-
 def with_notes(found, here):
     """The files that have the note now. The record of the permission also knows those that a client read before."""
     files = [file for _, notes in here.values() for file in notes] + [Path(about["note"]) for about in (found["clients"] if found else {}).values() if about.get("note")]
     return [file for file in dict.fromkeys(files) if START in seen(file)]
+
+
+def places(here, before):
+    """Where the note goes, {client: file}, and where it goes away. A file with nothing but the note counts as empty: Codex would read only that, and not what the person wrote in the other one."""
+    told = {name: read_first(notes, lambda file: without_note(seen(file)) or "") for name, (_, notes) in here.items()}
+    return told, [file for file in with_notes({"clients": {name: about for name, about in before["clients"].items() if name in here}}, here) if file not in told.values()]
 
 
 def put(file, text):
@@ -221,8 +222,7 @@ def person():
 def planned(here, before):
     """What to write: {client: (its settings file, what that is with the lines)}, what the record has of each client, and what becomes of a file that a client no longer reads.
     And then where the note goes, and where it goes away."""
-    new, kept, left, told = {}, dict(before["clients"]), {}, places(here)
-    gone = [file for file in with_notes({"clients": {name: about for name, about in before["clients"].items() if name in here}}, here) if file not in told.values()]
+    new, kept, left, (told, gone) = {}, dict(before["clients"]), {}, places(here, before)
     for name, (file, _) in here.items():
         text = read(file)
         if name in kept and kept[name]["file"] != str(file):
@@ -328,17 +328,17 @@ def offer_note(ask=first_run.ask):
         return
     ui.heading("TELL AGENTS ABOUT SPT")
     say("  Agents may start `spt run` already. Now it also runs a command of their own, such as npm test, in SPT's image.")
-    show_note(places(here))
+    show_note(*places(here, found))
     say()
     ui.forget_typed()   # An upgrade takes minutes, and what somebody typed meanwhile is no answer.
     yes = ask("Write this? [y/N]: ").lower() in ("y", "yes")
     if not (found := unasked()):   # The question can wait for hours, and the permission can change meanwhile.
         return say("  Nothing was changed.")
-    told = places(here)
+    told, gone = places(here, found)
     run_guard.write({**found, "clients": {name: {**about, "note": str(told[name]) if yes and name in told else None} for name, about in found["clients"].items()}}, spt_version)
     if not yes:
         say("  Nothing was changed. For later: spt allow-agents")
-    elif tell(told):
+    elif tell(told, gone):
         ui.note("good", "They know about it from their next session on.")
 
 

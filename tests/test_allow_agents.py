@@ -338,6 +338,15 @@ def test_a_file_with_nothing_but_the_note_counts_as_empty(home):
     assert usual.read_text() == allow.with_note("Mine\n") and not other.read_text()
 
 
+def test_the_question_for_the_note_alone_also_takes_it_out_of_a_file_with_nothing_else(home):
+    allowed_before_there_was_a_note(home)
+    other, usual = home / ".codex/AGENTS.override.md", home / ".codex/AGENTS.md"
+    other.write_text(allow.LINES)
+    usual.write_text("Mine\n")
+    allow.offer_note(ask=lambda question: "y")
+    assert usual.read_text() == allow.with_note("Mine\n") and not other.exists()
+
+
 def test_a_file_that_cannot_lose_the_note_is_named_and_stops_nothing(home, monkeypatch, capsys):
     say_yes(home)
     other, usual, put = home / ".codex/AGENTS.override.md", home / ".codex/AGENTS.md", allow.put
