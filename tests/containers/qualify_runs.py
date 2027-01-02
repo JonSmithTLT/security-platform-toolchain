@@ -207,13 +207,15 @@ def build(place):
     name, then, after = place.killed(app, "Building", "build", "--", "sleep 30", number=signal.SIGTERM)
     need((then, after) == ("stopped", "stopped") and not place.boxes(app, name), f"a stopped build is {then}, then {after}")
     place.spt(app, "again", "build", "3")
-    # A command of one's own, once. The next build knows nothing of it.
-    (app / "check.sh").write_text("#!/bin/bash\nset -e\ncmake -S . -B /tmp/b\ncmake --build /tmp/b\nctest --test-dir /tmp/b\nprintf '%s|' \"$@\"\nexit 4\n")
-    (app / "check.sh").chmod(0o755)
-    said = own(place, app, "./check.sh", *ARGUMENTS, code=4)
+    # A command of one's own, once. The next build knows nothing of it, in a project where nobody gave one to build.
+    mine = place.project("mine", **{"reader.c": READER, "CMakeLists.txt": CMAKE, "seeds/one": b"T\1a",
+                                    "check.sh": "#!/bin/bash\nset -e\ncmake -S . -B /tmp/b\ncmake --build /tmp/b\nctest --test-dir /tmp/b\nprintf '%s|' \"$@\"\nexit 4\n"})
+    (mine / "check.sh").chmod(0o755)
+    said = own(place, mine, "./check.sh", *ARGUMENTS, code=4)
     need("100% tests passed" in said and said.endswith("|".join([*ARGUMENTS, ""])), f"the script with cmake: {said[-2000:]}")
-    need("8.5.0" in own(place, app, "gcc", "--version") and own(place, app, "cat", "-", text="from a pipe") == "from a pipe", "not the compiler of the image, or no text from a pipe")
-    need(told(place, app, "cc -c nope.c", 1) == [] and place.spt(app, "build")["data"]["record"]["options"].get("command") is None, "the build took a command that was for once")
+    need("8.5.0" in own(place, mine, "gcc", "--version") and own(place, mine, "cat", "-", text="from a pipe") == "from a pipe", "not the compiler of the image, or no text from a pipe")
+    need((found := told(place, mine, "cc -c nope.c", 1)) == [], f"a file that is not there, for the compiler: {found}")
+    need((line := place.spt(mine, "build")["data"]["record"]["options"].get("command")) is None, f"the build took a command that was for once: {line}")
 
 
 def fuzz(place):
