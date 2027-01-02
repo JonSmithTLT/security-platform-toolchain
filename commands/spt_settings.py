@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import json
 import re
 import textwrap
 from collections.abc import Callable, Iterable, Sequence
@@ -19,6 +20,7 @@ MAX_BYTES = 64 * 1024
 # One file serves all images, and each image reads only its own parts. So a program knows the names of the others too.
 SECTIONS = ("fuzz", "replay", "triage-log", "fixtures", "protocol", "protocol-target", "protocol-replay",
             "native", "ghidra-export")
+LISTS = ("folders", "text")  # Parts that are no options of a command. project_lists.py reads them.
 NO_FILE = "none"  # as --settings none
 CHOICES_LINE, PARTS_LINE = "# One of: ", "# Parts of a second work too, such as 1.5"  # `spt settings` reads them in the example
 CORES_LINE = "# all, half or a number"
@@ -101,6 +103,8 @@ def notes(example: str) -> dict[tuple[str, str], list[str]]:
 
 
 def shown(value: Any) -> str:
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, default=str)
     return f'"{value}"' if isinstance(value, str) else _text(value) if not isinstance(value, bool) else str(value).lower()
 
 
@@ -215,10 +219,10 @@ def load(path: Path) -> tuple[dict[str, dict[str, Any]], Path | None]:
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise SettingsError(f"{path}: {exc}") from exc
     for name, values in data.items():
-        if name not in SECTIONS:
-            near = difflib.get_close_matches(name, SECTIONS, n=1)
+        if name not in SECTIONS + LISTS:
+            near = difflib.get_close_matches(name, SECTIONS + LISTS, n=1)
             raise SettingsError(f"{path}: there is no part [{name}]. " + (
-                f"Did you mean [{near[0]}]?" if near else f"The parts are: {', '.join(SECTIONS)}"))
+                f"Did you mean [{near[0]}]?" if near else f"The parts are: {', '.join(SECTIONS + LISTS)}"))
         if not isinstance(values, dict):
             raise SettingsError(f"{path}: {name} must be a part of its own: [{name}]")
     return data, path

@@ -1,0 +1,102 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of run-text",
+  "type": "object",
+  "required": [
+    "job"
+  ],
+  "properties": {
+    "job": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "The job itself",
+      "required": [
+        "id",
+        "tool",
+        "stage",
+        "state",
+        "started_at",
+        "seconds",
+        "exit_code",
+        "message"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The name that the job got in JOB_ID"
+        },
+        "tool": {
+          "const": "text"
+        },
+        "stage": {
+          "type": "string",
+          "description": "What the job did, or how far it came"
+        },
+        "state": {
+          "const": "finished"
+        },
+        "started_at": {
+          "type": "string",
+          "description": "UTC"
+        },
+        "seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Null if whoever wrote the report did not say it. started_at is then the time of the report"
+        },
+        "exit_code": {
+          "type": "integer",
+          "description": "The exit code of the command"
+        },
+        "message": {
+          "type": "string",
+          "description": "How it ended, for a person"
+        }
+      }
+    },
+    "text_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many texts text.txt and text.json have. Left out if it did not run. No text is a finding"
+    },
+    "marked_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Of these, texts with a word of the project's list. No finding either"
+    },
+    "file_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many files were read"
+    },
+    "not_scanned_count": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "How many files and folders were not read, also those that the project's list leaves out. Each is in not-scanned.jsonl"
+    }
+  },
+  "if": {
+    "properties": {
+      "job": {
+        "properties": {
+          "exit_code": {
+            "enum": [
+              0,
+              30
+            ]
+          }
+        }
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "text_count",
+      "marked_count",
+      "file_count"
+    ]
+  }
+}

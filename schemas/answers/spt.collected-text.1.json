@@ -1,0 +1,212 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of the text.json of run-text",
+  "type": "object",
+  "required": [
+    "count",
+    "left_out",
+    "files",
+    "items"
+  ],
+  "properties": {
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many texts there are"
+    },
+    "left_out": {
+      "type": "object",
+      "required": [
+        "comment",
+        "import",
+        "syntax",
+        "empty"
+      ],
+      "properties": {
+        "comment": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Comments. 0 if spt.toml asks for them, because they are in items then"
+        },
+        "import": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Names of files and modules, such as those of #include and import"
+        },
+        "syntax": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Strings that only the language reads, such as extern \"C\" and \"use strict\""
+        },
+        "empty": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Strings with no text in them: empty, only spaces, or only values"
+        }
+      },
+      "description": "How many texts were found and are not in items, by reason"
+    },
+    "files": {
+      "type": "object",
+      "required": [
+        "read",
+        "parse_errors",
+        "not_utf8",
+        "unknown",
+        "git_ignored"
+      ],
+      "properties": {
+        "read": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Files whose texts are here"
+        },
+        "parse_errors": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Of these, files in which the parser did not understand every line. Their texts are here too"
+        },
+        "not_utf8": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Of these, files with bytes that are not UTF-8. Each such byte was read as Windows-1252"
+        },
+        "unknown": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Files in a language that the check does not read, by their ending in lower case. The key is empty for names without one"
+        },
+        "git_ignored": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Files and folders that Git ignores, each folder once. They were not read. Null if the folder is no Git repository"
+        }
+      },
+      "description": "What was looked at. Files that could not be read are in the gaps"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "file",
+          "line",
+          "end_line",
+          "language",
+          "kind",
+          "used_in",
+          "text",
+          "txt_line",
+          "txt_end_line",
+          "words"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The path from the top of the folder. A byte of the name that is not UTF-8 is U+FFFD"
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The first line of the text in the source"
+          },
+          "end_line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Its last line there. For a joined text that of the last part"
+          },
+          "language": {
+            "enum": [
+              "c",
+              "cpp",
+              "python",
+              "javascript",
+              "typescript",
+              "tsx",
+              "html",
+              "shell"
+            ],
+            "description": "The language that the text stands in. A script in a page is javascript"
+          },
+          "kind": {
+            "enum": [
+              "string",
+              "docstring",
+              "page text",
+              "attribute",
+              "comment"
+            ],
+            "description": "comment only if spt.toml asks for comments"
+          },
+          "used_in": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What uses it: the function that it is given to, the name of the argument, the attribute or the element of the page. The innermost of them, or null"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The text as a person would read it, with {} in place of each value inside"
+          },
+          "txt_line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Its first line in text.txt. Only a line feed ends a line there"
+          },
+          "txt_end_line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Its last line in text.txt"
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "found",
+                "use",
+                "txt_line",
+                "column"
+              ],
+              "properties": {
+                "found": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The word as it stands in the text"
+                },
+                "use": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "What to write instead. Null if the list names nothing"
+                },
+                "txt_line": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "The line in text.txt where it begins"
+                },
+                "column": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Where it begins in that line, in characters. The first is 1"
+                }
+              }
+            },
+            "description": "The words of the project's list in this text"
+          }
+        }
+      },
+      "description": "The texts, by file and then by their place in it"
+    }
+  }
+}

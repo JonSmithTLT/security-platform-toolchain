@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "commands"))
+import project_lists  # noqa: E402
 import spt_settings  # noqa: E402
 
 EXAMPLE = ROOT / "examples" / spt_settings.FILE_NAME
@@ -23,7 +24,12 @@ def show(path):
     example = EXAMPLE.read_text(encoding="utf-8")
     known, notes = spt_settings.defaults(example), spt_settings.notes(example)
     lines = []
+    project_lists.folders(data, path)
+    project_lists.text(data, path)
     for section, values in data.items():
+        if section in spt_settings.LISTS:
+            lines += [f"  [{section}] {option} = {spt_settings.shown(value)}" for option, value in values.items()]
+            continue
         for option, value in values.items():
             if option not in known[section]:
                 raise spt_settings.SettingsError(spt_settings.unknown(path, section, option, known[section]))

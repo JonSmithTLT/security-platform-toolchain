@@ -1,0 +1,15 @@
+{"schema": "spt.answer/1", "data_schema": "spt.collected-text/1", "status": "ok", "gaps": [], "next": null, "data": {"count": 13, "left_out": {"comment": 1, "import": 1, "syntax": 0, "empty": 0}, "files": {"read": 3, "parse_errors": 0, "not_utf8": 0, "unknown": {".toml": 1}, "git_ignored": null}, "items": [
+{"file": "Page.tsx", "line": 2, "end_line": 2, "language": "tsx", "kind": "attribute", "used_in": "role", "text": "alert", "txt_line": 1, "txt_end_line": 1, "words": []},
+{"file": "Page.tsx", "line": 2, "end_line": 2, "language": "tsx", "kind": "page text", "used_in": "p", "text": "Parcel Portal is down", "txt_line": 3, "txt_end_line": 3, "words": [{"found": "Parcel Portal", "use": "Parcel Desk", "txt_line": 3, "column": 1}]},
+{"file": "Page.tsx", "line": 3, "end_line": 3, "language": "tsx", "kind": "attribute", "used_in": "aria-label", "text": "Open the depot", "txt_line": 5, "txt_end_line": 5, "words": []},
+{"file": "Page.tsx", "line": 3, "end_line": 3, "language": "tsx", "kind": "string", "used_in": "title", "text": "Parcel {}", "txt_line": 7, "txt_end_line": 7, "words": []},
+{"file": "Page.tsx", "line": 3, "end_line": 3, "language": "tsx", "kind": "string", "used_in": "title", "text": "late", "txt_line": 9, "txt_end_line": 9, "words": []},
+{"file": "Page.tsx", "line": 3, "end_line": 3, "language": "tsx", "kind": "string", "used_in": "title", "text": "on time", "txt_line": 11, "txt_end_line": 11, "words": []},
+{"file": "Page.tsx", "line": 3, "end_line": 3, "language": "tsx", "kind": "page text", "used_in": "button", "text": "Open", "txt_line": 13, "txt_end_line": 13, "words": []},
+{"file": "client.py", "line": 1, "end_line": 4, "language": "python", "kind": "docstring", "used_in": null, "text": "Talks to the Parcel Portal.\n\nIt needs the name of a depot.\n", "txt_line": 15, "txt_end_line": 18, "words": [{"found": "Parcel Portal", "use": "Parcel Desk", "txt_line": 15, "column": 14}]},
+{"file": "client.py", "line": 6, "end_line": 6, "language": "python", "kind": "string", "used_in": "parser.add_argument", "text": "--depot", "txt_line": 20, "txt_end_line": 20, "words": []},
+{"file": "client.py", "line": 6, "end_line": 6, "language": "python", "kind": "string", "used_in": "help", "text": "name of the depot", "txt_line": 22, "txt_end_line": 22, "words": []},
+{"file": "client.py", "line": 7, "end_line": 7, "language": "python", "kind": "string", "used_in": "ValueError", "text": "No parcel {} here", "txt_line": 24, "txt_end_line": 24, "words": []},
+{"file": "parcel.c", "line": 5, "end_line": 6, "language": "c", "kind": "string", "used_in": "log_error", "text": "Parcel %d is on the blacklist, ask the depot", "txt_line": 26, "txt_end_line": 26, "words": [{"found": "blacklist", "use": "blocklist", "txt_line": 26, "column": 21}]},
+{"file": "parcel.c", "line": 7, "end_line": 7, "language": "c", "kind": "string", "used_in": "strcmp", "text": "fast", "txt_line": 28, "txt_end_line": 28, "words": []}
+]}, "error": null}
