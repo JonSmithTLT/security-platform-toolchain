@@ -28,6 +28,7 @@ import text_form
 
 NAMES = ("text.txt", "text.json")
 LOOKS_BINARY = 8000  # Git looks for a zero byte in as many
+FIRST_LINE, LARGEST = 1000, 20_000_000  # bytes. A reader can need 25 times the size of a file in memory
 codecs.register_error("windows-1252", lambda wrong: (wrong.object[wrong.start:wrong.end].decode("cp1252", "replace"), wrong.end))
 
 
@@ -35,13 +36,13 @@ class NotRead(Exception):
     """Why a file is a gap: its code in not_scanned.py, and the reason."""
 
 
-def content(top, path):
-    """The bytes of a file. Neither a link nor a pipe that came into its place is opened."""
+def content(top, path, size=LARGEST + 1):
+    """The bytes of a file, up to this size. Neither a link nor a pipe that came into its place is opened."""
     try:
         with open(os.path.join(top, path), "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as file:
             if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
                 raise NotRead("FILE_NOT_READ", "it is no file any more")
-            return file.read()
+            return file.read(size)
     except PermissionError as error:
         raise NotRead("NOT_READABLE", "a file that this user cannot read") from error
     except OSError as error:
@@ -50,6 +51,8 @@ def content(top, path):
 
 def source(data):
     """A file as a reader wants it, and whether all of it was UTF-8."""
+    if len(data) > LARGEST:
+        raise NotRead("FILE_NOT_READ", f"it is larger than {LARGEST // 1_000_000} MB")
     if b"\0" in data[:LOOKS_BINARY] or data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         raise NotRead("FILE_NOT_READ", "it is UTF-16 or no text. Only UTF-8 and Windows-1252 are read")
     data, good = data.removeprefix(codecs.BOM_UTF8), True
@@ -109,12 +112,11 @@ def read_all(top, found, collected, progress):
     for done, path in enumerate(found.paths):
         progress.tell(done)
         try:
-            data = content(top, path) if not text_files.ending(path) or reader(text_files.reader_of(path, b"")) else b""
-            read = reader(text_files.reader_of(path, data))
+            read = reader(text_files.reader_of(path, b"" if text_files.ending(path) else content(top, path, FIRST_LINE)))
             if not read:
                 unknown[not_scanned.text_of(text_files.ending(path))] += 1
                 continue
-            text, utf8 = source(data)
+            text, utf8 = source(content(top, path))
             try:
                 reading = read.read(text, path)
             except Exception as error:  # One file must not take the others with it.

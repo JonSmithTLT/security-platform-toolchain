@@ -43,7 +43,7 @@ One item of `text.json`:
 
 - All files of the folder that Git doesn't ignore, tracked and new ones. `files.git_ignored` counts the
   files and folders that it ignores. Without a `.git`, it reads all files.
-- A link is not followed.
+- A link is not followed. A source file of more than 20 MB is not read, and is a gap.
 - The language goes by the ending of the name. A file without one goes by its first line, such as
   `#!/bin/bash`. `files.unknown` counts the files in other languages.
 - Files are UTF-8. A byte that is not is read as Windows-1252, and `files.not_utf8` counts

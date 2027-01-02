@@ -110,6 +110,17 @@ def test_each_file_is_read_as_its_bytes_say(check):
     assert "RecursionError" in (check.out / "results/text/not-scanned.jsonl").read_text()
 
 
+def test_a_file_that_is_too_large_is_a_gap_and_does_not_end_the_run(check):
+    check.write(a_c='say("a");')
+    for name, size in (("most.c", 20_000_000), ("more.c", 20_000_001), ("tool", 10**12), ("image.iso", 10**12)):  # They take no space on the disk
+        check.file(name, 'say("b");' + "\n" * 9000)
+        os.truncate(check.project / name, size)
+    (check.project / "most.c").write_bytes(b'say("b");'.ljust(20_000_000))
+    job, data, _ = check.run(30)
+    assert [item["file"] for item in data["items"]] == ["a.c", "most.c"] and job["gaps"][0]["at"] == ["more.c"]
+    assert "larger than 20 MB" in (check.out / "results/text/not-scanned.jsonl").read_text() and data["files"]["unknown"] == {"": 1, ".iso": 1}
+
+
 def test_an_unknown_language_is_counted_by_its_ending(check):
     check.write(a_c='say("a");', b_H='say("b");')
     for name in ("x.YML", "y.yml", "LICENSE", ".profile", "later.py"):
