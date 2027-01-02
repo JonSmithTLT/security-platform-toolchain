@@ -80,7 +80,8 @@ def settings(file, text):
             return found
     except ValueError:
         pass
-    raise Problem(f'{file} is not in the form that SPT knows, so it stays as it is. By hand: add "{RULE}" to permissions.allow, and "{OUTSIDE}" to sandbox.excludedCommands.')
+    raise Problem(f'{file} is not in the form that SPT knows, so it stays as it is. Repair it, and start this again. '
+                  f'To take the permission back by hand, remove "{RULE}" from permissions.allow and "{OUTSIDE}" from sandbox.excludedCommands.')
 
 
 def shown(text, found):
@@ -110,8 +111,8 @@ def with_line(name, file, text):
 
 def without_line(name, file, text, before):
     """What it is without the line. If nobody changed it since, that is exactly what was there."""
-    if text is None:
-        return None
+    if text is None or name == "claude" and not has_line(file, text):
+        return text
     if name == "codex":
         return None if text.startswith(MARK) else text
     if text == with_line(name, file, before):
@@ -186,7 +187,14 @@ def good_folder(value):
 def with_lines(found, here):
     """{client: its settings file, and what was there before} for those with SPT's lines now. A lost or damaged record names none, and the lines still count for the client."""
     known = {name: {"file": str(file), "before": None} for name, (file, _) in here.items()} | (found["clients"] if found else {})
-    return {name: about for name, about in known.items() if (text := read(Path(about["file"]))) and (RULE in text or OUTSIDE in text or text.startswith(MARK))}
+
+    def has(name):
+        try:
+            text = read(Path(known[name]["file"])) or ""
+        except OSError:
+            return not (found and found["clients"]) or name in found["clients"]   # So --off names it, and doesn't say that all is gone.
+        return RULE in text or OUTSIDE in text or text.startswith(MARK)
+    return {name: about for name, about in known.items() if has(name)}
 
 
 def state():
@@ -202,16 +210,9 @@ def person():
     return run_guard.person() and sys.stdout.isatty()
 
 
-def on(folder=None, ask=first_run.ask):
-    """Ask, and write the lines. Gives back whether it is allowed now."""
-    if not person():
-        raise Problem("Only a person can allow this, in a terminal: spt allow-agents")
-    here, before = found_clients(), recorded() or {"folder": None, "images": {}, "docker": {}, "clients": {}}
-    if not here:
-        raise Problem("Neither Claude Code nor Codex is on this machine.")
-    proposed = folder or before["folder"] or first_run.server_settings().get("SPT_PROJECTS")
-    folder = good_folder(folder) if folder else Path(first_run.choose_folder("Which folder has the projects that agents may work on?", proposed, good_folder, skip=False))
-    new, kept, left, told = {}, dict(before["clients"]), {}, {name: read_first(notes) for name, (_, notes) in here.items()}
+def planned(here, before, told):
+    """What to write: {client: (its settings file, what that is with the lines)}, what the record has of each client, and what becomes of a file that a client no longer reads."""
+    new, kept, left = {}, dict(before["clients"]), {}
     for name, (file, _) in here.items():
         text = read(file)
         if name in kept and kept[name]["file"] != str(file):
@@ -222,6 +223,20 @@ def on(folder=None, ask=first_run.ask):
         was = without_line(name, file, text, kept[name]["before"]) if name in kept else text if name == "claude" and not has_line(file, text) else without_line(name, file, text, None)
         new[name] = (file, with_line(name, file, text))
         kept[name] = {"file": str(file), "before": was, "note": str(told[name])}
+    return new, kept, left
+
+
+def on(folder=None, ask=first_run.ask):
+    """Ask, and write the lines. Gives back whether it is allowed now."""
+    if not person():
+        raise Problem("Only a person can allow this, in a terminal: spt allow-agents")
+    here, before = found_clients(), recorded() or {"folder": None, "images": {}, "docker": {}, "clients": {}}
+    if not here:
+        raise Problem("Neither Claude Code nor Codex is on this machine.")
+    proposed = folder or before["folder"] or first_run.server_settings().get("SPT_PROJECTS")
+    folder = good_folder(folder) if folder else Path(first_run.choose_folder("Which folder has the projects that agents may work on?", proposed, good_folder, skip=False))
+    told = {name: read_first(notes) for name, (_, notes) in here.items()}
+    new, _, left = planned(here, before, told)
     gone = [file for file in with_notes({"clients": {name: about for name, about in before["clients"].items() if name in here}}, here) if file not in told.values()]
     ui.heading("JOBS FROM AGENTS")
     say("  Agents can then build, test, scan, fuzz and export without a question to you. This is what SPT looks at each time:\n"
@@ -248,6 +263,8 @@ def on(folder=None, ask=first_run.ask):
     if ask("Write this? [y/N]: ").lower() not in ("y", "yes"):
         say("  Nothing was changed.")
         return False
+    before = recorded() or before   # The question can wait for hours, and the files and the record can change meanwhile.
+    new, kept, left = planned(here, before, told)
     docker = {name: value for name, value in os.environ.items() if run_guard.OF_DOCKER.fullmatch(name)}
     # First what guards, and then what lets them in.
     for file, text in left.values():
@@ -313,15 +330,17 @@ def offer_note(ask=first_run.ask):
         ui.note("good", "They know about it from their next session on.")
 
 
-def each(names, take):
-    """Take something out for each of them, and give back the errors. One file that can't be changed keeps the others from nothing."""
+def each(*works):
+    """Do each (names, take), and then name what failed. One file that can't be changed keeps the others from nothing."""
     failed = []
-    for name in names:
-        try:
-            take(name)
-        except (Problem, OSError) as error:
-            failed.append(error)
-    return failed
+    for names, take in works:
+        for name in names:
+            try:
+                take(name)
+            except (Problem, OSError) as error:
+                failed.append(str(error))
+    if failed:
+        raise Problem("\n".join(failed))
 
 
 def take_note_out():
@@ -335,8 +354,7 @@ def take_note_out():
     def take(file):
         put(file, without_note(read(file)))
         spt_version.say(f"  Agents no longer get the note about SPT, because the earlier version can't do what it says: {file}")
-    if failed := each(files, take):
-        raise failed[0]
+    each((files, take))
 
 
 def off():
@@ -349,8 +367,7 @@ def off():
         if (text := read(file)) != (new := without_line(name, file, text, lines[name]["before"])):
             put(file, new)
             changed.append(file)
-    if failed := each(lines, take) + each(notes, lambda file: put(file, without_note(read(file)))):
-        raise failed[0]
+    each((lines, take), (notes, lambda file: put(file, without_note(read(file)))))
     if found:
         run_guard.note().unlink()
     return bool(found or changed or notes)

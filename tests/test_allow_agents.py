@@ -499,7 +499,7 @@ def test_a_file_that_cannot_be_changed_keeps_no_other(home, monkeypatch, capsys,
             raise PermissionError(13, "Permission denied", str(file))
         put(file, text)
     capsys.readouterr()
-    with monkeypatch.context() as meanwhile, pytest.raises(PermissionError, match=stuck.name):
+    with monkeypatch.context() as meanwhile, pytest.raises(allow.Problem, match=stuck.name):
         meanwhile.setattr(allow, "put", only_others)
         getattr(allow, way)()
     now = allow.state()
@@ -508,12 +508,47 @@ def test_a_file_that_cannot_be_changed_keeps_no_other(home, monkeypatch, capsys,
     assert allow.off() and not allow.state()["notes"] and not allow.state()["clients"]
 
 
-def test_settings_that_somebody_broke_keep_no_other_client(home):
+@pytest.mark.parametrize("recorded", [True, False, "damaged"])
+@pytest.mark.parametrize("broken", [("claude",), ("codex",), ("claude", "codex")])
+def test_settings_that_somebody_broke_keep_no_other_client_and_are_all_named(home, broken, recorded):
+    """One is no JSON any more, and a folder in the place of the other can't be read. A file that is passed over would still let agents in, after an answer that all is gone."""
     say_yes(home)
-    (home / ".claude/settings.json").write_text(f'{{"permissions": {{"allow": ["{allow.RULE}"')
-    with pytest.raises(allow.Problem, match="By hand"):
+    files = {"claude": home / ".claude/settings.json", "codex": home / ".codex/rules/spt.rules"}
+    if recorded is not True:
+        guard.note().write_text("{") if recorded else guard.note().unlink()
+    if "claude" in broken:
+        files["claude"].write_text(f'{{"permissions": {{"allow": ["{allow.RULE}"')
+    if "codex" in broken:
+        files["codex"].unlink()
+        files["codex"].mkdir()
+    with pytest.raises(allow.Problem) as problem:
         allow.off()
-    assert set(allow.state()["clients"]) == {"claude"} and not allow.state()["notes"] and guard.note().exists()
+    assert {name for name, file in files.items() if str(file) in str(problem.value)} == set(allow.state()["clients"]) == set(broken)
+    assert not allow.state()["notes"] and guard.note().exists() == bool(recorded)
+
+
+def test_settings_that_cannot_be_read_and_were_never_written_to_are_no_matter_for_off(home, monkeypatch):
+    both = allow.found_clients()
+    with monkeypatch.context() as meanwhile:
+        meanwhile.setattr(allow, "found_clients", lambda: {"codex": both["codex"]})
+        say_yes(home)
+    (home / ".claude/settings.json").mkdir()
+    assert set(allow.state()["clients"]) == {"codex"} and allow.off() and not guard.note().exists()
+
+
+def test_what_changes_while_the_question_waits_stays(home):
+    """An image gets a yes in another terminal, and Claude Code writes its own settings."""
+    settings, new = home / ".claude/settings.json", '{"model": "new"}\n'
+    settings.write_text('{"model": "old"}\n')
+    say_yes(home)
+
+    def answer(question):
+        guard.write({**guard.allowed(), "images": {"sha256:1": "app-build"}}, allow.spt_version)
+        settings.write_text(new)
+        return "y"
+    assert allow.on(str(home / "code"), ask=answer) and allow.state()["images"] == ["app-build"]
+    assert json.loads(settings.read_text())["model"] == "new" and set(allow.state()["clients"]) == {"claude", "codex"}
+    assert allow.off() and settings.read_text() == new
 
 
 def test_a_client_that_this_shell_does_not_find_keeps_its_note_and_its_line(home, monkeypatch):

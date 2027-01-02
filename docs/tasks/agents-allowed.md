@@ -91,8 +91,8 @@ your own text in `AGENTS.md` stays to the letter.
 | `Nobody has approved the image of this project for agents yet` | The image is new, or was made again outside of SPT | Start `spt run build` in a terminal once, and answer the question |
 | The agent says that `npm` is not there, and stops | Its session is older than the note, or it does not have it | Start a new session. If `data.notes` above does not name its client, run `spt allow-agents` again |
 | The agent still asks | Its session is older, or it typed something around the command, such as a variable before it | Start a new session. What it wants around the command goes behind `spt run`, in quotes: `spt run 'set -o pipefail; CI=1 npm test 2>&1 \| tail'`. Without its first part, a failed test would end with 0 |
-| `This ran in the sandbox of Claude Code or Codex` | `spt run` leaves the sandbox only if the agent types it alone. A pipe, `<<`, `&&`, `cd`, `timeout` or `2>&1` around it can keep it in, and so does a script that calls it | The message has the folder and the line to type there. The project and the script are right as they are |
-| `is not in the form that SPT knows, so it stays as it is` | The settings of Claude Code have a form that SPT does not change | Add the two lines by hand, as the message says |
+| `This ran in the sandbox of Claude Code or Codex` | `spt run` leaves the sandbox only if the agent types it alone. A pipe, `<`, `<<`, `&&`, `cd`, `timeout` or `2>&1` around it can keep it in, and so does a script that calls it | The message has the folder and the line to type there. The project and the script are right as they are |
+| `is not in the form that SPT knows, so it stays as it is` | The settings of Claude Code are no JSON, or in a form that SPT does not change | Repair the file, and start `spt allow-agents` again. Don't add the lines by hand: SPT would not know that it has to look at what an agent starts |
 
 ## Limits
 
