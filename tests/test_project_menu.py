@@ -55,8 +55,8 @@ class Keys:
 
 
 def test_every_option_of_a_job_has_words_for_a_person():
-    for kind, (_, options) in run.OPTIONS.items():
-        for name, (_, how, default) in options.items():
+    for kind in run.OPTIONS:
+        for name, (_, how, default) in {**project_menu.asked(kind), **(run.OPTIONS[kind][1] if kind != "command" else {})}.items():   # The menu only does a command again, as it was.
             assert name in project_menu.LABELS, name
             assert "choices" in how or how.get("action") or name in project_menu.EXAMPLES
             assert default is not None or project_menu.LABELS[name][1], f"{kind} {name}"

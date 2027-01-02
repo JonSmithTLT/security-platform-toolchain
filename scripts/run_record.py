@@ -42,7 +42,7 @@ from commands import source_git, source_version  # noqa: E402
 SCHEMA = "spt.run/1"
 FILE, OUTPUT = "run.json", "output"
 LABEL = "spt.run"   # each container of a run has it, with the run's ID
-KINDS = ("build", "scan", "export", "fuzz", "replay", "web")
+KINDS = ("build", "scan", "export", "fuzz", "replay", "web", "command")
 FOLDER = re.compile(rf"({'|'.join(KINDS)})-([1-9][0-9]{{0,8}})")
 NAME = re.compile(rf"({'|'.join(KINDS)})[ -]([1-9][0-9]{{0,8}})(?:\.([1-9][0-9]{{0,8}}))?")
 HIDDEN = "***"
@@ -217,7 +217,7 @@ FIELDS = {"id": str, "kind": KINDS, "number": str, "started": str, "ended": (Non
 
 BUILT = {"compiler": ("gcc", "gcc16", "clang")}
 # The options without which a run can't be done again.
-NEEDED = {"build": BUILT, "fuzz": {**BUILT, "checks": ("address", "none")}, "replay": {"of": str}, "export": {"program": str}}
+NEEDED = {"build": BUILT, "fuzz": {**BUILT, "checks": ("address", "none")}, "replay": {"of": str}, "export": {"program": str}, "command": {"command": str, "folder": str, "in": ("web", "build")}}
 
 
 def unfit(value, form, at=""):

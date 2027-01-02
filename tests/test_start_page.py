@@ -53,6 +53,7 @@ def test_it_names_a_call_for_each_job_that_works_as_it_is_written(spt):
     done = spt()
     assert done.returncode == 0 and "Not here yet" not in done.stdout, done
     found = calls(done.stdout)
+    own = [found.pop(found.index(call)) for call in ("spt run npm test", "spt run ./check.sh")]
     assert [call.split()[2] for call in found if call.startswith("spt run")] == DAILY
     for call in found:
         words = shlex.split(call)
@@ -66,6 +67,9 @@ def test_it_names_a_call_for_each_job_that_works_as_it_is_written(spt):
         assert one["ready"] and not one["missing"] and one["add"] is None and Path(one["guide"]).is_file()
         if one["where"] == "project":
             assert spt(*one["help"].split()[1:]).stdout.startswith(f"usage: {one['start'].split(' PROGRAM')[0]}")
+    for call in own:   # Somebody without npm finds how to run a command of their own: on this page, in both helps and behind a mistake.
+        assert call in spt("--help").stdout and call in spt("run", "--help").stdout and f"This works: {call}" in spt(*call.split()[2:]).stderr
+    assert "npm" not in spt(images=["scanners", "ghidra-reader"]).stdout
     assert Path(said["data"]["program"]).is_file()
 
 

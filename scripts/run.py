@@ -12,6 +12,7 @@ import io
 import json
 import os
 import shlex
+import shutil
 import sys
 import textwrap
 from pathlib import Path
@@ -35,9 +36,14 @@ from commands import answer, command_help, spt_settings  # noqa: E402
 
 RUN, RUNS, COMPARISON, TICKETS = "spt.run-result/1", "spt.runs/1", "spt.run-comparison/1", "spt.run-tickets/1"
 HELP = """\
-usage: spt run COMMAND [OPTIONS]
+usage: spt run JOB [OPTIONS]
+       spt run YOUR COMMAND
 
-Start a job in this folder's project
+"npm: command not found"? Put spt run in front. The same for node, npx, cmake and make
+  spt run npm test              It runs in SPT's image, which has the tools
+  spt run ./check.sh            The same with a script of your own, as it is
+
+Start a job in this folder's project. It knows the steps, and says what it found
   spt run build                 Build it and run its tests
   spt run build -- COMMAND      The same with a command of your own. The next builds take it too
   spt run web                   Build a web app, and run its unit tests and its browser tests
@@ -69,6 +75,8 @@ USE = {
               "spt run list shows all builds, and spt run fuzz looks for inputs that break the program."),
     "web": ([("spt run web", "Packages, unit tests, build and browser tests"), ("spt run web --live", "Show it while you work on it")],
             {WHAT: ["--live"]}, "spt run show web opens the results of the newest one. spt browser-tests has more options for Playwright."),
+    "command": ([("spt run npm run lint", "A script of package.json"), ("spt run ./check.sh", "A script of your own, as it is"), ("spt run 'npm ci && npm test'", "A line for the shell")],
+                {"Where it runs": ["--in"]}, "spt run web and spt run build know the steps themselves, and say what they found."),
     "scan": ([("spt run scan", "Scan the project that you are in")], {}, "spt run show scan has the folder with each list."),
     "fuzz": ([("spt run fuzz reader --time 10m", "Ten minutes, or go on with the campaign that is there"), ("spt run fuzz --cores all", "On every core, until Ctrl+C"),
               ("spt run fuzz --inputs seeds --time 30m", "Start with the files in seeds")],
@@ -94,7 +102,7 @@ OTHER_WORDS = {"--timeout": "--time", "--duration": "--time", "--minutes": "--ti
                "--workers": "--cores", "--corpus": "--inputs", "--seeds": "--inputs", "--seed": "--inputs", "--input": "--inputs", "--sanitizer": "--checks",
                "--sanitizers": "--checks", "--cc": "--compiler", "--toolchain": "--compiler", "--fresh": "--new", "--restart": "--new", "--dir": "--project",
                "--folder": "--project", "--watch": "--live", "--dev": "--live"}
-OTHER_COMMANDS = {"test": "build", "compile": "build", "make": "build", "fuzzer": "fuzz", "campaign": "fuzz", "reproduce": "replay", "crashes": "replay", "ghidra": "export",
+OTHER_COMMANDS = {"test": "build", "compile": "build", "fuzzer": "fuzz", "campaign": "fuzz", "reproduce": "replay", "crashes": "replay", "ghidra": "export",
                   "decompile": "export", "secrets": "scan", "sbom": "scan", "frontend": "web", "serve": "web", "runs": "list", "ls": "list", "status": "list", "kill": "stop",
                   "diff": "compare", "rerun": "again", "repeat": "again", "report": "ticket", "info": "show", "logs": "show"}
 
@@ -135,15 +143,22 @@ OPTIONS = {
         "live": ("--live", {"action": "store_true", "help": "only show it on this machine while you work on it. Without a person it goes on, and `spt run stop` ends it"}, False)}),
     "replay": ("Run each crash that a campaign found again, with the source of today.", {
         "of": ("of", {"nargs": "*", "metavar": "RUN", "help": "the campaign, such as: fuzz 3 (default: the newest)"}, None)}),
+    "command": ("Run a command or a script of your own once, as it is, in SPT's image. Its exit status is the one of the command, or 125 if it was not started.", {
+        "in": ("--in", {"choices": list(jobs.IMAGES), "help": "web has Node and the browsers, build the tools for C and C++ (default: the one that has what you call)"}, None)}),
 }
-COMMAND = ("build", "fuzz", "replay")   # They take the command that builds the project after --.
+COMMAND = ("build", "fuzz", "replay", "command")   # They take a command after --. For the first three it builds the project.
+NOT_STARTED = 125   # As with Docker. Every other exit status is the one of a person's own command.
 
 
 def parser(kind, argv, changes=False):
     """The options of a job. With `changes` only those that somebody gave are in the result, to change a run."""
     about, options = OPTIONS[kind]
-    made = answer.parser(argv, prog=f"spt run {'again ' * changes}{kind}", description=about, allow_abbrev=False, **use(kind, changes),
-                         epilog="The command that builds the project can follow after --, such as: -- make release" if kind in COMMAND else None)
+    once = kind == "command" and not changes
+    made = answer.parser(argv, prog=f"spt run {'again ' * changes}{kind}", description=about, allow_abbrev=False, **use(kind, changes), usage="spt run YOUR COMMAND" if once else None,
+                         epilog="These options stand before the command, such as: spt run --in build ./check.sh. What follows it belongs to it." if once else
+                         "The command that builds the project can follow after --, such as: -- make release" if kind in COMMAND else None)
+    if once:
+        made.about(as_typed=lambda words: " ".join(["spt run", *words, "npm run lint"]))
     for name, (flag, how, default) in options.items():
         if flag.startswith("--"):
             made.add_argument(flag, dest=name, default=argparse.SUPPRESS if changes else default, **how)
@@ -181,9 +196,13 @@ def meant(args, kind):
         found = Path(args.project)
         if not found.is_dir():
             raise Problem("NO_FOLDER", f"{found} is no folder.")
-        return found
-    here = Path.cwd().resolve()
-    root = records.checkout(here) or here
+        if kind != "command":
+            return found
+    here = Path(args.project or Path.cwd()).resolve()   # A command can be about a part of its project.
+    root = records.checkout(here)
+    if kind == "command" and not root:   # As npm finds the app from a folder in it. A home folder is no project.
+        root = next((folder for folder in (here, *here.parents) if (folder / "package.json").is_file() and not Path.home().is_relative_to(folder)), None)
+    root = root or here
     if kind == "web":
         above = (folder for folder in (here, *here.parents) if folder == root or root in folder.parents)
         return next((folder for folder in above if jobs.browser_tests.is_project(folder)), here)
@@ -212,6 +231,14 @@ def skipped(suite):
 
 def not_run(count):
     return f", {count} did not run" if count else ""
+
+
+def of_command(run):
+    """Its exit status. What that means, only the command knows."""
+    line = " ".join(run.data["options"]["command"].split())
+    line = line if len(line) <= 80 else f"{line[:77]}..."
+    ended = run.data["ended"] or {}
+    return ({}, line) if ended.get("message") or not ended else ({"exit_code": ended["exit_code"]}, f"{line} ended with {ended['exit_code']}")
 
 
 def of_build(run):
@@ -343,7 +370,7 @@ def outcome(counts):
     return f"{len(failed)} of {counts['tests']} failed: {', '.join(failed[:3])}" if failed else f"{counts['tests']} passed"
 
 
-RESULTS = {"web": of_web, "build": of_build, "scan": of_scan, "export": of_export, "fuzz": of_fuzz, "replay": of_replay}
+RESULTS = {"web": of_web, "command": of_command, "build": of_build, "scan": of_scan, "export": of_export, "fuzz": of_fuzz, "replay": of_replay}
 
 
 def described(run, alive=...):
@@ -426,9 +453,9 @@ def page(about, gaps=()):
 
 # The commands
 
-def job(kind, argv, project=None, again=None):
-    """Start a job, or do one again. Return the exit code of its answer."""
-    command = None
+def job(kind, argv, project=None, again=None, meant=None):
+    """Start a job, or do one again. Return the exit code of its answer. `meant` is what to say if a command is no program, and reads like the name of a job."""
+    command, words = None, []
     if "--" in argv and kind in COMMAND:
         at = argv.index("--")
         argv, words = argv[:at], argv[at + 1:]
@@ -442,15 +469,19 @@ def job(kind, argv, project=None, again=None):
         options["command"] = options.get("command") if command is None else command
         if command is not None:
             options.pop("command_from", None)
-        elif again and options["command"] is not None:
+        elif again and options["command"] is not None and kind != "command":
             options["command_from"] = options.get("command_from") or again.name   # Nobody gave it now.
     if kind == "replay" and not again:
         options["of"] = " ".join(options["of"]) or None
+    if kind == "command" and not again:
+        options["folder"] = args.project or str(Path.cwd().resolve())
+        if " " in command and (Path(options["folder"]) / command).is_file():
+            options["command"] = shlex.quote(command if "/" in command else f"./{command}")   # A script whose name has spaces, and no line for the shell.
 
     def work():
         try:
             done, code = jobs.start(kind, project or project_of(args, kind), options, say=say, pick=(lambda *_: None) if args.json else pick, quiet=args.json, again=again,
-                                    same_images=not getattr(args, "new_image", False))
+                                    same_images=not getattr(args, "new_image", False), meant=meant)
         except (Problem, OSError) as problem:
             if (made := getattr(problem, "job", None)) and made.run:
                 problem.data, problem.gaps = described(made.run), made.gaps
@@ -460,18 +491,40 @@ def job(kind, argv, project=None, again=None):
             if code == 130 and not about:
                 print(json.dumps(answer.failed(RUN, "STOPPED", "It was stopped before it began", gaps=done.gaps)))
             elif about and about["state"] in ("failed", "stopped"):
-                print(json.dumps(answer.failed(RUN, about["state"].upper(), (about["record"]["ended"] or {}).get("message") or "", data=about, gaps=done.gaps)))
+                print(json.dumps(answer.failed(RUN, about["state"].upper(), (about["record"]["ended"] or {}).get("message") or (about["result"] or {}).get("text") or "", data=about, gaps=done.gaps)))
             else:
                 print(json.dumps(answer.found(RUN, about, gaps=done.gaps)))
+        elif about and kind == "command":   # Standard output has only what the command itself says.
+            print(f"\n{line(about)}", file=sys.stderr)
+            for gap in done.gaps:
+                ui.note("warn", gap["message"], sys.stderr)
         elif about:
             page(about, done.gaps)
+            if kind == "web" and not options.get("live") and (more := own_scripts(done.project)):
+                ui.note("dim", more)
         elif code == 130:
             print("Stopped before it began", file=sys.stderr)
         return code
-    return answered(args.json, RUN, work)
+    return answered(args.json or bool(meant) and "--json" in words, RUN, work, NOT_STARTED if kind == "command" else 2)
 
 
-def answered(as_json, schema, work):
+def own_scripts(project):
+    """How somebody without npm runs the scripts of a web app in the image that has just tested it, or None. Without this, a script with npm in it is handed over that this machine can't run."""
+    if shutil.which("npm"):
+        return None
+    here = Path.cwd().resolve()
+    inside = here.is_relative_to(project)
+    begin = "spt run " + ("" if inside else f"--project {shlex.quote(str(project))} ")
+    for path in (*sorted(project.glob("*.sh")), *sorted(project.glob("scripts/*.sh"))):
+        text = jobs.script_text(path, project)
+        if jobs.calls(text, jobs.IMAGES["web"][2]) and not jobs.calls(text, "spt|docker|podman"):
+            name = os.path.relpath(path, here if inside else project)
+            return f"{path.name} calls npm, which this machine lacks. In the image it runs like this: {begin}{shlex.quote(name if name.startswith('../') else f'./{name}')}"
+    name = next((name for name in ("lint", "typecheck", "check") if name in jobs.scripts_of(project)), None)
+    return f"Your own scripts and npm commands run in the same image: {begin}{f'npm run {name}' if name else 'npm test'}"
+
+
+def answered(as_json, schema, work, failed=2):
     """Do the work, and give a person or a program the reason if it was not possible."""
     try:
         return work()
@@ -489,7 +542,7 @@ def answered(as_json, schema, work):
             print(json.dumps(answer.failed(schema, code, text, data=getattr(problem, "data", None), gaps=getattr(problem, "gaps", ()), **details)))
         else:
             print(f"{ui.sign('bad', stream=sys.stderr)} {text}", file=sys.stderr)
-        return 2
+        return failed
 
 
 def split(argv):
@@ -711,6 +764,25 @@ def works(name, rest):
     return True
 
 
+def names():
+    """What can stand behind `spt run`, beside a command of the person's own."""
+    return [*(kind for kind in OPTIONS if kind != "command"), *LOOKS, "again"]
+
+
+def once(argv, meant=None):
+    """Do a command of the person's own. The options of SPT stand before it."""
+    at = 0
+    while argv[at:] and argv[at].startswith("-") and argv[at] != "--":
+        at += 2 if argv[at] in ("--in", "--project") else 1
+    own, words = argv[:at], argv[at + (argv[at:at + 1] == ["--"]):]
+    if words and words[0] in names() and "--" not in argv[:at + 1]:
+        return main([words[0], *own, *words[1:]])   # A job, with its options in front.
+    try:
+        return job("command", [*own, "--", *words], meant=meant)
+    except SystemExit as wrong:   # A mistake in the options.
+        return NOT_STARTED if wrong.code else 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     for stream in (sys.stdout, sys.stderr):
@@ -728,20 +800,22 @@ def main(argv=None):
         print(HELP, end="")
         print(f"\nGuide: {command_help.guide_place(GUIDE)}")
         return 0
-    if name in OPTIONS:
+    if name == "web" and "--" in rest:
+        at = rest.index("--")
+        return once([*rest[:at], "--in", "web", *rest[at:]])
+    if name in OPTIONS and (name != "command" or {"-h", "--help"} & set(rest)):
         return job(name, rest)
     if name in LOOKS:
         about, schema, work, words = LOOKS[name]
         return looked(name, about, rest, schema, work, words)
     if name == "again":
         return again(rest)
-    names = [*OPTIONS, *LOOKS, "again"]
-    right = OTHER_COMMANDS.get(name) or command_help.near(name, names)
-    text = f"There is no `spt run {name}`. It can be: {', '.join(names)}."
-    if right:
-        text += f" Did you mean {right}? This works: {shlex.join(['spt', 'run', right, *rest]) if works(right, rest) else USE.get(right, USE['show'])[0][0][0]}"
-    else:
-        text += " This works: spt run --help"
+    right = OTHER_COMMANDS.get(name) or command_help.near(name, names())
+    right = "web" if right == "build" and browser_tests.is_project(Path.cwd()) else right
+    hint = right and f"Did you mean {right}? This works: {shlex.join(['spt', 'run', right, *rest]) if works(right, rest) else USE.get(right, USE['show'])[0][0][0]}"
+    if name not in OTHER_COMMANDS:
+        return once(argv, hint)
+    text = f"There is no `spt run {name}`. It can be: {', '.join(names())}. {hint}"
     if "--json" in rest:
         print(json.dumps(answer.failed(None, "INVALID_ARGUMENTS", text)))
     else:

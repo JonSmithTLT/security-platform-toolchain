@@ -59,11 +59,17 @@ def rows(pairs):
         yield from textwrap.wrap(what, wide, initial_indent=f"  {call:<{longest}}  ", subsequent_indent=" " * (longest + 4), break_long_words=False, break_on_hyphens=False)
 
 
+def own_command():
+    """How a person puts `spt run` in front of a command, in the words of its help."""
+    return run.HELP.split("\n\n")[1]
+
+
 def help_text():
     spt = launcher()
     about = {**dict(spt.COMPONENTS), **{name: what for name, (_, what) in spt.PROGRAMS.items()}}
     parts = ["usage: spt COMMAND [OPTIONS]",
              textwrap.fill("Builds, tests, scans and fuzzes your projects in containers, and reads programs with Ghidra. It works without internet.", command_help.width()),
+             own_command(),
              "Most often\n" + "\n".join(rows([("spt", "The menu, in a terminal window. Without one: what is ready here, and how it starts"),
                                             ("spt help fuzz", "All about one command"), ("spt run list", "What was run in this project, and what came out")])),
              "Every day, in the folder of your project\n" + "\n".join(rows([(start(kind), run.OPTIONS[kind][0]) for kind in DAILY]))]
@@ -132,6 +138,8 @@ def page(said):
         ready = [(one["start"], one["what"]) for one in data["jobs"] if one["where"] == where and one["ready"] is not False]
         if ready:
             yield "\n" + "\n".join([title, *rows(ready)])
+    if any(one["job"] in run.jobs.IMAGES and one["ready"] is not False for one in data["jobs"]):
+        yield f"\n{own_command()}"
     missing = {}
     for one in data["jobs"]:
         if one["add"]:
@@ -161,6 +169,8 @@ def meant(words):
     if first.startswith("-"):
         right = command_help.near(first, ["--help", "--json"])
         return [right] if right else None
+    if "/" in first or any(re.fullmatch(names, first) for _, _, names in run.jobs.IMAGES.values()):
+        return ["run", *words]   # A command of the person's own.
     right = OTHER_WORDS.get(first) or (["run", first] if first in kinds else None) or (["run", run.OTHER_COMMANDS[first]] if first in run.OTHER_COMMANDS else None)
     if right is None:
         right = command_help.near(first, [*own, *kinds])

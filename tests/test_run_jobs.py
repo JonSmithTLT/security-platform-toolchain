@@ -36,7 +36,7 @@ if words[:2] == ["image", "inspect"]:
     name = words[-1]
     if acts.get("no image") and acts["no image"] in name:
         sys.exit("Error: No such image: " + name)
-    about = {{"Id": "sha256:" + acts.get("id", "a") * 64, "Config": {{"Labels": {{"org.opencontainers.image.version": "9.9.9"}}, "Entrypoint": ["native_ci.py"]}}}}
+    about = {{"Id": "sha256:" + acts.get("id", "f" if "frontend" in name or name.endswith("f" * 64) else "a") * 64, "Config": {{"Labels": {{"org.opencontainers.image.version": "9.9.9"}}, "Entrypoint": ["native_ci.py"]}}}}
     form = words[words.index("--format") + 1] if "--format" in words else ""
     print(json.dumps(next((part for name, part in about["Config"].items() if name in form), about)))
 elif words[0] == "ps":
@@ -45,6 +45,8 @@ elif words[0] == "stop":
     os.unlink(place + "/boxes")
 elif words[-1] == "--version":
     print("cc 1.0")
+elif words[-2] == "bash" and words[-3].startswith("command -v"):   # Whether an image has this program.
+    sys.exit(words[-1] in acts.get("lacks", {{}}).get("web" if "f" * 64 in "".join(words) else "build", "").split())
 elif words[0] == "run":
     if "-d" in words:
         open(place + "/boxes", "w").write(words[words.index("--label") + 1].partition("=")[2])
@@ -744,23 +746,24 @@ def test_the_list_shows_what_is_gone_and_what_is_damaged(place):
 
 @pytest.mark.parametrize("words", [["biuld"], ["build", "--compiler", "tcc"], ["fuzz", "--time", "soon"], ["scan", "extra"], ["build", "--comp", "gcc"], ["export"]])
 def test_a_wrong_call_starts_nothing(place, words):
+    place.acts(lacks={"web": "biuld", "build": "biuld"})
     try:
         ended = run.main([*words, "--json"])
     except SystemExit as stop:
         ended = stop.code
     answer = answers.check(json.loads(place.capsys.readouterr().out))
-    assert ended == 2 and answer["error"]["code"] == "INVALID_ARGUMENTS" and not place.calls()
+    assert ended == (125 if words == ["biuld"] else 2) and answer["error"]["code"] == "INVALID_ARGUMENTS" and not place.calls()
 
 
 def test_every_word_of_the_overview_is_a_command_and_has_help(capsys):
     named = re.findall(r"^  spt run ([a-z]+)", run.HELP, re.MULTILINE)
-    assert set(named) == {*run.OPTIONS, *run.LOOKS, "again"}
-    for name in dict.fromkeys(named):
+    assert set(named) - {"npm"} == set(run.names())
+    for name in [*run.names(), "command"]:
         try:
             assert run.main([name, "--help"]) == 0
         except SystemExit as stop:
             assert stop.code == 0
-        assert f"spt run {name}" in capsys.readouterr().out
+        assert f"spt run {name if name != 'command' else 'YOUR COMMAND'}" in capsys.readouterr().out
 
 
 def test_a_live_page_goes_on_for_a_program_until_it_is_stopped(place, monkeypatch):

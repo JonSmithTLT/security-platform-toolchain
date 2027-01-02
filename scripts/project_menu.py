@@ -169,7 +169,7 @@ def note(one):
 
 def asked(kind):
     """The options that the page of a job shows, with what each is."""
-    return {name: about for name, about in run.OPTIONS[kind][1].items() if name != "live"}
+    return {name: about for name, about in run.OPTIONS[kind][1].items() if name not in ("live", "in")}
 
 
 def start_page(kind):

@@ -25,7 +25,7 @@ LIST = tomllib.loads((ROOT / "tests/commands.toml").read_text(encoding="utf-8"))
 SEEN = ROOT / "tests/help/seen.py"
 FOLDERS = ("scripts", "commands", "mcp-servers", "images", "common", "data-bundles/fetch")
 # `spt run` starts its jobs itself, before there is a parser with their names.
-RUN = ("build", "web", "scan", "fuzz", "replay", "export", "list", "show", "ticket", "stop", "compare", "which", "again build 1")
+RUN = ("build", "web", "command", "scan", "fuzz", "replay", "export", "list", "show", "ticket", "stop", "compare", "which", "again build 1")
 
 
 def start(name, *words, parse=False, **options):

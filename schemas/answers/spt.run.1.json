@@ -43,7 +43,8 @@
         "export",
         "fuzz",
         "replay",
-        "web"
+        "web",
+        "command"
       ]
     },
     "number": {
