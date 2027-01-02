@@ -410,6 +410,7 @@ def commands(place):
     need(told(place, app, "npm run e2e", 1) == ["BROWSERS_ARE_HERE"], "it does not say that the browsers are in the image")
     began = time.monotonic()
     need(told(place, app, "npx nope-nope", 1) == ["NO_NETWORK"] and time.monotonic() - began < 40, "npx waits for a registry, or nothing says why it failed")
+    need(told(place, app, "npm audit", 1) == ["NO_NETWORK"], "npm audit finds nothing, and nobody was asked")
     need(told(place, app, "git config core.hooksPath hooks", 255) == ["GIT_IS_KEPT"], "nothing says why .git can't be changed")
     need([told(place, app, line, 125) for line in ("./ours.sh", "npx vite", "nope-nope")] == ["CALLS_SPT", "NO_ADDRESS", "INVALID_ARGUMENTS"], "what can't work was started")
     need(place.spt(app, "again", "command", "1")["data"]["record"]["options"] == place.of(app, "command 1")["record"]["options"], "done again, it is another command")

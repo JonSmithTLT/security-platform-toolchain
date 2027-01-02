@@ -828,7 +828,8 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         code = main()
-        sys.stdout.flush()
+        if sys.stdout:   # None after `>&-`.
+            sys.stdout.flush()
         sys.exit(code)
     except BrokenPipeError:
         os.dup2(os.open(os.devnull, os.O_WRONLY), 1)

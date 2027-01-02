@@ -97,6 +97,36 @@ def test_a_text_from_a_pipe_or_a_file_reaches_the_program(app, monkeypatch, comm
         assert app.ask("again", "command", "1", code=125)["error"]["code"] == "INPUT_NEEDED"
 
 
+@pytest.mark.parametrize(("line", "stays"), [
+    ("cat text | RUN", False), ("RUN < text", False), ("cat text | timeout 9 RUN", False), ("timeout 9 RUN < text", False),
+    ("cat text | { RUN; true; }", True), ("{ RUN; true; } < text", True), ("cat text | while read -r one; do timeout 9 RUN; cat > /dev/null; done", True)])
+def test_what_the_shell_above_reads_too_stays_there(tmp_path, line, stays):
+    (tmp_path / "text").write_text("one\ntwo\n")
+    ask = f"'{sys.executable}' -B -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import run_jobs; print(run_jobs.shared(os.fstat(0)))' '{Path(run.__file__).parent}'"
+    assert subprocess.run(["bash", "-c", line.replace("RUN", ask)], cwd=tmp_path, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60).stdout == f"{stays}\n"
+
+
+@pytest.mark.parametrize("before", ["", "sleep 0.5;"])
+def test_a_text_that_stays_is_never_lost_without_a_word(app, monkeypatch, before):
+    """Also if it comes later. `$S run node a.js | timeout 9 $S run node b.js` takes a second until its first letter."""
+    before_this = os.dup(0)
+    with subprocess.Popen(["bash", "-c", f"{before} echo one"], stdout=subprocess.PIPE) as late:
+        os.dup2(late.stdout.fileno(), 0)
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(fileno=lambda: 0, isatty=lambda: False))
+        monkeypatch.setattr(os, "getppid", os.getpid)
+        try:
+            assert run.main(["bash"]) == 0 and "To give it to the command: cat | spt run" in app.capsys.readouterr().err
+            assert os.read(0, 9) == b"one\n" and late.wait() == 0
+            assert run.main(["bash"]) == 0 and "cat | spt run" not in app.capsys.readouterr().err, "at its end, nothing is lost"
+        finally:
+            os.dup2(before_this, 0)
+            os.close(before_this)
+
+
+def test_a_closed_standard_output_changes_no_exit_status():
+    assert subprocess.run(["bash", "-c", '"$0" -B "$1" --help >&-', sys.executable, run.__file__], capture_output=True, text=True, timeout=60).returncode == 0
+
+
 def test_a_program_gets_the_bytes_that_the_command_prints(app, tmp_path):
     app.acts(report=r"printf 'one\r\n\377'; echo two >&2")
     with (tmp_path / "out").open("w") as out, (tmp_path / "err").open("w") as err, pytest.MonkeyPatch.context() as patch:
@@ -106,7 +136,7 @@ def test_a_program_gets_the_bytes_that_the_command_prints(app, tmp_path):
     assert (tmp_path / "out").read_bytes() == b"one\r\n\xff" and "two" in (tmp_path / "err").read_text() and "one" not in (tmp_path / "err").read_text()
     assert "2>&1" not in app.calls()[0][-2]
     log, = app.spt.glob("results/app/command-1/logs/*.log")
-    assert {"one", "two"} <= set(log.read_text().split())
+    assert all(word in log.read_text() for word in ("one", "two")), "the two streams can meet in the middle of a line"
     # In one stream, only the container can keep both in their order.
     given(app, "npm", "run", "report")
     assert app.calls()[1][-2].endswith("2>&1")
@@ -124,7 +154,8 @@ def test_a_command_gets_the_image_that_has_what_it_calls(place, words, text, web
     call, options = place.calls()[-1], answer["data"]["record"]["options"]
     assert [one["for"] for one in answer["data"]["record"]["images"]] == [options["in"]] == [kind]
     assert ("build" in call) == (kind == "build"), "the image for C and C++ sets up its compilers with this word"
-    assert ("npm_config_offline=true" in call) == (kind == "web"), "npx waits a minute for a registry"
+    assert ("npm_config_fetch_retries=0" in call) == (kind == "web"), "npx waits a minute for a registry"
+    assert "offline" not in " ".join(call), "`npm audit` would find 0 vulnerabilities without asking anybody"
     assert call[call.index("-w") + 1] == options["folder"] == str(place.app) and call[call.index("--network") + 1] == "none"
 
 
@@ -148,7 +179,7 @@ def test_a_word_that_nobody_knows_starts_nothing(app, words, right):
 
 @pytest.mark.parametrize(("text", "starts"), [
     ("#!/bin/sh\nset -eu\nexec spt run web\n", False), ("cd site && spt run web | tee log\n", False), ("if ! timeout 60 spt run web; then\n", False), ("CI=1 spt \\\n  run web\n", False), ("#!/usr/bin/env bash\nout=$(spt run web)\n", False),
-    ("# spt run web\nnpm test\n", True), ("echo 'spt run web'\n", True), ("cat <<'END'\nusage:\n  spt run web\nEND\nnpm test\n", True), ("cat <<END\nhelp\nEND\nspt run web\n", False), ("cat spt.toml\n./spt\n", True), ("command -v spt > /dev/null && exec spt run web\nnpm test\n", True), ("#!/usr/bin/env python3\nspt = 1\n", True)])
+    ("# spt run web\nnpm test\n", True), ("echo 'spt run web'\n", True), ("cat <<'END'\nusage:\n  spt run web\nEND\nnpm test\n", True), ("cat <<END\nhelp\nEND\nspt run web\n", False), ("cat <<'END' | spt run web\n1\nEND\n", False), ("cat spt.toml\n./spt\n", True), ("command -v spt > /dev/null && exec spt run web\nnpm test\n", True), ("#!/usr/bin/env python3\nspt = 1\n", True)])
 def test_a_script_that_calls_spt_is_not_started_in_an_image(app, text, starts):
     script(app, text)
     if starts:
@@ -161,17 +192,17 @@ def test_a_script_that_calls_spt_is_not_started_in_an_image(app, text, starts):
 
 
 @pytest.mark.parametrize(("line", "starts"), [("npm run dev", False), ("npm run dev -- --host", False), ("npm run preview", False), ("npx vite", False), ("npm ci && npm run dev", False), ("npm start", False), ("CI=1 npx --no-install vite", False), ("npm run dev 2>&1", False), ("npm run dev &", False),
-                                             ("npm run build", True), ("npm run e2e", True), ("npm run watch", True), ("npm run dev & sleep 2; npm test", True), ("npm run dev & npx playwright test", True), ("timeout 5 npm run dev", True)])
+                                             ("npm run build", True), ("npm run e2e", True), ("npm run watch", True), ("npm run dev & sleep 2; npm test", True), ("npm run dev & npx playwright test", True), ("npx vite --version", True), ("npm run dev -- --help", True), ("npx vite --host", False), ("timeout 5 npm run dev", True)])
 def test_a_server_that_nobody_can_open_is_not_started(app, line, starts):
     answer = own(app, line, code=0 if starts else 125)
     assert bool(app.calls()) == starts and (starts or answer["error"]["code"] == "NO_ADDRESS" and "spt run web --live" in answer["error"]["message"])
 
 
 @pytest.mark.parametrize(("said", "gap", "helps"), [
-    ("Failed to install browsers\nError: spawn sudo ENOENT", "BROWSERS_ARE_HERE", "Without `playwright install`"), ("sh: line 1: tsc: command not found", "NOT_INSTALLED", "spt run npm install"), ("Error [ERR_MODULE_NOT_FOUND]: Cannot find package", "NOT_INSTALLED", "spt run npm install"), ("npm error code ENOTCACHED", "NOT_INSTALLED", "npm install"),
+    ("Failed to install browsers\nError: spawn sudo ENOENT", "BROWSERS_ARE_HERE", "Without `playwright install`"), ("sh: line 1: tsc: command not found", "NOT_INSTALLED", "spt run npm install"), ("Error [ERR_MODULE_NOT_FOUND]: Cannot find package", "NOT_INSTALLED", "spt run npm install"), ("npm error code ENOTCACHED", "NOT_INSTALLED", "npm install"), ("npm error code ENOTFOUND", "NOT_INSTALLED", "npm install"),
     ("./check.sh: line 2: spt: command not found", "CALLS_HOST", "without `spt run`"), ("env: 'docker': No such file or directory", "CALLS_HOST", "calls docker"), ("make: cmake: No such file or directory", "OTHER_IMAGE", "`npm test` needs this one. So it has to be two commands"),
     ("No such file or directory: 'cmake'", "OTHER_IMAGE", "two commands"), ("curl: (6) Could not resolve host: example.test", "NO_NETWORK", "no network"), ("npm error code ENOTCACHED", "NO_NETWORK", "no network"),
-    ("error: could not lock config file .git/config: Read-only file system", "GIT_IS_KEPT", "npm ci --ignore-scripts"), ("EROFS: read-only file system, open '/app/.git/hooks/pre-commit'", "GIT_IS_KEPT", "`prepare`"),
+    ("error: could not lock config file .git/config: Read-only file system", "GIT_IS_KEPT", "spt run npm ci --ignore-scripts"), ("EROFS: read-only file system, open '/app/.git/hooks/pre-commit'", "GIT_IS_KEPT", "`prepare`"),
     ("[UNRESOLVED_IMPORT] Could not resolve './nope.js' in src/main.ts", None, ""), ("{ env: 'test', port: 3000 }", None, ""), ("No such file or directory: 'test'", None, ""), ("AssertionError: expected cmake: not found", None, ""), ("404 page not found", None, ""), ("1 failed", None, ""), ("", None, "")])
 def test_a_failure_that_spt_knows_names_what_helps(app, said, gap, helps):
     script(app, "npm test\n")

@@ -215,7 +215,7 @@ What your own programs print under another name stays in the logs as it is.
 - A project that names GCC itself, such as `/usr/bin/gcc` in a `CMakeLists.txt`, is built by the compiler of the run all the same: it takes
   that place in the container, and SPT says where the project names it. Nothing takes the place of `clang` or of a GCC 16 that the project
   names, so SPT names the files that the fuzzer can't see into.
-- If a script or a `while read` loop reads from a pipe, `spt run` in it leaves that text alone, because Docker would take all of it. SPT says so, and
+- If a script or a `while read` loop reads from a pipe or a file, `spt run` in it leaves that text alone, because Docker would take all of it. SPT says so, and
   `cat | spt run COMMAND` gives the text to the command.
 - Without Git, SPT doesn't know which files you edited, and says so when you compare. It notices a file over 32 MB, or one that can hold a
   password, by its size and time.
