@@ -127,6 +127,11 @@
                     }
                   }
                 },
+                "hangs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Inputs of a campaign or a replay that the program does not end with in time. They are not in bugs."
+                },
                 "inputs": {
                   "type": "integer"
                 },

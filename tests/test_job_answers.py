@@ -86,6 +86,8 @@ def test_the_gaps_of_a_replay():
     # An input that was too slow counts as one that did not run too.
     assert _codes(job_answers.replay_gaps({"environment_error_count": 5, "timeout_count": 2, "not_run_count": 4})) == {
         "INPUTS_NOT_RUN": 4, "INPUTS_TIMED_OUT": 2, "INPUTS_FAILED_TO_RUN": 3}
+    for cancelled, said in ((True, "The job was asked to end before these inputs ran"), (False, "These inputs were not tried, because others before them did not finish in time. To try all, leave out --max-timeouts")):
+        assert job_answers.replay_gaps({**replay, "not_run_count": 4, "cancelled": cancelled}) == [{"code": "INPUTS_NOT_RUN", "message": said, "count": 4}]
     bugs = [{"changed_lines": answer and {"answer": answer}} for answer in ("ran", "not_known", "did_not_run", "not_known", None)]
     assert _codes(job_answers.replay_gaps({**replay, "fix_check": {"bugs": bugs}})) == {"CHANGED_LINES_NOT_KNOWN": 2}
 

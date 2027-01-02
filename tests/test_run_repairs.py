@@ -3,8 +3,10 @@
 import json
 import os
 import shlex
+import stat
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -375,15 +377,21 @@ def test_a_job_in_a_closed_project_does_not_start(place, monkeypatch, command): 
     assert error["code"] == "PROJECT_CLOSED" and "gives root no access" in error["message"] and not place.calls() and not (place.spt / "results").exists()
 
 
-# What Docker says where root is nobody: it gets through a folder only if everybody does.
+# What Docker says where root is nobody: it gets through a folder only if everybody does. That counts for what it mounts, and for a place in something else that it mounted.
 SQUASHED = """#!{python}
 import os, re, sys
-for source in re.findall(r'type=bind,"source=([^"]*)"', "\\n".join(sys.argv)):
-    above = os.path.dirname(source)
-    while above.startswith({place!r} + "/"):
-        if not os.stat(above).st_mode & 1:
-            sys.exit(print('docker: Error response from daemon: invalid mount config for type "bind": stat ' + source + ": permission denied", file=sys.stderr) or 126)
-        above = os.path.dirname(above)
+drive = os.environ["DRIVE"]
+def through(folder, path):
+    while folder.startswith(drive):
+        if not os.stat(folder).st_mode & 1:
+            sys.exit(print('docker: Error response from daemon: invalid mount config for type "bind": stat ' + path + ": permission denied", file=sys.stderr) or 126)
+        folder = os.path.dirname(folder)
+mounts = re.findall(r'type=bind,"source=([^"]*)","target=([^"]*)"', "\\n".join(sys.argv))
+for source, target in mounts:
+    through(os.path.dirname(source), source)
+    for outer, place in mounts:
+        if target.startswith(place + "/"):
+            through(os.path.dirname(outer + target[len(place):]), target)
 os.execv({docker!r}, [{docker!r}, *sys.argv[1:]])
 """
 
@@ -394,7 +402,8 @@ def squashed(place, monkeypatch):   # noqa: F811
     for name in ("on_share", "filesystem"):
         monkeypatch.setattr(repairs.first_run, name, lambda folder: "nfs4")
     (place.folder / "drive").mkdir()
-    (place.folder / "drive/docker").write_text(SQUASHED.format(python=sys.executable, place=str(place.folder), docker=str(place.folder / "bin/docker")))
+    (place.folder / "drive/docker").write_text(SQUASHED.format(python=sys.executable, docker=str(place.folder / "bin/docker")))
+    monkeypatch.setenv("DRIVE", f"{place.folder}/")
     (place.folder / "drive/docker").chmod(0o755)
     monkeypatch.setenv("PATH", f"{place.folder / 'drive'}:{os.environ['PATH']}")
     before = os.umask(0o077)
@@ -432,6 +441,44 @@ def test_one_line_lets_docker_in_on_a_drive_that_takes_root_for_nobody(squashed,
         assert len(squashed.ask("scan", code=20)["data"]["record"]["steps"]) == 2, "the other two need data"
     assert os.umask(mask) == mask and (squashed.spt / "results/app/scan-1/output").stat().st_mode & 0o777 == 0o777 & ~mask | 1
     assert not any(one.stat().st_mode & mask for one in squashed.spt.rglob("*") if one.is_file() and one.name != "run.json"), "a file is more open than the mask says"
+
+
+@pytest.mark.parametrize("mask", [0o022, 0o027, 0o077])
+def test_a_closed_project_on_a_disk_is_built_in_a_copy_on_such_a_drive(squashed, monkeypatch, mask):
+    """No root is stopped by a closed clone on a disk of this machine. Its copy in SPT's folder was as closed, and there Docker could not mount the history of the project in it."""
+    monkeypatch.setenv("DRIVE", str(squashed.spt))
+    monkeypatch.setattr(repairs.first_run, "on_share", lambda folder: "nfs4" if Path(folder).is_relative_to(squashed.spt) else None)
+    (squashed.app / "src").mkdir()
+    for name in ("build.sh", "key", "src/a.c"):
+        (squashed.app / name).write_text("x")
+        (squashed.app / name).chmod(0o644)
+    for folder in (".git", "src"):
+        (squashed.app / folder).mkdir(exist_ok=True)
+        (squashed.app / folder).chmod(0o755)
+    squashed.spt.chmod(0o711)
+    squashed.app.chmod(0o700)
+    os.umask(mask)
+    squashed.ask("build", "--compiler", "gcc16")
+    copy = squashed.spt / "results/app/build-1/tree"
+    assert stat.S_IMODE(copy.stat().st_mode) == 0o701 and stat.S_IMODE((copy / "src/a.c").stat().st_mode) == 0o644
+    assert {name: stat.S_IMODE((copy / name).stat().st_mode) for name in ("build.sh", "key", "src")} == {"build.sh": 0o640, "key": 0o640, "src": 0o750}, "others can read what the closed folder kept from them"
+    assert stat.S_IMODE(squashed.app.stat().st_mode) == 0o700 and stat.S_IMODE((squashed.app / "key").stat().st_mode) == 0o644
+
+
+@pytest.mark.parametrize("share", [True, False])
+def test_the_folders_of_a_copy_above_what_an_agent_may_not_write_let_docker_through_too(squashed, monkeypatch, share):
+    jobs, copy = run.jobs, squashed.spt / "copy"
+    monkeypatch.setattr(repairs.first_run, "on_share", lambda folder: "nfs4" if share else None)
+    monkeypatch.setattr(jobs.run_guard, "guard", SimpleNamespace(strict=True))
+    monkeypatch.setattr(jobs.run_guard, "protected", lambda project: ["tools/deep/.vscode"])
+    for folder in (squashed.app, copy):
+        (folder / "tools/deep/.vscode").mkdir(parents=True)
+        (folder / "tools/other").mkdir()
+        (folder / "link").symlink_to("/nowhere")
+        for one in (folder, folder / "tools", folder / "tools/deep"):
+            one.chmod(0o700)
+    jobs.project_mounts(squashed.app, copy)
+    assert [stat.S_IMODE((copy / one).stat().st_mode) for one in (".", "tools", "tools/deep", "tools/other")] == [0o701 if share else 0o700] * 3 + [0o700]
 
 
 def test_what_was_closed_before_is_named_before_a_job(squashed):

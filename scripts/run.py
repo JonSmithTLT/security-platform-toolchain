@@ -263,7 +263,8 @@ def undone(run):
     for part in jobs.SCANS if run.kind == "scan" else ("",) if run.kind in ("fuzz", "replay") else ():
         told = jobs.loaded(run.output / part / "job-report.json").get("gaps")
         for gap in told if isinstance(told, list) else ():   # A program of the project can have written there.
-            found.setdefault(json.dumps(gap, sort_keys=True), (gap, []))[1].append(part)
+            if '"INPUTS_TIMED_OUT"' not in (text := json.dumps(gap, sort_keys=True)):   # The result itself says these.
+                found.setdefault(text, (gap, []))[1].append(part)
     for gap, parts in found.values():
         with contextlib.suppress(KeyError, TypeError, AttributeError, ValueError):
             count, at = gap.get("count"), gap.get("at")
@@ -307,6 +308,8 @@ STOPPED = "Ghidra's analysis was stopped and went on, and can have missed functi
 
 def of_export(run):
     """The functions, and what the export itself says that nobody should trust in full."""
+    if (run.data["ended"] or {}).get("how") == "failed":
+        return {}, ""   # A later run can have made what is there now.
     folder = Path(run.data["results"])
     about, check = jobs.loaded(folder / "manifest.json"), jobs.loaded(folder / "check.json")
     if not about:
@@ -318,9 +321,15 @@ def of_export(run):
     return counts, many(counts["functions"], "function") + (f", {many(missing, 'item')} missing or without C" if missing else "") + (f". In doubt: {' '.join(doubts)}" if doubts else "")
 
 
+SLOW = re.compile("(afl|libfuzzer|campaign-input)-hang|replay-timeout")   # The rules of findings about an input that takes too long.
+
+
 def found_by(run, tool):
-    """The different bugs, each once, with the line that it is in."""
-    return [named(row) for row in jobs.loaded(run.output / "results" / tool / "tool-result.json")["findings"]]
+    """The different bugs, each once, with the line that it is in. And the findings about inputs that take too long, of which one endless loop
+    can have many, so they are not counted as bugs."""
+    rows = jobs.loaded(run.output / "results" / tool / "tool-result.json")["findings"]
+    slow = [row for row in rows if SLOW.fullmatch(row.get("rule_id") or "")]
+    return [named(row) for row in rows if row not in slow], slow
 
 
 def named(row):
@@ -332,24 +341,33 @@ def bug_list(bugs):
     return many(len(bugs), "bug") + ": " + ", ".join(f"{bug['what']} in {Path(bug['file'] or 'an unknown file').name}{':' + str(bug['line']) if bug['line'] else ''}" for bug in bugs[:4]) + (" ..." if len(bugs) > 4 else "")
 
 
+def too_slow(rows, more=""):
+    places = list(dict.fromkeys(f"{Path(bug['file']).name}:{bug['line']}" for bug in map(named, rows) if bug["file"] and bug["line"]))
+    return f"{len(rows)} {more}{'input' if len(rows) == 1 else 'inputs'} that {'does' if len(rows) == 1 else 'do'}n't end in time{', in ' if places else ''}{', '.join(places[:3])}"
+
+
 def campaign_name(run):
     return records.Run(run.folder.parent, {}).name
 
 
 def of_fuzz(run):
-    bugs, known = found_by(run, "fuzzing"), []
-    if bugs and run.goes_inside:   # A campaign can find a bug again, such as after a stop. The text names only those that are new.
+    (bugs, slow), known, late = found_by(run, "fuzzing"), [], set()
+    if (bugs or slow) and run.goes_inside:   # A campaign can find a bug again, such as after a stop. The text names only those that are new.
         for part in jobs.parts(jobs.campaign(run)):
             if not part.problem and part.data["started"] < run.data["started"]:
                 with contextlib.suppress(KeyError, TypeError, AttributeError):   # One that was killed has no list, or half of one.
-                    known += found_by(part, "fuzzing")
-    new = [bug for bug in bugs if bug not in known]
-    return {"bugs": bugs}, bug_list(new) if new else f"nothing new since {campaign_name(run)}" if run.goes_inside else "no bug found"
+                    earlier = found_by(part, "fuzzing")
+                    known, late = known + earlier[0], late | {row["raw_source"] for row in earlier[1]}
+    new, more = [bug for bug in bugs if bug not in known], [row for row in slow if row.get("raw_source") not in late]
+    said = ", and ".join([*([bug_list(new)] if new else []), *([too_slow(more, "more " if run.goes_inside else "")] if more else [])])
+    return {"bugs": bugs, "hangs": len(slow)}, said or (f"nothing new since {campaign_name(run)}" if run.goes_inside else "no bug found")
 
 
 def of_replay(run):
-    bugs, cases = found_by(run, "replay-runner"), run.data["inputs"][0]["files"]
-    return {"bugs": bugs, "inputs": cases}, bug_list(bugs) if bugs else f"none of {many(cases, 'input')} crashes it any more"
+    (bugs, slow), cases = found_by(run, "replay-runner"), run.data["inputs"][0]["files"]
+    said = ", and ".join([*([bug_list(bugs)] if bugs else []), *([too_slow(slow)] if slow else [])])
+    were = any((run.folder / "cases").glob("*-hang-*"))
+    return {"bugs": bugs, "hangs": len(slow), "inputs": cases}, said or f"none of {many(cases, 'input')} crashes it any more{', and all end in time' if were else ''}"
 
 
 def of_web(run):
@@ -447,7 +465,7 @@ def line(about):
     role = "warn" if about["problem"] and about["state"] == "finished" else ROLES[about["state"]]
     started = ((about["record"] or {}).get("started") or "")[:16].replace("T", " ")
     said = (((about["record"] or {}).get("ended") or {}).get("message"), (about["result"] or {}).get("text"))
-    text = about["problem"] or ". ".join(part for part in said if part)
+    text = " ".join((about["problem"] or ". ".join(part for part in said if part)).split())   # A reason can have a line of its own for a command.
     sign, start = ui.sign("point" if role == "accent" else role), f"{about['name']:<12} {about['state']:<9} {started:<17} "
     return fold(f"  {ui.paint(sign, role)} {start}", 3 + ui.cells(sign + start), ui.cut(text, 300))
 
@@ -655,7 +673,7 @@ def ticket(args):
         raise Problem("NO_BUGS", f"{run.name.capitalize() if run else f'No campaign of {project}'} found a bug with an input that shows it, so there is nothing to write.")
     gaps = []
     if len(found) > 1 and not args.json:
-        names = [bug["what"] + f" in {bug['file'] or 'an unknown file'}:{bug['line'] or '?'}" for bug in map(named, (one[0] for one in found))]
+        names = ["Inputs that don't end in time" if kind == "hang" else f"{bug['what']} in {bug['file'] or 'an unknown file'}:{bug['line'] or '?'}" for bug, kind in ((named(one[0]), one[2]) for one in found)]
         names = [f"{name} ({number})" if names.count(name) > 1 else name for number, name in enumerate(names, 1)]
         if can_answer():
             chosen = pick("Which bug?", ["All of them", *names])

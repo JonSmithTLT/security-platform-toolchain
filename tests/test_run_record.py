@@ -8,7 +8,9 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import jsonschema
 import pytest
@@ -179,6 +181,123 @@ def test_a_file_that_may_hold_a_password_is_named_without_its_checksum(place):
     (place / "app/.env").write_text("PIN=1234\n")
     source = right(begin(place)).data["source"]
     assert source["edits"] == [] and [row["path"] for row in source["left_out"]] == [".env"] and "1234" not in json.dumps(source)
+
+
+def write(folder, **files):
+    for name, text in files.items():
+        path = folder / name.replace("__", "/").replace("_dot_", ".")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+@pytest.fixture(params=["app", "app/part"])
+def ignoring(place, request):
+    """A project, or a part of a checkout, with files of each kind that Git ignores, and how SPT builds it: in a copy, where the build writes some of them."""
+    checkout(place / "app")
+    (place / "app/.gitignore").write_text("*\n!*.c\n!.gitignore\n")
+    git(place / "app", "add", ".")
+    git(place / "app", "commit", "-qm", "all")
+    project = place / request.param
+    write(project, config_dot_h="1", local_dot_mk="1", version_dot_h="1", notes_dot_log="1", data_dot_xml="1", _dot_env="PIN=1234", _dot_vscode__settings_dot_json="1", _dot_libs__libown_dot_a="1", third__party_dot_h="1", third__ready_dot_a="1",
+          third__ready_dot_so_dot_1_dot_2="1", main_dot_o="1", build__CMakeCache_dot_txt="", build__made_dot_h="1", venv__pyvenv_dot_cfg="", venv__site_dot_py="1", node_modules__x__binding_dot_h="1", **{"build-spt__gcc__x_dot_h": "1"}, program="1")
+    (project / "key.h").write_text("-----BEGIN PRIVATE KEY-----")
+    (project / "link.h").symlink_to("config.h")
+
+    def build(meanwhile=lambda: None):
+        run, copy = begin(place, "fuzz", request.param), place / "copy"
+        shutil.copytree(project, copy, symlinks=True)
+        for path in filter(Path.exists, (copy / ".env", copy / "third/ready.a")):   # SPT gives an old date to what a compiler made, and a drive can keep only whole seconds.
+            os.utime(path, (1, 1))
+        before = records.beside_git(project, copy)
+        meanwhile()
+        write(copy, version_dot_h="2", made_dot_h="1", new_dot_a="1")   # Written again, and two new ones.
+        (copy / "local.mk").unlink()
+        (copy / "local.mk").write_text("1")   # With the same text, as a script can do it.
+        run.data["source"].update(records.read_beside_git(project, copy, before, run.data["started"]))
+        shutil.rmtree(copy)
+        run.save()
+        return right(run)
+    return SimpleNamespace(project=project, build=build, name=lambda path: str((project / path).relative_to(place / "app")))
+
+
+def test_a_file_that_git_ignores_and_a_build_reads_is_known(ignoring):
+    source = ignoring.build().data["source"]
+    read = {row["path"]: row["sha256"] for row in source["ignored"]}
+    one = records.hashlib.sha256(b"1").hexdigest()
+    plain = {ignoring.name(path): one for path in ("config.h", "third/party.h", "third/ready.a", "third/ready.so.1.2", ".libs/libown.a")}
+    written = dict.fromkeys(map(ignoring.name, ("version.h", "made.h", "local.mk")))
+    assert read.items() >= {**plain, **written}.items() and source["ignored_total"] == len(read)
+    others = {ignoring.name(path) for path in (".env", "key.h", "link.h")}
+    assert read.keys() - plain.keys() - written.keys() == others | ({"part/main.o"} if "part" in ignoring.name("x") else set())
+    # A checksum of a short password is the password.
+    assert not {records.hashlib.sha256(text).hexdigest() for text in (b"PIN=1234", b"-----BEGIN PRIVATE KEY-----")} & set(read.values())
+
+
+def test_it_says_which_file_that_git_ignores_has_changed(ignoring, place):
+    project, run = ignoring.project, ignoring.build()
+    other = begin(place, "fuzz", str(project.relative_to(place)))
+    # What a build writes itself, what no build reads, and what a compiler made since, changes nothing.
+    write(project, version_dot_h="3", made_dot_h="5", local_dot_mk="7", notes_dot_log="2", data_dot_xml="2", new_dot_a="2", newer_dot_so="1", _dot_vscode__settings_dot_json="2", build__made_dot_h="2", venv__site_dot_py="2", node_modules__x__binding_dot_h="2",
+          **{"build-spt__gcc__x_dot_h": "2"})
+    os.utime(project / "config.h")   # Written again with the same text.
+    assert records.changed_since(run) == [] == records.changed_since(other)
+    for path, act in (("config.h", lambda path: path.write_text("2")), ("third/party.h", Path.unlink), ("third/ready.a", Path.unlink), (".env", lambda path: path.write_text("PIN=9876")), ("link.h", lambda path: (path.unlink(), path.symlink_to("other.h"))),
+                      ("third/new.h", lambda path: path.write_text("1")), ("local.cmake", lambda path: path.write_text("1")), (".config", lambda path: path.write_text("1"))):
+        run = ignoring.build()
+        act(project / path)
+        assert records.changed_since(run) == [ignoring.name(path)], path
+        assert records.changed_since(run, build=False) == [] == records.changed_since(other), path
+    (project / "config.h").write_text("3")
+    (place / "app/main.c").write_text("int main(void) { return 2; }\n")
+    assert records.changed_since(run) == sorted([ignoring.name(".config"), ignoring.name("config.h"), "main.c"])
+
+
+def test_two_builds_for_the_fuzzer_differ_by_what_git_ignores_too(ignoring, place):
+    first = ignoring.build()
+    (ignoring.project / "config.h").write_text("2")
+    second, plain = ignoring.build(), begin(place, "fuzz", str(ignoring.project.relative_to(place)))
+    row, = records.differences(first, second)
+    assert row["what"] == "edits" and row["first"].keys() == row["second"].keys() == {ignoring.name("config.h")}
+    assert records.differences(first, plain) == [], "of the other run nobody knows it"
+
+
+def test_too_many_files_that_git_ignores_are_known_in_part(ignoring, monkeypatch):
+    monkeypatch.setattr(records, "MAX_EDITS", 3)
+    run = ignoring.build()
+    source = run.data["source"]
+    assert source["ignored_total"] > 3 == len(source["ignored"]) and not [row for row in source["ignored"] if "third" in row["path"] or not row["sha256"]], "those deep down or written by the build came first"
+    write(ignoring.project, third__party_dot_h="2", brand__new_dot_h="1")
+    assert records.changed_since(run) == [], "nobody knows whether these were there"
+    (ignoring.project / "config.h").write_text("2")
+    assert records.changed_since(run) == [ignoring.name("config.h")]
+
+
+def test_a_large_library_is_not_read_and_an_edit_while_it_builds_counts(ignoring, monkeypatch):
+    """Some projects have libraries of gigabytes beside Git, and each start of a campaign would read them all."""
+    library, secret = ignoring.project / "third/ready.a", ignoring.project / ".env"
+    library.write_text("12345678")
+    monkeypatch.setattr(records.source_version, "MAX_FILE", 5)
+    checksum = records.checksum
+    monkeypatch.setattr(records, "checksum", lambda path: pytest.fail("read") if path.name == library.name else checksum(path))
+    run = ignoring.build()
+    assert records.changed_since(run) == []
+    library.write_text("87654321")
+    assert records.changed_since(run) == [ignoring.name("third/ready.a")]
+    for path, text in ((library, "11111111"), (secret, "PIN=1111"), (ignoring.project / "config.h", "3")):
+        run = ignoring.build(lambda path=path, text=text: (time.sleep(0.01), path.write_text(text)))
+        assert records.changed_since(run) == [ignoring.name(str(path.relative_to(ignoring.project)))], "the program is older than this edit"
+        assert records.changed_since(ignoring.build()) == []
+
+
+def test_what_nobody_could_read_counts_once_somebody_can(ignoring, place):
+    """Root of a container is not stopped by this, but the person who builds is."""
+    run = ignoring.build()
+    run.data["gaps"] = [{"code": "NOT_COPIED", "message": "x", "at": ["closed.xml", "gone.xml"]}, {"code": "LOG_CUT", "message": "x", "at": ["config.h"]}]
+    (ignoring.project / "closed.xml").write_text("x")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(records, "unreadable", lambda path: True)
+        assert records.changed_since(run) == []
+    assert records.changed_since(run) == [ignoring.name("closed.xml")]
 
 
 # ---------------------------------------------------------------- secrets

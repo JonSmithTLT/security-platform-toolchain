@@ -41,9 +41,10 @@
         "used_count": { "type": "integer", "minimum": 0 },
         "crash_count": { "type": "integer", "minimum": 0, "description": "Inputs that crash this target." },
         "hang_count": { "type": "integer", "minimum": 0, "description": "Inputs that do not finish in time with this target." },
-        "not_checked_count": { "type": "integer", "minimum": 0, "description": "Inputs left when the check reached the time budget of the campaign or was stopped. They were not used." },
+        "not_checked_count": { "type": "integer", "minimum": 0, "description": "Inputs that did not run before the time of the job was over or it was stopped. libFuzzer did not get them. AFL++ has them in its queue." },
         "rejected": {
           "type": "array",
+          "description": "libFuzzer: the inputs that crash this target or do not finish in time. Those of AFL++ are in evidence/crashes and evidence/hangs, like the ones that it finds itself.",
           "items": {
             "type": "object",
             "required": ["file", "sha256", "reason"],

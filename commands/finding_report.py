@@ -488,6 +488,8 @@ def _kind(finding: dict[str, Any], cwe: list[str]) -> str:
         return "hang"
     if normalized:
         return normalized
+    if str(finding.get("rule_id") or "").endswith(("-hang", "-timeout")):   # It has no report of a tool.
+        return "hang"
     # Fall back to the raw crash_type text only for unambiguous wild read/write phrases (never bare "overflow").
     text = str(raw_event.get("crash_type") or "").lower()
     if any(word in text for word in ("segv", "sigsegv", "use-after", "double-free", "heap-buffer-overflow",
@@ -1194,7 +1196,7 @@ def render(record: dict[str, Any]) -> str:
     out.extend(f"- {message}" for message in shown) if shown else out.append("- Nothing beyond the sections above.")
     out.append("")
     out.append("## Proof")
-    out.extend(_proof_lines(record["proof"]))
+    out.extend(_proof_lines(record["proof"], record["what"].get("kind") == "hang"))
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -1317,7 +1319,7 @@ def _where_lines(what: dict[str, Any], reach: dict[str, Any], tool: str = "") ->
     elif here:
         fix = f"The request is made at {here}" if is_alloc else f"{shows} at {here}"
     else:
-        fix = ("Where the allocation is made is not recorded in the report" if is_alloc
+        fix = ("Where the allocation is made is not recorded in the report" if is_alloc else "Where the program was then is not recorded in the report" if kind == "hang"
                else "Where the crash happened is not recorded in the report")
     verdict = reach["verdict"]
     if verdict == "reached":
@@ -1354,7 +1356,7 @@ def _where_lines(what: dict[str, Any], reach: dict[str, Any], tool: str = "") ->
         lines.append("```")
     elif (what.get("location") or {}).get("file"):
         lines.append("(No source or decompilation attached; see the file and line above.)")
-    if not is_alloc:
+    if not is_alloc and (kind != "hang" or what.get("callers")):   # Without a report, a hang has no stack.
         lines.extend(_caller_lines(what.get("callers") or [], whole=what.get("callers_from") == "stack"))
     return lines
 
@@ -1463,7 +1465,7 @@ def _versions_line(versions: dict[str, Any]) -> str:
     return "It was not checked which versions have it."
 
 
-def _proof_lines(proof: dict[str, Any]) -> list[str]:
+def _proof_lines(proof: dict[str, Any], hang: bool = False) -> list[str]:
     lines: list[str] = []
     for item in proof.get("inputs", []):
         where = item.get("file")
@@ -1488,13 +1490,14 @@ def _proof_lines(proof: dict[str, Any]) -> list[str]:
         if names := list(dict.fromkeys(re.findall(r"(?<![<\w])<[A-Za-z](?:[\w .:/-]*\w)?>(?![\w./])|\bFOLDER_AT_\w+", command))):
             lines.append(f"  (fill in {', '.join(names)} before running)")
         if re.search(r"(?<![\w-])replay(?![\w-])", command) and "qa-native" in command:
-            lines.append("- It ends with exit code 1 if the crash comes back, so 1 is right here. The crash key is in `results/replay-runner/normalized/replay-result.json` of the output folder.")
+            lines.append("- It ends with exit code 2 if the program takes too long again, so 2 is right here. What it prints says where the program was then." if hang else
+                         "- It ends with exit code 1 if the crash comes back, so 1 is right here. The crash key is in `results/replay-runner/normalized/replay-result.json` of the output folder.")
         if replay.get("expect"):
             lines.append(f"- It is right if you see {_plain(replay['expect'])}.")
     if replay.get("plain_command"):
         command = replay["plain_command"]
         fence = "  " + "`" * max(3, *(len(run) + 1 for run in re.findall("`+", command) or [""]))
-        lines += ["- Without SPT, on Linux of the same kind of processor. It prints what is in the log, with other folders before the names of the source files:", fence, *(f"  {line}".rstrip() for line in command.rstrip("\n").split("\n")), fence]
+        lines += [f"- Without SPT, on Linux of the same kind of processor. {'It does not end, until you press Ctrl+C' if hang else 'It prints what is in the log, with other folders before the names of the source files'}:", fence, *(f"  {line}".rstrip() for line in command.rstrip("\n").split("\n")), fence]
     if replay.get("ask"):
         lines.append(f"- Without SPT: {replay['ask']}")
     lines = lines or ["- No evidence attached."]

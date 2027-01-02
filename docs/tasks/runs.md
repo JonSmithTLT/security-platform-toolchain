@@ -16,7 +16,7 @@ Go to your project and type one of these:
 | `spt run web --live` | Shows a web app while you work on it: each change that you save is in your browser at once |
 | `spt run scan` | Looks for secrets and known vulnerabilities, and lists the packages |
 | `spt run fuzz PROGRAM` | Builds the program for the fuzzer and runs it with odd inputs until it breaks. Without a name it takes the only program |
-| `spt run replay fuzz 3` | Runs the crashes that fuzz 3 found again, with your source of today |
+| `spt run replay fuzz 3` | Runs what fuzz 3 found again, with your source of today, and says which bugs are still there and in which line |
 | `spt run ticket fuzz 3` | Writes each bug that fuzz 3 found as a page for a ticket, with the files that show it |
 | `spt run export PROGRAM` | Writes all that Ghidra sees in a program into files |
 
@@ -79,7 +79,7 @@ The same command never removes the result of the run before:
 | Job | What the same command does |
 |---|---|
 | `build`, `web`, `scan`, `replay` | A new run with the next number |
-| `fuzz` | Goes on with the last campaign, as fuzz 3.2. If the source changed, it builds again and starts with the inputs found so far. `--new` starts from nothing |
+| `fuzz` | Goes on with the last campaign, as fuzz 3.2. [If the source changed](#fuzz-again-after-an-edit), it builds again and starts with the inputs found so far. `--new` starts from nothing |
 | `export` | Names the export that is there. One that was stopped or has gaps goes on. If Ghidra's analysis was stopped, it can have missed functions: the answer says so, and `--new` makes an export in one go |
 
 `spt run again build 3` does a run again as it was, with the same image, options and inputs. An option changes one
@@ -94,6 +94,24 @@ A campaign that is done again takes the program that it had. With another compil
 the files of today. If your files or inputs are not those of that run any more, it says which ones. It can't bring old files back: check out the commit that
 `spt run show build 3` names.
 
+### Fuzz again after an edit
+
+The new campaign first tries every input found so far. So a bug that the edit brought shows at once, if one of these inputs reaches it.
+Nothing that an earlier campaign learned is lost: an input that the program can't take now is there again for the next build.
+
+```text
+  What is not as it was in fuzz 3: source (config.h). So this builds the program, and starts with the inputs that fuzz 3 found
+  ...
+  ✓ fuzz 4       finished  2026-12-30 11:40  1 bug: out-of-bounds in reader.c:19, and 12 inputs that don't end in time
+```
+
+- **What counts as an edit:** a change in a file that Git keeps, or in one that Git ignores if a build reads files with such a name. That is
+  code such as `config.h`, a script, settings such as `local.mk` or `.env`, and a library that your build did not make itself. If your build makes code from
+  another file that Git ignores, such as an `.xml`, take `--new` after a change there.
+- **An input that doesn't end in time** is no crash, and one endless loop can have hundreds of them. So they are counted apart from the bugs.
+  `spt run replay` says in which line the program still was. It ends after three that still don't, because each takes 15 seconds.
+- **A replay** takes the program of the campaign if nothing changed, and else builds your source of today. It says which of the two it did.
+
 ## Hand a bug to somebody else
 
 ```bash
@@ -101,6 +119,7 @@ spt run ticket
 ```
 
 This writes two files for each different bug of the newest campaign that found one. With several bugs SPT asks which one you want, or takes all of them.
+All inputs that don't end in time are one page, with one of them in the archive.
 The [menu](menu.md#do-a-job) offers it after a campaign.
 
 | File | What it is |
@@ -149,7 +168,7 @@ Nobody is asked: where a person would choose, such as between two programs, `err
 | Exit code | Meaning |
 |---|---|
 | 0 | It did its work, also if a campaign found crashes |
-| 1 | The build or a test failed, or a replayed input still crashes |
+| 1 | The build or a test failed, or a replayed input still crashes or doesn't end in time |
 | 2 | It did not start, or could not go on. `error` says why |
 | 10, 20, 30 | Of a scan: [something found, not scanned, not all scanned](../images/scanners.md#read-the-result) |
 | 130 | It was stopped |
@@ -186,6 +205,6 @@ What your own programs print under another name stays in the logs as it is.
 - A project that names GCC itself, such as `/usr/bin/gcc` in a `CMakeLists.txt`, is built by the compiler of the run all the same: it takes
   that place in the container, and SPT says where the project names it. Nothing takes the place of `clang` or of a GCC 16 that the project
   names, so SPT names the files that the fuzzer can't see into.
-- Without Git, SPT doesn't know which files you edited, and says so when you compare. It notices a file over 32 MB, or one that can hold a
-  password, by its size and time.
+- Without Git, SPT doesn't know whether you edited a file. So it builds before each campaign and each replay, and says so when you compare.
+- SPT notices a change in a file over 32 MB, or in one that can hold a password, by its size and time. Of the files that Git ignores it compares up to 2,000.
 - It builds for fuzzing in a copy of the project, so it needs room for one more while it builds.

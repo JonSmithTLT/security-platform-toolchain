@@ -214,7 +214,8 @@ def replay_gaps(replay: dict[str, Any]) -> list[dict[str, Any]]:
     """The inputs that a replay cannot say anything about."""
     gaps, slow = [], replay.get("timeout_count", 0)
     if left := replay.get("not_run_count"):
-        gaps.append(gap("INPUTS_NOT_RUN", "The job was asked to end before these inputs ran", count=left))
+        gaps.append(gap("INPUTS_NOT_RUN", "The job was asked to end before these inputs ran" if replay.get("cancelled") else
+                        "These inputs were not tried, because others before them did not finish in time. To try all, leave out --max-timeouts", count=left))
     if slow:
         gaps.append(gap("INPUTS_TIMED_OUT", "These inputs did not finish in time. For more time, set --timeout", count=slow))
     if (broken := replay["environment_error_count"] - slow) > 0:

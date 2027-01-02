@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -378,6 +379,78 @@ def test_a_campaign_that_is_done_again_with_a_change_is_built_with_it(place, cam
     old = campaigns("again", "fuzz", "1")
     assert old["record"]["source"] == first["record"]["source"] and len(campaigns.built) == 2
     assert campaigns("fuzz")["name"] == "fuzz 5" and len(campaigns.built) == 3, "it went on with the program of an older source"
+
+
+@pytest.fixture
+def builds(place, monkeypatch):
+    """Campaigns whose program is really built in a copy of the project, by a stand-in for make that reads config.h and writes version.h."""
+    for name, text in {"Makefile": "all:\n", "reader.c": "int main(void) { return 0; }\n", ".gitignore": "*.h\n*.a\n*.mk\nreader\nlog.txt\n", "config.h": "1", "deps/libready.a": "1", "version.h": "1"}.items():
+        (place.app / name).parent.mkdir(exist_ok=True)
+        (place.app / name).write_text(text)
+    checkout(place.app)
+    monkeypatch.setattr(run_jobs, "fuzzable", lambda path: True)
+    place.acts(**{"make -j": 'install -m 755 /bin/true "$IN/reader"; cat "$IN/config.h" "$IN/local.mk" "$IN"/deps/* >> "$IN/reader" 2> /dev/null; date +%N > "$IN/version.h"; echo made >> "$IN/../../built"',
+                  "spt-fuzz-package": """mkdir "$IN/../work/package"; cp "$IN/reader" "$IN/../work/package/app"; echo '{"target": "app", "files": [{"path": "app"}]}' > "$IN/../work/package/fuzz-package.json" """})
+
+    def go(*words):
+        place.capsys.readouterr()
+        assert run.main(list(words)) == 0
+        said = " ".join(" ".join(place.capsys.readouterr()).split())
+        newest = max(run_record.every(place.app), key=lambda one: one.data["started"])
+        if (newest.folder / "state").is_dir():
+            (newest.folder / "state/campaign-state.json").write_text("{}")
+            crash = newest.folder / "output/results/fuzzing/evidence/crashes/one"
+            crash.parent.mkdir(parents=True, exist_ok=True)
+            crash.write_text("x")
+        return newest.name, said
+    return go
+
+
+def test_an_edit_of_a_file_that_git_ignores_builds_again(place, builds):
+    """A config.h that ./configure wrote is not in Git. After an edit of it, the campaign went on with the old program, and a replay said that the crash is still there."""
+    assert builds("fuzz")[0] == "fuzz 1"
+    name, said = builds("fuzz")
+    assert name == "fuzz 1.2" and "The source is the same, so this goes on with fuzz 1" in said
+    # Somebody builds the project itself, and runs something that writes a log.
+    for path in ("version.h", "deps/libown.a", "log.txt", "reader"):
+        (place.app / path).write_text("other")
+    assert builds("fuzz")[0] == "fuzz 1.3"
+    name, said = builds("replay")
+    assert name == "replay 1.1" and "The source is the same, so this takes the program of fuzz 1" in said
+    (place.app / "config.h").write_text("2")
+    name, said = builds("replay", "fuzz", "1")
+    assert name == "replay 1.2" and "What is not as it was in fuzz 1: source (config.h). So this builds the program" in said
+    name, said = builds("fuzz")
+    assert name == "fuzz 2" and "What is not as it was in fuzz 1: source (config.h). So this builds the program, and starts with the inputs that fuzz 1 found" in said
+    (place.app / "local.mk").write_text("1")
+    (place.app / "deps/libready.a").unlink()
+    name, said = builds("fuzz")
+    assert name == "fuzz 3" and "source (deps/libready.a, local.mk)" in said
+    assert (place.spt / "results/app/built").read_text().count("made") == 3, "one of them built nothing"
+    # Two of one program differ in nothing, and two of different ones in this file.
+    compared = place.ask("compare", "fuzz", "1", "fuzz", "1.2")["data"]
+    assert [row["what"] for row in compared["differences"]] == []
+    compared = place.ask("compare", "fuzz", "1", "fuzz", "2")["data"]
+    assert [(row["what"], list(row["second"])) for row in compared["differences"] if row["what"] == "edits"] == [("edits", ["config.h", "deps/libown.a"])]
+
+
+def test_what_git_cannot_say_builds_again_too(place, campaigns):
+    """Such as a project without Git, or one with a file that this user can't read."""
+    shutil.rmtree(place.app / ".git")
+    campaigns("fuzz")
+    place.capsys.readouterr()
+    assert run.main(["fuzz"]) == 0 == run.main(["replay", "fuzz", "1"])
+    said = " ".join(" ".join(place.capsys.readouterr()).split())
+    assert "What is not as it was in fuzz 1: source, or nobody can say it. So this builds the program, and starts with the inputs that fuzz 1 found" in said
+    assert "finished" in said and len(campaigns.built) == 3, said
+
+
+def test_a_library_of_the_image_is_part_of_what_a_replay_is_built_from(place, campaigns, monkeypatch):
+    campaigns("fuzz")
+    assert campaigns("replay")["name"] == "replay 1.1" and len(campaigns.built) == 1
+    image = run_jobs.build_image
+    monkeypatch.setattr(run_jobs, "build_image", lambda project: {**image(project), "id": "sha256:" + "9" * 64})
+    assert campaigns("replay")["name"] == "replay 1.2" and len(campaigns.built) == 2, "the crash can be gone with another library"
 
 
 def test_two_programs_of_one_name_have_their_own_campaigns(place, campaigns):
@@ -1118,6 +1191,92 @@ def test_a_bug_that_a_campaign_finds_again_is_not_told_as_new(place, campaigns):
     assert all(len(counts["bugs"]) == 1 for counts, _ in said)
 
 
+def slow(data, numbers, tool="fuzzing", at=None):
+    """What the image leaves of inputs that take too long: one finding for each input, and no report of the target."""
+    job = Path(data["folder"]) / "output/results" / tool
+    rule = "afl-hang" if tool == "fuzzing" else "replay-timeout"
+    for name, key in (("normalized/crashes.json", "crashes"), ("tool-result.json", "findings")):
+        path = job / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows = json.loads(path.read_text())[key] if path.exists() else []
+        for number in numbers:
+            case = job / f"evidence/hangs/hang-1-{number}"
+            case.parent.mkdir(parents=True, exist_ok=True)
+            case.write_bytes(number.encode())
+            rows.append({"path": f"/artifacts/results/fuzzing/evidence/hangs/{case.name}", "sha256": number, "kind": "hang"} if key == "crashes" else
+                        {"id": f"slow-{number}", "title": "Program error: An input that takes too long", "rule_id": rule, "severity": "medium", "message": "It did not end.", "raw_source": number,
+                         **({"location": {"file": at, "line_start": 4}} if at else {})})
+        path.write_text(json.dumps({key: rows}))
+
+
+def test_inputs_that_take_too_long_are_counted_apart_from_the_bugs(place, campaigns):
+    """One endless loop shows with many inputs. Each was a bug of its own in no file, or nobody was told."""
+    (place.app / "reader.c").write_text(READER)
+    told = lambda data, of=run.of_fuzz: of(run.records.read(Path(data["folder"])))   # noqa: E731
+    first = campaigns("fuzz")
+    slow(first, ["1"])
+    assert told(first) == ({"bugs": [], "hangs": 1}, "1 input that doesn't end in time")
+    slow(first, ["2", "3"])
+    assert told(first) == ({"bugs": [], "hangs": 3}, "3 inputs that don't end in time")
+    crashed(place, first)
+    (Path(first["folder"]) / "output/results/fuzzing/normalized/crashes.json").unlink()
+    (Path(first["folder"]) / "output/results/fuzzing/tool-result.json").rename(place.folder / "only-the-crash")
+    slow(first, ["1", "2"])
+    both = json.loads((Path(first["folder"]) / "output/results/fuzzing/tool-result.json").read_text())["findings"] + json.loads((place.folder / "only-the-crash").read_text())["findings"]
+    (Path(first["folder"]) / "output/results/fuzzing/tool-result.json").write_text(json.dumps({"findings": both}))
+    assert told(first)[1] == "1 bug: out-of-bounds in reader.c:2, and 2 inputs that don't end in time" and len(told(first)[0]["bugs"]) == 1
+    # A campaign that goes on tells only of those that it found itself, and a campaign without any says so.
+    more, nothing = campaigns("fuzz"), campaigns("fuzz")
+    slow(more, ["2", "4"])   # And AFL++ can say again what the campaign had already.
+    slow(nothing, [])
+    assert told(more)[1] == "1 more input that doesn't end in time" and told(nothing) == ({"bugs": [], "hangs": 0}, "nothing new since fuzz 1")
+    # A replay knows where the program was, because it runs each input with a tool.
+    again = campaigns("replay")
+    slow(again, ["1", "2"], "replay-runner", "reader.c")
+    slow(again, ["3"], "replay-runner", str(place.app / "other.c"))
+    assert told(again, run.of_replay)[1] == "3 inputs that don't end in time, in reader.c:4, other.c:4"
+
+
+def test_a_replay_takes_the_inputs_that_took_too_long_too(place, campaigns):
+    (place.app / "reader.c").write_text(READER)
+    first, second = campaigns("fuzz"), campaigns("fuzz")
+    (Path(first["folder"]) / "output/results/fuzzing/evidence/crashes/one").unlink()   # The campaign's own stand-in for a crash.
+    assert place.ask("replay", code=2)["error"]["code"] == "NO_CRASHES"
+    slow(first, ["1", "2"])
+    crashed(place, second)
+    place.acts(replay='mkdir -p "$IN/results/replay-runner"; echo \'{"findings": []}\' > "$IN/results/replay-runner/tool-result.json"')
+    said = place.ask("replay")["data"]
+    assert [path.name for path in sorted((Path(said["folder"]) / "cases").iterdir())] == ["0001-crash-1-aaaa", "0002-hang-1-1", "0003-hang-1-2"], "one that hangs comes before a crash"
+    words = place.calls()[-1]
+    assert words[words.index("--max-timeouts") + 1] == "3" and said["result"]["text"] == "none of 3 inputs crashes it any more, and all end in time"
+    # 2 says that no input ran to its end. The replay worked, if that is because each took too long.
+    for count, state, code in ((3, "finished", 1), (0, "failed", 2)):
+        report = json.dumps({"data": {"replay": {"timeout_count": count}}, "gaps": [{"code": "INPUTS_TIMED_OUT", "message": "These inputs did not finish in time", "count": 3}]})
+        place.acts(replay=f"echo '{report}' > \"$IN/job-report.json\"; exit 2")
+        answer = place.ask("replay", code=code)
+        assert (answer["data"]["record"]["ended"]["how"], answer["gaps"]) == (state, []), count
+
+
+def test_all_inputs_that_take_too_long_are_one_ticket(place, campaigns):
+    (place.app / "reader.c").write_text(READER)
+    first = campaigns("fuzz")
+    slow(first, ["1", "2"])
+    later = campaigns("fuzz")
+    crashed(place, later)
+    (Path(later["folder"]) / "package").rename(place.folder / "package")
+    shutil.copytree(place.folder / "package", Path(first["folder"]) / "package", dirs_exist_ok=True)   # The campaign itself has the program.
+    bug = json.loads((Path(later["folder"]) / "output/results/fuzzing/tool-result.json").read_text())["findings"]
+    slow(later, ["3"])
+    assert len(json.loads((Path(later["folder"]) / "output/results/fuzzing/tool-result.json").read_text())["findings"]) == len(bug) + 1
+    answer = place.ask("ticket")
+    crash, hang = answer["data"]["tickets"]
+    assert not answer["gaps"] and (crash["file"], hang["file"]) == ("reader.c", None)
+    page = Path(hang["page"]).read_text()
+    assert "so 2 is right here" in page and "It does not end, until you press Ctrl+C" in page and "Where the program was then is not recorded in the report" in page
+    with tarfile.open(hang["files"]) as archive:
+        assert archive.extractfile("input/slow-input").read() == b"1" and "log.txt" not in archive.getnames()
+
+
 def test_the_help_word_of_a_build_command_is_its_own(place):
     (place.app / "build.sh").write_text("true\n")
     place.acts()
@@ -1247,6 +1406,23 @@ def test_an_export_that_was_ended_when_all_was_written_is_complete(place):
     answer = place.ask("export", "tool")
     assert answer["status"] == "ok" and answer["data"]["state"] == "finished" and answer["data"]["result"]["counts"]["functions"] == 2
     assert place.ask("export", "tool")["data"]["name"] == answer["data"]["name"] and len(place.calls()) == 1
+
+
+def test_a_failed_export_says_why_and_nothing_that_a_later_one_did(place):
+    """Its line had the count of functions of the next export, and ran a path into the word after it."""
+    (place.app / "tool").write_bytes(b"\x7fELF" + bytes(100))
+    place.acts(**{"export-verbose": "exit 1"})
+    failed = place.ask("export", "tool", code=1)["data"]
+    assert failed["problem"] is None, "nothing was there that could be gone"
+    record = run_record.read(Path(failed["folder"]))
+    record.data["ended"]["message"] = "Docker can't open a folder. This opens it:\n    chmod o+x /srv/build-spt\nOr copy the program."
+    record.save()
+    export_acts(place, place.app / "tool")
+    assert place.ask("export", "tool")["data"]["result"]["counts"]["functions"] == 2
+    place.capsys.readouterr()
+    run.main(["list"])
+    lines = [line for line in place.capsys.readouterr().out.splitlines() if "export 1" in line]
+    assert len(lines) == 1 and lines[0].endswith("This opens it: chmod o+x /srv/build-spt Or copy the program.")
 
 
 def test_a_pack_that_an_agent_can_change_starts_nothing_here(place, monkeypatch):

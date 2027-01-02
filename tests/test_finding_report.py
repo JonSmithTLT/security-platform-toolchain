@@ -1079,6 +1079,22 @@ def test_a_program_that_goes_on_does_not_crash(tool, kind):
     assert "The error was reported in put_count (src/shelf.c:4)." in where and "crashes" not in where and "- main (src/main.c:20)" in where
 
 
+@pytest.mark.parametrize("rule", ["afl-hang", "libfuzzer-hang", "campaign-input-hang", "replay-timeout"])
+def test_the_page_of_an_input_that_takes_too_long(rule):
+    """Such a finding of a fuzzer has no report of a tool, so neither a kind, nor a place, nor a stack. The page was that of a crash."""
+    finding = {"id": "slow", "title": "AFL++ saved a hanging input", "rule_id": rule, "severity": "medium", "message": "An input takes longer than 1 s.", "raw": {"sha256": "a" * 64}}
+    replay = {"spt_command": "docker run spt-qa-native:1 \\\n  replay --package program --cases input", "plain_command": "program/app input/*"}
+    record = finding_report.build_record(finding, where="product", inputs=[{"file": "input/slow-input", "sha256": "a" * 64, "bytes": 4}], replay=replay)
+    VALIDATOR.validate(record)
+    page = finding_report.render(record)
+    assert record["what"]["kind"] == "hang" and "Where the program was then is not recorded in the report" in page
+    assert "so 2 is right here. What it prints says where the program was then." in page and "It does not end, until you press Ctrl+C:" in page
+    assert not [wrong for wrong in ("crash comes back", "crash happened", "caller", "what is in the log") if wrong in page]
+    # With one it has its place like every other.
+    other = finding_report.render(finding_report.build_record(_memory_safety(), where="product", replay=replay))
+    assert "so 1 is right here" in other and "It prints what is in the log" in other and "No caller is recorded here" in other
+
+
 def test_the_log_says_whether_the_program_stopped():
     frames = ["#0 0x1 in put_count src/shelf.c:4", "#1 0x1 in main src/main.c:20"]
     for kind, fatal, said in (("invalid-access", False, "The error was reported in"), ("integer-overflow", True, "The program crashes in"),

@@ -46,7 +46,6 @@ COMPILERS = {"gcc": ("/usr/bin/gcc", "/usr/bin/g++", "gcc8"), "gcc16": (f"{TOOLS
 CHECKS = ("address", "none")
 TREE = "build-spt"     # SPT's own build folder in a CMake project, so that it never touches yours
 READ_ONLY = (".git", ".claude", ".codex", ".mcp.json", project_image.FILE)   # A build must not change what starts programs on this machine.
-SOURCES = (".c", ".cc", ".cpp", ".cxx", ".C", ".c++", ".s", ".S", ".f", ".f90")
 SEEDS = ("seeds", "corpus", "fuzz/seeds", "fuzz/corpus", "tests/seeds", "tests/corpus")
 SCANS = {"secrets": "run-secrets", "libraries": "run-osv-scanner", "packages": "run-image-scanner", "package-list": "run-sbom"}
 STOP_SECONDS = 120     # A campaign saves its inputs first.
@@ -418,7 +417,17 @@ def project_mounts(project, source=None):
         run_guard.shared(shared)
     closed = dict.fromkeys([*READ_ONLY, *run_guard.protected(project)]) if run_guard.strict() else READ_ONLY
     own = [home.relative_to(real)] if home.is_relative_to(real) and home != real else []
-    return [bind(source, project, write=True), *(bind(project / name, project / name) for name in (*closed, *own) if (source / name).exists() and not (run_guard.strict() and (project / name).is_symlink())), *([bind(shared, shared)] if shared else [])]
+    inside = [name for name in (*closed, *own) if (source / name).exists() and not (run_guard.strict() and (project / name).is_symlink())]
+    if source != project and repairs.first_run.on_share(home):
+        # Docker mounts these in the copy, and root, which can be nobody on a network drive, has to get through the folders above them. On a disk of this machine
+        # a closed project stops no root, but its copy does here. What such a folder kept from others is closed itself then.
+        for folder in sorted({source / above for name in inside for above in Path(name).parents}):
+            if not (mode := folder.stat().st_mode) & 1:
+                for one in folder.iterdir():
+                    if not one.is_symlink():
+                        one.chmod(one.stat().st_mode & ~0o007)
+                folder.chmod(mode | 1)
+    return [bind(source, project, write=True), *(bind(project / name, project / name) for name in inside), *([bind(shared, shared)] if shared else [])]
 
 
 def build(job):
@@ -504,16 +513,9 @@ def without(job, objects):
 def mixed(job, source, compiler):
     """Say which objects and libraries of an earlier build are in a copy and were not built again. What Git keeps belongs to the project."""
     old = [str(path.relative_to(source)) for path in source.rglob("*") if (path.suffix in (".o", ".lo", ".a") or ".so" in path.name) and not path.is_symlink() and path.lstat().st_mtime == 1 and compiled(path)]
-    if old := sorted({*old} - in_git(job.project)) if old else []:
+    if old := sorted({*old} - records.in_git(job.project)) if old else []:
         job.lacks("NOT_BUILT_AGAIN", f"{len(old)} {'file was' if len(old) == 1 else 'files were'} not built by {compiler}, such as {old[0]}. A program with {'it' if len(old) == 1 else 'them'} has parts of another compiler. "
                                      "If an earlier build made that, remove what was built in the project, such as with make clean, and build again.", at=old[:50])
-
-
-def in_git(project):
-    """The files of the project that Git keeps, or none if it can't say. No setting of the project starts a program."""
-    done = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "ls-files", "-z", "--recurse-submodules"], cwd=project, capture_output=True,
-                          env={"PATH": os.environ["PATH"], "HOME": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0"}) if shutil.which("git") else None
-    return {os.fsdecode(name) for name in done.stdout.split(b"\0")} if done and done.returncode == 0 else set()
 
 
 def forget_copies(project, run):
@@ -715,14 +717,6 @@ def wanting(of, folder):
 
 # Fuzz
 
-def unreadable(path):
-    """Whether this user can't read a file or look into a folder. A drive in the project that does not answer is such a folder."""
-    try:
-        return not path.is_symlink() and not os.access(path, os.R_OK | (os.X_OK if path.is_dir() else 0))
-    except OSError:
-        return True
-
-
 def copy_source(job, target):
     """Copy the project for a build of its own, and give back the folders of CMake and the objects that stay behind. The folders name their
     compiler. Objects stay if their source is beside them: if something takes one for done that is not, the build fails and does not mix
@@ -735,14 +729,14 @@ def copy_source(job, target):
         skipped = {name for name in names if name in (".git", "node_modules", TREE) or place / name == home}
         for name in set(names) - skipped:
             path = place / name
-            if unreadable(path):
+            if records.unreadable(path):
                 skipped.add(name)
                 closed.append(str(path.relative_to(project)))
             elif path.is_dir() and not path.is_symlink() and (path / "CMakeCache.txt").is_file() or name in ("CMakeCache.txt", "CMakeFiles"):
                 skipped.add(name)
                 if path.is_dir() and name != "CMakeFiles":
                     folders.append(str(path.relative_to(project)))
-            elif path.suffix in (".o", ".lo") and any(path.stem + end in names for end in SOURCES):
+            elif path.suffix in (".o", ".lo") and any(path.stem + end in names for end in records.SOURCES):
                 skipped.add(name)
                 objects.append(str(path.relative_to(project)))
             elif not path.is_symlink() and not path.is_dir() and not path.is_file():
@@ -792,7 +786,7 @@ def packed(job, of, folder, source, objects, c, cxx):
     if line and not options.get("command"):
         options["command"] = run.data["options"]["command"] = line
     line = line or detected(source, f"{TREE}/fuzz", source)[0][1]
-    before = records.files_in(source)
+    before, beside = records.files_in(source), records.beside_git(project, source) if not run.data["source"]["unknown"] else None
     env = [f"CC={c}", f"CXX={cxx}", f"MAKEFLAGS=CC={c} CXX={cxx}", "ASAN_OPTIONS=detect_leaks=0", "AFL_QUIET=1", *(["AFL_USE_ASAN=1"] if options["checks"] == "address" else [])]
     # The record and the logs beside it are not for the container.
     work = folder / "work"
@@ -807,6 +801,8 @@ def packed(job, of, folder, source, objects, c, cxx):
         if objects:
             without(job, objects)
         raise Problem("BUILD_FAILED", f"The build for the fuzzer failed with exit code {code}. The lines above say why.")
+    if beside is not None:
+        run.data["source"].update(records.read_beside_git(project, source, beside, run.data["started"]))
     made = records.made_since(source, before)
     mixed(job, source, "the fuzzer's compiler")
     version = re.search(r"\d+\.\d+\.\d+", run.data["compiler"] or "")
@@ -905,10 +901,24 @@ OF_PROGRAM = ("NOT_COPIED", "NOT_BUILT_AGAIN", "FUZZER_BLIND")
 
 
 def taken(job, first):
-    """The program of an earlier campaign for this run, with what it lacks."""
+    """The program of an earlier campaign for this run, with what it lacks and what it was built from."""
     package = package_of(first)
     job.gaps += [gap for gap in first.data["gaps"] if gap["code"] in OF_PROGRAM]
+    if job.run:
+        job.run.data["source"].update({name: first.data["source"][name] for name in ("ignored", "ignored_total")})
     return package
+
+
+def other_source(run):
+    """What is not as it was in this run in the files of the project, in words for a sentence, or "" if nothing is."""
+    names = records.changed_since(run)
+    if names is None:
+        return "source, or nobody can say it"
+    return f"source ({', '.join(names[:3])}{f' and {len(names) - 3} more' if len(names) > 3 else ''})" if names else ""
+
+
+def built_in(run):
+    return next(row["id"] for row in run.data["images"] if row["for"] == "build")
 
 
 def parts(first):
@@ -928,10 +938,7 @@ def newest(job, images):
         other = [text for name, text in (("compiler", "compiler"), ("checks", "choice of checks")) if was[name] != job.options[name]]
         other += ["command that builds it"] * (job.options.get("command") not in (None, was.get("command")))
         other += ["image"] * ([row["id"] for row in run.data["images"]] != [row["id"] for row in images])
-        changed = records.changed_since(run)
-        if changed is None:
-            other.append("source, or nobody can say it")
-        return run, ", ".join(other + ["source"] * bool(changed))
+        return run, ", ".join(text for text in (*other, other_source(run)) if text)
     return None, ""
 
 
@@ -941,11 +948,11 @@ def fuzz(job):
     before, other, package, made, facts = None, "", None, [], {}
     if job.again:
         first = campaign(job.again)
-        was, built_in = first.data, next(row["id"] for row in first.data["images"] if row["for"] == "build")
+        was = first.data
         if options.get("command") is None:
             options.update(command=was["options"].get("command") or "", command_from=first.name)   # "": by what SPT finds, as that one
         # Another compiler, check or command is another program. Otherwise it is the one of that campaign, with the source that it was built from.
-        if all((was["options"].get(name) or "") == (options.get(name) or "") for name in ("compiler", "checks", "command")) and built_in == builder["id"]:
+        if all((was["options"].get(name) or "") == (options.get(name) or "") for name in ("compiler", "checks", "command")) and built_in(first) == builder["id"]:
             package, made, facts = taken(job, first), was["made"], {"source": was["source"]}
         if was["goes_on_from"]:
             before = next((run for run in records.every(project) if run.id == was["goes_on_from"] and (run.folder / "state").is_dir()), None)
@@ -1020,10 +1027,9 @@ def replay(job):
     if found.kind != "fuzz":
         raise Problem("NO_CAMPAIGN", f"{found.name.capitalize()} is no fuzzing. Name one that is, such as: spt run replay fuzz 3")
     first = campaign(found)
-    # The program that was fuzzed could write there, also a link in the place of a folder.
-    crashes = []
-    for root in [part.output.resolve() for part in parts(first)]:
-        folder = root / "results/fuzzing/evidence/crashes"
+    # The program that was fuzzed could write there, also a link in the place of a folder. Inputs that take too long come last, because only the first few of them are tried.
+    crashes, places = [], [part.output.resolve() for part in parts(first)]
+    for folder, root in [(root / "results/fuzzing/evidence" / name, root) for name in ("crashes", "hangs") for root in places]:
         if folder.resolve() != folder:
             raise Problem("NO_FILES", f"{folder} leads to another place, {folder.resolve()}, so nothing is taken from there.")
         crashes += [(path, root) for path in sorted(folder.glob("*")) if path.is_file() and not path.is_symlink()]
@@ -1035,19 +1041,23 @@ def replay(job):
     if options.get("command") is None:
         options["command"] = first.data["options"].get("command") or ""   # Built as the campaign was.
     run = job.begin([builder, fuzzer], on=first, compiler=first.data["compiler"])
-    if not given and records.changed_since(first) == []:
+    other = "command that builds it" if given else "image" if built_in(first) != builder["id"] else other_source(first)
+    if not other:
+        job.say(f"The source is the same, so this takes the program of {first.name}")
         package = taken(job, first)
     else:
-        job.say("Building with the command that you gave" if given else f"The source is not that of {first.name}, so this builds it")
+        job.say(f"What is not as it was in {first.name}: {other}. So this builds the program")
         package = fuzz_build(job, builder, run.folder)
     cases = run.folder / "cases"
     cases.mkdir()
     for number, (path, root) in enumerate(crashes, 1):
         copied(path, cases / f"{number:04d}-{path.name}"[:200], root)
     job.used(cases)
-    code = job.step("Replaying the crashes", fuzzer, ["replay", "--package", "/workspace/package", "--cases", "/cases", "--settings", "none"], env=[f"JOB_ID={run.id}"], more=["--ulimit", "core=1"], screen=True,
+    code = job.step("Replaying the crashes", fuzzer, ["replay", "--package", "/workspace/package", "--cases", "/cases", "--settings", "none", "--max-timeouts", "3"], env=[f"JOB_ID={run.id}"], more=["--ulimit", "core=1"], screen=True,
                     mounts=[bind(package, "/workspace/package"), bind(cases, "/cases"), bind(run.output, "/artifacts", write=True)])
-    # 1 is the answer that an input still crashes, and no failure of the run.
+    # 1 is the answer that an input still crashes, and no failure of the run. So is 2, if all that ran took too long.
+    with contextlib.suppress(KeyError, TypeError):
+        code = 1 if code == 2 and loaded(run.output / "job-report.json")["data"]["replay"]["timeout_count"] else code
     run.end(*(("finished", code) if code in (0, 1) else ("failed", code, "The replay failed")))
     return code
 

@@ -79,6 +79,29 @@ int level(const unsigned char *data, unsigned long size) {
     return got;
 }
 """
+LATE = """#include <stdio.h>
+#include <stdlib.h>
+#include "config.h" /* Git ignores it, and BROKEN is in it */
+
+static unsigned sum(const unsigned char *data, size_t size) {
+    unsigned all = 7;
+    for (size_t n = 0; n < size; n++)
+        all = all * 31 + data[n];
+    return all;
+}
+
+int main(int argc, char **argv) {
+    unsigned char data[64] = {0};
+    FILE *in = argc > 1 ? fopen(argv[1], "rb") : stdin;
+    size_t size = in ? fread(data, 1, 63, in) : 0;
+    volatile char *few = malloc(4);
+    while (BROKEN && data[0] == 'W'); /* the endless loop: line 17 */
+    if (BROKEN && sum(data, size) == WANTED) /* only seeds/z, and no fuzzer guesses that */
+        few[8] = 1; /* the bug: line 19 */
+    free((void *)few);
+    return 0;
+}
+"""
 
 
 def need(condition, what):
@@ -241,6 +264,38 @@ def fuzz(place):
     newer = place.spt(app, "again", "fuzz", "1", "--compiler", "gcc16", "--time", "10s")
     need(newer["data"]["record"]["compiler"].startswith("gcc (GCC) 16") and any("(GNU) 16." in line for line in newer["data"]["record"]["made"][0]["compilers"]), f"not fuzzed as built by GCC 16: {newer['data']['record']['made']}")
     own_library(place)
+    after_an_edit(place)
+
+
+def after_an_edit(place):
+    """An edit of a file that Git ignores brings a crash and an endless loop, and old inputs show both. Six that never end come first, so the time of the first job is over
+    before the one that crashes. No input is lost: after the repair all are there again."""
+    last = b"a header of version two: 17"
+    wanted = functools.reduce(lambda all, one: (all * 31 + one) % 2**32, last, 7)
+    app = place.project("late", **{"late.c": LATE, ".gitignore": "config.h\n", "config.h": "#define BROKEN 0\n", "seeds/z": last, **{f"seeds/a{n}": f"WAIT{n}".encode() for n in range(6)},
+                                   "Makefile": f"late: late.c config.h\n\t$(CC) -g -DWANTED={wanted}u -o late late.c\n"})
+
+    def fuzz(seconds):
+        found = place.spt(app, "fuzz", "--cores", "1", "--time", f"{seconds}s")
+        counts = found["data"]["result"]["counts"]
+        return found["data"]["name"], bugs(found), counts["hangs"], found
+    name, found, slow, _ = fuzz(5)
+    need((name, found, slow) == ("fuzz 1", [], 0), f"before the edit: {name} {found} {slow}")
+    (app / "config.h").write_text("#define BROKEN 1\n")
+    name, found, slow, first = fuzz(4)
+    need((name, found) == ("fuzz 2", []) and slow and "before it had tried every input" in str(first["gaps"]), f"right after the edit: {name} {found} {slow} {first['gaps']}")
+    name, found, slow, _ = fuzz(40)
+    need((name, found) == ("fuzz 2.2", [("late.c", 19)]) and slow, f"the job after that: {name} {found} {slow}")
+    again = place.spt(app, "replay", code=1)["data"]["result"]
+    need((again["counts"]["bugs"][0]["line"], again["counts"]["hangs"]) == (19, 3) and again["text"].endswith("in late.c:17"), f"the replay: {again}")
+    pages = [(row["file"], row["line"]) for row in place.spt(app, "ticket")["data"]["tickets"]]
+    need(pages == [("late.c", 19), (None, None)], f"not one page for the crash and one for the inputs that never end: {pages}")
+    (app / "config.h").write_text("#define BROKEN 0\n")
+    again = place.spt(app, "replay", "fuzz", "2")["data"]["result"]
+    need(again["counts"]["bugs"] == [] and again["counts"]["hangs"] == 0 and again["counts"]["inputs"] > 3, f"the replay after the repair: {again}")
+    name, found, slow, last = fuzz(5)
+    old = json.loads((Path(last["data"]["record"]["results"]) / "results/fuzzing/normalized/fuzz-campaign.json").read_text())["from_campaign"]
+    need((name, found, slow) == ("fuzz 3", [], 0) and old["used_count"] == old["input_count"] > 6, f"after the repair: {name} {found} {slow} {old}")
 
 
 def own_library(place):

@@ -44,7 +44,8 @@ def rows_of(path, name):
 
 
 def bugs(first):
-    """Each different bug of a campaign, as (finding, the input, its run). The input is the first one that showed it."""
+    """Each different bug of a campaign, as (finding, the input, its kind, its run). The input is the first one that showed it.
+    All inputs that take too long are one, because nobody knows yet whether they are more than one endless loop."""
     found = {}
     for part in jobs.parts(first):
         job = part.output / "results/fuzzing"
@@ -54,8 +55,9 @@ def bugs(first):
                 key = next(iter((finding.get("partial_fingerprints") or {}).values()), None)
                 fits = [one for one in crashes if one.get("sha256") == finding.get("raw_source")] or [one for one in crashes if key and (one.get("crash_key") or {}).get("value") == key]
                 if fits and fits[0]["path"].startswith(f"{INSIDE}/"):
-                    found.setdefault(str(key or finding["id"]), (finding, part.output / Path(fits[0]["path"]).relative_to(INSIDE), fits[0].get("kind"), part))
-    return list(found.values())
+                    kind = fits[0].get("kind")
+                    found.setdefault(kind if kind == "hang" else str(key or finding["id"]), (finding, part.output / Path(fits[0]["path"]).relative_to(INSIDE), kind, part))
+    return sorted(found.values(), key=lambda bug: bug[2] == "hang")   # It can be from an earlier job than a crash, and says less.
 
 
 def version(run):
@@ -122,7 +124,7 @@ def write(first, bug):
             inputs=[{**finding_report.input_facts(str(work / name)), "file": f"input/{name}"}],
             logs=[{"tool": (finding.get("raw") or {}).get("tool") or "log", "file": "log.txt", "attached": True}] if log else None,
             # A program can name any file in its log, such as one with passwords that Git ignores. So only what is in Git is shown, and no file with an edit that is in no commit.
-            source_files=jobs.in_git(Path(project)) - {os.path.relpath(root / row["path"], project) for row in first.data["source"]["edits"]}, source_root=project if records.changed_since(first) == [] and first.data["source"]["edits_total"] <= len(first.data["source"]["edits"]) else None,
+            source_files=records.in_git(Path(project)) - {os.path.relpath(root / row["path"], project) for row in first.data["source"]["edits"]}, source_root=project if records.changed_since(first, build=False) == [] and first.data["source"]["edits_total"] <= len(first.data["source"]["edits"]) else None,
             program={"name": Path(about["target"]).name, "version": version(first), "repository": origin.of(root) if root.is_dir() else None},
             replay={"spt_command": spt, "plain_command": plain,
                     "program": f"the folder program in {FILES}, which belongs to this report. It is for Linux on {platform.machine()}{f' with glibc {glibc} or newer' if glibc else ''}. "

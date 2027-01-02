@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import jobs
 import pytest
@@ -1376,7 +1377,166 @@ def test_afl_stopped_while_calibrating_is_not_a_completed_campaign(tmp_path, mon
     fake = FAKE_AFL_UNTIL_TERM.replace('echo "[*] Entering queue cycle 1"\n', "")
     campaign, status, log = _afl_budget_job(tmp_path, monkeypatch, fake)
     assert (campaign["stop_reason"], status) == ("timeout", "error")
-    assert "before it finished calibrating" in log
+    said = "AFL++ did not fuzz, because its time was over before it had tried every input that it begins with. Give it a longer --timeout, or fewer or faster inputs."
+    assert campaign["limitations"] == [said] and said in log
+
+
+# What AFL++ 5.03c does with the inputs that it begins with, and what it says in its log, tried with the one in the image: one that crashes the
+# target begins with "boom", and one that takes too long with "slow". It takes the folder of -i, or its own queue with "-i -".
+FAKE_AFL_SEEDS = """#!/usr/bin/env python3
+import os, shutil, signal, sys, time
+from pathlib import Path
+words = sys.argv
+out, given = Path(words[words.index("-o") + 1]), words[words.index("-i") + 1]
+home = out / (words[words.index("-M" if "-M" in words else "-S") + 1] if {"-M", "-S"} & set(words) else "default")
+for name in ("queue", "crashes", "hangs"):
+    (home / name).mkdir(parents=True, exist_ok=True)
+if given != "-":
+    for number, seed in enumerate(sorted(Path(given).iterdir())):
+        shutil.copyfile(seed, home / "queue" / f"id:{number:06d},time:0,execs:0,orig:{seed.name}")
+fast, good = home / "fastresume.bin", 0
+def end(*_):
+    (home / "fuzzer_stats").write_text("execs_done        : 4242\\n")
+    fast.write_text("what it knows of its inputs, also if it has not tried them")
+    sys.exit(0)
+signal.signal(signal.SIGTERM, end)
+if given == "-" and fast.exists():
+    print("[+] Will perform FAST RESUME")
+    good = 1
+for number, item in enumerate(sorted((home / "queue").iterdir()) if not good else []):
+    print(f"\x1b[1;94m[*] \x1b[0mAttempting dry run with '{item.name}'...", flush=True)
+    kind = item.read_bytes()[:4]
+    if kind == b"slow" and "-t" in words:
+        print("[!] WARNING: Test case results in a timeout (skipping)")
+    elif kind == b"slow" and "AFL_IGNORE_SEED_PROBLEMS" in os.environ:
+        print(f"[!] WARNING: Test case '{item.name}' results in a timeout, skipping")
+    elif kind == b"slow":
+        sys.exit(f"[-] PROGRAM ABORT : Test case '{item.name}' results in a timeout")
+    elif kind == b"boom" and "AFL_CRASHING_SEEDS_AS_NEW_CRASH" in os.environ:
+        print(f"[!] WARNING: Test case '{item.name}' results in a crash, as AFL_CRASHING_SEEDS_AS_NEW_CRASH is set, saving as a new crash")
+        shutil.copyfile(item, home / "crashes" / f"id:{number:06d},sig:11,src:000000,time:1,execs:1,op:dry_run,pos:0,{item.name.rpartition(',')[2]}")
+    elif kind == b"boom":
+        print(f"[!] WARNING: Test case '{item.name}' results in a crash, skipping")
+    else:
+        good += 1
+        print("    len = 4, map size = 28, exec speed = 1439 us, hash = cb269368cd0509c0", flush=True)
+    sys.stdout.flush()
+    if kind == b"late" and not (home / "was-late").exists():
+        (home / "was-late").touch()
+        time.sleep(60)
+if not good:
+    sys.exit("[-] PROGRAM ABORT : All test cases time out or crash, giving up!")
+print("[*] Entering queue cycle 1", flush=True)
+while True:
+    time.sleep(0.05)
+"""
+
+
+@pytest.fixture
+def seeded(tmp_path, monkeypatch):
+    """Runs AFL++ with a stand-in that does as it does with these inputs."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _exe(bindir / "afl-fuzz", FAKE_AFL_SEEDS)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/local/bin:/usr/bin:/bin")
+    target = _exe(tmp_path / "afl_target", '#!/bin/bash\n[[ "$(cat "$1")" == boom* ]] && kill -SEGV $$\nexit 0\n')
+
+    def job(name: str, seeds: dict[str, bytes], *, state: Path | None = None, **options):
+        corpus, out = tmp_path / f"{name}-seeds", tmp_path / name
+        corpus.mkdir()
+        for seed, data in seeds.items():
+            (corpus / seed).write_bytes(data)
+        if state is not None:
+            state.mkdir(exist_ok=True)
+        findings: list = []
+        with (tmp_path / f"{name}.log").open("w", encoding="utf-8") as log:
+            campaign, status = qa_tools.run_fuzz_native(
+                "afl", target_path=target, build_source=None, corpus_dir=corpus if seeds else None, allow_default_seed=True, max_runs=None, raw_dir=out / "raw",
+                evidence_dir=out / "ev", normalized_dir=out / "norm", report_dir=out / "rep", log_stream=log, job_id=f"job-{name}", state_dir=state,
+                findings=findings, **{"timeout_seconds": 2, **options})
+        Draft7Validator(json.loads((ROOT / "schemas/fuzz-campaign.schema.json").read_text(encoding="utf-8"))).validate(campaign)
+        kept = {sub: sorted(item.read_bytes() for item in (out / "ev" / sub).glob("*")) for sub in ("crashes", "hangs")}
+        return SimpleNamespace(campaign=campaign, status=status, kept=kept, rules=sorted(item["rule_id"] for item in findings), summary=(out / "rep/fuzz-summary.md").read_text())
+    return job
+
+
+@pytest.mark.parametrize("seconds", [0.0, 0.5])   # With -t, AFL++ does not name the input in its warning.
+def test_afl_goes_on_without_the_inputs_that_the_target_does_not_survive(seeded, tmp_path, seconds):
+    import engine_options
+    options = {"options": engine_options.EngineOptions(input_seconds=seconds)}
+    first = seeded("one", {"a": b"good", "b": b"boom", "c": b"slow", "d": b"slow", "e": b"slower"}, state=tmp_path / "state", **options)
+    assert (first.status, first.campaign["crash_count"], first.campaign["hang_count"], first.campaign["exec_count"]) == ("success", 1, 2, 4242)
+    assert first.kept == {"crashes": [b"boom"], "hangs": [b"slow", b"slower"]} and not [text for text in first.campaign["limitations"] if "AFL++" in text]
+    assert [rule for rule in first.rules if rule.startswith("afl-")][-2:] == ["afl-hang"] * 2
+    # They are reported once.
+    again = seeded("two", {}, state=tmp_path / "state", resume=True, **options)
+    assert again.campaign["resumed"] and (again.status, again.kept, again.rules) == ("success", {"crashes": [], "hangs": []}, [])
+
+
+@pytest.mark.parametrize("how", ["killed", "too short", "asked to end", "older"])
+def test_a_job_that_could_not_tell_what_its_inputs_do_leaves_that_to_the_next(seeded, tmp_path, monkeypatch, how):
+    """A campaign tells it once, with its first job. If that one ended too early, nobody heard of the inputs that show a bug."""
+    seeds, state = {"a": b"good", "b": b"slow", **({"c": b"late"} if how not in ("killed", "older") else {}), "d": b"boom"}, tmp_path / "state"
+    bad = {"crashes": [b"boom"], "hangs": [b"slow"]}
+    if how == "killed":
+        import fuzz_cores
+        run = fuzz_cores.run
+
+        def die(*args, **more):
+            run(*args, **more)
+            raise RuntimeError("killed")
+        with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="killed"):
+            patch.setattr(fuzz_cores, "run", die)
+            seeded("first", seeds, state=state)
+    elif how == "asked to end":
+        stop = threading.Event()
+        threading.Timer(1, stop.set).start()
+        first = seeded("first", seeds, state=state, cancel_event=stop, timeout_seconds=20)
+        said = "AFL++ did not fuzz, because it was asked to end before it had tried every input that it begins with, and 1 of these do not end in time."
+        assert first.campaign["cancelled"] and first.campaign["limitations"][-1] == said
+    else:
+        first = seeded("first", seeds, state=state)
+        assert first.kept == (bad if how == "older" else {"crashes": [], "hangs": [b"slow"]})
+    if how == "older":   # It said nothing about them.
+        told = json.loads((state / "campaign-state.json").read_text())
+        assert told.pop("seeds_tried") is True
+        (state / "campaign-state.json").write_text(json.dumps(told))
+    assert seeded("second", {}, state=state, resume=True).kept == bad
+    assert seeded("third", {}, state=state, resume=True).kept == {"crashes": [], "hangs": []}
+
+
+def test_afl_keeps_the_old_inputs_that_a_build_does_not_survive_for_the_next(seeded, tmp_path):
+    """An edit brings a crash and an endless loop. Of the old inputs, those that show them were left out, and lost to every later build."""
+    old = {"id:000000,orig:a": b"good", "id:000001,src:000000": b"boom", "id:000002,src:000000": b"boomer", "id:000003,src:000000": b"slow", "id:000004,src:000001": b"fine"}
+    earlier = _campaign(tmp_path, "afl", old)
+    broken = seeded("broken", {"z": b"good"}, state=tmp_path / "broken-state", from_campaign=earlier)
+    record = broken.campaign["from_campaign"]
+    assert [record[name] for name in ("input_count", "used_count", "crash_count", "hang_count", "not_checked_count", "rejected")] == [5, 2, 2, 1, 0, []]
+    assert broken.kept == {"crashes": [b"boom", b"boomer"], "hangs": [b"slow"]} and broken.campaign["seed_count_in"] == 6
+    assert "- Inputs of the earlier campaign: 2 of 5 used, 2 crash this target, 1 do not end in time, 0 not checked" in broken.summary
+    repaired = seeded("repaired", {}, state=tmp_path / "repaired-state", from_campaign=tmp_path / "broken-state")
+    assert repaired.campaign["from_campaign"]["input_count"] == 5 and set(old.values()) == {
+        item.read_bytes() for item in (tmp_path / "repaired-state/afl-state/default/queue").iterdir()}
+
+
+@pytest.mark.parametrize(("seeds", "said"), [
+    ({"a": b"boom", "b": b"slow"}, "every input that it begins with crashes the target or does not end in time. Repair that first."),
+    ({"a": b"slow", "b": b"late", "c": b"good"}, "its time was over before it had tried every input that it begins with, and 1 of these do not end in time. Give it"),
+])
+def test_afl_that_did_not_get_to_fuzz_says_why(seeded, seeds, said):
+    job = seeded("one", seeds)
+    assert job.status == "success" and job.campaign["hang_count"] == 1 and len(job.campaign["limitations"]) == 1
+    assert job.campaign["limitations"][0].startswith(f"AFL++ did not fuzz, because {said}")
+
+
+def test_an_input_that_crashes_one_build_and_hangs_another_is_a_crash(tmp_path):
+    logs = [tmp_path / name for name in ("one", "two", "none", "empty")]
+    begins = "[*] Attempting dry run with 'id:000000,time:0,execs:0,orig:a'...\n"
+    logs[0].write_text(begins + "[!] WARNING: Test case 'id:000000,time:0,execs:0,orig:a' results in a crash, skipping\n[*] Attempting dry run with 'id:000001,time:0,execs:0,orig:b'...\n")
+    logs[1].write_text(begins + "[!] WARNING: Test case 'id:000000,time:0,execs:0,orig:a' results in a timeout, skipping\n")
+    logs[3].write_text("")
+    expected = {"id:000000,time:0,execs:0,orig:a": "crash", "id:000001,time:0,execs:0,orig:b": ""}
+    assert qa_tools._afl_tried(logs) == expected == qa_tools._afl_tried(logs[::-1])
 
 
 def test_afl_killed_after_its_stop_grace_is_not_a_completed_campaign(tmp_path, monkeypatch):
@@ -1765,7 +1925,7 @@ echo "stat::number_of_executed_units: 7"
 
 
 def test_a_new_build_starts_from_the_inputs_it_survives(tmp_path, monkeypatch):
-    monkeypatch.setitem(qa_tools.SEED_CHECK_SECONDS, "libfuzzer", 1)
+    monkeypatch.setattr(qa_tools, "SEED_CHECK_SECONDS", 1)
     seen = tmp_path / "seen"
     target = tmp_path / "picky"
     _exe(target, _PICKY % seen)
@@ -1825,24 +1985,22 @@ def test_the_seed_check_ends_and_its_mistakes_are_refused(tmp_path, monkeypatch)
     assert refused("link", from_campaign=earlier).code == "SYMLINK_REJECTED"
 
 
-@pytest.mark.parametrize("engine, script, expected", [
-    ("afl", "exit 255", ""),  # a parser that rejects the input
-    ("afl", "echo 'x.c:1:2: runtime error: signed integer overflow'; exit 0", ""),
-    ("afl", "kill -ABRT $$", "crash"),
-    ("libfuzzer", "echo 'x.c:1:2: runtime error: signed integer overflow'; exit 0", ""),
-    ("libfuzzer", "exit 77", "crash"),
-    ("afl", "sleep 30", "hang"),
+@pytest.mark.parametrize("script, expected", [
+    ("echo 'x.c:1:2: runtime error: signed integer overflow'; exit 0", ""),
+    ("exit 77", "crash"),
+    ("kill -ABRT $$", "crash"),
+    ("sleep 30", "hang"),
 ])
-def test_a_seed_is_judged_as_the_engine_would(tmp_path, engine, script, expected):
+def test_a_seed_is_judged_as_libfuzzer_would(tmp_path, script, expected):
     target = tmp_path / "target"
     _exe(target, f"#!/bin/bash\n{script}\n")
-    assert qa_tools._check_seed([str(target)], tmp_path, qa_tools.clean_env(tmp_path), 1, engine) == expected
+    assert qa_tools._check_seed([str(target)], tmp_path, qa_tools.clean_env(tmp_path), 1) == expected
 
 
 def test_a_seed_that_hangs_leaves_no_process(tmp_path):
     target = tmp_path / "wrapper"
     _exe(target, f"#!/bin/bash\nsleep 60 & echo $! > {tmp_path}/pid\nwait\n")
-    assert qa_tools._check_seed([str(target)], tmp_path, qa_tools.clean_env(tmp_path), 1, "afl") == "hang"
+    assert qa_tools._check_seed([str(target)], tmp_path, qa_tools.clean_env(tmp_path), 1) == "hang"
     status = Path("/proc") / (tmp_path / "pid").read_text().strip() / "status"
     for _ in range(50):
         try:
@@ -2086,6 +2244,24 @@ def test_a_replay_keeps_the_start_and_the_end_of_a_long_output(tmp_path):
     assert [(one["code"], one["count"]) for one in job_answers.replay_gaps(result)] == [("OUTPUT_SHORTENED", 1)]
 
 
+def test_a_replay_can_end_after_some_inputs_that_take_too_long(tmp_path):
+    """An endless loop shows with many inputs, and each takes the whole time limit."""
+    code = "[[ $1 == *slow* ]] && sleep 30\nexit 0\n"
+    result, status = _replay(tmp_path, code, ("1-good", "2-slow", "3-slow", "4-slow", "5-good"), timeout_seconds=1, max_timeouts=2)
+    assert [row["input"] for row in result["results"]] == ["1-good", "2-slow", "3-slow"] and status == "failure"
+    assert [result[name] for name in ("timeout_count", "not_run_count", "not_reproduced_count", "cancelled")] == [2, 2, 1, False]
+    summary = (tmp_path / "rep/replay-summary.md").read_text()
+    assert "- Not tried: 2, because 2 inputs before them did not finish in time" in summary and "Ctrl+C" not in summary
+    told = {one["code"]: one for one in job_answers.replay_gaps(result)}
+    assert set(told) == {"INPUTS_NOT_RUN", "INPUTS_TIMED_OUT"} and told["INPUTS_NOT_RUN"]["message"].startswith("These inputs were not tried")
+
+
+@pytest.mark.parametrize("limit", [0, 3])
+def test_a_replay_without_a_reason_to_end_tries_all(tmp_path, limit):
+    result, _ = _replay(tmp_path, "[[ $1 == *slow* ]] && sleep 30\nexit 0\n", ("1-slow", "2-slow", "3-good"), timeout_seconds=1, max_timeouts=limit)
+    assert (result["timeout_count"], result["not_run_count"], result["cancelled"]) == (2, 0, False)
+
+
 def test_a_replay_can_keep_everything(tmp_path):
     result, _ = _replay(tmp_path, "head -c 30M /dev/zero\n", max_output_mb=0)
     assert (tmp_path / "raw/case-0001.stdout.log").stat().st_size == 30 * 2**20
@@ -2278,7 +2454,7 @@ def test_a_crash_that_is_writing_its_core_dump_is_no_timeout(tmp_path, monkeypat
     # Linux marks a crashed process so while a program of the host reads its core dump.
     monkeypatch.setattr(qa_tools, "_dumps_core", lambda _pid: True)
     assert qa_tools.run_bounded([str(target)], timeout=1, **run) == (-signal.SIGSEGV, False, "SIGSEGV")
-    assert qa_tools._check_seed([str(target)], tmp_path, run["env"], 1, "afl") == "crash"
+    assert qa_tools._check_seed([str(target)], tmp_path, run["env"], 1) == "crash"
     monkeypatch.setattr(qa_tools, "CORE_DUMP_SECONDS", 0.1)
     assert qa_tools.run_bounded([str(target)], timeout=1, **run) == (124, True, "")
 

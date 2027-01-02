@@ -29,7 +29,7 @@ FACTS = {
     "Crashes": None, "Stop reason": "Ended", "Left out as repeats": "Repeats", "Earlier jobs of this campaign": "Earlier",
     "Seeds in/out": "Inputs", "Edges reached": "Edges", "Full rounds through the inputs": "Rounds", "Stability": "Stable",
     "Last new input": "New find", "Runtime errors that did not stop the campaign": "Errors",
-    "Inputs": None, "Crashed again": None, "Did not crash this time": None, "Did not finish in": None, "Could not be run": None,
+    "Inputs": None, "Crashed again": None, "Did not crash this time": None, "Did not finish in": None, "Could not be run": None, "Not tried": "Skipped",
     "Output shortened": "Output", "Compared with the baseline": "Baseline",
     "Parse status": None, "Sanitizer": "Tool", "Crash type": None, "Signal": "Signal", "Top frame": "Place", "Stack hash": None,
     "Dedup hash": None, "Crash key": "Key", "Reports in the log": "Reports", "Reproduction": "Rerun", "Debugger": "gdb",
@@ -359,7 +359,7 @@ def command(name: str, about: str, words: str) -> None:
 
 def show_section(name: str, lines: list[str]) -> None:
     """A part of a summary that has no form of its own here."""
-    if name == "Replay the crashes":
+    if name in ("Replay the crashes", "Replay the hangs"):
         about, _, words = "\n".join(lines).partition("```bash\n")
         words, _, after = words.partition("\n```")
         command(name, about.strip(), words)

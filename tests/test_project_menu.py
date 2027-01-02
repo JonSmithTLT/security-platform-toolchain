@@ -33,7 +33,7 @@ def project(tmp_path, monkeypatch):
 
 
 def made(project, kind, options=None, ended="finished", **facts):
-    one = records.begin(kind, project, options={"compiler": "gcc", **(options or {})}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": []}, **facts)
+    one = records.begin(kind, project, options={"compiler": "gcc", **(options or {})}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": [], "ignored": None, "ignored_total": 0}, **facts)
     one.end(ended, 0)
     return one
 
@@ -170,10 +170,12 @@ def test_after_a_run_it_offers_what_fits(project, monkeypatch):
         keys = Keys(monkeypatch, "b")
         project_menu.after(project, one)
         assert "".join(offered(keys)) == expected
-    monkeypatch.setitem(run.RESULTS, "fuzz", lambda _: ({"bugs": []}, "no bug found"))
-    keys = Keys(monkeypatch, "b")
-    project_menu.after(project, records.find(["fuzz"], project))
-    assert "".join(offered(keys)) == "gaob"
+    # An endless loop can be replayed and gets a ticket like a crash.
+    for hangs, expected in ((2, "rtgaob"), (0, "gaob")):
+        monkeypatch.setitem(run.RESULTS, "fuzz", lambda _, hangs=hangs: ({"bugs": [], "hangs": hangs}, "no bug found"))
+        keys = Keys(monkeypatch, "b")
+        project_menu.after(project, records.find(["fuzz"], project))
+        assert "".join(offered(keys)) == expected
 
 
 def test_the_programs_say_what_an_export_would_do(project, tmp_path, monkeypatch):
@@ -255,7 +257,7 @@ def test_a_live_page_has_a_line_of_its_own(project, monkeypatch):
     line = next(row for row in project_menu.items(ALL) if row[0] == project_menu.LIVE)
     line[2]()
     assert started == [(project, "web", ["web", "--live"])]
-    one = records.begin("web", project, options={"live": True}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": []})
+    one = records.begin("web", project, options={"live": True}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": [], "ignored": None, "ignored_total": 0})
     keys, ends = Keys(monkeypatch, "eb"), []
     monkeypatch.setattr(project_menu, "alone", lambda words: ends.append(words[4:]) or one.end("finished", 0))
     next(row for row in project_menu.items(ALL) if row[0] == project_menu.LIVE)[2]()

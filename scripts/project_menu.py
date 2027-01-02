@@ -335,13 +335,12 @@ def after(project, one, new=False):
             ask("Enter goes back ")
             return
         about = run.described(one)
-        bugs = ((about["result"] or {}).get("counts") or {}).get("bugs")
+        counts = (about["result"] or {}).get("counts") or {}
         earlier = [other for other in records.every(project) if other.kind == one.kind and other.data.get("project") == str(project) and other.id != one.id and bool(other.data["options"].get("live")) == bool(one.data["options"].get("live")) and records.order(other) < records.order(one) and not other.problem]
         rows = []
-        if one.kind == "fuzz" and bugs:
-            rows.append(("r", "Run its crashes again", "with today's source, also after a fix", lambda: start(project, "replay", ["replay", *one.name.split()])))
-        if one.kind == "fuzz" and bugs:
-            rows.append(("t", "Write a ticket", "a page for others, with the crashes", lambda: ticket(project, one)))
+        if one.kind == "fuzz" and (counts.get("bugs") or counts.get("hangs")):
+            rows += [("r", "Run its crashes again", "with today's source, also after a fix", lambda: start(project, "replay", ["replay", *one.name.split()])),
+                     ("t", "Write a ticket", "a page for others, with the crashes", lambda: ticket(project, one))]
         if about["state"] != "running" and (choices := goes_on(project, one)):
             rows.append(("g", "Go on fuzzing", "with what it has found so far", lambda choices=choices: page(project, "fuzz", choices)))
         if about["state"] != "running":

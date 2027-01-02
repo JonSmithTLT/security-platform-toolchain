@@ -106,7 +106,7 @@ USE: dict[str, dict[str, Any]] = {
                "description": "Run saved inputs again, one by one, and say for each what the program did. Exit code 1 means that one still breaks it.",
                "calls": [(IN_IMAGE("replay --package fuzz-package --cases crashes", HERE), "All inputs in the folder crashes"),
                          (IN_IMAGE("replay --target reader --cases crashes --valgrind", HERE), "A program without a sanitizer, under Valgrind")],
-               "parts": {PROGRAM: ["--package", "--target", "--target-arg"], "The inputs": ["--cases", "--timeout"],
+               "parts": {PROGRAM: ["--package", "--target", "--target-arg"], "The inputs": ["--cases", "--timeout", "--max-timeouts"],
                          "How it looks for errors": ["--valgrind", "--keep-going", "--max-allocation-mb", "--max-output-mb"],
                          "To check a repair": ["--baseline", "--control", "--change"], FOLDERS: ["--workspace", "--artifacts-dir", "--settings"]},
                "meant": {"--binary": "--target", "--program": "--target", "--input": "--cases", "--crashes": "--cases", "--corpus": "--cases"},
@@ -219,6 +219,8 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
     replay.add_argument("--max-output-mb", type=int, default=qa_tools.DEFAULT_MAX_OUTPUT_MB, metavar="MB",
                         help="How much of what the target prints for one input is kept, for each of its two outputs: the start and the end "
                              f"(default: %(default)s, at least {qa_tools.LEAST_OUTPUT_MB}). 0 keeps everything")
+    replay.add_argument("--max-timeouts", type=int, default=0, metavar="N",
+                        help="End the job after N inputs that did not finish in time, because each takes the whole --timeout. 0 tries all (default)")
     replay.add_argument("--valgrind", action="store_true", help="Run each case under Valgrind")
     replay.add_argument(
         "--keep-going", action="store_true",
@@ -501,8 +503,9 @@ def _run_job(args: argparse.Namespace) -> int:
                     build_src = _resolve_input_path(args.build_source, workspace)
                     corpus = _resolve_input_path(args.corpus, workspace)
 
-                    def _replay_lines(ran: Path, ran_args: Sequence[str]) -> list[str]:
+                    def _replay_lines(ran: Path, ran_args: Sequence[str], hangs: bool) -> list[str]:
                         return replay_command.lines(
+                            hangs=hangs,
                             job_id=args.job_id, artifacts=artifacts_dir, target=ran, target_args=ran_args,
                             package=_resolve_input_path(args.package, workspace),
                             max_allocation_mb=args.max_allocation_mb
@@ -619,6 +622,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         findings=findings,
                         max_allocation_mb=args.max_allocation_mb,
                         max_output_mb=args.max_output_mb,
+                        max_timeouts=args.max_timeouts,
                         cancel_event=cancel_event,
                         progress=progress,
                         heartbeat=heartbeat,

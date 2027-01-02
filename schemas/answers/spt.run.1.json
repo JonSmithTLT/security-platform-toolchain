@@ -166,6 +166,8 @@
         "edits",
         "edits_total",
         "left_out",
+        "ignored",
+        "ignored_total",
         "unknown"
       ],
       "properties": {
@@ -255,6 +257,42 @@
             }
           },
           "description": "Files with edits that are only named, because they are too large or can hold a password. Their size and time tell whether they changed."
+        },
+        "ignored": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "sha256": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "description": "Files that Git does not keep, such as an ignored config.h, and that the build for the fuzzer could read. Of one over 32 MB, or that can hold a password, it is the checksum of its size and time. Null as checksum: the build writes this file itself. Null: this run has no such build."
+        },
+        "ignored_total": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "All of them, also if ignored has only the first ones."
         },
         "unknown": {
           "type": [

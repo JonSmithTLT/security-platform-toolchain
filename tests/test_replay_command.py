@@ -91,6 +91,15 @@ def test_a_job_of_spt_run_has_its_own_short_command(monkeypatch):
     assert lines[lines.index("```bash") + 1:] == ["cd '/my code' && spt run replay fuzz 3", "```"]
 
 
+def test_a_job_that_found_only_hangs_says_how_to_replay_those(monkeypatch):
+    lines = _lines(hangs=True)
+    assert lines[1] == "## Replay the hangs" and "says where the program is when their time is over" in lines[3] and "different bugs" not in lines[3]
+    assert _command(lines)[1][-2:] == ["--cases", "/fuzzed/results/fuzzing/evidence/hangs"]
+    monkeypatch.setenv("SPT_REPLAY", "spt run replay fuzz 3")
+    lines = _lines(hangs=True)
+    assert lines[1] == "## Replay the hangs" and lines[3] == "This builds the program from the source of now, runs them again, and says where the program is when their time is over:"
+
+
 def test_a_folder_that_a_mount_cannot_take_is_not_printed():
     _made, run = _command(_lines(job="/home/me/a:b"))
     assert "FOLDER_AT_ARTIFACTS:/fuzzed:ro" in run and "/home/me/tiff:/workspace:ro" in run
