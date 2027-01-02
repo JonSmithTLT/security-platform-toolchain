@@ -149,7 +149,7 @@ def test_tracked_and_new_files_are_read_and_ignored_ones_counted(check):
     assert data["files"]["git_ignored"] == 3 and data["files"]["unknown"] == {"": 1}
 
 
-@pytest.mark.parametrize("kind", ["sha256", "damaged", "away"])
+@pytest.mark.parametrize("kind", ["sha256", "damaged", "away", "pipe"])
 def test_the_list_of_tracked_files(check, kind):
     """In another form it is read. If it can't be read, that is a gap, because an ignored file can be a tracked one."""
     check.git("init", "-q", "--object-format", "sha256" if kind == "sha256" else "sha1")
@@ -158,6 +158,9 @@ def test_the_list_of_tracked_files(check, kind):
     check.git("add", "-f", ".")
     if kind == "damaged":
         (check.project / ".git/index").write_bytes(b"DIRC damaged")
+    if kind == "pipe":
+        (check.project / ".git/index").unlink()
+        os.mkfifo(check.project / ".git/index")
     if kind == "away":  # as in a worktree, whose .git names a folder that isn't mounted
         (check.project / ".git").rename(check.tmp_path / "elsewhere")
         (check.project / ".git").write_text(f"gitdir: {check.tmp_path / 'elsewhere'}\n")
@@ -168,6 +171,15 @@ def test_the_list_of_tracked_files(check, kind):
     assert [item["file"] for item in data["items"]] == ["a.c"] and job["gaps"][0]["at"] == [".git"]
     (check.project / ".gitignore").write_text("")  # Then nothing can be missing
     assert check.read() == ["a.c", "forced.c"]
+
+
+def test_a_pipe_in_place_of_gitignore_ends_with_a_reason(check):
+    check.git("init", "-q")
+    own_names(check, "deep/a.c")
+    os.mkfifo(check.project / "deep/.gitignore")
+    module = check.tmp_path / "runtime/text_files.py"
+    module.write_text(module.read_text().replace("GIT_SECONDS = 600", "GIT_SECONDS = 1"))
+    assert "Git did not say in 1 seconds what it ignores" in check.run(20)[0]["reason"]
 
 
 def test_a_link_is_not_followed(check):

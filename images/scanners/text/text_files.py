@@ -24,6 +24,7 @@ READERS = {
 BY_ENDING = {ending: reader for reader, endings in READERS.items() for ending in endings}
 # A file without an ending goes by the program in its first line.
 PROGRAMS = {"text_shell": r"(?:ba|da|k)?sh", "text_python": r"python[\d.]*", "text_web": r"node(?:js)?|deno|bun"}
+GIT_SECONDS = 600  # A pipe with the name .gitignore would hold git for ever
 FIRST_LINE = re.compile(rb"#!\s*(?:\S*/env\s+(?:-\S+\s+|\w+=\S*\s+)*)?(?:\S*/)?([\w.+-]+)")
 
 
@@ -62,7 +63,10 @@ def _git_folder(top):
 def _ask(own, work_tree, index, *words):
     env = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C", "HOME": str(own), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
            "GIT_OPTIONAL_LOCKS": "0", "GIT_DIR": str(own), "GIT_WORK_TREE": work_tree, "GIT_INDEX_FILE": str(index or own / "no-index")}
-    done = subprocess.run(["git", "-c", "core.quotePath=false", *words], cwd=work_tree, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True)
+    try:
+        done = subprocess.run(["git", "-c", "core.quotePath=false", *words], cwd=work_tree, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=GIT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"Git did not say in {GIT_SECONDS} seconds what it ignores in {work_tree}. Is a .gitignore in it no file but a pipe?") from error
     return [os.fsdecode(name) for name in done.stdout.split(b"\0") if name]
 
 
@@ -73,14 +77,15 @@ def ignored(top, work):
     for folder in ("objects", "refs", "info"):
         (own / folder).mkdir(exist_ok=True)
     (own / "HEAD").write_text("ref: refs/heads/none\n")
-    index, any_case, said = None, "false", b""
+    index, known, any_case, said = None, False, "false", b""
     (own / "info/exclude").write_bytes(b"")
     if theirs:
-        index = theirs / "index" if os.path.lexists(theirs / "index") else None
+        index = theirs / "index" if (theirs / "index").is_file() and not (theirs / "index").is_symlink() else None
+        known = bool(index) or not os.path.lexists(theirs / "index")
         if (theirs / "info/exclude").is_file() and os.access(theirs / "info/exclude", os.R_OK):
             (own / "info/exclude").write_bytes((theirs / "info/exclude").read_bytes())
         if (theirs / "config").is_file():  # With --file, git reads no other file that this one includes.
-            told = subprocess.run(["git", "config", "--file", theirs / "config", "--type=bool", "core.ignoreCase"], cwd="/", stdin=subprocess.DEVNULL, capture_output=True)
+            told = subprocess.run(["git", "config", "--file", theirs / "config", "--type=bool", "core.ignoreCase"], cwd="/", stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_SECONDS)
             any_case = "true" if told.stdout.strip() == b"true" else "false"
     for place in dict.fromkeys((index, None)):
         for form in ("sha1", "sha256"):
@@ -90,7 +95,7 @@ def ignored(top, work):
             except subprocess.CalledProcessError as error:
                 said = error.stderr
                 continue
-            return set(names), bool(theirs) and place == index
+            return set(names), known and place == index
     raise RuntimeError(f"Git cannot tell what it ignores: {said.decode('utf-8', 'replace').strip()[:200]}")
 
 
