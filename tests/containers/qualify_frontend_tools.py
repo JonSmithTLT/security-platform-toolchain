@@ -375,6 +375,17 @@ def absent_is_refused(case):
                 return done.seconds
             at_once(f"npm install {asked}{flag}", install)
     need(not (folder / "node_modules").exists(), "a refused install left something")
+    # `npm ci` gets no name. The lockfile has it, and npm alone would wait more than a minute for a registry.
+    locked = case.project("locked", {"dependencies": {"left-pad": "1.3.0"}})
+    address = "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"
+    (locked / "package-lock.json").write_text(json.dumps({"name": "t", "lockfileVersion": 3, "requires": True, "packages": {
+        "": json.loads((locked / "package.json").read_text()), "node_modules/left-pad": {"version": "1.3.0", "resolved": address, "integrity": "sha512-" + "A" * 86 + "=="}}}))
+
+    def from_lockfile():
+        done = case.run("web", "npm ci", locked)
+        need(done.returncode and "ENOTCACHED" in done.stderr and "left-pad" in done.stderr, f"npm ci: ended with {done.returncode}:\n{done.said[-1500:]}")
+        return done.seconds
+    at_once("npm ci with a package that is not in the image", from_lockfile)
     # A network that is there and swallows everything: the names first, then the connections.
     (folder / "resolv.conf").write_text("nameserver 127.0.0.1\n")
     silent = "node -e 'require(\"node:dgram\").createSocket(\"udp4\").bind(53, \"127.0.0.1\")' & sleep 0.5; "

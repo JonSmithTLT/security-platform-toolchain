@@ -17,23 +17,24 @@ function find(from, name) {
   }
 }
 
-const seen = new Set();
-const todo = TOOLS.map((name) => `node_modules/${name}`);
+const seen = new Map(); // {where it goes: where it is installed}
+const todo = TOOLS.map((name) => [`${output}/${name}`, `node_modules/${name}`]);
 while (todo.length) {
-  const place = todo.pop();
+  const [target, place] = todo.pop();
   // Rocky Linux has glibc. npm installs the programs for musl beside those for glibc when a package does not say which it is.
-  if (seen.has(place) || /musl/.test(place) || !fs.existsSync(`${path.dirname(installed)}/${place}`)) continue;
-  seen.add(place);
+  if (seen.has(target) || /musl/.test(place) || !fs.existsSync(`${path.dirname(installed)}/${place}`)) continue;
+  seen.set(target, place);
   const about = packages[place];
   const peers = Object.keys(about.peerDependencies ?? {}).filter((name) => !about.peerDependenciesMeta?.[name]?.optional);
   for (const name of [...Object.keys({ ...about.dependencies, ...about.optionalDependencies }), ...peers]) {
     const next = find(place, name);
-    if (next) todo.push(next);
+    // TypeScript gives a project what is in node_modules/@types of each folder above it. So types lie in the package that needs them.
+    if (next) todo.push([name.startsWith("@types/") ? `${target}/node_modules/${name}` : `${output}/${next.slice("node_modules/".length)}`, next]);
   }
 }
-for (const place of [...seen].sort()) {
+for (const [target, place] of [...seen].sort()) {
   const from = `${path.dirname(installed)}/${place}`;
-  fs.cpSync(from, `${output}/${place.slice("node_modules/".length)}`, {
+  fs.cpSync(from, target, {
     recursive: true,
     filter: (file) => file !== `${from}/node_modules`,
   });
