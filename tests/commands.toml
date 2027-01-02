@@ -121,3 +121,5 @@
 "images/scanners/not-scanned.sh" = "the scanners"
 "images/scanners/not_scanned.py" = "the scanners"
 "images/scanners/secrets/archive_names.py" = "run-secrets"
+"images/scanners/text/collect_text.py" = "run-text"
+"images/scanners/text/run-text.sh" = "nobody yet. It gets its help together with its place in the scanners image"
