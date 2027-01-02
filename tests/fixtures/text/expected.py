@@ -1,10 +1,9 @@
 """The right answer for each planted file, written by hand, in the order in which the texts begin.
 
 Each row has the first line, the last line and the text. Then follow what uses it, if that is not `say`, and its kind, if that is
-not `string`. ANY is where the form in commands/text_form.py leaves open what uses a text.
+not `string`.
 """
 
-ANY = object()
 PAGE, ATTRIBUTE, DOCSTRING = "page text", "attribute", "docstring"
 
 TEXTS = {
@@ -12,7 +11,7 @@ TEXTS = {
         (5, 5, "from a macro", None),
         (6, 6, "in a macro, joined"),
         (9, 9, "on the third line of a macro"),
-        (13, 13, "this needs a larger int", ANY),
+        (13, 13, "this needs a larger int", "_Static_assert"),
         (16, 16, "red", None),
         (17, 17, "dark green", None),
         (23, 23, "plain"),
@@ -38,7 +37,7 @@ TEXTS = {
         (49, 49, "in the depot"),
         (51, 51, "elsewhere"),
         (53, 53, " and ends"),
-        (54, 54, "for the compiler", ANY),
+        (54, 54, "for the compiler", "message"),
         (56, 56, "one side"),
         (58, 58, "the other side"),
         (61, 61, "never built"),
@@ -46,13 +45,13 @@ TEXTS = {
     "forms.cpp": [
         (9, 9, "raw \\n in a macro", None),
         (15, 15, "of a member", None),
-        (16, 16, "a box holds something", ANY),
+        (16, 16, "a box holds something", "static_assert"),
         (23, 23, "after a digit separator"),
         (24, 24, 'C:\\depot\\new "box"'),
         (25, 25, 'has )" inside'),
         (26, 29, 'first line\n  second line, "quoted"\n\nfourth line'),
         (30, 30, "plain and raw\\t\tjoined"),
-        (31, 31, "with a suffix", ANY),
+        (31, 31, "with a suffix"),
         (32, 32, "left ", "std::string"),  # A call joins them, not the language
         (32, 32, "right", None),
         (34, 34, "wide\\raw", "say_wide"),
@@ -61,7 +60,7 @@ TEXTS = {
     "forms.py": [
         (2, 5, "Every form of a string in Python.\n\n    This line keeps its indentation.\n", None, DOCSTRING),
         (12, 12, "The docstring of a class.", None, DOCSTRING),
-        (14, 14, "grams", ANY),
+        (14, 14, "grams", None),
         (15, 16, "The docstring of a function,\n        over two lines.", None, DOCSTRING),
         (22, 22, "A raw docstring: \\n stays.", None, DOCSTRING),
         (27, 27, "plain"),
@@ -88,8 +87,8 @@ TEXTS = {
         (57, 57, "two halves \\ud83d\\ude00"),  # Python does not join them, and JavaScript does
         (58, 58, "with a\0zero"),
         (59, 59, "{}"),
-        (63, 63, "a key", ANY),
-        (63, 63, "a value", ANY),
+        (63, 63, "a key"),
+        (63, 63, "a value"),
         (64, 64, "with a prefix"),
     ],
     "forms.js": [
@@ -101,7 +100,7 @@ TEXTS = {
         (14, 14, "Hello {}, ${not a value}, `tick`"),
         (15, 15, "from {}."),
         (15, 15, "the depot of {}"),
-        (16, 16, "raw \\n {}", ANY),
+        (16, 16, "raw \\n {}", "String.raw"),
         (17, 17, "plus on one line"),
         (18, 19, "Cannot open {} for reading"),
         (20, 20, "{}{} parcels"),
@@ -111,9 +110,9 @@ TEXTS = {
         (24, 24, "with a\0zero"),
         (25, 25, "{}"),
         (26, 26, "in brackets {}."),
-        (30, 30, "a key", ANY),
-        (30, 30, "a value", ANY),
-        (31, 31, "-", ANY),
+        (30, 30, "a key"),
+        (30, 30, "a value"),
+        (31, 31, "-"),  # Given to say, and not to replace
         (32, 32, "node:os", "import"),
         (32, 32, "a unix"),
         (32, 32, "no unix"),
@@ -124,15 +123,15 @@ TEXTS = {
         (6, 6, "to {}", None),
         (7, 7, "the state", None),
         (9, 9, "the state", None),
-        (9, 9, "delivered", ANY),
-        (10, 10, "typed", ANY),
-        (11, 11, "the state", ANY),
+        (9, 9, "delivered", None),
+        (10, 10, "typed", None),
+        (11, 11, "the state"),
         (13, 13, "asserted"),
         (14, 14, "default type", None),
         (14, 14, "Parcel {}", None),
-        (15, 15, "delivered", ANY),
-        (15, 15, "delivered", ANY),
-        (15, 15, "delivered", ANY),
+        (15, 15, "delivered"),
+        (15, 15, "delivered", "label"),
+        (15, 15, "delivered", 'label<"delivered">("delivered").replace'),
         (16, 16, "a declared type", None),
     ],
     "Page.tsx": [
@@ -148,10 +147,10 @@ TEXTS = {
         (20, 20, "A parcel & a van", "alt", ATTRIBUTE),
         (20, 20, "In braces", "title"),
         (20, 20, "Parcel {}", "aria-label"),
-        (21, 21, "late", ANY),
-        (21, 21, "on time", ANY),
+        (21, 21, "late", "p"),
+        (21, 21, "on time", "p"),
         (23, 23, "Row {}", "li", PAGE),
-        (24, 24, 'In a fragment, it\'s "quoted" // no comment', ANY, PAGE),
+        (24, 24, 'In a fragment, it\'s "quoted" // no comment', "main", PAGE),
         (25, 25, 'Write "here"', "placeholder", ATTRIBUTE),
         (30, 30, "outside the page"),
     ],
@@ -168,8 +167,8 @@ TEXTS = {
         (22, 22, "Click", "p", PAGE),
         (22, 22, "here", "b", PAGE),
         (22, 22, "now", "p", PAGE),
-        (22, 22, "and wait", ANY, PAGE),
-        (23, 23, "1 < 2", ANY, PAGE),
+        (22, 22, "and wait", "p", PAGE),
+        (23, 23, "1 < 2", "p", PAGE),
         (24, 24, "van.png", "src", ATTRIBUTE),
         (24, 24, "A parcel & a van", "alt", ATTRIBUTE),
         (25, 26, "first line\n  second line", "pre", PAGE),
@@ -195,16 +194,16 @@ TEXTS = {
         (16, 16, "abc"),
         (17, 17, "{}/file"),
         (18, 18, "--depot=north side"),
-        (19, 19, "a default", ANY),
-        (20, 20, " assignment", ANY),
-        (21, 21, "x1", ANY),
-        (21, 21, "^x[0-9]$", ANY),
+        (19, 19, "a default"),
+        (20, 20, " assignment", ":"),
+        (21, 21, "x1", None),
+        (21, 21, "^x[0-9]$", None),
         (21, 21, "matched"),
         (25, 26, "goes on after a backslash"),
         (28, 30, 'usage: {} [--depot NAME]\n  "quotes" stay, $this too\n\n', "say_input"),
         (33, 33, "no $value here\n", "say_input"),
         (36, 36, "tabs go\n", "say_input"),
-        (38, 38, "an assignment", ANY),
+        (38, 38, "an assignment", None),
         (38, 38, "in a case"),
         (39, 39, "first item", None),
         (39, 39, "second item", None),
@@ -212,7 +211,7 @@ TEXTS = {
         (42, 42, "from {}."),
         (42, 42, "backticks", "say_to_file"),
         (43, 43, "number {}", ":"),
-        (44, 44, "in a function", ANY),
+        (44, 44, "in a function", None),
     ],
     "by-first-line": [
         (3, 3, "%s\\x1e", "printf"),
@@ -220,14 +219,17 @@ TEXTS = {
     ],
 }
 
-# What is in no list of texts and only counted. A number that the form leaves open is not here.
+# What is in no list of texts and only counted. A first line with #! is a comment. A number that the form leaves open is not here.
 COUNTED = {
     "forms.c": {"comment": 3, "import": 2, "syntax": 0, "empty": 2},
     "forms.cpp": {"comment": 1, "import": 2, "syntax": 1},
     "forms.py": {"comment": 2, "syntax": 0, "empty": 3},
-    "forms.js": {"import": 3, "syntax": 1, "empty": 4},
+    "forms.js": {"comment": 2, "import": 3, "syntax": 1, "empty": 5},
     "forms.ts": {"comment": 1, "import": 2, "syntax": 0, "empty": 0},
     "Page.tsx": {"comment": 2, "import": 1, "syntax": 0},
+    "page.html": {"comment": 3, "import": 0, "syntax": 0, "empty": 1},  # White space between two tags is no text
+    "forms.sh": {"comment": 3, "import": 0, "syntax": 0, "empty": 12},
+    "by-first-line": {"comment": 2, "import": 0, "syntax": 0, "empty": 1},
 }
 
 # What no run of the file prints: what only a compiler or nobody reads, the side of an `if` that is not taken, and "{}",
@@ -259,8 +261,3 @@ def language(name, line):
     if name == "page.html" and line in (9, 10):
         return "javascript"
     return {"c": "c", "cpp": "cpp", "py": "python", "js": "javascript", "ts": "typescript", "tsx": "tsx", "html": "html"}.get(name.rpartition(".")[2], "shell")
-
-
-def same(found, wanted):
-    """Whether two rows are the same where the form says what is right."""
-    return all(right is ANY or value == right for value, right in zip(found, wanted, strict=True))

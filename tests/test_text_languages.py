@@ -1,7 +1,7 @@
 """Each reader of a language hands over every text of its planted file: the right words on the right lines, and nothing else.
 
-The right answers are in fixtures/text/expected.py, and the languages themselves prove them. A reader that is not built yet is
-skipped, and the check of the scanners image, containers/qualify_text.py, skips nothing.
+The right answers are in fixtures/text/expected.py, and the languages themselves prove them. Only a reader that
+is not built yet is skipped. One that is there and can't be loaded, for example without its parser, fails.
 """
 
 from collections import Counter
@@ -29,14 +29,12 @@ DAMAGE = {
     ".sh": 'if say "in the damage"; then\n',
     "": 'if say "in the damage"; then\n',
 }
+
+
 def read(name, source):
-    try:
-        reader = importlib.import_module(READERS[name])
-    except ModuleNotFoundError as missing:
-        if missing.name in (READERS[name], "tree_sitter") or str(missing.name).startswith("tree_sitter_"):
-            pytest.skip(f"{missing.name} is not here")
-        raise
-    return reader.read(source, name)
+    if not (ROOT / "commands" / f"{READERS[name]}.py").exists():
+        pytest.skip(f"commands/{READERS[name]}.py is not built yet")
+    return importlib.import_module(READERS[name]).read(source, name)
 
 
 def planted(name):
@@ -53,7 +51,7 @@ def compare(found, wanted):
     """Exactly these rows in this order. What is wrong is shown from its first row on."""
     for number, row in enumerate(wanted):
         assert number < len(found), f"nothing for {row}"
-        assert expected.same(found[number], row), f"{found[number]} and not {row}"
+        assert found[number] == row, f"{found[number]} and not {row}"
     assert found[len(wanted):] == []
 
 
