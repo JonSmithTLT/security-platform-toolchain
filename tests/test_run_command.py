@@ -210,6 +210,7 @@ def test_a_word_that_nobody_knows_starts_nothing(app, words, right):
     (app.app / "index.html").touch()
     assert run.main(words) == (2 if words in (["test"], ["ls"]) else 125)
     assert f"This works: {right}" in (said := app.capsys.readouterr().err) or right == "spt run --help" and said.rstrip().endswith(right)
+    assert f"There is no `spt run {words[0]}`" in said
     assert not app.calls() and not app.ask("list")["data"]["runs"]
     assert run.main(["ls", "-l"]) == 0 and app.calls()[-1][-1] == "ls -l", "with more words it is the program"
 
