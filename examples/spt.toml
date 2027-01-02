@@ -207,3 +207,35 @@
 # Leave out export.sqlite, the experimental SQLite file with all of the export, which is written
 # at the end
 # no-sqlite = false
+
+
+# --- What the folders are ---
+[folders]
+
+# What the folders and files of this project are. Each is a path from the top, with *, ? and ** as
+# in .spt-scan-exclude: "tests" is the one at the top, and "**/tests" is every one.
+# Tests, and what they use
+# tests = ["tests", "**/testdata"]
+
+# Documents
+# documents = ["docs", "**/*.md"]
+
+# Builds and pipelines
+# pipeline = ["ci", "Jenkinsfile"]
+
+# The product itself, where a line above would take too much
+# product = ["tests/simulator"]
+
+
+# --- The text in the source code: run-text of spt-scanners ---
+[text]
+
+# Words to mark, each with what to write instead. "" if there is nothing better. Whole words, and
+# upper and lower case are the same
+# words = { "blacklist" = "blocklist", "utilize" = "" }
+
+# Parts of [folders] whose text is not wanted: tests, documents or pipeline
+# leave-out = ["tests"]
+
+# Write the comments too
+# comments = false

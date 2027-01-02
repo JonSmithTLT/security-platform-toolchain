@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "commands"), str(ROOT / "scripts")]
 
 import native_ci  # noqa: E402
+import project_lists  # noqa: E402
 import project_settings  # noqa: E402
 import qa_native  # noqa: E402
 import qa_protocol  # noqa: E402
@@ -58,7 +59,8 @@ def sections():
 
 
 def text():
-    return HEAD + "".join(f"\n\n# --- {TITLES[section.name]} ---\n{section.template()}" for section in sections())
+    return HEAD + "".join(f"\n\n# --- {TITLES[section.name]} ---\n{section.template()}" for section in sections()) \
+        + f"\n\n# --- What the folders are ---\n{project_lists.TEMPLATE}"
 
 
 def switched_on():
@@ -89,7 +91,7 @@ def test_every_option_has_a_help_text():
 
 def test_the_guide_names_every_part():
     guide = GUIDE.read_text(encoding="utf-8")
-    assert [name for name in spt_settings.SECTIONS if f"`[{name}]`" not in guide] == []
+    assert [name for name in spt_settings.SECTIONS + spt_settings.LISTS if f"`[{name}]`" not in guide] == []
 
 
 def settings(*argv):
@@ -139,6 +141,15 @@ def test_the_command_takes_what_the_jobs_take(tmp_path):
                 if job != command:
                     wrong.append((section.name, option, value, usual, f"job {job}, command {command}"))
     assert wrong == []
+
+
+def test_the_command_shows_folders_and_words(tmp_path):
+    (tmp_path / "spt.toml").write_text("[folders]\ntests = ['tests']\n[text]\nleave-out = ['tests']\n")
+    assert "  [folders] tests = [\"tests\"]\n  [text] leave-out = [\"tests\"]\n" in settings(tmp_path).stdout
+    for wrong in ("[text]\nleave-out = ['tests']\n", "[fuzz]\ntimeout = [1979-05-27]\n"):
+        (tmp_path / "spt.toml").write_text(wrong)
+        done = settings(tmp_path)
+        assert done.returncode == 1 and "Traceback" not in done.stderr
 
 
 def test_the_command_says_that_there_is_no_folder(tmp_path):

@@ -1,0 +1,192 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of run-all",
+  "type": "object",
+  "required": [
+    "job"
+  ],
+  "properties": {
+    "job": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "The job itself",
+      "required": [
+        "id",
+        "tool",
+        "stage",
+        "state",
+        "started_at",
+        "seconds",
+        "exit_code",
+        "message"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The name that the job got in JOB_ID"
+        },
+        "tool": {
+          "const": "all-checks"
+        },
+        "stage": {
+          "type": "string",
+          "description": "What the job did, or how far it came"
+        },
+        "state": {
+          "const": "finished"
+        },
+        "started_at": {
+          "type": "string",
+          "description": "UTC"
+        },
+        "seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Null if whoever wrote the report did not say it. started_at is then the time of the report"
+        },
+        "exit_code": {
+          "type": "integer",
+          "description": "10: something was found. 30: nothing was found, and something is missing. 20: no check could do its work. 0: nothing found and nothing missing. A check with NOTHING_TO_CHECK counts for none of them"
+        },
+        "message": {
+          "type": "string",
+          "description": "How it ended, for a person"
+        }
+      }
+    },
+    "checks": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "secrets",
+          "text",
+          "sbom",
+          "osv-scanner",
+          "image-scanner"
+        ]
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "exit_code",
+          "status",
+          "error",
+          "findings",
+          "report"
+        ],
+        "properties": {
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The exit code of the check's own command. Null if it could not be started"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "partial",
+              "error"
+            ],
+            "description": "The status of the check's own answer. error also if it left none. partial alone does not mean that something is missing, because what was left out on purpose is a gap too"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The code of its error, or null. NOTHING_TO_CHECK is no fault: the repository has nothing that this check reads"
+          },
+          "findings": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "How many secrets or vulnerabilities it found. Null if it did not scan, and always for text and sbom, which judge nothing"
+          },
+          "report": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its own job-report.json, from the top of the result folder. Null if it left none"
+          }
+        }
+      },
+      "description": "Each check that was asked for, by the name of its folder"
+    },
+    "not_chosen": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "secrets",
+          "text",
+          "sbom",
+          "osv-scanner",
+          "image-scanner"
+        ]
+      },
+      "description": "The checks that CHECKS leaves out"
+    },
+    "missing": {
+      "type": "array",
+      "description": "Why the answer is not complete: one row for each reason, so a check can have several. Empty if nothing is missing. What was left out on purpose is only in the gaps",
+      "items": {
+        "type": "object",
+        "required": [
+          "check",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "check": {
+            "enum": [
+              "secrets",
+              "text",
+              "sbom",
+              "osv-scanner",
+              "image-scanner"
+            ]
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$",
+            "description": "The code of the check's error or gap"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The reason, for a person"
+          }
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "job": {
+        "properties": {
+          "exit_code": {
+            "enum": [
+              0,
+              10,
+              30
+            ]
+          }
+        }
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "checks",
+      "not_chosen",
+      "missing"
+    ]
+  }
+}

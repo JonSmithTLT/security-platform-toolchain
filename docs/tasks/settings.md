@@ -68,6 +68,8 @@ export has none either, unless you set one.
 | `[fixtures]` | `fixtures --mode minimise` of qa-native | The folder at `/workspace` |
 | `[protocol-replay]` | `qa_protocol_target.py replay` | Only the file of `--settings`. The replay command that a campaign prints names it |
 | `[native]` | A preset and `analyze-source` of [native-rocky8](../images/native-rocky8.md) | The folder at `/workspace` |
+| `[text]` | `run-text` of [spt-scanners](../images/scanners.md) | The folder at `/workspace` |
+| `[folders]` | The same. It says which folders are tests, documents or pipeline files | The same |
 | `[ghidra-export]` | `export-verbose` of the [Ghidra reader](../images/ghidra-reader.md) | Next to the program. For a program on a Ghidra Server, next to the export |
 
 `qa_protocol_target.py` runs on your machine and needs Python 3.11 or later to
@@ -77,6 +79,24 @@ Give `[replay]` the `max-allocation-mb` of `[fuzz]`, or a crash can come back
 differently. If you change a limit of `[ghidra-export]` other than `timeout`,
 `cores`, `heap-mb`, `retry-slow`, `no-sqlite` or the intervals, start a new export: `--resume` refuses one with other
 limits for the analysis or for one function.
+
+### Folders and words
+
+```toml
+[folders]
+tests = ["tests", "**/testdata"]
+product = ["tests/simulator"]
+
+[text]
+words = { "blacklist" = "blocklist" }
+leave-out = ["tests"]
+```
+
+- `[folders]` says what your folders and files are: `tests`, `documents`, `pipeline` or `product`. The
+  paths are as in [`.spt-scan-exclude`](../../images/scanners/README.md#leave-files-out-on-purpose).
+- A path that two of them name belongs to the first of `product`, `tests`, `documents` and `pipeline`. So
+  `tests/simulator` above is not a test.
+- `leave-out` names parts of `[folders]`, not folders.
 
 ## What is not in the file
 
@@ -92,6 +112,8 @@ limits for the analysis or for one function.
   | `SECRETS_MAX_ARCHIVE_DEPTH` | 4 | How many archives inside archives are opened |
   | `OSV_EXCLUDE` | none | Folders to skip, with commas between them |
   | `SCAN_EXCLUDE_FILE` | `.spt-scan-exclude` | The [list of what to leave out](../../images/scanners/README.md#leave-files-out-on-purpose). `none`: use no list |
+
+  The text check is the only one that reads `[text]` and `[folders]`. It looks for no faults.
 
 - **The always-running servers.** They serve all projects. Their
   [memory and ports](mcp-servers.md#give-a-server-more-memory-or-cores) are options of their setup.
