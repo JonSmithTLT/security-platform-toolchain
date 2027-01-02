@@ -63,6 +63,23 @@ def tool_for(relative: str) -> str | None:
     return None
 
 
+def stop(error: OSError) -> None:
+    raise error
+
+
+def places(artifacts_dir: Path, leave_out: list[str]) -> list[Path]:
+    """Each link and each file. A folder that cannot be read stops the program, or the manifest would miss its files without a word."""
+    found = []
+    for folder, folders, files in os.walk(artifacts_dir, onerror=stop) if artifacts_dir.exists() else ():
+        here = Path(folder)
+        if here == artifacts_dir:
+            # What earlier jobs left in this folder has manifests of its own.
+            folders[:], files = ([name for name in names if name not in ("earlier", *leave_out)] for names in (folders, files))
+        found += [path for name in folders if (path := here / name).is_symlink()]
+        found += [path for name in files if (path := here / name).is_symlink() or path.is_file()]
+    return sorted(found)
+
+
 def own_part(relative: str, artifacts_dir: Path) -> str:
     """The path as the job that wrote the file sees it: a job in a folder of its own has its `results` and `logs` there."""
     top, _, rest = relative.partition("/")
@@ -83,23 +100,18 @@ WHY = {
 MAX_PLACES = 20  # As in commands/answer.py, which is not beside this program in every image.
 
 
-def why_left_out(path: Path, relative: str) -> str | None:
-    # What is behind a link can be outside this folder, and is not in it when somebody copies the folder.
-    if path.is_symlink():
-        return LINK
-    try:
-        os.fsencode(relative).decode("utf-8")
-    except UnicodeDecodeError:
-        return NAME
-    return None
-
-
 def gaps(left_out: dict[str, list[str]]) -> list[dict]:
-    return [{"code": code, "message": WHY[code][1], "count": len(places), "at": places[:MAX_PLACES]} for code, places in left_out.items() if places]
+    return [{"code": code, "message": WHY[code][1], "count": len(names), "at": names[:MAX_PLACES]} for code, names in left_out.items() if names]
 
 
-def write_whole(output: Path, partial: Path, text: str) -> None:
+def write_whole(output: Path, partial: Path, artifacts_dir: Path, text: str) -> None:
     """Write under another name first, so that a stop in the middle leaves no half manifest."""
+    # Somebody named a device, a pipe or a link, such as /dev/stdout, and wants it where that leads. A link among the
+    # artifacts can be from anyone, so it is replaced.
+    outside = artifacts_dir.resolve() not in (output.parent.resolve(), *output.parent.resolve().parents)
+    if outside and (output.is_symlink() or output.exists() and not output.is_file()):
+        output.write_text(text, encoding="utf-8")
+        return
     partial.unlink(missing_ok=True)
     try:
         with partial.open("x", encoding="utf-8") as handle:
@@ -127,18 +139,18 @@ def main() -> int:
     entries = []
     left_out: dict[str, list[str]] = {LINK: [], NAME: []}
 
-    for path in sorted(artifacts_dir.rglob("*")):
-        # What earlier jobs left in this folder has manifests of its own.
-        if path.relative_to(artifacts_dir).parts[0] in ("earlier", *args.leave_out):
+    for path in places(artifacts_dir, args.leave_out):
+        if path in (output, partial):
             continue
-        if path in (output, partial) or not (path.is_symlink() or path.is_file()):
-            continue
-        relative = path.relative_to(artifacts_dir).as_posix()
-        if why := why_left_out(path, relative):
-            shown = os.fsencode(relative).decode("utf-8", "backslashreplace")
-            left_out[why].append(shown)
+        # The bytes of the name, because Python reads each letter outside ASCII as broken under some settings of the language.
+        name = os.fsencode(path.relative_to(artifacts_dir))
+        relative = name.decode("utf-8", "backslashreplace")
+        # What is behind a link can be outside this folder, and is not in it when somebody copies the folder.
+        why = LINK if path.is_symlink() else NAME if relative.encode() != name else None
+        if why:
+            left_out[why].append(relative)
             if not args.gaps:
-                print(f"[WARN] Not in the manifest, because {WHY[why][0]}: {json.dumps(shown)}", file=sys.stderr)
+                print(f"[WARN] Not in the manifest, because {WHY[why][0]}: {json.dumps(relative)}", file=sys.stderr)
             continue
         if args.gaps:
             continue
@@ -166,7 +178,7 @@ def main() -> int:
         "artifacts": entries,
     }
     output.parent.mkdir(parents=True, exist_ok=True)
-    write_whole(output, partial, json.dumps(manifest, indent=2) + "\n")
+    write_whole(output, partial, artifacts_dir, json.dumps(manifest, indent=2) + "\n")
     print(f"[INFO] Artifact manifest written to {output}")
     return 0
 

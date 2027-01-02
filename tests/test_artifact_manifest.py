@@ -141,3 +141,50 @@ def test_what_is_left_out_can_be_asked_for_as_gaps_before_the_report_is_written(
                      "message": "The manifest does not list these files, because their names are not valid UTF-8."}
     told = {"schema": "spt.answer/1", "data_schema": None, "status": "partial", "gaps": [links, names], "next": None, "data": {}, "error": None}
     Draft7Validator(json.loads((SCRIPT.parents[1] / "schemas/answers/spt.answer.1.json").read_bytes())).validate(told)
+
+
+@pytest.mark.parametrize("words", [[], ["-I"]])
+def test_letters_outside_ascii_are_read_right_when_python_expects_only_ascii(tmp_path, words):
+    put(tmp_path, "Größe.txt", "倉庫/box.txt")
+    with open(os.fsencode(tmp_path) + b"/broken-\xff", "wb"):
+        pass
+    done = subprocess.run([sys.executable, *words, SCRIPT, "--artifacts-dir", tmp_path], check=True, capture_output=True, timeout=20,
+                          env={**os.environ, "LC_ALL": "POSIX", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"})
+    rows = json.loads((tmp_path / "manifest.json").read_bytes())["artifacts"]
+    assert {row["path"] for row in rows} == {"Größe.txt", "倉庫/box.txt"}
+    assert done.stderr == b'[WARN] Not in the manifest, because its name is not valid UTF-8: "broken-\\\\xff"\n'
+
+
+def test_a_folder_that_cannot_be_read_stops_the_list(tmp_path):
+    put(tmp_path, "results/a/raw/closed/data", "earlier/1/data")
+    closed = tmp_path / "results/a/raw/closed"
+    closed.chmod(0)
+    (tmp_path / "earlier").chmod(0)
+    try:
+        if os.access(closed, os.R_OK):
+            pytest.skip("root can read every folder")
+        for words in ([], ["--gaps"]):
+            done = subprocess.run([sys.executable, SCRIPT, "--artifacts-dir", tmp_path, *words], capture_output=True, text=True, timeout=20)
+            assert done.returncode == 1 and "raw/closed" in done.stderr and not done.stdout
+        assert not (tmp_path / "manifest.json").exists()
+        closed.chmod(0o700)
+        assert {row["path"] for row in listed(tmp_path)[0]} == {"results/a/raw/closed/data"}
+    finally:
+        closed.chmod(0o700)
+        (tmp_path / "earlier").chmod(0o700)
+
+
+@pytest.mark.parametrize("to", ["pipe", "file"])
+def test_a_link_like_dev_stdout_is_written_through_and_stays(tmp_path, to):
+    put(tmp_path, "out/data")
+    (tmp_path / "stdout").symlink_to("/proc/self/fd/1")
+    with open(tmp_path / "printed", "w+b") as printed:
+        done = subprocess.run([sys.executable, SCRIPT, "--artifacts-dir", tmp_path / "out", "--output", tmp_path / "stdout"],
+                              check=True, timeout=20, stdout=subprocess.PIPE if to == "pipe" else printed)
+        text = done.stdout if to == "pipe" else (tmp_path / "printed").read_bytes()
+    assert b'"path": "data"' in text and (tmp_path / "stdout").is_symlink()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["out", "printed", "stdout"]
+
+
+def test_a_folder_that_is_not_there_gets_an_empty_list(tmp_path):
+    assert listed(tmp_path / "new")[0] == []
