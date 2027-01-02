@@ -47,19 +47,6 @@ def reader_of(path, content):
     return next((reader for reader, pattern in PROGRAMS.items() if re.fullmatch(pattern, program)), None)
 
 
-def _git_folder(top):
-    """The folder with Git's data, or None if it is not in the project, as for a worktree."""
-    place = Path(top, ".git")
-    try:
-        if place.is_file():
-            with place.open("rb") as file:
-                place = Path(top, os.fsdecode(file.read(4096)).removeprefix("gitdir:").strip())
-        found = Path(os.path.realpath(place))
-        return found if found.is_dir() and found.is_relative_to(top) else None
-    except (OSError, ValueError):
-        return None
-
-
 def _ask(own, work_tree, index, *words):
     env = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C", "HOME": str(own), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
            "GIT_OPTIONAL_LOCKS": "0", "GIT_DIR": str(own), "GIT_WORK_TREE": work_tree, "GIT_INDEX_FILE": str(index or own / "no-index")}
@@ -73,18 +60,18 @@ def _ask(own, work_tree, index, *words):
 def ignored(top, work):
     """What Git ignores, where a folder ends with /, and whether that is sure: if the tracked files are not known, some of it can be
     tracked. `work` is a folder for SPT's own repository."""
-    theirs, own = _git_folder(top), Path(work)
+    theirs, own = Path(os.path.realpath(os.path.join(top, ".git"))), Path(work)
     for folder in ("objects", "refs", "info"):
         (own / folder).mkdir(exist_ok=True)
     (own / "HEAD").write_text("ref: refs/heads/none\n")
     index, known, any_case, said = None, False, "false", b""
     (own / "info/exclude").write_bytes(b"")
-    if theirs:
-        index = theirs / "index" if (theirs / "index").is_file() and not (theirs / "index").is_symlink() else None
-        known = bool(index) or not os.path.lexists(theirs / "index")
-        if (theirs / "info/exclude").is_file() and os.access(theirs / "info/exclude", os.R_OK):
+    if theirs.is_dir() and theirs.is_relative_to(top):  # Not so for a worktree
+        index = theirs / "index" if os.path.isfile(theirs / "index") and not os.path.islink(theirs / "index") else None
+        known = bool(index) or os.access(theirs, os.X_OK) and not os.path.lexists(theirs / "index")
+        if os.path.isfile(theirs / "info/exclude") and os.access(theirs / "info/exclude", os.R_OK):
             (own / "info/exclude").write_bytes((theirs / "info/exclude").read_bytes())
-        if (theirs / "config").is_file():  # With --file, git reads no other file that this one includes.
+        if os.path.isfile(theirs / "config"):  # With --file, git reads no other file that this one includes.
             told = subprocess.run(["git", "config", "--file", theirs / "config", "--type=bool", "core.ignoreCase"], cwd="/", stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_SECONDS)
             any_case = "true" if told.stdout.strip() == b"true" else "false"
     for place in dict.fromkeys((index, None)):

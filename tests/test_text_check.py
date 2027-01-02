@@ -229,14 +229,17 @@ def test_a_setting_of_the_project_starts_nothing_and_points_nowhere(check):
 
 @pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs paths the test user cannot read")
 def test_what_this_user_cannot_read_is_a_gap(check):
-    own_names(check, "a.c", "closed.c", "closed/b.c")
-    for name in ("closed.c", "closed"):
+    check.git("init", "-q")
+    own_names(check, "a.c", "closed.c", "closed/b.c", "ignored.c")
+    check.file(".gitignore", "ignored.c\n")
+    for name in ("closed.c", "closed", ".git"):
         (check.project / name).chmod(0)
     try:
         job, data, _ = check.run(30)
     finally:
         (check.project / "closed").chmod(0o700)
-    assert [item["file"] for item in data["items"]] == ["a.c"] and jobs.lacks(job) == [("NOT_READABLE", 2)]
+        (check.project / ".git").chmod(0o700)
+    assert [item["file"] for item in data["items"]] == ["a.c"] and jobs.lacks(job) == [("NOT_READABLE", 2), ("FILE_NOT_READ", 1)]
 
 
 # ---- How it ends
