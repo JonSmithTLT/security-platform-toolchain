@@ -132,12 +132,15 @@ def without_line(name, file, text, before):
 
 def with_note(text):
     """What an agent reads at its start, with SPT's note below all that is there. A file that SPT makes begins with it."""
-    before = None if text is None else without_note(text)
+    before = without_note(text)
     return LINES if before is None else f"{before}\n{LINES}"
 
 
 def without_note(text):
-    """What it is without the note, and None for a file that SPT made."""
+    """What it is without the note, and None for a file that SPT made or that is not there."""
+    if text is None:
+        return None
+
     def between(found):
         # Somebody wrote on below it, and the last line above it has no end of its own.
         return "\n" if found.start() and text[found.start() - 1] != "\n" and found.end() < len(text) else ""

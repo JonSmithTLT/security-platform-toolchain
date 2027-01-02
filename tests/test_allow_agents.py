@@ -297,6 +297,13 @@ def test_codex_gets_the_note_in_the_one_file_that_it_reads(home, capsys):
     assert other.read_text() == "For now\n"
 
 
+def test_a_file_that_somebody_removes_while_the_question_waits_stops_nothing(home):
+    say_yes(home)
+    (home / ".codex/AGENTS.override.md").write_text("For now\n")   # So the note goes out of the other one.
+    assert allow.on(str(home / "code"), ask=lambda question: (home / ".codex/AGENTS.md").unlink() or "y")
+    assert allow.NOTE in (home / ".codex/AGENTS.override.md").read_text() and not (home / ".codex/AGENTS.md").exists()
+
+
 def test_the_note_goes_from_the_folder_that_a_client_no_longer_uses(home, monkeypatch):
     say_yes(home)
     (home / "other").mkdir()
