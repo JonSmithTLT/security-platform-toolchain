@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3.12 -I -B
 """The menu of SPT, for a person: `spt` without anything after it, in a terminal and from any folder.
 
-It opens the guide of each job, checks and repairs SPT, and replaces its Ghidra. Whatever it does, SPT works out the folders,
+It starts the jobs of a project (scripts/project_menu.py), opens guides, checks and repairs SPT, and replaces its Ghidra. Whatever it does, SPT works out the folders,
 ports, names and tokens itself. scripts/check_up.py has the checks and the repairs.
 """
 
@@ -10,7 +10,6 @@ import os
 import re
 import shlex
 import signal
-import subprocess
 import sys
 import textwrap
 import threading
@@ -18,9 +17,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / part) for part in ("scripts", "common", "mcp-servers")]
-import browser_tests  # noqa: E402
+import allow_agents  # noqa: E402
 import check_up  # noqa: E402
 import first_run  # noqa: E402
+import project_menu  # noqa: E402
+import run_guard  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
 KEYS = "123456789abcdefg"
@@ -41,7 +42,7 @@ def stop(number, _):
         ignore()   # At once, so that a second one cannot stop the way back.
     if number == signal.SIGHUP:
         ui.closed()
-    raise KeyboardInterrupt
+    raise project_menu.Leave if leaving else KeyboardInterrupt
 
 
 def ignore():
@@ -64,7 +65,7 @@ def ask(question):
     """Ask, and return "" when the person goes back."""
     ui.forget_typed()
     try:
-        return input(f"  {ui.paint(ui.sign('point'), 'accent', 'bold')} {question}").strip()
+        return input(f"  {ui.paint(ui.sign('point'), 'accent', 'bold')} {ui.question(question, 4)}").strip()
     except STOPPED:
         print()
         return ""
@@ -119,13 +120,6 @@ def place():
     return str(Path("~") / here.relative_to(home)) if here.is_relative_to(home) else str(here)
 
 
-def folder_here():
-    try:
-        return Path.cwd()
-    except OSError:
-        return None
-
-
 # The menu
 
 def home_items():
@@ -138,19 +132,20 @@ def home_items():
         return [("Set up SPT", "asks what you want to do", check_up.first_run_again),
                 ("Is everything OK?", "checks this machine", everything_ok)]
     jobs = [job for job, (_, names, _) in first_run.JOBS.items() if here.issuperset(names)]
-    items = ["What do you want to do?"]
-    items += [(first_run.JOBS[job][0], "", lambda job=job: open_job(job)) for job in jobs]
-    if "web" in jobs and (where := folder_here()) and browser_tests.is_project(where):
-        items.append(("Run the browser tests of this folder", "in Chromium and Firefox", test_in_browsers))
-    items += ["SPT itself", ("Is everything OK?", "checks, and repairs what is not", everything_ok)]
+    items = [*project_menu.items(jobs), "SPT itself", ("What else SPT can do", "a guide for each job", lambda: guides(jobs)), ("Is everything OK?", "checks, and repairs what is not", everything_ok)]
     if "ghidra-reader" in here:
         items.append(("Connect your Ghidra Server", "for agents, or change its login", connect_ghidra))
-        items.append(("Replace Ghidra", "with a zip that you have, or back", replace_ghidra))
+        items.append(("Replace Ghidra", "with your own zip, or back", replace_ghidra))
+    if here & {"native-rocky8", "qa-native", "scanners", "ghidra-reader", "frontend"}:
+        items.append(("Agents may start jobs", "take it back, or change the folder", agents) if run_guard.allowed() else
+                     ("Let agents start jobs", "without asking you each time", agents))
     items.append(("Add a job, or set up again", f"{len(jobs)} of {len(first_run.JOBS)} jobs are here", check_up.first_run_again))
     return items
 
 
 def menu():
+    with ui.Progress("Look for a change that was cut off") if ui.styled() and any(check_up.unfinished().glob("*.json")) else contextlib.nullcontext():
+        cut = check_up.finish()
     state = State()
     while True:
         items, keys = home_items(), iter(KEYS)
@@ -158,6 +153,10 @@ def menu():
 
         def above():
             print(f"  {ui.paint('SPT', 'accent', 'bold')}   {ui.paint(place(), 'dim')}   {ui.paint(state.text, state.role)}")
+            if cut:
+                print()
+            for role, text in cut:
+                show(check_up.Line(role, text))
         try:
             chosen = ui.choose(shown, above, "q quit", lambda: state.text)
         finally:
@@ -174,12 +173,15 @@ def menu():
             wait()
         if leaving:
             return 128 + leaving
-        state = State()
+        cut, state = [], State()
 
 
-def test_in_browsers():
-    subprocess.run([sys.executable, "-I", "-B", str(ROOT / "scripts/browser_tests.py")], check=False)
-    wait()
+def guides(jobs):
+    while True:
+        chosen = ui.choose([(key, first_run.JOBS[job][0], "") for key, job in zip(KEYS, jobs)], lambda: say("WHAT ELSE SPT CAN DO", "bold"))
+        if chosen is None:
+            return
+        open_job(jobs[chosen])
 
 
 def open_job(job):
@@ -270,9 +272,23 @@ def repaired(repair, before):
     if repair.key == "replace":
         replace_ghidra()
         return again()
-    global repairing
     ui.heading(repair.title.upper())
-    kept, lines, told, failed = check_up.Kept(repair), before, None, None
+    try:
+        # The menu did that when it opened, if it could. Docker can be there only since then.
+        if check_up.settle(check_up.Failed):
+            return again()   # So this repair may not be needed any more.
+    except check_up.Failed as why:
+        said = "warn", f"{why} Nothing has changed."
+        show(check_up.Line(*said))
+        return before, said
+    with check_up.Kept(repair) as kept:
+        return tried(repair, kept, before)
+
+
+def tried(repair, kept, before):
+    global repairing
+    lines, told, failed = before, None, None
+    repair.replace = replace_ghidra
     repairing = True
     try:
         try:
@@ -352,6 +368,22 @@ def connect_ghidra():
     repaired(repair, list(check_up.look(whole=False)))
     if not leaving:
         wait()
+
+
+def agents():
+    """Let agents start jobs without a question, or take that back."""
+    ask_here = lambda question: input(ui.question(question, 0)).strip()   # noqa: E731
+    if now := run_guard.allowed():
+        ui.heading("JOBS FROM AGENTS")
+        say(f"Agents may start jobs in the projects of {now['folder'] or 'no folder, because the note about it is damaged'}.")
+        chosen = ask_here("  b to take it back, c to change the folder, or Enter to leave it: ").lower()
+        if chosen == "b":
+            allow_agents.off()
+            show(check_up.Line("good", "Agents have to ask you again, from their next session on."))
+        if chosen != "c":
+            return wait() if chosen else None
+    allow_agents.on(ask=ask_here)
+    wait()
 
 
 def connected():

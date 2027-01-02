@@ -11,11 +11,11 @@ in the last column use them. What only the tests use is in
 | `sample-multimodule-project/` | A larger C and C++ project, built in the old way and in the new one | [Its own page](sample-multimodule-project/README.md) |
 | `qa/` | Targets with planted bugs and campaigns to copy | [qa-native](../docs/images/qa-native.md), [qa-protocol](../docs/images/qa-protocol.md) |
 | `ghidra-reader/` | Two small C programs | [Ghidra reader](../docs/tasks/ghidra-reader.md), [large global variables](../docs/tasks/ghidra-globals.md) |
-| `frontend-build/` | A small React app | [frontend-node-toolchain](../docs/images/frontend-node-toolchain.md) |
-| `react-app/` | A larger React app with TypeScript, Tailwind, a form, a table, a chart, a graph, tests and lint rules. The check of the frontend images builds it | [frontend-node-toolchain](../docs/images/frontend-node-toolchain.md) |
-| `evidence-app/` | Three pages for a site about code: a graph laid out by ELK, C code and two versions of it in CodeMirror, and a note in Tiptap that stays Markdown. The check of the frontend images builds it | [Evidence pages](../docs/tasks/frontend-evidence-pages.md) |
+| `frontend-build/` | A small React app | [frontend](../docs/images/frontend.md) |
+| `react-app/` | A React app to start yours from, with TypeScript, Tailwind, a form with a date picker, a table, a chart, a graph, tests and lint rules. The check of the frontend image builds it | [Make a web app](../docs/tasks/frontend-develop.md#i-start-a-new-one) |
+| `evidence-app/` | Three pages for a site about code: a graph laid out by ELK, code in 16 languages and two versions of it in CodeMirror, and a note in Tiptap that stays Markdown. The check of the frontend image builds it | [Evidence pages](../docs/tasks/frontend-evidence-pages.md) |
 | `results-site/` | A web site that shows what SPT found in one program: the bugs, why they matter, the code, the search | [Its own page](results-site/README.md) |
-| `browser-tests/` | A page, a test for it and the Playwright settings | [frontend-browser](../docs/images/frontend-browser.md) |
+| `browser-tests/` | A page, a test for it and the Playwright settings | [frontend](../docs/images/frontend.md) |
 | `frontend-browser-smoke/` | A page that can show old data, and the check that notices | [Detect old data](../docs/tasks/frontend-browser-smoke.md) |
 | `component-setup/` | How to read the ID of a saved image: the sample task of the `spt` launcher | [Component setup](../docs/tasks/component-setup.md) |
 | `validate-job-report/` | One valid and one invalid report. The file jobs carry them as their sample | [Reporting component](../docs/tasks/reporting-component.md) |

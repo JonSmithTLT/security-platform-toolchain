@@ -1,6 +1,7 @@
 """Cutting source files and documents into records."""
 
 import json
+import random
 import time
 
 import pytest
@@ -141,6 +142,21 @@ def test_hostile_files_take_time_and_space_in_proportion(text):
         except search_text.TooMuch:
             pass
     assert time.process_time() - begin < 12 and size < 6 * 12 * len(text) + 40_000_000
+
+
+@pytest.mark.parametrize(("body", "members"), [
+    ("int find(int a, int b) { int v = cells[{a, b}]; return v; }", ["a", "b"]), ("int a[2][3], b[4];", ["a", "b"]), ("int a; ] ]; int c;", ["a", "c"]), ("]", []), ("x = {1, 2}];", [])])
+def test_a_bracket_that_was_opened_before_a_brace_ends_no_class(body, members):
+    """The first one is ordinary C++, and stopped the import of its whole project."""
+    record, = [row for row in cut(f"struct table {{ {body} }};\n", "a.hpp") if row["kind"] == "source_type"]
+    assert record["name"] == "table" and [name for name in record["members"] if name in ("a", "b", "c")] == members
+
+
+def test_no_mixture_of_words_stops_the_reading():
+    words = [*"[]{}(),;:=*&<>~\"'#", "\n", "int", "a", "b", "struct", "enum", "class", "typedef", "operator", "template", "namespace", "extern"]
+    chance = random.Random(1)
+    for frame in ("struct a {{ {} }};", "{}", "enum b {{ {} }};", "class c : d {{ int e() {{ {} }} }};", "typedef struct {{ int a; }} {};") * 800:
+        cut(frame.format(" ".join(chance.choices(words, k=chance.randint(1, 14)))), "a.cpp")
 
 
 def test_several_things_on_one_line_each_have_their_part():

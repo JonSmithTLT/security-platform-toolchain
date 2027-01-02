@@ -10,14 +10,13 @@ next to `search_source`. On a command line, run it from the SPT checkout:
 
 ```bash
 repo=/path/to/project
-commit=$(git -C "$repo" rev-parse HEAD)
 trace() {
-    python3 -B -E -s -m commands.source_trace --repo "$repo" --repository project --commit "$commit" "$@"
+    python3 -B -E -s -m commands.source_trace --repo "$repo" "$@"
 }
 trace --name g_stats.tcp.drop
 ```
 
-The always-running server also reads [uncommitted edits](mcp-servers.md#search-a-branch-or-your-edits). The command line reads one commit. For a submodule, first run
+The always-running server also reads [uncommitted edits](mcp-servers.md#search-a-branch-or-your-edits). The command line reads one commit: what is checked out, or the one that you name with `--commit` and its full ID. For a submodule, first run
 `git submodule update --init --recursive`. It is read at the commit that the
 project pins.
 

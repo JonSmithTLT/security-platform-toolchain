@@ -1,7 +1,8 @@
-// Every package that an app can import, so that "tsc" fails for one that has no types.
+// Every package that an app can import, so that "tsc" fails for one that has no types. .github/ci/check-react-app.sh runs it.
 // packages.test.tsx loads them all, and fails for a package that this list leaves out.
 import * as codemirrorLangCpp from "@codemirror/lang-cpp";
 import * as codemirrorLanguage from "@codemirror/language";
+import * as codemirrorLanguageData from "@codemirror/language-data";
 import * as codemirrorMerge from "@codemirror/merge";
 import * as codemirrorSearch from "@codemirror/search";
 import * as codemirrorState from "@codemirror/state";
@@ -48,6 +49,7 @@ import * as openapiFetch from "openapi-fetch";
 import * as papaparse from "papaparse";
 import * as prismjs from "prismjs";
 import * as react from "react";
+import * as reactDayPicker from "react-day-picker";
 import * as reactDom from "react-dom";
 import * as reactErrorBoundary from "react-error-boundary";
 import * as reactHookForm from "react-hook-form";
@@ -67,6 +69,7 @@ import * as zustand from "zustand";
 export const packages = {
   codemirrorLangCpp,
   codemirrorLanguage,
+  codemirrorLanguageData,
   codemirrorMerge,
   codemirrorSearch,
   codemirrorState,
@@ -113,6 +116,7 @@ export const packages = {
   papaparse,
   prismjs,
   react,
+  reactDayPicker,
   reactDom,
   reactErrorBoundary,
   reactHookForm,

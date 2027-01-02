@@ -2,16 +2,20 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import * as Dialog from "@radix-ui/react-dialog";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
-import { useForm } from "react-hook-form";
+import { Controller, useForm } from "react-hook-form";
 import { BrowserRouter, Link, Route, Routes, useParams } from "react-router-dom";
-import { Part, useParts } from "./parts";
+import { DateField } from "./DateField";
+import { NewPart, useParts } from "./parts";
 
 const Overview = lazy(() => import("./Overview"));
 
 function AddPart() {
   const [open, setOpen] = useState(false);
   const client = useQueryClient();
-  const form = useForm({ resolver: zodResolver(Part), defaultValues: { name: "", stock: 0 } });
+  const form = useForm({
+    resolver: zodResolver(NewPart),
+    defaultValues: { name: "", stock: "", arrives: "" },
+  });
   const save = form.handleSubmit(async (part) => {
     const reply = await fetch("/api/parts", { method: "POST", body: JSON.stringify(part) });
     if (!reply.ok) return form.setError("name", { message: `Not saved: ${reply.status}` });
@@ -39,6 +43,13 @@ function AddPart() {
               Stock
               <input className="border p-1" type="number" {...form.register("stock")} />
             </label>
+            <Controller
+              control={form.control}
+              name="arrives"
+              render={({ field }) => (
+                <DateField label="More arrive on" value={field.value} onChange={field.onChange} />
+              )}
+            />
             {(errors.name ?? errors.stock) && (
               <p role="alert">{errors.name?.message ?? errors.stock?.message}</p>
             )}
@@ -71,7 +82,13 @@ function List() {
 function Detail() {
   const { name } = useParams();
   const part = useParts().data?.find((row) => row.name === name);
-  return part ? <h2>{`${part.name}, ${part.stock} in stock`}</h2> : <p>No such part</p>;
+  if (!part) return <p>No such part</p>;
+  return (
+    <>
+      <h2>{`${part.name}, ${part.stock} in stock`}</h2>
+      {part.arrives && <p>More arrive on {part.arrives}</p>}
+    </>
+  );
 }
 
 function OverviewPage() {

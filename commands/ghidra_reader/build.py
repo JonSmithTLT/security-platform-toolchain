@@ -78,6 +78,7 @@ SOURCES = (
     "commands/mcp_http.py",
     "commands/replay_command.py",
     "commands/answer.py",
+    "commands/command_help.py",
     "commands/job_answers.py",
     "commands/server_state.py",
     "commands/spt_settings.py",

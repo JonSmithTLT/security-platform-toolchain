@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of spt allow-agents --json",
+  "type": "object",
+  "required": [
+    "allowed",
+    "folder",
+    "clients",
+    "images"
+  ],
+  "properties": {
+    "allowed": {
+      "type": "boolean",
+      "description": "Whether spt run holds itself to what a person allowed"
+    },
+    "folder": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Agents may start jobs only for projects in this folder"
+    },
+    "clients": {
+      "type": "object",
+      "description": "The settings file of each client that has the line now",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "images": {
+      "type": "array",
+      "description": "Images of projects that a person approved",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

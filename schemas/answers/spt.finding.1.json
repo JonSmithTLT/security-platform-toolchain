@@ -40,6 +40,16 @@
         "title": {"type": "string"},
         "kind": {"type": "string"},
         "message": {"type": "string"},
+        "input_time": {
+          "type": ["object", "null"],
+          "description": "How long an input took that was too slow, as input_time of the finding says. Without took_seconds and waited_seconds SPT did not run it again, so nobody knows whether it ends. null for each other finding",
+          "required": ["allowed_seconds"],
+          "properties": {
+            "allowed_seconds": {"type": "number", "description": "How long an input may take. The fuzzer saves one that takes longer as a hang"},
+            "took_seconds": {"type": "number", "description": "It ended after this time when SPT ran it again"},
+            "waited_seconds": {"type": "number", "description": "It had not ended after this time when SPT ran it again"}
+          }
+        },
         "cwe": {"type": "array", "items": {"type": "string"}},
         "location": {"type": ["object", "null"], "description": "file+line of the innermost program frame (where the crash fired, or where a huge allocation was requested), or null"},
         "function": {"type": ["string", "null"], "description": "the function at `location`, from the crash key; null if it could not be named"},
@@ -65,7 +75,8 @@
             "properties": {
               "function": {"type": "string"},
               "file": {"type": ["string", "null"]},
-              "line_start": {"type": ["integer", "null"]}
+              "line_start": {"type": ["integer", "null"]},
+              "source": {"type": ["string", "null"], "description": "the lines around the call, only of the first caller; null if the source was not given"}
             }
           }
         },
@@ -80,6 +91,7 @@
             "measured_on": {"type": ["string", "null"], "description": "the build/version the committed reading came from"}
           }
         },
+        "access_bytes": {"type": ["integer", "null"], "description": "how many bytes were read or written at once, from the log"},
         "access": {"type": ["string", "null"], "enum": ["write", "read", null],
                    "description": "from crash_report's sanitizer parse. Drives how-bad for a memory-safety fault: a wild write (3) is worse than a wild read (2)."},
         "fatal": {"type": ["boolean", "null"], "description": "whether the error ended the program, from the log; null if that is not known"},
@@ -153,7 +165,7 @@
         "releases": {"type": "array", "items": {
           "type": "object",
           "description": "Each copy of the fix: commit, first_release, before, seen (replay confirmed). This is the fixed-releases list, one per release line.",
-          "properties": {"commit": {"type": "string"}, "first_release": {"type": ["string", "null"]}, "before": {"type": ["string", "null"]}, "seen": {"type": ["boolean", "null"]}}
+          "properties": {"commit": {"type": "string"}, "author": {"type": "string"}, "date": {"type": "string"}, "title": {"type": "string"}, "first_release": {"type": ["string", "null"]}, "before": {"type": ["string", "null"]}, "seen": {"type": ["boolean", "null"]}}
         }},
         "matched_by": {"enum": ["crash_key", "call_stack", "input", "asked", "id"], "description": "How this bug of the find-fix run was found: asked = a person named it"},
         "input_tried": {"type": "boolean", "description": "Whether find-fix is seen to have tried an input of this crash, by its name. false: it did not, or that is not known, so the versions can be those of another bug with the same crash key and do not lower the haste"},
@@ -184,13 +196,14 @@
         }},
         "logs": {"type": "array", "items": {
           "type": "object",
-          "properties": {"tool": {"type": "string"}, "file": {"type": "string"}}
+          "properties": {"tool": {"type": "string"}, "file": {"type": "string"}, "attached": {"type": "boolean", "description": "the file comes with the report, under this name"}}
         }},
         "replay": {"type": ["object", "null"],
           "description": "How someone else sees the crash. An `ask` says whom to ask without SPT.",
           "properties": {
             "spt_command": {"type": ["string", "null"], "description": "the whole command, as a person gave it"},
             "program": {"type": ["string", "null"], "description": "where to get the program of the command"},
+            "plain_command": {"type": ["string", "null"], "description": "the command that shows the crash without SPT"},
             "expect": {"type": ["string", "null"], "description": "what a right replay shows"}
           }}
       }
@@ -199,6 +212,15 @@
       "type": "array",
       "items": {"type": "object", "required": ["code", "message"]},
       "description": "The honest gaps. These also travel as the answer's gaps."
+    },
+    "program": {
+      "type": ["object", "null"],
+      "description": "Which program it is. Since 2.2",
+      "properties": {
+        "name": {"type": ["string", "null"]},
+        "version": {"type": ["string", "null"], "description": "its version or commit, for a person"},
+        "repository": {"type": ["string", "null"], "description": "the address of its source"}
+      }
     },
     "provenance": {
       "type": ["object", "null"],

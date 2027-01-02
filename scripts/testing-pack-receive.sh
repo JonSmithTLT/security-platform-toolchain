@@ -7,7 +7,15 @@ pack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 usage() {
     cat <<'TEXT'
-Usage: ./spt-pack.sh COMMAND
+usage: bash spt-pack.sh COMMAND [OPTION...]
+
+Brings SPT to this machine from the folder that this file is in. It uses no network.
+
+Most often
+  bash spt-pack.sh init                Ask what you want to do, and set it up
+  bash spt-pack.sh upgrade             Move from an older version to this one
+
+Commands
   init [OPTION...]     Do all of this for the jobs that you choose, try them and show how to start.
                        With --for JOB... it asks nothing. The other commands do one step each
   check [--once]       Compare every file that is here with SHA256SUMS. With --once, not if that was done before
@@ -21,6 +29,9 @@ Usage: ./spt-pack.sh COMMAND
                        version stays until you remove it, and `spt-version back` brings it back
   remove [VERSION]     Remove an older version, except what is still needed. Without a version, only show which
                        versions are here
+
+Guide: START-HERE.md in this folder
+Next:  Type spt in the folder of a project.
 TEXT
 }
 
@@ -296,6 +307,11 @@ init() {
     exec python3.12 -I "$repository/scripts/spt" init --pack "$pack" "$@"
 }
 
+# An image also has the names that it had in an earlier version. Column 5 lists them.
+name_now() {
+    awk -F'\t' -v name="$1" 'index(" " $5 " ", " " name " ") { name = $1 } END { print name }' "$pack/images.tsv"
+}
+
 row() {
     awk -F'\t' -v name="$1" '$1 == name { print $2, $3, $4; found = 1 } END { exit !found }' "$pack/images.tsv" ||
         fail "There is no image $1. CONTENTS.md lists them."
@@ -306,7 +322,7 @@ need_docker() {
 }
 
 load() {
-    local names all=0 only=0 name tag layers shared actual problem loaded=0 number=0 archive archives absent
+    local names all=0 only=0 name old tag layers shared actual problem loaded=0 number=0 archive archives absent
     # spt-version loads the images under their version alone, because the old version still uses `latest`.
     if [[ ${1:-} == --version-only ]]; then only=1; shift; fi
     names=("$@")
@@ -314,6 +330,8 @@ load() {
     if [[ $# == 0 ]]; then
         all=1
         mapfile -t names < <(cut -f1 "$pack/images.tsv")
+    else
+        mapfile -t names < <(for name; do name_now "$name"; done | awk '!seen[$0]++')
     fi
     for name in "${names[@]}"; do
         number=$((number + 1))
@@ -344,6 +362,11 @@ load() {
             sed '/^$/d' | sha256sum | cut -d' ' -f1)
         [[ $actual == "$layers" ]] || fail "$tag is not the image that the sender packed."
         [[ $only == 1 ]] || docker image tag "$tag" "${tag%:*}:latest"
+        # Whoever uses an earlier name gets this image by it.
+        for old in $(awk -F'\t' -v name="$name" '$1 == name { print $5 }' "$pack/images.tsv"); do
+            docker image tag "$tag" "${tag%/*}/spt-$old:${tag##*:}"
+            [[ $only == 1 ]] || docker image tag "$tag" "${tag%/*}/spt-$old:latest"
+        done
         say ok "       $tag"
         loaded=$((loaded + 1))
     done
@@ -392,9 +415,8 @@ test_image() {
             mounts=(-v "$work/in:/workspace:ro,z" -v "$work/out:/artifacts:z")
             try "$tag" run-secrets
             ;;
-        frontend-node-toolchain) try "$tag" node -e 'console.log("Node " + process.version)' ;;
-        frontend-browser)
-            try "$tag" bash -c 'export HOME=/tmp; set -- /ms-playwright/chromium-*/chrome-linux*/chrome
+        frontend)
+            try "$tag" bash -c 'export HOME=/tmp; echo "Node $(node --version)"; set -- /ms-playwright/chromium-*/chrome-linux*/chrome
                 "$1" --headless --no-sandbox --disable-gpu --dump-dom "data:text/html,<p>drawn</p>" | grep drawn &&
                 /ms-playwright/firefox-*/firefox/firefox --version'
             ;;
@@ -407,7 +429,11 @@ run_tests() {
     local names=("$@") name tag work tested=0 failed=() number=0
     need_docker
     [[ $(id -u) != 0 ]] || fail "Run the tests as yourself, not as root."
-    if [[ $# == 0 ]]; then mapfile -t names < <(cut -f1 "$pack/images.tsv"); fi
+    if [[ $# == 0 ]]; then
+        mapfile -t names < <(cut -f1 "$pack/images.tsv")
+    else
+        mapfile -t names < <(for name; do name_now "$name"; done | awk '!seen[$0]++')
+    fi
     work=$(mktemp -d "$HOME/spt-pack-test.XXXXXX")
     for name in "${names[@]}"; do
         number=$((number + 1))
@@ -461,5 +487,17 @@ case $command in
     prepare) prepare "$@" ;;
     upgrade) check_once; versions upgrade "$@" ;;
     remove) versions remove "$@" ;;
-    *) usage; [[ $command == -h || $command == --help || $command == help ]] || exit 2 ;;
+    -h | --help | help) usage ;;
+    "") usage; exit 2 ;;
+    *)
+        right=init
+        for name in init check host unpack load test upgrade remove; do
+            [[ ${name:0:2} != "${command:0:2}" ]] || { right=$name; break; }
+        done
+        case $command in setup | install | start) right=init ;; update) right=upgrade ;; verify) right=check ;; esac
+        [[ $right != unpack ]] || right="unpack FOLDER"
+        usage >&2
+        printf '\nThere is no command %s. This works: bash spt-pack.sh %s\n' "$command" "$right" >&2
+        exit 2
+        ;;
 esac

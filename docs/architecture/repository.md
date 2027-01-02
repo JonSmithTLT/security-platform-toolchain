@@ -1,6 +1,6 @@
 # How the repository is arranged
 
-**Bottom line:** SPT is nine Docker images and the programs in them. An image is
+**Bottom line:** SPT is eight Docker images and the programs in them. An image is
 in `images/`, its programs are in `commands/`, its page is in `docs/images/`, and
 its longer guides are in `docs/tasks/`.
 

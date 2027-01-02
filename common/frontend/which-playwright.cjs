@@ -17,7 +17,6 @@ const image = read("/node_modules/playwright/package.json").version;
 const install = `npm install -D @playwright/test@${image}`;
 const above = [];
 for (let dir = process.cwd(); dir !== "/"; dir = path.dirname(dir)) above.push(dir);
-const where = process.env.SPT_FRONTEND_NPM_CACHE ? "Run this" : "Run this in the image spt-frontend-node-toolchain";
 const say = (text) => console.error(`SPT: ${text}`);
 // Only in the image without browsers. Tests that open no page run there, so this is no refusal. Somebody who added the libraries
 // to an image of their own has browsers too.
@@ -34,7 +33,7 @@ if (own) {
   const version = spawnSync(`${own}/node_modules/.bin/playwright`, ["--version"], { encoding: "utf8" }).stdout?.match(/\d+\.\d+\.\d+\S*/)?.[0];
   if (version && version !== image) {
     const repair = locked === image ? "npm ci" : install;
-    say(`The project has Playwright ${version}, and the browsers of this image fit ${image}. ${where}, then the tests again:\n  ${repair}`);
+    say(`The project has Playwright ${version}, and the browsers of this image fit ${image}. Run this, then the tests again:\n  ${repair}`);
     process.exit(3);
   }
   if (version && locked && locked !== version) {
@@ -46,7 +45,7 @@ if (own) {
   const named = NAMES.map((name) => list.devDependencies?.[name] ?? list.dependencies?.[name]).find(Boolean);
   const other = locked && locked !== image ? locked : named && semver.validRange(named) && !semver.satisfies(image, named) ? named : undefined;
   if (other) {
-    say(`The project names Playwright ${other}, and nothing is installed. This image has ${image}, which its browsers fit. ${where}, then the tests again:\n  ${install}`);
+    say(`The project names Playwright ${other}, and nothing is installed. This image has ${image}, which its browsers fit. Run this, then the tests again:\n  ${install}`);
     process.exit(3);
   }
   say(`Playwright ${image} of the image. The project has none of its own`);

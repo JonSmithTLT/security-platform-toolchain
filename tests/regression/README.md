@@ -15,8 +15,9 @@ python3.12 tests/regression/regress.py --results RESULTS run 2.0.0-rc.1 \
   --tag 2.0.0-rc.1 --source CHECKOUT --inputs INPUTS
 ```
 
-- `2.0.0-rc.1` after `run` is the name of the result, and `--tag` the tag of the images. All nine must be loaded.
-- `CHECKOUT` is a checkout of that version, because `spt find-fix`, `spt browser-tests`, the bug reports and protocol fuzzing are programs outside the images.
+- `2.0.0-rc.1` after `run` is the name of the result, and `--tag` the tag of the images. All of that version must be loaded.
+- `CHECKOUT` is a checkout of that version, because `spt run`, `spt find-fix`, `spt browser-tests`, the bug reports and protocol fuzzing are programs outside the images.
+  `spt run` takes the images by the tag `latest`, which loading a pack gives them too. The part `runs` stops if that is another image.
 - `--private FOLDER` adds inputs that must not be published. Without it, `fuzz-private` is left out. Then compare
   only with results that were made without it too.
 - `--version 2.0.0` is needed if the tag is no version, such as `trial-3`. The entries of `explained.json` go by it.
@@ -81,7 +82,7 @@ such lines. An entry with `varies`, a regular expression, then leaves them out f
 
 | Part | Work | Known right answers from |
 |---|---|---|
-| `images` | Commands, packages and size of the nine images | |
+| `images` | Commands, packages and size of the images | |
 | `build` | Compilers and flags, the presets, planted bugs, a build of Mosquitto | the planted bugs and tests |
 | `fuzz` | A replay of planted crashes, two short campaigns, and the speed on a target without a bug | the seven planted bugs |
 | `fuzz-private` | A replay of saved crashes of your own program, if you have some | how many there are |

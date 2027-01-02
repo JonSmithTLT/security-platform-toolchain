@@ -18,7 +18,7 @@ if [ ! -e /usr/lib64/libnspr4.so ]; then
         if [ -e /opt/spt-frontend/no-browsers.txt ]; then
             cat /opt/spt-frontend/no-browsers.txt
         else
-            echo "SPT: this browser is from the image spt-frontend-browser, and its libraries are only there. Run the browser tests in that image."
+            echo "SPT: this browser is from the image spt-frontend, and its libraries are only there. Run the browser tests in that image."
         fi >&2
         echo "Missing here: $missing" >&2
         exit 1

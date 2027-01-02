@@ -12,6 +12,5 @@ needs. To use an image, start with [its page](../docs/images/README.md) instead.
 | [`ghidra-reader`](ghidra-reader/README.md) | Read programs in Ghidra |
 | [`search`](search/README.md) | The search servers for agents |
 | [`scanners`](scanners/README.md) | Find secrets and known vulnerabilities, and list packages |
-| [`frontend-node-toolchain`](frontend-node-toolchain/README.md) | Build web apps offline |
-| [`frontend-browser`](frontend-browser/README.md) | Test web apps in Chromium and Firefox |
-| [`tools-base`](tools-base/README.md) | The base of every image here, and the compilers and Node that two of them share |
+| [`frontend`](frontend/README.md) | Build web apps, and test them in Chromium and Firefox |
+| [`tools-base`](tools-base/README.md) | The base of every image here, and the compilers and Node that some of them share |

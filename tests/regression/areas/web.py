@@ -1,4 +1,4 @@
-"""The two frontend images: two React apps are installed, checked, tested and built without a network, and then opened in both browsers."""
+"""The frontend image, by the two names that it had before 2.2.1, so that every version can be asked. Two React apps are installed, checked, tested and built without a network, and then opened in both browsers."""
 
 import json
 import re
@@ -128,6 +128,7 @@ def one_command(kit):
     # It makes the lockfile, with the version that the image has.
     job.run(kit.image("frontend-node-toolchain"), "npm", "install", "--offline", "--ignore-scripts", mounts=[(app, app)], options=["-w", app, *ROOM])
     names = {f"SPT_FRONTEND_{kind}_IMAGE": kit.image(f"frontend-{name}") for kind, name in (("NODE", "node-toolchain"), ("BROWSER", "browser"))}
+    names["SPT_FRONTEND_IMAGE"] = kit.image("frontend-browser")   # Since 2.2.1
     found = {}
 
     def ask(name):

@@ -1,8 +1,8 @@
 """Host command: runs the target of a qa-protocol campaign in its own container, and replaces it when it ends.
 
-    JOB_ID=... qa_protocol_target.py run --fuzzer-image IMAGE --artifacts-dir DIR [options] -- docker run ... IMAGE ...
+    JOB_ID=... qa_protocol_target.py run [options] -- docker run ... IMAGE ...
     JOB_ID=... qa_protocol_target.py run ... -- docker compose -f FILE up -d SERVICE
-    JOB_ID=... qa_protocol_target.py replay --from-job DIR --fuzzer-image IMAGE --artifacts-dir DIR [options] -- docker run ...
+    JOB_ID=... qa_protocol_target.py replay --from-job DIR [options] -- docker run ...
     qa_protocol_target.py cleanup [--job JOB_ID]
 
 After "--" comes the line that starts the target today. Three containers run for a job: the holder, which only owns a
@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -32,7 +33,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "commands") not in sys.path:
     sys.path.insert(0, str(ROOT / "commands"))
 
+import command_help  # noqa: E402
 import job_answers  # noqa: E402
 import job_folder  # noqa: E402
 import qa_protocol  # noqa: E402
@@ -55,6 +57,7 @@ import qa_tools  # noqa: E402
 import spt_settings  # noqa: E402
 
 LABEL = "spt.qa-target"
+FUZZER_IMAGE = "registry.internal/security-platform/spt-qa-protocol:latest"
 ROLES = ("fuzzer", "target", "holder")  # in the order in which they are removed
 FUZZER_OUTPUT, FUZZER_RESULT = "fuzzer-output.txt", "fuzzer-result.txt"
 # Limits of the calls to the engine. The fuzzer waits 300 seconds for a whole reset, and ends the session after that.
@@ -1136,16 +1139,39 @@ def fuzzer_settings(command: str, path: Path, values: dict[str, Any], words: lis
     return section.words(chosen), spt_settings.note_text(path, chosen, [option for option in chosen if option in given])
 
 
+def _own_words(words: list[str], others: list[str]) -> list[str]:
+    """What is left of the words without the others, which are in the same order."""
+    left = list(others)
+    return [word for word in words if not (left and word == left[0] and left.pop(0) is not None)]
+
+
+def _told_here(args: argparse.Namespace, line_words: list[str], added: int) -> Callable[[argparse.ArgumentParser], None]:
+    """Let the fuzzer's parser name this command in what it says about a mistake, and not the words that SPT `added`."""
+    def typed(words: list[str]) -> str:
+        """The words as the person has them: without what SPT put in front, and with their own path of the script."""
+        words = [word for word in words[1 + added:] if word != f"--settings={spt_settings.NO_FILE}"]
+        if args.campaign_typed and "--campaign" in words[:-1]:
+            words[words.index("--campaign") + 1] = args.campaign_typed
+        return command_help.typed() + " " + shlex.join([*args.own, *words, "--", *(without_values(line_words)[0] or ["docker", "run", "our-server:latest"])])
+
+    def about(parser: Any) -> None:
+        commands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+        for one, prog in ((parser, command_help.typed()), (commands.choices[args.command], f"{command_help.typed()} {args.command}")):
+            one.image, one.prog, one.calls = False, prog, USE[args.command]["calls"]
+        parser.as_typed = typed
+    return about
+
+
 def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]) -> int:
     if args.command == "replay":
         fuzzer_words = _replay_words(args, fuzzer_words)
         # Only read here: the fuzzer gets these paths as it sees them.
         seen = ["--from-job", str(args.from_job), "--target-container", "/target"]
-        fuzzer = qa_protocol._parse_args(["replay", *seen, *fuzzer_words])
+        fuzzer = qa_protocol._parse_args(["replay", *seen, *fuzzer_words], _told_here(args, line_words, len(seen) + len(fuzzer_words) - args.others))
         fuzzer.target_container = None
     else:
         # main() has read the settings. The folder that this process has as its workspace is not the campaign's.
-        fuzzer = qa_protocol._parse_args(["run", *fuzzer_words, f"--settings={spt_settings.NO_FILE}"])
+        fuzzer = qa_protocol._parse_args(["run", *fuzzer_words, f"--settings={spt_settings.NO_FILE}"], _told_here(args, line_words, len(fuzzer_words) - args.others))
     runner = Runner(args, fuzzer, fuzzer_words)
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         if signal.getsignal(number) is not signal.SIG_IGN:  # as nohup and a shell's & set it
@@ -1168,21 +1194,96 @@ def run(args: argparse.Namespace, fuzzer_words: list[str], line_words: list[str]
     return runner.finish(error)
 
 
+def own_results(folder: Path) -> Path:
+    """Where the jobs of a project are in SPT's folder."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import run_record  # noqa: PLC0415  (only this needs SPT's folder)
+    return run_record.results() / run_record.place_of(folder)
+
+
+def newest_job() -> Path:
+    """The newest job with findings of the project in this folder, for a replay that names none."""
+    parent = own_results(Path.cwd())
+    found = [(int(path.name.partition("-")[2]), path) for path in parent.glob("protocol-*") if re.fullmatch(r"protocol-\d+", path.name)]
+    for _, path in sorted(found, reverse=True):
+        try:
+            report = job_answers.report_of(handshake._load(path / "job-report.json", qa_protocol_replay.MAX_JSON_BYTES))
+            if report["campaign"]["finding_count"]:
+                return path
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    raise qa_tools.QAToolError("REPLAY_SOURCE_INVALID", f"No job in {parent} has findings. Start this in the folder that the campaign started in, or give the job with --from-job")
+
+
+def with_campaign(known: argparse.Namespace, words: list[str]) -> list[str]:
+    """The fuzzer sees only the workspace. Without one, it is the folder of the campaign script. Gives the words as the fuzzer needs them."""
+    known.campaign_typed = None
+    if known.command != "run" or known.workspace is not None:
+        return words
+    for number, word in enumerate(words):
+        option, same, given = word.partition("=")
+        if option != "--campaign" or not same and number + 1 == len(words):
+            continue
+        given = given if same else words[number + 1]
+        path = Path(given)
+        if path.is_file() and not path.is_relative_to("/opt/spt"):   # Those are in the image.
+            inside = not path.is_absolute() and ".." not in path.parts
+            known.campaign_typed = given
+            known.workspace = Path.cwd() if inside else path.resolve().parent
+            return [*words[:number], "--campaign", given if inside else path.resolve().name, *words[number + (1 if same else 2):]]
+    return words
+
+
+def new_folder(args: argparse.Namespace) -> Path:
+    """Where the results go when nobody says it: beside the job that is replayed, or with the other results of the project."""
+    if args.command == "replay":
+        first = args.from_job.resolve()
+        names = (f"{first.name}-replay{f'-{number}' * (number > 1)}" for number in itertools.count(1))
+        parent = first.parent
+    else:
+        parent = own_results(Path.cwd())   # Where newest_job() looks, wherever the script is.
+        parent.mkdir(parents=True, exist_ok=True)
+        names = (f"protocol-{number}" for number in itertools.count(1))
+    return next(parent / name for name in names if not os.path.lexists(parent / name) and not os.path.lexists(parent / f"{name}.target"))
+
+
+_RUN = f"{command_help.typed()} run --campaign campaign.py --port 9000 --timeout 30"
+_TARGET = {"The server": ["--target-ready-seconds", "--target-stop-seconds", "--target-memory-mb", "--target-log-file", "--target-log-text", "--target-signal-off"],
+           "Folders, and the image": ["--artifacts-dir", "--state-dir", "--workspace", "--heartbeat-file", "--fuzzer-image", "--settings", "--allow-untested-engine"]}
+USE: dict[str, dict[str, Any]] = {
+    "run": {"guide": "docs/tasks/qa-rocky8.md",
+            "description": "Fuzz a server in a container of its own. After -- comes the docker run line that starts it. --campaign names the script with your messages, and --port is where the server "
+                           "listens. These two and every other option that is not below are those of run in the qa-protocol image.",
+            "calls": [(f"{_RUN} -- docker run our-server:latest", "For 30 seconds. Without --timeout it goes on until Ctrl+C"),
+                      (f"{_RUN} --state-dir state -- docker run our-server:latest", "Keep the campaign in the folder state. --resume goes on with it")],
+            "parts": {**_TARGET, "When the server is replaced": ["--target-reset-seconds", "--target-silence-seconds"]},
+            "then": f"{command_help.typed()} replay sends the findings again. The job ends with that line, filled in."},
+    "replay": {"guide": "docs/tasks/qa-rocky8.md",
+               "description": "Send the messages of each finding again, each time to a new server. After -- comes the docker run line that starts it.",
+               "calls": [(f"{command_help.typed()} replay -- docker run our-server:latest", "All findings of the newest job, in the folder that it started in")],
+               "parts": {"Which findings": ["--from-job", "--from-state-dir"], **_TARGET}, "then": "The job says how often each finding came back. commands/finding_report.py makes a report of one."},
+    "cleanup": {"guide": "docs/tasks/qa-rocky8.md", "calls": [(f"{command_help.typed()} cleanup", "All of them")], "then": f"{command_help.typed()} run --help"},
+}
+
+
 def parser_and_settings() -> tuple[argparse.ArgumentParser, spt_settings.Section]:
     """The parser, and the settings of run, which spt.toml can have too."""
-    parser = job_answers.Parser(prog="qa_protocol_target.py", allow_abbrev=False, description=__doc__.split("\n", 1)[0],
-                                     epilog="All other options of run and replay go to the same command of qa_protocol.py.")
+    parser = job_answers.Parser(prog=command_help.typed(), allow_abbrev=False, guide="docs/images/qa-protocol.md", calls=USE["run"]["calls"][:1] + USE["replay"]["calls"][:1],
+                                description="Fuzz a server over the network, with the server in its own container. After each crash it gets a new one.",
+                                then="Each command has its own help, such as: run --help",
+                                epilog="All other options of run and replay go to the same command of qa_protocol.py.")
     commands = parser.add_subparsers(dest="command", required=True)
-    start = commands.add_parser("run", allow_abbrev=False, help="Run a campaign and its target container",
-                                usage="%(prog)s --fuzzer-image IMAGE --artifacts-dir DIR [options] -- docker run ...")
-    again = commands.add_parser("replay", allow_abbrev=False, help="Replay the findings of a job against new targets",
-                                usage="%(prog)s --from-job DIR --fuzzer-image IMAGE --artifacts-dir DIR [options] -- docker run ...")
-    again.add_argument("--from-job", type=Path, required=True, metavar="DIR", help="The artifacts directory of the job with the findings")
+    start = commands.add_parser("run", allow_abbrev=False, help="Fuzz a server in a container of its own", **USE["run"],
+                                usage="%(prog)s [options] -- docker run ...")
+    again = commands.add_parser("replay", allow_abbrev=False, help="Send the findings of a job again, each to a new server", **USE["replay"],
+                                usage="%(prog)s [options] -- docker run ...")
+    again.add_argument("--from-job", type=Path, metavar="DIR", help="The artifacts directory of the job with the findings (default: the newest one with findings of your project in SPT's folder)")
     again.add_argument("--from-state-dir", type=Path, metavar="DIR", help="The state directory of its campaign, for records that the job did not copy")
     for command in (start, again):
-        command.add_argument("--fuzzer-image", required=True, help="The qa-protocol image, from the same SPT as this command")
-        command.add_argument("--artifacts-dir", type=Path, required=True,
-                             help="An empty directory of this host for the job's results. It is made if it does not exist")
+        command.add_argument("--fuzzer-image", default=FUZZER_IMAGE, help="The qa-protocol image, from the same SPT as this command (default: %(default)s)")
+        command.add_argument("--artifacts-dir", type=Path,
+                             help="An empty directory of this host for the job's results. It is made if it does not exist (default: a new one for "
+                                  "your project in SPT's folder. For a replay, one beside the job)")
         command.add_argument("--heartbeat-file", type=Path, help="A file of this host for progress lines")
         command.add_argument("--target-ready-seconds", type=spt_settings.seconds, default=TARGET_DEFAULTS["target_ready_seconds"], metavar="TIME", help="How long a start may take until the port answers (default 1m)")
         command.add_argument("--target-stop-seconds", type=spt_settings.seconds, default=TARGET_DEFAULTS["target_stop_seconds"], metavar="TIME", help="What the target gets to stop in order (default 10s)")
@@ -1200,7 +1301,7 @@ def parser_and_settings() -> tuple[argparse.ArgumentParser, spt_settings.Section
     # A replay has one target for each attempt, and judges a silence by itself.
     again.set_defaults(state_dir=None, workspace=None, target_reset_seconds=0, target_silence_seconds=0)
     start.add_argument("--state-dir", type=Path, help="A directory of this host that keeps the campaign between jobs")
-    start.add_argument("--workspace", type=Path, help="A directory of this host with the campaign script")
+    start.add_argument("--workspace", type=Path, help="A directory of this host with the campaign script, and with spt.toml if it has one (default: the one that --campaign names, or this one)")
     start.add_argument("--target-reset-seconds", type=spt_settings.seconds, metavar="TIME", help="Replace a target that lives this long "
                        "(default 10m, or 20 times what the last replacement took if that is more; 0: never)")
     start.add_argument("--target-silence-seconds", type=spt_settings.seconds, default=30, metavar="TIME",
@@ -1209,7 +1310,7 @@ def parser_and_settings() -> tuple[argparse.ArgumentParser, spt_settings.Section
     target_settings = spt_settings.Section("protocol-target", start, (
         "target-ready-seconds", "target-reset-seconds", "target-silence-seconds", "target-stop-seconds", "target-memory-mb"),
         {"target-reset-seconds": '"10m"'})
-    clean = commands.add_parser("cleanup", allow_abbrev=False, help="Remove the containers that killed commands left")
+    clean = commands.add_parser("cleanup", allow_abbrev=False, help="Remove the containers that killed commands left", **USE["cleanup"])
     clean.add_argument("--job", default="", help="Also those of this job whose private directory is gone")
     return parser, target_settings
 
@@ -1222,7 +1323,8 @@ def main(argv: list[str] | None = None) -> int:
 
     def _read(argv: Sequence[str] | None) -> argparse.Namespace:
         known, others = parser.parse_known_args(argv)
-        known.rest = others
+        known.own, known.rest = _own_words(list(argv or []), others), with_campaign(known, others)
+        known.others = len(known.rest)   # More comes in front of them, such as from spt.toml.
         return known
 
     args = spt_settings.parse(parser, words, {"run": target_settings}, folder=lambda found: found.workspace, read=_read)
@@ -1271,6 +1373,12 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(wrong)
         if args.fuzzer_image.startswith("-"):
             parser.error("--fuzzer-image needs the name of an image")
+        if args.command == "replay" and args.from_job is None:
+            args.from_job = newest_job()
+            say(f"Replaying the findings of {args.from_job}")
+        if args.artifacts_dir is None:
+            args.artifacts_dir = new_folder(args)
+            say(f"The results go to {args.artifacts_dir}")
         qa_tools.take_screen()
         return run(args, rest, line_words)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:

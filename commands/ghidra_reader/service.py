@@ -57,7 +57,7 @@ def backend_log(parser):
 
 
 def arguments(commands):
-    mcp = commands.add_parser("mcp", help="serve the read-only research tools over stdio")
+    mcp = commands.add_parser("mcp", help="answer an agent over standard input and output")
     mcp.add_argument("--local-project", type=Path, action=_Once, metavar="DIR",
                      help="read a copy of the one Ghidra project in this folder, without a server")
     # --h and --he were unambiguous abbreviations before --heap-mb was added.
@@ -66,34 +66,34 @@ def arguments(commands):
                      help=f"JVM max heap in MiB (512-32768), default {RESEARCH_HEAP_MB}")
     cores.add_option(mcp)
     backend_log(mcp)
-    backend_log(commands.add_parser("repositories", help="list repositories available to the mounted account"))
+    backend_log(commands.add_parser("repositories", help="list the repositories that the login can read"))
     browse = commands.add_parser("browse", help="list a repository folder")
-    browse.add_argument("--repository", required=True)
-    browse.add_argument("--path", default="/")
+    browse.add_argument("--repository", required=True, help="its name, as repositories lists it")
+    browse.add_argument("--path", default="/", help="a folder in it")
     backend_log(browse)
-    read = commands.add_parser("read", help="read a page of functions from one saved program")
+    read = commands.add_parser("read", help="list functions of one saved program")
     selection(read)
-    read.add_argument("--offset", type=int, default=0)
-    read.add_argument("--limit", type=int, default=10)
+    read.add_argument("--offset", type=int, default=0, help="the number of the first function")
+    read.add_argument("--limit", type=int, default=10, help="how many")
     backend_log(read)
-    export = commands.add_parser("export", help="save one verified listing to /artifacts/NAME")
+    export = commands.add_parser("export", help="write the list of functions of one saved program into files")
     selection(export)
     backend_log(export)
     # --o was an unambiguous abbreviation before --operation-id was added.
-    export.add_argument("--output", "--o", type=Path, required=True)
+    export.add_argument("--output", "--o", type=Path, help="default: /artifacts/PROGRAM")
     export.add_argument("--checkpoint", type=Path, action=_Once, help="private page directory under /artifacts, enables progress")
     export.add_argument("--resume-sha256", action=_Once, help="trusted checkpoint digest from an earlier run")
     export.add_argument("--timeout-seconds", type=int, action=_Once, help=f"checkpointed server session budget, 1-{MAX_EXPORT_SECONDS}, default {MAX_EXPORT_SECONDS} (14 days)")
     export.add_argument("--diagnostics", type=Path, action=_Once, help="optional private /artifacts/NAME report for --checkpoint")
     export.add_argument("--operation-id", action=_Once, help="opaque 32-digit lowercase hex ID to group diagnostic reports")
-    check = commands.add_parser("verify-export", help="verify an existing /artifacts/NAME without a server")
-    check.add_argument("directory", type=Path)
+    check = commands.add_parser("verify-export", help="check such a list again, without the server")
+    check.add_argument("directory", type=Path, help="the folder that export wrote")
     check.add_argument("--manifest-sha256", help="expected digest received independently")
 
 
 def selection(parser):
-    parser.add_argument("--repository", required=True)
-    parser.add_argument("--path", required=True)
+    parser.add_argument("--repository", required=True, help="its name, as repositories lists it")
+    parser.add_argument("--path", required=True, help="the program in it, as browse lists it")
     parser.add_argument("--revision", type=int, help="open the program only if this is its newest saved revision (default: open the newest)")
 
 
@@ -290,6 +290,9 @@ def execute(home, args):
     if log_path is not None:
         snapshot.destination(log_path, new=True)
     if args.task == "export":
+        if args.output is None:
+            args.output = snapshot.ROOT / (re.sub(r"[^A-Za-z0-9._-]", "-", args.path.rpartition("/")[2]).lstrip("._-")[:128] or "listing")
+            print(f"The listing goes to {args.output}", file=sys.stderr)
         target = snapshot.destination(args.output, new=True)
         directory = getattr(args, "checkpoint", None)
         report_path = getattr(args, "diagnostics", None)

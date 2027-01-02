@@ -8,15 +8,14 @@ from it for a site of your own. It is a sample and a test, not a part of SPT.
 
 One command builds a program with five planted bugs, takes it through SPT, checks the site and leaves it running. You
 need Linux x86-64, Docker, `binutils`, Python 3.12 with the [packages of the checks](../../.github/ci/requirements.txt),
-and six images: `native-rocky8`, `qa-native`, `ghidra-reader`, `search`, `frontend-node-toolchain` and
-`frontend-browser`. Start in the repository folder, as a normal user who may use Docker. It takes about two minutes.
+and five images: `native-rocky8`, `qa-native`, `ghidra-reader`, `search` and `frontend`. Start in the repository folder, as a normal user who may use Docker. It takes about two minutes.
 
 ```bash
 spt=registry.internal/security-platform/spt
 python3.12 -B tests/containers/qualify_results_site.py --keep --pictures ~/spt-data/examples/results-site \
   --native-image "$spt-native-rocky8:latest" --qa-image "$spt-qa-native:latest" \
   --reader-image "$spt-ghidra-reader:latest" --search-image "$spt-search:latest" \
-  --node-image "$spt-frontend-node-toolchain:latest" --browser-image "$spt-frontend-browser:latest"
+  --web-image "$spt-frontend:latest"
 ```
 
 ```text

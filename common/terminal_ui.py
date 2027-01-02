@@ -207,6 +207,17 @@ def markdown(text):
     return "\n".join(lines)
 
 
+def question(text, taken=2):
+    """A question for input(), with the line breaks between words. `taken` is the room before its first line."""
+    room, lines = max(width() - 2, 20), []
+    for number, line in enumerate(text.split("\n")):
+        end = line[len(line.rstrip()):]   # The space before the answer.
+        indent = line[:len(line) - len(line.lstrip())]
+        lines += ["\n".join(textwrap.wrap(line, room, initial_indent=" " * taken if not number else "", subsequent_indent=indent or "  ", break_long_words=False,
+                                          break_on_hyphens=False))[0 if number else taken:] + end] if cells(line) > room - taken else [line]
+    return "\n".join(lines)
+
+
 # The list to pick from
 
 @contextlib.contextmanager

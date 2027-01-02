@@ -83,7 +83,7 @@ userns=()
 if [[ ${engine##*/} == podman || "$( "$engine" version 2>/dev/null || true )" == *"Podman Engine"* ]]; then
     userns+=(--userns=keep-id)
 fi
-# npm runs in the image that the frontend images start from. NO_CACHE=0: a second build of the base from nothing would
+# npm runs in the image that the frontend image starts from. NO_CACHE=0: a second build of the base from nothing would
 # share no layer with the images that already start from the first.
 image="${NODE_IMAGE:-registry.internal/security-platform/spt-node:latest}"
 printf '==> Building %s\n' "$image"

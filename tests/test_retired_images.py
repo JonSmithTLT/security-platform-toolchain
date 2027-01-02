@@ -139,7 +139,7 @@ def test_no_tracked_file_builds_or_runs_a_retired_image():
     ("ci.yml", "- images/base/**\n"),
     ("ci.yml", "- images/base/Dockerfile.rocky8\n"),
     ("x.sh", "install images/secrets/run-secrets.sh x\n"),
-    ("x.sh", "docker build -f images/frontend-browser/Dockerfile.rocky8 .\n"),
+    ("x.sh", "docker build -f images/frontend/Dockerfile.rocky8 .\n"),
     ("x.sh", "docker build -f images/fuzzing/Dockerfile.rocky8 .\n"),
     ("examples/x.sh", "docker run spt start-target\n"),
     ("ci.yml", "- images/protocol-fuzzing/toy-target.py\n"),

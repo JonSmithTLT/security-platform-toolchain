@@ -24,11 +24,11 @@ hints, and the history pair `finding_run` + `change`, the same shape the
 
 ```
 python3 commands/finding_store.py put STORE.db RECORD.json \
-    --who NAME [--why TEXT] [--label TEXT] [--crash-key sptCrashKey/v1:VALUE ...]
+    [--who NAME] [--why TEXT] [--label TEXT] [--crash-key sptCrashKey/v1:VALUE ...]
 ```
 
 `RECORD.json` is an `spt.finding/1` from `finding-report`. `--who` and `--why`
-are kept with the change. If the bug is already there, its record is updated and
+are kept with the change. Without `--who`, it is your user name on this machine. If the bug is already there, its record is updated and
 the old one is kept whole in the history, so no verdict is lost. The crash key
 carried in the record (crash_report writes it as `sptCrashKey/v1`) is linked
 automatically; `--crash-key` only adds more, each as `VERSION:VALUE`. A crash key
@@ -105,7 +105,7 @@ read the whole record with `get`:
 ## Join or split by hand
 
 ```
-python3 commands/finding_store.py merge STORE.db SOURCE_KEY --into KEY --who NAME [--why TEXT]
+python3 commands/finding_store.py merge STORE.db SOURCE_KEY --into KEY [--who NAME] [--why TEXT]
 ```
 
 Merge points the source bug's crash keys at the kept bug and writes a `merged`

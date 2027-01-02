@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of spt images --json",
+  "type": "object",
+  "required": [
+    "names",
+    "images",
+    "other_names",
+    "different"
+  ],
+  "properties": {
+    "names": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What comes before /spt-NAME: SPT's own name, and that of your registry if it has one"
+    },
+    "images": {
+      "type": "object",
+      "description": "The tags of each image that is here",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "other_names": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Names under which there are images that can be SPT's too. spt images --name takes one of them"
+    },
+    "different": {
+      "type": "array",
+      "description": "Pairs of names that are to be one image and are two",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      }
+    }
+  }
+}

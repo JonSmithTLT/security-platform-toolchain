@@ -12,7 +12,7 @@ const path = require("node:path");
 
 const NPM = "/usr/lib/node_modules/npm";
 const HOME = "/opt/spt-frontend";
-const CACHE = process.env.SPT_FRONTEND_NPM_CACHE; // The browser image has no packages to install.
+const CACHE = process.env.SPT_FRONTEND_NPM_CACHE;
 const from = (name) => require(`${NPM}/node_modules/${name}`);
 const add = (...options) => {
   const end = process.argv.indexOf("--");
@@ -163,7 +163,7 @@ async function prepare() {
   const [word, ...names] = config.parsedArgv.remain;
   const command = require(`${NPM}/lib/utils/cmd-list.js`).deref(word);
   const installs = ["install", "install-test"].includes(command);
-  if (!installs && !["view", "pack", "outdated", "uninstall", "update", "exec"].includes(command)) return;
+  if (!installs && !["ci", "install-ci-test", "view", "pack", "outdated", "uninstall", "update", "exec"].includes(command)) return;
   const options = config.flat;
   const scopes = Object.keys(options).filter((key) => /^@.*:registry$/.test(key));
   // After the package of `npm view` come the fields to show. Other commands name what the project has already.

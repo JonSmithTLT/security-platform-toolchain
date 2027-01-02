@@ -25,7 +25,7 @@ before it is built. The order after 2.5 can change.
 
 | Release | It is done when |
 |---|---|
-| 2.1 | A page built with the frontend image alone draws a graph with no line through a box, shows and compares C code, and lets a person edit a note that stays Markdown |
+| 2.1 | A page built with the frontend image alone draws a graph with no line through a box, shows and compares code, and lets a person edit a note that stays Markdown |
 | 2.2 | A person builds, tests, fuzzes, exports, scans and upgrades from the menu of `spt`, without typing `docker` and without keeping track of a folder, a flag or a name |
 | 2.3 | An agent that asks SPT where something is gets the answer from SPT alone, in few calls, or is told why it may be missing and what would find it |
 | 2.4 | An agent with SPT answers questions about a program at least as well as one with the plain GhidraMCP server |
@@ -38,8 +38,8 @@ before it is built. The order after 2.5 can change.
 | 2.11 | A person sees which bugs are open, what was tested, and what outside input can reach |
 | 2.12 | A Python program is fuzzed, and two different errors count as two |
 
-- **2.1, parts for a page.** The [frontend image](docs/images/frontend-node-toolchain.md) gets three more sets of
-  packages: ELK to lay out graphs, CodeMirror to show and compare C code, and Tiptap to edit notes. Each comes
+- **2.1, parts for a page.** The [frontend image](docs/images/frontend.md) gets three more sets of
+  packages: ELK to lay out graphs, CodeMirror to show and compare code, and Tiptap to edit notes. Each comes
   with an example page. An app from 2.0 or 1.0 still installs and builds without internet.
 - **2.2, the rest of the menu.** Today [the menu](docs/tasks/menu.md) checks and repairs SPT, and only opens the guide of
   each job. It will start the jobs too, and write down each run: what it ran on, with which image and options, and
@@ -114,10 +114,7 @@ before it is built. The order after 2.5 can change.
 
 ## Commands that need a fix
 
-- **The setup of the servers trusts Docker's word on rootless mode.** It should try
-  whether the container can read a private file, and say so when it can't. See
-  [the known limitation](KNOWN_LIMITATIONS.md#always-running-servers).
-- **`make container-structure-test`** fails on the frontend build image, which
+- **`make container-structure-test`** fails on the frontend image, which
   runs as root. It does not check files or their permissions.
 
 Never shown to work: a build that gives the same image twice, and signing. The

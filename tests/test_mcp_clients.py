@@ -47,7 +47,7 @@ def home(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", f"{tmp_path / 'raw'}:{tmp_path / 'team'}:/usr/bin:/bin")
-    monkeypatch.setattr(setup, "owner", lambda: (1234, 5678))
+    monkeypatch.setattr(setup, "owner", lambda image: (1234, 5678))
     monkeypatch.setattr(setup.spt_folder, "NOTE", home / ".config/spt/folder")
     monkeypatch.setattr(setup, "start", lambda *_: None)
     monkeypatch.setattr(setup.live, "folders", lambda: [])
@@ -145,7 +145,7 @@ def test_ports_that_spt_itself_has_are_no_reason_to_take_others(home, two, capsy
     assert setup.main(command) == 1
     said = capsys.readouterr().err
     assert "in use by SPT's own servers" in said and f"Used by Claude Code ({home}/.claude.json), Codex (" in said
-    assert f"add --home {first} ." in said and "add --stop-others ." in said and "-port" not in said and "--clients-only" not in said
+    assert f"add --home {first} ." in said and "setup.py --home" in said and "--stop-others" in said and "-port" not in said and "--clients-only" not in said
     assert not (home / "second/.env").exists() and not stopped and before == [file.read_text() for file in files]
     (home / "second/token").unlink()
     assert setup.main([*command, "--stop-others"]) == 0
@@ -189,7 +189,7 @@ def test_two_setups_are_shown_and_one_is_stopped_only_after_a_yes(home, two, mon
     said = capsys.readouterr().out
     assert "You have 2 setups of SPT's servers running" in said and "spt-search on 8803, spt-source on 8801" in said
     assert stopped == ([first] if stops else []) and len(asked) == (reply is not None)
-    assert ("run this again with --stop-others" in " ".join(said.split())) != stops   # The lines break where the folder ends.
+    assert ("To stop the others" in said and f"setup.py --home {home}/second --stop-others" in said) != stops
     # One with --no-clients is for a trial, and says nothing of the others.
     assert setup.main([*command, "--source-port", "8811", "--search-port", "8813", "--no-clients"]) == 0
     assert "2 setups" not in capsys.readouterr().out

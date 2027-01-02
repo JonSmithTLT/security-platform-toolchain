@@ -2,9 +2,12 @@
 
 A check asks a real question wherever there is one to ask, because a server can run and still refuse every client. A repair
 first keeps what it is going to change. If things are no better after it, or somebody stops it, all of that comes back.
+It also notes that in a file, so that the next start of SPT does the same after a repair that was killed.
 """
 
+import base64
 import contextlib
+import fcntl
 import json
 import os
 import re
@@ -34,6 +37,7 @@ FIRST_PORT, LAST_PORT = 8801, 8899
 LOGIN = {"LOGIN_REFUSED", "CERTIFICATE_NOT_TRUSTED", "SERVER_NOT_FOUND", "LOGIN_UNREADABLE", "SETTINGS_MISSING", "PASSWORD_EXPOSED"}
 OLD_SERVER = "SERVER_VERSION_UNSUPPORTED"
 WAIT = 90
+WITHIN = "SPT_WITHIN_CHANGE"   # Set for what a change starts itself.
 ABOVE = "What it said is above."
 
 
@@ -55,12 +59,13 @@ class Line:
 class Repair:
     """`does` says in a few words what it changes. Two lines with the same repair need it once.
 
-    What it changes comes back when it does not help: the `files`, the names of the `images`, and what `undo` does. `undo`
-    returns what it could not do, or None. A run can note in `stays` what is kept on purpose."""
+    What it changes comes back when it does not help: the `files`, the names of the `images`, and which servers of these `setups` run.
+    A run can note in `stays` what is kept on purpose."""
 
-    def __init__(self, key, title, does, run, files=(), servers=False, images=(), undo=None):
+    def __init__(self, key, title, does, run, files=(), servers=False, images=(), setups=()):
         self.key, self.title, self.does, self.run, self.files, self.servers = key, title, does, run, files, servers
-        self.images, self.undo, self.stays, self.restarts = images, undo, "", False
+        self.images, self.setups, self.stays, self.restarts = images, setups, "", False
+        self.replace = None   # How the menu lets a person put another Ghidra into SPT, for a login that needs one.
 
 
 # What is here
@@ -136,6 +141,9 @@ def look(whole=True):
         yield Line("bad", problem, code="DOCKER")
         return
     if folder := folder_away():
+        if (why := absent(folder) or absent(first_run.SERVERS)) == HANGS:
+            yield Line("bad", f"{folder} {why}", code="FOLDER_HANGS")
+            return
         # The next check would make an empty folder there, in which all looks well.
         yield Line("bad", f"SPT's folder, {folder}, {absent(folder) or 'has no settings of the servers'}. {NOT_CONNECTED}", code="FOLDER_AWAY")
         return
@@ -160,10 +168,33 @@ NOT_CONNECTED = ("If it is on a network drive or a second disk, connect that, an
 
 
 MISSING = "is not there"
+HANGS = "does not answer. Its network drive hangs, so nothing on this machine can read it until its file server answers again"
+SECONDS = 5      # How long a folder may take to answer.
+HUNG = {}        # {path: when it gave no answer}, so that the same folder is not waited for twice in one check.
+
+
+def hanging(paths):
+    """Those of the paths that give no answer. Other programs look, all at once, because whoever asks such a drive itself can't be stopped."""
+    began = time.monotonic()
+    known = {path for path in paths if began - HUNG.get(str(path), -60) < 20}
+    asked = {path: subprocess.Popen(["stat", "-L", "--", str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+             for path in paths if path not in known}
+    try:
+        while any(child.poll() is None for child in asked.values()) and time.monotonic() - began < SECONDS:
+            time.sleep(0.01)
+    finally:
+        for path, child in asked.items():
+            if child.poll() is None:
+                child.kill()   # It is not waited for: the drive can hold it.
+                HUNG[str(path)] = time.monotonic()
+                known.add(path)
+    return known
 
 
 def absent(folder):
     """Why a folder cannot be used, or None. A network drive that lost its server gives an error and not a missing folder."""
+    if hanging([folder]):
+        return HANGS
     try:
         return None if folder.is_dir() else MISSING
     except OSError as exc:
@@ -173,6 +204,8 @@ def absent(folder):
 def folder_away():
     """The folder that SPT was told to use, or that has its servers, when it is not there."""
     folder, servers = first_run.FOLDER, first_run.SERVERS
+    if hanging([folder, servers]):
+        return folder
     if servers.is_symlink() and absent(servers):
         return folder
     why = absent(folder)
@@ -183,7 +216,14 @@ def folders_away(home):
     """{what it is for: path} of the folders that the servers read and that are not there. The setup makes only SPT's own again."""
     values = settings(home)
     found = {what: Path(values[key]) for what, key in (("projects", "SPT_PROJECTS"), ("exports", "SPT_EXPORTS"), ("documents", "SPT_DOCUMENTS")) if values.get(key)}
-    return {what: path for what, path in found.items() if absent(path) and (what == "projects" or path != first_run.FOLDER / what)}
+    hanging(found.values())
+    return {what: path for what, path in found.items() if absent(path) and (what == "projects" or not spt_makes(path, what))}
+
+
+def spt_makes(path, what):
+    """Whether this is SPT's own folder for it, which the setup makes again. A link in its place leads to one that a person chose."""
+    own = first_run.FOLDER / what
+    return not own.is_symlink() and os.path.realpath(path) == os.path.realpath(own)
 
 
 def folder_line(version, images):
@@ -195,7 +235,7 @@ def folder_line(version, images):
     if "chcon" in why:
         repair = Repair("label", "Give the folder that label", "changes no file in it", lambda: label(folder))
     else:
-        repair = Repair("folder", "Choose another place for SPT's folder", "what is in the old one stays there", another_folder, [spt_version.FOLDER])
+        repair = Repair("folder", "Choose another place for SPT's folder", "the old one keeps its files", another_folder, [spt_version.FOLDER])
     return Line("bad", f"Docker cannot use SPT's folder, {folder}. {problem}\n{why}", repair, "FOLDER")
 
 
@@ -217,7 +257,7 @@ def image_lines(images):
             repair = Repair("images", f"Load {'it' if len(old) == 1 else 'them'} from the pack again", f"about a minute each, from {source}",
                             lambda: load(old, source), image_files(), servers=True, images=[first_run.tag(name) for name in old])
         else:
-            repair = Repair("images", f"Build {'it' if len(old) == 1 else 'them'} again", "needs internet, and takes minutes for each",
+            repair = Repair("images", f"Build {'it' if len(old) == 1 else 'them'} again", "needs internet, and minutes for each",
                             lambda: build(old), image_files(), servers=True, images=[first_run.tag(name) for name in old])
         yield Line("warn", f"{count}. Not of the version of this SPT: {names}", repair, "OLD_IMAGES", about="images")
     else:
@@ -241,6 +281,11 @@ def server_lines(home):
         yield Line("bad", str(exc), servers_again(home), "SETTINGS")
         return
     away = folders_away(home)
+    if hung := [path for path in away.values() if absent(path) == HANGS]:
+        for path in hung:
+            yield Line("bad", f"{path} {HANGS}", code="FOLDER_HANGS", about=str(path))
+        yield Line("dim", "The servers were not asked, because they wait for it too")
+        return
     for what, path in away.items():
         yield Line("bad", f"The servers' folder for {what}, {path}, {absent(path)}. If its network drive or disk is missing, connect that, and then "
                    f"look again. SPT makes no empty one in its place. If you moved it: {sys.executable} {ROOT / 'mcp-servers/setup.py'} --{what} FOLDER", code="FOLDER_AWAY")
@@ -332,11 +377,11 @@ def silent(home, name, problem, port, container):
     if state != "running" and in_use(port):
         if other := neighbor(home, port):
             return Line("bad", f"{name} does not run: the servers of another setup of yours have its port, {port}. That one is in {other}",
-                        [Repair("use", "Use the servers of that setup", "Claude Code and Codex get them, and yours stay stopped",
+                        [Repair("use", "Use the servers of that setup", "clients get them, yours stay stopped",
                                 lambda: use_other(other), [*client_files(home), *client_files(other)], servers=True), stop_other(home, other)], "OTHER_SETUP")
         new = free_port(home)
         return Line("bad", f"{name} does not run: another program has its port, {port}",
-                    Repair(f"port-{name}", f"Use port {new} for {name}", "clients that SPT set up find it by themselves",
+                    Repair(f"port-{name}", f"Use port {new} for {name}", "your clients find it by themselves",
                            lambda: again(home, f"--{SERVICES[name]}-port", new), client_files(home), servers=True) if new else None, "PORT_TAKEN")
     if state == "running" and code in ("WRONG_TOKEN", "OLDER_SERVER"):
         why = "with another token than the one in SPT's settings" if code == "WRONG_TOKEN" else "from an older image"
@@ -381,10 +426,13 @@ def client_lines(home, silent=()):
         # SPT does not write into a file of a project, which others share.
         by_hand = all(".mcp.json" in name for name in bad)
         yield Line("bad", text, None if by_hand else
-                   Repair("clients", "Repair the entries", "in the settings of Claude Code and Codex", lambda: entries(home), client_files(home)), "CLIENT", one)
+                   Repair("clients", "Repair the entries", "for Claude Code and Codex", lambda: entries(home), client_files(home)), "CLIENT", one)
 
 
 # The repairs
+
+NOTED = []   # The open notes of what was there before. A program that a repair started holds them too, until it has ended.
+
 
 def quietly(name, *command, asks=False):
     """Run a command with one line of progress. One that can ask something gets the terminal instead."""
@@ -394,12 +442,14 @@ def quietly(name, *command, asks=False):
         if code in (130, -signal.SIGINT):
             raise KeyboardInterrupt
         if code:
-            raise Failed(ABOVE)
+            failed = Failed(ABOVE)
+            failed.code = code
+            raise failed
         return
     lines = []
     with ui.Progress(name) as work:
         with subprocess.Popen([str(part) for part in command], cwd=ROOT, env=env, text=True, errors="replace", stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, pass_fds=NOTED) as child:
             try:
                 for line in child.stdout:
                     if line.strip():
@@ -440,7 +490,7 @@ def run_and_wait(command, **options):
     former = {number: signal.signal(number, tell) for number in (signal.SIGTERM, signal.SIGHUP)}
     former[signal.SIGINT] = signal.signal(signal.SIGINT, lambda *_: None)
     try:
-        child = subprocess.Popen(command, **options)
+        child = subprocess.Popen(command, pass_fds=NOTED, **options)
         for number in got[:1]:
             child.send_signal(number)
         code = child.wait()
@@ -493,7 +543,7 @@ def restarted(home):
 
 
 def servers_again(home, restart=False):
-    repair = Repair("servers", "Start and repair the servers", "keeps your settings, takes up to half a minute",
+    repair = Repair("servers", "Start and repair the servers", "keeps your settings, up to 30 seconds",
                     lambda: restarted(home) if restart else again(home), client_files(home), servers=True)
     repair.restarts = restart
     return repair
@@ -554,27 +604,16 @@ def use_other(other):
 
 def stop_other(home, other):
     """Stop the servers of another setup and start these. The others worked, so they come back when this does not."""
-    theirs, ours = [], set()
-
-    def running(folder):
-        return {name: number for name, (state, _, number) in containers(folder).items() if state == "running"}
-
     def run():
-        theirs[:], ours_now = running(other).values(), running(home)
-        ours.update(ours_now)
         # By their numbers, because a variable of this shell can lead `docker compose` to another project.
-        quietly("Stop the other servers", "docker", "stop", *theirs)
+        quietly("Stop the other servers", "docker", "stop", *running(other).values())
         again(home)
+    return Repair("stop", "Stop those, and start these", "clients of the other setup lose them", run, client_files(home), servers=True, setups=(home, other))
 
-    def undo():
-        if not theirs:
-            return None
-        started = [number for name, number in running(home).items() if name not in ours]
-        if started:
-            docker("stop", *started)
-        problem = docker("start", *theirs)
-        return f"The servers of {other}: {problem}" if problem else None
-    return Repair("stop", "Stop those, and start these", "clients of the other setup lose their servers", run, client_files(home), servers=True, undo=undo)
+
+def running(folder):
+    """{server: the ID of its container} of a setup."""
+    return {name: number for name, (state, _, number) in containers(folder).items() if state == "running"}
 
 
 def login_again(home, connect=False, same=False):
@@ -585,21 +624,29 @@ def login_again(home, connect=False, same=False):
         image = values.get("SPT_GHIDRA_IMAGE", "none")
         image = image if image != "none" else first_run.tag("ghidra-reader")
         if not (connect and ghidra_login.stored(ghidra_login.storage())):   # One that was given before, and works.
-            print("  Enter keeps what is in [ ]. Ctrl+C leaves this, and then nothing changes.")
-            quietly("", sys.executable, "-B", ROOT / "mcp-servers/ghidra_login.py", "--image", image, *["--same-server"] * same, asks=True)
+            print("  Enter keeps what is in [ ]. q leaves this, and then nothing changes.")
+            try:
+                quietly("", sys.executable, "-B", ROOT / "mcp-servers/ghidra_login.py", "--image", image, "--from-menu", *["--same-server"] * same, asks=True)
+            except Failed as exc:
+                if exc.code != ghidra_login.OTHER_GHIDRA or not repair.replace:
+                    raise
+                repair.stays, now = "SPT keeps the login that you gave.", first_run.image_id(image)
+                repair.replace()
+                if first_run.image_id(image) == now:
+                    raise Failed("SPT still has the same Ghidra, which your Ghidra Server does not accept.") from None
             repair.stays = "SPT keeps the login that you gave, whatever this repair ends with."
         port = int(values.get("SPT_GHIDRA_PORT", setup.SERVERS["spt-ghidra"][1]))
         running = containers(home).get("spt-ghidra", ("",))[0] == "running"
         # A server that never ran can get any port: no client knows it yet.
         again(home, "--ghidra", *(["--ghidra-port", free_port(home)] if not running and in_use(port) else []))
     title, does = (("Connect your Ghidra Server", "asks for its address and your login") if connect else
-                   ("Give the login again", "SPT tries it before it replaces the one it has"))
+                   ("Give the login again", "SPT tries it first"))
     repair = Repair("connect" if connect else "login", title, does, ask, client_files(home), servers=True)
     return repair
 
 
 def set_up():
-    return Repair("set-up", "Set up SPT", "asks what you want to do, and sets up only that", first_run_again)
+    return Repair("set-up", "Set up SPT", "asks what you want to do first", first_run_again)
 
 
 def first_run_again(*options):
@@ -609,11 +656,7 @@ def first_run_again(*options):
 
 def another_folder():
     with contextlib.suppress(first_run.Stopped):
-        first_run.ask_for_folder()
-        images = here()
-        if problem := first_run.find_work(first_run.tag(images[0]), True):
-            raise Failed(problem)
-        first_run.settle()
+        first_run.another_folder()
 
 
 def label(folder):
@@ -661,27 +704,35 @@ OURS = *status.SERVERS, clients.CHECK
 def entries_of(told):
     """SPT's entries in the settings of Claude Code: {None or the folder of a project: {name: entry}}."""
     parts = {None: told, **told.get("projects", {})}
-    return {place: {name: entry for name, entry in part.get("mcpServers", {}).items() if name in OURS}
+    return {place: {name: entry for name, entry in (part.get("mcpServers") or {}).items() if name in OURS}
             for place, part in parts.items() if isinstance(part, dict)}
 
 
 def claude_before(old, now):
     """The settings of now with SPT's entries of before, as text. Claude Code writes much else into this file."""
+    if now is None and old:
+        return old.decode("utf-8")
     old, now = (json.loads(text.decode("utf-8-sig")) if text else {} for text in (old, now))
     before = entries_of(old)
     for place in {*before, *entries_of(now)}:
         part = now if place is None else now.setdefault("projects", {}).setdefault(place, {})
-        own = part.setdefault("mcpServers", {})
+        own = part["mcpServers"] = part.get("mcpServers") or {}
         for name in OURS:
             own.pop(name, None)
         own.update(before.get(place, {}))
-        if not own and "mcpServers" not in (old if place is None else old.get("projects", {}).get(place, {})):
+        was = old if place is None else old.get("projects", {}).get(place, {})
+        if not own and "mcpServers" not in was:
             del part["mcpServers"]
+        elif not own and not was["mcpServers"]:
+            part["mcpServers"] = was["mcpServers"]   # It can be null.
     return json.dumps(now, indent=2, ensure_ascii=False) + "\n" if now else ""
 
 
 def codex_before(old, now):
     """The same for Codex."""
+    if now is None and old:
+        return old.decode("utf-8")
+    windows = b"\r\n" in (now or b"")
     old, now = ((text or b"").decode("utf-8").replace("\r\n", "\n") for text in (old, now))
     others, tables = old, ""
     for name in OURS:
@@ -700,7 +751,7 @@ def codex_before(old, now):
     if setup.tomllib.loads(text).get("mcp_servers", {}) != {**setup.tomllib.loads(now).get("mcp_servers", {}),
                                                          **setup.tomllib.loads(tables).get("mcp_servers", {})}:
         raise ValueError("SPT's entries of before do not fit into it any more")
-    return text
+    return text.replace("\n", "\r\n") if windows else text
 
 
 CLIENT_FILES = {".claude.json": claude_before, "config.toml": codex_before}
@@ -710,10 +761,52 @@ class Kept:
     """What a repair is going to change, as it was before."""
 
     def __init__(self, repair):
-        self.repair, self.place, self.folder = repair, first_run.SERVERS, first_run.FOLDER
+        self.title, self.servers, self.place, self.folder = repair.title, repair.servers, first_run.SERVERS, first_run.FOLDER
         self.before = {path.resolve(): self.read(path) for path in repair.files}
         self.images = {name: first_run.image_id(name) for name in repair.images}
-        self.identity = self.which(self.place)
+        self.running = {Path(home): running(home) for home in repair.setups}
+        self.identity, self.note, self.version = self.which(self.place), None, spt_version.state()["active"]
+
+    # The note for the next start, if this one is killed
+
+    def __enter__(self):
+        """Write down what was there before. The note is locked until this program and all that it started have ended."""
+        told = {"title": self.title, "version": self.version, "servers": self.servers, "place": str(self.place), "folder": str(self.folder), "identity": self.identity,
+                "files": {str(path): None if data is None else base64.b64encode(data).decode("ascii") for path, data in self.before.items()},
+                "images": self.images, "running": {str(home): found for home, found in self.running.items()}}
+        folder = unfinished()
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # It holds tokens, and mkstemp makes a file that only its owner can read.
+        number, name = tempfile.mkstemp(prefix=f"{time.time_ns()}-", suffix=".new", dir=folder)
+        with os.fdopen(os.dup(number), "w", encoding="utf-8") as stream:
+            json.dump(told, stream)
+            stream.flush()
+            os.fsync(number)
+        with contextlib.suppress(OSError):   # A file system without locks.
+            fcntl.flock(number, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.note = number, Path(name).with_suffix(".json")
+        os.rename(name, self.note[1])
+        NOTED.append(number)
+        os.environ[WITHIN] = str(len(NOTED))
+        return self
+
+    def __exit__(self, *_):
+        number, path = self.note
+        path.unlink(missing_ok=True)
+        NOTED.remove(number)
+        os.close(number)
+        if not NOTED:
+            os.environ.pop(WITHIN, None)
+
+    @classmethod
+    def noted(cls, text):
+        told, self = json.loads(text), cls.__new__(cls)
+        self.title, self.servers, self.place, self.folder = told["title"], told["servers"], Path(told["place"]), Path(told["folder"])
+        self.before = {Path(path): None if data is None else base64.b64decode(data) for path, data in told["files"].items()}
+        self.images, self.running = told["images"], {Path(home): found for home, found in told["running"].items()}
+        self.identity = told["identity"] and tuple(told["identity"])
+        self.version = told.get("version")
+        return self
 
     @staticmethod
     def read(path):
@@ -731,8 +824,9 @@ class Kept:
             return None
         return found.st_dev, found.st_ino
 
-    def back(self, only=None):
-        """Put everything back, or `only` these files. Return what could not be. This prints nothing: the terminal can be gone."""
+    def back(self, only=None, killed=False):
+        """Put everything back, or `only` these files. Return what could not be. This prints nothing: the terminal can be gone.
+        `killed`: nobody knows how far it came, so the servers are looked at even if no file is another one."""
         left, changed = [], set()
         if only is None:
             first_run.FOLDER = self.folder
@@ -743,12 +837,16 @@ class Kept:
                     problem = docker("tag", number, name)
                     left += [f"{name}: {problem}"] if problem else []
                     changed.add(first_run.servers_home().resolve())
+            if any(self.images.values()):
+                self.attempt(left, "The second names of the images", spt_version.follow_quietly)
         for path, data in self.before.items():
             if only is None or path in {Path(one).resolve() for one in only}:
                 self.attempt(left, path, lambda path=path, data=data: self.file_back(path, data) and path.name not in CLIENT_FILES and changed.add(path.parent))
-        if only is None and self.repair.undo:
-            self.attempt(left, "The servers", lambda: left.extend(filter(None, [self.repair.undo()])))
-        elif self.repair.servers:
+        if killed:
+            changed |= {path.parent for path, data in self.before.items() if path.name == ".env" and data}
+        if only is None and self.running:
+            self.attempt(left, "The servers", lambda: left.extend(filter(None, [self.others_back()])))
+        elif self.servers:
             for home in changed:
                 self.attempt(left, "The servers", lambda home=home: left.extend(filter(None, [self.servers_back(home)])))
         return left
@@ -784,7 +882,8 @@ class Kept:
             text = CLIENT_FILES[path.name](data, now)
             if text == (now or b"").decode("utf-8", "replace"):
                 return False
-            if path.name == ".claude.json" and data and json.loads(text) == json.loads(data.decode("utf-8-sig")):
+            if data and (json.loads(text) == json.loads(data.decode("utf-8-sig")) if path.name == ".claude.json" else
+                         text.replace("\r\n", "\n") == data.decode("utf-8").replace("\r\n", "\n")):
                 text = data.decode("utf-8")   # Nobody else wrote into it, so it also looks as before.
             data = text.encode() if text or data is not None else None
         if data is None:
@@ -795,14 +894,100 @@ class Kept:
             path.chmod(mode)   # Whatever umask this shell has.
         return True
 
+    def others_back(self):
+        """Stop the servers that a repair started, and start again those that it stopped."""
+        if started := [number for home, before in self.running.items() for name, number in running(home).items() if name not in before]:
+            docker("stop", *started)
+        problems = []
+        for home, before in self.running.items():
+            stopped = [number for name, number in before.items() if name not in running(home)]
+            # One that was removed is made again from its settings.
+            problem = docker("start", *stopped) and (self.servers_back(home) or "") if stopped else None
+            problems += [f"The servers of {home}: {problem}"] if problem else []
+        return "\n".join(problems) or None
+
     @staticmethod
     def servers_back(home):
         if not (home / ".env").is_file():
             return None
+        extra = containers(home).get("spt-ghidra")
+        if extra and "ghidra" not in settings(home).get("COMPOSE_PROFILES", ""):
+            docker("rm", "--force", extra[2])   # A first connection that failed. Compose leaves one that the settings don't ask for.
+        live.clear(home)
         problem = docker("compose", "--project-directory", home, "-f", home / "compose.yml", "up", "--detach", "--remove-orphans")
         settled(home, quiet=True)
         # A port that was taken before the repair is taken now too.
         return None if not problem or "port is already allocated" in problem or "address already in use" in problem else f"The servers: {problem}"
+
+
+def unfinished():
+    """The folder with the notes of repairs that go on, or that were killed."""
+    return first_run.SAVED.parent / "unfinished"
+
+
+class Waits(Exception):
+    """A note is there, and nothing can be done about it now."""
+
+
+def finish():
+    """Put back what a killed repair left half done. Return [(role, text)] about it."""
+    said = []
+    try:
+        put_back(said)
+    except Waits as why:
+        said.append(("warn", str(why)))
+    return said
+
+
+def put_back(said):
+    for path in unfinished().glob("*.new"):   # Written by halves, before anything was changed.
+        with contextlib.suppress(OSError):
+            if time.time() - path.stat().st_mtime > 3600:
+                path.unlink()
+    notes = sorted(unfinished().glob("*.json"), reverse=True)   # One that ran within another comes back first.
+    if notes and (first_run.docker_problem() or folder_away()):
+        raise Waits("A change to SPT was cut off in the middle. What was there before comes back at the first start of SPT with Docker and SPT's folder there.")
+    for path in notes:
+        try:
+            with path.open("r+", encoding="utf-8") as stream:
+                try:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise Waits("A change to SPT is still going on, here or in another terminal. Wait for its end before you start another one.") from None
+                except OSError:
+                    continue   # Without locks nobody knows whether it still goes on.
+                if not path.exists():
+                    continue   # It ended just now.
+                kept = Kept.noted(stream.read())
+                if kept.version != spt_version.state()["active"]:
+                    path.unlink()   # An upgrade wrote the settings and named the images since, and these are of the version before.
+                    said.append(("warn", f"\"{kept.title}\" was cut off in the middle before SPT moved to another version. \"Is everything OK?\" finds what is broken."))
+                    continue
+                left = kept.back(killed=True)
+                path.unlink()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            said.append(("warn", f"{path} says what a change to SPT had begun, and SPT can't read it: {exc or type(exc).__name__}. \"Is everything OK?\" finds what is broken."))
+            with contextlib.suppress(OSError):
+                path.rename(path.with_suffix(".damaged"))
+            continue
+        said.append(("warn" if left else "good", f"\"{kept.title}\" was cut off in the middle. " + (
+            "What was there before is back." if not left else "Not all could be put back:\n" + "\n".join(left))))
+
+
+def settle(problem):
+    """Before another command changes the setup: put back what was cut off, or a later start of SPT would do it over the new one. If that
+    can't be done now, it raises this `problem`. A command that is a part of a change has WITHIN, and leaves the note of that one alone. Gives back what was put back."""
+    said = []
+    if os.environ.get(WITHIN):
+        return said
+    try:
+        put_back(said)
+    except Waits as why:
+        raise problem(str(why)) from None
+    finally:
+        for role, text in said:
+            ui.note(role, text)
+    return said
 
 
 def repairs(line):

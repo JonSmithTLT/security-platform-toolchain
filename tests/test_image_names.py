@@ -13,6 +13,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "commands"), str(ROOT / "tests")]
 
 import replay_command  # noqa: E402
 from scripts import first_run, spt_version, testing_pack  # noqa: E402
+from tests import answers  # noqa: E402
 import test_spt_version  # noqa: E402
 from test_spt_version import BASE, NEW, OLD, made, port, world  # noqa: E402, F401
 
@@ -57,6 +58,20 @@ def test_every_image_gets_the_second_name_and_keeps_its_own(machine):
     assert HUB in done.stdout and "search" in done.stdout
     assert machine.run("--name", "none").returncode == 0
     assert machine.images == before
+
+
+@linux
+def test_a_program_gets_the_same_as_an_answer(machine):
+    def told(*words, code=0):
+        done = machine.run(*words, "--json")
+        assert done.returncode == code and done.stdout.count("\n") == 1, done
+        return answers.check(json.loads(done.stdout))
+
+    before = told()
+    assert before["data_schema"] == "spt.images/1" and before["data"]["names"] == [BASE.removesuffix("/spt-")]
+    assert sorted(before["data"]["images"]["search"]) == sorted([OLD, "latest", "mine"]) and before["data"]["other_names"] == before["data"]["different"] == []
+    assert told("--name", HUB)["data"]["names"] == [BASE.removesuffix("/spt-"), HUB]
+    assert told("--name", "A B", code=1)["error"]["code"] == "NOT_POSSIBLE"
 
 
 @linux
@@ -276,4 +291,4 @@ def test_the_workspace_shows_the_second_name_of_the_same_image(monkeypatch, tmp_
 
 def test_the_copies_agree():
     assert replay_command.NAME.pattern == spt_version.SECOND_NAME.pattern and replay_command.REGISTRY == spt_version.REGISTRY
-    assert set(spt_version.NAMES) == set(testing_pack.IMAGES) | {"node"}
+    assert set(spt_version.NAMES) == set(testing_pack.IMAGES) | {"node"} | {old for names in testing_pack.OLD_NAMES.values() for old in names}

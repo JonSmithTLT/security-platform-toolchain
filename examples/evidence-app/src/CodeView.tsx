@@ -2,10 +2,12 @@ import { openSearchPanel } from "@codemirror/search";
 import { Text } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
 import { useEffect, useRef } from "react";
-import { readCode } from "./code";
+import { color, readCode } from "./code";
 
-/** Shows C code with one line marked and in the middle. */
-export default function CodeView({ text, line }: { text: string; line: number }) {
+type Shown = { name: string; text: string; line: number };
+
+/** Shows code in the colors of its language, which the name of the file says, with one line marked and in the middle. */
+export default function CodeView({ name, text, line }: Shown) {
   const parent = useRef<HTMLDivElement>(null);
   const shown = useRef<EditorView>(null);
   useEffect(() => {
@@ -20,9 +22,10 @@ export default function CodeView({ text, line }: { text: string; line: number })
       ],
       scrollTo: EditorView.scrollIntoView(from, { y: "center" }),
     });
+    color(view, name);
     shown.current = view;
     return () => view.destroy();
-  }, [text, line]);
+  }, [name, text, line]);
   return (
     <>
       <div className="bar">

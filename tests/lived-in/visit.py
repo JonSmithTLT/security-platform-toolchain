@@ -13,21 +13,22 @@ import sys
 import time
 from pathlib import Path
 
-from workplace import CODE, HOME, REGISTRY, WORK, Machine
+from workplace import CODE, HOME, REGISTRY, USER, WORK, Machine
 
 
 WRAPPERS = "/opt/harbour/bin"
-CHECKS, AROUND = [], {}
+CHECKS, AROUND, ONLY_VM = [], {}, set()
 
 
 class Failed(Exception):
     """What SPT did wrong, in words for the table. Any other error is one of the test."""
 
 
-def check(name, title, since):
-    """`since` is the first version that has to pass. None: it is not promised for a version yet."""
+def check(name, title, since, vm=False):
+    """`since` is the first version that has to pass. None: it is not promised for a version yet. `vm`: only the virtual machine can show it."""
     def keep(function):
         CHECKS.append((name, title, since, function))
+        ONLY_VM.update([name] * vm)
         return function
     return keep
 
@@ -388,6 +389,101 @@ def packages(machine):
     return "The list is there, and says what it could not read"
 
 
+# The same jobs with `spt run`, which finds the image, the folders and the command by itself
+
+def job(machine, words, code=0, folder=CODE, line=""):
+    """The answer of a job through a pipe. It comes last, after what is printed while the job works."""
+    ended, said = machine.person(f"cd {folder} && {machine.spt()} run {words} --json{f' -- {line}' if line else ''}")
+    try:
+        answer = json.loads(said.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        raise Failed(f"spt run {words} gives no answer: {end(said)}") from None
+    if ended != code:
+        raise Failed(f"spt run {words} ends with {ended}: {(answer['error'] or {}).get('message') or answer['data']['result']['text']}")
+    return answer
+
+
+def built(machine, answer):
+    """All programs of the project, in the image of the company."""
+    wanted = {name.partition(".")[0] for name in machine.must(f"ls {CODE}/apps").split()}
+    if missing := wanted - {Path(one["path"]).name for one in answer["data"]["record"]["made"]}:
+        raise Failed(f"The build does not name {', '.join(sorted(missing))}: {answer['data']['result']['text']}")
+    if (images := [one["name"] for one in answer["data"]["record"]["images"]]) != ["tidewatch-build:1"]:
+        raise Failed(f"It took {', '.join(images)} and not the image of the project")
+
+
+def scanned(machine, text, answer=None):
+    """The planted token is named, and a result is not called whole while folders of root could not be read."""
+    place = f"{machine.facts['secret']['file']}:{machine.facts['secret']['line']}"
+    if place not in text:
+        raise Failed(f"It does not name {place}: {text[-600:]}")
+    unnamed = ["Not all could be read"] * ("Not all could be read" not in text)
+    if answer:
+        places = [place for gap in answer["gaps"] for place in gap.get("at", ())]
+        unnamed += [name for name in ("build-old", "tests/output", "captures/season-2018.zip") if name not in places]
+    if unnamed:
+        raise Failed(f"The result looks whole. It lacks {', '.join(unnamed)}")
+
+
+@check("runs", "`spt run` builds, fuzzes and scans the company's project with the known answers, through a pipe and for a person, and every file is the person's", "2.2")
+def runs(machine):
+    machine.must(f"rm -rf {CODE}/build-spt/gcc-*")   # A build that finds all done makes nothing.
+    built(machine, job(machine, "build"))
+    place = f"frame.c:{machine.facts['crash']['line']}"
+    found = job(machine, "fuzz tidereplay --new --time 60s --inputs seeds/real", line="'cmake -S . -B build-fuzz -DCMAKE_C_FLAGS=-DTIDEWATCH_ANY_CHECKSUM && cmake --build build-fuzz -j4'")
+    if place not in found["data"]["result"]["text"]:
+        raise Failed(f"The campaign does not name {place}: {found['data']['result']['text']}")
+    answer = job(machine, "scan", code=10)
+    scanned(machine, answer["data"]["result"]["text"], answer)
+    # In a terminal it asks whether the folders of root should be the person's. The other checks need them as they are.
+    code, said = machine.person(f"cd {CODE} && echo n | script -qec '{machine.spt()} run scan' /dev/null")
+    if code != 10 or "Give them to you" not in said:
+        raise Failed(f"In a terminal it ends with {code}: {end(said)}")
+    scanned(machine, " ".join(said.split()))
+    folders = [Path(one["data"]["record"]["results"]).parent for one in (found, answer)]
+    others = machine.root(f"find {folders[0].parent} {CODE}/build-spt ! -user {USER} | head -3")[1].split()
+    if others:
+        raise Failed(f"These files are not the person's: {', '.join(others)}")
+    return f"Every program, {place} and the token are in the answers"
+
+
+@check("runs-locked", "For a checkout in the locked home folder, `spt run` says why Docker can't open it, and its advice works", "2.2")
+def runs_locked(machine):
+    place, line = f"{HOME}/code/pebble", "gcc -c -o /tmp/pebble.o pebble.c"
+    if machine.args.home == "disk":
+        return job(machine, "build", folder=place, line=line) and "Docker can open it"
+    said = job(machine, "build", code=2, folder=place, line=line)["error"]
+    if said["code"] != "PROJECT_CLOSED":
+        raise Failed(f"It names another cause: {said['message']}")
+    if opens := re.search(r"^    (chmod o\+x .*)$", said["message"], re.M):
+        machine.must(opens[1])
+        try:
+            job(machine, "build", folder=place, line=line)
+        finally:
+            machine.must(opens[1].replace("o+x", "o-x"))
+        return "It says so, and the line that it names helps"
+    if "to a disk of this machine" not in said["message"]:
+        raise Failed(f"It does not say what to do: {said['message']}")
+    machine.must(f"rm -rf {WORK}/pebble && cp -r {place} {WORK}/pebble")
+    job(machine, "build", folder=f"{WORK}/pebble", line=line)
+    return "It says so, and a copy on the disk works, as it says"
+
+
+@check("runs-agent", "After one yes, Claude Code starts a job in the company's project without a question, and gets the known answer", "2.2")
+def runs_agent(machine):
+    code, said = machine.person(f"echo y | script -qec '{machine.spt()} allow-agents --folder {WORK}/code' /dev/null")
+    if code:
+        raise Failed(f"spt allow-agents ends with {code}: {end(said)}")
+    # After the checks with the company's wrapper, the setup knows that one as Claude Code.
+    client = f"{WRAPPERS}/harbour-claude" if "/.harbour/claude/" in said else "claude"
+    try:
+        # Claude Code shows its model both outputs as one text, and cuts the middle of a long one.
+        scanned(machine, machine.ask(client, [{"tool": "Bash", "input": {"command": "spt run scan --json", "description": "Scan the project"}}])[1][0])
+    finally:
+        machine.must(f"echo y | script -qec '{machine.spt()} allow-agents --off' /dev/null")
+    return "It gets the same answer as the person"
+
+
 GHIDRA = (f"docker run --name export --rm --network none --user $(id -u):$(id -g) -v {CODE}/build-ours:/sample:ro -v {WORK}/export:/artifacts "
           f"{REGISTRY}/spt-ghidra-reader:latest export-verbose /sample/tided --output /artifacts/tided --heartbeat-seconds 1")
 
@@ -522,6 +618,23 @@ def second_person(machine):
     raise Failed(f"The setup stops: {wrong(said)}")
 
 
+@check("runs-labels", "`spt run` works where Docker labels its containers for SELinux", "2.2", vm=True)
+def runs_labels(machine):
+    settings = "/etc/docker/daemon.json"
+    machine.root(f"[ ! -e {settings} ] || cp {settings} {settings}.before")
+    try:
+        code, said = machine.root(f"echo '{{\"selinux-enabled\": true}}' > {settings} && systemctl restart docker && docker info --format '{{{{.SecurityOptions}}}}'")
+        plain = machine.person(f"docker run --rm --network none --entrypoint ls -v {CODE}:/project:ro {REGISTRY}/spt-native-rocky8:latest /project")[0]
+        if code or "selinux" not in said or plain == 0:
+            raise RuntimeError(f"The labels change nothing here: {end(said)}, and a container without SPT ends with {plain}")
+        built(machine, job(machine, "build", line="'rm -rf build-labels && cmake -S . -B build-labels && cmake --build build-labels -j4'"))
+        answer = job(machine, "scan", code=10)
+        scanned(machine, answer["data"]["result"]["text"], answer)
+    finally:
+        machine.root(f"if [ -e {settings}.before ]; then mv {settings}.before {settings}; else rm -f {settings}; fi; systemctl restart docker")
+    return "A build and a scan give the known answers"
+
+
 def later(version, since):
     """Whether a check has to pass in this version. A candidate counts as its version."""
     def number(text):
@@ -570,7 +683,7 @@ def main():
 
     try:
         for name, title, since, function in CHECKS:
-            if args.only and name not in args.only:
+            if args.only and name not in args.only or name in ONLY_VM and not args.vm:
                 continue
             begin = time.monotonic()
             first = len(machine.log)

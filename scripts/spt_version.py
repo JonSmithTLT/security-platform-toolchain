@@ -21,9 +21,11 @@ import shlex
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -45,8 +47,8 @@ VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?|testing-\d{8}-[0-9a-f]
 # An image with another name in a later version. The first is of 1.0.
 RENAMED = {"rockylinux": "compilers"}
 # Only an image with one of these names is SPT's when it comes from another registry.
-NAMES = ("native-rocky8", "qa-native", "qa-protocol", "ghidra-reader", "search", "scanners", "frontend-node-toolchain", "frontend-browser",
-         "tools-base", "compilers", "node")
+NAMES = ("native-rocky8", "qa-native", "qa-protocol", "ghidra-reader", "search", "scanners", "frontend", "frontend-node-toolchain",
+         "frontend-browser", "tools-base", "compilers", "node")
 # Images that only a rebuild needs. A pack can come without them.
 BASES = ("tools-base", "compilers")
 # What a version before the given one cannot use, once a later one made it.
@@ -120,15 +122,32 @@ def attempt(*command, **options):
         return None
 
 
+def opened(path, links=True):
+    """A file to read, which has to be one. A pipe that somebody put there would never answer."""
+    stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | (0 if links else os.O_NOFOLLOW)), "rb")
+    if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        return stream
+    stream.close()
+    raise OSError(errno.EINVAL, "this is no file", str(path))
+
+
 def write(path, text):
     """Replace a file so that a stop or a power cut leaves the old one or the new one."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    new = path.with_name(path.name + ".new")
-    with new.open("w", encoding="utf-8") as stream:
-        stream.write(text)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(new, path)
+    # A name that nobody can know: somebody else's project could have a link of a known one, which leads to another file.
+    number, new = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
+    try:
+        with open(number, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+            umask = os.umask(0)
+            os.umask(umask)
+            os.fchmod(stream.fileno(), 0o666 & ~umask)
+        os.replace(new, path)
+    except BaseException:
+        os.unlink(new)
+        raise
     folder = os.open(path.parent, os.O_RDONLY)
     os.fsync(folder)
     os.close(folder)
@@ -271,12 +290,14 @@ def follow_quietly():
 
 def in_use(found):
     """The version whose images have the tag `latest`, and the names whose `latest` is an image of your own."""
-    versions, own = {}, []
-    for name, tags in found.items():
+    versions, own, seen = {}, [], set()
+    for name, tags in sorted(found.items()):
         if "latest" in tags:
             same = [tag for tag, number in tags.items() if number == tags["latest"] and VERSION.fullmatch(tag)]
             for tag in same:
-                versions.setdefault(tag, []).append(name)
+                if (tag, tags["latest"]) not in seen:   # An image with an earlier name too counts once.
+                    versions.setdefault(tag, []).append(name)
+                seen.add((tag, tags["latest"]))
             if not same:
                 own.append(name)
     return versions, own
@@ -957,6 +978,12 @@ def pack_images(pack):
     return {row[0]: (row[2], [*(row[3].split() if len(row) > 3 else []), row[0]]) for row in rows}
 
 
+def older_names(pack):
+    """{earlier name of an image: its name} from a pack. Who uses an earlier name gets that image by it."""
+    rows = [line.split("\t") for line in (pack / "images.tsv").read_text(encoding="utf-8").splitlines()]
+    return {old: row[0] for row in rows if len(row) > 4 for old in row[4].split()}
+
+
 def archive(pack, name):
     return sorted((pack / "images").glob(f"{name}.tar.gz*"))
 
@@ -1038,10 +1065,10 @@ def look(pack, now):
                                                         f"right, in the folder of this pack: bash spt-pack.sh load {' '.join(moved)}" if moved else ""))
     if order(target) and order(active) and order(target) < order(active):
         raise Problem(f"{active} is in use, and {target} is older. To go back to an earlier version: {called()} back")
-    names, left = [], []
+    names, left, renamed = [], [], RENAMED | older_names(pack)
     # Also what was added in the new version, before a way back.
     for name in dict.fromkeys([*(name for name in found if "latest" in found[name]), *now["versions"].get(target, {}).get("latest", [])]):
-        name = RENAMED.get(name, name) if name not in packed else name
+        name = renamed.get(name, name) if name not in packed else name
         if name not in packed:
             left.append(name)
         elif all(archive(pack, part) for part in packed[name][1]):
@@ -1176,10 +1203,13 @@ def upgrade_here(pack, yes, home, taken):
         # The new exports and results go where Docker can use the disk.
         write(FOLDER, f"{home / 'spt-data'}\n")
         taken.append(FOLDER)
+    earlier = [old for old, name in older_names(pack).items() if name in plan["names"]]
+    for old in earlier:
+        run("docker", "image", "tag", f"{REGISTRY}/spt-{older_names(pack)[old]}:{target}", f"{REGISTRY}/spt-{old}:{target}")
     found = images()
     keep_own(active, found)
     now["versions"][active] = as_it_is(active, found, now)
-    now["versions"][target] = {"latest": {name: found[name][target] for name in plan["names"]},
+    now["versions"][target] = {"latest": {name: found[name][target] for name in [*plan["names"], *earlier]},
                                "items": [item for item in ITEMS if (folder / item).exists()],
                                "setup": json.dumps({"pack": str(pack)}) + "\n"}
     now["active"] = active
@@ -1277,17 +1307,17 @@ def added_files(folder):
 
 def show(now, found):
     versions, own = in_use(found)
-    counted = {}
+    counted = {}   # An image with an earlier name too counts once.
     for tags in found.values():
-        for tag in tags:
+        for tag, number in tags.items():
             if VERSION.fullmatch(tag):
-                counted[tag] = counted.get(tag, 0) + 1
+                counted.setdefault(tag, set()).add(number)
     if not counted:
         say("There is no SPT from a pack on this machine.")
     for version in sorted(counted, key=lambda version: order(version) or (0, 0, 0, 0)):
         # In the middle of a move, neither is.
         used = "here" if pending() else "in use" if version == now["active"] or version in versions and not now["active"] else "kept"
-        say(f"  {version:<24} {used:<8} {counted[version]} images")
+        say(f"  {version:<24} {used:<8} {len(counted[version])} images")
     for name in own:
         say(f"  {name}: the image in use is one that you put there")
 
@@ -1303,7 +1333,7 @@ def remove(version, pack):
     if not VERSION.fullmatch(version):
         raise Problem(f"{version} is not the version of a pack.")
     # The names that the version in use has: an old image with one of them is still needed until a newer one is here.
-    known = pack_images(pack) if pack else now["versions"].get(now["active"], {}).get("latest")
+    known = {*pack_images(pack), *older_names(pack)} if pack else now["versions"].get(now["active"], {}).get("latest")
     if pack and f":{version}\t" in (pack / "images.tsv").read_text(encoding="utf-8"):
         raise Problem(f"{version} is the version of this pack. Give the older one.")
     if version == now["active"]:
@@ -1376,19 +1406,25 @@ def remove(version, pack):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="spt-version", description="Show the versions of SPT on this machine, or change the one in use.",
-                                     allow_abbrev=False)
+    # This file travels alone as spt-version, without command_help.py.
+    parser = argparse.ArgumentParser(
+        prog="spt-version", allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Shows the versions of SPT on this machine, or changes the one in use.\n\nMost often\n"
+                    "  spt-version                 which versions are here, and which one is in use\n"
+                    "  spt-version back            go back to the version before this one\n"
+                    "  spt-version remove 1.0.0    remove one that is not in use",
+        epilog="Guide: docs/tasks/testing-pack.md in SPT's folder\nNext:  To move to a newer version, run bash spt-pack.sh upgrade in the folder of its pack.")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     up = commands.add_parser("upgrade", help="move to the version of a pack; its spt-pack.sh upgrade calls this")
     up.add_argument("--pack", type=Path, required=True, help="folder of the new pack")
-    up.add_argument("--yes", action="store_true", help="start without a question")
+    up.add_argument("--yes", action="store_true", help="start without a question (default: it asks)")
     commands.add_parser("back", help="go back to the version before this one")
     # For spt-pack.sh, after it loaded images. No help text, so that it is not listed.
     commands.add_parser("follow")
     commands.add_parser("finish", help="finish a move that was cut off")
     down = commands.add_parser("remove", help="remove a version that is not in use")
     down.add_argument("--pack", type=Path, help=argparse.SUPPRESS)
-    down.add_argument("version", nargs="?", help="such as 1.0.0")
+    down.add_argument("version", nargs="?", help="such as 1.0.0 (default: none; it shows what is here)")
     args = parser.parse_args(argv)
     try:
         if args.command == "follow":

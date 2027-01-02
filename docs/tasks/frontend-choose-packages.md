@@ -1,7 +1,7 @@
 # Which package of the frontend image to use for what
 
 **Bottom line:** find your job in the first table and take the package it names. All of them install without internet
-from the [frontend image](../images/frontend-node-toolchain.md), in the versions below.
+from the [frontend image](../images/frontend.md), in the versions below.
 
 The names and versions are those of [`package.json`](../../requirements/frontend/package.json) and its lockfile, and
 [a check](../contributing/documentation.md#when-a-package-changes) compares them. An app that still has the
@@ -27,6 +27,7 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 | Text in Markdown, such as a report | `react-markdown` with `remark-gfm` |
 | JSON to look through | `react-json-view-lite` |
 | Source code to read and search, with a line marked | [CodeMirror](#code-and-notes) |
+| Its colors, in the language that the file's name says | `@codemirror/language-data` |
 | Two versions of a file side by side | `@codemirror/merge` |
 | A few lines of code in color | `prismjs` |
 | Text that a person edits and that stays Markdown | [Tiptap](#code-and-notes) |
@@ -36,6 +37,7 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 | Several pages, each with its own address | `react-router-dom` |
 | One broken part that must not take down the page | `react-error-boundary` |
 | "2 hours ago" | `date-fns` |
+| A day to pick from a calendar | `react-day-picker` |
 | Icons | `lucide-react` |
 | Colors, sizes and spacing | `tailwindcss` |
 | To save what the page made as a file | `file-saver` |
@@ -59,7 +61,7 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 | `@radix-ui/react-select` or `@radix-ui/react-dropdown-menu` | The user chooses a value, such as a severity | The user starts an action, such as "Copy" or "Delete" |
 | `clsx` or `tailwind-merge` | A class depends on a condition | A component takes classes from outside, and those must win over its own |
 | `clsx` or `class-variance-authority` | There are one or two conditions | A component has named looks, such as a small, a large and a red button |
-| `msw` or `page.route` of `@playwright/test` | Unit tests, or the live page while you work, need the API | Only browser tests need it, as in [the sample](../../examples/react-app/app.browser.cjs) |
+| `msw` or `page.route` of `@playwright/test` | Unit tests, or the live page while you work, need the API | Only browser tests need it, as in [the sample](../../examples/react-app/e2e/app.spec.ts) |
 | `prismjs` or `react-json-view-lite` | It is code, or a short piece of JSON | It is JSON with parts to open and close |
 | `elkjs` or `dagre` | Lines must not run through other boxes, boxes have groups, or a line ends at a field | The graph is small and simple. It loads a sixth of the code, and needs no worker |
 | CodeMirror or `prismjs` | The code is long, or the reader searches in it, or a line has to be marked | It is a short piece in a text |
@@ -78,6 +80,7 @@ The names and versions are those of [`package.json`](../../requirements/frontend
 | `react-error-boundary` | 6.1.7 | Keeping the rest of the page when one part crashes, such as a chart with odd data | It catches errors while React draws, not those in a click handler |
 | `zustand` | 5.1.0 | Values that many parts share, such as the filters of a dashboard | Not for data of the server: `@tanstack/react-query` keeps that fresh |
 | `nanoid` | 5.1.16 | Short random IDs, such as for a new row before it is saved | The browser's own `crypto.randomUUID()` works only on HTTPS and localhost |
+| `react-day-picker` | 10.0.3 | A calendar to pick a day from, also with the keyboard alone | [Example](../../examples/react-app/src/DateField.tsx), in a `@radix-ui/react-popover`. Keep a day as `2027-01-31`. `toISOString()` can turn it into the day before |
 | `date-fns` | 4.4.0 | "2 hours ago", or the days between two dates | To show one date, the browser's `Intl.DateTimeFormat` is enough |
 
 ## Data, forms and files
@@ -141,7 +144,8 @@ Leave pictures out:
 | `@codemirror/view` | 6.44.5 | Showing code or text, also 10,000 lines | [Example](../../examples/evidence-app/src/CodeView.tsx). Under a strict policy it needs [a nonce](frontend-evidence-pages.md#a-strict-policy) |
 | `@codemirror/state` | 6.7.6 | The text and the settings of such a view | |
 | `@codemirror/language` | 6.13.1 | Colors and folding | |
-| `@codemirror/lang-cpp` | 6.0.3 | C and C++ | The image has no other language for CodeMirror |
+| `@codemirror/lang-cpp` | 6.0.3 | C and C++ | Only if the page shows nothing else. For other languages, take `@codemirror/language-data` |
+| `@codemirror/language-data` | 6.5.2 | The colors of more than 100 languages, by the name of the file | [Example](../../examples/evidence-app/src/code.ts). The browser loads only the language that it shows. The build makes a small file for each language, so `dist/` has more than 100 |
 | `@lezer/highlight` | 1.2.5 | The names of what gets a color, such as a comment | |
 | `@codemirror/search` | 6.7.3 | Ctrl-F, also for lines that are not drawn | |
 | `@codemirror/merge` | 6.13.0 | Two versions side by side | [Example](../../examples/evidence-app/src/CompareView.tsx). Take its [`line-diff.ts`](../../examples/evidence-app/src/line-diff.ts) too: without it, a long file is marked almost whole |
@@ -215,7 +219,7 @@ Tailwind. The [sample app](../../examples/react-app/src/App.tsx) has a dialog.
 | `@testing-library/user-event` | 14.6.15 | Typing and clicking in such a test | |
 | `@testing-library/jest-dom` | 8.0.0 | Checks such as `toBeVisible()` | |
 | `msw` | 3.0.12 | Playing the API in tests, or while the real one is missing | In a browser it needs HTTPS or localhost, and the file that `npx msw init public --no-save` makes |
-| `@playwright/test` | 1.66.1 | Tests in Chromium and Firefox | [Example](../../examples/react-app/app.browser.cjs). The browsers are in [their own image](../images/frontend-browser.md) |
+| `@playwright/test` | 1.66.1 | Tests in Chromium and Firefox | [Example](../../examples/react-app/e2e/app.spec.ts). The browsers are [in the image](frontend-images.md) |
 | `playwright` | 1.66.1 | Driving a browser from a script, such as for screenshots | For tests, take `@playwright/test` |
 | `eslint` | 9.39.5 | Finding mistakes, with `npm run lint` | [Example](../../examples/react-app/eslint.config.mjs), with all the parts below |
 | `@eslint/js` | 9.39.5 | ESLint's own rules | |
@@ -230,6 +234,6 @@ Tailwind. The [sample app](../../examples/react-app/src/App.tsx) has a dialog.
 
 ## What it does not have
 
-The image has no languages for CodeMirror but C and C++, no date picker, no map, no translations and no ready-made look for the
+The image has no map, no translations and no ready-made look for the
 controls. npm says `ENOTCACHED` for a package that is not there.
 [Add it on a machine with internet](frontend-packages.md#updating-the-cache).

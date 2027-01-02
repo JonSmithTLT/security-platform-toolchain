@@ -8,7 +8,6 @@ ledger rows of the selected groups. The folder appears only if every group is co
 This script writes nowhere else.
 """
 
-import argparse
 import hashlib
 import json
 import os
@@ -129,9 +128,16 @@ def fetch(destination, selected=(), locks=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "commands"))
+    import command_help
+
+    me = command_help.typed()
+    parser = command_help.Parser(
+        prog=me, description="Downloads the Python packages that an image needs, each checked against the checksum in this repository.",
+        guide="docs/tasks/offline-search-image.md", then="Carry the folder to the machine without internet.",
+        calls=[(f"{me} --group core-python wheels", "The packages of spt-search, into the new folder wheels"), (f"{me} wheels", "Those of every image")])
     parser.add_argument("destination", type=Path, help="new folder for the wheels; its parent must exist")
-    parser.add_argument("--group", action="append", default=[], help="download only this group; repeat it for more")
+    parser.add_argument("--group", action="append", default=[], help="only this group. Can be given again (default: all)")
     args = parser.parse_args(argv)
     try:
         groups, wheels = fetch(args.destination, args.group)

@@ -52,6 +52,8 @@ void count_reset(int wanted, int locked)
     resets++;
 }
 """
+# An ordinary line of C++ that once kept its whole project out of the index, and then each search failed.
+GRID = "struct cell_grid { int find(int a, int b) { int v = cells[{a, b}]; return v; } };\n"
 # Two programs that share a file. The viewer is nearer to it, and the station has more files.
 PROGRAMS = {
     "programs/shared.c": "int send_level(int level)\n{\n    return level;\n}\n",
@@ -92,6 +94,7 @@ def samples(projects, exports, documents):
     (gauge / "src/gauge.c").write_text(GAUGE)
     (gauge / "tools").mkdir()
     (gauge / "tools/reset.c").write_text(RESET)
+    (gauge / "src/grid.hpp").write_text(GRID)
     (gauge / "programs").mkdir()
     for name, code in PROGRAMS.items():
         (gauge / name).write_text(code)
@@ -468,6 +471,7 @@ async def search(client, http, url, token):
     after = await ask("search", **ask.answer["next"])
     assert after["hits"][0]["evidence"] != page["hits"][0]["evidence"], after
 
+    assert await first("cell_grid") == ("source_type", "cell_grid")
     row, = await hits("frostbitten")
     assert row["name"] == "States" and [(line["line"], line["text"].strip()) for line in row["excerpts"]] == [(6, "| 0x5a | cold | frostbitten")], row
 

@@ -1872,20 +1872,29 @@ class Arguments(argparse.ArgumentParser):
     """An argument error is a code too: argparse would echo the argument back."""
 
     def error(self, message):
+        print(f"This works: {CALL}\nAll options: python3 {os.path.basename(sys.argv[0])} --help", file=sys.stderr)
         raise CensusError("bad_arguments")
 
 
+# This file travels alone, without command_help.py.
+CALL = f"python3 {os.path.basename(sys.argv[0])} --root . --output census.json"
+
+
 def parse_args(argv):
-    parser = Arguments(description="Count field-write forms in one C component. Prints counts only.")
+    parser = Arguments(
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Counts how C code writes to the fields of its structs. Prints counts only, and no name from your code.\n\n"
+                    f"Most often\n  In the root of a project with a compile_commands.json, where its compiler is:\n    {CALL}",
+        epilog="Guide: docs/tasks/source-census.md in SPT's folder\nNext:  Read census.json before you hand it on. It has numbers and fixed words only.")
     parser.add_argument("--root", default=".", help="repository root (default: current directory)")
     parser.add_argument("--compile-commands", help="compile database (default: ROOT/compile_commands.json)")
     parser.add_argument("--component", action="append",
                         help="directory under ROOT to count; repeat for several (default: every unit)")
-    parser.add_argument("--config", help="JSON file with component, exclude, submodules, compiler, jobs, timeout")
-    parser.add_argument("--compiler", help="compiler command to use instead of each entry's own")
+    parser.add_argument("--config", help="JSON file with component, exclude, submodules, compiler, jobs, timeout (default: none)")
+    parser.add_argument("--compiler", help="compiler command to use (default: each entry's own)")
     parser.add_argument("--jobs", type=int, help="preprocessor processes in parallel (default: up to 4)")
     parser.add_argument("--timeout", type=float, help="seconds per unit (default: 120)")
-    parser.add_argument("--output", help="write the counts here instead of standard output")
+    parser.add_argument("--output", help="write the counts here (default: standard output)")
     parser.add_argument("--quiet", action="store_true", help="no progress lines on standard error")
     return parser.parse_args(argv)
 

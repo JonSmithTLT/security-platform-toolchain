@@ -259,20 +259,20 @@ The [frontend workflow](../.github/workflows/frontend-qualification.yml)
 runs on manual dispatch, [nightly](#nightly-qualification) and on relevant
 pull requests. Check **Offline frontend build and Chromium** alongside the
 required SPT CI gate. The workflow builds the
-[build image](images/frontend-node-toolchain.md) and the
-[browser image](images/frontend-browser.md), runs the first run of both pages
-and saves the images. A receiver with an empty Docker daemon loads the build
-image first, checks its configuration, tries it as another user and builds the
-[example](tasks/frontend-build.md) offline. The build image must not pass as a
-browser. Then the browser image arrives, and Chromium checks the site that was
+[frontend image](images/frontend.md) twice, without browsers and as SPT releases it, runs the first run of its page,
+builds an image of a user's own from each of its old names, and saves both builds. A receiver with an empty Docker daemon
+loads the build without browsers first, checks its configuration, tries it as another user and builds the
+[example](tasks/frontend-delivery.md) offline. This build must not pass as a
+browser. Then the one with browsers arrives, and Chromium checks the site that was
 built before. The build receipt must be the same, and both Chromium and Firefox
 must start. It publishes no images or archives.
 
-The sender also takes a [TypeScript and Tailwind app](../examples/react-app/) through both
-images: types, lint, unit tests, build, and browser tests in Chromium and Firefox. One of its
-tests loads every package that an app can import, so a package without types fails here. The browser tests also sort and
+The sender also takes a [TypeScript and Tailwind app](../examples/react-app/) through the
+image: lint, types, unit tests, build, and browser tests in Chromium and Firefox. Another
+test loads every package that an app can import, so a package without types fails here. The browser tests also sort and
 filter a table, compare the bars of a chart, and drag a node of a graph. A small app with the lockfile of SPT 1.0 must
-still build. The first app is then built without the Tailwind plugin, and the browser tests must notice.
+still build. An app with settings from elsewhere stops where [the guide](tasks/frontend-develop.md#bring-an-app-from-elsewhere) says, and passes
+after its repairs. The first app is then built without the Tailwind plugin, and the browser tests must notice.
 
 Last come the [evidence pages](../examples/evidence-app/). Their browser tests know each answer before. They read from what
 the browser drew that no line of a graph goes through a foreign box or behind a group, that a comparison of 10,000 lines
@@ -283,7 +283,7 @@ what arrives there: nothing may.
 To repeat, select **Actions → Frontend qualification → Run workflow**.
 The CI helper needs `RUNNER_TEMP` shared between its `send` and `receive`
 steps and a fresh `spt-frontend-receiver` Docker context. For your own
-Linux Docker or rootless Podman host, follow the [frontend guide](tasks/frontend-build.md).
+Linux Docker or rootless Podman host, follow the [frontend guide](tasks/frontend-delivery.md).
 Check the actual application and target user separately.
 
 ## Lived-in workplace
@@ -388,10 +388,10 @@ This is the build itself. [Plan and check a release](#plan-and-check-a-release) 
 
 1. Write its entry in [the changelog](../CHANGELOG.md) and its notes in `docs/releases/vVERSION.md`, as
    [the standard](contributing/documentation.md#when-a-version-is-released) says, and merge them. In
-   [the latest ones](releases/v2.1.2-rc.1.md), the first block of commands checks and unpacks the
+   [the latest ones](releases/v2.2.0-rc.1.md), the first block of commands checks and unpacks the
    files, because the check below runs it.
 2. Run all [qualification workflows](#nightly-qualification) on `main`. They must be green.
-3. Run the Testing pack workflow on `main` with `version`, such as `2.1.2-rc.1`. It
+3. Run the Testing pack workflow on `main` with `version`, such as `2.2.0-rc.1`. It
    packs without the vulnerability data and makes each archive of the pack a file of its own, below
    GitHub's limit of 2 GiB, with `scripts/release_files.py`, and adds `spt-init.sh`, which people can
    run next to the files in place of the commands of the notes. Then it unpacks and installs those files, as
@@ -602,7 +602,7 @@ old number in every line of those pages.
 - Review action upgrades against the upstream release and pin the complete commit ID. Keep persisted checkout credentials disabled. Run untrusted changes on hosted runners with the `pull_request` event.
 - The [retired image check](../tests/test_retired_images.py) fails when a tracked file names a removed image as something to build or run. When you retire an image, add its name to that test.
 - For an analyzer update, check the release digest and archive member in [check.sh](../.github/ci/check.sh). Verify the tool version, controls and failure exit status on Linux. A new version of Ruff, ty, Pyrefly or ShellCheck can find more in code that did not change. Judge each such finding like a new one. Pin Python wheels for the same target in [requirements.txt](../.github/ci/requirements.txt).
-- The [Gitleaks policy](../.github/ci/gitleaks.toml) extends the default rules. Its narrow exception identifies one synthetic control by rule, path and exact contents. Recheck the negative control if the sample or scanner changes. File-wide exceptions would mask unrelated matches.
+- The [Gitleaks policy](../.github/ci/gitleaks.toml) extends the default rules. Each of its exceptions names a rule and the exact contents, and nearly every one the file too. One of them is a synthetic control: recheck the negative control if the sample or scanner changes. File-wide exceptions would mask unrelated matches.
 - The normalizer runner checks expected fields and SARIF counts for each fixture. The contract check requires all four original fixtures and one pass per fixture directory. The report check exercises all three statuses and rejects an empty job ID.
 - The nightly contract requires one daily `cron` under `schedule:` in each qualification workflow, with its own start time, at least 10 minutes from the others, with a minute other than 0, and a matching row in the [nightly table](#nightly-qualification). Change both together.
 - When adding variants or changing the image declaration format, update the inventory contract and check both missing and extra names. The current check reads the single `IMAGES :=` line without evaluating the Makefile.

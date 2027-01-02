@@ -61,10 +61,15 @@ def time_text(value: float) -> str:
     return "".join(parts) or "0s"
 
 
+def seconds_text(value: float) -> str:
+    """A time in a sentence: 1 second, 0.5 seconds, 15 seconds."""
+    return f"{value:g} second{'' if value == 1 else 's'}"
+
+
 def cores(text: str) -> str:
     """How many CPU cores: all, half or a number."""
     if text not in ("all", "half") and not (text.isascii() and text.isdigit() and 1 <= int(text) <= MAX_CORES):
-        raise argparse.ArgumentTypeError(f"expected all, half or a number from 1 to {MAX_CORES}")
+        raise argparse.ArgumentTypeError(f"{text!r} is not all, half or a number from 1 to {MAX_CORES}")
     return text
 
 

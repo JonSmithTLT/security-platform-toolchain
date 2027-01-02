@@ -900,7 +900,8 @@ def test_the_words_of_the_fuzzer_come_while_it_works_and_its_result_at_the_end(b
     bench.save(output="the report\n", said="  0:05 of 1:00  7 test cases\n", no_follow=no_follow)
     assert bench.run(GO_ON) == 0
     said = capfd.readouterr()
-    assert said.err.startswith("Starting the target once, to see that it answers.\n")
+    # First why there is no dashboard, as every job says it.
+    assert said.err.startswith("No dashboard: ") and said.err.partition("\n")[2].startswith("Starting the target once, to see that it answers.\n")
     # If they could not be followed, all of them come at the end. A program gets its line alone in any case.
     assert said.err.count("7 test cases") == 1 and said.err.count("the report") == no_follow
     assert jobs.told(said.out) == jobs.told(bench.out / "job-report.json")

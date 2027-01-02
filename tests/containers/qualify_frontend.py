@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a locked React example offline, then optionally check it in an independent browser image."""
+"""Build a locked React example offline, then optionally check it in an image of its own."""
 
 import argparse
 import hashlib

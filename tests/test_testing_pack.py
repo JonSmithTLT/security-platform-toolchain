@@ -22,7 +22,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scripts import testing_pack  # noqa: E402
+from scripts import spt_version, testing_pack  # noqa: E402
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the pack is made and read on Linux")
 
@@ -381,6 +381,63 @@ def test_a_severity_that_is_not_known_comes_last():
     assert [row[0] for row in testing_pack.findings(found)] == ["High", "Unknown", "", "New"]
 
 
+def test_no_image_of_a_pack_builds_another_one_again():
+    """Two builds of one image at the same time would give it layers that its own user does not have."""
+    asked = {name: how.removeprefix("make ") for name, (how, _) in testing_pack.IMAGES.items() if how != "reader" and name not in testing_pack.BASES}
+    for name, target in asked.items():
+        line = subprocess.run(["make", "-n", *(word for base in testing_pack.BASES for word in ("-o", base)), target, "SEARCH_WHEELS=."], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        assert re.findall(r" -t \S+/spt-([\w-]+):", line) == [name, *testing_pack.OLD_NAMES.get(name, ())]
+
+
+def test_an_earlier_name_of_an_image_leads_to_it(tmp_path, monkeypatch):
+    """Somebody has an image of their own, or a script, that starts from a name of before."""
+    pack, programs = tmp_path / "pack", tmp_path / "bin"
+    (pack / "images").mkdir(parents=True)
+    programs.mkdir()
+    (pack / "spt-pack.sh").write_bytes((ROOT / testing_pack.RECEIVER).read_bytes())
+    (pack / "images/now.tar.gz").write_bytes(b"x")
+    layers = hashlib.sha256(b"layer\n").hexdigest()
+    (pack / "images.tsv").write_text(f"now\tplace/spt-now:3\t{layers}\t\tone two\nother\tplace/spt-other:3\t{layers}\t\t\n")
+    (programs / "docker").write_text(f"""#!/bin/sh
+case "$2" in load) cat > /dev/null ;; inspect) echo layer ;; tag) echo "$3 $4" >> {tmp_path}/tags ;; esac
+""")
+    (programs / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}:{os.environ['PATH']}")
+    for asked in ([], ["now"], ["two"], ["one", "two"]):
+        (tmp_path / "tags").unlink(missing_ok=True)
+        done = receive(pack, "load", *asked)
+        assert done.returncode == 0 and done.stdout.count("Loading") == 1, done.stdout + done.stderr
+        assert (tmp_path / "tags").read_text().split("\n")[:-1] == [f"place/spt-now:3 place/spt-{name}" for name in ("now:latest", "one:3", "one:latest", "two:3", "two:latest")]
+    (tmp_path / "tags").unlink()
+    assert receive(pack, "load", "--version-only", "one").returncode == 0
+    assert (tmp_path / "tags").read_text() == "place/spt-now:3 place/spt-one:3\nplace/spt-now:3 place/spt-two:3\n"
+    refused = receive(pack, "load", "three")
+    assert refused.returncode == 1 and "There is no image three" in refused.stderr
+
+
+def test_every_part_of_spt_knows_the_earlier_names_of_an_image():
+    names = [old for olds in testing_pack.OLD_NAMES.values() for old in olds]
+    assert set(names) <= set(spt_version.NAMES) and not set(names) & set(testing_pack.IMAGES) and set(testing_pack.OLD_NAMES) <= set(testing_pack.IMAGES)
+    for target in ("frontend", *testing_pack.OLD_NAMES["frontend"]):
+        line = subprocess.run(["make", "-n", "-o", "node", "-o", "frontend-npm-cache", target, "TAG=7"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        assert re.findall(r" -t \S+/spt-([\w.:-]+)", line) == [f"{name}:7" for name in ("frontend", *testing_pack.OLD_NAMES["frontend"])]
+
+
+def test_a_build_without_browsers_never_has_a_name_of_the_release():
+    line = subprocess.run(["make", "-n", "-o", "node", "-o", "frontend-npm-cache", "frontend", "TAG=7", "BROWSERS=no"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    assert re.findall(r" -t \S+/spt-([\w.:-]+)", line) == ["frontend:7-no-browsers"]
+    assert " --target no-browsers " in line and "SPT_VERSION=7-no-browsers " in line
+    # The last of two labels with the same name counts.
+    assert re.findall(r'image\.version="([^"]+)"', line)[-1] == "7-no-browsers"
+    wrong = subprocess.run(["make", "frontend", "BROWSERS=none"], cwd=ROOT, capture_output=True, text=True)
+    assert wrong.returncode and "BROWSERS is yes or no" in wrong.stderr
+    wrong = subprocess.run(["make", "build-all", "BROWSERS=NO"], cwd=ROOT, capture_output=True, text=True)
+    assert wrong.returncode and "BROWSERS is yes or no" in wrong.stderr
+    for setting in ("FRONTEND_IMAGE", "FRONTEND_NODE_IMAGE"):   # An old script may give it the name of a release.
+        wrong = subprocess.run(["make", "frontend", "BROWSERS=no", f"{setting}=r/spt-frontend-node-toolchain:latest"], cwd=ROOT, capture_output=True, text=True)
+        assert wrong.returncode and "can't name a build without browsers" in wrong.stderr
+
+
 @pytest.fixture
 def maker(tmp_path, monkeypatch):
     """The whole of make(), with small stand-ins for what needs Docker or the internet. `calls` has the slow steps."""
@@ -399,7 +456,7 @@ def maker(tmp_path, monkeypatch):
             if targets == ["frontend-npm-cache"]:
                 assert "bases" not in calls, "it can name other bases"
                 return
-            assert "NO_CACHE=1" in words and kept == (set() if targets == list(testing_pack.BASES) else set(testing_pack.BASES))
+            assert {"NO_CACHE=1", "BROWSERS=yes"} <= {*words} and kept == (set() if targets == list(testing_pack.BASES) else set(testing_pack.BASES))
             slow("bases" if len(targets) > 1 else targets[0])
             images.update({name: f"id-{name}-{next(serial)}" for name in targets})
         elif words[:3] == ["docker", "image", "save"]:
@@ -560,7 +617,7 @@ def test_ctrl_c_starts_no_other_part(tmp_path):
     (tmp_path / "it.py").write_text(f"""import sys, time
 from pathlib import Path
 sys.path.insert(0, {str(ROOT)!r})
-from scripts import testing_pack
+from scripts import spt_version, testing_pack
 steps = testing_pack.Steps(Path({str(tmp_path)!r}) / "done")
 def parts():
     for number in range(4):
@@ -716,14 +773,14 @@ def release_files(pack, output):
 
 
 def test_the_files_of_a_release_unpack_with_the_commands_of_its_notes(release, tmp_path):
-    for name in ("qa-protocol", "ghidra-reader", "search", "scanners", "frontend-node-toolchain", "frontend-browser"):
+    for name in ("qa-protocol", "ghidra-reader", "search", "scanners", "frontend"):
         (release / f"images/{name}.tar.gz").write_text(name)
     made = release_files(release, tmp_path / "out")
     assert made.returncode == 0, made.stderr
     output, title = tmp_path / "out", release.name
     names = {path.name for path in output.iterdir()} - {"RELEASE-NOTES.md"}
     assert {f"{title}.sha256", "spt-init.sh", f"{title}-start.tar", f"{title}-shared-1.tar", f"{title}-native-rocky8.tar", f"{title}-rebuild.tar",
-            f"{title}-qa-native.part-000.tar", f"{title}-qa-native.part-001.tar"} <= names and len(names) == 14
+            f"{title}-qa-native.part-000.tar", f"{title}-qa-native.part-001.tar"} <= names and len(names) == 13
     notes = (output / "RELEASE-NOTES.md").read_text()
     for name in names:
         assert f"`{name}`" in notes and testing_pack.digest(output / name) in notes

@@ -4,10 +4,9 @@ What a person sees comes from the same results, but not through here. Nothing he
 what the job says about itself.
 """
 
-import argparse
 import sys
 
-from commands import answer  # Only the standard library here: check_page.py runs without the image too.
+from commands import answer, command_help  # Only the standard library here: check_page.py runs without the image too.
 
 
 SCHEMAS = {
@@ -50,7 +49,7 @@ class Parser(answer.Parser):
 
     def error(self, message):
         if self._quiet():
-            argparse.ArgumentParser.error(self, message)
+            command_help.Parser.error(self, message)
         super().error(message)
 
     def refused(self, code, message):

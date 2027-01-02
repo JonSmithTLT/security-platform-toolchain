@@ -25,7 +25,7 @@ PARTS = ["Use it for", "Get it", "First run", "Use it on your own work", "Read t
 BASE_PARTS = ["Use it for", "Get it", "Build on it", "Limits", "More"]
 FACTS = ["Image", "Needs", "Network", "Size"]
 # Every image that people get. A base image is never run by itself, so its page is shorter.
-IMAGES = dict.fromkeys(("native-rocky8", "scanners", "frontend-node-toolchain", "frontend-browser", "search",
+IMAGES = dict.fromkeys(("native-rocky8", "scanners", "frontend", "search",
                         "qa-native", "qa-protocol", "ghidra-reader"), PARTS)
 BASES = {"tools-base": BASE_PARTS}
 WORDS = {"front page": 600, "image page": 1000, "version": 80}

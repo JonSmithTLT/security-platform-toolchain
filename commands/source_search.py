@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import re
+import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -424,7 +426,8 @@ class Parser(argparse.ArgumentParser):
 
 class Once(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
-        check(not hasattr(namespace, self.dest), "INVALID_ARGUMENTS")
+        if hasattr(namespace, self.dest):
+            raise argparse.ArgumentError(self, "only once in a call")
         setattr(namespace, self.dest, values)
 
 
@@ -441,24 +444,68 @@ class Each(argparse.Action):
         setattr(namespace, self.dest, [*getattr(namespace, self.dest, []), values])
 
 
+def add_source(parser, action=Once):
+    """Where to look. Each part that is not given is found in the folder that the command starts in."""
+    parser.add_argument("--repo", action=action, help="root of the selected local checkout (default: the one that you are in)")
+    parser.add_argument("--repository", action=action, help="stable repository ID in the answer (default: the name of its folder)")
+    parser.add_argument("--commit", action=action, help="full lowercase commit object ID (default: the one that is checked out)")
+
+
+def find_source(args):
+    """Fill in what add_source() did not get, and say what that is, on stderr."""
+    found = not {"repo", "commit"} <= set(args)
+    if "repo" not in args:
+        here = Path.cwd()
+        args["repo"] = str(next((folder for folder in (here, *here.parents) if os.path.lexists(folder / ".git")), here))
+    if "repository" not in args:
+        args["repository"] = re.sub(r"[^A-Za-z0-9._-]", "-", Path(args["repo"]).resolve().name).lstrip("._-")[:64] or "local"
+    if "commit" not in args:
+        done = subprocess.run(["git", "-C", args["repo"], "-c", "core.fsmonitor=false", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              env={name: value for name, value in os.environ.items() if not name.startswith("GIT_")})
+        check(not done.returncode or os.path.lexists(Path(args["repo"]) / ".git"), "REPOSITORY_UNAVAILABLE")
+        check(not done.returncode, "COMMIT_UNAVAILABLE")
+        args["commit"] = done.stdout.strip()
+    if found:
+        print(f"Reading {args['repository']} in {args['repo']}, as it is in commit {args['commit']}.", file=sys.stderr)
+    return args
+
+
+WHERE = ["--repo", "--commit", "--repository"]
+
+
+def command_line(module, **about):
+    """The Parser of a command that reads a repository. A mistake gives an answer, and exit code 1 as any other error of these commands."""
+    from commands import answer
+
+    class CommandLine(answer.Parser):
+        def exit(self, status=0, message=None):
+            super().exit(min(status, 1), message)
+
+    return CommandLine(prog=f"python3.12 -m commands.{module}", allow_abbrev=False, argument_default=argparse.SUPPRESS, **about)
+
+
 def main():
     from commands import source_answer   # It uses this module.
 
-    parser = Parser(description=__doc__, allow_abbrev=False, argument_default=argparse.SUPPRESS)
-    parser.add_argument("--repo", required=True, action=Once, help="root of the selected local checkout")
-    parser.add_argument("--repository", required=True, action=Once, help="stable repository ID")
-    parser.add_argument("--commit", required=True, action=Once, help="full lowercase commit object ID")
+    parser = command_line(
+        "source_search", description=f"{__doc__} Start it in SPT's folder.", guide="docs/tasks/source-search.md",
+        then="Follow a name through the code: python3.12 -m commands.source_trace --name NAME",
+        calls=[("python3.12 -m commands.source_search --repo ~/code/reader --query 'sensor value'", "Find a text in a repository"),
+               ("python3.12 -m commands.source_search --repo ~/code/reader --query 'read_[a-z]+' --mode regex --path src", "Find a pattern, in one folder")],
+        parts={"What to find": ["--query", "--mode", "--ignore-case", "--word", "--path"], "Where": WHERE, "More pages": ["--limit", "--cursor", "--start"]})
+    add_source(parser)
     parser.add_argument("--query", required=True, action=Each,
                         help=f"single-line text, case-sensitive by default; repeat up to {MAX_QUERIES} times")
-    parser.add_argument("--mode", action=Once, help="literal (default) or regex, a POSIX extended pattern")
+    parser.add_argument("--mode", action=Once, help="literal or regex, a POSIX extended pattern (default: literal)")
     parser.add_argument("--ignore-case", action=Flag, help="ASCII letters match either case")
     parser.add_argument("--word", action=Flag, help="match whole words of ASCII letters, digits and _")
-    parser.add_argument("--path", action=Once, help="exact relative file or directory")
+    parser.add_argument("--path", action=Once, help="only this file or folder of the repository (default: all)")
     parser.add_argument("--start", action=Once, help="file to go on from, as not_reached says")
-    parser.add_argument("--limit", type=int, action=Once, help="1 to 20 matching lines, default 5")
+    parser.add_argument("--limit", type=int, action=Once, help="1 to 20 matching lines (default: 5)")
     parser.add_argument("--cursor", action=Once, help="cursor in next of the page before")
     try:
-        args = vars(parser.parse_args())
+        args = find_source(vars(parser.parse_args()))
         if len(args["query"]) == 1:
             args["query"], = args["query"]
         asked = {key: value for key, value in args.items() if key != "repo"}

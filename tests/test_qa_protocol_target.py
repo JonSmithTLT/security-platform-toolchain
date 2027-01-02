@@ -6,9 +6,11 @@ container (commands/qa_protocol_watch.py) against a runner that a thread plays.
 
 from __future__ import annotations
 
+import argparse
 import errno
 import json
 import os
+import shutil
 import socket
 import sys
 import threading
@@ -1283,3 +1285,40 @@ def test_the_image_holds_the_fuzzers_side_and_not_the_host_command():
     recipe = (ROOT / "images/qa-protocol/Dockerfile").read_text(encoding="utf-8")
     copied = {word.removeprefix("commands/") for line in recipe.splitlines() if line.startswith("COPY ") for word in line.split()[1:-1]}
     assert {"qa_protocol_handshake.py", "qa_protocol_hangs.py", "qa_protocol_memory.py", "qa_protocol_replay.py", "qa_protocol_state.py", "qa_protocol_watch.py"} <= copied and not [name for name in copied if "protocol_target" in name]
+
+
+def test_the_campaign_needs_no_folder_and_a_replay_no_job(tmp_path, monkeypatch):
+    """The fuzzer sees only what is mounted, and SPT knows where the script is."""
+
+    def seen(*words, workspace=None):
+        known = argparse.Namespace(command="run", workspace=workspace)
+        return qpt.with_campaign(known, list(words)), known.workspace
+
+    here, other = tmp_path / "here", tmp_path / "other"
+    for folder in (here / "scripts", other):
+        folder.mkdir(parents=True)
+        (folder / "campaign.py").write_text("")
+    monkeypatch.chdir(here)
+    assert seen("--campaign", "scripts/campaign.py", "--port", "9") == (["--campaign", "scripts/campaign.py", "--port", "9"], here)
+    assert seen("--port", "9", "--campaign=scripts/campaign.py") == (["--port", "9", "--campaign", "scripts/campaign.py"], here)
+    assert seen("--campaign", str(other / "campaign.py")) == seen("--campaign", "../other/campaign.py") == (["--campaign", "campaign.py"], other)
+    # What the image has, what is nowhere, and a folder that was given stay as they are.
+    for words, workspace in ((["--campaign", "/opt/spt/examples/x.py"], None), (["--campaign", "no.py"], None), (["--campaign"], None), (["--campaign", "scripts/campaign.py"], other)):
+        assert seen(*words, workspace=workspace) == (words, workspace)
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import run_record
+    monkeypatch.setattr(run_record, "results", lambda: tmp_path / "results")
+    jobs = tmp_path / "results/here"
+    # A campaign puts its job where a replay from the same folder looks, wherever its script is.
+    assert qpt.new_folder(argparse.Namespace(command="run", workspace=other)) == jobs / "protocol-1"
+    for name, findings in (("protocol-2", 1), ("protocol-10", 2), ("protocol-11", 0), ("protocol-2-replay", 5)):
+        (jobs / name).mkdir(parents=True)
+        (jobs / name / "job-report.json").write_text(json.dumps({"schema": "spt.answer/1", "data_schema": "spt.protocol-fuzzing/1", "status": "ok", "gaps": [], "next": None, "error": None, "data": {
+            "job": {"id": "a", "tool": "t", "stage": "s", "state": "finished", "started_at": "", "seconds": 1, "exit_code": 0, "message": ""}, "campaign": {"finding_count": findings}}}))
+    (jobs / "protocol-12").mkdir()   # One that was killed.
+    assert qpt.newest_job() == jobs / "protocol-10"
+    shutil.rmtree(jobs / "protocol-10")
+    shutil.rmtree(jobs / "protocol-2")
+    with pytest.raises(qa_tools.QAToolError, match="--from-job"):
+        qpt.newest_job()

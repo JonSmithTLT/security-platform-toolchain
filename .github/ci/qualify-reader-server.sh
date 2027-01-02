@@ -126,6 +126,15 @@ check "$work/repositories.json" '[.data.rows[].repository] == ["Weather"]'
 "${reader[@]}" browse --repository Weather --path /products/v1 > "$work/browse.json" || true
 check "$work/browse.json" '[.data.rows[] | [.name, .revision]] == [["libsensor.so", 1], ["station", 2]]'
 saved=(--repository Weather --path /products/v1/station)
+# These name no folder, as their help has it. The listing then has the name of the program.
+mkdir "$work/listing"
+listed=(docker run --rm "${limits[@]}" --user "$(id -u):60999" -v "$login:/run/spt:ro" -v "$work/listing:/artifacts:rw,z" "$image")
+"${listed[@]}" read "${saved[@]}" > "$work/read.json" || true
+check "$work/read.json" '.error == null and (.data.rows | length) == 10'
+"${listed[@]}" export "${saved[@]}" > "$work/listing.json" 2> /dev/null || true
+check "$work/listing.json" '.error == null'
+"${listed[@]}" verify-export /artifacts/station > "$work/verified.json" || true
+check "$work/verified.json" '.error == null and .status == "ok"'
 for revision in 1 2; do
     "${stored_reader[@]}" export-verbose "${saved[@]}" --revision "$revision" --output "/out/r$revision" \
         --heartbeat-seconds 1 > "$work/r$revision.json" 2> "$work/r$revision.err" &

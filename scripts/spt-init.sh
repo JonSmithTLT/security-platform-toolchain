@@ -6,6 +6,24 @@
 # It needs only Bash, coreutils, tar, sed and awk, and no network.
 set -euo pipefail
 
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+    cat << TEXT
+usage: bash ${0} [OPTION...]
+
+Sets up SPT from the files of a release page: finds them, checks them, unpacks them, and starts the setup.
+
+Most often
+  bash ${0}                 Ask what you want to do, and set it up
+  bash ${0} --for build     Set up this job without a question
+
+Options go to the setup. \`spt init --help\` lists them, and \`bash spt-pack.sh init\` takes the same.
+
+Guide: docs/tasks/testing-pack.md in SPT's folder
+Next:  Type spt in the folder of a project.
+TEXT
+    exit 0
+fi
+
 fail() {
     printf '\nERROR: %s\n' "$*" >&2
     exit 1

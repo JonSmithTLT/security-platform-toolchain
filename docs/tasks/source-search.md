@@ -10,7 +10,7 @@ bytes. It makes no claim about runtime behavior.
 
 Use Linux, Bash, CPython 3.12, Git under `/usr/bin` or `/bin` and a writable
 `/tmp` outside the repository. The reader uses only the standard library.
-From a clean trusted SPT source checkout, prepare the four Python files,
+From a clean trusted SPT source checkout, prepare the five Python files,
 this guide and a small [sample history](../../tests/containers/source_sample.py).
 Generating that history needs only Git.
 
@@ -18,7 +18,7 @@ Generating that history needs only Git.
 set -euo pipefail
 umask 077
 delivery=$(mktemp -d)
-git archive HEAD -- commands/answer.py commands/source_answer.py commands/source_git.py commands/source_search.py docs/tasks/source-search.md |
+git archive HEAD -- commands/answer.py commands/command_help.py commands/source_answer.py commands/source_git.py commands/source_search.py docs/tasks/source-search.md |
     tar -x -C "$delivery"
 python3.12 -B -S - "$delivery" <<'PY'
 import shutil, sys, tempfile

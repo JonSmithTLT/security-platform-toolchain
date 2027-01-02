@@ -990,7 +990,7 @@ PACKAGE_RECIPES = {
     "images/native-rocky8/Dockerfile": ("${COMPILERS_IMAGE}", ["native", "afl"]),
     "images/qa-native/Dockerfile": ("${COMPILERS_IMAGE}", ["qa-native"]),
     "images/qa-protocol/Dockerfile": ("${BASE_IMAGE}", ["qa-protocol"]),
-    "images/frontend-browser/Dockerfile": ("${NODE_IMAGE}", ["frontend-browser"]),
+    "images/frontend/Dockerfile": ("${NODE_IMAGE}", ["frontend"]),
 }
 
 

@@ -69,7 +69,9 @@ def test_the_guide_of_the_commands_names_the_right_image():
 
 def test_every_make_command_on_a_page_exists():
     # One rule can have several names.
-    rules = re.findall(r"^([a-z][\w -]*):(?!=)", (ROOT / "Makefile").read_text(encoding="utf-8"), re.MULTILINE)
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    old = re.search(r"^FRONTEND_OLD_NAMES +:= (.+)$", makefile, re.MULTILINE).group(1)
+    rules = re.findall(r"^([a-z][\w -]*):(?!=)", makefile.replace("$(FRONTEND_OLD_NAMES):", f"{old}:"), re.MULTILINE)
     targets = {name for rule in rules for name in rule.split()} | {"install"}   # The reader's own project has that one.
     pages = subprocess.run(["git", "ls-files", "*.md"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.splitlines()
     wrong = []

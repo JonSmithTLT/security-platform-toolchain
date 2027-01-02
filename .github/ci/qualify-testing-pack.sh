@@ -251,7 +251,7 @@ step "Move from an older version to this pack, back, and up again"
 # There is only one pack here, so its images with one more layer stand for the older version. Two jobs are in use.
 as_user 'images=registry.internal/security-platform
     version=$(awk -F"\t" "NR == 1 { sub(/.*:/, \"\", \$2); print \$2 }" /media/pack/images.tsv)
-    for name in $(cut -f1 /media/pack/images.tsv); do docker image rm "$images/spt-$name:$version" "$images/spt-$name:latest" > /dev/null; done
+    for name in $(cut -f1,5 /media/pack/images.tsv); do docker image rm "$images/spt-$name:$version" "$images/spt-$name:latest" > /dev/null; done
     bash /media/pack/spt-pack.sh load search scanners
     for name in search scanners; do
         printf "FROM $images/spt-$name:latest\nLABEL older=yes\n" | docker build --quiet --network=none -t "$images/spt-$name:0.0.1" -

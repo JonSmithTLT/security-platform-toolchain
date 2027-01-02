@@ -1,11 +1,10 @@
-# Show a graph, C code and notes on a web page
+# Show a graph, code and notes on a web page
 
 **Bottom line:** copy [three small pages](../../examples/evidence-app/) that work without internet: a graph whose lines go
-around the boxes, C code with a comparison of two versions, and a note that a person edits and that stays Markdown.
+around the boxes, code in the colors of its language with a comparison of two versions, and a note that a person edits and that stays Markdown.
 Then give them your own data.
 
-They need the images [`frontend-node-toolchain`](../images/frontend-node-toolchain.md) and, for the browser tests,
-[`frontend-browser`](../images/frontend-browser.md).
+They need the image [`frontend`](../images/frontend.md).
 
 ## Try them
 
@@ -19,7 +18,7 @@ cp -Ru --backup=numbered examples/evidence-app/. requirements/frontend/package.j
     requirements/frontend/package-lock.json $try
 docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$try:$try" -w "$try" \
-    registry.internal/security-platform/spt-frontend-node-toolchain:latest \
+    registry.internal/security-platform/spt-frontend:latest \
     bash -c 'npm ci --offline --ignore-scripts && npm test && npm run build'
 ```
 
@@ -29,17 +28,17 @@ Then start its server, and open http://127.0.0.1:4173. Ctrl-C stops it.
 try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/evidence-app
 docker run --rm -it --init --user "$(id -u):$(id -g)" -e HOME=/tmp -e HOST=0.0.0.0 \
     -v "$try:$try" -w "$try" -p 127.0.0.1:4173:4173 \
-    registry.internal/security-platform/spt-frontend-node-toolchain:latest \
+    registry.internal/security-platform/spt-frontend:latest \
     node server.mjs
 ```
 
-The browser tests take about two minutes, and end with `104 passed`:
+The browser tests take about two minutes, and end with `106 passed`:
 
 ```bash
 try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/spt-data)/examples/evidence-app
 docker run --rm --init --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$try:$try" -w "$try" \
-    registry.internal/security-platform/spt-frontend-browser:latest \
+    registry.internal/security-platform/spt-frontend:latest \
     npx playwright test --reporter=list
 ```
 
@@ -53,7 +52,7 @@ own server do it:
 | Address | Answer |
 |---|---|
 | `/api/graph` | `{"boxes": [{"id": "main", "group": "main.c", "fields": ["len"]}], "lines": [{"from": "main", "to": "cargo", "field": "len"}]}`. `group`, `fields` and `field` can be left out or `null`. Each `id` is there once. The page names a line to a box that is missing |
-| `/api/code` | `{"name": "cargo.c", "text": "...", "before": "..."}`. `before` is the older version, for the comparison |
+| `/api/code` | `{"name": "cargo.c", "text": "...", "before": "..."}`. The end of `name` says the language. `before` is the older version, for the comparison |
 | `/api/note` | `{"text": "..."}` in Markdown. Save sends the same with `PUT` |
 
 **For a new app, start from a copy of the folder.** You can delete `data/`, `test-data/` and `evidence.browser.cjs`. The last one
@@ -65,8 +64,8 @@ To take one part into an app that you have, copy its files from `src/`:
 | Part | Files | Use |
 |---|---|---|
 | Graph | `GraphView.tsx`, `layout.ts` | `<GraphView graph={graph} />` |
-| Code | `CodeView.tsx`, `code.ts`, `nonce.ts` | `<CodeView text={text} line={12} />` marks line 12 and shows it in the middle |
-| Comparison | `CompareView.tsx`, `line-diff.ts`, `code.ts`, `nonce.ts` | `<CompareView before={old} after={text} />` |
+| Code | `CodeView.tsx`, `code.ts`, `nonce.ts` | `<CodeView name="cargo.c" text={text} line={12} />` marks line 12 and shows it in the middle |
+| Comparison | `CompareView.tsx`, `line-diff.ts`, `code.ts`, `nonce.ts` | `<CompareView name="cargo.c" before={old} after={text} />` |
 | Note | `NoteEditor.tsx`, `note-format.ts`, `nonce.ts` | `<NoteEditor text={text} onSave={save} />`. `save` gets the Markdown and returns a promise. `name` is what the text box is called, for example for a screen reader. `onUnsaved` is optional, and hears `true` or `false` when there is unsaved text or none |
 
 Take their styles in `app.css` along. A part starts anew when it gets another `key`, which `NoteEditor` needs when you
@@ -90,7 +89,11 @@ read, so the page starts at full size and the reader moves or zooms.
 ## The code
 
 CodeMirror draws only what is in the window, so 10,000 lines open at once. **Find**, or Ctrl-F after a click into the code, also
-finds what is not drawn. The browser's own search can't. The image has C and C++ for it, and no other language.
+finds what is not drawn. The browser's own search can't.
+
+**The name of the file decides its colors:** `tool.py` is Python, and `CMakeLists.txt` is CMake. The package
+`@codemirror/language-data` knows more than 100 languages and loads only the one that the page shows. A file that it
+doesn't know is shown without colors. The tests check 16: C, C++, Python, JSON and twelve more.
 
 **Keep `line-diff.ts` with the comparison.** CodeMirror's own way gives up early in a long file: with 7 changed lines in
 10,000 it marked 8,572. This one compares whole lines first and marked exactly the 7. Files of 10,000 lines that differ almost

@@ -1,0 +1,133 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "data of spt-frontend-version: what a frontend image has",
+  "type": "object",
+  "required": [
+    "image",
+    "versions",
+    "fits",
+    "places",
+    "commands",
+    "packages_are_in",
+    "browsers_are_in"
+  ],
+  "properties": {
+    "image": {
+      "enum": [
+        "frontend",
+        "frontend-node-toolchain",
+        "frontend-browser"
+      ],
+      "description": "Since 2.2.1 always frontend. The two others are from before"
+    },
+    "versions": {
+      "type": "object",
+      "required": [
+        "spt",
+        "node",
+        "npm",
+        "vite",
+        "vitest",
+        "playwright"
+      ],
+      "properties": {
+        "spt": {
+          "type": "string",
+          "description": "The version of SPT. A build without browsers has -no-browsers at its end"
+        },
+        "node": {
+          "type": "string"
+        },
+        "npm": {
+          "type": "string"
+        },
+        "vite": {
+          "type": "string"
+        },
+        "vitest": {
+          "type": "string"
+        },
+        "playwright": {
+          "type": "string"
+        },
+        "chromium": {
+          "type": "string",
+          "description": "Not in a build without browsers"
+        },
+        "firefox": {
+          "type": "string",
+          "description": "Not in a build without browsers"
+        }
+      }
+    },
+    "fits": {
+      "type": "object",
+      "description": "Two images with the same three values work together",
+      "required": [
+        "node",
+        "playwright",
+        "lockfile_sha256"
+      ],
+      "properties": {
+        "node": {
+          "type": "string"
+        },
+        "playwright": {
+          "type": "string"
+        },
+        "lockfile_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "places": {
+      "type": "object",
+      "required": [
+        "tools",
+        "lockfile"
+      ],
+      "properties": {
+        "tools": {
+          "type": "string"
+        },
+        "lockfile": {
+          "type": "string"
+        },
+        "browsers": {
+          "type": "string",
+          "description": "Not in a build without browsers"
+        },
+        "npm_cache": {
+          "type": "string"
+        }
+      }
+    },
+    "commands": {
+      "type": "object",
+      "required": [
+        "list_packages"
+      ],
+      "properties": {
+        "list_packages": {
+          "type": "string"
+        },
+        "test_in_browsers": {
+          "type": "string",
+          "description": "Not in a build without browsers"
+        },
+        "add_package": {
+          "type": "string"
+        }
+      }
+    },
+    "packages_are_in": {
+      "type": "string",
+      "description": "The image that has the packages for an app"
+    },
+    "browsers_are_in": {
+      "type": "string",
+      "description": "The image that has the browsers, as SPT releases it"
+    }
+  }
+}

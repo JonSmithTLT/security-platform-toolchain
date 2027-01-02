@@ -12,6 +12,8 @@ Linux 8 with one command. You need no compiler on your own machine.
 
 ## Use it for
 
+**Short way in your project:** [`spt run build`](../tasks/runs.md).
+
 - Building with GCC 8.5 (the default), GCC 16 or Clang 22, with CMake, Ninja or Make
 - Running your tests, also with AddressSanitizer, UndefinedBehaviorSanitizer or Valgrind
 - Checking the source with cppcheck and clang-tidy, and measuring test coverage

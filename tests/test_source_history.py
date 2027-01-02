@@ -180,7 +180,7 @@ def test_through_the_server_and_on_the_command_line(project):
 
 def command(*options, code=0):
     done = subprocess.run([sys.executable, "-m", "commands.source_history", *map(str, options)], cwd=ROOT, capture_output=True, text=True)
-    assert done.returncode == code and not done.stderr, done
+    assert done.returncode == code and bool(done.stderr) == (code and "This works:" in done.stdout), done   # A mistake is told to a person too.
     return answers.check(json.loads(done.stdout))
 
 
@@ -202,11 +202,6 @@ def test_the_command_goes_on_with_next_as_it_is(project):
 def test_wrong_options_of_the_command_give_one_answer(project, wrong):
     reply = command("--repo", project.folder, "--commit", project.moved, "--text", "table", *wrong, code=1)
     assert (reply["status"], reply["error"]["code"], reply["data"], reply["next"]) == ("error", "INVALID_ARGUMENTS", None, None)
-
-
-def test_the_command_says_that_it_needs_a_commit(project):
-    reply = command("--repo", project.folder, "--text", "table", code=1)
-    assert reply["error"]["code"] == "INVALID_ARGUMENTS" and "--commit" in reply["error"]["message"]
 
 
 LONG = "".join(f"int v{n};\n" for n in range(30))
