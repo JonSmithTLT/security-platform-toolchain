@@ -196,6 +196,13 @@ def in_the_way(folder, lock, found):
     return sorted(places)
 
 
+def below(folder, lock, package):
+    """The same for an install with nothing at the top: with a lockfile, npm also empties the folders of the workspaces, and somebody can have something of their own there."""
+    known = listed(lock) or {}
+    return sorted({*(in_the_way(folder, lock, {}) if known else ()), *(f"{place}/node_modules" for place in workspaces(folder, package)[0]
+                                                                       if lock and place not in known and any((folder / place / "node_modules").glob("[!.]*")))})
+
+
 def beyond(folder, package, lock):
     """What the project and its workspaces ask for in another way than when the lockfile was written. Nothing for a lockfile in a form that SPT can't read."""
     known, kinds, new = listed(lock), (*EVERY, "peerDependencies"), []
@@ -595,6 +602,8 @@ def ready(folder, step, say, ask, lacks):
     if adds and (also := some(in_the_way(folder, lock, found))):
         adds, changes = False, f" npm could also replace or remove {also}.{changes}"
         repair = f"SPT adds nothing by itself, because npm could also replace or remove {also}. If nobody needs that: {repair}"
+    if needed and not needed[1] and (also := some(below(folder, lock, package))) and not ask(f"npm installs the packages of {folder}, and could also replace or remove {also}. Go on?"):
+        raise Problem("OWN_PACKAGES", f"Nothing was installed, because npm could also replace or remove {also}. If nobody needs that, remove it and run this again.")
     if needed and needed[1] and not adds and (others or not ask(f"node_modules in {folder} is not what {wrong} names. Replace it?{changes}")):
         lacks(other_packages(wrong, needed[1], repair))
         needed = None

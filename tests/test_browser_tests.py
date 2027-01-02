@@ -278,6 +278,28 @@ def test_what_is_somebodys_own_is_found_in_each_folder_that_npm_tidies(tmp_path,
     assert place in browser_tests.in_the_way(tmp_path, {}, {})   # Without a lockfile
 
 
+@pytest.mark.parametrize("says", ["n\n", "y\n", None])
+@pytest.mark.parametrize(("has", "lock", "own"), [
+    ("packages/a/node_modules/mine", "", "packages/a/node_modules/mine"), ("packages/new/node_modules/mine", "", "packages/new/node_modules"), ("packages/a/node_modules/mine", "of npm 6", "packages/a/node_modules"),
+    ("packages/a/node_modules/mine", None, None), (None, "", None), (None, None, None)])
+def test_an_install_with_nothing_at_the_top_asks_for_what_is_in_a_workspace(tmp_path, capsys, monkeypatch, has, lock, own, says):
+    """With a lockfile, npm empties their folders too. What it left there itself, as the lockfile has it, is nobody's own. A program is not asked, and hears why nothing was installed."""
+    package, theirs = {"workspaces": ["packages/*"], "devDependencies": {"b": "1.0.0"}}, {"version": "2.0.0"}
+    locks = {"": {"packages": {"": package, "packages/a": {}, "node_modules/b": {"version": "1.0.0"}, "packages/a/node_modules/b": theirs}}, "of npm 6": {"dependencies": {"b": {"version": "1.0.0"}}}}
+    tree(tmp_path, {"package.json": package, "packages/a/package.json": {}, **({"package-lock.json": locks[lock]} if lock in locks else {}), **({"packages/a/node_modules/b/package.json": theirs} if lock == "" else {}),
+                    **({"packages/new/package.json": {}, f"{has}/package.json": {}} if has else {})})
+    asked = []
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True, readline=lambda: asked.append(" ".join(capsys.readouterr().err.split())) or says))
+    monkeypatch.setattr("sys.stderr.isatty", lambda: True, raising=False)
+    if says is None:
+        _, answer, ran = answered(capsys, monkeypatch, tmp_path)
+        assert (answer["error"] or {}).get("code") == ("OWN_PACKAGES" if own else None)
+    else:
+        _, ran = without_docker(monkeypatch, tmp_path)
+    assert len(asked) == bool(own and says) and all(f"could also replace or remove {own}. Go on?" in text for text in asked)
+    assert any({"ci", "install"} & set(command) for command in ran) is (not own or says == "y\n")
+
+
 def test_a_monorepo_whose_own_package_json_names_no_package_gets_what_is_missing_too(tmp_path, capsys, monkeypatch):
     lock, package = monorepo(tmp_path), {"workspaces": ["packages/*"]}
     tree(tmp_path, {"package.json": package, "package-lock.json": {"packages": {"": package, **lock["packages"]}}})

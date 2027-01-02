@@ -26,7 +26,7 @@ It does only what is needed:
 
 1. It installs your packages if `node_modules` is missing, and adds those that `package.json` or the lockfile names since then.
    If that would replace a package or take one away, such as one in another version or a link of yours, it asks first. After a no it
-   tests with what is installed, and says so beside the result.
+   tests with what is installed, and says so beside the result. If nothing is installed yet, it stops with the error `OWN_PACKAGES`.
 2. It builds the page, with your script `build` or with Vite.
 3. It runs your browser tests. If your [settings for Playwright](https://playwright.dev/docs/test-configuration) start no
    page and name none, it serves the built one.
