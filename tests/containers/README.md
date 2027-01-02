@@ -14,7 +14,7 @@ files with the right arguments. The checks of `scanners`, and most of those of
 | `qualify_project_image.py` | [`spt project-image`](../../docs/tasks/project-image.md) takes changed libraries out of another image, and a program built with it uses exactly those. Wrong input is named |
 | `qualify_qa.py` | `qa-native` and `qa-protocol`: every planted bug is found, sorted and replayed |
 | `qualify_chain.py` | A build goes through `native-rocky8`, `qa-native` and the file jobs, and so does a job of `qa-protocol` |
-| `qualify_agents.py` | [The line that lets agents start jobs](../../docs/tasks/agents-allowed.md): each way out of it that was planned for, each job through it, and with `clients` the real Claude Code and Codex. It needs a user who never used SPT |
+| `qualify_agents.py` | [The line that lets agents start jobs](../../docs/tasks/agents-allowed.md): each way out of it that was planned for, each job through it, and with `clients` the real Claude Code and Codex, whose sessions have to begin with SPT's note. It needs a user who never used SPT |
 | `stand_in_model.py` | Plays the model behind Claude Code and Codex for `qualify_agents.py`, so that no account is needed |
 | `qualify_runs.py` | [`spt run`](../../docs/tasks/runs.md): each job with a known right answer, done again from its record, compared, and killed. `twice-*` does each a second time and after three kills, and no earlier result is lost. A copied and a stripped program lead back to their build, and a planted password is in no file |
 | `qualify_help.py` | The examples in the help of each command that needs an image, run as they are written in a small project, each with a known right answer. Each `--help` in an image comes within two seconds |

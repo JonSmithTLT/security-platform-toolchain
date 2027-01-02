@@ -121,6 +121,8 @@ because the old version has to answer the same questions first. If they do not, 
 
 **Afterwards:**
 
+- If [agents may start jobs](agents-allowed.md), and nobody asked you yet about the note that tells them about SPT, the upgrade asks at its end. After one
+  with `--yes`, the next setup asks.
 - Start a new session in Claude Code and Codex.
 - Build your project images again, because each one still has the old version in it, and use a new build folder.
 - If you put [your own Ghidra](ghidra-replace.md) into the image, do that again. The old image stays, with a name

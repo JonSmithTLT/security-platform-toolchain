@@ -54,8 +54,8 @@ def said(content):
 
 
 @contextlib.contextmanager
-def model(commands):
-    """(its port, the list that gets what each command gave)."""
+def model(commands, told=None):
+    """(its port, the list that gets what each command gave). `told` gets the text of each request, with all that the model reads."""
     seen = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -77,7 +77,10 @@ def model(commands):
         do_HEAD = do_GET
 
         def do_POST(self):
-            asked = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            text = self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"
+            asked = json.loads(text)
+            if told is not None:
+                told.append(text.decode())
             if "count_tokens" in self.path:
                 self.reply(b'{"input_tokens": 1}')
             elif "messages" in self.path or "responses" in self.path:

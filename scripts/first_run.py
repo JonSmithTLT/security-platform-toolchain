@@ -1381,17 +1381,21 @@ def open_job(job):
 
 
 def let_agents(states):
-    """Offer once more what each client would ask for every job."""
+    """Offer once more what each client would ask for every job. Who allowed that before gets the question for the note alone, if it is new."""
     import allow_agents   # It uses this file.
-    if not allow_agents.person() or run_guard.allowed() or recall().get("agents") is False or not any(states.get(name) for name in ("build", "fuzz", "scan", "ghidra", "web")) or not allow_agents.found_clients():
+    allowed = run_guard.allowed()
+    if not allow_agents.person() or not allowed and (recall().get("agents") is False or not any(states.get(name) for name in ("build", "fuzz", "scan", "ghidra", "web")) or not allow_agents.found_clients()):
         return
+    terminal_ui.forget_typed()   # The setup takes minutes, and what somebody typed meanwhile is no answer.
     try:
-        if ask("\nLet Claude Code and Codex start SPT's jobs in your projects without a question each time? You see first what that writes. [y/N]: ").lower() not in ("y", "yes"):
+        if allowed:
+            allow_agents.offer_note(ask)
+        elif ask("\nLet Claude Code and Codex start SPT's jobs in your projects without a question each time? You see first what that writes. [y/N]: ").lower() not in ("y", "yes"):
             remember(agents=False)   # The menu of `spt` has it for later.
-            return
-        allow_agents.on(ask=ask)
+        else:
+            allow_agents.on(ask=ask)
     except Stopped:
-        say("  Nothing was allowed.")   # All that was set up before is done.
+        say("  Nothing was changed.")   # All that was set up before is done.
     except (spt_version.Problem, Problem, OSError) as problem:
         status("note", str(problem))
 

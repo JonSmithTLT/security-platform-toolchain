@@ -6,6 +6,7 @@
     "allowed",
     "folder",
     "clients",
+    "notes",
     "images"
   ],
   "properties": {
@@ -23,6 +24,13 @@
     "clients": {
       "type": "object",
       "description": "The settings file of each client that has the line now",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "notes": {
+      "type": "object",
+      "description": "The file with SPT's note for each client that reads it now at the start of a session",
       "additionalProperties": {
         "type": "string"
       }
