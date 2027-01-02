@@ -107,8 +107,10 @@ Nothing that an earlier campaign learned is lost: an input that the program can'
 ```
 
 - **What counts as an edit:** a change in a file that Git keeps, or in one that Git ignores if a build reads files with such a name. That is
-  code such as `config.h`, a script, settings such as `local.mk` or `.env`, and a library that your build did not make itself. If your build makes code from
-  another file that Git ignores, such as an `.xml`, take `--new` after a change there.
+  code such as `config.h`, a script, settings such as `local.mk` or `.env`, and a library. SPT compares them with what the build found when it began.
+  So what the build makes itself is no edit, but a `version.h` that was there before, and that each of your own builds writes anew with the time, is one.
+  Object files that are new, and ignored files in a hidden folder that are no library, don't count. If your build makes code from another file that Git
+  ignores, such as an `.xml`, take `--new` after a change there.
 - **If the program survives none of its inputs,** SPT can't fuzz it. The run ends soon and says so, with the bugs. Repair them, and the same command starts
   again with all inputs.
 - **An input that takes too long** is no crash, and one endless loop can have hundreds of them. So they are counted apart from the bugs. The fuzzer
@@ -212,5 +214,8 @@ What your own programs print under another name stays in the logs as it is.
   that place in the container, and SPT says where the project names it. Nothing takes the place of `clang` or of a GCC 16 that the project
   names, so SPT names the files that the fuzzer can't see into.
 - Without Git, SPT doesn't know whether you edited a file. So it builds before each campaign and each replay, and says so when you compare.
-- SPT notices a change in a file over 32 MB, or in one that can hold a password, by its size and time. Of the files that Git ignores it compares up to 2,000.
+- SPT notices a change in a file over 32 MB, or in one that can hold a password, by its size and time. If a project has more than 2,000 files that
+  Git ignores, it notices a change in the others too, but can't say in which one.
+- Only a build for the fuzzer looks at the files that Git ignores. So `spt run again` doesn't name one that changed since another kind of run, and
+  `spt run compare` says that nobody knows it.
 - It builds for fuzzing in a copy of the project, so it needs room for one more while it builds.

@@ -407,7 +407,7 @@ def test_a_campaign_that_is_done_again_with_a_change_is_built_with_it(place, cam
 @pytest.fixture
 def builds(place, monkeypatch):
     """Campaigns whose program is really built in a copy of the project, by a stand-in for make that reads config.h and writes version.h."""
-    for name, text in {"Makefile": "all:\n", "reader.c": "int main(void) { return 0; }\n", ".gitignore": "*.h\n*.a\n*.mk\nreader\nlog.txt\n", "config.h": "1", "deps/libready.a": "1", "version.h": "1"}.items():
+    for name, text in {"Makefile": "all:\n", "reader.c": "int main(void) { return 0; }\n", ".gitignore": "*.h\n*.a\n*.o\n*.mk\nreader\nlog.txt\n", "config.h": "1", "deps/libready.a": "1"}.items():
         (place.app / name).parent.mkdir(exist_ok=True)
         (place.app / name).write_text(text)
     checkout(place.app)
@@ -435,9 +435,10 @@ def test_an_edit_of_a_file_that_git_ignores_builds_again(place, builds):
     name, said = builds("fuzz")
     assert name == "fuzz 1.2" and "The source is the same, so this goes on with fuzz 1" in said
     # Somebody builds the project itself, and runs something that writes a log.
-    for path in ("version.h", "deps/libown.a", "log.txt", "reader"):
+    for path in ("version.h", "deps/new.o", "log.txt", "reader"):
         (place.app / path).write_text("other")
-    assert builds("fuzz")[0] == "fuzz 1.3"
+    name, said = builds("fuzz")
+    assert name == "fuzz 1.3", said
     name, said = builds("replay")
     assert name == "replay 1.1" and "The source is the same, so this takes the program of fuzz 1" in said
     (place.app / "config.h").write_text("2")
@@ -447,14 +448,16 @@ def test_an_edit_of_a_file_that_git_ignores_builds_again(place, builds):
     assert name == "fuzz 2" and "What is not as it was in fuzz 1: source (config.h). So this builds the program, and starts with the inputs that fuzz 1 found" in said
     (place.app / "local.mk").write_text("1")
     (place.app / "deps/libready.a").unlink()
+    (place.app / "deps/libextra.a").write_text("1")
+    (place.app / "version.h").write_text("3")   # This time it was there when the build began, and the build could have read it.
     name, said = builds("fuzz")
-    assert name == "fuzz 3" and "source (deps/libready.a, local.mk)" in said
+    assert name == "fuzz 3" and "source (deps/libextra.a, deps/libready.a, local.mk and 1 more)" in said
     assert (place.spt / "results/app/built").read_text().count("made") == 3, "one of them built nothing"
     # Two of one program differ in nothing, and two of different ones in this file.
     compared = place.ask("compare", "fuzz", "1", "fuzz", "1.2")["data"]
     assert [row["what"] for row in compared["differences"]] == []
     compared = place.ask("compare", "fuzz", "1", "fuzz", "2")["data"]
-    assert [(row["what"], list(row["second"])) for row in compared["differences"] if row["what"] == "edits"] == [("edits", ["config.h", "deps/libown.a"])]
+    assert [(row["what"], list(row["second"])) for row in compared["differences"] if row["what"] == "edits"] == [("edits", ["config.h", "deps/new.o", "version.h"])]
 
 
 def test_what_git_cannot_say_builds_again_too(place, campaigns):
@@ -752,6 +755,24 @@ def test_compare_does_not_say_the_same_if_nobody_can_know(place):
     place.capsys.readouterr()
     run.main(["compare", "build", "1", "2"])
     assert "same source" not in place.capsys.readouterr().out
+
+
+def test_compare_says_if_nobody_looked_at_what_git_ignores(place):
+    """With another config.h it said that both had the same source. Only a build for the fuzzer notes such a file."""
+    def both():
+        codes = [gap["code"] for gap in place.ask("compare", "build", "1", "2")["gaps"]]
+        run.main(["compare", "build", "1", "2"])
+        return codes, " ".join(place.capsys.readouterr().out.split())
+    (place.app / "Makefile").write_text("all:\n")
+    (place.app / ".gitignore").write_text("config.h\n")
+    checkout(place.app)
+    for _ in range(2):
+        place.ask("build")
+    codes, text = both()
+    assert codes == [] and "Both were done with the same source, image, options and inputs." in text
+    (place.app / "config.h").write_text("1")
+    codes, text = both()
+    assert codes == ["IGNORED_UNKNOWN"] and "the same files of Git, image, options and inputs. Build 1 did not look at the files that Git ignores" in text
 
 
 def test_git_works_in_a_worktree_and_in_a_submodule(place):

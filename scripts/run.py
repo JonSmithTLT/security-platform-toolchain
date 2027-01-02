@@ -746,8 +746,10 @@ def compare(args):
     half = len(words) // 2
     one, other = (records.find(part, project) for part in (words[:half], words[half:]))
     found, doubt = records.differences(one, other), records.doubt(one, other)
+    unseen = None if doubt else records.unseen(one, other)
     if args.json:
-        print(json.dumps(answer.found(COMPARISON, {"first": described(one), "second": described(other), "differences": found}, gaps=[answer.gap("SOURCE_UNKNOWN", doubt)] if doubt else [])))
+        gaps = [answer.gap(code, text) for code, text in (("SOURCE_UNKNOWN", doubt), ("IGNORED_UNKNOWN", unseen)) if text]
+        print(json.dumps(answer.found(COMPARISON, {"first": described(one), "second": described(other), "differences": found}, gaps=gaps)))
         return 0
     print(f"\n{line(described(one))}\n{line(described(other))}\n")
     for row in found:
@@ -756,6 +758,8 @@ def compare(args):
             print(textwrap.indent(f"{name:<12} {plain(row[side])}", "      "))
     if doubt:
         ui.note("warn", f"Nobody can say whether the source was the same. {doubt}")
+    elif not found and unseen:
+        ui.note("warn", f"Both were done with the same files of Git, image, options and inputs. {unseen}")
     elif not found:
         print("    Both were done with the same source, image, options and inputs.")
     return 0

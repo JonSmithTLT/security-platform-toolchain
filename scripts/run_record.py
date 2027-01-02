@@ -54,7 +54,9 @@ SOURCES = (".c", ".cc", ".cpp", ".cxx", ".C", ".c++", ".s", ".S", ".f", ".f90")
 # What a build reads, by its name: code, scripts, and what make, CMake or a script takes its settings from. And what a compiler made, which a build takes as it is if nothing tells it to make it anew.
 READ = re.compile(r"[^.].*\.(c|cc|cp|cpp|cxx|c\+\+|h|hh|hp|hpp|hxx|h\+\+|inc|inl|ipp|ixx|tcc|tpp|def|s|asm|f|f90|y|yy|l|ll|proto|idl|in|m4|ac|am|ld|lds|mk|mak|make|cmake|gn|gni|pri|pro|ninja"
                   r"|sh|bash|py|pl|pm|rb|tcl|awk|conf|cfg|ini|env|toml|ya?ml|json|properties)|(gnu)?makefile(\..+)?|cmakelists\.txt|configure|config\.(status|site|cache)|\.config|\.env(\..+)?|scons(truct|cript)", re.IGNORECASE)
-COMPILED = re.compile(r".+\.(o|lo|a|so(\.[\d.]+)?)")
+OBJECT = re.compile(r".+\.l?o")
+COMPILED = re.compile(rf"{OBJECT.pattern}|.+\.(a|so(\.[\d.]+)?)")
+MORE = "more files than a record names"
 GIT_SECONDS = 60
 AT_ONCE = 16        # requests to a drive
 
@@ -218,7 +220,7 @@ TEXT = (str, type(None))
 FIELDS = {"id": str, "kind": KINDS, "number": str, "started": str, "ended": (None, {"how": ("finished", "failed", "stopped"), "message": TEXT, "exit_code": (int, type(None))}),
           "spt": {"version": str}, "machine": {"name": str, "id": str, "boot": str}, "process": {"pid": int, "started": int}, "project": str,
           "source": {"commit": TEXT, "files": TEXT, "unknown": TEXT, "edits": [{"path": str, "sha256": TEXT}], "edits_total": int, "left_out": [{"path": str, "bytes": (int, type(None)), "modified": TEXT}],
-                     "ignored": (list, type(None)), "ignored_total": int},
+                     "ignored": (list, type(None)), "ignored_total": int, "ignored_rest": (str, type(None))},
           "images": [{"for": str, "name": str, "id": str}], "options": {}, "compiler": TEXT, "inputs": [{"path": str, "sha256": str, "files": int}],
           "data": [{"for": str, "version": TEXT, "sha256": str}], "goes_on_from": TEXT, "same_as": TEXT, "results": str,
           "steps": [{"name": str, "command": [str]}], "made": [{"path": str, "sha256": str, "build_id": TEXT}], "gaps": [{"code": str, "message": str}]}
@@ -356,7 +358,7 @@ def checkout(project):
 
 def source(project):
     """The commit of a project and the files with edits that nobody committed. Git runs with none of the project's own settings, which can start a program."""
-    known = {"repository": None, "commit": None, "branch": None, "files": None, "edits": [], "edits_total": 0, "left_out": [], "ignored": None, "ignored_total": 0, "unknown": None}
+    known = {"repository": None, "commit": None, "branch": None, "files": None, "edits": [], "edits_total": 0, "left_out": [], "ignored": None, "ignored_total": 0, "ignored_rest": None, "unknown": None}
     root = checkout(project)
     if root is None:
         return {**known, "unknown": "The project is not in a Git checkout, so its files are not known"}
@@ -432,9 +434,12 @@ def text_of(path):
 def looks(path):
     """What changes when somebody writes a file again. A checksum would take long for a large file, and let others guess a short password."""
     with contextlib.suppress(OSError):
-        about = path.lstat()
-        return {"bytes": about.st_size, "modified": f"{about.st_mtime_ns // 10**9}.{about.st_mtime_ns % 10**9:09d}"}
+        return look_of(path.lstat())
     return {"bytes": None, "modified": None}
+
+
+def look_of(about):
+    return {"bytes": about.st_size, "modified": f"{about.st_mtime_ns // 10**9}.{about.st_mtime_ns % 10**9:09d}"}
 
 
 def each_file(source):
@@ -456,7 +461,7 @@ def changed_since(run, build=True):
     paths = sorted({*others, *(path for path in before.keys() | after.keys() if before.get(path, 0) != after.get(path, 0))})
     if was["commit"] != is_now["commit"]:
         paths = [f"commit {(was['commit'] or '')[:12]}, now {(is_now['commit'] or '')[:12]}", *paths]
-    return paths or ["more files than a record names"]
+    return paths or [MORE]
 
 
 def unreadable(path):
@@ -474,9 +479,14 @@ def in_git(project):
     return {os.fsdecode(name) for name in done.stdout.split(b"\0")} if done and done.returncode == 0 else set()
 
 
+def stays_behind(name, names):
+    """Whether this is an object whose source is beside it. No copy for a build gets it, so the build makes it again."""
+    return bool(OBJECT.fullmatch(name)) and any(os.path.splitext(name)[0] + end in names for end in SOURCES)
+
+
 def beside_git(project, folder=None):
-    """{path: what tells that nobody wrote it again} of each file that a build can read and that Git does not keep, such as an ignored config.h: in the project, or in this copy
-    of it. What no copy for a build has is left out: see copy_source in run_jobs.py."""
+    """{path: size and time} of each file that a build can read and that Git does not keep, such as an ignored config.h: in the project, or in this copy of it.
+    What no copy for a build gets is left out: see copy_source in run_jobs.py."""
     folder, kept, home, found = str(folder or project), in_git(project), str(spt_folder.current().resolve()), []
     for place, names, files in os.walk(folder):
         inside = os.path.relpath(place, folder)
@@ -486,7 +496,7 @@ def beside_git(project, folder=None):
         names[:] = [name for name in names if name not in {*SKIPPED, run_guard.TREE} and os.path.join(place, name) != home]
         hidden = inside != "." and any(part[0] == "." for part in inside.split(os.sep))   # Such as .vscode, whose settings are for no build.
         for name in files:
-            if READ.fullmatch(name) and not hidden or COMPILED.fullmatch(name) and not any(os.path.splitext(name)[0] + end in files for end in SOURCES):
+            if READ.fullmatch(name) and not hidden and name != "compile_commands.json" or COMPILED.fullmatch(name) and not stays_behind(name, files):
                 where = os.path.normpath(os.path.join(inside, name))
                 if where not in kept:
                     found.append(where)
@@ -495,7 +505,8 @@ def beside_git(project, folder=None):
         path = os.path.join(folder, where)
         with contextlib.suppress(OSError):
             facts = os.lstat(path)
-            return (facts.st_mtime_ns, facts.st_size, facts.st_ino) if os.access(path, os.R_OK) else None
+            # Of a link only its text counts. What it leads to can be missing in a copy. And no copy has a pipe.
+            return look_of(facts) if stat.S_ISLNK(facts.st_mode) or stat.S_ISREG(facts.st_mode) and os.access(path, os.R_OK) else None
     return {where: facts for where, facts in zip(found, together(about, found), strict=True) if facts}
 
 
@@ -506,9 +517,13 @@ def by_look(path):
     return False
 
 
+def one_sum(what):
+    return hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest()
+
+
 def tells(path):
     """The checksum of a file that Git does not keep, or of its size and time."""
-    return hashlib.sha256(json.dumps(looks(path)).encode()).hexdigest() if by_look(path) else quietly(path)
+    return one_sum(looks(path)) if by_look(path) else quietly(path)
 
 
 def above(project):
@@ -516,39 +531,40 @@ def above(project):
     return os.path.relpath(project, checkout(project))
 
 
-def read_beside_git(project, folder, before, started):
-    """What a build had of these files, for its record. `before` is what the copy in `folder` had when it began. A file that the build itself wrote has no checksum, because an edit of it changes nothing."""
-    after, place = beside_git(project, folder), above(project)
-    began = datetime.datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp()
+def read_beside_git(project, folder, found):
+    """{path: checksum} of what a build finds in `folder`, the copy of the project, before it starts. `found` is beside_git of the project before the copy was made: an edit since then is not in the
+    copy, so it counts as one. None for a file that the copy does not have."""
+    return dict(zip(found, together(lambda path: one_sum(found[path]) if by_look(Path(project, path)) else quietly(Path(folder, path)), found), strict=True))
 
-    def read(path):
-        copy, own = Path(folder, path), Path(project, path)
-        if path not in same:
-            return None
-        if not by_look(copy):
-            return quietly(copy)
-        # The copy can have another date. And an edit since the run began is not in the program, so then it is like no file that the next run can find.
-        about = own.lstat() if os.path.lexists(own) else None
-        return tells(own) if about and max(about.st_mtime, about.st_ctime) < began + 0.001 else "0" * 64
-    same = {path for path, about in before.items() if after.get(path) == about}
+
+def noted_beside_git(project, folder, read):
+    """What the record says of these files. `read` is what the build found in `folder`, and now it has run. A file that it made itself has no checksum, because the next one makes it too."""
+    place, made = above(project), [path for path in beside_git(project, folder) if path not in read and not OBJECT.fullmatch(path)]
     # If there are too many, those far down in a folder are mostly somebody else's code.
-    named = sorted(same | {path for path in before.keys() | after.keys() if not COMPILED.fullmatch(path)}, key=lambda path: (path not in same, path.count("/"), path))
-    return {"ignored": [{"path": os.path.normpath(os.path.join(place, path)), "sha256": digest} for path, digest in
-                        zip(named, together(read, named[:MAX_EDITS]), strict=False)], "ignored_total": len(named)}
+    names = [*sorted(read, key=lambda path: (path.count("/"), path)), *sorted(made)]
+    return {"ignored": [{"path": os.path.normpath(os.path.join(place, path)), "sha256": read.get(path)} for path in names[:MAX_EDITS]], "ignored_total": len(names),
+            "ignored_rest": one_sum({path: read[path] for path in names[MAX_EDITS:] if path in read and not OBJECT.fullmatch(path)}) if len(names) > MAX_EDITS else None}
 
 
 def changed_beside_git(run):
-    """Which files that the build of this run read beside those of Git are not as they were, are new, or could not be read then."""
+    """Which files that the build of this run found beside those of Git are not as they were, are new, or could not be read then."""
     project, was = Path(run.data["project"]), run.data["source"]
     place, root = above(project), checkout(project)
     closed = [path for gap in run.data["gaps"] if gap["code"] == "NOT_COPIED" for path in gap.get("at") or ()]
-    found = [path for path in closed if os.path.lexists(project / path) and not unreadable(project / path)]
-    had = {row["path"]: row["sha256"] for row in was["ignored"] or []}
-    if was["ignored"] is not None and was["ignored_total"] == len(had):   # Else nobody knows whether a file was there.
-        found += [path for path in beside_git(project) if not COMPILED.fullmatch(path) and os.path.normpath(os.path.join(place, path)) not in had]
+    found = {os.path.normpath(os.path.join(place, path)) for path in closed if os.path.lexists(project / path) and not unreadable(project / path)}
+    if was["ignored"] is None:
+        return sorted(found)
+    had = {row["path"]: row["sha256"] for row in was["ignored"]}
     known = [path for path, digest in had.items() if digest]
-    edited = [path for path, digest in zip(known, together(lambda path: tells(root / path), known), strict=True) if digest != had[path]]
-    return sorted({*edited, *(os.path.normpath(os.path.join(place, path)) for path in found)})
+    found |= {path for path, digest in zip(known, together(lambda path: tells(root / path), known), strict=True) if digest != had[path]}
+    # An object that is new comes from a compiler: whoever adds one has to name it in a file, and that is the change.
+    more = {path: os.path.normpath(os.path.join(place, path)) for path in beside_git(project) if not OBJECT.fullmatch(path)}
+    more = {path: name for path, name in more.items() if name not in had}
+    if was["ignored_rest"] is None:
+        found |= set(more.values())
+    elif one_sum(dict(zip(more, together(lambda path: tells(project / path), more), strict=True))) != was["ignored_rest"]:
+        found.add(MORE)
+    return sorted(found)
 
 
 @contextlib.contextmanager
@@ -819,6 +835,8 @@ def differences(one, other):
         compare("edits", *({path: (one[path] or "deleted") if path in one else "no edit" for path in other_files} for one in edits))
     elif a["source"]["commit"] == b["source"]["commit"] and a["source"]["files"] != b["source"]["files"]:
         compare("edits", *(f"{data['source']['edits_total']} files, more than a record names, as a whole {(data['source']['files'] or 'not known')[:12]}" for data in (a, b)))
+    elif None not in (a["source"]["ignored"], b["source"]["ignored"]):
+        compare("edits", *(f"files that Git ignores, more than a record names, as a whole {(data['source']['ignored_rest'] or 'none')[:12]}" for data in (a, b)))
     compare("SPT", a["spt"]["version"], b["spt"]["version"])
     images = [{row["for"]: row for row in data["images"]} for data in (a, b)]
     for purpose in sorted(images[0].keys() | images[1].keys()):
@@ -837,6 +855,14 @@ def differences(one, other):
     for purpose in sorted(vulnerabilities[0].keys() | vulnerabilities[1].keys()):
         compare(f"data {purpose}", *(one.get(purpose) for one in vulnerabilities))
     return found
+
+
+def unseen(one, other):
+    """Why two runs without a difference can still have had another source, or None. Only a build for the fuzzer looks at the files that Git ignores."""
+    run = next((run for run in (one, other) if run.data["source"]["ignored"] is None and not run.data["source"]["unknown"]), None)
+    if run and Path(run.data["project"]).is_dir() and beside_git(Path(run.data["project"])):
+        return f"{run.name.capitalize()} did not look at the files that Git ignores, such as a config.h. So nobody knows whether these were the same."
+    return None
 
 
 def doubt(one, other):

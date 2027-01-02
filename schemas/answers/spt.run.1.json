@@ -168,6 +168,7 @@
         "left_out",
         "ignored",
         "ignored_total",
+        "ignored_rest",
         "unknown"
       ],
       "properties": {
@@ -287,12 +288,24 @@
               }
             }
           },
-          "description": "Files that Git does not keep, such as an ignored config.h, and that the build for the fuzzer could read. Of one over 32 MB, or that can hold a password, it is the checksum of its size and time. Null as checksum: the build writes this file itself. Null: this run has no such build."
+          "description": "Files that Git does not keep, such as an ignored config.h, and that the build for the fuzzer could read. Of a link, it is the checksum of its text. Of a file over 32 MB, or that can hold a password, it is the checksum of its size and time. It is what the build found when it began. Null as checksum: the build made this file itself. Null: this run has no such build."
         },
         "ignored_total": {
           "type": "integer",
           "minimum": 0,
           "description": "All of them, also if ignored has only the first ones."
+        },
+        "ignored_rest": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "One checksum for all the files that the build found and that ignored does not name. Null if it names them all."
         },
         "unknown": {
           "type": [

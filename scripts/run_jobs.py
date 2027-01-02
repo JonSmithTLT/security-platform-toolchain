@@ -737,7 +737,7 @@ def copy_source(job, target):
                 skipped.add(name)
                 if not link and path.is_dir() and name != "CMakeFiles":
                     folders.append(str(path.relative_to(project)))
-            elif path.suffix in (".o", ".lo") and any(path.stem + end in names for end in records.SOURCES):
+            elif records.stays_behind(name, names):
                 skipped.add(name)
                 objects.append(str(path.relative_to(project)))
             elif not link and not path.is_dir() and not path.is_file():
@@ -766,16 +766,17 @@ def fuzz_build(job, of, folder):
     forget_copies(project, job.run)
     repairs.project(job, of, os.R_OK)
     job.say("Copying the project, so that its own files stay as they are")
+    beside = records.beside_git(project) if not job.run.data["source"]["unknown"] else None
     try:
         _, objects = copy_source(job, source)
-        return packed(job, of, folder, source, objects, c, cxx)
+        return packed(job, of, folder, source, objects, beside, c, cxx)
     finally:
         removed(folder / "work")
         if not removed(source):   # The package has all that a campaign needs.
             job.lacks("COPY_LEFT", f"The copy of the project in {source} could not be removed.")
 
 
-def packed(job, of, folder, source, objects, c, cxx):
+def packed(job, of, folder, source, objects, beside, c, cxx):
     options, project, run = job.options, job.project, job.run
     line = options.get("command")
     if line is None:
@@ -787,7 +788,7 @@ def packed(job, of, folder, source, objects, c, cxx):
     if line and not options.get("command"):
         options["command"] = run.data["options"]["command"] = line
     line = line or detected(source, f"{TREE}/fuzz", source)[0][1]
-    before, beside = records.files_in(source), records.beside_git(project, source) if not run.data["source"]["unknown"] else None
+    before, read = records.files_in(source), None if beside is None else records.read_beside_git(project, source, beside)
     env = [f"CC={c}", f"CXX={cxx}", f"MAKEFLAGS=CC={c} CXX={cxx}", "ASAN_OPTIONS=detect_leaks=0", "AFL_QUIET=1", *(["AFL_USE_ASAN=1"] if options["checks"] == "address" else [])]
     # The record and the logs beside it are not for the container.
     work = folder / "work"
@@ -802,8 +803,8 @@ def packed(job, of, folder, source, objects, c, cxx):
         if objects:
             without(job, objects)
         raise Problem("BUILD_FAILED", f"The build for the fuzzer failed with exit code {code}. The lines above say why.")
-    if beside is not None:
-        run.data["source"].update(records.read_beside_git(project, source, beside, run.data["started"]))
+    if read is not None:
+        run.data["source"].update(records.noted_beside_git(project, source, read))
     made = records.made_since(source, before)
     mixed(job, source, "the fuzzer's compiler")
     version = re.search(r"\d+\.\d+\.\d+", run.data["compiler"] or "")
@@ -910,7 +911,7 @@ def taken(job, first):
     package = package_of(first)
     job.gaps += [gap for gap in first.data["gaps"] if gap["code"] in OF_PROGRAM]
     if job.run:
-        job.run.data["source"].update({name: first.data["source"][name] for name in ("ignored", "ignored_total")})
+        job.run.data["source"].update({name: first.data["source"][name] for name in ("ignored", "ignored_total", "ignored_rest")})
     return package
 
 
