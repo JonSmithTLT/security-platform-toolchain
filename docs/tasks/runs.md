@@ -107,10 +107,11 @@ Nothing that an earlier campaign learned is lost: an input that the program can'
 ```
 
 - **What counts as an edit:** a change in a file that Git keeps, or in one that Git ignores if a build reads files with such a name. That is
-  code such as `config.h`, a script, settings such as `local.mk` or `.env`, and a library. SPT compares them with what the build found when it began.
-  So what the build makes itself is no edit, but a `version.h` that was there before, and that each of your own builds writes anew with the time, is one.
-  Object files that are new, and ignored files in a hidden folder that are no library, don't count. If your build makes code from another file that Git
-  ignores, such as an `.xml`, take `--new` after a change there.
+  code such as `config.h`, a script, settings such as `local.mk` or `.env`, and a library. SPT compares them with what the build found when it began,
+  and a file that the build made itself, such as a `config.h` from `./configure`, with what it made. So a file that your own build makes in another way
+  counts too: a `Makefile` with your compiler in it once, and a `version.h` with the time in it after each of your builds.
+  Object files that are new, libraries that the build made itself, and ignored files in a hidden folder that are no library, don't count. If your build
+  makes code from another file that Git ignores, such as an `.xml`, or reads a folder through an ignored link, take `--new` after a change there.
 - **Other example inputs count too,** such as a new file in `seeds`, also if Git ignores it, or another folder that you name with `--inputs`. The new
   campaign takes them with the inputs found so far.
 - **If the program survives none of its inputs,** SPT can't fuzz it. The run ends soon and says so, with the bugs. Repair them, and the same command starts

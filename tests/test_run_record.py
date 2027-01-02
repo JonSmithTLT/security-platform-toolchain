@@ -228,6 +228,7 @@ def test_a_file_that_git_ignores_and_a_build_reads_is_known(ignoring):
     plain = {ignoring.name(path): one for path in ("config.h", "third/party.h", "third/ready.a", "third/ready.so.1.2", ".libs/libown.a", "version.h", "local.mk")}
     written = dict.fromkeys(map(ignoring.name, ("made.h", "new.a")))
     assert read.items() >= {**plain, **written}.items() and (source["ignored_total"], source["ignored_rest"]) == (len(read), None)
+    assert {row["path"]: row["made_sha256"] for row in source["ignored"] if "made_sha256" in row} == {ignoring.name("made.h"): one}
     others = {ignoring.name(path) for path in (".env", "key.h", "link.h")}
     assert read.keys() - plain.keys() - written.keys() == others | ({"part/main.o"} if "part" in ignoring.name("x") else set())
     # A checksum of a short password is the password.
@@ -237,8 +238,8 @@ def test_a_file_that_git_ignores_and_a_build_reads_is_known(ignoring):
 def test_it_says_which_file_that_git_ignores_has_changed(ignoring, place):
     project, run = ignoring.project, ignoring.build()
     other = begin(place, "fuzz", str(project.relative_to(place)))
-    # What the build makes itself, what no build reads, and the objects of a compiler change nothing.
-    write(project, made_dot_h="5", notes_dot_log="2", data_dot_xml="2", new_dot_a="2", newer_dot_o="1", obj__x_dot_o="2", obj__y_dot_lo="1", _dot_vscode__settings_dot_json="2", build__made_dot_h="2", venv__site_dot_py="2",
+    # What another compiler makes in its own way, what no build reads, and a file as the build made it change nothing.
+    write(project, made_dot_h="1", notes_dot_log="2", data_dot_xml="2", new_dot_a="2", newer_dot_o="1", obj__x_dot_o="2", obj__y_dot_lo="1", _dot_vscode__settings_dot_json="2", build__made_dot_h="2", venv__site_dot_py="2",
           node_modules__x__binding_dot_h="2", **{"build-spt__gcc__x_dot_h": "2", "compile_commands.json": "[]"})
     os.utime(project / "config.h")   # Written again with the same text.
     assert records.changed_since(run) == [] == records.changed_since(other)
@@ -252,6 +253,31 @@ def test_it_says_which_file_that_git_ignores_has_changed(ignoring, place):
     (project / "config.h").write_text("3")
     (place / "app/main.c").write_text("int main(void) { return 2; }\n")
     assert records.changed_since(run) == sorted([ignoring.name("third/newer.so"), ignoring.name("config.h"), "main.c"])
+
+
+def test_an_edit_of_a_file_that_the_build_made_itself_counts(ignoring, place):
+    """The config.h of a fresh checkout came from ./configure in the copy. The person ran that too and edited theirs, and the campaign went on with the old program."""
+    project, run = ignoring.project, ignoring.build()
+    write(project, made_dot_h="1")
+    assert records.changed_since(run) == []
+    for text in "23":
+        write(project, made_dot_h=text)
+        assert records.changed_since(run) == [ignoring.name("made.h")]
+        # The next build finds it, and then it is as every other one.
+        run = ignoring.build()
+        assert records.changed_since(run) == []
+    (project / "made.h").unlink()
+    assert records.changed_since(run) == [ignoring.name("made.h")]
+    assert records.changed_since(ignoring.build()) == []
+
+
+def test_what_no_later_build_would_find_is_no_edit_of_what_one_made(ignoring, place):
+    """Else each job would begin a new campaign. The copy has no folder of CMake, so there the build makes a file that is another one than in the project."""
+    run = ignoring.build(lambda: write(place / "copy", build__made_dot_h="7"))
+    assert ignoring.name("build/made.h") in {row["path"] for row in run.data["source"]["ignored"] if "made_sha256" in row} and records.changed_since(run) == []
+    (ignoring.project / "made.h").write_text("2")
+    (ignoring.project / "made.h").chmod(0)
+    assert os.access(ignoring.project / "made.h", os.R_OK) or records.changed_since(run) == [], "nobody can build with it"
 
 
 def test_two_builds_for_the_fuzzer_differ_by_what_git_ignores_too(ignoring, place):

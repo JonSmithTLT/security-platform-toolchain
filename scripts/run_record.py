@@ -538,11 +538,15 @@ def read_beside_git(project, folder, found):
 
 
 def noted_beside_git(project, folder, read):
-    """What the record says of these files. `read` is what the build found in `folder`, and now it has run. A file that it made itself has no checksum, because the next one makes it too."""
+    """What the record says of these files. `read` is what the build found in `folder`, and now it has run. A file that it made itself has no `sha256`, because the next one makes it too. What it made
+    is beside that: somebody's own build can make the same file in the project, such as a config.h, and then they edit it. Not so for a library, because each compiler makes another one."""
     place, made = above(project), [path for path in beside_git(project, folder) if path not in read and not OBJECT.fullmatch(path)]
     # If there are too many, those far down in a folder are mostly somebody else's code.
     names = [*sorted(read, key=lambda path: (path.count("/"), path)), *sorted(made)]
-    return {"ignored": [{"path": os.path.normpath(os.path.join(place, path)), "sha256": read.get(path)} for path in names[:MAX_EDITS]], "ignored_total": len(names),
+    wrote = [path for path in names[:MAX_EDITS] if path not in read and not COMPILED.fullmatch(path)]
+    wrote = dict(zip(wrote, together(lambda path: tells(Path(folder, path)), wrote), strict=True))
+    return {"ignored": [{"path": os.path.normpath(os.path.join(place, path)), "sha256": read.get(path), **({"made_sha256": wrote[path]} if wrote.get(path) else {})} for path in names[:MAX_EDITS]],
+            "ignored_total": len(names),
             "ignored_rest": one_sum({path: read[path] for path in names[MAX_EDITS:] if path in read and not OBJECT.fullmatch(path)}) if len(names) > MAX_EDITS else None}
 
 
@@ -558,8 +562,12 @@ def changed_beside_git(run):
     known = [path for path, digest in had.items() if digest]
     found |= {path for path, digest in zip(known, together(lambda path: tells(root / path), known), strict=True) if digest != had[path]}
     # An object that is new comes from a compiler: whoever adds one has to name it in a file, and that is the change.
-    more = {path: os.path.normpath(os.path.join(place, path)) for path in beside_git(project) if not OBJECT.fullmatch(path)}
-    more = {path: name for path, name in more.items() if name not in had}
+    there = {path: os.path.normpath(os.path.join(place, path)) for path in beside_git(project) if not OBJECT.fullmatch(path)}
+    # What the build made itself counts if the next build would find it in the project, and not the same.
+    made = {row["path"]: row["made_sha256"] for row in was["ignored"] if row.get("made_sha256")}
+    both = {path: name for path, name in there.items() if name in made}
+    found |= {name for name, digest in zip(both.values(), together(lambda path: tells(project / path), both), strict=True) if digest != made[name]}
+    more = {path: name for path, name in there.items() if name not in had}
     if was["ignored_rest"] is None:
         found |= set(more.values())
     elif one_sum(dict(zip(more, together(lambda path: tells(project / path), more), strict=True))) != was["ignored_rest"]:

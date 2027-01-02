@@ -406,13 +406,13 @@ def test_a_campaign_that_is_done_again_with_a_change_is_built_with_it(place, cam
 
 @pytest.fixture
 def builds(place, monkeypatch):
-    """Campaigns whose program is really built in a copy of the project, by a stand-in for make that reads config.h and writes version.h."""
+    """Campaigns whose program is really built in a copy of the project, by a stand-in for make that reads config.h, or makes it if there is none, and writes version.h."""
     for name, text in {"Makefile": "all:\n", "reader.c": "int main(void) { return 0; }\n", ".gitignore": "*.h\n*.a\n*.o\n*.mk\nreader\nlog.txt\n", "config.h": "1", "deps/libready.a": "1"}.items():
         (place.app / name).parent.mkdir(exist_ok=True)
         (place.app / name).write_text(text)
     checkout(place.app)
     monkeypatch.setattr(run_jobs, "fuzzable", lambda path: True)
-    place.acts(**{"make -j": 'install -m 755 /bin/true "$IN/reader"; cat "$IN/config.h" "$IN/local.mk" "$IN"/deps/* >> "$IN/reader" 2> /dev/null; date +%N > "$IN/version.h"; echo made >> "$IN/../../built"',
+    place.acts(**{"make -j": '[ -e "$IN/config.h" ] || echo made > "$IN/config.h"; install -m 755 /bin/true "$IN/reader"; cat "$IN/config.h" "$IN/local.mk" "$IN"/deps/* >> "$IN/reader" 2> /dev/null; date +%N > "$IN/version.h"; echo made >> "$IN/../../built"',
                   "spt-fuzz-package": """mkdir "$IN/../work/package"; cp "$IN/reader" "$IN/../work/package/app"; echo '{"target": "app", "files": [{"path": "app"}]}' > "$IN/../work/package/fuzz-package.json" """})
 
     def go(*words):
@@ -435,7 +435,7 @@ def test_an_edit_of_a_file_that_git_ignores_builds_again(place, builds):
     name, said = builds("fuzz")
     assert name == "fuzz 1.2" and "The source is the same, so this goes on with fuzz 1" in said
     # Somebody builds the project itself, and runs something that writes a log.
-    for path in ("version.h", "deps/new.o", "log.txt", "reader"):
+    for path in ("deps/new.o", "log.txt", "reader"):
         (place.app / path).write_text("other")
     name, said = builds("fuzz")
     assert name == "fuzz 1.3", said
@@ -444,8 +444,9 @@ def test_an_edit_of_a_file_that_git_ignores_builds_again(place, builds):
     (place.app / "config.h").write_text("2")
     name, said = builds("replay", "fuzz", "1")
     assert name == "replay 1.2" and "What is not as it was in fuzz 1: source (config.h). So this builds the program" in said
+    (place.app / "version.h").write_text("other")   # Their own build writes the time in it, as the one for the fuzzer did.
     name, said = builds("fuzz")
-    assert name == "fuzz 2" and "What is not as it was in fuzz 1: source (config.h). So this builds the program, and starts with the inputs that fuzz 1 found" in said
+    assert name == "fuzz 2" and "What is not as it was in fuzz 1: source (config.h, version.h). So this builds the program, and starts with the inputs that fuzz 1 found" in said
     (place.app / "local.mk").write_text("1")
     (place.app / "deps/libready.a").unlink()
     (place.app / "deps/libextra.a").write_text("1")
@@ -458,6 +459,22 @@ def test_an_edit_of_a_file_that_git_ignores_builds_again(place, builds):
     assert [row["what"] for row in compared["differences"]] == []
     compared = place.ask("compare", "fuzz", "1", "fuzz", "2")["data"]
     assert [(row["what"], list(row["second"])) for row in compared["differences"] if row["what"] == "edits"] == [("edits", ["config.h", "deps/new.o", "version.h"])]
+
+
+def test_an_edit_of_a_file_that_only_the_build_made_builds_again(place, builds):
+    """A fresh checkout has no config.h yet. So its first edit went unseen, and the next job went on with the old program."""
+    config = place.app / "config.h"
+    config.unlink()
+    assert builds("fuzz")[0] == "fuzz 1"
+    config.write_text("made\n")   # As their own build makes it.
+    name, said = builds("fuzz")
+    assert name == "fuzz 1.2" and "The source is the same, so this goes on with fuzz 1" in said
+    for number in (2, 3):
+        config.write_text(f"edit {number}")
+        name, said = builds("fuzz")
+        assert name == f"fuzz {number}" and f"What is not as it was in fuzz {number - 1}: source (config.h). So this builds the program" in said
+        assert f"edit {number}" in (place.spt / f"results/app/fuzz-{number}/package/app").read_bytes().decode("latin-1")
+    assert builds("fuzz")[0] == "fuzz 3.2"
 
 
 def test_other_inputs_to_start_with_are_taken(place, campaigns):
