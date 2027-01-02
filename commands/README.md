@@ -15,7 +15,7 @@ first lines.
 | `finding_store.py`, `finding_store.sql` | `qa-native` | [Keep one versioned record per bug](../docs/tasks/finding-store.md), with its history |
 | `replay_command.py` | `qa-native`, `qa-protocol`, `scanners`, `native-rocky8`, `ghidra-reader` | Find what a folder is called on the host, and write the command that replays a crash |
 | `spt_settings.py` | `native-rocky8`, `qa-native`, `qa-protocol`, `ghidra-reader` | Reads times such as `3d`, and the [`spt.toml`](../docs/tasks/settings.md) of a project |
-| `project_lists.py` | none | Reads `[folders]` and `[text]` of `spt.toml`. Used by `spt settings` |
+| `project_lists.py` | none yet | Reads `[folders]` and `[text]` of `spt.toml`. Used by `spt settings` and the [text check](../images/scanners/text/README.md) |
 | `text_form.py` | none yet | What a reader of one language hands to the [text check](../images/scanners/text/README.md) |
 | `qa_tools.py` | `qa-native`, `qa-protocol` | What both kinds of fuzzing share |
 | `live_screen.py` | `qa-native`, `qa-protocol` | The dashboard of a campaign in a terminal |

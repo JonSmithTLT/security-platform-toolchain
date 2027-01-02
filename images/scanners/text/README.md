@@ -54,6 +54,30 @@ One item of `text.json`:
 `left_out` counts what is no text for a reader: comments, names in `#include` and `import`, and
 empty strings.
 
+## Mark the words of a list
+
+Write the list into [`spt.toml`](../../../docs/tasks/settings.md#folders-and-words) at the top of the project:
+
+```toml
+[text]
+words = { "blacklist" = "blocklist", "Parcel Portal" = "Parcel Desk", "utilize" = "" }
+```
+
+`words` of an item then has each one that is in the text, with what to write instead, and its line and
+column in `text.txt`:
+
+```json
+"words": [{"found": "Blacklist", "use": "blocklist", "txt_line": 26, "column": 21}]
+```
+
+- Only whole words count. `blacklist` is not in `blacklists` or `blacklist_2`, but it is in `blacklist-entry`.
+- Upper and lower case are the same. Between two words of one entry can be any white space, also a line break.
+- If one entry is inside another, such as `Portal` and `Parcel Portal`, the longer one is marked.
+- `data.marked_count` in the job report counts the texts with a mark. The exit code stays 0.
+- Without a list, nothing is marked. A mistake in the list ends the run with exit code 20, and `error.message` names it.
+
+The other checks of the image don't read `spt.toml`, so a project can't weaken its own scan there.
+
 ## Exit codes
 
 | Code | `status` in the job report | Meaning |
