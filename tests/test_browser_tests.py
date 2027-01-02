@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -521,8 +522,13 @@ def test_a_damaged_report_does_not_hide_the_result(tmp_path):
         deep = {"suites": [deep]}
     found = browser_tests.outcomes(tmp_path, suite({"line": 1, "title": "t", "tests": [{"projectName": "p", "status": "unexpected", "results": [last]}]}), "x")
     assert found["failed"] == ["a:1 t (p)"] and found["reasons"][0]["files"] == []
-    with pytest.raises(browser_tests.DAMAGED):
-        browser_tests.outcomes(tmp_path, suite(**deep), "x")
+    usual = sys.getrecursionlimit()
+    sys.setrecursionlimit(1000)   # What other tests import can have raised it.
+    try:
+        with pytest.raises(browser_tests.DAMAGED):
+            browser_tests.outcomes(tmp_path, suite(**deep), "x")
+    finally:
+        sys.setrecursionlimit(usual)
 
 
 def test_what_the_tests_leave_in_place_of_a_report_stops_nothing(tmp_path):
