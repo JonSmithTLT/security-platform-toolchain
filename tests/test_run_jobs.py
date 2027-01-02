@@ -315,6 +315,29 @@ def test_what_nobody_may_read_is_named_and_not_in_the_copy(tmp_path):
     assert sorted(str(path.relative_to(tmp_path / "copy")) for path in (tmp_path / "copy").rglob("*")) == ["gone", "src", "src/a.c"]
 
 
+# Where a link leads that nobody can follow. Root may look into the closed folder of somebody else, and this stops root in the same way.
+CLOSED = "x" * 300
+
+
+@pytest.mark.parametrize("name", ["data", "src/part.c", "corpus", "tests", ".claude", ".git", "old/CMakeCache.txt"])
+def test_a_link_into_a_closed_folder_ends_no_job(place, builds, name):
+    """Such as one to the test data of somebody else. Each job asked what is there, and all that a person got was "Permission denied"."""
+    if name == ".git":
+        shutil.rmtree(place.app / name)
+    (place.app / name).parent.mkdir(exist_ok=True)
+    (place.app / name).symlink_to(CLOSED)
+    for words in (["build"], ["build", "--compiler", "gcc16"], ["fuzz"]):
+        builds(*words)
+    if name not in (".git", "old/CMakeCache.txt"):   # A copy has neither.
+        assert os.readlink(place.spt / "results/app/build-2/tree" / name) == CLOSED
+
+
+def test_a_link_into_a_closed_folder_among_the_crashes_ends_no_replay(place, campaigns):
+    """The program that was fuzzed can write one there."""
+    (Path(campaigns("fuzz")["folder"]) / "output/results/fuzzing/evidence/crashes/two").symlink_to(CLOSED)
+    assert campaigns("replay")["name"] == "replay 1.1"
+
+
 class Choice:
     def __init__(self, program=None, picked=None):
         self.options, self.pick, self.say = {"program": program}, lambda _, __: picked, lambda _: None
@@ -1161,6 +1184,34 @@ def test_a_source_that_changed_is_not_shown_as_that_of_the_crash(place, campaign
     (job / "tool-result.json").write_text('{"findings": 7}')
     assert place.ask("ticket", code=2)["error"]["code"] == "NO_BUGS"
     assert "return a[1]" not in page and "reader.c:2" in page
+
+
+@pytest.mark.parametrize("mark", ["--skip-worktree", "--assume-unchanged"])
+def test_an_edit_that_git_was_told_to_overlook_is_fuzzed_and_stays_out_of_a_ticket(place, campaigns, mark):
+    """Git does not name such an edit, and somebody can have a password in it that nobody else may see."""
+    (place.app / "reader.c").write_text(READER)
+    checkout(place.app)
+    first = campaigns("fuzz")
+    subprocess.run(["git", "-C", str(place.app), "update-index", mark, "reader.c"], check=True)
+    (place.app / "reader.c").write_text(READER.replace("= 7", '= "Lindenblatt9"[0]'))
+    second = campaigns("fuzz")
+    assert (first["name"], second["name"], len(campaigns.built)) == ("fuzz 1", "fuzz 2", 2), "it went on with the program without the edit"
+    crashed(place, second)
+    one, = place.ask("ticket")["data"]["tickets"]
+    page = Path(one["page"]).read_text()
+    assert (one["file"], one["line"]) == ("reader.c", 2) and "with edits that are in no commit: reader.c\n" in page and "return level(a);" not in page
+    assert "Lindenblatt9" not in page
+
+
+def test_a_ticket_shows_no_edit_that_only_a_size_and_a_time_tell(place, campaigns):
+    """What Git keeps of a file with a filter is not what is in it, so nobody can say which of its lines are in no commit."""
+    (place.app / "reader.c").write_text(READER)
+    (place.app / ".gitattributes").write_text("reader.c filter=seal\n")
+    checkout(place.app)
+    (place.app / "reader.c").write_text(READER.replace("= 7", '= "Lindenblatt9"[0]'))
+    crashed(place, campaigns("fuzz"))
+    page = Path(place.ask("ticket")["data"]["tickets"][0]["page"]).read_text()
+    assert "Lindenblatt9" not in page and "with edits that are in no commit: reader.c\n" in page
 
 
 def test_a_campaign_without_a_bug_gets_no_ticket(place, campaigns):

@@ -351,7 +351,7 @@ def process(pid=None):
 
 def checkout(project):
     """The checkout that the project is in, or None."""
-    return next((folder for folder in (project, *project.parents) if (folder / ".git").exists()), None)
+    return next((folder for folder in (project, *project.parents) if os.path.exists(folder / ".git")), None)
 
 
 def source(project):
@@ -414,7 +414,7 @@ def inner(root):
 def is_inner(root, name):
     """Whether this is a checkout in the other one, and no link, which would lead out of it."""
     place = root.resolve() / name
-    return (place / ".git").exists() and place.resolve() == place != root.resolve() and root.resolve() in place.parents
+    return os.path.exists(place / ".git") and place.resolve() == place != root.resolve() and root.resolve() in place.parents
 
 
 def end_of(path, most):
@@ -586,7 +586,7 @@ def contents(path):
         for name in sorted(found):
             one = Path(place, name)
             with contextlib.suppress(FileNotFoundError):
-                if one.is_file() and not one.is_symlink():
+                if not one.is_symlink() and one.is_file():
                     total.update(os.fsencode(one.relative_to(path)) + b"\0" + checksum(one).encode() + b"\n")
                     files, size = files + 1, size + one.stat().st_size
     return {"path": str(path), "sha256": total.hexdigest(), "files": files, "bytes": size}

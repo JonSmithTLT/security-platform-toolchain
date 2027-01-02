@@ -442,5 +442,5 @@ def test_results_that_the_project_names_outside_of_itself_do_not_count(tmp_path)
     (tmp_path / "app/test-results").mkdir(parents=True)
     (tmp_path / "keys").mkdir()
     (tmp_path / "app/way").symlink_to(tmp_path / "keys")
-    for named, there in (("test-results", True), (str(tmp_path / "app/test-results"), True), ("../keys", False), (str(tmp_path / "keys"), False), ("way", False)):
+    for named, there in (("test-results", True), (str(tmp_path / "app/test-results"), True), ("../keys", False), (str(tmp_path / "keys"), False), ("way", False), (f"/{'x' * 300}", False)):
         assert bool(browser_tests.written(tmp_path / "app", named, 0)) == there, named

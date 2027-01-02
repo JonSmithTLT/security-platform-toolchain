@@ -227,7 +227,7 @@ def why_closed(folder):
 
 def refused(folders, of=None):
     """The one of these folders that Docker can't open, or None. A network drive can keep root out, so a container that does nothing tries those that are on one."""
-    mounts = [part for number, one in enumerate(folders) if one.exists() and first_run.on_share(one) for part in bind(one, f"/{number}")]
+    mounts = [part for number, one in enumerate(folders) if os.path.exists(one) and first_run.on_share(one) for part in bind(one, f"/{number}")]
     if not mounts or not (with_image := own_image(of)):
         return None
     done = subprocess.run(["docker", "run", "--rm", "--pull=never", "--network", "none", *(["--security-opt=label=disable"] if enforcing() else []), *mounts, "--entrypoint", "true", with_image], capture_output=True, text=True)

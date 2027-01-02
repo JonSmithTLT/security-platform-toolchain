@@ -212,7 +212,7 @@ lines as you ask for with `limit`, or fewer if the answer would get larger than 
 | `SUBMODULES_NOT_READ` | Submodules that are not checked out |
 | `LINES_CUT` | Lines over 1,024 bytes, of which `text` has only the start |
 | `EDITS_NOT_READ` | Uncommitted edits that are not in the answer. `message` says why, and `at` names files that changed after the version that a trace read |
-| `SECRETS_LEFT_OUT` | New files that may hold a password or a key, by their name or because they are a private key |
+| `SECRETS_LEFT_OUT` | New files that may hold a password or a key, by their name or because they are a private key, and edits of such files that Git was told to overlook |
 | `FILES_LEFT_OUT` | Uncommitted files that are too large or too many |
 | `FILES_NOT_COMPARED`, `CALLERS_NOT_COMPLETE`, `CALLERS_NOT_LOOKED_FOR` | In `list_changes`: files whose functions were not compared, and callers that were not all found |
 | `REPOSITORY_NOT_READABLE` | Folders that cannot be searched, in the list of repositories |

@@ -386,7 +386,7 @@ def mount(folder):
 def written(folder, named, begin):
     """Where this run wrote, and not an earlier one. The project's own code says the name, and can name what is not in the project."""
     place = Path(os.path.normpath(folder / named))
-    return str(place) if place.exists() and place.resolve().is_relative_to(folder.resolve()) and place.stat().st_mtime >= begin else None
+    return str(place) if place.resolve().is_relative_to(folder.resolve()) and place.exists() and place.stat().st_mtime >= begin else None
 
 
 def ready(folder, step, say, ask, lacks):

@@ -396,6 +396,8 @@ def test_the_checksum_of_a_folder_follows_names_and_bytes(tmp_path):
         (tmp_path / name / "sub/y").write_bytes(b"2")
     one, two = (records.contents(tmp_path / name) for name in ("one", "two"))
     assert (one["sha256"], one["files"], one["bytes"]) == (two["sha256"], 2, 2)
+    (tmp_path / "two/way").symlink_to("x" * 300)   # Nobody can follow this link, as if it led into a closed folder.
+    assert records.contents(tmp_path / "two") == two
     (tmp_path / "two/sub/y").rename(tmp_path / "two/sub/z")
     renamed = records.contents(tmp_path / "two")["sha256"]
     (tmp_path / "one/x").write_bytes(b"3")
@@ -600,6 +602,33 @@ def test_an_edit_in_a_submodule_and_in_a_large_file_counts(place, monkeypatch):
     assert records.changed_since(later) == []
     (place / "app/.env").write_text("PIN=4321\n")
     assert records.changed_since(later) == [".env"]
+
+
+@pytest.mark.parametrize("mark", ["--skip-worktree", "--assume-unchanged"])
+def test_an_edit_that_git_was_told_to_overlook_counts_also_in_a_submodule(place, mark):
+    checkout(place / "lib")
+    checkout(place / "app")
+    git(place / "app", "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(place / "lib"), "lib")
+    git(place / "app", "commit", "-qm", "with lib")
+    git(place / "app", "update-index", mark, "main.c", "lib")
+    git(place / "app/lib", "update-index", mark, "main.c", "gone.c")
+    run = right(begin(place))
+    assert records.changed_since(run) == [] and run.data["source"]["edits"] == []
+    (place / "app/main.c").write_text("int main(void) { return 50; }\n")
+    (place / "app/lib/main.c").write_text("int main(void) { return 60; }\n")
+    (place / "app/lib/gone.c").unlink()
+    edited = right(begin(place))
+    assert records.changed_since(run) == sorted(row["path"] for row in edited.data["source"]["edits"]) == ["lib/gone.c", "lib/main.c", "main.c"]
+    git(place / "app/lib", "commit", "-q", "--allow-empty", "-m", "second")
+    assert records.changed_since(edited) == ["lib"]
+
+
+def test_a_submodule_in_a_closed_folder_ends_no_run(place):
+    checkout(place / "app")
+    (place / "app/.gitmodules").write_text("[submodule \"lib\"]\n\tpath = lib\n")
+    (place / "app/lib").symlink_to("x" * 300)   # Nobody can look into it, also not root.
+    source = right(begin(place)).data["source"]
+    assert source["unknown"] is None and [row["path"] for row in source["edits"]] == [".gitmodules", "lib"]
 
 
 def test_a_checkout_inside_that_git_cannot_read_hides_no_other_edit(place):

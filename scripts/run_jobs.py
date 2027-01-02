@@ -408,7 +408,7 @@ def project_mounts(project, source=None):
     """The project at its own path, which keeps the paths in debug information right."""
     source = source or project
     shared = shared_git(project)
-    if source != project and (project / ".git").exists() and not (source / ".git").exists():
+    if source != project and os.path.exists(project / ".git") and not (source / ".git").exists():
         # A copy has no history of its own, and a build can ask for it. This is where the real one is mounted.
         (source / ".git").mkdir() if (project / ".git").is_dir() else (source / ".git").touch()
     # SPT's own folder can be in the project, and the records of the runs are in it.
@@ -417,7 +417,7 @@ def project_mounts(project, source=None):
         run_guard.shared(shared)
     closed = dict.fromkeys([*READ_ONLY, *run_guard.protected(project)]) if run_guard.strict() else READ_ONLY
     own = [home.relative_to(real)] if home.is_relative_to(real) and home != real else []
-    inside = [name for name in (*closed, *own) if (source / name).exists() and not (run_guard.strict() and (project / name).is_symlink())]
+    inside = [name for name in (*closed, *own) if os.path.exists(source / name) and not (run_guard.strict() and (project / name).is_symlink())]
     if source != project and repairs.first_run.on_share(home):
         # Docker mounts these in the copy, and root, which can be nobody on a network drive, has to get through the folders above them. On a disk of this machine
         # a closed project stops no root, but its copy does here. What such a folder kept from others is closed itself then.
@@ -728,18 +728,19 @@ def copy_source(job, target):
         # SPT's own folder can be in the project too, and the copy with it.
         skipped = {name for name in names if name in (".git", "node_modules", TREE) or place / name == home}
         for name in set(names) - skipped:
-            path = place / name
+            # A link is copied as it is. It can lead into a folder that this user may not look into, and then each question about what is there is an error.
+            path, link = place / name, (place / name).is_symlink()
             if records.unreadable(path):
                 skipped.add(name)
                 closed.append(str(path.relative_to(project)))
-            elif path.is_dir() and not path.is_symlink() and (path / "CMakeCache.txt").is_file() or name in ("CMakeCache.txt", "CMakeFiles"):
+            elif not link and path.is_dir() and os.path.isfile(path / "CMakeCache.txt") or name in ("CMakeCache.txt", "CMakeFiles"):
                 skipped.add(name)
-                if path.is_dir() and name != "CMakeFiles":
+                if not link and path.is_dir() and name != "CMakeFiles":
                     folders.append(str(path.relative_to(project)))
             elif path.suffix in (".o", ".lo") and any(path.stem + end in names for end in records.SOURCES):
                 skipped.add(name)
                 objects.append(str(path.relative_to(project)))
-            elif not path.is_symlink() and not path.is_dir() and not path.is_file():
+            elif not link and not path.is_dir() and not path.is_file():
                 skipped.add(name)   # A socket or a pipe cannot be copied.
         return skipped
     try:
@@ -875,7 +876,11 @@ def seeds(job):
         if not folder.is_dir() or not any(folder.iterdir()):
             raise Problem("NO_INPUTS", f"{folder} is no folder with files in it.")
         return folder
-    found = next((job.project / name for name in SEEDS if (job.project / name).is_dir() and any((job.project / name).iterdir())), None)
+
+    def filled(folder):
+        with contextlib.suppress(OSError):   # Nobody asked for it, so one that is closed to this user is like none.
+            return folder.is_dir() and any(folder.iterdir())
+    found = next((job.project / name for name in SEEDS if filled(job.project / name)), None)
     if found:
         if run_guard.strict():
             run_guard.guard.inside(found, "The folder")
@@ -1032,7 +1037,7 @@ def replay(job):
     for folder, root in [(root / "results/fuzzing/evidence" / name, root) for name in ("crashes", "hangs") for root in places]:
         if folder.resolve() != folder:
             raise Problem("NO_FILES", f"{folder} leads to another place, {folder.resolve()}, so nothing is taken from there.")
-        crashes += [(path, root) for path in sorted(folder.glob("*")) if path.is_file() and not path.is_symlink()]
+        crashes += [(path, root) for path in sorted(folder.glob("*")) if not path.is_symlink() and path.is_file()]
     if not crashes:
         raise Problem("NO_CRASHES", f"{first.name.capitalize()} found no crash, so there is nothing to replay.")
     builder, fuzzer = job.image("build", lambda: build_image(project)), job.image("fuzz", lambda: image("fuzz", own("qa-native")))

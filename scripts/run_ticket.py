@@ -64,7 +64,7 @@ def version(run):
     source = run.data["source"]
     if not source["commit"]:
         return None
-    edits = [row["path"] for row in source["edits"]]
+    edits = list(records.each_file(source))
     return f"commit {source['commit']}" + (f" with edits that are in no commit: {', '.join(edits[:5])}{f' and {len(edits) - 5} more' if len(edits) > 5 else ''}" if edits else "")
 
 
@@ -124,7 +124,7 @@ def write(first, bug):
             inputs=[{**finding_report.input_facts(str(work / name)), "file": f"input/{name}"}],
             logs=[{"tool": (finding.get("raw") or {}).get("tool") or "log", "file": "log.txt", "attached": True}] if log else None,
             # A program can name any file in its log, such as one with passwords that Git ignores. So only what is in Git is shown, and no file with an edit that is in no commit.
-            source_files=records.in_git(Path(project)) - {os.path.relpath(root / row["path"], project) for row in first.data["source"]["edits"]}, source_root=project if records.changed_since(first, build=False) == [] and first.data["source"]["edits_total"] <= len(first.data["source"]["edits"]) else None,
+            source_files=records.in_git(Path(project)) - {os.path.relpath(root / path, project) for path in records.each_file(first.data["source"])}, source_root=project if records.changed_since(first, build=False) == [] and first.data["source"]["edits_total"] <= len(first.data["source"]["edits"]) else None,
             program={"name": Path(about["target"]).name, "version": version(first), "repository": origin.of(root) if root.is_dir() else None},
             replay={"spt_command": spt, "plain_command": plain,
                     "program": f"the folder program in {FILES}, which belongs to this report. It is for Linux on {platform.machine()}{f' with glibc {glibc} or newer' if glibc else ''}. "
