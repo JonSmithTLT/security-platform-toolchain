@@ -116,6 +116,9 @@ TEXTS = {
         (32, 32, "node:os", "import"),
         (32, 32, "a unix"),
         (32, 32, "no unix"),
+        (34, 34, "in a longer argument"),
+        (36, 36, "concat"),
+        (36, 36, "at its end", "value.split().map()[]"),  # Only names and brackets, not what stands in them
     ],
     "forms.ts": [
         (5, 5, "on the way", None),
@@ -131,7 +134,7 @@ TEXTS = {
         (14, 14, "Parcel {}", None),
         (15, 15, "delivered"),
         (15, 15, "delivered", "label"),
-        (15, 15, "delivered", 'label<"delivered">("delivered").replace'),
+        (15, 15, "delivered", "label().replace"),
         (16, 16, "a declared type", None),
     ],
     "Page.tsx": [
@@ -224,7 +227,7 @@ COUNTED = {
     "forms.c": {"comment": 3, "import": 2, "syntax": 0, "empty": 2},
     "forms.cpp": {"comment": 1, "import": 2, "syntax": 1},
     "forms.py": {"comment": 2, "syntax": 0, "empty": 3},
-    "forms.js": {"comment": 2, "import": 3, "syntax": 1, "empty": 5},
+    "forms.js": {"comment": 2, "import": 3, "syntax": 1, "empty": 6},
     "forms.ts": {"comment": 1, "import": 2, "syntax": 0, "empty": 0},
     "Page.tsx": {"comment": 2, "import": 1, "syntax": 0},
     "page.html": {"comment": 3, "import": 0, "syntax": 0, "empty": 1},  # White space between two tags is no text
@@ -238,7 +241,7 @@ NOT_PRINTED = {
     "forms.c": {"this needs a larger int", "{}", "begins ", "in the depot", "elsewhere", " and ends", "for the compiler", "never built"},
     "forms.cpp": {"a box holds something", "left ", "right"},
     "forms.py": {"{}"},
-    "forms.js": {"{}", "node:os", "no unix"},
+    "forms.js": {"{}", "node:os", "no unix", "concat"},
     "forms.ts": {"on the way", "to {}", "the state", "default type", "a declared type"},
     "Page.tsx": {"on time"},
     "page.html": {"from a script", "Hello {}"},

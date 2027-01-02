@@ -30,5 +30,9 @@ say(`${value}`);
 say({ "a key": "a value" });
 say("-".replace(/["'`]/g, ""));
 say((await import("node:os")).EOL === "\n" ? "a unix" : 'no unix');
+say(value.split("").map((part) => {
+  say("in a longer argument");
+  return part;
+})["concat"]("at its end").at(-1));
 export * from "node:path";
 export default path;
