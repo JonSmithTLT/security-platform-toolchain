@@ -2256,6 +2256,46 @@ def test_a_replay_can_end_after_some_inputs_that_take_too_long(tmp_path):
     assert set(told) == {"INPUTS_NOT_RUN", "INPUTS_TIMED_OUT"} and told["INPUTS_NOT_RUN"]["message"].startswith("These inputs were not tried")
 
 
+def test_an_input_that_ends_later_than_the_fuzzer_allows_is_too_slow(tmp_path):
+    """The fuzzer had allowed 1 second and the replay 15. So an input that took three seconds, as before, ended in time and looked repaired."""
+    code, findings = "case ${1##*/} in *late) sleep 1.4;; *never) sleep 30;; esac\nexit 0\n", []
+    result, status = _replay(tmp_path, code, ("1-good", "2-late", "3-never", "4-crash-1-late", "crash-late"), timeout_seconds=3, slow_after=1.0, findings=findings)
+    assert [(row["timeout"], row["outcome_reason"], row["runs"]) for row in result["results"]] == [
+        (False, "clean_exit", 1), (True, "timeout", 2), (True, "timeout", 1), (False, "clean_exit", 1), (False, "clean_exit", 1)]
+    took = result["results"][1]["took_seconds"]
+    assert 1.4 <= took < 3 and [row["took_seconds"] for row in result["results"]] == [None, took, None, None, None]
+    assert (status, result["timeout_count"], result["slow_after_seconds"], result["timeout_seconds"]) == ("failure", 2, 1.0, 3)
+    late, never = findings
+    assert late["input_time"] == {"allowed_seconds": 1.0, "took_seconds": took} and never["input_time"] == {"allowed_seconds": 1.0, "waited_seconds": 3}
+    assert late["message"].startswith(f"The run on the input 2-late did not finish in 1 second. With more time it ended after {took:g} seconds. Its output is in")
+    assert never["message"].startswith("The run on the input 3-never did not finish in 3 seconds. Its output is in")
+    assert f"- Did not finish in 1 s: 2, of which 1 ended later, after {took:g} s\n" in (tmp_path / "rep/replay-summary.md").read_text()
+
+
+def test_one_slow_run_can_be_a_busy_machine(tmp_path):
+    findings = []
+    result, status = _replay(tmp_path, "[[ -e $0.ran ]] && exit 0\ntouch $0.ran; sleep 1.2\n", slow_after=1.0, findings=findings)
+    (row,) = result["results"]
+    assert (status, row["status"], row["runs"], row["took_seconds"], findings) == ("success", "not_reproduced", 2, None, [])
+
+
+def test_a_replay_waits_as_long_as_the_fuzzer_did(tmp_path):
+    result, status = _replay(tmp_path, "sleep 1.4\n", timeout_seconds=1, slow_after=1.8)
+    assert (status, result["timeout_seconds"], result["results"][0]["runs"]) == ("success", 2, 1)
+
+
+def test_valgrind_can_not_say_what_was_too_slow_for_the_fuzzer(tmp_path):
+    with pytest.raises(qa_tools.QAToolError, match="Valgrind makes every program many times slower") as caught:
+        _replay(tmp_path, "exit 0\n", slow_after=1.0, use_valgrind=True)
+    assert caught.value.code == "SLOW_AFTER_NOT_POSSIBLE"
+
+
+def test_an_input_that_crashes_late_is_a_crash(tmp_path):
+    result, status = _replay(tmp_path, "sleep 1.2; kill -SEGV $$\n", timeout_seconds=3, slow_after=1.0)
+    (row,) = result["results"]
+    assert (status, row["status"], row["runs"], row["took_seconds"]) == ("failure", "still_repro", 1, None)
+
+
 @pytest.mark.parametrize("limit", [0, 3])
 def test_a_replay_without_a_reason_to_end_tries_all(tmp_path, limit):
     result, _ = _replay(tmp_path, "[[ $1 == *slow* ]] && sleep 30\nexit 0\n", ("1-slow", "2-slow", "3-good"), timeout_seconds=1, max_timeouts=limit)

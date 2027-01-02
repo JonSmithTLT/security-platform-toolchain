@@ -73,6 +73,7 @@
       "properties": {
         "dictionaries": { "type": "array", "items": { "type": "object", "required": ["name", "sha256"], "properties": { "name": { "type": "string" }, "sha256": { "type": "string" } } } },
         "input_timeout_seconds": { "type": ["number", "null"], "description": "The most time for one input. null for the engine's own limit." },
+        "allowed_seconds": { "type": "number", "description": "How long an input may take with this or with the engine's own limit. One that takes longer is saved as a hang." },
         "engine_args": { "type": "array", "items": { "type": "string" } },
         "engine_env": { "type": "array", "items": { "type": "string" } }
       }

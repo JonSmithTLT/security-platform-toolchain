@@ -98,6 +98,12 @@ def test_a_job_that_found_only_hangs_says_how_to_replay_those(monkeypatch):
     monkeypatch.setenv("SPT_REPLAY", "spt run replay fuzz 3")
     lines = _lines(hangs=True)
     assert lines[1] == "## Replay the hangs" and lines[3] == "This builds the program from the source of now, runs them again, and says where the program is when their time is over:"
+    # A slow program is as slow as it was, also if it ends within the time of the replay.
+    lines = _lines(hangs=True, slow_after=0.5)
+    assert lines[3] == "This builds the program from the source of now, runs them again, and says which still take longer than 0.5 seconds, and where the program is then:"
+    monkeypatch.delenv("SPT_REPLAY")
+    lines = _lines(hangs=True, slow_after=1.0, timeout="2m")
+    assert lines[3].startswith("This runs them again, and says which still take longer than 1 second, and where") and "--settings=none --timeout=2m --slow-after=1 " in " ".join(_command(lines)[1])
 
 
 def test_a_folder_that_a_mount_cannot_take_is_not_printed():

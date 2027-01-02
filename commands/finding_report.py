@@ -31,6 +31,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import command_help  # noqa: E402
 from answer import Parser  # noqa: E402
+from spt_settings import seconds_text  # noqa: E402
 
 # A crash frame as crash_report writes it, e.g. "#3 <addr> in handle_record lib/example.c:57".
 # The function can hold spaces (a C++ signature such as "put_item(int, int)"), so match it non-greedily
@@ -139,6 +140,7 @@ def build_record(
             "title": _title(finding.get("title", "Program error"), location, function),
             "kind": kind,
             "message": finding.get("message", ""),
+            "input_time": finding.get("input_time"),
             "cwe": cwe,
             "location": location,
             "function": function,
@@ -837,7 +839,7 @@ def _bad(record: dict[str, Any]) -> dict[str, Any]:
             return _scale(1, "the memory is only reserved, never touched; the program returns a clean error", "computed")
         return _scale(1, "an allocation request; whether it is really committed was not measured (reserve-only is low)", "guess")
     if kind == "hang":
-        return _scale(2, "a stall; the real cost depends on timeouts and restarts", "guess")
+        return _scale(2, "it takes too long; the real cost depends on timeouts and restarts", "guess")
     # Kinds a sanitizer names but that are not a wild read/write: give each its own reason instead of the
     # generic fallback. None is ever low-and-certain (no low rating is computed from a crash log); each is a
     # guess with a reason that says when it turns into a memory bug.
@@ -1072,7 +1074,8 @@ def _consequence(record: dict[str, Any]) -> str:
             return f"{frm} makes the program fault at address zero: a null-pointer dereference, or a crafted address the sanitizer reported as the zero page \u2014 the two cannot be told apart from this log alone."
         return f"{frm} makes the program read from a wild address the sanitizer did not pin to a buffer; it can crash it or leak memory."
     if kind == "hang":
-        return f"{frm} makes the program stall."
+        allowed = (what.get("input_time") or {}).get("allowed_seconds")
+        return f"{frm} made the program take {f'longer than {seconds_text(allowed)}' if allowed else 'too long'}."
     return f"{frm} makes the program fail ({kind})."
 
 
@@ -1154,7 +1157,8 @@ def render(record: dict[str, Any]) -> str:
         out.append("")
     out.append("## Triage")
     where = triage["what"]["where"]
-    kind_text = triage["what"]["kind"]
+    # The fuzzer doesn't know whether an input never ends or is only slow.
+    kind_text = {"hang": "hang or slowness"}.get(triage["what"]["kind"], triage["what"]["kind"])
     out.extend(_program_lines(record))
     article = "an" if kind_text[:1].lower() in "aeiou" else "a"
     out.append(f"- What it is: {article} {kind_text} bug in {where} code"
@@ -1196,7 +1200,7 @@ def render(record: dict[str, Any]) -> str:
     out.extend(f"- {message}" for message in shown) if shown else out.append("- Nothing beyond the sections above.")
     out.append("")
     out.append("## Proof")
-    out.extend(_proof_lines(record["proof"], record["what"].get("kind") == "hang"))
+    out.extend(_proof_lines(record["proof"], what))
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -1465,7 +1469,26 @@ def _versions_line(versions: dict[str, Any]) -> str:
     return "It was not checked which versions have it."
 
 
-def _proof_lines(proof: dict[str, Any], hang: bool = False) -> list[str]:
+def _slow_code(command: str, time: dict[str, Any]) -> str:
+    """What the exit code of a replay says about an input that took too long."""
+    limit = re.search(r"--slow-after[ =](\d+(?:\.\d+)?)(?!\S)", command)
+    if limit is None:   # A person gave this command.
+        return "It ends with exit code 2 if the program does not end in the time that this command gives it."
+    again = time.get("took_seconds") is None or time["took_seconds"] > float(limit[1])
+    return f"It ends with exit code 2 if the program takes longer than {seconds_text(float(limit[1]))} again{', so 2 is right here' if again else ''}."
+
+
+def _slow_alone(time: dict[str, Any]) -> str:
+    """How long the program takes for an input that took too long, as far as SPT knows."""
+    if time.get("took_seconds") is not None:
+        return f"It took {seconds_text(time['took_seconds'])} when SPT ran it again"
+    if time.get("waited_seconds") is not None:
+        return f"It had not ended after {seconds_text(time['waited_seconds'])} when SPT ran it again. Ctrl+C ends it"
+    return f"It takes {'longer than ' + seconds_text(time['allowed_seconds']) if time else 'too long'}, and may never end. Ctrl+C ends it"
+
+
+def _proof_lines(proof: dict[str, Any], what: dict[str, Any]) -> list[str]:
+    hang, time = what.get("kind") == "hang", what.get("input_time") or {}
     lines: list[str] = []
     for item in proof.get("inputs", []):
         where = item.get("file")
@@ -1490,14 +1513,14 @@ def _proof_lines(proof: dict[str, Any], hang: bool = False) -> list[str]:
         if names := list(dict.fromkeys(re.findall(r"(?<![<\w])<[A-Za-z](?:[\w .:/-]*\w)?>(?![\w./])|\bFOLDER_AT_\w+", command))):
             lines.append(f"  (fill in {', '.join(names)} before running)")
         if re.search(r"(?<![\w-])replay(?![\w-])", command) and "qa-native" in command:
-            lines.append("- It ends with exit code 2 if the program takes too long again, so 2 is right here. What it prints says where the program was then." if hang else
+            lines.append(f"- {_slow_code(command, time)} What it prints says where the program was then." if hang else
                          "- It ends with exit code 1 if the crash comes back, so 1 is right here. The crash key is in `results/replay-runner/normalized/replay-result.json` of the output folder.")
         if replay.get("expect"):
             lines.append(f"- It is right if you see {_plain(replay['expect'])}.")
     if replay.get("plain_command"):
         command = replay["plain_command"]
         fence = "  " + "`" * max(3, *(len(run) + 1 for run in re.findall("`+", command) or [""]))
-        lines += [f"- Without SPT, on Linux of the same kind of processor. {'It does not end, until you press Ctrl+C' if hang else 'It prints what is in the log, with other folders before the names of the source files'}:", fence, *(f"  {line}".rstrip() for line in command.rstrip("\n").split("\n")), fence]
+        lines += [f"- Without SPT, on Linux of the same kind of processor. {_slow_alone(time) if hang else 'It prints what is in the log, with other folders before the names of the source files'}:", fence, *(f"  {line}".rstrip() for line in command.rstrip("\n").split("\n")), fence]
     if replay.get("ask"):
         lines.append(f"- Without SPT: {replay['ask']}")
     lines = lines or ["- No evidence attached."]

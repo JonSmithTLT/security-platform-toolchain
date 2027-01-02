@@ -36,6 +36,7 @@ from typing import Any
 
 import job_answers
 import job_folder
+from spt_settings import seconds_text
 
 MAX_ECHO_BYTES = 256 * 1024
 MAX_STDOUT_BYTES = 64 * 1024
@@ -1544,6 +1545,17 @@ def _two_views(item: dict[str, Any]) -> str:
     return f" AFL++ saved it as {found}{where} (process {process}). When SPT ran it again, the target itself {did}."
 
 
+def _hang_again(item: dict[str, Any]) -> str:
+    """Whether the program ends at all with a saved hang, as far as the campaign knows."""
+    if item.get("run_again") == "ended":
+        return ""   # _two_views() says it
+    if "took_seconds" in item:
+        return f"When SPT ran it again, it ended after {seconds_text(item['took_seconds'])}. "
+    if "waited_seconds" in item:
+        return f"When SPT ran it again, it had not ended after {seconds_text(item['waited_seconds'])}. "
+    return "It is not known whether it ends later. "
+
+
 def _views_lines(listed: Path) -> list[str]:
     """For a summary: in how many saved inputs AFL++ and the target itself did not agree."""
     counts = collections.Counter(
@@ -1560,13 +1572,13 @@ def _views_lines(listed: Path) -> list[str]:
 
 def _fuzz_findings(
     engine: str, crashes: list[dict[str, Any]], report: dict[str, Any] | None, position: int | None = 0,
-    others: Sequence[tuple[dict[str, Any], int | None]] = (), input_reports: dict[str, dict[str, Any]] | None = None,
+    others: Sequence[tuple[dict[str, Any], int | None]] = (), input_reports: dict[str, dict[str, Any]] | None = None, allowed_seconds: float = 1.0,
 ) -> list[dict[str, Any]]:
     """The findings of a campaign: the reports of libFuzzer's log, and each saved input that no report is about.
 
     position is the place in crashes of the input that the report is about, or None if it was not saved. others are the
     logs of more processes that crashed, each with its position. input_reports are those of saved inputs that
-    crashed the target when SPT ran them again, by the hash of the input."""
+    crashed the target when SPT ran them again, by the hash of the input. allowed_seconds is how long the engine lets an input take."""
     import crash_report
 
     findings: list[dict[str, Any]] = []
@@ -1598,14 +1610,15 @@ def _fuzz_findings(
             continue
         finding = crash_report.crash_without_report(
             item["sha256"], "timeout" if hang else "unknown",
-            f"{name} saved an input that {'did not finish in time' if hang else 'crashes the target'}: {saved_input}. "
-            f"No log says where. Replay it against a build with sanitizers.{views}",
+            f"{name} saved an input that {f'did not finish in {seconds_text(allowed_seconds)}' if hang else 'crashes the target'}: {saved_input}. "
+            f"{_hang_again(item) if hang else ''}No log says where. Replay it against a build with sanitizers.{views}",
         )
         # The conversion of saved reports calls an AFL++ crash file by this name too.
         finding.update(id=f"{engine}-{item['kind']}-{item['sha256'][:16]}", rule_id=f"{engine}-{item['kind']}",
                        title=f"{name} saved an input that {'did not finish in time' if hang else 'crashes the target'}")
         if hang:
             finding["severity"] = "medium"  # a busy machine can be the reason
+            finding["input_time"] = {"allowed_seconds": allowed_seconds, **{key: item[key] for key in ("took_seconds", "waited_seconds") if key in item}}
         findings.append(finding)
     return findings
 
@@ -1769,7 +1782,7 @@ def print_result(report: dict[str, Any], summary: Path, log: str) -> None:
         # Without the marks around a command, which would only get in the way of who copies it.
         say(re.sub(r"^```[a-z]*\n", "", shown_text(summary.read_text(encoding="utf-8")), flags=re.MULTILINE), stream)
     if report.get("error_code") == "NO_INPUT_RAN":   # as the drawn result has it
-        say(f"The job did all its work. Its exit code is {report['exit_code']}, because no input ran to its end.", stream)
+        say(f"The job did all its work. Its exit code is {report['exit_code']}, because no input ran to its end in time.", stream)
     elif report["status"] == "error":
         code = f"{report['error_code']}: " if report.get("error_code") else ""
         where = f"\nThe log is {log} in the output folder." if log else ""
@@ -3154,7 +3167,7 @@ def run_fuzz_native(
                     clean_env(compare_dir, {"ASAN_OPTIONS": asan_options, "AFL_SKIP_BIN_CHECK": "1",
                                             "AFL_TMPDIR": str(compare_dir), **_afl_core_env(),
                                             **{key: value for key, value in options.checked_env.items() if key == "AFL_CRASH_EXITCODE"}}),
-                    compare_dir, options.input_ms, lambda item, digest: report_of(item, f"hang-that-crashes-{digest[:16]}", "hang"),
+                    compare_dir, options.allowed_seconds, lambda item, digest: report_of(item, f"hang-that-crashes-{digest[:16]}", "hang"),
                 )
             numbers = fuzz_cores.AflNumbers(
                 afl_run_out, workers, distinct.counts if distinct is not None else lambda: fuzz_cores.count_kinds(_new_findings()))
@@ -3336,6 +3349,7 @@ def run_fuzz_native(
                         "engine_report": {"kind": said, "process": engine_file.parent.parent.name, "build": builds.get(engine_file.parent.parent.name, "")},
                         # It ran twice, and one crash is enough.
                         "run_again": "crash" if report is not None else distinct.run_again[digest, said],
+                        **(distinct.times.get(digest, {}) if kind == "hang" else {}),
                     }
                 for digest in distinct.reports.keys() - input_reports.keys():  # of repeats
                     for log in raw_dir.glob(f"hang-that-crashes-{digest[:16]}*"):
@@ -3460,7 +3474,7 @@ def run_fuzz_native(
         )
     if findings is not None:
         crashes = json.loads((normalized_dir / "crashes.json").read_text(encoding="utf-8"))["crashes"]
-        findings.extend(_fuzz_findings(spec.name, crashes, engine_report, speaker_position, crash_reports, input_reports))
+        findings.extend(_fuzz_findings(spec.name, crashes, engine_report, speaker_position, crash_reports, input_reports, options.allowed_seconds))
     emit_hb(
         stop_reason, duration, execs=exec_count, crashes=crash_count, hangs=hang_count,
         engine_seconds=engine_seconds, ended_early=ended_early, **details, **huge_known(),
@@ -4117,6 +4131,8 @@ def triage_crash_log(
 COMPARISONS = ("same", "changed", "not_comparable", "not_reproduced", "no_baseline")
 # How often an input of the baseline has to run without a crash before it counts as one that no longer crashes.
 FIX_RUNS = 3
+# The names that SPT and libFuzzer give an input that crashes, and `spt run replay` puts a number before them.
+SAVED_CRASH_RE = re.compile(r"(\d+-)?crash-")
 # What a replay says about a bug of the baseline.
 FIX_WORDS = {
     "stopped": "no longer crashes", "partly": "crashes with some inputs", "elsewhere": "crashes elsewhere now",
@@ -4501,6 +4517,7 @@ def replay_cases(
     max_allocation_mb: int = DEFAULT_MAX_ALLOCATION_MB,
     max_output_mb: int = DEFAULT_MAX_OUTPUT_MB,
     max_timeouts: int = 0,
+    slow_after: float = 0.0,
     raw_dir: Path,
     evidence_dir: Path,
     normalized_dir: Path,
@@ -4519,6 +4536,8 @@ def replay_cases(
     change_path is a diff of the change: then inputs of each bug run once more under gdb, to see whether the changed lines ran.
     max_output_mb is how much of each output of the target stays on the disk for each input, or 0 for all of it.
     max_timeouts ends the job after so many inputs that did not finish in time, unless it is 0.
+    slow_after is how long the fuzzer that saved the inputs allowed for one. An input that ends, but only after that, counts as one that did not
+    finish in time, unless it was saved for a crash. 0: only timeout_seconds counts.
     findings, if given, gets the findings of the crashes.
     A set cancel_event ends the job, and the run on the input then, which gives no result. progress, if given, tells a person what happens, and
     heartbeat a program.
@@ -4540,6 +4559,11 @@ def replay_cases(
 
     if max_timeouts < 0:
         raise QAToolError("BAD_MAX_TIMEOUTS", "max_timeouts must be 0 or more")
+    if slow_after < 0:
+        raise QAToolError("BAD_SLOW_AFTER", "--slow-after must be 0 or more")
+    if slow_after and use_valgrind:
+        raise QAToolError("SLOW_AFTER_NOT_POSSIBLE", "--slow-after can't be combined with --valgrind: Valgrind makes every program many times slower")
+    timeout_seconds = max(timeout_seconds, math.ceil(slow_after))
     if keep_going and (use_valgrind or not has_asan(target_path)):
         raise QAToolError("KEEP_GOING_NOT_POSSIBLE", "--keep-going is for a target with AddressSanitizer, and Valgrind goes on without it")
     earlier = _read_baseline(baseline_path) if baseline_path is not None else {}
@@ -4662,14 +4686,19 @@ def replay_cases(
             def _time_up(log: Path = err_log, sizes: list[int] = sizes) -> None:
                 sizes[0] = log.stat().st_size
 
-            ended = could_not_run = False
-            for run in range(1, (FIX_RUNS if input_sha in earlier else 1) + 1):
+            # The report of a crash can take longer than the fuzzer allows.
+            allowed = slow_after if slow_after and not SAVED_CRASH_RE.match(case.name) else timeout_seconds
+            took: float | None = None
+            limit: float = timeout_seconds
+            run, more, reason, ended, could_not_run = 0, FIX_RUNS if input_sha in earlier else 1, "", False, False
+            while True:
+                run, began = run + 1, time.monotonic()
                 try:
                     rc, timed_out, sig = run_bounded(
                         cmd,
                         cwd=work_dir,
                         env=env,
-                        timeout=timeout_seconds,
+                        timeout=limit,
                         stdout_path=out_log,
                         stderr_path=err_log,
                         waiting=_while_it_runs,
@@ -4693,6 +4722,7 @@ def replay_cases(
                         "crash_key": None,
                         **_compare_case(earlier.get(input_sha, []), "environment_error", "execution_error", {}),
                         "runs": run,
+                        "took_seconds": None,
                         "output_cut": [],
                         "status": "environment_error",
                         "outcome_reason": "execution_error",
@@ -4706,6 +4736,7 @@ def replay_cases(
                         ))
                     break
 
+                seconds = time.monotonic() - began
                 if cancel_event is not None and cancel_event.is_set() and sig in ("SIGINT", "SIGTERM"):
                     ended = True
                     break  # Ctrl+C in a terminal ends the target too. That says nothing about the input.
@@ -4734,11 +4765,20 @@ def replay_cases(
                     reason = "clean_exit" if rc == 0 else f"nonzero_exit:{rc}"
                 if case_status != "not_reproduced":
                     break
+                if limit > allowed and seconds > allowed:
+                    # Once more, because a busy machine can be the reason. If it is not, this says where the program is when its time is over.
+                    took, limit = math.ceil(seconds * 10) / 10, allowed
+                    continue
+                took, limit, more = None, timeout_seconds, more - 1
+                if not more:
+                    break
             if ended:
                 _cut_outputs(rel_name, writes)
                 break
             if could_not_run:
                 continue
+            if reason != "timeout":
+                took = None
 
             compared: dict[str, Any] = {}
             if timed_out and not unended and before["events"]:
@@ -4751,14 +4791,16 @@ def replay_cases(
                 where, functions = _stack_text(place)
                 findings.append({**_case_not_finished(
                     rel_name, input_sha, "timeout",
-                    f"The run on the input {rel_name} did not finish in {timeout_seconds} seconds. "
+                    f"The run on the input {rel_name} did not finish in {seconds_text(limit)}. "
                     + (f"It was in {functions}{f' at {where}' if where else ''} then. " if functions else "")
+                    + (f"With more time it ended after {seconds_text(took)}. " if took else "")
                     + f"Its output is in raw/{out_log.name} and raw/{err_log.name}.",
-                ), **place, **({"evidence": {"file": f"raw/{err_log.name}"}} if place else {})})
+                ), "input_time": {"allowed_seconds": allowed, **({"took_seconds": took} if took else {"waited_seconds": limit})},
+                    **place, **({"evidence": {"file": f"raw/{err_log.name}"}} if place else {})})
                 # Errors that did not end it, such as those of UBSan. One can be the reason why it hangs.
                 whole = sizes[0] <= crash_report.HEAD_BYTES + crash_report.TAIL_BYTES  # else its lines have other numbers here
                 for finding in crash_report.log_findings(before, rel_name, log=f"raw/{err_log.name}" if whole else ""):
-                    finding["message"] += f" The run on the input {rel_name} did not finish in {timeout_seconds} seconds after that."
+                    finding["message"] += f" The run on the input {rel_name} did not finish in {seconds_text(limit)} after that."
                     findings.append(finding)
             if case_status == "still_repro":
                 shutil.copyfile(case, evidence_dir / f"{idx:04d}-{safe_filename(case.name)}")
@@ -4784,7 +4826,7 @@ def replay_cases(
                     listed = crash_report.log_findings(crash, rel_name, log=f"raw/{crash['log']}", saved_input=rel_name)
                     if unended and listed:
                         shown = [event["index"] for event in crash["events"] if event["same_place_as"] is None]
-                        listed[shown.index(crash["main_event"]) if crash["main_event"] in shown else 0]["message"] += f" The program did not end within {timeout_seconds} seconds."
+                        listed[shown.index(crash["main_event"]) if crash["main_event"] in shown else 0]["message"] += f" The program did not end within {seconds_text(limit)}."
                     findings.extend(listed)
                     if not explained and sig:
                         findings.append(_signal_finding(rel_name, sig, frames))
@@ -4819,6 +4861,7 @@ def replay_cases(
                 **compared,
                 **comparison,
                 "runs": run,
+                "took_seconds": took,
                 "output_cut": cut.setdefault(rel_name, []),
                 "status": case_status,
                 "outcome_reason": reason,
@@ -4862,6 +4905,7 @@ def replay_cases(
     timeout_count = too_slow()
     not_reproduced_count = sum(1 for item in results if item["status"] == "not_reproduced")
     env_error_count = sum(1 for item in results if item["status"] == "environment_error")
+    late = [item["took_seconds"] for item in results if item["took_seconds"]]
     comparison_counts = {name: sum(1 for item in results if item["comparison"] == name) for name in COMPARISONS}
 
     went_on = _past_first_error(results) if keep_going else None
@@ -4895,6 +4939,8 @@ def replay_cases(
         "timeout_count": timeout_count,
         "environment_error_count": env_error_count,
         "not_run_count": left,
+        "timeout_seconds": timeout_seconds,
+        "slow_after_seconds": slow_after or None,
         "max_allocation_mb": max_allocation_mb if limit_env else None,
         "max_output_mb": max_output_mb or None,
         "output_cut_count": sum(1 for logs in cut.values() if logs),
@@ -4922,7 +4968,8 @@ def replay_cases(
             f"- Crashed again: {reproduced_count}",
             f"- Did not crash this time: {not_reproduced_count}"
             + (" (this is no proof that a bug is fixed)" if not_reproduced_count else ""),
-            *([f"- Did not finish in {timeout_seconds} s: {timeout_count}"] if timeout_count else []),
+            *([f"- Did not finish in {slow_after or timeout_seconds:g} s: {timeout_count}"
+               + (f", of which {len(late)} ended later, after {'up to ' if len(late) > 1 else ''}{max(late):g} s" if late else "")] if timeout_count else []),
             *([f"- Could not be run: {env_error_count - timeout_count}"] if env_error_count > timeout_count else []),
             *([f"- Output shortened: of {cut_count} input{'s' if cut_count > 1 else ''}, only the start and the end are kept, {max_output_mb} MB of each output. "
                "`--max-output-mb` changes this"] if (cut_count := replay_result["output_cut_count"]) else []),

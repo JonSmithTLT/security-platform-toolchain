@@ -132,8 +132,8 @@ These are below
 | Exit code | `fuzz` | `replay` |
 |---|---|---|
 | 0 | It ran, **with or without crashes** | Nothing crashed this time |
-| 1 | It failed. The last lines say why | An input still crashes, or did not run to its end |
-| 2 | A wrong option | No input ran to its end, or a wrong option |
+| 1 | It failed. The last lines say why | An input still crashes, or did not end in time |
+| 2 | A wrong option | No input ended in time, or a wrong option |
 
 ## When it goes wrong
 

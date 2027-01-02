@@ -1218,17 +1218,20 @@ class Distinct:
     a huge memory request can look like a hang there. A hang that crashes the target here is a crash.
     """
 
-    def __init__(self, command: Callable[[str], list[str]], env: dict[str, str], work_dir: Path, input_ms: int = 0,
+    def __init__(self, command: Callable[[str], list[str]], env: dict[str, str], work_dir: Path, allowed_seconds: float = 1.0,
                  explain: Callable[[Path, str], dict[str, Any] | None] | None = None) -> None:
-        """explain runs an input of this hash on the target once more and gives the report of the crash, if there is one."""
+        """allowed_seconds is how long AFL++ lets an input take. explain runs an input of this hash on the target once more and gives
+        the report of the crash, if there is one."""
         self.command, self.env, self.work_dir, self.explain = command, env, work_dir, explain
-        self.limit_ms = {kind: max(limit, input_ms) for kind, limit in SHOWMAP_MS.items()}
+        self.allowed_seconds = allowed_seconds
+        self.limit_ms = {kind: max(limit, math.ceil(allowed_seconds * 1000)) for kind, limit in SHOWMAP_MS.items()}
         # Without AFL_ALLOW_CORES, as for root, a target that crashed is still there until its core dump is read.
         self.waits_for_dumps = "AFL_ALLOW_CORES" not in env and collects_core_dumps()
         self.edges: dict[str, set[int]] = {"crash": set(), "hang": set(), "hang that crashes": set()}
         # What each input is and whether to keep it, by its hash and the kind that AFL++ saved it as.
         self.verdicts: dict[tuple[str, str], tuple[str, bool]] = {}
         self.run_again: dict[tuple[str, str], str] = {}  # what the run here showed: crash, hang, ended, failed or not_run
+        self.times: dict[str, dict[str, float]] = {}  # of the hangs, by their hash: took_seconds if the run here ended, else waited_seconds
         self.reports: dict[str, dict[str, Any]] = {}  # of the hangs that crash here, by their hash
         self.places: set[str] = set()  # their crash keys
         self.not_compared = 0
@@ -1293,7 +1296,10 @@ class Distinct:
             hang_ms = self.limit_ms["hang"]
             limit_ms = self.limit_ms["crash"] if kind == "crash" else hang_ms if hurry else self.limit_ms["crash"]
             ended, reached = self._run(item, limit_ms) if compare else ("", None)
-            if kind == "hang" and not ended and time.monotonic() - began >= hang_ms / 1000:
+            seconds = time.monotonic() - began
+            if kind == "hang" and compare and ended in ("", "hang"):
+                self.times[digest] = {"waited_seconds": limit_ms / 1000} if ended else {"took_seconds": math.ceil(seconds * 10) / 10}
+            if kind == "hang" and not ended and seconds >= self.allowed_seconds:
                 ended = "hang"  # it ended, but too late
             place = ""
             if kind == "hang" and ended == "hang" and self.waits_for_dumps and not self.ending.is_set():

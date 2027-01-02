@@ -106,7 +106,7 @@ USE: dict[str, dict[str, Any]] = {
                "description": "Run saved inputs again, one by one, and say for each what the program did. Exit code 1 means that one still breaks it.",
                "calls": [(IN_IMAGE("replay --package fuzz-package --cases crashes", HERE), "All inputs in the folder crashes"),
                          (IN_IMAGE("replay --target reader --cases crashes --valgrind", HERE), "A program without a sanitizer, under Valgrind")],
-               "parts": {PROGRAM: ["--package", "--target", "--target-arg"], "The inputs": ["--cases", "--timeout", "--max-timeouts"],
+               "parts": {PROGRAM: ["--package", "--target", "--target-arg"], "The inputs": ["--cases", "--timeout", "--slow-after", "--max-timeouts"],
                          "How it looks for errors": ["--valgrind", "--keep-going", "--max-allocation-mb", "--max-output-mb"],
                          "To check a repair": ["--baseline", "--control", "--change"], FOLDERS: ["--workspace", "--artifacts-dir", "--settings"]},
                "meant": {"--binary": "--target", "--program": "--target", "--input": "--cases", "--crashes": "--cases", "--corpus": "--cases"},
@@ -216,6 +216,9 @@ def _parser() -> tuple[argparse.ArgumentParser, dict[str, spt_settings.Section]]
     replay.add_argument("--cases", type=Path, required=True, help="The folder with the inputs")
     replay.add_argument("--timeout", type=spt_settings.seconds, default=15, metavar="TIME",
                         help="How long each input may take, such as 90s or 5m (default 15s)")
+    replay.add_argument("--slow-after", type=spt_settings.exact_seconds, default=0.0, metavar="TIME",
+                        help="How long the fuzzer allowed for one input, such as 1. An input that ends later counts as too slow, unless its name begins "
+                             "with crash- (default: only --timeout counts)")
     replay.add_argument("--max-output-mb", type=int, default=qa_tools.DEFAULT_MAX_OUTPUT_MB, metavar="MB",
                         help="How much of what the target prints for one input is kept, for each of its two outputs: the start and the end "
                              f"(default: %(default)s, at least {qa_tools.LEAST_OUTPUT_MB}). 0 keeps everything")
@@ -503,9 +506,14 @@ def _run_job(args: argparse.Namespace) -> int:
                     build_src = _resolve_input_path(args.build_source, workspace)
                     corpus = _resolve_input_path(args.corpus, workspace)
 
+                    options = engine_options.EngineOptions(
+                        [_resolve_input_path(item, workspace) for item in args.dictionaries],
+                        args.input_timeout, args.engine_args, args.engine_env)
+
                     def _replay_lines(ran: Path, ran_args: Sequence[str], hangs: bool) -> list[str]:
                         return replay_command.lines(
                             hangs=hangs,
+                            slow_after=options.allowed_seconds if options.input_seconds or options.engine == "afl" else None,   # libFuzzer's own are 20 minutes
                             job_id=args.job_id, artifacts=artifacts_dir, target=ran, target_args=ran_args,
                             package=_resolve_input_path(args.package, workspace),
                             max_allocation_mb=args.max_allocation_mb
@@ -544,9 +552,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         replay_lines=_replay_lines,
                         cores=args.cores,
                         stop_at_crash=args.stop_at_crash,
-                        options=engine_options.EngineOptions(
-                            [_resolve_input_path(item, workspace) for item in args.dictionaries],
-                            args.input_timeout, args.engine_args, args.engine_env),
+                        options=options,
                         variants=package.variants if package is not None else {},
                     )
                     report["metadata"]["engine"] = campaign["engine"]
@@ -623,6 +629,7 @@ def _run_job(args: argparse.Namespace) -> int:
                         max_allocation_mb=args.max_allocation_mb,
                         max_output_mb=args.max_output_mb,
                         max_timeouts=args.max_timeouts,
+                        slow_after=args.slow_after,
                         cancel_event=cancel_event,
                         progress=progress,
                         heartbeat=heartbeat,
@@ -644,7 +651,7 @@ def _run_job(args: argparse.Namespace) -> int:
                             "an input still crashes the target" if replay_res["reproduced_count"]
                             else "the job was stopped before it was known whether the changed lines ran"
                             if replay_res.get("cancelled") and not replay_res["not_run_count"] and not replay_res["environment_error_count"]
-                            else "not every input ran to its end"
+                            else "not every input ran to its end in time"
                         )
                     else:
                         report["exit_code"] = 2
@@ -654,7 +661,7 @@ def _run_job(args: argparse.Namespace) -> int:
                     report["message"] = {
                         "STOPPED": "The replay was asked to end before an input had run to its end",
                         "NO_INPUTS": "There is no input to replay in --cases",
-                        "NO_INPUT_RAN": "None of the inputs ran to its end",
+                        "NO_INPUT_RAN": "None of the inputs ran to its end in time",
                     }.get(report.get("error_code"), f"replay {replay_res['status']}")
                     if replay_res.get("baseline"):
                         compared = ", ".join(f"{n} {name}" for name, n in replay_res["comparison_counts"].items() if n)

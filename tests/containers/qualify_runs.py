@@ -10,6 +10,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -99,6 +100,16 @@ int main(int argc, char **argv) {
     if (BROKEN && sum(data, size) == WANTED) /* only seeds/z, and no fuzzer guesses that */
         few[8] = 1; /* the bug: line 19 */
     free((void *)few);
+    return 0;
+}
+"""
+SLOW = """#include <stdio.h>
+#include <time.h>
+
+int main(int argc, char **argv) {
+    FILE *in = argc > 1 ? fopen(argv[1], "rb") : stdin;
+    int first = in ? fgetc(in) : 0;
+    while (first == 'W' && clock() < 3 * CLOCKS_PER_SEC); /* three seconds, and then it ends: line 7 */
     return 0;
 }
 """
@@ -265,6 +276,21 @@ def fuzz(place):
     need(newer["data"]["record"]["compiler"].startswith("gcc (GCC) 16") and any("(GNU) 16." in line for line in newer["data"]["record"]["made"][0]["compilers"]), f"not fuzzed as built by GCC 16: {newer['data']['record']['made']}")
     own_library(place)
     after_an_edit(place)
+    slow_but_ends(place)
+
+
+def slow_but_ends(place):
+    """AFL++ allows one second for an input. One that takes three is no better in a replay, which waits for 15. Nothing says that it never ends."""
+    app = place.project("slow", **{"slow.c": SLOW, "seeds/a": b"Abc", "seeds/w": b"Wait", "Makefile": "slow: slow.c\n\t$(CC) -g -o slow slow.c\n"})
+    found = place.spt(app, "fuzz", "--cores", "1", "--time", "8s")["data"]["result"]
+    need(found["counts"]["hangs"] and found["text"].endswith(" that took longer than 1 second"), f"an input of three seconds: {found}")
+    page = Path(place.spt(app, "ticket")["data"]["tickets"][0]["page"]).read_text()
+    need(" --slow-after 1\n" in page and "It takes longer than 1 second, and may never end." in page, f"the page: {page}")
+    again = place.spt(app, "replay", code=1)["data"]["result"]
+    need(re.search(r" longer than the 1 second that the fuzzer allows: (up to )?\d+(\.\d)? seconds, in slow\.c:7$", again["text"]), f"the replay of the same program: {again}")
+    (app / "slow.c").write_text(SLOW.replace("3 *", "0.1 *"))
+    again = place.spt(app, "replay")["data"]["result"]
+    need(again["counts"]["hangs"] == 0 and again["text"].endswith(" within 1 second"), f"the replay after the repair: {again}")
 
 
 def after_an_edit(place):

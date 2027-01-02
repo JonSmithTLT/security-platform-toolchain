@@ -72,14 +72,20 @@ def host_folder(mount: Mount, mounts: Sequence[Mount]) -> str:
 
 def lines(
     *, job_id: str, artifacts: Path, target: Path, package: Path | None, target_args: Sequence[str],
-    max_allocation_mb: int | None, timeout: str | int | None = None, mounts: Sequence[Mount] | None = None, hangs: bool = False,
+    max_allocation_mb: int | None, timeout: str | int | None = None, mounts: Sequence[Mount] | None = None, hangs: bool = False, slow_after: float | None = None,
 ) -> list[str]:
     """The part of a summary that says how to replay the crashes, or the hangs if there is nothing else. max_allocation_mb is None for the default limit.
 
-    timeout is the one for each input in spt.toml, which the replay itself can't see.
+    timeout is the one for each input in spt.toml, which the replay itself can't see. slow_after is how long the fuzzer let an input take, or None if the
+    replay does not wait that long.
     """
+    says = SAYS[hangs]
+    if hangs and slow_after:
+        from spt_settings import seconds_text   # The image of the scanners has this file without that one.
+
+        says = f"runs them again, and says which still take longer than {seconds_text(slow_after)}, and where the program is then"
     if own := os.environ.get("SPT_REPLAY"):   # SPT started this job and knows its folders, so one short command does it.
-        return ["", f"## Replay the {'hangs' if hangs else 'crashes'}", "", f"This builds the program from the source of now, {SAYS[hangs]}:",
+        return ["", f"## Replay the {'hangs' if hangs else 'crashes'}", "", f"This builds the program from the source of now, {says}:",
                 "", "```bash", own, "```"]
     if mounts is None:
         try:
@@ -109,6 +115,8 @@ def lines(
         options.append("--settings=none")
     if timeout is not None:
         options.append(f"--timeout={timeout}")
+    if hangs and slow_after:
+        options.append(f"--slow-after={slow_after:g}")
     command = [
         f"mkdir -p {shlex.quote(replayed)}",
         'docker run --rm -t --network none --user "$(id -u):$(id -g)" \\',
@@ -124,7 +132,7 @@ def lines(
         f"{placeholder} with the full path of the folder that you mounted at {place.removesuffix(':ro') if place != f'{FUZZED}:ro' else '/artifacts'}"
         for folder, placeholder, place in folders if placeholder in unknown) + ". This container can't see it. " + "To have it filled in next time, start the job with " + " and ".join(
         f'-e HOST_{placeholder.removeprefix("FOLDER_AT_")}="FOLDER"' for placeholder in unknown) + "."] if unknown else [])
-    text = ["", f"## Replay the {'hangs' if hangs else 'crashes'}", "", f"This {SAYS[hangs]}. If your image has another name, put it in:",
+    text = ["", f"## Replay the {'hangs' if hangs else 'crashes'}", "", f"This {says}. If your image has another name, put it in:",
             "", "```bash", *command, "```", *note]
     try:
         "\n".join(text).encode("utf-8")

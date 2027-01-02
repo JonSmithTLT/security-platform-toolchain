@@ -230,6 +230,34 @@ def test_an_afl_campaign_has_a_finding_for_each_saved_input_and_no_count_of_erro
     assert all("partial_fingerprints" not in finding for finding in result["findings"])
 
 
+@pytest.mark.parametrize(("given", "limit", "said"), [
+    ((), 1, "1 second"), (("--input-timeout", "0.5"), 0.5, "0.5 seconds"), (("--engine-arg=-Z", "--engine-env", "AFL_HANG_TMOUT=300"), 0.3, "0.3 seconds")])
+def test_a_campaign_with_only_hangs_says_how_long_it_waited(tmp_path, monkeypatch, job, given, limit, said):
+    (tmp_path / "bin").mkdir()
+    _exe(tmp_path / "bin/afl-fuzz", re.sub(r"printf NEWCRASH .*", 'printf HANG > "$d/hangs/id:000000,src:000000"', FAKE_AFL_RESUME))
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    monkeypatch.setenv("SPT_REPLAY", "spt run replay fuzz 1")
+    target = _exe(tmp_path / "afl_target", "#!/bin/sh\nexit 0\n").name
+    _code, out, result = job("fuzz-1", "fuzz", "--engine", "afl", "--target", target, "--timeout", "5", "--allow-default-seed", *given)
+    (finding,) = result["findings"]
+    assert finding["input_time"] == {"allowed_seconds": limit} and f"did not finish in {said}: " in finding["message"]
+    assert _check("fuzz-campaign.schema.json", _normalized(out, "fuzz-campaign.json"))["engine_options"]["allowed_seconds"] == limit
+    assert f"says which still take longer than {said}, and where the program is then:" in (out / "results/fuzzing/reports/fuzz-summary.md").read_text()
+
+
+@pytest.mark.parametrize(("given", "limit", "said", "replay"), [
+    ((), 1200, "1200 seconds", "says where the program is when their time is over"),   # A replay does not wait for libFuzzer's own 20 minutes.
+    (("--input-timeout", "0.5"), 1, "1 second", "says which still take longer than 1 second, and where the program is then"),
+])
+def test_a_libfuzzer_campaign_with_only_hangs_says_how_long_it_waited(tmp_path, monkeypatch, job, given, limit, said, replay):
+    monkeypatch.setenv("SPT_REPLAY", "spt run replay fuzz 1")
+    target = _fuzzer(tmp_path, "T", b"", extra='echo slow > "${prefix}timeout-abc"')
+    _code, out, result = job("fuzz-1", "fuzz", "--cores", "1", "--engine", "libfuzzer", "--target", target, "--timeout", "5", "--allow-default-seed", *given)
+    (finding,) = result["findings"]
+    assert finding["input_time"] == {"allowed_seconds": limit} and f"did not finish in {said}: " in finding["message"]
+    assert f"runs them again, and {replay}:" in (out / "results/fuzzing/reports/fuzz-summary.md").read_text()
+
+
 def test_the_bugs_of_a_campaign_are_not_all_if_some_crashes_have_no_report():
     report = crash_report.parse_log(LOGS["clang-ubsan/s"]) | {"log": "hang-that-crashes-0.log", "readable": True, "limitation": ""}
     known = crash_report.log_findings(report, "0", log="raw/hang-that-crashes-0.log")
@@ -244,6 +272,22 @@ def test_the_bugs_of_a_campaign_are_not_all_if_some_crashes_have_no_report():
     assert "Not listed here: 1 of the saved crashes," in "\n".join(qa_tools._bug_table([*known, *unknown_too]))
     assert "## Different bugs: 1" in qa_tools._bug_table(known) and "Not listed" not in "\n".join(qa_tools._bug_table(known))
     assert qa_tools._bug_table(unknown) == []  # the summary counts them as saved inputs
+
+
+@pytest.mark.parametrize(("limit", "views", "says", "time"), [
+    (1.0, {"engine_report": None, "run_again": None}, "in 1 second: evidence/hangs/slow. It is not known whether it ends later.", {"allowed_seconds": 1}),
+    (0.5, {"run_again": "hang", "took_seconds": 3.1}, "in 0.5 seconds: evidence/hangs/slow. When SPT ran it again, it ended after 3.1 seconds.",
+     {"allowed_seconds": 0.5, "took_seconds": 3.1}),
+    (1.0, {"run_again": "hang", "waited_seconds": 5.0}, "in 1 second: evidence/hangs/slow. When SPT ran it again, it had not ended after 5 seconds.",
+     {"allowed_seconds": 1, "waited_seconds": 5}),
+    (1.0, {"run_again": "ended", "took_seconds": 0.4}, "in 1 second: evidence/hangs/slow.", {"allowed_seconds": 1, "took_seconds": 0.4}),
+    (1.0, {"run_again": "not_run"}, "in 1 second: evidence/hangs/slow. It is not known whether it ends later.", {"allowed_seconds": 1}),
+])
+def test_a_saved_hang_says_how_long_the_fuzzer_waited(limit, views, says, time):
+    saved = [{"path": "/out/evidence/hangs/slow", "sha256": f"{1:064x}", "kind": "hang", "engine_report": {"kind": "hang", "process": "default", "build": "target"}, **views}]
+    (finding,) = qa_tools._fuzz_findings("afl", saved, None, allowed_seconds=limit)
+    assert finding["message"].startswith(f"AFL++ saved an input that did not finish {says} No log says where.") and finding["input_time"] == time
+    assert ("the target itself ended in time" in finding["message"]) == (views["run_again"] == "ended")
 
 
 def test_a_job_that_cannot_write_its_findings_does_not_start_the_engine(tmp_path, monkeypatch, job):
@@ -447,7 +491,7 @@ while :; do sleep 0.1; done
         ("crash-bad-access", "high", 8), *(("replay-timeout", "medium", line) for line in (5, 6, 7, None))]
     assert "It was in loop_a < run at p.c:5 then." in result["findings"][1]["message"] and "It was in" not in result["findings"][4]["message"]
     # It had crashed before its time was up, and only did not end.
-    assert result["findings"][0]["message"].endswith("The input is crashed. The program did not end within 1 seconds.")
+    assert result["findings"][0]["message"].endswith("The input is crashed. The program did not end within 1 second.")
     replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
     assert (replay["timeout_count"], replay["reproduced_count"]) == (4, 1)
     row = next(row for row in replay["results"] if row["input"] == "crashed")
@@ -455,6 +499,25 @@ while :; do sleep 0.1; done
     said = capsys.readouterr().err
     assert re.search(r"^\| 2 +\| p.c:5 +\| loop_a < run +\| raw/case-0001.stderr.log +\|$", said, re.MULTILINE)
     assert re.search(r"^\| 1 +\| p.c:7 +\| wait_b < run ", said, re.MULTILINE)
+
+
+def test_a_slow_input_says_how_long_it_took_and_where(tmp_path, job, monkeypatch, capsys):
+    """It ends, but later than the fuzzer allows. Then the run is done again, and stopped after that time, so that it says where it is."""
+    monkeypatch.setattr(qa_tools, "has_asan", lambda binary: True)
+    monkeypatch.setattr(qa_tools, "MALLOC_LIMIT_LIBRARY", tmp_path / "none")
+    _cases(tmp_path)
+    (tmp_path / "cases/hang-1-late").write_bytes(b"late")
+    _exe(tmp_path / "app", """#!/bin/bash
+trap 'printf "==1==ERROR: AddressSanitizer: ABRT on unknown address 0x1 (pc 0x2 bp 0x3 sp 0x4 T0)\\n    #0 0x2 in adds_up /src/p.c:5:1\\n" >&2; exit 134' ABRT
+for one in {1..14}; do sleep 0.1; done
+""")
+    code, out, result = job("late", "replay", "--target", "app", "--cases", "cases", "--slow-after", "1")
+    replay, report = _check("replay-result.schema.json", _normalized(out, "replay-result.json")), jobs.report(out / "job-report.json")
+    (finding,), took = result["findings"], replay["results"][0]["took_seconds"]
+    assert code == 2 and report["message"] == "None of the inputs ran to its end in time" and (replay["timeout_count"], took >= 1.4) == (1, True)
+    assert (finding["rule_id"], finding["location"]["line_start"]) == ("replay-timeout", 5)
+    assert f"did not finish in 1 second. It was in adds_up at p.c:5 then. With more time it ended after {took:g} seconds." in finding["message"]
+    assert re.search(r"^\| 1 +\| p.c:5 +\| adds_up ", capsys.readouterr().err, re.MULTILINE)
 
 
 def test_a_crash_counts_if_the_program_does_not_end_after_it(tmp_path, job, monkeypatch):
@@ -482,12 +545,12 @@ while :; do sleep 0.1; done
     said = {(f["rule_id"], f.get("location", {}).get("line_start")): f["message"] for f in result["findings"]}
     # What the output of a run repeats, and the answer to the signal at the time limit, are no crash.
     assert set(said) == {("crash-abort", 5), ("crash-bad-access", 8), ("crash-integer-overflow", 3), ("crash-integer-overflow", 4), ("crash-huge-allocation", 6), ("replay-timeout", 9), ("replay-timeout", None)}
-    assert said["crash-integer-overflow", 4].endswith("The run on the input loops did not finish in 1 seconds after that.")
+    assert said["crash-integer-overflow", 4].endswith("The run on the input loops did not finish in 1 second after that.")
     replay = _check("replay-result.schema.json", _normalized(out, "replay-result.json"))
     row = next(row for row in replay["results"] if row["input"] == "loops")
     assert (row["status"], row["crash_key"], [report["kind"] for report in row["reports"]]) == ("environment_error", None, ["integer-overflow"])
     assert result["summary"]["high"] == 3  # an error that the program survived does not become the reason of its end
-    assert [place for place, text in said.items() if "The program did not end within 1 seconds" in text] == [
+    assert [place for place, text in said.items() if "The program did not end within 1 second." in text] == [
         ("crash-abort", 5), ("crash-bad-access", 8), ("crash-huge-allocation", 6)]
     assert "raw/case-0001.stderr.log" in said["crash-abort", 5]
 

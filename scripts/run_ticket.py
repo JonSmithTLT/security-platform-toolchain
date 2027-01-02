@@ -68,8 +68,9 @@ def version(run):
     return f"commit {source['commit']}" + (f" with edits that are in no commit: {', '.join(edits[:5])}{f' and {len(edits) - 5} more' if len(edits) > 5 else ''}" if edits else "")
 
 
-def commands(run, target):
-    """The two commands that show the crash, for the folder with the files: in SPT's image, and without SPT."""
+def commands(run, target, limit=None):
+    """The two commands that show the crash, for the folder with the files: in SPT's image, and without SPT. `limit` is for an input that took too long: how many
+    seconds the fuzzer allowed, because the replay itself waits longer."""
     image = next(row for row in run.data["images"] if row["for"] == "fuzz")
     name = image["name"].rpartition(":")[0] + f":{image['version']}"
     try:   # A release has a name with its version, which means the same on each machine.
@@ -78,7 +79,7 @@ def commands(run, target):
         known = False
     name = name if known else image["name"]
     spt = ('mkdir -p out && docker run --rm --network none --user "$(id -u):$(id -g)" -e JOB_ID=ticket \\\n'
-           f'  -v "$PWD:/workspace:ro" -v "$PWD/out:/artifacts" \\\n  {shlex.quote(name)} \\\n  replay --package program --cases input --settings none')
+           f'  -v "$PWD:/workspace:ro" -v "$PWD/out:/artifacts" \\\n  {shlex.quote(name)} \\\n  replay --package program --cases input --settings none') + (f" --slow-after {limit:g}" if limit else "")
     return spt, f"LD_LIBRARY_PATH=program/lib {shlex.quote(f'program/{target}')} input/*", image
 
 
@@ -116,7 +117,7 @@ def write(first, bug):
         facts = finding_report.log_facts(str(log), finding) if log else {}
         # The folder of the project means nothing on another machine.
         finding = json.loads(json.dumps(finding).replace(json.dumps(f"{project}/")[1:-1], ""))
-        spt, plain, image = commands(first, about["target"])
+        spt, plain, image = commands(first, about["target"], (finding.get("input_time") or {}).get("allowed_seconds"))
         glibc = (about.get("built_on") or {}).get("glibc")
         root = Path(first.data["source"]["repository"] or project)
         said = finding_report.build_record(

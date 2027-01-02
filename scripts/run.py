@@ -342,8 +342,31 @@ def bug_list(bugs):
 
 
 def too_slow(rows, more=""):
-    places = list(dict.fromkeys(f"{Path(bug['file']).name}:{bug['line']}" for bug in map(named, rows) if bug["file"] and bug["line"]))
-    return f"{len(rows)} {more}{'input' if len(rows) == 1 else 'inputs'} that {'does' if len(rows) == 1 else 'do'}n't end in time{', in ' if places else ''}{', '.join(places[:3])}"
+    """The inputs that took too long for the fuzzer."""
+    limit = (rows[0].get("input_time") or {}).get("allowed_seconds")   # An older image did not say it.
+    return f"{many(len(rows), more + 'input')} that {f'took longer than {spt_settings.seconds_text(limit)}' if limit else not_ended(rows)}"
+
+
+def still_slow(rows):
+    """The inputs that take too long in a replay, which knows how long each one took, or that it had not ended when its time was over."""
+    late, said = [row for row in rows if "took_seconds" in (row.get("input_time") or {})], []
+    if late:
+        limit, most = late[0]["input_time"]["allowed_seconds"], max(row["input_time"]["took_seconds"] for row in late)
+        said.append(f"{many(len(late), 'input')} that still take{'s' if len(late) == 1 else ''} longer than the {spt_settings.seconds_text(limit)} that the fuzzer allows: "
+                    f"{'up to ' if len(late) > 1 else ''}{spt_settings.seconds_text(most)}{places(late)}")
+    if rest := [row for row in rows if row not in late]:
+        said.append(f"{many(len(rest), 'input')} that {not_ended(rest)}{places(rest)}")
+    return said
+
+
+def not_ended(rows):
+    waited = (rows[0].get("input_time") or {}).get("waited_seconds")
+    return f"{'does' if len(rows) == 1 else 'do'}n't end {f'within {spt_settings.seconds_text(waited)}' if waited else 'in time'}"
+
+
+def places(rows):
+    found = list(dict.fromkeys(f"{Path(bug['file']).name}:{bug['line']}" for bug in map(named, rows) if bug["file"] and bug["line"]))
+    return f"{', in ' if found else ''}{', '.join(found[:3])}"
 
 
 def campaign_name(run):
@@ -365,9 +388,14 @@ def of_fuzz(run):
 
 def of_replay(run):
     (bugs, slow), cases = found_by(run, "replay-runner"), run.data["inputs"][0]["files"]
-    said = ", and ".join([*([bug_list(bugs)] if bugs else []), *([too_slow(slow)] if slow else [])])
-    were = any((run.folder / "cases").glob("*-hang-*"))
-    return {"bugs": bugs, "hangs": len(slow), "inputs": cases}, said or f"none of {many(cases, 'input')} crashes it any more{', and all end in time' if were else ''}"
+    said = ", and ".join([*([bug_list(bugs)] if bugs else []), *still_slow(slow)])
+    if not said:
+        about = jobs.loaded(run.output / "results/replay-runner/normalized/replay-result.json")
+        ran = [row["input"] for row in about.get("results", ())]   # Not all, if somebody stopped it.
+        late, limit = sum(re.match(r"\d+-hang-", name) is not None for name in ran), about.get("slow_after_seconds") or about.get("timeout_seconds")
+        said = f"none of {many(len(ran) if about else cases, 'input')} crashes it any more" + (
+            f", and the {'one' if late == 1 else late} that took too long end{'s' if late == 1 else ''} within {spt_settings.seconds_text(limit)}" if late and limit else "")
+    return {"bugs": bugs, "hangs": len(slow), "inputs": cases}, said
 
 
 def of_web(run):
@@ -673,7 +701,7 @@ def ticket(args):
         raise Problem("NO_BUGS", f"{run.name.capitalize() if run else f'No campaign of {project}'} found a bug with an input that shows it, so there is nothing to write.")
     gaps = []
     if len(found) > 1 and not args.json:
-        names = ["Inputs that don't end in time" if kind == "hang" else f"{bug['what']} in {bug['file'] or 'an unknown file'}:{bug['line'] or '?'}" for bug, kind in ((named(one[0]), one[2]) for one in found)]
+        names = ["Inputs that take too long" if kind == "hang" else f"{bug['what']} in {bug['file'] or 'an unknown file'}:{bug['line'] or '?'}" for bug, kind in ((named(one[0]), one[2]) for one in found)]
         names = [f"{name} ({number})" if names.count(name) > 1 else name for number, name in enumerate(names, 1)]
         if can_answer():
             chosen = pick("Which bug?", ["All of them", *names])

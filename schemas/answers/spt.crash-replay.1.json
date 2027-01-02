@@ -116,7 +116,8 @@
           "type": [
             "integer",
             "null"
-          ]
+          ],
+          "description": "Inputs that did not end in time: within --slow-after, or within --timeout if that is not given or the input was saved for a crash"
         },
         "environment_error_count": {
           "type": "integer",

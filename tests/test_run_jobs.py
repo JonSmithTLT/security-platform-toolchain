@@ -1242,8 +1242,8 @@ def test_a_bug_that_a_campaign_finds_again_is_not_told_as_new(place, campaigns):
     assert all(len(counts["bugs"]) == 1 for counts, _ in said)
 
 
-def slow(data, numbers, tool="fuzzing", at=None):
-    """What the image leaves of inputs that take too long: one finding for each input, and no report of the target."""
+def slow(data, numbers, tool="fuzzing", at=None, **time):
+    """What the image leaves of inputs that take too long: one finding for each input, and no report of the target. `time` is what it knows of how long they took."""
     job = Path(data["folder"]) / "output/results" / tool
     rule = "afl-hang" if tool == "fuzzing" else "replay-timeout"
     for name, key in (("normalized/crashes.json", "crashes"), ("tool-result.json", "findings")):
@@ -1256,8 +1256,15 @@ def slow(data, numbers, tool="fuzzing", at=None):
             case.write_bytes(number.encode())
             rows.append({"path": f"/artifacts/results/fuzzing/evidence/hangs/{case.name}", "sha256": number, "kind": "hang"} if key == "crashes" else
                         {"id": f"slow-{number}", "title": "Program error: An input that takes too long", "rule_id": rule, "severity": "medium", "message": "It did not end.", "raw_source": number,
-                         **({"location": {"file": at, "line_start": 4}} if at else {})})
+                         **({"location": {"file": at, "line_start": 4}} if at else {}), **({"input_time": time} if time else {})})
         path.write_text(json.dumps({key: rows}))
+
+
+def allows(data, seconds):
+    """What the image leaves of how long the fuzzer let an input take."""
+    path = Path(data["folder"]) / "output/results/fuzzing/normalized/fuzz-campaign.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"engine_options": {"allowed_seconds": seconds}}))
 
 
 def test_inputs_that_take_too_long_are_counted_apart_from_the_bugs(place, campaigns):
@@ -1288,6 +1295,57 @@ def test_inputs_that_take_too_long_are_counted_apart_from_the_bugs(place, campai
     assert told(again, run.of_replay)[1] == "3 inputs that don't end in time, in reader.c:4, other.c:4"
 
 
+def test_a_run_says_how_long_a_slow_input_takes(place, campaigns):
+    """One that ends after three seconds was no better than before, and the run said that all end in time: its own limit was 15 seconds, and the fuzzer's was 1."""
+    told = lambda data, of: of(run.records.read(Path(data["folder"])))[1]   # noqa: E731
+    first, more = campaigns("fuzz"), campaigns("fuzz")
+    slow(first, ["1"], allowed_seconds=1.0)
+    assert told(first, run.of_fuzz) == "1 input that took longer than 1 second"
+    slow(first, ["2"], allowed_seconds=1.0, took_seconds=3.1)
+    slow(more, ["3", "4"], allowed_seconds=0.5)   # Somebody changed it in spt.toml.
+    assert (told(first, run.of_fuzz), told(more, run.of_fuzz)) == ("2 inputs that took longer than 1 second", "2 more inputs that took longer than 0.5 seconds")
+    again = campaigns("replay")
+    slow(again, ["1"], "replay-runner", "reader.c", allowed_seconds=1.0, took_seconds=3.1)
+    assert told(again, run.of_replay) == "1 input that still takes longer than the 1 second that the fuzzer allows: 3.1 seconds, in reader.c:4"
+    slow(again, ["2"], "replay-runner", "reader.c", allowed_seconds=1.0, took_seconds=1.4)
+    slow(again, ["3"], "replay-runner", "other.c", allowed_seconds=1.0, waited_seconds=15)
+    assert told(again, run.of_replay) == ("2 inputs that still take longer than the 1 second that the fuzzer allows: up to 3.1 seconds, in reader.c:4, "
+                                          "and 1 input that doesn't end within 15 seconds, in other.c:4")
+
+
+@pytest.mark.parametrize(("facts", "names", "text"), [
+    ({"slow_after_seconds": 1, "timeout_seconds": 15}, ["crash-1-a", "hang-1-b", "hang-2-c"], "none of 3 inputs crashes it any more, and the 2 that took too long end within 1 second"),
+    ({"slow_after_seconds": 2.5, "timeout_seconds": 15}, ["crash-1-a", "hang-1-b"], "none of 2 inputs crashes it any more, and the one that took too long ends within 2.5 seconds"),
+    ({"slow_after_seconds": None, "timeout_seconds": 15}, ["hang-1-b"], "none of 1 input crashes it any more, and the one that took too long ends within 15 seconds"),
+    ({"slow_after_seconds": 1}, ["crash-1-a"], "none of 1 input crashes it any more"),   # Somebody stopped it before the one that took too long.
+    ({}, ["hang-1-b"], "none of 1 input crashes it any more"),   # An older image did not say how long it waited.
+])
+def test_a_replay_says_within_which_time_an_input_ends_now(place, campaigns, facts, names, text):
+    campaigns("fuzz")
+    job = Path(campaigns("replay")["folder"]) / "output/results/replay-runner"
+    (job / "normalized").mkdir(parents=True)
+    (job / "tool-result.json").write_text('{"findings": []}')
+    (job / "normalized/replay-result.json").write_text(json.dumps({**facts, "results": [{"input": f"{number:04d}-{name}"} for number, name in enumerate(names, 1)]}))
+    assert place.ask("show", "replay")["data"]["result"]["text"] == text
+
+
+def test_a_replay_allows_an_input_as_long_as_the_fuzzer_did(place, campaigns):
+    first, more, killed = (campaigns("fuzz") for _ in range(3))
+    slow(first, ["1"])
+
+    def given():
+        place.ask("replay")
+        words = place.calls()[-1]
+        return words[words.index("--slow-after") + 1:][:1] if "--slow-after" in words else None
+    assert given() is None   # A campaign of an older SPT doesn't say it.
+    allows(first, 1.0)
+    assert given() == ["1"]
+    allows(more, 0.25)   # Somebody changed it in spt.toml, and that is what the fuzzer allows now.
+    allows(killed, 7)
+    (Path(killed["folder"]) / "output/results/fuzzing/normalized/fuzz-campaign.json").write_text('{"engine_options": {"all')
+    assert given() == ["0.25"]
+
+
 def test_a_replay_takes_the_inputs_that_took_too_long_too(place, campaigns):
     (place.app / "reader.c").write_text(READER)
     first, second = campaigns("fuzz"), campaigns("fuzz")
@@ -1299,7 +1357,7 @@ def test_a_replay_takes_the_inputs_that_took_too_long_too(place, campaigns):
     said = place.ask("replay")["data"]
     assert [path.name for path in sorted((Path(said["folder"]) / "cases").iterdir())] == ["0001-crash-1-aaaa", "0002-hang-1-1", "0003-hang-1-2"], "one that hangs comes before a crash"
     words = place.calls()[-1]
-    assert words[words.index("--max-timeouts") + 1] == "3" and said["result"]["text"] == "none of 3 inputs crashes it any more, and all end in time"
+    assert words[words.index("--max-timeouts") + 1] == "3" and said["result"]["text"] == "none of 3 inputs crashes it any more"
     # 2 says that no input ran to its end. The replay worked, if that is because each took too long.
     for count, state, code in ((3, "finished", 1), (0, "failed", 2)):
         report = json.dumps({"data": {"replay": {"timeout_count": count}}, "gaps": [{"code": "INPUTS_TIMED_OUT", "message": "These inputs did not finish in time", "count": 3}]})
@@ -1311,7 +1369,7 @@ def test_a_replay_takes_the_inputs_that_took_too_long_too(place, campaigns):
 def test_all_inputs_that_take_too_long_are_one_ticket(place, campaigns):
     (place.app / "reader.c").write_text(READER)
     first = campaigns("fuzz")
-    slow(first, ["1", "2"])
+    slow(first, ["1", "2"], allowed_seconds=1.0)
     later = campaigns("fuzz")
     crashed(place, later)
     (Path(later["folder"]) / "package").rename(place.folder / "package")
@@ -1323,7 +1381,8 @@ def test_all_inputs_that_take_too_long_are_one_ticket(place, campaigns):
     crash, hang = answer["data"]["tickets"]
     assert not answer["gaps"] and (crash["file"], hang["file"]) == ("reader.c", None)
     page = Path(hang["page"]).read_text()
-    assert "so 2 is right here" in page and "It does not end, until you press Ctrl+C" in page and "Where the program was then is not recorded in the report" in page
+    assert "  replay --package program --cases input --settings none --slow-after 1\n" in page and "longer than 1 second again, so 2 is right here" in page
+    assert "It takes longer than 1 second, and may never end." in page and "Where the program was then is not recorded in the report" in page
     with tarfile.open(hang["files"]) as archive:
         assert archive.extractfile("input/slow-input").read() == b"1" and "log.txt" not in archive.getnames()
 

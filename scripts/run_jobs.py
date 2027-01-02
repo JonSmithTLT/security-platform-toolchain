@@ -931,6 +931,16 @@ def parts(first):
     return [first, *(records.read(folder) for folder in records.folders(first.folder) if folder.name.startswith("fuzz-"))]
 
 
+def allowed(first):
+    """How many seconds the fuzzer allows for an input of this campaign, as its newest run says, because a project can change that. None if no run says it."""
+    found = None
+    for part in parts(first):
+        about = loaded(part.output / "results/fuzzing/normalized/fuzz-campaign.json")
+        with contextlib.suppress(KeyError, TypeError, ValueError):   # A run that was killed has no result, or half of one.
+            found = f"{about['engine_options']['allowed_seconds']:g}"
+    return found
+
+
 def newest(job, images):
     """The newest campaign of this program, and what is not as it was then, which is "" if its source, its build and the choices are the same."""
     wanted = job.options.get("program")
@@ -1058,7 +1068,8 @@ def replay(job):
     for number, (path, root) in enumerate(crashes, 1):
         copied(path, cases / f"{number:04d}-{path.name}"[:200], root)
     job.used(cases)
-    code = job.step("Replaying the crashes", fuzzer, ["replay", "--package", "/workspace/package", "--cases", "/cases", "--settings", "none", "--max-timeouts", "3"], env=[f"JOB_ID={run.id}"], more=["--ulimit", "core=1"], screen=True,
+    limit = ["--slow-after", seconds] if (seconds := allowed(first)) else []
+    code = job.step("Replaying the crashes", fuzzer, ["replay", "--package", "/workspace/package", "--cases", "/cases", "--settings", "none", "--max-timeouts", "3", *limit], env=[f"JOB_ID={run.id}"], more=["--ulimit", "core=1"], screen=True,
                     mounts=[bind(package, "/workspace/package"), bind(cases, "/cases"), bind(run.output, "/artifacts", write=True)])
     # 1 is the answer that an input still crashes, and no failure of the run. So is 2, if all that ran took too long.
     with contextlib.suppress(KeyError, TypeError):

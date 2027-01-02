@@ -102,14 +102,16 @@ Nothing that an earlier campaign learned is lost: an input that the program can'
 ```text
   What is not as it was in fuzz 3: source (config.h). So this builds the program, and starts with the inputs that fuzz 3 found
   ...
-  ✓ fuzz 4       finished  2026-12-30 11:40  1 bug: out-of-bounds in reader.c:19, and 12 inputs that don't end in time
+  ✓ fuzz 4       finished  2026-12-30 11:40  1 bug: out-of-bounds in reader.c:19, and 12 inputs that took longer than 1 second
 ```
 
 - **What counts as an edit:** a change in a file that Git keeps, or in one that Git ignores if a build reads files with such a name. That is
   code such as `config.h`, a script, settings such as `local.mk` or `.env`, and a library that your build did not make itself. If your build makes code from
   another file that Git ignores, such as an `.xml`, take `--new` after a change there.
-- **An input that doesn't end in time** is no crash, and one endless loop can have hundreds of them. So they are counted apart from the bugs.
-  `spt run replay` says in which line the program still was. It ends after three that still don't, because each takes 15 seconds.
+- **An input that takes too long** is no crash, and one endless loop can have hundreds of them. So they are counted apart from the bugs. The fuzzer
+  allows 1 second for each input, or `input-timeout` in the `[fuzz]` part of [`spt.toml`](settings.md). What takes longer can be slow or never end.
+  `spt run replay` allows the same time. An input that still takes longer is not repaired: the replay says how many seconds it took, or that it did not
+  end within 15, and in which line the program was. It runs a slow one twice, because a busy machine can be the reason, and ends after three.
 - **A replay** takes the program of the campaign if nothing changed, and else builds your source of today. It says which of the two it did.
 
 ## Hand a bug to somebody else
@@ -119,7 +121,8 @@ spt run ticket
 ```
 
 This writes two files for each different bug of the newest campaign that found one. With several bugs SPT asks which one you want, or takes all of them.
-All inputs that don't end in time are one page, with one of them in the archive.
+All inputs that take too long are one page, with one of them in the archive. It names the limit of the fuzzer. Only a campaign on several cores runs such an
+input again, so only then the page says how long the program took, or that it had not ended after five seconds.
 The [menu](menu.md#do-a-job) offers it after a campaign.
 
 | File | What it is |
@@ -168,7 +171,7 @@ Nobody is asked: where a person would choose, such as between two programs, `err
 | Exit code | Meaning |
 |---|---|
 | 0 | It did its work, also if a campaign found crashes |
-| 1 | The build or a test failed, or a replayed input still crashes or doesn't end in time |
+| 1 | The build or a test failed, or a replayed input still crashes or takes too long |
 | 2 | It did not start, or could not go on. `error` says why |
 | 10, 20, 30 | Of a scan: [something found, not scanned, not all scanned](../images/scanners.md#read-the-result) |
 | 130 | It was stopped |
