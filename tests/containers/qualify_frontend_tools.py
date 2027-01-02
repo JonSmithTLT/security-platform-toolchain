@@ -520,23 +520,78 @@ def packages_that_package_json_asks_for(case):
         need(reading.status == "partial" and reading.lacks == {code: count}, f"{folder.name}: {reading}")
         need(all(text in said for text in says), f"{folder.name}: the reason is not on standard error:\n{said[-2000:]}")
 
+    def adds(folder, *names):
+        reading, said = spt(case, folder)
+        need(reading.status == "ok" and len(reading.data["steps"]) == 3, f"{folder.name}: {reading}\n{said[-2000:]}")
+        need(all((folder / "node_modules" / name / "package.json").is_file() for name in names), f"{folder.name}: not all of {names} are installed")
+
     clsx, lock = version_in_lock("clsx"), "package-lock.json"
     # Without a lockfile: older than package.json asks for, and then not there at all.
     folder = installed(case, "no-lockfile", {"devDependencies": {"clsx": clsx}})
     (folder / lock).unlink()
     asks(folder, clsx="^99.0.0")
     lacks(folder, "OTHER_PACKAGES", 1, f"clsx {clsx} instead of ^99.0.0", "Remove node_modules")
-    # npm says less about each package if several are missing.
-    asks(folder, clsx=clsx, zustand="*", zod="*")
-    lacks(folder, "OTHER_PACKAGES", 2, "zod * is missing, and 1 more")
+    asks(folder, clsx=clsx)
     shutil.rmtree(folder / "node_modules")
     need(spt(case, folder)[0].status == "ok", "without a lockfile, after what the message says")
-    # The lockfile and node_modules agree.
+    # What is only missing is added without a question, also for a program. npm says less about each package if several are missing.
+    (folder / lock).unlink()
+    asks(folder, clsx=clsx, zustand="*", zod="*")
+    adds(folder, "clsx", "zustand", "zod")
+    # The lockfile and node_modules agree, and package.json asks for one more.
     folder = installed(case, "lockfile-lacks-one", {"devDependencies": {"clsx": clsx}})
     asks(folder, clsx=clsx, zustand="*")
-    lacks(folder, "OTHER_PACKAGES", 1, "zustand * is missing", "npm install --ignore-scripts")
-    case.good("web", "npm install --ignore-scripts", folder)
-    need(spt(case, folder)[0].status == "ok", "with a lockfile, after what the message says")
+    adds(folder, "clsx", "zustand")
+    # The same on a fresh checkout. npm refuses an install from the lockfile alone then.
+    shutil.rmtree(folder / "node_modules")
+    asks(folder, clsx=clsx, zustand="*", zod="*")
+    adds(folder, "clsx", "zustand", "zod")
+    need({"node_modules/zustand", "node_modules/zod"} <= json.loads((folder / lock).read_text())["packages"].keys(), "the lockfile lacks what was added")
+    asks(folder, clsx="^99.0.0", zustand="*")
+    lacks(folder, "OTHER_PACKAGES", 1, f"clsx {clsx} instead of ^99.0.0", "Remove node_modules", f"changes {lock} too")
+    # A package that the image lacks. npm leaves the others as they are, and the tests run with them.
+    asks(folder, clsx=clsx, zustand="*", zod="*", **{"left-pad": "*"})
+    lacks(folder, "OTHER_PACKAGES", 1, "left-pad * is missing", "npm error")
+    need((folder / "node_modules/zod").is_dir(), "the packages from before are gone")
+    # An install would take away what somebody put there by hand, and a link of theirs. So a program hears what is missing.
+    by_hand = installed(case, "by-hand", {"devDependencies": {"clsx": clsx}}) / "node_modules"
+    asks(by_hand.parent, clsx=clsx, zustand="*")
+    (by_hand / "mine").mkdir()
+    (by_hand / "mine/package.json").write_text('{"name": "mine", "version": "1.0.0"}')
+    lacks(by_hand.parent, "OTHER_PACKAGES", 1, "zustand * is missing", "could also replace or remove node_modules/mine")
+    # npm names neither one that is deeper down nor a link, if package.json takes any version.
+    (by_hand / "clsx/node_modules").mkdir()
+    (by_hand / "mine").rename(by_hand / "clsx/node_modules/mine")
+    asks(by_hand.parent, clsx="*", zustand="*")
+    lacks(by_hand.parent, "OTHER_PACKAGES", 1, "zustand * is missing", "could also replace or remove node_modules/clsx/node_modules/mine")
+    (by_hand / "clsx").rename(by_hand.parent / "own")
+    (by_hand / "clsx").symlink_to("../own")
+    lacks(by_hand.parent, "OTHER_PACKAGES", 1, "zustand * is missing", "could also replace or remove node_modules/clsx")
+    need((by_hand / "clsx/node_modules/mine").is_dir() and (by_hand / "clsx").is_symlink() and not (by_hand / "zustand").exists(), "something was installed without a question")
+    # A project that leaves out the packages for developers. The tests are for developers, and npm would take away those that are there.
+    omits = installed(case, "omits-dev", {"devDependencies": {"clsx": clsx}})
+    (omits / ".npmrc").write_text("omit=dev\n")
+    asks(omits, clsx=clsx, zod="*")
+    adds(omits, "clsx", "zod")
+    shutil.rmtree(omits / "node_modules")
+    adds(omits, "clsx", "zod")
+    # npm tidies the folder of a workspace too, and makes a link again of what somebody copied in its place.
+    mono = case.project("monorepo", {"workspaces": ["packages/*"]})
+    for place, names in (("packages/a", {"lib": "file:../../lib", "clsx": "*"}), ("lib", {})):
+        (mono / place).mkdir(parents=True)
+        (mono / place / "package.json").write_text(json.dumps({"name": Path(place).name, "version": "1.0.0", "dependencies": names}))
+    case.good("web", "npm install --ignore-scripts", mono)
+    asks(mono, zod="*")
+    (mono / "packages/a/node_modules/mine").mkdir(parents=True)
+    lacks(mono, "OTHER_PACKAGES", 1, "zod * is missing", "could also replace or remove packages/a/node_modules/mine")
+    shutil.rmtree(mono / "packages/a/node_modules")
+    (mono / "node_modules/lib").unlink()
+    shutil.copytree(mono / "lib", mono / "node_modules/lib")
+    lacks(mono, "OTHER_PACKAGES", 1, "zod * is missing", "could also replace or remove node_modules/lib")
+    shutil.rmtree(mono / "node_modules/lib")
+    (mono / "node_modules/lib").symlink_to("../lib")
+    adds(mono, "clsx", "zod", "lib")
+    asks(folder, clsx=clsx, zustand="*")
     # As npm 6 wrote it.
     (folder / lock).write_text(json.dumps({"name": "old", "lockfileVersion": 1, "requires": True, "dependencies": {
         name: {"version": version_in_lock(name), "resolved": LOCK[f"node_modules/{name}"]["resolved"], "integrity": LOCK[f"node_modules/{name}"]["integrity"], "dev": True}
@@ -544,6 +599,21 @@ def packages_that_package_json_asks_for(case):
     lacks(folder, "PACKAGES_NOT_COMPARED", None, "npm 6", "npm install --ignore-scripts")
     case.good("web", "npm install --ignore-scripts", folder)
     need(spt(case, folder)[0].status == "ok", "with the old lockfile, after what the message says")
+
+    def stops():
+        """The lockfile of an app from elsewhere names a version that the image lacks."""
+        shutil.rmtree(folder / "node_modules", ignore_errors=True)
+        began = time.monotonic()
+        reading, said = spt(case, folder, code=2)
+        need(reading.failed == "INSTALL_FAILED" and "ENOTCACHED" in said, f"a version that is not there: {reading}\n{said[-2000:]}")
+        return time.monotonic() - began
+
+    asks(folder, clsx="*", zustand="*")
+    written = json.loads((folder / lock).read_text())
+    written["packages"][""]["devDependencies"] = {"clsx": "*", "zustand": "*"}
+    written["packages"]["node_modules/clsx"].update(version="1.0.0", resolved="https://registry.npmjs.org/clsx/-/clsx-1.0.0.tgz", integrity="sha512-" + "A" * 86 + "==")
+    (folder / lock).write_text(json.dumps(written))
+    at_once("a lockfile with a version that is not there", stops)
 
 
 def lockfile_of_another_program(case):

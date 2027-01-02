@@ -24,8 +24,9 @@ If not, `Tests` names up to three failed tests, each with what it expected and w
 
 It does only what is needed:
 
-1. It installs your packages if `node_modules` is missing. If `node_modules` is not what `package-lock.json` or
-   `package.json` names, it asks first. After a no it tests with what is installed, and says so beside the result.
+1. It installs your packages if `node_modules` is missing, and adds those that `package.json` or the lockfile names since then.
+   If that would replace a package or take one away, such as one in another version or a link of yours, it asks first. After a no it
+   tests with what is installed, and says so beside the result.
 2. It builds the page, with your script `build` or with Vite.
 3. It runs your browser tests. If your [settings for Playwright](https://playwright.dev/docs/test-configuration) start no
    page and name none, it serves the built one.
@@ -51,7 +52,7 @@ code stays 0. Each gap says why:
 
 | Gap | Meaning |
 |---|---|
-| `OTHER_PACKAGES` | `node_modules` is not what the lockfile or `package.json` names. `at` has the packages, and the message how to repair it |
+| `OTHER_PACKAGES` | `node_modules` is not what the lockfile or `package.json` names, and SPT could not just add what is missing. `at` has the packages, and the message how to repair it |
 | `PACKAGES_NOT_COMPARED` | The lockfile is from npm 6 or older, or from pnpm, yarn or bun. Or npm could not say what is installed. Or SPT can't say of some packages whether they are the right ones. `at` has those, and the message why |
 | `NO_TEST_RAN` | Every test was skipped. `data.passed` is false then. If Playwright finds no test at all, the answer is an `error` |
 | `TESTS_NOT_COUNTED` | An option after `--`, such as `--config`, took the place of SPT's settings |

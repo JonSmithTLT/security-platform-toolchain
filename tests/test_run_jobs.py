@@ -919,6 +919,20 @@ def test_a_live_page_that_does_not_start_says_why(place):
     assert place.ask("web", "--live", code=2)["error"]["code"] == "NO_PAGE"
 
 
+def test_a_folder_without_a_web_app_gets_the_line_that_makes_one(place):
+    """Somebody starts a new app. The line is for a shell, whatever folder it is in."""
+    said = place.ask("web", code=2)["error"]
+    assert said["code"] == "NO_WEB_PROJECT" and place.ask("list")["data"]["runs"] == []
+    subprocess.run(["bash", "-c", said["message"][said["message"].index("cp -R"):]], cwd="/", check=True)
+    assert {"package.json", "index.html", "src", "e2e"} <= {one.name for one in place.app.iterdir()}
+
+
+def test_the_line_for_a_new_app_is_not_there_if_it_would_overwrite_something(place):
+    (place.app / "package.json").write_text('{"dependencies": {"express": "*"}}')
+    said = place.ask("web", code=2)["error"]
+    assert said["code"] == "NO_WEB_PROJECT" and "cp -R" not in said["message"]
+
+
 def test_a_project_can_have_a_web_app_in_it(place, monkeypatch):
     (place.app / ".git").mkdir()
     (place.app / "site/src").mkdir(parents=True)

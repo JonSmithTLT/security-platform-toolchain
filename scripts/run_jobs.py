@@ -1286,7 +1286,11 @@ def web(job):
     """Install, run the unit tests, build, and test in both browsers. `spt browser-tests` has the same steps without a record."""
     project = job.project
     if not browser_tests.is_project(project):
-        raise Problem("NO_WEB_PROJECT", f"{project} is no web project: it has no index.html, no settings for Playwright, and its package.json names neither Vite nor Playwright.")
+        sample = ROOT / "examples/react-app"
+        # The line is there only if it overwrites nothing.
+        start = "" if not sample.is_dir() or any((project / one.name).exists() for one in sample.iterdir()) else \
+            f" SPT's sample app is a start that passes: cp -R {shlex.quote(str(sample))}/. {shlex.quote(str(project))}"
+        raise Problem("NO_WEB_PROJECT", f"{project} is no web project: it has no index.html, no settings for Playwright, and its package.json names neither Vite nor Playwright.{start}")
     if job.options.get("live"):
         return live(job)
     web_image = web_image_of(job)
@@ -1303,7 +1307,7 @@ def web(job):
                               mounts=[*project_mounts(project), bind(run.output, run.output, write=True)], workdir=project):
             failed.append("unit tests")
     try:
-        # Without a person, the packages that are there stay, and the answer says what differs.
+        # Without a person, nothing that is installed is replaced, and the answer says what differs.
         data, code = browser_tests.tested(project, None, [], lambda text: None if text == (run.data["steps"] or [{}])[-1].get("name") else job.say(text), lambda question: job.pick(question, ["Yes", "No"]) == "Yes", job.gaps,
                                           start=start, installed=units, kept=run.output)
     except browser_tests.Problem as problem:

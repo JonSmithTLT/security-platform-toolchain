@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,33 +15,59 @@ import pytest
 from scripts import browser_tests, menu
 
 
-def project(folder, package, lock=None, installed=None):
+def project(folder, package, lock=None, installed=None, locked_for=None):
+    """`lock` and `installed` are versions. The lockfile was written for what package.json asks for now, or for `locked_for`."""
     (folder / "package.json").write_text(json.dumps(package))
     for name, versions in (("package-lock.json", lock), ("node_modules/.package-lock.json", installed)):
         if versions is not None:
             (folder / name).parent.mkdir(exist_ok=True)
             if "/" in name:
                 (folder / "node_modules/vite").mkdir()
-            (folder / name).write_text(json.dumps({"packages": {"": {}, **{f"node_modules/{one}": {"version": version} for one, version in versions.items()}}}))
+            (folder / name).write_text(json.dumps({"packages": {"": locked_for or package, **{f"node_modules/{one}": {"version": version} for one, version in versions.items()}}}))
     return browser_tests.install(folder, package)
 
 
 def test_it_installs_only_what_is_missing_and_asks_before_it_replaces(tmp_path):
-    named = {"devDependencies": {"vite": "^8"}}
-    ci, plain = (["npm", word, "--ignore-scripts"] for word in ("ci", "install"))
+    named, more = {"devDependencies": {"vite": "^8"}}, {"devDependencies": {"vite": "^8", "clsx": "*"}}
+    ci, plain = ["npm", "ci", "--offline", "--include=dev", "--ignore-scripts"], ["npm", "install", "--include=dev", "--ignore-scripts"]
     for number, (asked, expected) in enumerate((
             (({"scripts": {}},), None),
             ((named,), (plain, [])),
             ((named, {"vite": "8.1.0"}), (ci, [])),
             ((named, {"vite": "8.1.0"}, {"vite": "8.1.0"}), None),
             ((named, {"vite": "8.1.0"}, {"vite": "8.0.0"}), (ci, [("node_modules/vite", "8.1.0", "8.0.0")])),
-            ((named, {"vite": "8.1.0", "rolldown": "1.1.0"}, {"vite": "8.1.0"}), (ci, [("node_modules/rolldown", "1.1.0", None)])),
+            # What is only missing is added, and the rest stays.
+            ((named, {"vite": "8.1.0", "rolldown": "1.1.0"}, {"vite": "8.1.0"}), (plain, [("node_modules/rolldown", "1.1.0", None)])),
+            # package.json asks for more than the lockfile has, or for something else. npm refuses an install from the lockfile alone then.
+            ((more, {"vite": "8.1.0"}, None, named), (plain, [])),
+            ((named, {"vite": "7.1.0"}, None, {"devDependencies": {"vite": "^7"}}), (plain, [])),
+            ((more, {"vite": "8.1.0"}, {"vite": "8.0.0"}, named), (plain, [("node_modules/vite", "8.1.0", "8.0.0")])),
             ((named, None, {"vite": "8.0.0"}), None),
             (({"workspaces": ["a"]},), (plain, [])),
             (({"dependencies": ["x"], "devDependencies": None},), None))):
         folder = tmp_path / str(number)
         folder.mkdir()
         assert project(folder, *asked) == expected, asked
+
+
+@pytest.mark.parametrize("name", ["package.json", "packages/a/package.json"])
+@pytest.mark.parametrize("kind", ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"])
+def test_an_install_from_the_lockfile_alone_needs_one_that_has_all(tmp_path, kind, name):
+    """npm refuses it also for what a workspace asks for, and for a peer."""
+    files = {"package.json": {"workspaces": ["packages/*"], "dependencies": {"b": "*"}}, "packages/a/package.json": {"name": "a", "dependencies": {"c": "*"}}}
+    tree(tmp_path, {**files, "package-lock.json": {"packages": {"": files["package.json"], "packages/a": files["packages/a/package.json"]}}})
+    assert browser_tests.install(tmp_path, files["package.json"])[0][1] == "ci"
+    files[name] = {**files[name], kind: {**files[name].get(kind, {}), "clsx": "^2"}}
+    tree(tmp_path, files)
+    assert browser_tests.install(tmp_path, files["package.json"])[0][1] == "install"
+
+
+def test_an_install_from_the_lockfile_alone_needs_one_that_has_each_workspace(tmp_path):
+    package = {"workspaces": ["packages/*"], "dependencies": {"b": "*"}}
+    tree(tmp_path, {"package.json": package, "package-lock.json": {"packages": {"": package, "packages/a": {"name": "a"}}}, "packages/a/package.json": {"name": "a"}})
+    assert browser_tests.install(tmp_path, package)[0][1] == "ci"
+    tree(tmp_path, {"packages/new/package.json": {"name": "new"}})
+    assert browser_tests.install(tmp_path, package)[0][1] == "install"
 
 
 @pytest.mark.parametrize(("address", "networks", "expected"), [
@@ -80,8 +107,8 @@ def test_the_menu_offers_it_in_a_web_project_only(tmp_path, monkeypatch, files, 
     assert "Build and test the web app" not in [item[0] for item in menu.home_items() if not isinstance(item, str)]
 
 
-def without_docker(monkeypatch, folder, *options, code=0, tree=None, tests=(2, 0)):
-    """The command without Docker: the tests end with `code`, `tests` are those that ran and were skipped, and `tree` is what `npm ls` says."""
+def without_docker(monkeypatch, folder, *options, code=0, tree=None, tests=(2, 0), fails=None):
+    """The command without Docker: the tests end with `code`, and a step with the word `fails` with 1. `tests` are those that ran and were skipped, and `tree` is what `npm ls` says."""
     ran = []
 
     def docker(command, **_):
@@ -91,7 +118,7 @@ def without_docker(monkeypatch, folder, *options, code=0, tree=None, tests=(2, 0
         if "test" in command and tests:
             counts = re.search(r'\["([^"]+)"\]\];', (folder / command[command.index("--config") + 1]).read_text())[1]
             Path(counts).with_name("tests.json").write_text(json.dumps(dict(zip(("ran", "skipped"), tests, strict=True))))
-        return SimpleNamespace(returncode=0 if command[1] == "image" else code, stdout="")
+        return SimpleNamespace(returncode=0 if command[1] == "image" else 1 if fails in command else code, stdout="")
 
     monkeypatch.setattr(browser_tests, "subprocess", SimpleNamespace(run=docker))
     monkeypatch.setattr("sys.argv", ["spt", str(folder), *options])
@@ -137,17 +164,154 @@ def test_a_package_that_npm_did_not_install_is_named(tmp_path):
     # No lockfile, and an installed package that is older than package.json asks for.
     (None, "^9", {"version": "8.0.0", "invalid": '"^9" from the root project'}, ("package.json", "vite 8.0.0 instead of ^9", "Remove node_modules")),
     (None, "npm:vite@^9", {"version": "8.0.0", "invalid": "x"}, ("vite 8.0.0 instead of npm:vite@^9",)),
-    (None, "^9", {"missing": True}, ("package.json", "vite ^9 is missing", "Remove node_modules")),
-    # The lockfile and node_modules agree, and package.json asks for more. An install from the lockfile is refused then.
-    ({"clsx": "2.1.1"}, "^9", {"required": "^9", "missing": True}, ("package.json", "vite ^9 is missing", "answer yes", "npm install", "change package-lock.json")),
+    # The lockfile and node_modules agree, and package.json asks for something newer.
+    ({"vite": "8.0.0"}, "^9", {"version": "8.0.0", "invalid": "x"}, ("package.json", "vite 8.0.0 instead of ^9", "Remove node_modules and run this again", "changes package-lock.json too")),
 ])
 def test_what_package_json_asks_for_is_compared_too(tmp_path, capsys, monkeypatch, lock, asks, about, says):
-    project(tmp_path, {"devDependencies": {"vite": asks}}, lock, lock or {})
+    project(tmp_path, {"devDependencies": {"vite": asks}}, lock, lock or {}, {"devDependencies": {"vite": "^8"}})
     ended, answer, _ = answered(capsys, monkeypatch, tmp_path, tree={"vite": about})
     assert (ended, answer["status"]) == (0, "partial")
     [gap] = answer["gaps"]
     assert gap["code"] == "OTHER_PACKAGES" and gap["at"] == ["node_modules/vite"]
     assert all(text in gap["message"] for text in says), gap["message"]
+
+
+def one_is_missing(folder, lock):
+    """Somebody wrote vite into package.json. The lockfile, if there is one, has it already, as after a `git pull`, or lacks it."""
+    was, now = {"devDependencies": {"clsx": "*"}}, {"devDependencies": {"clsx": "*", "vite": "^9"}}
+    project(folder, now, {"none": None, "lacks it": {"clsx": "2.1.1"}, "has it": {"clsx": "2.1.1", "vite": "9.0.0"}}[lock], {"clsx": "2.1.1"}, now if lock == "has it" else was)
+    (folder / "node_modules/vite").rename(folder / "node_modules/clsx")
+    return {"clsx": {"version": "2.1.1"}, "vite": {"required": "^9", "missing": True}}
+
+
+@pytest.mark.parametrize(("lock", "left"), [("none", False), ("lacks it", False), ("has it", False), ("lacks it", True), ("has it", True)])
+def test_what_is_only_missing_is_installed_without_a_question(tmp_path, capsys, monkeypatch, lock, left):
+    """An install takes nothing away, so there is nothing to ask, and a program gets it too. Nor is a package somebody's own that is `left` from before,
+    because the lockfile names it and package.json no longer does."""
+    tree = one_is_missing(tmp_path, lock)
+    if left:
+        tree["zod"] = {"version": "4.0.0", "extraneous": True}
+        for file in (tmp_path / "package-lock.json", tmp_path / "node_modules/.package-lock.json"):
+            file.write_text(json.dumps({"packages": {**json.loads(file.read_text())["packages"], "node_modules/zod": {"version": "4.0.0"}}}))
+    ended, ran = without_docker(monkeypatch, tmp_path, "--json", tree=tree)
+    said = capsys.readouterr()
+    assert ended == 0 and any(command[-4:] == ["npm", "install", "--include=dev", "--ignore-scripts"] for command in ran)
+    assert "OTHER_PACKAGES" not in [gap["code"] for gap in answers.check(json.loads(said.out))["gaps"]]
+    assert ("package-lock.json was written for another package.json. npm brings it up to date: vite" in said.err) is (lock == "lacks it")
+
+
+def nothing_is_added(capsys, monkeypatch, folder, says, **more):
+    _, answer, ran = answered(capsys, monkeypatch, folder, **more)
+    [gap] = [gap for gap in answer["gaps"] if gap["code"] == "OTHER_PACKAGES"]
+    assert "node_modules/vite" in gap["at"] and f"npm could also replace or remove {says}. If nobody needs that: Remove node_modules and run this again" in gap["message"]
+    assert not [command for command in ran if "install" in command or "ci" in command]
+
+
+@pytest.mark.parametrize("more", [
+    {"mine": {"version": "1.0.0", "extraneous": True}},                         # npm install --no-save
+    {"mine": {"version": "3.0.0", "invalid": '"^4" from the root project'}},
+])
+@pytest.mark.parametrize("lock", ["none", "lacks it", "has it"])
+def test_an_install_that_takes_something_away_is_asked_first(tmp_path, capsys, monkeypatch, lock, more):
+    """npm also removes what nobody asks for, and replaces what doesn't fit. A program can't be asked, so it hears what is missing."""
+    nothing_is_added(capsys, monkeypatch, tmp_path, "node_modules/mine", tree={**one_is_missing(tmp_path, lock), **more})
+
+
+@pytest.mark.parametrize(("place", "link"), [("/clsx", True), ("/clsx/node_modules/inner", True), ("/clsx/node_modules/inner", False), ("/@own/inner", False), ("", True)])
+@pytest.mark.parametrize("lock", ["none", "lacks it", "has it"])
+def test_what_somebody_put_there_by_hand_is_asked_about_although_npm_does_not_name_it(tmp_path, capsys, monkeypatch, lock, place, link):
+    """A link fits if package.json takes any version, and npm is asked only for what the project itself needs. An install replaces all of it."""
+    said, own, here = one_is_missing(tmp_path, lock), tmp_path / "elsewhere", tmp_path / f"node_modules{place}"
+    here.rename(own) if here.exists() else tree(own, {"package.json": {"version": "1.0.0"}})
+    here.parent.mkdir(parents=True, exist_ok=True)
+    here.symlink_to(own) if link else own.rename(here)
+    nothing_is_added(capsys, monkeypatch, tmp_path, f"node_modules{place}", tree=said)
+
+
+def test_nothing_is_added_where_spt_cannot_say_what_is_installed(tmp_path, capsys, monkeypatch):
+    """npm 6 wrote its lockfile without places, and another program leaves no record in node_modules. npm then takes the versions of the lockfile."""
+    said, unnamed = one_is_missing(tmp_path, "has it"), "packages that SPT can't name"
+    (tmp_path / "node_modules/.package-lock.json").unlink()
+    (tmp_path / "package-lock.json").unlink()
+    nothing_is_added(capsys, monkeypatch, tmp_path, unnamed, tree=said)
+    (tmp_path / "package-lock.json").write_text(json.dumps({"lockfileVersion": 1, "dependencies": {"clsx": {"version": "2.1.0"}}}))
+    nothing_is_added(capsys, monkeypatch, tmp_path, unnamed, tree=said)
+
+
+def test_what_npm_installed_itself_is_not_taken_for_somebodys_own(tmp_path):
+    """Also deeper down and with an owner's name, a link to a workspace, files beside the packages, and a copy of the folder without npm's record."""
+    places = {name: {"version": "1.0.0"} for name in ("node_modules/a", "node_modules/a/node_modules/b", "node_modules/@c/d")}
+    tree(tmp_path, {"packages/w/package.json": {}, **{f"{place}/package.json": {} for place in places}, "node_modules/.package-lock.json": {"packages": places},
+                    "node_modules/.vite/x.json": {}, "node_modules/.bin/x": {}, "node_modules/x.json": {}})
+    (tmp_path / "node_modules/w").symlink_to("../packages/w")
+    lock = {"packages": {**places, "node_modules/w": {"resolved": "packages/w", "link": True}}}
+    assert browser_tests.in_the_way(tmp_path, lock, {}) == []
+    (tmp_path / "node_modules/.package-lock.json").unlink()
+    assert browser_tests.in_the_way(tmp_path, lock, {}) == []
+    del lock["packages"]["node_modules/w"], lock["packages"]["node_modules/a/node_modules/b"]
+    assert browser_tests.in_the_way(tmp_path, lock, {}) == ["node_modules/a/node_modules/b", "node_modules/w"]
+
+
+def monorepo(folder):
+    """A workspace, a folder that only this workspace asks for, and a package that only another package asks for, as npm leaves them. Gives back the lockfile."""
+    places = {place: {"version": "1.0.0"} for place in ("packages/a", "lib", "node_modules/b")}
+    links = {"node_modules/a": {"resolved": "packages/a", "link": True}, "node_modules/lib": {"resolved": "lib", "link": True}}
+    tree(folder, {f"{place}/package.json": about for place, about in places.items()} | {"node_modules/.package-lock.json": {"packages": {**places, **links}}})
+    for place, about in links.items():
+        (folder / place).symlink_to(f"../{about['resolved']}")
+    return {"packages": {**places, **links}}
+
+
+@pytest.mark.parametrize("place", ["packages/a/node_modules/mine", "lib/node_modules/mine", "node_modules/lib", "node_modules/a", "node_modules/b"])
+@pytest.mark.parametrize("link", [True, False])
+def test_what_is_somebodys_own_is_found_in_each_folder_that_npm_tidies(tmp_path, place, link):
+    """Also a copy in place of a link, a link that leads elsewhere, and another version of a package that npm names to nobody."""
+    lock = monorepo(tmp_path)
+    assert browser_tests.in_the_way(tmp_path, lock, {}) == []
+    here, own = tmp_path / place, tmp_path / "elsewhere"
+    here.unlink() if here.is_symlink() else shutil.rmtree(here, ignore_errors=True)
+    tree(own if link else here, {"package.json": {"version": "9.9.9"}})
+    if link:
+        here.parent.mkdir(exist_ok=True)
+        here.symlink_to(own)
+    assert browser_tests.in_the_way(tmp_path, lock, {}) == [place]
+    assert place in browser_tests.in_the_way(tmp_path, {}, {})   # Without a lockfile
+
+
+def test_a_monorepo_whose_own_package_json_names_no_package_gets_what_is_missing_too(tmp_path, capsys, monkeypatch):
+    lock, package = monorepo(tmp_path), {"workspaces": ["packages/*"]}
+    tree(tmp_path, {"package.json": package, "package-lock.json": {"packages": {"": package, **lock["packages"]}}})
+    shutil.rmtree(tmp_path / "node_modules/b")
+    (tmp_path / "node_modules/.package-lock.json").write_text(json.dumps({"packages": {name: about for name, about in lock["packages"].items() if name != "node_modules/b"}}))
+    _, answer, ran = answered(capsys, monkeypatch, tmp_path)
+    assert "OTHER_PACKAGES" not in [gap["code"] for gap in answer["gaps"]] and any("install" in command for command in ran)
+
+
+@pytest.mark.parametrize("says", ["n\n", "y\n"])
+def test_a_person_hears_what_an_install_could_take_away_before_they_answer(tmp_path, capsys, monkeypatch, says):
+    said, asked = {**one_is_missing(tmp_path, "lacks it"), "mine": {"version": "1.0.0", "extraneous": True}}, []
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True, readline=lambda: asked.append(capsys.readouterr().err) or says))
+    monkeypatch.setattr("sys.stderr.isatty", lambda: True, raising=False)
+    _, ran = without_docker(monkeypatch, tmp_path, tree=said)
+    assert len(asked) == 1 and "npm could also replace or remove node_modules/mine." in " ".join(asked[0].split())
+    assert any("install" in command for command in ran) is (says == "y\n")
+
+
+def test_a_package_that_the_image_lacks_does_not_stop_the_tests(tmp_path, capsys, monkeypatch):
+    """npm leaves node_modules as it was, so the tests run with that, and the answer says what is missing."""
+    ended, answer, ran = answered(capsys, monkeypatch, tmp_path, tree=one_is_missing(tmp_path, "none"), fails="install")
+    gap = next(gap for gap in answer["gaps"] if gap["code"] == "OTHER_PACKAGES")
+    assert (ended, answer["status"]) == (0, "partial") and "vite ^9 is missing" in gap["message"] and "lines above say why" in gap["message"]
+    assert "test" in ran[-1]
+
+
+@pytest.mark.parametrize("step", ["ci", "build"])
+def test_a_step_that_fails_names_the_page_with_the_repairs_by_its_whole_path(tmp_path, capsys, monkeypatch, step):
+    """The folder of the app is another one than SPT's, and an agent looks for a path there."""
+    project(tmp_path, {**OLD[0], "scripts": {"build": "x"}}, {"vite": "8.1.0"}, None if step == "ci" else {"vite": "8.1.0"})
+    _, answer, _ = answered(capsys, monkeypatch, tmp_path, code=1)
+    page, section = re.search(r"(/\S+\.md), under \"(.+?)\"", answer["error"]["message"]).groups()
+    assert answer["error"]["code"] == {"ci": "INSTALL_FAILED", "build": "BUILD_FAILED"}[step] and f"\n## {section}\n" in Path(page).read_text()
 
 
 @pytest.mark.parametrize(("asks", "about"), [
@@ -342,7 +506,7 @@ def test_an_install_beside_the_lockfile_of_another_program_is_named(tmp_path, ca
     _, answer, ran = answered(capsys, monkeypatch, tmp_path)
     [gap] = answer["gaps"]
     assert (answer["status"], gap["code"]) == ("partial", "PACKAGES_NOT_COMPARED") and f"for the versions of {file}" in gap["message"]
-    assert any(command[-4:] == ["npm", "install", "--ignore-scripts", "--no-package-lock"] for command in ran)
+    assert any(command[-5:] == ["npm", "install", "--include=dev", "--ignore-scripts", "--no-package-lock"] for command in ran)
 
 
 @pytest.mark.parametrize(("lock", "tree", "says"), [

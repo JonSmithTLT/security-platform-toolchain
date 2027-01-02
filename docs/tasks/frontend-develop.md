@@ -57,6 +57,7 @@ spt run web
 | Step | Command |
 |---|---|
 | A live page that shows each change that you save | `spt run web --live` |
+| Add a package | Name it in `package.json`, such as `"zod": "*"`. The next `spt run web` installs it |
 | Everything, before you commit | `spt run web` |
 
 For a single step, paste this in the folder of your app. It runs a command in the image:
@@ -71,7 +72,7 @@ web() {
 
 | Step | Command |
 |---|---|
-| Add a package, or remove one | `web --network none $image npm install NAME`, or `uninstall` in place of `install` |
+| Remove a package, or add one without a run | `web --network none $image npm uninstall NAME`, or `install` in place of `uninstall` |
 | Install again after a change of the lockfile | `web $image npm ci --offline --ignore-scripts` |
 | Unit tests that run again on each save | `web $image npx vitest` |
 | Lint | `web $image npm run lint` |

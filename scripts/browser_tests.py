@@ -56,7 +56,7 @@ def say_old_settings():
             print(f"{name} has no effect since 2.2.1. SPT_FRONTEND_IMAGE names the one image, and without it SPT takes {IMAGE}.", file=sys.stderr)
 
 
-ELSEWHERE = "docs/tasks/frontend-develop.md has the usual repairs for an app that was made elsewhere."
+ELSEWHERE = f'The usual repairs, also for an app that was made elsewhere: {ROOT / "docs/tasks/frontend-develop.md"}, under "Bring an app from elsewhere".'
 
 
 class Problem(Exception):
@@ -116,13 +116,20 @@ def listed(lock):
     return {name: about for name, about in found.items() if isinstance(about, dict)} if isinstance(found, dict) else None
 
 
+# An install from the lockfile alone makes node_modules anew. The other one keeps what is installed, is asked for and fits.
+# The tests need the packages for developers, whatever .npmrc says.
+ANEW = ["npm", "ci", "--offline", "--include=dev", "--ignore-scripts"]
+ADD = ["npm", "install", "--include=dev", "--ignore-scripts"]
+
+
 def install(folder, package):
     """What brings the packages of the project into node_modules, as (command, what it replaces), or None.
     What is replaced is (place, version in the lockfile, installed version) for each package that differs."""
     if not packages(package) and not package.get("workspaces"):
         return None
     lock, installed = lockfile(folder)[1], folder / "node_modules"
-    command = ["npm", "ci" if lock else "install", "--ignore-scripts"]
+    # npm refuses an install from the lockfile alone if package.json asks for something else. The other one adds that to the lockfile.
+    command = ANEW if lock and not beyond(folder, package, lock) else ADD
     # Vite and Vitest leave a folder with a dot there, also without an install.
     if not installed.is_dir() or not any(not one.name.startswith(".") for one in installed.iterdir()):
         return command, []
@@ -134,7 +141,7 @@ def install(folder, package):
             if not (folder / place).exists():
                 other.append((place, about.get("resolved"), None))
             continue
-        # npm keeps no record of what is in the folder of a workspace, and other programs keep none at all.
+        # Not every npm keeps a record of what is in the folder of a workspace, and other programs keep none at all.
         has, itself = record.get(place) or {}, installed_version(folder / place)
         now, wanted = has.get("version") or itself, about.get("version")
         if now is None and about.get("optional"):
@@ -149,7 +156,52 @@ def install(folder, package):
             now, wanted = (f"{now} from {one.get('resolved')} ({str(one.get('integrity'))[:16]})" for one in (has, about))
         if now != wanted:
             other.append((place, wanted, now))
-    return (command, other) if other else None
+    return (command if replaces(other) else ADD, other) if other else None
+
+
+def replaces(other):
+    """Is one of these installed, and in another version? In the form of `install`."""
+    return any(now for _, _, now in other)
+
+
+def in_the_way(folder, lock, found):
+    """What npm could also replace or remove while it adds packages, as places. That is a version that doesn't fit, what nobody asks for, a link that leads
+    elsewhere than the lockfile says, and at any depth what npm's record of its last install has otherwise. `found` is from `direct`, which sees less."""
+    known = listed(lock)
+    record = listed(read(folder / "node_modules/.package-lock.json")) or known
+    if found is None or lock and known is None or record is None:
+        return ["packages that SPT can't name"]
+    known = known or {}
+    places = {f"node_modules/{name}" for name, one in found.items() if one.get("invalid") or one.get("extraneous") and f"node_modules/{name}" not in known}
+    # npm also tidies the folders of the project that it links to, such as a workspace. Not every npm has those in its record.
+    inside = [place for place in {**record, **known} if not place.startswith("..") and "node_modules" not in place.split("/")]
+    record = {**{place: about for place, about in known.items() if not place.startswith("node_modules/")}, **record}
+    todo = [folder / place / "node_modules" for place in {"", *inside}]
+    while todo:
+        place = todo.pop()
+        name = place.relative_to(folder).as_posix()
+        about, itself = record.get(name), None
+        if place.is_symlink():
+            there = known.get(name, {})
+            places |= set() if there.get("link") and place.resolve() == (folder / str(there.get("resolved"))).resolve() else {name}
+        elif not place.is_dir():
+            continue
+        elif place.name == "node_modules" or place.name.startswith("@") and place.parent.name == "node_modules":
+            todo += [one for one in place.iterdir() if not one.name.startswith(".")]
+        elif about is None or about.get("link") or (itself := installed_version(place)) and plain(itself) != plain(about.get("version")):
+            places.add(name)
+        else:
+            todo.append(place / "node_modules")
+    return sorted(places)
+
+
+def beyond(folder, package, lock):
+    """What the project and its workspaces ask for in another way than when the lockfile was written. Nothing for a lockfile in a form that SPT can't read."""
+    known, kinds, new = listed(lock), (*EVERY, "peerDependencies"), []
+    for place in [] if known is None else ["", *workspaces(folder, package)[0]]:
+        now = read(folder / place / "package.json") if place else package
+        new += [place] if place and place not in known else [name for name, wanted in asks(now, *kinds) if (name, wanted) not in asks(known.get(place, {}), *kinds)]
+    return new
 
 
 def is_range(wanted):
@@ -199,6 +251,9 @@ def runs_here(place, about):
     return not re.search("musl|wasm32", place)
 
 
+EVERY = ("dependencies", "devDependencies", "optionalDependencies")
+
+
 def asks(package, *kinds):
     """(name, what is asked for) in these parts of a package.json."""
     return [pair for kind in kinds if isinstance(package.get(kind), dict) for pair in package[kind].items()]
@@ -230,7 +285,7 @@ def workspaces(folder, package):
 def not_compared(folder, package):
     """The packages of which SPT can't say whether they are the right ones, as (place, why). Nothing if the lockfile is not in npm's form: that is said as a whole."""
     file, lock = lockfile(folder)
-    places, every = listed(lock), ("dependencies", "devDependencies", "optionalDependencies")
+    places, every = listed(lock), EVERY
     if file and places is None:
         return []
     places, record, unsure = places or {}, listed(read(folder / "node_modules/.package-lock.json")) or {}, {}
@@ -284,26 +339,30 @@ def not_compared(folder, package):
     return sorted(unsure.items())
 
 
-def asked_for(folder, package, doubted):
-    """What package.json asks for and node_modules lacks, in the form of `install`, or None if npm can't say it.
-    npm decides what fits a range. It knows a tag, a file or a Git address only by its own record, which a copied folder has no more, so what it says of an address goes into `doubted`, as from `not_compared`."""
+def direct(folder):
+    """What npm says of the packages that the project itself asks for or has, by their names, or None if it can't say it."""
     # It only reads, so it gets the project without the right to write.
     line = [f"{word},readonly" if word.startswith("type=bind,") else word
             for word in container(folder, IMAGE, ["npm", "ls", "--json", "--depth=0", "--include=dev"], "--network", "none", "--cap-drop=ALL", "--security-opt=no-new-privileges")]
     done = subprocess.run(sealed(line, line.index(IMAGE)), capture_output=True, text=True)
     started(done.returncode, done.stderr)
-    other = []
     try:
-        found = json.loads(done.stdout)["dependencies"]
-        for name, wanted in sorted(packages(package).items()):
-            about = found.get(name, {})
-            if about.get("missing") or about.get("invalid") and is_range(wanted):
-                other.append((f"node_modules/{name}", wanted, about.get("version")))
-            elif about.get("invalid") and set(":/") & set(str(wanted).removeprefix("npm:@").removeprefix("npm:")):
-                doubted[f"node_modules/{name}"] = f"npm doesn't find what {wanted} gives in {name} {about.get('version')}"
-    except (ValueError, KeyError, AttributeError):
+        return {name: dict(about) for name, about in json.loads(done.stdout)["dependencies"].items()}
+    except (ValueError, KeyError, AttributeError, TypeError):
         print(done.stderr, file=sys.stderr)
         return None
+
+
+def asked_for(found, package, doubted):
+    """What package.json asks for and node_modules lacks, in the form of `install`. `found` is from `direct`.
+    npm decides what fits a range. It knows a tag, a file or a Git address only by its own record, which a copied folder has no more, so what it says of an address goes into `doubted`, as from `not_compared`."""
+    other = []
+    for name, wanted in sorted(packages(package).items()):
+        about = found.get(name, {})
+        if about.get("missing") or about.get("invalid") and is_range(wanted):
+            other.append((f"node_modules/{name}", wanted, about.get("version")))
+        elif about.get("invalid") and set(":/") & set(str(wanted).removeprefix("npm:@").removeprefix("npm:")):
+            doubted[f"node_modules/{name}"] = f"npm doesn't find what {wanted} gives in {name} {about.get('version')}"
     return other
 
 
@@ -517,31 +576,39 @@ def ready(folder, step, say, ask, lacks):
     others = file and not lock and file.partition("-")[0].partition(".")[0]  # pnpm, yarn or bun
     if needed and others:
         # The next run must still know whose project it is.
-        needed[0].append("--no-package-lock")
-    doubted = {}
-    if not needed and packages(package):
+        needed = ([*needed[0], "--no-package-lock"], needed[1])
+    doubted, found = {}, None
+    if (needed[1] and not others and not replaces(needed[1])) if needed else packages(package):
         say("Comparing the installed packages with package.json")
-        other = asked_for(folder, package, doubted)
-        if other is None:
+        found = direct(folder)
+    if not needed and packages(package):
+        if found is None:
             lacks(answer.gap("PACKAGES_NOT_COMPARED", "npm could not say whether node_modules has what package.json asks for, so the result can be about other packages."))
-        elif other:
-            needed, wrong = (["npm", "install", "--ignore-scripts"], other), "package.json"
+        elif other := asked_for(found, package, doubted):
+            needed, wrong = (ADD, other), "package.json"
             if lock:
-                # An install from the lockfile alone is refused if it lacks what package.json asks for.
-                changes, repair = f" This changes {file} too.", f"Run this in a terminal and answer yes, or run {by_hand}. Both change {file} too."
+                changes, repair = f" This changes {file} too.", f"{repair} That changes {file} too."
             if others:
                 repair = f"Install with {others}, and then run this again."
-    if needed and needed[1] and (others or not ask(f"node_modules in {folder} is not what {wrong} names. Replace it?{changes}")):
+    adds = bool(needed and needed[1] and not others and not replaces(needed[1]))   # Then nothing can be lost, and nobody is asked
+    if adds and (also := some(in_the_way(folder, lock, found))):
+        adds, changes = False, f" npm could also replace or remove {also}.{changes}"
+        repair = f"SPT adds nothing by itself, because npm could also replace or remove {also}. If nobody needs that: {repair}"
+    if needed and needed[1] and not adds and (others or not ask(f"node_modules in {folder} is not what {wrong} names. Replace it?{changes}")):
         lacks(other_packages(wrong, needed[1], repair))
         needed = None
+    if needed and lock and (new := beyond(folder, package, lock)):
+        say(f"{file} was written for another package.json. npm brings it up to date: {some(new)}")
     if (others or not needed) and file and listed(lock) is None and (packages(package) or package.get("workspaces")):
         lacks(answer.gap("PACKAGES_NOT_COMPARED", f"SPT can't compare {file} with node_modules, so the result can be about other packages. " +
                          (f"It reads only the lockfiles of npm. Now npm installs what fits package.json. Install with {others} for the versions of {file}." if needed else
                           f"It reads only the lockfiles of npm. Install with {others} if the file is newer." if others else
                           f"The file has the form of npm 6 or older. {by_hand} writes the new one.")))
     if needed and step("Installing the packages of the project", folder, IMAGE, needed[0], "--network", "none"):
-        raise Problem("INSTALL_FAILED", f"The packages could not be installed. The lines above say why. {ELSEWHERE}" +
-                      (f" If {file} doesn't fit package.json, {by_hand} changes it." if "ci" in needed[0] else ""))
+        if not adds:
+            raise Problem("INSTALL_FAILED", f"The packages could not be installed. The lines above say why. {ELSEWHERE}")
+        lacks(other_packages(wrong, needed[1], "npm could not add what is missing, and the lines above say why. It left node_modules as it was."))
+        needed = None
     if unsure := sorted({**({} if needed else doubted), **dict(not_compared(folder, package))}.items()):
         lacks(answer.gap("PACKAGES_NOT_COMPARED", f"SPT can't say whether node_modules has the right packages: {unsure[0][1]}{f', and {len(unsure) - 1} more' if len(unsure) > 1 else ''}. "
                          f"The result is about what is installed. To be sure, remove node_modules and run {by_hand}.", count=len(unsure), at=[place for place, _ in unsure]))
