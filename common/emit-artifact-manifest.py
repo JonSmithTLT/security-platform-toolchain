@@ -74,15 +74,28 @@ def own_part(relative: str, artifacts_dir: Path) -> str:
     return rest if is_job else relative
 
 
+# Why something is not in the manifest: for one place on stderr, and for all of them in a gap.
+LINK, NAME = "LINKS_LEFT_OUT", "NAMES_NOT_UTF8"
+WHY = {
+    LINK: ("it is a link", "The manifest does not list these links, because what they lead to can be outside the folder."),
+    NAME: ("its name is not valid UTF-8", "The manifest does not list these files, because their names are not valid UTF-8."),
+}
+MAX_PLACES = 20  # As in commands/answer.py, which is not beside this program in every image.
+
+
 def why_left_out(path: Path, relative: str) -> str | None:
     # What is behind a link can be outside this folder, and is not in it when somebody copies the folder.
     if path.is_symlink():
-        return "it is a link"
+        return LINK
     try:
         os.fsencode(relative).decode("utf-8")
     except UnicodeDecodeError:
-        return "its name is not valid UTF-8"
+        return NAME
     return None
+
+
+def gaps(left_out: dict[str, list[str]]) -> list[dict]:
+    return [{"code": code, "message": WHY[code][1], "count": len(places), "at": places[:MAX_PLACES]} for code, places in left_out.items() if places]
 
 
 def write_whole(output: Path, partial: Path, text: str) -> None:
@@ -103,6 +116,8 @@ def main() -> int:
     parser.add_argument("--output", default=None)
     parser.add_argument("--job-id", default=os.environ.get("JOB_ID") or "unknown")
     parser.add_argument("--leave-out", action="append", default=[], metavar="NAME", help="a file or folder at the top of the artifacts that is not listed")
+    parser.add_argument("--gaps", action="store_true", help="write no manifest. Print what it would leave out, as the gaps of an SPT answer. "
+                        "The report of a job needs them before the manifest, which has the checksum of the report")
     args = parser.parse_args()
 
     artifacts_dir = Path(args.artifacts_dir)
@@ -110,6 +125,7 @@ def main() -> int:
     # A name that stays the same, so that what a killed start left is known here and in job_folder.py.
     partial = output.with_name(output.name + ".partial")
     entries = []
+    left_out: dict[str, list[str]] = {LINK: [], NAME: []}
 
     for path in sorted(artifacts_dir.rglob("*")):
         # What earlier jobs left in this folder has manifests of its own.
@@ -119,8 +135,12 @@ def main() -> int:
             continue
         relative = path.relative_to(artifacts_dir).as_posix()
         if why := why_left_out(path, relative):
-            shown = json.dumps(os.fsencode(relative).decode("utf-8", "backslashreplace"))
-            print(f"[WARN] Not in the manifest, because {why}: {shown}", file=sys.stderr)
+            shown = os.fsencode(relative).decode("utf-8", "backslashreplace")
+            left_out[why].append(shown)
+            if not args.gaps:
+                print(f"[WARN] Not in the manifest, because {WHY[why][0]}: {json.dumps(shown)}", file=sys.stderr)
+            continue
+        if args.gaps:
             continue
         own = own_part(relative, artifacts_dir)
         mime_type = TYPES.guess_type(path.name)[0] or "application/octet-stream"
@@ -136,6 +156,9 @@ def main() -> int:
             entry["tool"] = tool
         entries.append(entry)
 
+    if args.gaps:
+        print(json.dumps(gaps(left_out)))
+        return 0
     manifest = {
         "schema_version": "1.0.0",
         "job_id": args.job_id,

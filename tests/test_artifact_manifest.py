@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 
+from jsonschema import Draft7Validator
 import pytest
 
 
@@ -117,3 +118,26 @@ def test_a_link_to_the_partial_file_is_not_written_through(tmp_path):
     (folder / "manifest.json.partial").symlink_to(other)
     rows, _ = listed(folder)
     assert [row["path"] for row in rows] == ["data"] and other.read_text() == "sample\n"
+
+
+def test_what_is_left_out_can_be_asked_for_as_gaps_before_the_report_is_written(tmp_path):
+    def asked():
+        done = subprocess.run([sys.executable, "-I", SCRIPT, "--artifacts-dir", tmp_path, "--gaps"], check=True, capture_output=True,
+                              timeout=20, env={**os.environ, "LC_ALL": "C"})
+        assert done.stderr == b"" and not (tmp_path / "manifest.json").exists()
+        return json.loads(done.stdout.decode("utf-8"))
+
+    put(tmp_path, "secrets/job-report.json", "earlier/1/data")
+    (tmp_path / "earlier/1/link").symlink_to("data")
+    assert asked() == []
+    for number in range(25):
+        (tmp_path / f"secrets/link-{number:02}").symlink_to("/nowhere")
+    with open(os.fsencode(tmp_path) + b"/broken-\xff", "wb"):
+        pass
+    links, names = asked()
+    assert links == {"code": "LINKS_LEFT_OUT", "count": 25, "at": [f"secrets/link-{number:02}" for number in range(20)],
+                     "message": "The manifest does not list these links, because what they lead to can be outside the folder."}
+    assert names == {"code": "NAMES_NOT_UTF8", "count": 1, "at": ["broken-\\xff"],
+                     "message": "The manifest does not list these files, because their names are not valid UTF-8."}
+    told = {"schema": "spt.answer/1", "data_schema": None, "status": "partial", "gaps": [links, names], "next": None, "data": {}, "error": None}
+    Draft7Validator(json.loads((SCRIPT.parents[1] / "schemas/answers/spt.answer.1.json").read_bytes())).validate(told)
