@@ -36,6 +36,7 @@ SCRIPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:java|py)$")
 SCHEMAS_DIR = profile.ROOT / "schemas"
 EMIT_JOB_REPORT = profile.ROOT / "common/emit-job-report.py"
 EMIT_MANIFEST = profile.ROOT / "common/emit-artifact-manifest.py"
+UNLISTED: list[str] = []  # What the list of files lacks, in words for a person. It is said when the result is out.
 ANALYZE_HEADLESS = "/opt/ghidra/support/analyzeHeadless"
 CHUNK_SIZE = 1024 * 1024
 # 14 days. Ghidra counts in milliseconds and cannot count further than 24 days.
@@ -337,7 +338,7 @@ def _write_outputs(
 
     manifest_path = output_dir / "artifact-manifest.json"
     _check_not_symlink(manifest_path, "artifact-manifest file")
-    subprocess.run(
+    listed = subprocess.run(
         [
             sys.executable,
             "-I",
@@ -356,6 +357,7 @@ def _write_outputs(
         capture_output=True,
         timeout=30,
     )
+    UNLISTED[:] = listed.stderr.decode("utf-8", "replace").splitlines()
 
     return {
         "log": "raw/analyzeHeadless.log",
