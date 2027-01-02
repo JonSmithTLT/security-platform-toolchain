@@ -137,7 +137,7 @@ def write(path, text):
     # A name that nobody can know: somebody else's project could have a link of a known one, which leads to another file.
     number, new = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
     try:
-        with open(number, "w", encoding="utf-8") as stream:
+        with open(number, "w", encoding="utf-8", errors="surrogateescape") as stream:   # A file of somebody else need not be UTF-8.
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
@@ -783,6 +783,15 @@ def place_tags(target, versions):
             run("docker", "image", "rm", f"{REGISTRY}/spt-{name}:latest")
 
 
+def writes_note(folder):
+    """The program of a version that writes the note for agents, or None. An earlier version can't do what that note says."""
+    program = folder / "scripts/allow_agents.py"
+    with contextlib.suppress(OSError):
+        if '"--note"' in program.read_text(encoding="utf-8"):
+            return program
+    return None
+
+
 def switch(target, other, now, asked, strict):
     versions = now["versions"]
     if settings():
@@ -794,6 +803,11 @@ def switch(target, other, now, asked, strict):
     say(f"  Putting {target} in place")
     place(target, other, versions)
     place_tags(target, versions)
+    if not writes_note(repository(target)) and (program := writes_note(repository(other))):
+        command = ["python3.12", "-I", "-B", str(program), "--note", "out"]
+        if start(["timeout", "300", *command]).returncode:
+            say(f"  LOOK AT THIS: agents still get the note about SPT, and {target} can't do what it says. To take it out, run\n    {shlex.join(command)}", "33")
+        reached("note taken out")
     if versions[target]["setup"] is None:
         SAVED.unlink(missing_ok=True)
     else:
@@ -1451,6 +1465,10 @@ def main(argv=None):
                 return 0
             # Not before a version counts as the one in use: a stop in here must not lead back.
             follow_quietly()
+        if args.command in ("upgrade", "finish") and not getattr(args, "yes", False) and (program := writes_note(ITEMS["spt"])):
+            # All is done, so nothing waits for the answer. It asks only a person, and only once.
+            with contextlib.suppress(KeyboardInterrupt):
+                subprocess.run(["python3.12", "-I", "-B", program, "--note", "ask"])
         return 0
     except KeyboardInterrupt:
         print("\nStopped." + (f" {both_here()}" if pending() else ""), file=sys.stderr)

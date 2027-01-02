@@ -15,7 +15,7 @@ ones for you. Checks that run in the real images are in
 | `replace_ghidra.py` | Puts your own Ghidra into the reader image, without internet: `spt replace-ghidra PACKAGE`. [Guide](../docs/tasks/ghidra-replace.md) |
 | `browser_tests.py` | Runs the browser tests of a web project in Chromium and Firefox: `spt browser-tests`. [Guide](../docs/tasks/frontend-images.md) |
 | `find_fix.py` | Finds the version and the commit that fixed a crash: `spt find-fix`. [Guide](../docs/tasks/find-fix.md) |
-| `allow_agents.py` | Lets Claude Code and Codex start `spt run` without a question, and takes that back: `spt allow-agents`. [Guide](../docs/tasks/agents-allowed.md) |
+| `allow_agents.py` | Lets Claude Code and Codex start `spt run` without a question, tells them that SPT is here, and takes both back: `spt allow-agents`. [Guide](../docs/tasks/agents-allowed.md) |
 | `run_guard.py` | What `spt run` refuses to an agent once that is allowed, and what it moves out of the project after a job |
 | `live_api.py` | Which APIs the live page of `spt run web --live` reaches, and how. [Guide](../docs/tasks/frontend-develop.md#with-your-own-api) |
 | `image_names.py` | Shows the images here, or gives them the name of your own registry too: `spt images`. [Guide](../docs/tasks/image-names.md) |

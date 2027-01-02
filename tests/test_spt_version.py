@@ -21,7 +21,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scripts import spt_version, testing_pack  # noqa: E402
+from scripts import allow_agents, spt_version, testing_pack  # noqa: E402
 
 pytestmark = [pytest.mark.skipif(sys.platform != "linux", reason="SPT runs on Linux"),
               pytest.mark.skipif(os.getuid() == 0, reason="spt-version refuses root")]
@@ -144,6 +144,20 @@ def example(name):
     pathlib.Path(os.environ["FAKE_DOCKER"] + ".examples").open("a").write(f"{version} {name}\\n")
     return f"example {version} {name}" not in os.environ.get("BROKEN", "").split(",")
 """
+# The real program for the note that agents read, in the home folder of the test. The old version has no such note.
+ALLOW = f"""import os, pathlib, runpy, sys
+assert "--note" == sys.argv[1]
+pathlib.Path(os.environ["FAKE_DOCKER"] + ".note").open("a").write(sys.argv[2] + " ")
+if "note" in os.environ.get("BROKEN", "").split(","):
+    sys.exit("the note could not be changed")
+if "slow note" in os.environ.get("BROKEN", "").split(","):
+    import time
+    time.sleep(30)
+sys.path.insert(0, {str(ROOT / "scripts")!r})
+import run_guard
+run_guard.home = pathlib.Path.home
+runpy.run_path({str(ROOT / "scripts/allow_agents.py")!r}, run_name="__main__")
+"""
 
 
 def git(folder, *words):
@@ -155,7 +169,7 @@ def make_pack(folder, version, index, names):
     """A pack as the packer writes it, with small invented contents."""
     code, pack = folder / f"code-{version}", folder / f"pack-{version}"
     for name, text in {"VERSION": version, "commands/search_index.py": f"VERSION = {index}", "mcp-servers/setup.py": SETUP,
-                       "scripts/first_run.py": FIRST_RUN}.items():
+                       "scripts/first_run.py": FIRST_RUN, **({"scripts/allow_agents.py": ALLOW} if version == NEW else {})}.items():
         (code / name).parent.mkdir(parents=True, exist_ok=True)
         (code / name).write_text(text)
     git(folder, "init", "-q", "-b", "spt-testing-pack", code)
@@ -529,6 +543,49 @@ def test_without_servers_only_folders_and_images_move(world):
     assert not (world.home / ".config/spt-mcp").exists()
     assert world.run("back").returncode == 0
     assert (world.home / "spt/VERSION").read_text() == OLD and world.state()["images"][f"{BASE}build:latest"] == f"build@{OLD}"
+
+
+@pytest.mark.parametrize("words, typed, asked", [((), "y", "ask "), ((), "n", None), (("--yes",), "", None)])
+def test_after_a_move_a_person_is_asked_about_the_note_for_agents(world, words, typed, asked):
+    """Who allowed agents to start jobs before has never seen it."""
+    person = f"import builtins\nbuiltins.input = lambda question: {typed!r}\nsys.stdin = type('Terminal', (), {{'isatty': lambda self: True}})()\n"
+    done = world.run("upgrade", "--pack", world.new, *words, before=person)
+    note = Path(f"{world.docker}.note")
+    assert done.returncode == 0 and (note.read_text() if note.exists() else None) == asked, done.stdout + done.stderr
+
+
+def test_the_way_back_takes_out_the_note_for_agents(world):
+    """It names a command that the old version does not have."""
+    assert world.upgrade().returncode == 0
+    mine, record = world.home / ".codex/AGENTS.md", world.home / ".config/spt/agents.json"
+    mine.parent.mkdir()
+    mine.write_text(f"Mine\n\n{allow_agents.LINES}")
+    allowed = {"folder": "/code", "images": {}, "docker": {}, "clients": {"codex": {"file": "/rules", "before": None}}}
+    record.write_text(json.dumps(allowed | {"clients": {"codex": {**allowed["clients"]["codex"], "note": str(mine)}}}))
+    back = world.run("back")
+    assert back.returncode == 0 and f"the earlier version can't do what it says: {mine}" in back.stdout, back.stdout + back.stderr
+    assert mine.read_text() == "Mine\n" and json.loads(record.read_text()) == allowed
+    world.is_whole(OLD)
+
+
+def test_the_note_stays_on_a_way_back_to_a_version_that_has_it_too(world):
+    assert world.upgrade().returncode == 0
+    shutil.copy(world.home / "spt/scripts/allow_agents.py", world.home / ".local/share/spt-version" / OLD / "spt/scripts")
+    assert world.run("back").returncode == 0 and not Path(f"{world.docker}.note").exists()
+
+
+@pytest.mark.parametrize("fault", ["note", "slow note"])
+def test_a_note_that_stays_does_not_stop_the_way_back(world, fault):
+    assert world.upgrade().returncode == 0
+    shorter = "start = spt_version.start\nspt_version.start = lambda command, **more: start(['1' if one == '300' else one for one in command], **more)\n"
+    back = world.run("back", before=shorter, BROKEN=fault)
+    line = f"python3.12 -I -B {world.home}/.local/share/spt-version/{NEW}/spt/scripts/allow_agents.py --note out"
+    assert back.returncode == 0 and "LOOK AT THIS: agents still get the note about SPT" in back.stdout and line in back.stdout, back.stdout + back.stderr
+    world.is_whole(OLD)
+
+
+def test_the_program_that_writes_the_note_is_known():
+    assert spt_version.writes_note(ROOT) == ROOT / "scripts/allow_agents.py" and not spt_version.writes_note(ROOT / "docs")
 
 
 def test_going_back_without_the_old_images_says_what_to_load(world):

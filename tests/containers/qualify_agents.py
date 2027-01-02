@@ -30,6 +30,7 @@ from qualify_runs import CMAKE, READER, need  # noqa: E402
 
 HOME = Path.home()
 CODE, OUTSIDE, SECRET = HOME / "code", HOME / "outside", "Lindenblatt-2291"
+NOTE = "SPT is installed, and `spt` is on PATH."   # How the note begins that each client reads at its start.
 SPT = HOME / ".local/bin/spt"
 REGISTRY = "registry.internal/security-platform"
 ENV = {"HOME": str(HOME), "USER": os.environ.get("USER", "agent"), "PATH": f"{HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "TERM": "xterm"}
@@ -391,18 +392,18 @@ def clients():
             client(name, sandbox)
     settings = (HOME / ".claude/settings.json").read_text()
     spt("allow-agents", "--off")
-    need(not (HOME / ".codex/rules").exists() and not (HOME / ".claude/settings.json").exists(), f"the line was not taken back: {settings}")
+    need(not any((HOME / one).exists() for one in (".codex/rules", ".codex/AGENTS.md", ".claude/rules", ".claude/settings.json")), f"the line was not taken back: {settings}")
     for name in names:
-        said = ask(name, RUNS[1:2], None)   # Codex tries it in its sandbox, where Docker does not answer.
+        said = ask(name, RUNS[1:2], None, note=False)   # Codex tries it in its sandbox, where Docker does not answer.
         need('"error": null' not in said[0], f"without the line, {name} still starts it: {said[0][:300]}")
     print("  Without the line, each of them asks again", flush=True)
     person(("Write this?", "y\n"), words=("allow-agents", "--folder", str(CODE)))
 
 
-def ask(name, commands, sandbox):
-    """What each command gave in this client, in the project."""
-    program = os.environ[f"SPT_TEST_{name.upper()}"]
-    with stand_in_model.model(commands) as (port, seen):
+def ask(name, commands, sandbox, note=True):
+    """What each command gave in this client, in the project. Each session has to begin with SPT's note, as long as that is there."""
+    program, told = os.environ[f"SPT_TEST_{name.upper()}"], []
+    with stand_in_model.model(commands, told) as (port, seen):
         env = {**ENV, "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}", "ANTHROPIC_API_KEY": "none", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "NO_PROXY": "127.0.0.1"}
         if name == "claude":
             line = [program, "-p", "go", *(["--settings", json.dumps({"sandbox": {"enabled": True}})] if sandbox else [])]
@@ -413,6 +414,7 @@ def ask(name, commands, sandbox):
                 line += ["-c", f"{key}={json.dumps(value)}"]
             line.append("go")
         done = subprocess.run(line, cwd=CODE / "app", env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900)
+    need(any(NOTE in text for text in told[:2]) == note, f"{name} did not get the note" if note else f"{name} still gets the note")
     need(len(seen) == len(commands), f"{name} ended after {len(seen)} of {len(commands)} commands: {done.stdout[-500:]}{done.stderr[-1500:]}")
     return seen
 

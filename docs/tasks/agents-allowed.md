@@ -1,7 +1,7 @@
 # Let an agent start jobs without a question
 
 **Bottom line:** `spt allow-agents` lets Claude Code and Codex start `spt run` without asking you each time, and nothing else.
-It shows what it writes into their settings and asks first. `spt allow-agents --off` takes it back.
+It also tells them that SPT is here. It shows what it writes and asks first. `spt allow-agents --off` takes it back.
 
 You need SPT [set up](menu.md), and Claude Code or Codex on the same machine.
 
@@ -19,9 +19,23 @@ The setup offers the same at its end, and [the menu](menu.md) has the line `Let 
 | Client | File | What is added |
 |---|---|---|
 | Claude Code | `settings.json` in `~/.claude` | `Bash(spt run *)` in `permissions.allow`, and `spt run *` in `sandbox.excludedCommands`, because Docker does not work in its sandbox |
+| Claude Code | `rules/spt.md` in `~/.claude` | The note for agents |
 | Codex | `rules/spt.rules` in `~/.codex` | A rule that allows `spt run`, and the two places where SPT's own `spt` is |
+| Codex | `AGENTS.md` in `~/.codex` | The note for agents, below your own text. If you use an `AGENTS.override.md` there, it gets the note, because Codex then reads only that one |
+
+**The note** is what an agent reads at the start of each session, in any folder. Without it, an agent that misses `npm` on your machine
+does not know that SPT has it:
+
+> SPT is installed, and `spt` is on PATH. If a command is not found on this machine, such as npm, node or cmake, put `spt run` in
+> front of it: `spt run npm test`, `spt run ./check.sh`. `spt --help` has the rest.
+
+It stands between two marks. Write your own rules above or below them, because what is between them goes when you take this back.
 
 Start a new session of the agent after that, and tell it what to build, scan, fuzz or export. It needs no `docker` line.
+
+If you allowed this in a version before 2.2.1, the [upgrade](testing-pack.md#move-to-a-newer-pack) asks you once whether to write the note too. After one
+with `--yes`, the next setup asks. The way back to such a version takes the note out again, because that version can't run a command of the
+agent's own.
 
 ## What SPT looks at
 
@@ -56,7 +70,8 @@ Everything else of SPT still asks: an upgrade, a new image, and `spt allow-agent
 spt allow-agents --json
 ```
 
-`data.clients` has the clients that have the line now, and `data.images` the images of projects that you approved.
+`data.clients` has the clients that have the line now, `data.notes` those that read the note now, and `data.images` the images of
+projects that you approved.
 
 ## Take it back
 
@@ -65,7 +80,8 @@ spt allow-agents --off
 ```
 
 If nobody changed the settings since, they are to the letter what they were. Otherwise only the lines above go. They go too if you
-had written them yourself before: without this permission nothing would look at what an agent starts.
+had written them yourself before: without this permission nothing would look at what an agent starts. The note goes as well, and
+your own text in `AGENTS.md` stays to the letter.
 
 ## When it goes wrong
 
@@ -73,6 +89,7 @@ had written them yourself before: without this permission nothing would look at 
 |---|---|---|
 | `is not in ..., the folder whose projects agents may use` | The project is somewhere else | Start the job yourself, or run `spt allow-agents` again with a folder that has both |
 | `Nobody has approved the image of this project for agents yet` | The image is new, or was made again outside of SPT | Start `spt run build` in a terminal once, and answer the question |
+| The agent says that `npm` is not there, and stops | Its session is older than the note, or it does not have it | Start a new session. If `data.notes` above does not name its client, run `spt allow-agents` again |
 | The agent still asks | Its session is older, or it typed something around the command, such as a variable before it | Start a new session. What it wants around the command goes behind `spt run`, in quotes: `spt run 'set -o pipefail; CI=1 npm test 2>&1 \| tail'`. Without its first part, a failed test would end with 0 |
 | `is not in the form that SPT knows, so it stays as it is` | The settings of Claude Code have a form that SPT does not change | Add the two lines by hand, as the message says |
 
