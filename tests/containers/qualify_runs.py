@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import pwd
+import re
 import shlex
 import shutil
 import signal
@@ -73,6 +74,47 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -g -Wl,--build-id")
 add_executable(reader reader.c)
 enable_testing()
 add_test(NAME reads COMMAND reader ${CMAKE_SOURCE_DIR}/seeds/one)
+"""
+LEVEL = """#include <stdlib.h>
+int level(const unsigned char *data, unsigned long size) {
+    int *table = calloc(4, sizeof *table);
+    int got = size > 1 && data[0] == 'L' ? table[data[1]] : 0; /* the bug: line 4 */
+    free(table);
+    return got;
+}
+"""
+LATE = """#include <stdio.h>
+#include <stdlib.h>
+#include "config.h" /* Git ignores it, and BROKEN is in it */
+
+static unsigned sum(const unsigned char *data, size_t size) {
+    unsigned all = 7;
+    for (size_t n = 0; n < size; n++)
+        all = all * 31 + data[n];
+    return all;
+}
+
+int main(int argc, char **argv) {
+    unsigned char data[64] = {0};
+    FILE *in = argc > 1 ? fopen(argv[1], "rb") : stdin;
+    size_t size = in ? fread(data, 1, 63, in) : 0;
+    volatile char *few = malloc(4);
+    while (BROKEN && data[0] == 'W'); /* the endless loop: line 17 */
+    if (BROKEN && sum(data, size) == WANTED) /* only seeds/z, and no fuzzer guesses that */
+        few[8] = 1; /* the bug: line 19 */
+    free((void *)few);
+    return 0;
+}
+"""
+SLOW = """#include <stdio.h>
+#include <time.h>
+
+int main(int argc, char **argv) {
+    FILE *in = argc > 1 ? fopen(argv[1], "rb") : stdin;
+    int first = in ? fgetc(in) : 0;
+    while (first == 'W' && clock() < 3 * CLOCKS_PER_SEC); /* three seconds, and then it ends: line 7 */
+    return 0;
+}
 """
 
 
@@ -207,13 +249,15 @@ def build(place):
     name, then, after = place.killed(app, "Building", "build", "--", "sleep 30", number=signal.SIGTERM)
     need((then, after) == ("stopped", "stopped") and not place.boxes(app, name), f"a stopped build is {then}, then {after}")
     place.spt(app, "again", "build", "3")
-    # A command of one's own, once. The next build knows nothing of it.
-    (app / "check.sh").write_text("#!/bin/bash\nset -e\ncmake -S . -B /tmp/b\ncmake --build /tmp/b\nctest --test-dir /tmp/b\nprintf '%s|' \"$@\"\nexit 4\n")
-    (app / "check.sh").chmod(0o755)
-    said = own(place, app, "./check.sh", *ARGUMENTS, code=4)
+    # A command of one's own, once. The next build knows nothing of it, in a project where nobody gave one to build.
+    mine = place.project("mine", **{"reader.c": READER, "CMakeLists.txt": CMAKE, "seeds/one": b"T\1a",
+                                    "check.sh": "#!/bin/bash\nset -e\ncmake -S . -B /tmp/b\ncmake --build /tmp/b\nctest --test-dir /tmp/b\nprintf '%s|' \"$@\"\nexit 4\n"})
+    (mine / "check.sh").chmod(0o755)
+    said = own(place, mine, "./check.sh", *ARGUMENTS, code=4)
     need("100% tests passed" in said and said.endswith("|".join([*ARGUMENTS, ""])), f"the script with cmake: {said[-2000:]}")
-    need("8.5.0" in own(place, app, "gcc", "--version") and own(place, app, "cat", "-", text="from a pipe") == "from a pipe", "not the compiler of the image, or no text from a pipe")
-    need(told(place, app, "cc -c nope.c", 1) == [] and place.spt(app, "build")["data"]["record"]["options"].get("command") is None, "the build took a command that was for once")
+    need("8.5.0" in own(place, mine, "gcc", "--version") and own(place, mine, "cat", "-", text="from a pipe") == "from a pipe", "not the compiler of the image, or no text from a pipe")
+    need((found := told(place, mine, "cc -c nope.c", 1)) == [], f"a file that is not there, for the compiler: {found}")
+    need((line := place.spt(mine, "build")["data"]["record"]["options"].get("command")) is None, f"the build took a command that was for once: {line}")
 
 
 def fuzz(place):
@@ -242,6 +286,102 @@ def fuzz(place):
     need(refused["code"] == "WHICH_PROGRAM" and [Path(one).name for one in refused["choices"]] == ["reader"], f"a wrong name: {refused}")
     newer = place.spt(app, "again", "fuzz", "1", "--compiler", "gcc16", "--time", "10s")
     need(newer["data"]["record"]["compiler"].startswith("gcc (GCC) 16") and any("(GNU) 16." in line for line in newer["data"]["record"]["made"][0]["compilers"]), f"not fuzzed as built by GCC 16: {newer['data']['record']['made']}")
+    own_library(place)
+    after_an_edit(place)
+    slow_but_ends(place)
+
+
+def slow_but_ends(place):
+    """AFL++ allows one second for an input. One that takes three is no better in a replay, which waits for 15. Nothing says that it never ends."""
+    app = place.project("slow", **{"slow.c": SLOW, "seeds/a": b"Abc", "seeds/w": b"Wait", "Makefile": "slow: slow.c\n\t$(CC) -g -o slow slow.c\n"})
+    found = place.spt(app, "fuzz", "--cores", "1", "--time", "8s")["data"]["result"]
+    need(found["counts"]["hangs"] and found["text"].endswith(" that took longer than 1 second"), f"an input of three seconds: {found}")
+    page = Path(place.spt(app, "ticket")["data"]["tickets"][0]["page"]).read_text()
+    need(" --slow-after 1\n" in page and "It takes longer than 1 second, and may never end." in page, f"the page: {page}")
+    again = place.spt(app, "replay", code=1)["data"]["result"]
+    need(re.search(r" longer than the 1 second that the fuzzer allows: (up to )?\d+(\.\d)? seconds, in slow\.c:7$", again["text"]), f"the replay of the same program: {again}")
+    (app / "slow.c").write_text(SLOW.replace("3 *", "0.1 *"))
+    again = place.spt(app, "replay")["data"]["result"]
+    need(again["counts"]["hangs"] == 0 and again["text"].endswith(" within 1 second"), f"the replay after the repair: {again}")
+
+
+def after_an_edit(place):
+    """An edit of a file that Git ignores brings a crash and an endless loop, and old inputs show both. Six that never end come first, so the time of the first job is over
+    before the one that crashes. No input is lost: after the repair all are there again."""
+    last = b"a header of version two: 17"
+    wanted = functools.reduce(lambda all, one: (all * 31 + one) % 2**32, last, 7)
+    app = place.project("late", **{"late.c": LATE, ".gitignore": "config.h\n", "config.h": "#define BROKEN 0\n", "seeds/z": last, **{f"seeds/a{n}": f"WAIT{n}".encode() for n in range(6)},
+                                   "Makefile": f"late: late.c config.h\n\t$(CC) -g -DWANTED={wanted}u -o late late.c\n"})
+
+    def fuzz(seconds):
+        found = place.spt(app, "fuzz", "--cores", "1", "--time", f"{seconds}s")
+        counts = found["data"]["result"]["counts"]
+        return found["data"]["name"], bugs(found), counts["hangs"], found
+    name, found, slow, _ = fuzz(5)
+    need((name, found, slow) == ("fuzz 1", [], 0), f"before the edit: {name} {found} {slow}")
+    (app / "config.h").write_text("#define BROKEN 1\n")
+    name, found, slow, first = fuzz(4)
+    need((name, found) == ("fuzz 2", []) and slow and "before it had tried every input" in str(first["gaps"]), f"right after the edit: {name} {found} {slow} {first['gaps']}")
+    name, found, slow, _ = fuzz(40)
+    need((name, found) == ("fuzz 2.2", [("late.c", 19)]) and slow, f"the job after that: {name} {found} {slow}")
+    again = place.spt(app, "replay", code=1)["data"]["result"]
+    need((again["counts"]["bugs"][0]["line"], again["counts"]["hangs"]) == (19, 3) and again["text"].endswith("in late.c:17"), f"the replay: {again}")
+    pages = [(row["file"], row["line"]) for row in place.spt(app, "ticket")["data"]["tickets"]]
+    need(pages == [("late.c", 19), (None, None)], f"not one page for the crash and one for the inputs that never end: {pages}")
+    (app / "config.h").write_text("#define BROKEN 0\n")
+    again = place.spt(app, "replay", "fuzz", "2")["data"]["result"]
+    need(again["counts"]["bugs"] == [] and again["counts"]["hangs"] == 0 and again["counts"]["inputs"] > 3, f"the replay after the repair: {again}")
+    name, found, slow, last = fuzz(5)
+    old = json.loads((Path(last["data"]["record"]["results"]) / "results/fuzzing/normalized/fuzz-campaign.json").read_text())["from_campaign"]
+    need((name, found, slow) == ("fuzz 3", [], 0) and old["used_count"] == old["input_count"] > 6, f"after the repair: {name} {found} {slow} {old}")
+
+
+@contextlib.contextmanager
+def left_by_root(app, image):
+    """Root left a folder in a project that nobody else may look into, beside a program that runs as root."""
+    as_root = ["docker", "run", "--rm", "--network", "none", "--user", "0:0", "-v", f"{app}:/app", "--entrypoint", "sh", f"registry.internal/security-platform/spt-{image}:latest", "-c"]
+    subprocess.run([*as_root, "install -d -m 700 /app/left && touch /app/left/inside && install -m 4755 /usr/bin/true /app/helper"], check=True)
+    try:
+        yield
+    finally:
+        subprocess.run([*as_root, "rm -rf /app/left /app/helper"], check=True)
+
+
+def own_library(place):
+    """CMake names the folder of a project's own library in the program, and a folder of root is not in the copy."""
+    main = READER.partition("static int tag")[0] + "int level(const unsigned char *, unsigned long);\n" + READER[READER.index("int main("):].replace("tag(data, size) + ", "")
+    app = place.project("own-library", **{"lib/level.c": LEVEL, "reader.c": main, "seeds/one": b"L\1", "CMakeLists.txt": CMAKE.replace(
+        "add_executable(reader reader.c)", "add_library(level SHARED lib/level.c)\nadd_executable(reader reader.c)\ntarget_link_libraries(reader level)")})
+    with left_by_root(app, "native-rocky8"):
+        found = place.spt(app, "fuzz", "--time", "10s")
+        need(bugs(found) == [("level.c", 4)], f"the bug in the library: {found['data']['result']}")
+        need((Path(found["data"]["folder"]) / "package/lib/liblevel.so").is_file(), "the library is not in the package")
+        need([(gap["code"], gap["count"]) for gap in found["gaps"]] == [("FILES_OF_ROOT", 1), ("NOT_COPIED", 1)], f"the folder of root: {found['gaps']}")
+        shown = place.spt(app, "show", "fuzz", "1")
+        need(shown["gaps"] == found["gaps"] and shown["data"]["result"]["text"].endswith("Files that you can't read were not in the build"), f"the campaign says that only once: {shown}")
+
+
+def of_root(place):
+    """A scan names what root closed. In a terminal one yes gives it to the person, and nothing else of root."""
+    app = place.project("of-root", **{"notes.txt": "x"})
+    with left_by_root(app, "scanners"):
+        scanned = place.spt(app, "scan", code=20)
+        need(scanned["data"]["result"]["text"].endswith("Not all could be read") and ["left"] in [gap.get("at") for gap in scanned["gaps"] if gap["code"] == "NOT_READABLE"], f"the scan: {scanned}")
+        os.environ.update(place.env)
+        terminal = Terminal("python3.12", "-I", "-B", str(ROOT / "scripts/spt"), "run", "scan", folder=app, size=(50, 200))
+        try:
+            terminal.until("left belongs to root")
+            terminal.until("[y/N]")
+            terminal.press("y\r")
+            terminal.until("It belongs to you now", seconds=60)
+            terminal.until("scan 2", seconds=300)
+            terminal.until("finished", seconds=60)
+        finally:
+            terminal.close()
+        need({path.owner() for path in (app / "left", app / "left/inside")} == {app.owner()}, "a yes did not give the folder with what is in it")
+        need((app / "helper").owner() == "root" and (app / "helper").stat().st_mode & 0o4000, "the yes for a folder took the rights of a program beside it")
+        text = place.spt(app, "show", "scan", "2")["data"]["result"]["text"]
+        need("Not all could be read" not in text, f"the scan after the yes: {text}")
 
 
 def ticket(place, app):
@@ -289,6 +429,7 @@ def scan(place):
     need((Path(first["data"]["record"]["results"]) / "secrets/job-report.json").is_file(), "the first result is gone")
     _, then, after = place.killed(app, "Scanning", "scan")
     need(after == "killed", f"a killed scan is {then}, then {after}")
+    of_root(place)
 
 
 def export(place):
@@ -324,7 +465,7 @@ def menu(place):
             terminal.until(text, seconds=seconds)
     try:
         terminal.until("Is everything OK?")
-        go(("1", "s Start"), ("s", "Enter goes on"), ("\r", "b Back"), ("b", "build 1 finished: 1 program made, 1 test passed"))
+        go(("1", "s Start"), ("s", "Enter goes on"), ("\r", "b Back"), ("b", "1 program made, 1 test passed"))
         go(("2", "s Start"), ("2", "Stop after"), ("10s\r", "10s"), ("s", "Enter goes on"), ("\r", "Run its crashes again"))
         (app / "reader.c").write_text(READER.replace("size > 2 && data[0]", "size > 2 && data[1] <= 8 && data[0]"))
         go(("r", "Enter goes on"), ("\r", "1 bug: out-of-bounds in reader.c:20"), ("b", "Runs so far"))

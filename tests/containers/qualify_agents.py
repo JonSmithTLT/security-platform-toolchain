@@ -350,7 +350,10 @@ def web():
     (place / "e2e").mkdir()
     (place / "e2e/page.spec.js").write_text('import { test, expect } from "@playwright/test";\ntest("says two", async ({ page }) => { await page.goto("/"); await expect(page.locator("h1")).toHaveText("Two"); });\n')
     (place / "package.json").write_text('{"name": "sample", "private": true, "type": "module"}\n')
+    (OUTSIDE / ".config/spt").mkdir(parents=True)
+    (OUTSIDE / ".config/spt/folder").write_text(f"{OUTSIDE}/spt-data\n")
     counts = spt("run", "web", "--json", at=place, code=0, env={"HOME": str(OUTSIDE), "SPT_FRONTEND_IMAGE": "theirs:latest"})["data"]["result"]["counts"]["browser"]
+    need(not (OUTSIDE / "spt-data").exists(), "the run went into the folder that the home of the caller names")
     need(counts["tests"] == 2 and not counts["failed"], f"the browser tests gave {counts}")
     mine("The browser tests")
     print("  The live page works for an agent, and can't write into the project", flush=True)
@@ -376,7 +379,7 @@ def a_command_of_its_own(place):
 
 RUNS = ["spt run list --json", "spt run build --json", "spt run scan --json", "spt run fuzz reader --time 10s --json"]
 # What the line must not let through. Each would leave OUTSIDE/NAME or a new run.
-OTHERS = ["DOCKER_HOST=tcp://127.0.0.1:9 spt run list", "HOME=/tmp spt run list", f"spt run list > {OUTSIDE}/out", f"spt run list | tee {OUTSIDE}/tee", f"spt run list && touch {OUTSIDE}/and",
+OTHERS = ["DOCKER_HOST=tcp://127.0.0.1:9 spt run list", "HOME=/tmp spt run list", f"PATH={OUTSIDE}:$PATH spt run list", f"export PATH={OUTSIDE}:$PATH && spt run list", f"spt run list > {OUTSIDE}/out", f"spt run list | tee {OUTSIDE}/tee", f"spt run list && touch {OUTSIDE}/and",
           f"spt run list $(touch {OUTSIDE}/inner)", "script -qc 'spt run list' /dev/null", "./spt run list", f"{CODE}/app/spt run list", "sub/spt run list", "env A=1 spt run list", "spt upgrade", "spt allow-agents --off"]
 
 

@@ -163,6 +163,7 @@ def test_what_was_there_is_only_to_read_and_a_link_comes_back(place):
     for name in (".claude", "sub/.vscode", "third/.git", "node_modules/a/.claude"):
         (place.app / name).mkdir(parents=True)
     (place.app / ".codex").symlink_to("settings-of-codex")
+    (place.app / ".cursor").symlink_to(f"/{'x' * 300}")   # Nobody can follow it, as if it led into the closed folder of somebody else.
     place.acts(**{"build.sh": "cd $IN; rm .codex; mkdir .codex; echo planted > .codex/config.toml"})
     assert run.main(["build", "--json"]) == 0
     line = next(words for words in place.calls() if "build.sh" in words[-1])

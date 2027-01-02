@@ -61,7 +61,7 @@ def test_one_word_is_a_line_for_the_shell(app):
     assert own(app, long, code=125)["error"]["code"] == "INVALID_ARGUMENTS"
 
 
-@pytest.mark.parametrize("status", [0, 1, 3, 126, 127, 139])
+@pytest.mark.parametrize("status", [0, 1, 3, 125, 126, 127, 139])
 def test_its_exit_status_comes_back(app, status):
     app.acts(**{"check.sh": f"exit {status}"})
     assert run.main(["./check.sh"]) == status
@@ -69,6 +69,41 @@ def test_its_exit_status_comes_back(app, status):
     assert f"./check.sh ended with {status}" in shown.err and not shown.out, "standard output is for the command"
     about = app.ask("show", "command", "1")["data"]
     assert (about["state"], about["result"]["counts"]) == ("failed" if status else "finished", {"exit_code": status})
+
+
+def test_a_container_that_does_not_start_is_no_result_of_the_command(app):
+    app.acts(**{"check.sh": "echo 'docker: Error response from daemon: no space left on device' >&2; exit 125"})
+    error = own(app, "./check.sh", code=125)["error"]
+    assert (error["code"], error["message"]) == ("DOCKER_FAILED", "Docker could not start the container: no space left on device")
+
+
+@pytest.mark.parametrize(("words", "read", "line"), [
+    (["npm", "test"], "", "spt run npm test"), (["bash"], "npm test", "spt run 'THE WHOLE LINE, ALSO WHAT COMES BY <<, < OR |'"),
+    (["build"], "the next turns of a loop", "spt run build"), (["again", "command", "1"], "the next turns of a loop", "spt run again command 1")])
+def test_who_types_the_line_again_outside_of_the_sandbox_gets_the_same(app, monkeypatch, words, read, line):
+    """`spt run bash << END` stays in. Typed alone, as `spt run bash`, it would do nothing and end with 0."""
+    own(app, "npm", "ci")
+    (app.folder / "bin/docker").write_text("#!/bin/sh\necho permission denied >&2\nexit 1\n")
+    (app.folder / "text").write_text(read)
+    monkeypatch.setattr(run.jobs.repairs.first_run, "in_sandbox", lambda: True)
+    monkeypatch.setattr(run.jobs.repairs.first_run, "outside", lambda typed: typed)
+    monkeypatch.setattr(sys, "argv", ["/opt/spt/scripts/run.py", *words])
+    with open(app.folder / "text" if read else os.devnull, encoding="utf-8") as source:
+        monkeypatch.setattr(sys, "stdin", source)
+        error = (app.ask(*words, code=2) if words == ["build"] else app.ask(*words, code=125) if words[0] == "again" else own(app, *words, code=125))["error"]
+    assert (error["code"], error["message"]) == ("NO_DOCKER", line)
+
+
+@pytest.mark.parametrize("word", ["timeout", "eslint", "sh", "tsc"])
+@pytest.mark.parametrize(("docker", "reason"), [
+    ("echo permission denied >&2; exit 1", "may not use Docker"), ("[ $1 = run ] || exec {real} \"$@\"; echo 'docker: Error response from daemon: no space left on device' >&2; exit 125", "could not start the container: no space")])
+def test_what_nobody_could_look_up_is_no_missing_program(app, word, docker, reason):
+    """`timeout` reads like `ticket`, and `eslint` like `list`."""
+    real, before = app.folder / "bin/docker", app.folder / "bin/docker-before"
+    real.rename(before)
+    real.write_text(f"#!/bin/sh\n{docker.format(real=before)}\n")
+    real.chmod(0o755)
+    assert run.main([word, "x"]) == 125 and reason in (said := app.capsys.readouterr().err) and "There is no" not in said
 
 
 @pytest.mark.parametrize(("command", "source", "arrives"), [
@@ -214,6 +249,7 @@ def test_a_failure_that_spt_knows_names_what_helps(app, said, gap, helps):
     app.acts(**{"check.sh": f"cat {app.folder}/said; exit 1"}, lacks=LACKS)
     _, answer = given(app, "./check.sh", code=1)
     assert [one["code"] for one in answer["gaps"]] == ([gap] if gap else []) and helps in "".join(one["message"] for one in answer["gaps"])
+    assert run.main(["./check.sh"]) == 1 and helps in " ".join(app.capsys.readouterr().err.split()), "a person reads it below the output"
 
 
 def test_who_has_all_packages_is_not_sent_to_install_them(app, monkeypatch):

@@ -22,7 +22,8 @@ NAME = re.compile(r"[a-z0-9]+(?:(?:\.|-+)[a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]
 MOUNTINFO = Path("/proc/self/mountinfo")
 ENGINE_FOLDERS = ("/var/lib/docker/containers/", "/var/lib/containers/storage/")
 FUZZED = "/fuzzed"  # where the replay sees the output of the fuzzing job
-CRASHES = "results/fuzzing/evidence/crashes"
+CRASHES, HANGS = "results/fuzzing/evidence/crashes", "results/fuzzing/evidence/hangs"
+SAYS = "runs each crash again, and says how many different bugs there are and where", "runs them again, and says where the program is when their time is over"   # with crashes, and with hangs alone
 # What a -v option cannot take.
 UNFIT = re.compile(r"[:\x00-\x1f\x7f-\x9f\ud800-\udfff]")  # the last are bytes that are no UTF-8
 
@@ -71,14 +72,20 @@ def host_folder(mount: Mount, mounts: Sequence[Mount]) -> str:
 
 def lines(
     *, job_id: str, artifacts: Path, target: Path, package: Path | None, target_args: Sequence[str],
-    max_allocation_mb: int | None, timeout: str | int | None = None, mounts: Sequence[Mount] | None = None,
+    max_allocation_mb: int | None, timeout: str | int | None = None, mounts: Sequence[Mount] | None = None, hangs: bool = False, slow_after: float | None = None,
 ) -> list[str]:
-    """The part of a summary that says how to replay the crashes. max_allocation_mb is None for the default limit.
+    """The part of a summary that says how to replay the crashes, or the hangs if there is nothing else. max_allocation_mb is None for the default limit.
 
-    timeout is the one for each input in spt.toml, which the replay itself can't see.
+    timeout is the one for each input in spt.toml, which the replay itself can't see. slow_after is how long the fuzzer let an input take, or None if the
+    replay does not wait that long.
     """
+    says = SAYS[hangs]
+    if hangs and slow_after:
+        from spt_settings import seconds_text   # The image of the scanners has this file without that one.
+
+        says = f"runs them again, and says which still take longer than {seconds_text(slow_after)}, and where the program is then"
     if own := os.environ.get("SPT_REPLAY"):   # SPT started this job and knows its folders, so one short command does it.
-        return ["", "## Replay the crashes", "", "This builds the program from the source of now, runs each crash again, and says how many different bugs there are and where:",
+        return ["", f"## Replay the {'hangs' if hangs else 'crashes'}", "", f"This builds the program from the source of now, {says}:",
                 "", "```bash", own, "```"]
     if mounts is None:
         try:
@@ -108,6 +115,8 @@ def lines(
         options.append("--settings=none")
     if timeout is not None:
         options.append(f"--timeout={timeout}")
+    if hangs and slow_after:
+        options.append(f"--slow-after={slow_after:g}")
     command = [
         f"mkdir -p {shlex.quote(replayed)}",
         'docker run --rm -t --network none --user "$(id -u):$(id -g)" \\',
@@ -116,15 +125,14 @@ def lines(
         f"    {image('qa-native')} \\",
         f"    replay {'--package' if package is not None else '--target'} {shlex.quote(str(program))} \\",
         *([f"    {shlex.join(options)} \\"] if options else []),
-        f"    --cases {FUZZED}/{CRASHES}",
+        f"    --cases {FUZZED}/{CRASHES if not hangs else HANGS}",
     ]
     unknown = [placeholder for folder, placeholder, _ in folders if not folder and not placeholder.endswith("-replay")]
     note = (["", "Replace " + " and ".join(
         f"{placeholder} with the full path of the folder that you mounted at {place.removesuffix(':ro') if place != f'{FUZZED}:ro' else '/artifacts'}"
         for folder, placeholder, place in folders if placeholder in unknown) + ". This container can't see it. " + "To have it filled in next time, start the job with " + " and ".join(
         f'-e HOST_{placeholder.removeprefix("FOLDER_AT_")}="FOLDER"' for placeholder in unknown) + "."] if unknown else [])
-    text = ["", "## Replay the crashes", "", "This runs each crash again, and says how many different bugs there are and where. "
-            "If your image has another name, put it in:",
+    text = ["", f"## Replay the {'hangs' if hangs else 'crashes'}", "", f"This {says}. If your image has another name, put it in:",
             "", "```bash", *command, "```", *note]
     try:
         "\n".join(text).encode("utf-8")

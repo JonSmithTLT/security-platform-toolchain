@@ -90,6 +90,7 @@ on:
       - scripts/menu.py
       - scripts/project_image.py
       - scripts/project_menu.py
+      - scripts/live_api.py
       - scripts/run.py
       - scripts/allow_agents.py
       - scripts/run_guard.py

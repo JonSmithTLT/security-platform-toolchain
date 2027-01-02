@@ -140,7 +140,8 @@ files = [
     "scripts/file_jobs.py: tool-result.json",
     "scripts/find_fix.py: replay-result.json, result.json",
     "scripts/reachability.py: reachability.json",
-    "scripts/run.py: tool-result.json",
+    "scripts/run.py: tool-result.json, replay-result.json",
+    "scripts/run_jobs.py: fuzz-campaign.json",
     "scripts/run_ticket.py: tool-result.json, crashes.json",
 ]
 
@@ -779,6 +780,7 @@ files = [
     "scripts/run_guard.py: .mcp.json",
     "scripts/run.py: package.json",
     "scripts/run_jobs.py: .mcp.json, CMakeCache.txt, CMakeLists.txt, package.json, package-lock.json, npm-shrinkwrap.json",
+    "scripts/run_record.py: CMakeCache.txt, compile_commands.json",
 ]
 
 [other-programs]

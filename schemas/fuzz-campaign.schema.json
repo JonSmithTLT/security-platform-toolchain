@@ -41,9 +41,10 @@
         "used_count": { "type": "integer", "minimum": 0 },
         "crash_count": { "type": "integer", "minimum": 0, "description": "Inputs that crash this target." },
         "hang_count": { "type": "integer", "minimum": 0, "description": "Inputs that do not finish in time with this target." },
-        "not_checked_count": { "type": "integer", "minimum": 0, "description": "Inputs left when the check reached the time budget of the campaign or was stopped. They were not used." },
+        "not_checked_count": { "type": "integer", "minimum": 0, "description": "Inputs that did not run before the time of the job was over or it was stopped. libFuzzer did not get them. AFL++ has them in its queue." },
         "rejected": {
           "type": "array",
+          "description": "libFuzzer: the inputs that crash this target or do not finish in time. AFL++ saves them like the ones that it finds itself, in evidence/crashes and evidence/hangs, and only the first of several that crash in the same way.",
           "items": {
             "type": "object",
             "required": ["file", "sha256", "reason"],
@@ -72,6 +73,7 @@
       "properties": {
         "dictionaries": { "type": "array", "items": { "type": "object", "required": ["name", "sha256"], "properties": { "name": { "type": "string" }, "sha256": { "type": "string" } } } },
         "input_timeout_seconds": { "type": ["number", "null"], "description": "The most time for one input. null for the engine's own limit." },
+        "allowed_seconds": { "type": "number", "description": "How long an input may take with this or with the engine's own limit. One that takes longer is saved as a hang." },
         "engine_args": { "type": "array", "items": { "type": "string" } },
         "engine_env": { "type": "array", "items": { "type": "string" } }
       }
@@ -125,13 +127,14 @@
         }
       }
     },
-    "limitations": { "type": "array", "items": { "type": "string" }, "description": "What was not read of the engine's log, and what could not be checked about the target." },
+    "limitations": { "type": "array", "items": { "type": "string" }, "description": "What was not read of the engine's log, what could not be checked about the target, why AFL++ did not fuzz, and how many of its first inputs it has not tried yet." },
     "planned_seconds": { "type": "integer", "minimum": 0, "description": "The time budget the campaign was given. 0: none, it runs until it is stopped." },
     "planned_runs": { "type": ["integer", "null"], "minimum": 1, "description": "The number of runs the job was given with --max-runs. null: none." },
     "crashes_without_cause": { "type": ["integer", "null"], "minimum": 0, "description": "Crashes of this job without any report of their cause, also after SPT ran those of AFL++ once more, so that they can be other bugs than those with a report in tool-result.json. A replay shows them. null: not counted." },
     "engine_seconds": { "type": "number", "minimum": 0, "description": "How long the engine itself ran." },
     "max_allocation_mb": { "type": ["integer", "null"], "description": "The most memory that the target could ask for at once. null without a limit. AFL++ and Honggfuzz have none for a target without AddressSanitizer." },
-    "ended_early": { "type": "boolean", "description": "The engine stopped by itself well before planned_seconds, or at all without one, without a cancellation, a run limit or a crash that was to end it (stop_at_crash)." },
+    "ended_early": { "type": "boolean", "description": "The engine stopped by itself well before planned_seconds, or at all without one, without a cancellation, a run limit or a crash that was to end it (stop_at_crash). Not if the target survived no input (fuzzed)." },
+    "fuzzed": { "type": "boolean", "description": "AFL++: whether it got to fuzz. Before that it tries each input that it begins with. If it did not get further, limitations say why." },
     "engine_details": { "type": "object", "additionalProperties": { "type": "number" }, "description": "What the engine said of its work beyond the counts, such as edges_found and execs_per_second. What it did not say is missing. docs/tasks/qa-rocky8.md has the names." },
     "exit_code": { "type": ["integer", "null"], "description": "Null when the engine did not start." },
     "engine_signal": { "type": "string" },

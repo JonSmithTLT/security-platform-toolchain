@@ -51,11 +51,11 @@ class Person:
 
 
 def told(answer):
-    """What a record says that is the same each time: no time, number of a process, ID or folder of this machine. The path is in the program, so its checksum changes too."""
+    """What a record says that is the same each time: no time, number of a process, ID or folder of this machine. The path is in the program, so its checksum and its size change too."""
     record, gaps = answer["data"]["record"], answer["gaps"]
     about = {"name": answer["data"]["name"], "ended": record["ended"] and [record["ended"]["how"], record["ended"]["exit_code"]], "gaps": sorted(gaps),
             "compiler": record["compiler"], "edits": [edit["path"] for edit in record["source"]["edits"]], "options": record["options"],
-            "images": [[row["for"], row["name"]] for row in record["images"]], "inputs": [[row["files"], row["bytes"]] for row in record["inputs"]],
+            "images": [[row["for"], row["name"]] for row in record["images"]], "inputs": [[row["files"], None if record["kind"] == "export" else row["bytes"]] for row in record["inputs"]],
             "data": [row["for"] for row in record["data"]], "steps": [[step["name"], step["exit_code"]] for step in record["steps"]],
             "made": [[row["path"], len(row["compilers"]), bool(row["build_id"])] for row in record["made"]]}
     return json.loads(re.sub(r"(build-spt/\w+)-[0-9a-f]{12}", r"\1-IMAGE", json.dumps(about).replace(record["project"], "PROJECT")))
@@ -83,7 +83,7 @@ def runs(kit):
     copy = kit.work / "copy"
     shutil.copy(program, copy)
     same = hashlib.sha256(copy.read_bytes()).hexdigest() == made["sha256"]
-    ask("build", {"counts": {"programs": 1, "tests": 1, "failed": 0}, "a copy leads to": ["build 1"], "its checksum": True},
+    ask("build", {"counts": {"programs": 1, "tests": 1, "failed": 0, "skipped": 0}, "a copy leads to": ["build 1"], "its checksum": True},
         told(first), {"counts": first["data"]["result"]["counts"], "a copy leads to": [row["name"] for row in person.run("which", copy)["data"]["runs"]],
                       "its checksum": same}, "2.2-1, 2.2-4")
     again, other = person.run("again", "build", "1"), person.run("again", "build", "1", "--compiler", "gcc16")

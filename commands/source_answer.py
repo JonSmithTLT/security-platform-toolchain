@@ -138,11 +138,11 @@ def history(reply, asked):
 
 
 NOT_COMPARED = {
-    "unread": ("FILES_NOT_COMPARED", "The functions of these files were not compared, because there are too many or they are too large. Give path."),
+    "unread": ("FILES_NOT_COMPARED", "The functions of these files were not compared, because there are too many files, or one is too large or can't be cut into functions. Give path."),
     "callers": ("CALLERS_NOT_COMPLETE", "There was not enough time or room to find all callers. Give path, or ask trace_source with function."),
     "names": ("CALLERS_NOT_LOOKED_FOR", "So many functions changed that nobody looked for the callers of these. Give path."),
-    "secrets": ("SECRETS_LEFT_OUT", "These files are not committed and may hold a password or a key, so they are not read. To have one read, commit it, or open it yourself. "
-                "To hide this, name it in .gitignore."),
+    "secrets": ("SECRETS_LEFT_OUT", "These files are not committed as they are now and may hold a password or a key, by their name or content, or because Git was told to overlook their edit. "
+                "This answer has only what is committed of them. If that is not enough, open the file yourself. To hide this for a new file, name it in .gitignore."),
     "left_out": ("FILES_LEFT_OUT", "Edits of these files are not in this version: they are too large or too many, in repositories of their own, or Git changes them with a filter such as git-lfs or git-crypt. What is committed of them is."),
 }
 

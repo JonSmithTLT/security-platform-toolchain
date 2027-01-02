@@ -49,7 +49,6 @@ COMPILERS = {"gcc": ("/usr/bin/gcc", "/usr/bin/g++", "gcc8"), "gcc16": (f"{TOOLS
 CHECKS = ("address", "none")
 TREE = "build-spt"     # SPT's own build folder in a CMake project, so that it never touches yours
 READ_ONLY = (".git", ".claude", ".codex", ".mcp.json", project_image.FILE)   # A build must not change what starts programs on this machine.
-SOURCES = (".c", ".cc", ".cpp", ".cxx", ".C", ".c++", ".s", ".S", ".f", ".f90")
 SEEDS = ("seeds", "corpus", "fuzz/seeds", "fuzz/corpus", "tests/seeds", "tests/corpus")
 SCANS = {"secrets": "run-secrets", "libraries": "run-osv-scanner", "packages": "run-image-scanner", "package-list": "run-sbom"}
 STOP_SECONDS = 120     # A campaign saves its inputs first.
@@ -60,12 +59,20 @@ class Stopped(Exception):
     """The person or a program ended the run."""
 
 
+def no_docker(error):
+    """Why Docker does not answer. An agent in a sandbox gets the line that it typed, to type it again."""
+    line = records.without_secrets(shlex.join(["spt", "run", *sys.argv[1:]]))[0] if Path(sys.argv[0]).name == "run.py" else None
+    if line and sys.argv[1] not in (*records.KINDS, "again") and fed():   # Typed alone, the command would read nothing and end well.
+        line = "spt run 'THE WHOLE LINE, ALSO WHAT COMES BY <<, < OR |'"
+    return Problem("NO_DOCKER", repairs.first_run.docker_problem(line) or f"Docker does not answer: {error.strip()[-300:] or 'no reason given'}")
+
+
 def image(purpose, name):
     """An image by its exact ID, so that a later one with the same name changes nothing in this run."""
     done = subprocess.run(["docker", "image", "inspect", "--format", "{{json .}}", name], capture_output=True, text=True)
     if done.returncode:
         if "No such image" not in done.stderr:
-            raise Problem("NO_DOCKER", repairs.first_run.docker_problem() or f"Docker does not answer: {done.stderr.strip()[-300:] or 'no reason given'}")
+            raise no_docker(done.stderr)
         raise Problem("NO_IMAGE", f"The image {name} is not here. In the folder of your SPT pack, this loads it: bash spt-pack.sh load {name.rpartition('/spt-')[2].partition(':')[0]}", image=name)
     about = json.loads(done.stdout)
     labels = about["Config"].get("Labels") or {}
@@ -129,11 +136,15 @@ class Job:
         self.kind, self.project, self.options, self.say, self.quiet = kind, Path(project), dict(options), say, quiet
         self.again, self.same_images = again, same_images
         self.run, self.secrets, self.gaps, self.count, self.locks = None, [], [], 0, []
-        self.looked = {}   # What other images have.
+        self.looked, self.reached = {}, False   # What other images have, and whether Docker can open the folders.
         self.of, self.log, self.tried = None, None, {}   # The image that was looked up last, what the last step printed, and what was missing and was looked for.
 
     def lacks(self, code, message, **more):
-        self.gaps.append(answer.gap(code, message, **more))
+        """Say what the result lacks, and keep that with the run: who looks at it tomorrow needs it too."""
+        self.gaps.append(answer.gap(code, records.scrubbed(message, self.secrets), **more))
+        if self.run and self.run.data.get("gaps") is self.gaps:   # Else it is an earlier run, which did the job already.
+            with contextlib.suppress(OSError):   # A full disk is often what there is to say. The end of the run asks the disk again.
+                self.run.save()
         self.say(message)
 
     def image(self, purpose, find, bring=True):
@@ -141,6 +152,7 @@ class Job:
         self.of = self.earlier(purpose) or self.found(find, again=bring)
         if run_guard.guard and purpose == "build":
             run_guard.image(self, self.of, self.of["name"] == own("native-rocky8") and project_image.LABEL not in (project_image.inspect(self.of["id"], "Labels") or {}))
+        repairs.reach(self, self.of)
         return self.of
 
     def earlier(self, purpose):
@@ -181,7 +193,7 @@ class Job:
         if shown.get("command"):
             shown["command"], self.secrets = records.without_secrets(shown["command"])
         repairs.results(self, images[0])
-        self.run = records.begin(self.kind, self.project, options=shown, images=images, on=on, same_as=self.again, **facts)
+        self.run = records.begin(self.kind, self.project, options=shown, images=images, on=on, same_as=self.again, gaps=self.gaps, **facts)
         self.say(f"{self.run.name.capitalize()} in {self.run.folder}")
         if self.again and "source" not in facts:
             changed = records.changed_since(self.again)
@@ -230,7 +242,7 @@ class Job:
             if done.returncode:
                 row["exit_code"] = done.returncode
                 self.run.save()
-                raise Problem("DOCKER_FAILED", repairs.why_not_mounted(line, done.stderr) or f"Docker could not start the container: {done.stderr.strip()[-500:]}")
+                raise not_started(line, done.stderr)
             return 0
         logs = self.run.folder / "logs"
         logs.mkdir(exist_ok=True)
@@ -240,9 +252,10 @@ class Job:
         try:
             with caught(), run_guard.watched(self.project, self.run.folder, box, moved) if writes else contextlib.nullcontext():
                 # A dashboard needs the terminal. Everything else gets a group of its own, so that Ctrl+C reaches only this program, which then ends the container.
-                work = subprocess.Popen(line) if tty else subprocess.Popen(
+                # With a terminal, all that a container prints is standard output, so the other has only what Docker itself says.
+                work = subprocess.Popen(line, stderr=subprocess.PIPE) if tty else subprocess.Popen(
                     line, stdin=None if given else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE if apart else subprocess.STDOUT, start_new_session=True)
-                readers = [threading.Thread(target=self.follow, args=(stream, self.log, said, raw), daemon=True) for stream, raw in ((work.stdout, apart), (work.stderr, False)) if stream]
+                readers = [threading.Thread(target=self.follow, args=(stream, None if tty else self.log, said, raw), daemon=True) for stream, raw in ((work.stdout, apart), (work.stderr, False)) if stream]
                 try:
                     for reader in readers:
                         reader.start()
@@ -260,16 +273,17 @@ class Job:
                 self.lacks("SET_ASIDE", f"The job brought {', '.join(moved[:5])}{f' and {len(moved) - 5} more' if len(moved) > 5 else ''} into the project, which could start programs on this machine. So SPT moved that to {self.run.folder / 'set-aside'}.", at=moved[:50])
         row["exit_code"] = code
         self.run.save()
-        if code == 125:
-            told = " ".join(said[-3:]).strip()
-            raise Problem("DOCKER_FAILED", repairs.why_not_mounted(line, told) or f"Docker could not start the container: {told or 'the lines above say why'}")
+        # Docker's own errors end with 125, and some with 126 or 127, as a shell in the container does when it can't start a program. Then the words say whose they are.
+        words = [text for text in said if text.strip() and not text.startswith("WARNING")]
+        if code == 125 and self.kind != "command" or code in (125, 126, 127) and words and words[0].startswith("docker: "):
+            raise not_started(line, "".join(words))
         return code
 
     def follow(self, stream, path, said, raw=False):
         """Pass on what a container prints, line by line, and keep it without the secrets of the command. If it is `raw`, each byte goes to standard output as it came."""
         log = None
         try:
-            log = open(path, "a", encoding="utf-8")   # noqa: SIM115 - closed below, also if the disk is full
+            log = path and open(path, "a", encoding="utf-8")   # noqa: SIM115 - closed below, also if the disk is full
         except OSError as error:
             self.lacks("LOG_CUT", f"{path} can't be written: {error.strerror}.")
         for line in stream:
@@ -296,6 +310,13 @@ class Job:
             log.close()
 
 
+def not_started(line, said):
+    """Why Docker could not start a container, by what it said."""
+    folder = repairs.closed(line, said)
+    said = re.sub(r"^docker: (?:Error response from daemon: )?|^.*docker run --help.*$", "", said.strip(), flags=re.MULTILINE).strip()
+    return Problem("DOCKER_FAILED", repairs.why_closed(folder) if folder else f"Docker could not start the container: {said[-500:] or 'it gave no reason'}")
+
+
 @contextlib.contextmanager
 def caught():
     """A program that ends this one with a signal gets the same as Ctrl+C."""
@@ -304,7 +325,8 @@ def caught():
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    old = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGHUP)}
+    # nohup has the one of a closed terminal ignored, so that a run over a weekend goes on.
+    old = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(number) != signal.SIG_IGN}
     try:
         yield
     finally:
@@ -404,7 +426,7 @@ def project_mounts(project, source=None):
     """The project at its own path, which keeps the paths in debug information right."""
     source = source or project
     shared = shared_git(project)
-    if source != project and (project / ".git").exists() and not (source / ".git").exists():
+    if source != project and os.path.exists(project / ".git") and not (source / ".git").exists():
         # A copy has no history of its own, and a build can ask for it. This is where the real one is mounted.
         (source / ".git").mkdir() if (project / ".git").is_dir() else (source / ".git").touch()
     # SPT's own folder can be in the project, and the records of the runs are in it.
@@ -413,7 +435,17 @@ def project_mounts(project, source=None):
         run_guard.shared(shared)
     closed = dict.fromkeys([*READ_ONLY, *run_guard.protected(project)]) if run_guard.strict() else READ_ONLY
     own = [home.relative_to(real)] if home.is_relative_to(real) and home != real else []
-    return [bind(source, project, write=True), *(bind(project / name, project / name) for name in (*closed, *own) if (source / name).exists() and not (run_guard.strict() and (project / name).is_symlink())), *([bind(shared, shared)] if shared else [])]
+    inside = [name for name in (*closed, *own) if os.path.exists(source / name) and not (run_guard.strict() and (project / name).is_symlink())]
+    if source != project and repairs.first_run.on_share(home):
+        # Docker mounts these in the copy, and root, which can be nobody on a network drive, has to get through the folders above them. On a disk of this machine
+        # a closed project stops no root, but its copy does here. What such a folder kept from others is closed itself then.
+        for folder in sorted({source / above for name in inside for above in Path(name).parents}):
+            if not (mode := folder.stat().st_mode) & 1:
+                for one in folder.iterdir():
+                    if not one.is_symlink():
+                        one.chmod(one.stat().st_mode & ~0o007)
+                folder.chmod(mode | 1)
+    return [bind(source, project, write=True), *(bind(project / name, project / name) for name in inside), *([bind(shared, shared)] if shared else [])]
 
 
 def build(job):
@@ -446,7 +478,7 @@ def build(job):
     if options["in_tree"]:
         source = run.folder / "tree"
         job.say(f"{options['compiler']} builds in {source}, so that nothing that another compiler made gets into it")
-        folders, objects = copy_source(project, source)
+        folders, objects = copy_source(job, source)
     # Before the first step, because the project's own commands can put a link where one of these folders was.
     mounts = [*project_mounts(project, source), bind(mounted(run.output, project, source), run.output, write=True)]
     log = None
@@ -499,16 +531,9 @@ def without(job, objects):
 def mixed(job, source, compiler):
     """Say which objects and libraries of an earlier build are in a copy and were not built again. What Git keeps belongs to the project."""
     old = [str(path.relative_to(source)) for path in source.rglob("*") if (path.suffix in (".o", ".lo", ".a") or ".so" in path.name) and not path.is_symlink() and path.lstat().st_mtime == 1 and compiled(path)]
-    if old := sorted({*old} - in_git(job.project)) if old else []:
+    if old := sorted({*old} - records.in_git(job.project)) if old else []:
         job.lacks("NOT_BUILT_AGAIN", f"{len(old)} {'file was' if len(old) == 1 else 'files were'} not built by {compiler}, such as {old[0]}. A program with {'it' if len(old) == 1 else 'them'} has parts of another compiler. "
                                      "If an earlier build made that, remove what was built in the project, such as with make clean, and build again.", at=old[:50])
-
-
-def in_git(project):
-    """The files of the project that Git keeps, or none if it can't say. No setting of the project starts a program."""
-    done = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "ls-files", "-z", "--recurse-submodules"], cwd=project, capture_output=True,
-                          env={"PATH": os.environ["PATH"], "HOME": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0"}) if shutil.which("git") else None
-    return {os.fsdecode(name) for name in done.stdout.split(b"\0")} if done and done.returncode == 0 else set()
 
 
 def forget_copies(project, run):
@@ -561,8 +586,10 @@ def osv_data(folder):
 
 
 def scan(job):
-    project, home = job.project, spt_folder.current()
+    project = job.project
     of = job.image("scan", lambda: image("scan", own("scanners")))
+    home = spt_folder.current()   # After the image: until then, SPT's folder can go to another place.
+    repairs.project(job, of, os.R_OK)
     places = {"libraries": (spt_folder.part(home, "vulnerability-data") / "osv", "/osv-db", osv_data), "packages": (spt_folder.part(home, "grype-db"), "/grype-db", grype_data)}
     run = job.begin([of])
     codes, ended = [], {}
@@ -576,7 +603,9 @@ def scan(job):
                 row = look(folder) if folder.is_dir() else None
             if row is None:
                 codes.append(20)
-                job.lacks("NO_DATA", f"Known vulnerabilities of {part} were not looked for: {folder} has no data for that. docs/images/scanners.md says how to get it.", at=[part])
+                here = repairs.packed_data()
+                job.lacks("NO_DATA", f"Known vulnerabilities of {part} were not looked for: {folder} has no data for that. "
+                                     + (f"`spt run scan` in a terminal asks you, and then unpacks it from {here}." if here else "docs/images/scanners.md says how to get it."), at=[part])
                 continue
             run.data["data"].append(row)
             mounts.append(bind(folder, target))
@@ -706,26 +735,30 @@ def wanting(of, folder):
 
 # Fuzz
 
-def copy_source(project, target):
+def copy_source(job, target):
     """Copy the project for a build of its own, and give back the folders of CMake and the objects that stay behind. The folders name their
     compiler. Objects stay if their source is beside them: if something takes one for done that is not, the build fails and does not mix
     two compilers. What else a compiler made keeps its place and gets an old date, so that make builds it again."""
-    home, folders, objects = spt_folder.current(), [], []
+    project, home, folders, objects, closed = job.project, spt_folder.current(), [], [], []
 
     def left(place, names):
         place = Path(place)
         # SPT's own folder can be in the project too, and the copy with it.
         skipped = {name for name in names if name in (".git", "node_modules", TREE) or place / name == home}
         for name in set(names) - skipped:
-            path = place / name
-            if path.is_dir() and not path.is_symlink() and (path / "CMakeCache.txt").is_file() or name in ("CMakeCache.txt", "CMakeFiles"):
+            # A link is copied as it is. It can lead into a folder that this user may not look into, and then each question about what is there is an error.
+            path, link = place / name, (place / name).is_symlink()
+            if records.unreadable(path):
                 skipped.add(name)
-                if path.is_dir() and name != "CMakeFiles":
+                closed.append(str(path.relative_to(project)))
+            elif not link and path.is_dir() and os.path.isfile(path / "CMakeCache.txt") or name in ("CMakeCache.txt", "CMakeFiles"):
+                skipped.add(name)
+                if not link and path.is_dir() and name != "CMakeFiles":
                     folders.append(str(path.relative_to(project)))
-            elif path.suffix in (".o", ".lo") and any(path.stem + end in names for end in SOURCES):
+            elif records.stays_behind(name, names):
                 skipped.add(name)
                 objects.append(str(path.relative_to(project)))
-            elif not path.is_symlink() and not path.is_dir() and not path.is_file():
+            elif not link and not path.is_dir() and not path.is_file():
                 skipped.add(name)   # A socket or a pipe cannot be copied.
         return skipped
     try:
@@ -736,6 +769,9 @@ def copy_source(project, target):
         if not isinstance(error, shutil.Error):
             raise
         raise Problem("NOT_COPIED", f"{len(error.args[0])} files of the project can't be copied, such as {error.args[0][0][0]}: {error.args[0][0][2]}") from None
+    if closed:
+        what = f"{min(closed)} is" if len(closed) == 1 else f"{len(closed):,} files and folders of the project, such as {min(closed)}, are"
+        job.lacks("NOT_COPIED", f"{what} not in the copy, because you can't read {'it' if len(closed) == 1 else 'them'}. The build goes on without.", count=len(closed), at=sorted(closed))
     return sorted(folders), sorted(objects)
 
 
@@ -746,17 +782,19 @@ def fuzz_build(job, of, folder):
     c, cxx = f"{afl}/afl-gcc-fast", f"{afl}/afl-g++-fast"
     source = folder / "source"
     forget_copies(project, job.run)
+    repairs.project(job, of, os.R_OK)
     job.say("Copying the project, so that its own files stay as they are")
+    beside = records.beside_git(project) if not job.run.data["source"]["unknown"] else None
     try:
-        _, objects = copy_source(project, source)
-        return packed(job, of, folder, source, objects, c, cxx)
+        _, objects = copy_source(job, source)
+        return packed(job, of, folder, source, objects, beside, c, cxx)
     finally:
         removed(folder / "work")
         if not removed(source):   # The package has all that a campaign needs.
             job.lacks("COPY_LEFT", f"The copy of the project in {source} could not be removed.")
 
 
-def packed(job, of, folder, source, objects, c, cxx):
+def packed(job, of, folder, source, objects, beside, c, cxx):
     options, project, run = job.options, job.project, job.run
     line = options.get("command")
     if line is None:
@@ -768,7 +806,7 @@ def packed(job, of, folder, source, objects, c, cxx):
     if line and not options.get("command"):
         options["command"] = run.data["options"]["command"] = line
     line = line or detected(source, f"{TREE}/fuzz", source)[0][1]
-    before = records.files_in(source)
+    before, read = records.files_in(source), None if beside is None else records.read_beside_git(project, source, beside)
     env = [f"CC={c}", f"CXX={cxx}", f"MAKEFLAGS=CC={c} CXX={cxx}", "ASAN_OPTIONS=detect_leaks=0", "AFL_QUIET=1", *(["AFL_USE_ASAN=1"] if options["checks"] == "address" else [])]
     # The record and the logs beside it are not for the container.
     work = folder / "work"
@@ -783,6 +821,8 @@ def packed(job, of, folder, source, objects, c, cxx):
         if objects:
             without(job, objects)
         raise Problem("BUILD_FAILED", f"The build for the fuzzer failed with exit code {code}. The lines above say why.")
+    if read is not None:
+        run.data["source"].update(records.noted_beside_git(project, source, read))
     made = records.made_since(source, before)
     mixed(job, source, "the fuzzer's compiler")
     version = re.search(r"\d+\.\d+\.\d+", run.data["compiler"] or "")
@@ -855,11 +895,13 @@ def seeds(job):
         if not folder.is_dir() or not any(folder.iterdir()):
             raise Problem("NO_INPUTS", f"{folder} is no folder with files in it.")
         return folder
-    found = next((job.project / name for name in SEEDS if (job.project / name).is_dir() and any((job.project / name).iterdir())), None)
-    if found:
-        if run_guard.strict():
-            run_guard.guard.inside(found, "The folder")
-        job.say(f"Starting with the inputs in {found}")
+
+    def filled(folder):
+        with contextlib.suppress(OSError):   # Nobody asked for it, so one that is closed to this user is like none.
+            return folder.is_dir() and any(folder.iterdir())
+    found = next((job.project / name for name in SEEDS if filled(job.project / name)), None)
+    if found and run_guard.strict():
+        run_guard.guard.inside(found, "The folder")
     return found
 
 
@@ -876,13 +918,48 @@ def package_of(first):
     return folder
 
 
+# What a program lacks since its build, also in each later run that takes it as it is.
+OF_PROGRAM = ("NOT_COPIED", "NOT_BUILT_AGAIN", "FUZZER_BLIND")
+
+
+def taken(job, first):
+    """The program of an earlier campaign for this run, with what it lacks and what it was built from."""
+    package = package_of(first)
+    job.gaps += [gap for gap in first.data["gaps"] if gap["code"] in OF_PROGRAM]
+    if job.run:
+        job.run.data["source"].update({name: first.data["source"][name] for name in ("ignored", "ignored_total", "ignored_rest")})
+    return package
+
+
+def other_source(run):
+    """What is not as it was in this run in the files of the project, in words for a sentence, or "" if nothing is."""
+    names = records.changed_since(run)
+    if names is None:
+        return "source, or nobody can say it"
+    return f"source ({', '.join(names[:3])}{f' and {len(names) - 3} more' if len(names) > 3 else ''})" if names else ""
+
+
+def built_in(run):
+    return next(row["id"] for row in run.data["images"] if row["for"] == "build")
+
+
 def parts(first):
     """A campaign and the runs that went on with it."""
     return [first, *(records.read(folder) for folder in records.folders(first.folder) if folder.name.startswith("fuzz-"))]
 
 
-def newest(job, images):
-    """The newest campaign of this program, and what is not as it was then, which is "" if its source, its build and the choices are the same."""
+def allowed(first):
+    """How many seconds the fuzzer allows for an input of this campaign, as its newest run says, because a project can change that. None if no run says it."""
+    found = None
+    for part in parts(first):
+        about = loaded(part.output / "results/fuzzing/normalized/fuzz-campaign.json")
+        with contextlib.suppress(KeyError, TypeError, ValueError):   # A run that was killed has no result, or half of one.
+            found = f"{about['engine_options']['allowed_seconds']:g}"
+    return found
+
+
+def newest(job, images, start):
+    """The newest campaign of this program, and what is not as it was then, which is "" if its source, its build, the choices and the inputs to start with are the same."""
     wanted = job.options.get("program")
     for run in reversed(records.every(job.project)):
         if run.kind != "fuzz" or run.problem or run.goes_inside or run.data["project"] != str(job.project) or not (run.folder / "state/campaign-state.json").is_file():
@@ -893,35 +970,36 @@ def newest(job, images):
         other = [text for name, text in (("compiler", "compiler"), ("checks", "choice of checks")) if was[name] != job.options[name]]
         other += ["command that builds it"] * (job.options.get("command") not in (None, was.get("command")))
         other += ["image"] * ([row["id"] for row in run.data["images"]] != [row["id"] for row in images])
-        changed = records.changed_since(run)
-        if changed is None:
-            other.append("source, or nobody can say it")
-        return run, ", ".join(other + ["source"] * bool(changed))
+        # A campaign that got a folder by name goes on without that name too.
+        asked = start and (job.options.get("inputs") or not was.get("inputs"))
+        other += [f"inputs in {start}"] * bool(asked and records.contents(start)["sha256"] not in [row["sha256"] for row in run.data["inputs"]])
+        return run, ", ".join(text for text in (*other, other_source(run)) if text)
     return None, ""
 
 
 def fuzz(job):
     options, project = job.options, job.project
     builder, fuzzer = job.image("build", lambda: build_image(project)), job.image("fuzz", lambda: image("fuzz", own("qa-native")))
-    before, other, package, made, facts = None, "", None, [], {}
+    before, other, package, made, facts, start = None, "", None, [], {}, seeds(job)
     if job.again:
         first = campaign(job.again)
-        was, built_in = first.data, next(row["id"] for row in first.data["images"] if row["for"] == "build")
+        was = first.data
         if options.get("command") is None:
             options.update(command=was["options"].get("command") or "", command_from=first.name)   # "": by what SPT finds, as that one
         # Another compiler, check or command is another program. Otherwise it is the one of that campaign, with the source that it was built from.
-        if all((was["options"].get(name) or "") == (options.get(name) or "") for name in ("compiler", "checks", "command")) and built_in == builder["id"]:
-            package, made, facts = package_of(first), was["made"], {"source": was["source"]}
+        if all((was["options"].get(name) or "") == (options.get(name) or "") for name in ("compiler", "checks", "command")) and built_in(first) == builder["id"]:
+            package, made, facts = taken(job, first), was["made"], {"source": was["source"]}
         if was["goes_on_from"]:
             before = next((run for run in records.every(project) if run.id == was["goes_on_from"] and (run.folder / "state").is_dir()), None)
             if before is None:
                 job.lacks("START_GONE", f"{first.name.capitalize()} started with the inputs of an earlier campaign, which is not here any more.")
     elif not options["new"]:
-        before, other = newest(job, [builder, fuzzer])
+        before, other = newest(job, [builder, fuzzer], start)
         if before and any(records.state(part) == "running" for part in parts(before)):
             raise Problem("RUNNING", f"{before.name.capitalize()} fuzzes this program now. Stop it first, or wait for its end.")
     same = bool(before) and not other and not job.again
-    start = seeds(job) if not same else None
+    if start and not same and (before or not options.get("inputs")):
+        job.say(f"Starting with the inputs in {start}")
     c = COMPILERS[options["compiler"]][0]
     run = job.begin([builder, fuzzer], on=before if same else None, compiler=compiler_line(builder, c), **facts)
     if before and not same:
@@ -931,6 +1009,7 @@ def fuzz(job):
         job.say(f"The source is the same, so this goes on with {before.name}")
         first, options["program"] = before, before.data["options"]["program"]
         run.data["options"]["program"] = options["program"]
+        taken(job, first)
     else:
         first = run
         if package:
@@ -984,13 +1063,12 @@ def replay(job):
     if found.kind != "fuzz":
         raise Problem("NO_CAMPAIGN", f"{found.name.capitalize()} is no fuzzing. Name one that is, such as: spt run replay fuzz 3")
     first = campaign(found)
-    # The program that was fuzzed could write there, also a link in the place of a folder.
-    crashes = []
-    for root in [part.output.resolve() for part in parts(first)]:
-        folder = root / "results/fuzzing/evidence/crashes"
+    # The program that was fuzzed could write there, also a link in the place of a folder. Inputs that take too long come last, because only the first few of them are tried.
+    crashes, places = [], [part.output.resolve() for part in parts(first)]
+    for folder, root in [(root / "results/fuzzing/evidence" / name, root) for name in ("crashes", "hangs") for root in places]:
         if folder.resolve() != folder:
             raise Problem("NO_FILES", f"{folder} leads to another place, {folder.resolve()}, so nothing is taken from there.")
-        crashes += [(path, root) for path in sorted(folder.glob("*")) if path.is_file() and not path.is_symlink()]
+        crashes += [(path, root) for path in sorted(folder.glob("*")) if not path.is_symlink() and path.is_file()]
     if not crashes:
         raise Problem("NO_CRASHES", f"{first.name.capitalize()} found no crash, so there is nothing to replay.")
     builder, fuzzer = job.image("build", lambda: build_image(project)), job.image("fuzz", lambda: image("fuzz", own("qa-native")))
@@ -999,19 +1077,24 @@ def replay(job):
     if options.get("command") is None:
         options["command"] = first.data["options"].get("command") or ""   # Built as the campaign was.
     run = job.begin([builder, fuzzer], on=first, compiler=first.data["compiler"])
-    if not given and records.changed_since(first) == []:
-        package = package_of(first)
+    other = "command that builds it" if given else "image" if built_in(first) != builder["id"] else other_source(first)
+    if not other:
+        job.say(f"The source is the same, so this takes the program of {first.name}")
+        package = taken(job, first)
     else:
-        job.say("Building with the command that you gave" if given else f"The source is not that of {first.name}, so this builds it")
+        job.say(f"What is not as it was in {first.name}: {other}. So this builds the program")
         package = fuzz_build(job, builder, run.folder)
     cases = run.folder / "cases"
     cases.mkdir()
     for number, (path, root) in enumerate(crashes, 1):
         copied(path, cases / f"{number:04d}-{path.name}"[:200], root)
     job.used(cases)
-    code = job.step("Replaying the crashes", fuzzer, ["replay", "--package", "/workspace/package", "--cases", "/cases", "--settings", "none"], env=[f"JOB_ID={run.id}"], more=["--ulimit", "core=1"], screen=True,
+    limit = ["--slow-after", seconds] if (seconds := allowed(first)) else []
+    code = job.step("Replaying the crashes", fuzzer, ["replay", "--package", "/workspace/package", "--cases", "/cases", "--settings", "none", "--max-timeouts", "3", *limit], env=[f"JOB_ID={run.id}"], more=["--ulimit", "core=1"], screen=True,
                     mounts=[bind(package, "/workspace/package"), bind(cases, "/cases"), bind(run.output, "/artifacts", write=True)])
-    # 1 is the answer that an input still crashes, and no failure of the run.
+    # 1 is the answer that an input still crashes, and no failure of the run. So is 2, if all that ran took too long.
+    with contextlib.suppress(KeyError, TypeError):
+        code = 1 if code == 2 and loaded(run.output / "job-report.json")["data"]["replay"]["timeout_count"] else code
     run.end(*(("finished", code) if code in (0, 1) else ("failed", code, "The replay failed")))
     return code
 
@@ -1254,7 +1337,7 @@ def ended(run, how="finished", code=0, message=None):
     """End what a run still has in Docker, and write down how it ended."""
     found = subprocess.run(["docker", "ps", "-q", "--filter", f"label={records.LABEL}={run.id}"], capture_output=True, text=True, start_new_session=True)
     if found.returncode:
-        raise Problem("NO_DOCKER", repairs.first_run.docker_problem() or f"Docker does not answer: {found.stderr.strip()[-300:]}")
+        raise no_docker(found.stderr)
     if boxes := found.stdout.split():
         subprocess.run(["docker", "stop", "--time", str(5 if run.data["options"].get("live") else STOP_SECONDS), *boxes], capture_output=True, start_new_session=True)
     shutil.rmtree(run.folder / "door", ignore_errors=True)
@@ -1451,8 +1534,12 @@ def typed(line):
 
 def has(of, program, how="command -v"):
     """Whether an image has this program. `type -P` finds files alone, and no words of the shell such as `test`."""
-    return subprocess.run(["docker", "run", "--rm", "--pull=never", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint", "bash", of["id"],
-                           "-c", f'{how} -- "$1"', "bash", program], capture_output=True).returncode == 0
+    line = ["docker", "run", "--rm", "--pull=never", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint", "bash", of["id"],
+            "-c", f'{how} -- "$1"', "bash", program]
+    done = subprocess.run(line, capture_output=True, text=True)
+    if done.returncode == 125:
+        raise not_started(line, done.stderr)
+    return done.returncode == 0
 
 
 def image_with(job, word, text, app):
@@ -1464,21 +1551,32 @@ def image_with(job, word, text, app):
     if len(kinds) == 1 or not word or "/" in word or re.fullmatch(IMAGES[kinds[0]][2], word):
         return found(kinds[0])
     for kind in kinds:
-        with contextlib.suppress(Problem):   # It is not here, or an agent may not use it.
+        try:
             if has((one := found(kind, bring=False))[1], word):
                 return one
+        except Problem as problem:   # It is not here, or an agent may not use it. If no container can start, nobody knows what the images have.
+            if problem.code in ("NO_DOCKER", "DOCKER_FAILED", "PROJECT_CLOSED", "RESULTS_CLOSED"):
+                raise
     return one if not job.meant and has((one := found(kinds[0]))[1], word) else None
+
+
+def fed():
+    """Whether our standard input is a pipe or a file. A socket is none: Claude Code gives an open one to each command."""
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        kind = os.fstat(sys.stdin.fileno()).st_mode
+        return stat.S_ISFIFO(kind) or stat.S_ISREG(kind)
+    return False
 
 
 def given(job):
     """Whether our standard input is for this command: a pipe, or a file from its start, as in `spt run bash << END`. Without it the program would read nothing and end well.
-    Docker takes all of it at once. So what the shell above us reads too stays there: in a loop, it has the lines of the next turns. A socket is none: Claude Code gives an open one to each command."""
-    with contextlib.suppress(OSError, ValueError, AttributeError):
+    Docker takes all of it at once. So what the shell above us reads too stays there: in a loop, it has the lines of the next turns."""
+    if not fed():
+        return False
+    with contextlib.suppress(OSError):
         here, pipe = sys.stdin.fileno(), select.poll()
         ours = os.fstat(here)
         piped = stat.S_ISFIFO(ours.st_mode)
-        if not piped and not stat.S_ISREG(ours.st_mode):
-            return False
         read = 0 if piped else os.lseek(here, 0, os.SEEK_CUR)   # So much of a file, somebody has read before us.
         if not read and not shared(ours):
             return True
@@ -1572,6 +1670,8 @@ def completed(job):
 
 
 def once(job):
+    mask = os.umask(0o077)
+    os.umask(mask)
     try:
         with caught():
             return JOBS[job.kind](job)
@@ -1585,5 +1685,6 @@ def once(job):
         error.job = job  # ty: ignore[unresolved-attribute] - the caller shows the run with the reason
         raise
     finally:
+        os.umask(mask)   # See repairs.reach().
         for lock in job.locks:
             lock.__exit__(None, None, None)

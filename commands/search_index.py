@@ -1078,10 +1078,11 @@ def _add_file(db, program, name, place, digest, raw, documents, version=None):
                 raise ValueError
             if not added and raw.strip():
                 raise _Blank
-    except (_Late, _Blank, search_text.TooMuch, ValueError, RecursionError, AssertionError, sqlite3.IntegrityError) as exc:
+    except (_Late, _Blank, *search_text.ODD, sqlite3.IntegrityError) as exc:
         db.execute("ROLLBACK TO file")
         db.execute("INSERT INTO file (program, path, digest, problem) VALUES (?, ?, ?, ?)", (
-            owner, place, digest, {_Late: "too slow to read", _Blank: "no text in it", search_text.TooMuch: "too many parts"}.get(type(exc), "not readable as text")))
+            owner, place, digest, {_Late: "too slow to read", _Blank: "no text in it", search_text.TooMuch: "too many parts"}.get(
+                type(exc), "SPT failed to cut it into parts" if isinstance(exc, search_text.OWN) else "not readable as text")))
         added = 0
     db.execute("RELEASE file")
     return added
