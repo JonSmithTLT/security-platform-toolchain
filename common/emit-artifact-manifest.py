@@ -104,14 +104,16 @@ def gaps(left_out: dict[str, list[str]]) -> list[dict]:
     return [{"code": code, "message": WHY[code][1], "count": len(names), "at": names[:MAX_PLACES]} for code, names in left_out.items() if names]
 
 
-def write_whole(output: Path, partial: Path, artifacts_dir: Path, text: str) -> None:
-    """Write under another name first, so that a stop in the middle leaves no half manifest."""
-    # Somebody named a device, a pipe or a link, such as /dev/stdout, and wants it where that leads. A link among the
-    # artifacts can be from anyone, so it is replaced.
+def leads_elsewhere(output: Path, artifacts_dir: Path) -> bool:
+    """Whether somebody named a device, a pipe or a link, such as /dev/stdout, and wants the manifest where that leads.
+
+    A link among the artifacts can be from anyone, so it is replaced."""
     outside = artifacts_dir.resolve() not in (output.parent.resolve(), *output.parent.resolve().parents)
-    if outside and (output.is_symlink() or output.exists() and not output.is_file()):
-        output.write_text(text, encoding="utf-8")
-        return
+    return outside and (output.is_symlink() or output.exists() and not output.is_file())
+
+
+def write_whole(output: Path, partial: Path, text: str) -> None:
+    """Write under another name first, so that a stop in the middle leaves no half manifest."""
     partial.unlink(missing_ok=True)
     try:
         with partial.open("x", encoding="utf-8") as handle:
@@ -178,8 +180,14 @@ def main() -> int:
         "artifacts": entries,
     }
     output.parent.mkdir(parents=True, exist_ok=True)
-    write_whole(output, partial, artifacts_dir, json.dumps(manifest, indent=2) + "\n")
-    print(f"[INFO] Artifact manifest written to {output}")
+    text = json.dumps(manifest, indent=2) + "\n"
+    direct = leads_elsewhere(output, artifacts_dir)
+    if direct:
+        output.write_text(text, encoding="utf-8")
+    else:
+        write_whole(output, partial, text)
+    # On stdout, this line would be in the middle of a manifest that went there.
+    print(f"[INFO] Artifact manifest written to {output}", file=sys.stderr if direct else sys.stdout)
     return 0
 
 

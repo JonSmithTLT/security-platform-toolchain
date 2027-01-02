@@ -182,7 +182,7 @@ def test_a_link_like_dev_stdout_is_written_through_and_stays(tmp_path, to):
         done = subprocess.run([sys.executable, SCRIPT, "--artifacts-dir", tmp_path / "out", "--output", tmp_path / "stdout"],
                               check=True, timeout=20, stdout=subprocess.PIPE if to == "pipe" else printed)
         text = done.stdout if to == "pipe" else (tmp_path / "printed").read_bytes()
-    assert b'"path": "data"' in text and (tmp_path / "stdout").is_symlink()
+    assert [row["path"] for row in json.loads(text)["artifacts"]] == ["data"] and (tmp_path / "stdout").is_symlink()
     assert sorted(path.name for path in tmp_path.iterdir()) == ["out", "printed", "stdout"]
 
 
