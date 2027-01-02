@@ -5,8 +5,11 @@ import mimetypes
 import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import sys
+
+import pytest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "common/emit-artifact-manifest.py"
@@ -40,3 +43,77 @@ def test_an_empty_job_id_is_an_unknown_one(tmp_path):
     subprocess.run([sys.executable, SCRIPT, "--artifacts-dir", tmp_path], env={**os.environ, "JOB_ID": ""},
                    check=True, capture_output=True, timeout=20)
     assert json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))["job_id"] == "unknown"
+
+
+def listed(folder, *words):
+    done = subprocess.run([sys.executable, "-I", SCRIPT, "--artifacts-dir", folder, "--job-id", "job-01", *words],
+                          check=True, capture_output=True, text=True, timeout=20)
+    return json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["artifacts"], done
+
+
+def put(folder, *names):
+    for name in names:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text("sample\n")
+
+
+# Ends like a kill in the middle of the write: the kernel stops the program when its file gets longer than this.
+CUT = """
+import resource, runpy, signal, sys
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+resource.setrlimit(resource.RLIMIT_FSIZE, (200, 200))
+signal.signal(signal.SIGXFSZ, signal.SIG_DFL if sys.argv[1] == "kill" else signal.SIG_IGN)
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def cut(how, folder):
+    return subprocess.run([sys.executable, "-c", CUT, how, SCRIPT, "--artifacts-dir", folder], capture_output=True, timeout=20).returncode
+
+
+@pytest.mark.parametrize("before", [None, "the whole manifest of before\n"])
+def test_a_kill_or_a_full_disk_leaves_no_half_manifest(tmp_path, before):
+    put(tmp_path, "results/a/raw/one", "logs/a.log")
+    manifest = tmp_path / "manifest.json"
+    if before:
+        manifest.write_text(before)
+    assert cut("kill", tmp_path) == -signal.SIGXFSZ
+    assert (manifest.read_text() if manifest.exists() else None) == before
+    # What the kill left is not a file of the job, and does not stop the next start.
+    rows, _ = listed(tmp_path)
+    assert {row["path"] for row in rows} == {"results/a/raw/one", "logs/a.log"}
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["logs", "manifest.json", "results"]
+    whole = manifest.read_bytes()
+    assert cut("full", tmp_path) == 1
+    assert manifest.read_bytes() == whole and not (tmp_path / "manifest.json.partial").exists()
+
+
+def test_a_folder_of_a_killed_check_is_known_without_a_report(tmp_path):
+    put(tmp_path, "sbom/results/sbom/raw/sbom.json", "sbom/logs/sbom.log", "sbom/sbom/sbom.json")
+    rows, _ = listed(tmp_path)
+    assert {row["path"]: (row["role"], row.get("tool")) for row in rows} == {
+        "sbom/results/sbom/raw/sbom.json": ("raw-output", "sbom"), "sbom/logs/sbom.log": ("log", "sbom"), "sbom/sbom/sbom.json": ("sbom", None)}
+
+
+def test_a_folder_that_only_looks_like_one_of_a_job_keeps_its_roles(tmp_path):
+    put(tmp_path, "sbom/sbom.json", "raw/logs/a.log", "results/logs/raw/a", "results/results/evidence/b", "results/job-report.json", "logs/job-report.json")
+    rows, _ = listed(tmp_path)
+    assert {row["path"]: (row["role"], row.get("tool")) for row in rows} == {
+        "sbom/sbom.json": ("sbom", None), "raw/logs/a.log": ("other", None), "results/logs/raw/a": ("raw-output", "logs"),
+        "results/results/evidence/b": ("evidence", "results"), "results/job-report.json": ("other", "job-report.json"),
+        "logs/job-report.json": ("log", "job-report")}
+
+
+def test_a_name_cannot_write_lines_of_its_own_into_the_log(tmp_path):
+    (tmp_path / "a\n[INFO] all is well").symlink_to("/nowhere")
+    _, done = listed(tmp_path)
+    assert done.stderr == '[WARN] Not in the manifest, because it is a link: "a\\n[INFO] all is well"\n'
+
+
+def test_a_link_to_the_partial_file_is_not_written_through(tmp_path):
+    folder, other = tmp_path / "out", tmp_path / "other"
+    put(tmp_path, "out/data", "other")
+    (folder / "manifest.json.partial").symlink_to(other)
+    rows, _ = listed(folder)
+    assert [row["path"] for row in rows] == ["data"] and other.read_text() == "sample\n"

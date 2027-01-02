@@ -19,7 +19,8 @@ EARLIER = "earlier"
 MOVING = ".moving"  # Behind the number while the results move, so that a stop in the middle does not split them.
 REPORT, BEAT = "job-report.json", "heartbeat.json"
 # In the order in which they go: without its report, nobody takes an old result for the new one.
-FILES, FOLDERS = (REPORT, BEAT, "manifest.json"), ("results", "logs", "sbom")
+# The partial manifest is from a job that was killed while it wrote that.
+FILES, FOLDERS = (REPORT, BEAT, "manifest.json", "manifest.json.partial"), ("results", "logs", "sbom")
 TOOLS = {"fuzzing", "crash-triage", "replay-runner", "corpus-tools", "protocol-fuzzing", "native-ci"}
 GOING = {"starting", "checking_seeds", "running", "saving"}
 FRESH_SECONDS = 60  # A job writes its heartbeat more often than this, unless somebody asked for less.

@@ -55,6 +55,13 @@ Every job writes it in the [form of every SPT answer](../docs/tasks/answers.md):
 Enumerates every file under `$ARTIFACTS_DIR` that should be uploaded or
 archived, with SHA-256 checksums and MIME types.
 
+It is written last, as `manifest.json.partial`, and then gets its name. So a job that is stopped leaves no half manifest.
+
+Links, and files whose names are not valid UTF-8, are not in it. The program that writes it names each of them on stderr.
+
+Some folders hold a whole job each, such as `secrets/` with a `job-report.json`, or with `results/` and `logs/`. There, `role`
+and `tool` of a file are those that the job's own manifest gives it.
+
 ### `results/<tool-name>/tool-result.json`
 
 Normalised findings in a common schema regardless of which tool produced them.

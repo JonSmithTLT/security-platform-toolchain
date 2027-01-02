@@ -10,6 +10,7 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+import sys
 
 
 # Python's own table without the host's mime.types files, and one answer for the types that differ between
@@ -62,6 +63,40 @@ def tool_for(relative: str) -> str | None:
     return None
 
 
+def own_part(relative: str, artifacts_dir: Path) -> str:
+    """The path as the job that wrote the file sees it: a job in a folder of its own has its `results` and `logs` there."""
+    top, _, rest = relative.partition("/")
+    job = artifacts_dir / top
+    if not rest or top in ("results", "logs"):
+        return relative
+    # A job that was killed has no report yet.
+    is_job = (job / "job-report.json").is_file() or all((job / name).is_dir() for name in ("results", "logs"))
+    return rest if is_job else relative
+
+
+def why_left_out(path: Path, relative: str) -> str | None:
+    # What is behind a link can be outside this folder, and is not in it when somebody copies the folder.
+    if path.is_symlink():
+        return "it is a link"
+    try:
+        os.fsencode(relative).decode("utf-8")
+    except UnicodeDecodeError:
+        return "its name is not valid UTF-8"
+    return None
+
+
+def write_whole(output: Path, partial: Path, text: str) -> None:
+    """Write under another name first, so that a stop in the middle leaves no half manifest."""
+    partial.unlink(missing_ok=True)
+    try:
+        with partial.open("x", encoding="utf-8") as handle:
+            handle.write(text)
+        partial.replace(output)
+    except OSError:
+        partial.unlink(missing_ok=True)
+        raise
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifacts-dir", default=os.environ.get("ARTIFACTS_DIR", "/artifacts"))
@@ -72,24 +107,31 @@ def main() -> int:
 
     artifacts_dir = Path(args.artifacts_dir)
     output = Path(args.output) if args.output else artifacts_dir / "manifest.json"
+    # A name that stays the same, so that what a killed start left is known here and in job_folder.py.
+    partial = output.with_name(output.name + ".partial")
     entries = []
 
     for path in sorted(artifacts_dir.rglob("*")):
         # What earlier jobs left in this folder has manifests of its own.
         if path.relative_to(artifacts_dir).parts[0] in ("earlier", *args.leave_out):
             continue
-        if not path.is_file() or path == output:
+        if path in (output, partial) or not (path.is_symlink() or path.is_file()):
             continue
         relative = path.relative_to(artifacts_dir).as_posix()
+        if why := why_left_out(path, relative):
+            shown = json.dumps(os.fsencode(relative).decode("utf-8", "backslashreplace"))
+            print(f"[WARN] Not in the manifest, because {why}: {shown}", file=sys.stderr)
+            continue
+        own = own_part(relative, artifacts_dir)
         mime_type = TYPES.guess_type(path.name)[0] or "application/octet-stream"
         entry = {
             "path": relative,
             "sha256": sha256(path),
             "size_bytes": path.stat().st_size,
             "mime_type": mime_type,
-            "role": role_for(relative),
+            "role": role_for(own),
         }
-        tool = tool_for(relative)
+        tool = tool_for(own)
         if tool:
             entry["tool"] = tool
         entries.append(entry)
@@ -101,7 +143,7 @@ def main() -> int:
         "artifacts": entries,
     }
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    write_whole(output, partial, json.dumps(manifest, indent=2) + "\n")
     print(f"[INFO] Artifact manifest written to {output}")
     return 0
 
