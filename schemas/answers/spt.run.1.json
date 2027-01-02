@@ -25,7 +25,8 @@
     "same_as",
     "results",
     "steps",
-    "made"
+    "made",
+    "gaps"
   ],
   "properties": {
     "schema": {
@@ -165,6 +166,9 @@
         "edits",
         "edits_total",
         "left_out",
+        "ignored",
+        "ignored_total",
+        "ignored_rest",
         "unknown"
       ],
       "properties": {
@@ -254,6 +258,59 @@
             }
           },
           "description": "Files with edits that are only named, because they are too large or can hold a password. Their size and time tell whether they changed."
+        },
+        "ignored": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "sha256": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "made_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
+                "description": "Only of a file that the build made itself and that no compiler makes, such as a config.h from a configure script: what the build made. If the project then has this file with another checksum, that counts as an edit."
+              }
+            }
+          },
+          "description": "Files that Git does not keep, such as an ignored config.h, and that the build for the fuzzer could read. Of a link, it is the checksum of its text. Of a file over 32 MB, or that can hold a password, it is the checksum of its size and time. It is what the build found when it began. Null as checksum: the build made this file itself. Null: this run has no such build."
+        },
+        "ignored_total": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "All of them, also if ignored has only the first ones."
+        },
+        "ignored_rest": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "One checksum for all the files that the build found and that ignored does not name. Null if it names them all."
         },
         "unknown": {
           "type": [
@@ -482,6 +539,17 @@
           }
         }
       }
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ]
+      },
+      "description": "What SPT did not do for this run, such as files that it could not copy, in the form of the gaps in spt.answer.1.json. What a tool in an image did not do is in that tool's own report."
     }
   }
 }

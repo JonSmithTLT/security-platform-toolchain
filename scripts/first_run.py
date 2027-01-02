@@ -44,6 +44,7 @@ FOLDER = spt_folder.current()
 SHARES = ("nfs", "cifs", "smb", "afs", "lustre", "gpfs", "ceph", "beegfs", "fuse.sshfs", "fuse.glusterfs")
 DATA_GB = 5
 BLOCK = 64 * 1024
+NOBODY = 65534   # the number of each group that a user namespace does not know
 # How the first run on each page finds its folder.
 TRY = f"try=$(cat ~/.config/spt/folder 2>/dev/null || echo ~/{spt_folder.NAME})/examples/"
 SERVERS = Path.home() / ".config/spt-mcp"
@@ -161,13 +162,33 @@ def as_root(command):
     return f"sudo {command}"
 
 
-def docker_problem():
-    """Why Docker cannot be used and how to fix it, or None."""
+def in_sandbox():
+    """Whether this runs in the sandbox of an agent. It takes the groups of the user away, docker too, and each then has the number of nobody."""
+    return NOBODY in os.getgroups()
+
+
+def outside(line):
+    """What gets a job out of the sandbox. `line` is the one that was typed, or None if that was no job."""
+    import run_guard   # Only here, because most of the setup needs nothing of it.
+    about = ("This ran in the sandbox of Claude Code or Codex, and Docker can't be reached from there. Nothing is wrong with the project, or with a script that calls SPT. "
+             "So leave both as they are. ")
+    if run_guard.allowed() is None:
+        return f"{about}A person can let `spt run` out of it, once, in a terminal:\n    spt allow-agents\nUntil then nothing can be built or tested from here. Say so in your answer."
+    if line is None:
+        return f"{about}Only `spt run` leaves it, if it is typed alone, such as:\n    spt run build"
+    return (f"{about}`spt run` leaves it only if it is typed alone. In {os.getcwd()}, type:\n    {line}\nIf that passes, a script with this line passes too, where no sandbox is. "
+            "If it was typed alone, this session of the agent is older than the permission, and a new one has it.")
+
+
+def docker_problem(line=None):
+    """Why Docker cannot be used and how to fix it, or None. `line` is the job that was typed, if it was one."""
     if not shutil.which("docker"):
         return "Docker is not installed. Install Docker 25 or later, or ask your administrator for it."
     done = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], capture_output=True, text=True)
     if done.returncode == 0:
         return None
+    if in_sandbox():
+        return outside(line)
     # The indented lines are to copy, so status() keeps them whole.
     if "permission denied" in done.stderr.lower():
         again = f"wsl.exe --terminate {wsl()} in PowerShell, and open it again" if wsl() else "sign out and in again"
@@ -647,6 +668,14 @@ def find_work(image, ask_for_one, servers=False):
             except Problem as exc:
                 say(f"  {exc}")
     return None
+
+
+def another_folder():
+    """Ask for another place, until Docker can use SPT's folder there."""
+    ask_for_folder()
+    if problem := find_work(trial_image(), True):
+        raise Problem(problem)
+    settle()
 
 
 # The questions

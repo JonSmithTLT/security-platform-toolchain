@@ -646,6 +646,24 @@ def test_the_commands_that_allow_docker_are_marked_as_commands(machine):
     assert any(line.startswith("    ") and "usermod" in line for line in first_run.docker_problem().splitlines())
 
 
+def test_an_agent_in_a_sandbox_is_not_told_to_ask_for_docker(machine, monkeypatch):
+    """A pipe or a `cd` around `spt run` keeps it in the sandbox. The agent was told to give its user root rights, and could take the project for broken."""
+    import run_guard
+    (machine / "denied").touch()
+    monkeypatch.setattr(first_run.os, "getgroups", lambda: [1000, 65534])
+    monkeypatch.setattr(run_guard, "allowed", lambda: None)
+    for line in (None, "spt run web --json"):
+        said = first_run.docker_problem(line)
+        assert "usermod" not in said and "Nothing is wrong with the project" in said and "\n    spt allow-agents\n" in said and "spt run web" not in said
+    monkeypatch.setattr(run_guard, "allowed", lambda: {"folder": "/work"})
+    monkeypatch.chdir(machine)
+    said = first_run.docker_problem("spt run web --json")
+    assert f"In {machine}, type:\n    spt run web --json\n" in said and "usermod" not in said and "spt allow-agents" not in said
+    assert "\n    spt run build" in first_run.docker_problem()
+    (machine / "denied").unlink()
+    assert first_run.docker_problem("spt run web") is None, "a job that came out of the sandbox is right"
+
+
 def test_what_is_typed_before_the_review_does_not_accept_it(machine, pack, answers, monkeypatch):
     seen, given = [], first_run.ask
     monkeypatch.setattr(first_run.terminal_ui, "forget_typed", lambda: seen.append("forgotten"))

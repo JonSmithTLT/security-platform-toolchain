@@ -74,6 +74,7 @@ had written them yourself before: without this permission nothing would look at 
 | `is not in ..., the folder whose projects agents may use` | The project is somewhere else | Start the job yourself, or run `spt allow-agents` again with a folder that has both |
 | `Nobody has approved the image of this project for agents yet` | The image is new, or was made again outside of SPT | Start `spt run build` in a terminal once, and answer the question |
 | The agent still asks | Its session is older, or it typed something around the command, such as a variable before it | Start a new session. With `--json`, the command needs nothing around it |
+| `This ran in the sandbox of Claude Code or Codex` | `spt run` leaves the sandbox only if the agent types it alone. A pipe, `&&`, `cd`, `timeout` or `2>&1` around it can keep it in, and so does a script that calls it | The message has the folder and the line to type there. The project and the script are right as they are |
 | `is not in the form that SPT knows, so it stays as it is` | The settings of Claude Code have a form that SPT does not change | Add the two lines by hand, as the message says |
 
 ## Limits
@@ -82,6 +83,8 @@ had written them yourself before: without this permission nothing would look at 
 - If SPT's own folder is in the folder of your projects, an agent that you start in SPT's folder or above it can change SPT, and
   with it this guard. The question says so.
 - An agent can read what its client lets it read. SPT keeps jobs from writing outside, and from copying or mounting what is outside.
+- Who can set the `PATH` of your agent's commands can put another program in the place of `spt`. Claude Code asks you before a command
+  that sets it, and Codex runs one in its sandbox.
 - A hard link is the file itself, so a job can read and change a file that has a second name in the project. The sandboxes of
   Claude Code and Codex don't let an agent make one to a file outside. Without a sandbox, they ask before `ln`.
-- Tried with Claude Code 2.1.358, with and without its sandbox, and Codex 0.180.0 on Linux. Not tried with Podman, or on a machine that enforces SELinux.
+- Tried with Claude Code 2.1.358, with and without its sandbox, and Codex 0.180.0 on Linux. Not tried with Podman, or where Docker labels its containers for SELinux.

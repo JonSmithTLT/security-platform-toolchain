@@ -359,7 +359,7 @@ def protected(project):
     """What of the project a job gets only to read: all that starts programs. A link is not mounted, and compared afterwards."""
     found = starters(project)
     links = [Path(os.path.realpath(Path(project) / name)) for name, one in found.items() if isinstance(one, str)]
-    led = [str(one.relative_to(project)) for one in links if one.exists() and one.is_relative_to(project) and one != Path(project)]
+    led = [str(one.relative_to(project)) for one in links if one.is_relative_to(project) and one != Path(project) and one.exists()]
     return [*(name for name, one in found.items() if not isinstance(one, str) and not built(name)), *(name for name in dict.fromkeys(led) if name not in found)]
 
 

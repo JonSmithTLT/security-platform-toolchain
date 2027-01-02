@@ -163,13 +163,26 @@ def test_what_cannot_be_packed(build, tmp_path, monkeypatch):
     gcc(build, "-shared", "-fPIC", "parse.c", "-o", "plain.so")
     gcc(build, "main.c", str(build / "plain.so"), "-o", "by-path")
     assert create(build / "by-path", output) == "LIBRARY_BY_PATH"
-    # An old-style run path wins over LD_LIBRARY_PATH, so the target would not run with the packaged library.
-    gcc(build, "main.c", "libparse.so.1", f"-Wl,--disable-new-dtags,-rpath,{build}", "-o", "rpath")
-    assert create(build / "rpath", output) == "LIBRARY_OUTSIDE"
     output.mkdir()
     with pytest.raises(fuzz_package.PackageError) as error:
         fuzz_package.create(build / "target", output, [])
     assert error.value.code == "OUTPUT_EXISTS"
+
+
+def test_a_run_path_of_the_old_form_gives_way_to_the_package(build, tmp_path, monkeypatch):
+    """CMake writes one for each shared library of a project, and for those of a company, and GCC 8 takes the form that wins over LD_LIBRARY_PATH."""
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    old = f"-Wl,--disable-new-dtags,-rpath,{build}"
+    gcc(build, "-shared", "-fPIC", "-Wl,-soname,libmark.so.1", "mark.c", "-o", "libmark.so.1")
+    gcc(build, "-shared", "-fPIC", "-Wl,-soname,libboth.so.1", "-Wl,--no-as-needed", "parse.c", "libmark.so.1", old, "-o", "libboth.so.1")
+    gcc(build, "main.c", "libboth.so.1", old, "-o", "rpath")
+    built = (build / "rpath").read_bytes()
+    manifest = fuzz_package.create(build / "rpath", tmp_path / "package", [])
+    assert {"lib/libboth.so.1", "lib/libmark.so.1"} <= {entry["path"] for entry in manifest["files"]}
+    package = fuzz_package.verify(tmp_path / "package")
+    found = fuzz_package.loaded_libraries(package.target, str(package.library_dir))
+    assert {name: Path(found[name]).parent for name in ("libboth.so.1", "libmark.so.1")} == {"libboth.so.1": package.library_dir, "libmark.so.1": package.library_dir}
+    assert (build / "rpath").read_bytes() == built and package.target.stat().st_size == len(built), "the build itself changed"
 
 
 def test_a_library_that_is_opened_later_can_be_added(build, tmp_path, monkeypatch):
@@ -177,6 +190,18 @@ def test_a_library_that_is_opened_later_can_be_added(build, tmp_path, monkeypatc
     gcc(build, "-shared", "-fPIC", "mark.c", "-o", "plugin.so")
     manifest = fuzz_package.create(build / "target", tmp_path / "package", [build / "plugin.so"])
     assert "lib/plugin.so" in [entry["path"] for entry in manifest["files"]]
+
+
+def test_a_library_that_is_cut_off_is_packed_as_it_is(build, tmp_path, monkeypatch):
+    """A program says itself what it can't open later. The package has what was asked for."""
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(build))
+    gcc(build, "-shared", "-fPIC", "mark.c", "-o", "plugin.so")
+    whole, sizes = (build / "plugin.so").read_bytes(), (0, 3, 40, 100, 4000)
+    for size in sizes:
+        (build / f"cut{size}.so").write_bytes(whole[:size])
+    manifest = fuzz_package.create(build / "target", tmp_path / "package", [build / f"cut{size}.so" for size in sizes])
+    assert {entry["path"]: entry["size_bytes"] for entry in manifest["files"]}.items() >= {f"lib/cut{size}.so": size for size in sizes}.items()
+    assert fuzz_package.verify(tmp_path / "package")
 
 
 def test_a_program_without_debug_information_names_no_flags(build):

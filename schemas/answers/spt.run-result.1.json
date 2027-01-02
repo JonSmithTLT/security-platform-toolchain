@@ -127,6 +127,11 @@
                     }
                   }
                 },
+                "hangs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Inputs of a campaign or a replay that took longer than the fuzzer allows. They are not in bugs."
+                },
                 "inputs": {
                   "type": "integer"
                 },

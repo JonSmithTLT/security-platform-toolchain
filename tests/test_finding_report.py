@@ -1079,6 +1079,44 @@ def test_a_program_that_goes_on_does_not_crash(tool, kind):
     assert "The error was reported in put_count (src/shelf.c:4)." in where and "crashes" not in where and "- main (src/main.c:20)" in where
 
 
+@pytest.mark.parametrize("rule", ["afl-hang", "libfuzzer-hang", "campaign-input-hang", "replay-timeout"])
+def test_the_page_of_an_input_that_takes_too_long(rule):
+    """Such a finding of a fuzzer has no report of a tool, so neither a kind, nor a place, nor a stack. The page was that of a crash."""
+    finding = {"id": "slow", "title": "AFL++ saved a hanging input", "rule_id": rule, "severity": "medium", "message": "An input takes longer than 1 s.", "raw": {"sha256": "a" * 64}}
+    replay = {"spt_command": "docker run spt-qa-native:1 \\\n  replay --package program --cases input", "plain_command": "program/app input/*"}
+    record = finding_report.build_record(finding, where="product", inputs=[{"file": "input/slow-input", "sha256": "a" * 64, "bytes": 4}], replay=replay)
+    VALIDATOR.validate(record)
+    page = finding_report.render(record)
+    assert record["what"]["kind"] == "hang" and "Where the program was then is not recorded in the report" in page
+    # Nobody said how long the program may take, and this command names no limit.
+    assert "It ends with exit code 2 if the program does not end in the time that this command gives it. What it prints says where the program was then." in page
+    assert "It takes too long, and may never end. Ctrl+C ends it:" in page and "A file of 4 bytes made the program take too long." in page
+    assert not [wrong for wrong in ("crash comes back", "crash happened", "caller", "what is in the log", "is right here") if wrong in page]
+    # With one it has its place like every other.
+    other = finding_report.render(finding_report.build_record(_memory_safety(), where="product", replay=replay))
+    assert "so 1 is right here" in other and "It prints what is in the log" in other and "No caller is recorded here" in other
+
+
+@pytest.mark.parametrize(("time", "code", "plain"), [
+    ({}, ", so 2 is right here", "It takes longer than 1 second, and may never end. Ctrl+C ends it:"),
+    ({"waited_seconds": 5.0}, ", so 2 is right here", "It had not ended after 5 seconds when SPT ran it again. Ctrl+C ends it:"),
+    ({"took_seconds": 3.1}, ", so 2 is right here", "It took 3.1 seconds when SPT ran it again:"),
+    ({"took_seconds": 0.2}, "", "It took 0.2 seconds when SPT ran it again:"),   # The machine was busy, or the fuzzer has another build.
+])
+def test_the_page_of_a_slow_input_is_true_if_it_ends_and_if_it_does_not(time, code, plain):
+    """The fuzzer saves what takes longer than it allows. The page said that it never ends, and both of its commands then ended with 0."""
+    finding = {"id": "slow", "title": "AFL++ saved an input that did not finish in time", "rule_id": "afl-hang", "severity": "medium",
+               "message": "AFL++ saved an input that did not finish in 1 second: one.", "input_time": {"allowed_seconds": 1.0, **time}}
+    replay = {"spt_command": "docker run spt-qa-native:1 \\\n  replay --package program --cases input --slow-after 1", "plain_command": "program/app input/*", "program": "beside"}
+    record = finding_report.build_record(finding, where="product", inputs=[{"file": "input/slow-input", "sha256": "a" * 64, "bytes": 4}], replay=replay)
+    VALIDATOR.validate(record)
+    page = finding_report.render(record)
+    assert record["what"]["input_time"] == finding["input_time"] and "A file of 4 bytes made the program take longer than 1 second. How bad" in page
+    assert f"- It ends with exit code 2 if the program takes longer than 1 second again{code}. What it prints says where the program was then." in page
+    assert f"- Without SPT, on Linux of the same kind of processor. {plain}\n" in page and "- What it is: a hang or slowness bug in product code" in page
+    assert not [wrong for wrong in ("does not end, until", "a stall;", "makes the program") if wrong in page]
+
+
 def test_the_log_says_whether_the_program_stopped():
     frames = ["#0 0x1 in put_count src/shelf.c:4", "#1 0x1 in main src/main.c:20"]
     for kind, fatal, said in (("invalid-access", False, "The error was reported in"), ("integer-overflow", True, "The program crashes in"),

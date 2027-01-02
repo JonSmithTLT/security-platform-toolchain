@@ -27,10 +27,10 @@ import terminal_ui as ui  # noqa: E402
 KEYS = "123456789abcdefghilmnprtuvwxyz"   # without q, which goes back, j and k, which move, and o and s, which have a place of their own
 # Kind: (title, the job of the setup that brings its images).
 JOBS = {"build": ("Build it and run its tests", "build"), "web": ("Build and test the web app", "web"), "fuzz": ("Find bugs by fuzzing it", "fuzz"),
-        "scan": ("Look for secrets and known vulnerabilities", "scan"), "export": ("Look inside a program with Ghidra", "ghidra")}
+        "scan": ("Look for secrets and vulnerabilities", "scan"), "export": ("Look inside a program with Ghidra", "ghidra")}
 LIVE = "See it live while you work on it"   # The option --live is a line of its own here.
 # What a person reads for an option, and for the value that it has if nobody chose one.
-LABELS = {"compiler": ("Compiler", ""), "time": ("Stop after", "no limit. Ctrl+C stops it"), "cores": ("Processor cores", "half"), "inputs": ("Files to start with", "the folder seeds or corpus of the project"),
+LABELS = {"compiler": ("Compiler", ""), "time": ("Stop after", "no limit. Ctrl+C stops it"), "cores": ("Processor cores", "half"), "inputs": ("Files to start with", "its folder seeds or corpus"),
           "checks": ("Extra checks", ""), "new": ("Start anew, and keep the earlier one", ""), "program": ("Program", "the only one that the build makes"), "of": ("Campaign", "the newest"), "live": (LIVE, "")}
 EXAMPLES = {"time": "such as 30m, 12h or 3d", "cores": "all, half or a number", "inputs": "a folder", "program": "its name", "of": "such as fuzz 3"}
 SHOWN = 20   # runs in the list
@@ -137,7 +137,7 @@ def items(jobs_here):
     if project is None:
         return ["Your project", ("Choose a project", "to build, fuzz, scan or export it", choose_project)]
     try:
-        runs = records.every(project)
+        runs = records.every(project, run.progress("runs"))
     except jobs.Problem as problem:
         return [f"{project.name}: {problem}", ("Another project", "", choose_project)]
     web = web_app(project)
@@ -148,10 +148,10 @@ def items(jobs_here):
         if fits[kind] and needs in jobs_here:
             where = web if kind == "web" else project
             last = next((one for one in reversed(runs) if one.kind == kind and not one.problem and one.data["project"] == str(where) and not one.data["options"].get("live")), None)
-            rows.append((title, note(last) if last else "" if where == project else f"in {where.relative_to(project)}", lambda kind=kind, where=where: start_page(kind)(where, kind)))
+            rows.append((title, newest(last) if last else "" if where == project else f"in {where.relative_to(project)}", lambda kind=kind, where=where: start_page(kind)(where, kind)))
         if kind == "web" and web and needs in jobs_here:
             now = next((one for one in reversed(runs) if jobs.is_live(one, web)), None)
-            rows.append((LIVE, note(now) if now else "each change that you save shows in your browser at once", lambda now=now: after(project, now) if now else start(web, "web", ["web", "--live"])))
+            rows.append((LIVE, note(now) if now else "each save shows in your browser", lambda now=now: after(project, now) if now else start(web, "web", ["web", "--live"])))
     if runs:
         rows.append(("Runs so far", records_note(len(runs)), lambda: past(project)))
     return [*rows, ("Another project", "", choose_project)]
@@ -165,6 +165,12 @@ def note(one):
     """A run in a few words."""
     about = run.described(one)
     return f"{one.name} {about['state']}" + (f": {about['result']['text']}" if about["result"] and about["result"]["text"] else "")
+
+
+def newest(one):
+    """The same beside its job in the menu. Half of a window has room for a result, and not for more."""
+    said = note(one).removeprefix(f"{one.name} ")
+    return said.removeprefix("finished: ")
 
 
 def asked(kind):
@@ -285,6 +291,7 @@ def start(project, kind, line):
     print()
     say(ui.paint(f"spt run {shlex.join(line)}", "dim"))
     code, child = alone([sys.executable, "-I", "-B", str(ROOT / "scripts/run.py"), *line])
+    first_run.FOLDER = first_run.spt_folder.current()   # It can have recorded another place.
     # Another one can have started elsewhere at the same time.
     made = next((one for one in reversed(records.every(project)) if not one.problem and one.id not in before and one.data["process"]["pid"] == child and one.data["machine"] == records.machine()), None)
     print()
@@ -328,13 +335,12 @@ def after(project, one, new=False):
             ask("Enter goes back ")
             return
         about = run.described(one)
-        bugs = ((about["result"] or {}).get("counts") or {}).get("bugs")
+        counts = (about["result"] or {}).get("counts") or {}
         earlier = [other for other in records.every(project) if other.kind == one.kind and other.data.get("project") == str(project) and other.id != one.id and bool(other.data["options"].get("live")) == bool(one.data["options"].get("live")) and records.order(other) < records.order(one) and not other.problem]
         rows = []
-        if one.kind == "fuzz" and bugs:
-            rows.append(("r", "Run its crashes again", "with the source of today, so it also shows whether a fix helps", lambda: start(project, "replay", ["replay", *one.name.split()])))
-        if one.kind == "fuzz" and bugs:
-            rows.append(("t", "Write a ticket", "a page for somebody else, with the files that show the crash", lambda: ticket(project, one)))
+        if one.kind == "fuzz" and (counts.get("bugs") or counts.get("hangs")):
+            rows += [("r", "Run its crashes again", "with today's source, also after a fix", lambda: start(project, "replay", ["replay", *one.name.split()])),
+                     ("t", "Write a ticket", "a page for others, with the crashes", lambda: ticket(project, one))]
         if about["state"] != "running" and (choices := goes_on(project, one)):
             rows.append(("g", "Go on fuzzing", "with what it has found so far", lambda choices=choices: page(project, "fuzz", choices)))
         if about["state"] != "running":
@@ -345,7 +351,14 @@ def after(project, one, new=False):
         if earlier:
             rows.append(("c", f"What was different from {earlier[-1].name}", "", lambda: compared(project, earlier[-1], one)))
         rows.append(("b", "Back", "", None))
-        at = ui.choose([row[:3] for row in rows], lambda about=about: print(run.line(about)) if new else run.page(about))
+
+        def above(about=about):
+            if not new:
+                run.details(about)
+                run.told(run.lacking(one))
+                print()
+            print(run.line(about))   # Last, because a low window has no room for what is above it.
+        at = ui.choose([row[:3] for row in rows], above)
         if at is None or rows[at][3] is None:
             return
         if rows[at][3]() is not False:
@@ -388,7 +401,7 @@ def compared(project, one, other):
 def past(project):
     """The runs so far, the newest first."""
     while True:
-        found = records.every(project)[::-1]
+        found = records.every(project, run.progress("runs"))[::-1]
         shown = found[:SHOWN]
         at = ui.choose([(key, one.name, one.problem or f"{one.data['started'][:16].replace('T', ' ')}  {within(project, one)}{note(one).removeprefix(one.name).strip()}") for key, one in zip(KEYS, shown)],
                        lambda count=len(found): say(f"RUNS SO FAR{f', the newest {SHOWN} of {count}. `spt run list` has all' if count > SHOWN else ''}", "bold"))

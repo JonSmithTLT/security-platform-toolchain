@@ -197,7 +197,9 @@ built yet is in [Future Work](FUTURE_WORK.md).
   needs only the tests without an image. The image checks run on a pull request
   that changes their files, and every night. See [what CI checks](docs/ci.md).
 - CI installs the SPT pack on a bare Rocky Linux 8 container without a
-  network. Podman, SELinux in enforcing mode and a real transfer were not tried.
+  network, and takes each release through an invented workplace where SELinux
+  enforces its rules and the home folder is on NFS. Podman and a real transfer
+  were not tried.
 - Images are not signed.
 
 ## A newer SPT pack

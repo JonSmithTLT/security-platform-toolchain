@@ -11,6 +11,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 import sys
 import textwrap
@@ -198,6 +199,8 @@ def result(run):
         counts, text = RESULTS[run.kind](run)
     except (*browser_tests.DAMAGED, ElementTree.ParseError):
         counts, text = {}, ""   # A job that was killed has left only a part of its files.
+    if text and any(gap["code"] == "NOT_COPIED" for gap in run.data["gaps"]):
+        text += ". Files that you can't read were not in the build"
     return {"text": text, "counts": counts}
 
 
@@ -250,6 +253,36 @@ def secrets_in(rows):
     return len(now) + len(old), first_of([*now, *(f"{name} in an older commit" for name, _ in old)])
 
 
+def lacking(run):
+    """What a run lacks: what its record says, and what the tools in the images did not do. A count alone looks whole."""
+    return [*run.data.get("gaps", ()), *undone(run)]
+
+
+def undone(run):
+    """What the tools in the images say that they did not do, each once, with the parts of the job that it is about."""
+    found, gaps = {}, []
+    for part in jobs.SCANS if run.kind == "scan" else ("",) if run.kind in ("fuzz", "replay") else ():
+        told = jobs.loaded(run.output / part / "job-report.json").get("gaps")
+        for gap in told if isinstance(told, list) else ():   # A program of the project can have written there.
+            if '"INPUTS_TIMED_OUT"' not in (text := json.dumps(gap, sort_keys=True)):   # The result itself says these.
+                found.setdefault(text, (gap, []))[1].append(part)
+    for gap, parts in found.values():
+        with contextlib.suppress(KeyError, TypeError, AttributeError, ValueError):
+            count, at = gap.get("count"), gap.get("at")
+            where = at[0] if count == 1 and at else f"{count:,}, such as {at[0]}" if count and at else f"{count:,}" if count else ""
+            gaps.append({**gap, "message": f"{', '.join(parts)}{': ' if parts[0] else ''}{without_advice(run.kind, gap['message'])}{f' ({where})' if where else ''}"})
+    return gaps
+
+
+def without_advice(kind, text):
+    """The message of a tool without the sentences that name an option of the tool which `spt run` does not have."""
+    text, has = text.replace("--corpus", "--inputs"), {flag for flag, *_ in OPTIONS[kind][1].values()}
+    return ". ".join(part for part in text.split(". ") if set(re.findall(r"--[a-z][a-z-]*", part)) <= has) or text
+
+
+NO_MATTER = {"NOT_OPENED", "LEFT_OUT"}   # A scan that has only these has read all that it can. Its exit code says so too.
+
+
 def of_scan(run):
     counts, more = {}, {}
     for part in jobs.SCANS:
@@ -266,7 +299,8 @@ def of_scan(run):
                     counts[part] = sum(one.get("type") not in ("file", "operating-system") for one in report_of(run.output / part / "sbom/sbom.cyclonedx.json")["components"])
     names = {"secrets": ("possible secret", "possible secrets"), "libraries": ("vulnerability in lockfiles (OSV)", "vulnerabilities in lockfiles (OSV)"),
              "packages": ("vulnerability in packages (Grype)", "vulnerabilities in packages (Grype)"), "package-list": ("package listed", "packages listed")}
-    return counts, ", ".join(f"{counts[part]} {name[counts[part] != 1]}{more.get(part, '')}" if part in counts else f"{part} not scanned" for part, name in names.items())
+    text = ", ".join(f"{counts[part]} {name[counts[part] != 1]}{more.get(part, '')}" if part in counts else f"{part} not scanned" for part, name in names.items())
+    return counts, text + (". Not all could be read" if {gap["code"] for gap in undone(run)} - NO_MATTER else "")
 
 
 # Ghidra goes on with the half of an analysis that it has, and can find less than in one go.
@@ -275,6 +309,8 @@ STOPPED = "Ghidra's analysis was stopped and went on, and can have missed functi
 
 def of_export(run):
     """The functions, and what the export itself says that nobody should trust in full."""
+    if (run.data["ended"] or {}).get("how") == "failed":
+        return {}, ""   # A later run can have made what is there now.
     folder = Path(run.data["results"])
     about, check = jobs.loaded(folder / "manifest.json"), jobs.loaded(folder / "check.json")
     if not about:
@@ -286,9 +322,15 @@ def of_export(run):
     return counts, many(counts["functions"], "function") + (f", {many(missing, 'item')} missing or without C" if missing else "") + (f". In doubt: {' '.join(doubts)}" if doubts else "")
 
 
+SLOW = re.compile("(afl|libfuzzer|campaign-input)-hang|replay-timeout")   # The rules of findings about an input that takes too long.
+
+
 def found_by(run, tool):
-    """The different bugs, each once, with the line that it is in."""
-    return [named(row) for row in jobs.loaded(run.output / "results" / tool / "tool-result.json")["findings"]]
+    """The different bugs, each once, with the line that it is in. And the findings about inputs that take too long, of which one endless loop
+    can have many, so they are not counted as bugs."""
+    rows = jobs.loaded(run.output / "results" / tool / "tool-result.json")["findings"]
+    slow = [row for row in rows if SLOW.fullmatch(row.get("rule_id") or "")]
+    return [named(row) for row in rows if row not in slow], slow
 
 
 def named(row):
@@ -300,24 +342,64 @@ def bug_list(bugs):
     return many(len(bugs), "bug") + ": " + ", ".join(f"{bug['what']} in {Path(bug['file'] or 'an unknown file').name}{':' + str(bug['line']) if bug['line'] else ''}" for bug in bugs[:4]) + (" ..." if len(bugs) > 4 else "")
 
 
+def too_slow(rows, more=""):
+    """The inputs that took too long for the fuzzer."""
+    limit = (rows[0].get("input_time") or {}).get("allowed_seconds")   # An older image did not say it.
+    return f"{many(len(rows), more + 'input')} that {f'took longer than {spt_settings.seconds_text(limit)}' if limit else not_ended(rows)}"
+
+
+def still_slow(rows):
+    """The inputs that take too long in a replay, which knows how long each one took, or that it had not ended when its time was over."""
+    late, said = [row for row in rows if "took_seconds" in (row.get("input_time") or {})], []
+    if late:
+        limit, most = late[0]["input_time"]["allowed_seconds"], max(row["input_time"]["took_seconds"] for row in late)
+        said.append(f"{many(len(late), 'input')} that still take{'s' if len(late) == 1 else ''} longer than the {spt_settings.seconds_text(limit)} that the fuzzer allows: "
+                    f"{'up to ' if len(late) > 1 else ''}{spt_settings.seconds_text(most)}{places(late)}")
+    if rest := [row for row in rows if row not in late]:
+        said.append(f"{many(len(rest), 'input')} that {not_ended(rest)}{places(rest)}")
+    return said
+
+
+def not_ended(rows):
+    waited = (rows[0].get("input_time") or {}).get("waited_seconds")
+    return f"{'does' if len(rows) == 1 else 'do'}n't end {f'within {spt_settings.seconds_text(waited)}' if waited else 'in time'}"
+
+
+def places(rows):
+    found = list(dict.fromkeys(f"{Path(bug['file']).name}:{bug['line']}" for bug in map(named, rows) if bug["file"] and bug["line"]))
+    return f"{', in ' if found else ''}{', '.join(found[:3])}"
+
+
 def campaign_name(run):
     return records.Run(run.folder.parent, {}).name
 
 
 def of_fuzz(run):
-    bugs, known = found_by(run, "fuzzing"), []
-    if bugs and run.goes_inside:   # A campaign can find a bug again, such as after a stop. The text names only those that are new.
+    (bugs, slow), known, late = found_by(run, "fuzzing"), [], set()
+    if (bugs or slow) and run.goes_inside:   # A campaign can find a bug again, such as after a stop. The text names only those that are new.
         for part in jobs.parts(jobs.campaign(run)):
             if not part.problem and part.data["started"] < run.data["started"]:
                 with contextlib.suppress(KeyError, TypeError, AttributeError):   # One that was killed has no list, or half of one.
-                    known += found_by(part, "fuzzing")
-    new = [bug for bug in bugs if bug not in known]
-    return {"bugs": bugs}, bug_list(new) if new else f"nothing new since {campaign_name(run)}" if run.goes_inside else "no bug found"
+                    earlier = found_by(part, "fuzzing")
+                    known, late = known + earlier[0], late | {row["raw_source"] for row in earlier[1]}
+    new, more = [bug for bug in bugs if bug not in known], [row for row in slow if row.get("raw_source") not in late]
+    said = ", and ".join([*([bug_list(new)] if new else []), *([too_slow(more, "more " if run.goes_inside else "")] if more else [])])
+    report = jobs.loaded(run.output / "job-report.json")
+    if not said and not report.get("error") and report.get("data", {}).get("campaign", {}).get("fuzzed", True):   # Otherwise the error or a gap says why it did not.
+        said = f"nothing new since {campaign_name(run)}" if run.goes_inside else "no bug found"
+    return {"bugs": bugs, "hangs": len(slow)}, said
 
 
 def of_replay(run):
-    bugs, cases = found_by(run, "replay-runner"), run.data["inputs"][0]["files"]
-    return {"bugs": bugs, "inputs": cases}, bug_list(bugs) if bugs else f"none of {many(cases, 'input')} crashes it any more"
+    (bugs, slow), cases = found_by(run, "replay-runner"), run.data["inputs"][0]["files"]
+    said = ", and ".join([*([bug_list(bugs)] if bugs else []), *still_slow(slow)])
+    if not said:
+        about = jobs.loaded(run.output / "results/replay-runner/normalized/replay-result.json")
+        ran = [row["input"] for row in about.get("results", ())]   # Not all, if somebody stopped it.
+        late, limit = sum(re.match(r"\d+-hang-", name) is not None for name in ran), about.get("slow_after_seconds") or about.get("timeout_seconds")
+        said = f"none of {many(len(ran) if about else cases, 'input')} crashes it any more" + (
+            f", and the {'one' if late == 1 else late} that took too long end{'s' if late == 1 else ''} within {spt_settings.seconds_text(limit)}" if late and limit else "")
+    return {"bugs": bugs, "hangs": len(slow), "inputs": cases}, said
 
 
 def of_web(run):
@@ -400,13 +482,37 @@ def line(about):
     role = "warn" if about["problem"] and about["state"] == "finished" else ROLES[about["state"]]
     started = ((about["record"] or {}).get("started") or "")[:16].replace("T", " ")
     said = (((about["record"] or {}).get("ended") or {}).get("message"), (about["result"] or {}).get("text"))
-    text = about["problem"] or ". ".join(part for part in said if part)
-    return f"  {ui.paint(ui.sign("point" if role == "accent" else role), role)} {about['name']:<12} {about['state']:<9} {started:<17} {ui.cut(text, 300)}"
+    text = " ".join((about["problem"] or ". ".join(part for part in said if part)).split())   # A reason can have a line of its own for a command.
+    sign, start = ui.sign("point" if role == "accent" else role), f"{about['name']:<12} {about['state']:<9} {started:<17} "
+    return fold(f"  {ui.paint(sign, role)} {start}", 3 + ui.cells(sign + start), ui.cut(text, 300))
+
+
+def fold(start, at, text):
+    """`text` after `start`, which takes `at` columns, in lines that fit the window. With a longer path in it, it stays whole, so that somebody can copy that. Not in the menu:
+    the second screen of a terminal cuts what is longer."""
+    if not ui.styled() or not text:
+        return start + text
+    room = ui.size().columns - 1
+    if room - at < 24:
+        start, at = f"{start.rstrip()}\n    ", 4
+    if not isinstance(sys.stdout, ui.Page) and max(map(ui.cells, text.split())) > room - at:
+        return start + text
+    return start + f"\n{' ' * at}".join(textwrap.wrap(text, max(room - at, 1), break_on_hyphens=False))
 
 
 def page(about, gaps=()):
     """One run for a person, with what its result lacks."""
     print(f"\n{line(about)}\n")
+    details(about)
+    told(gaps)
+
+
+def told(gaps):
+    for gap in gaps:
+        ui.note("warn", visible(gap["message"]))
+
+
+def details(about):
     data = about["record"]
     if not data:
         return
@@ -419,9 +525,7 @@ def page(about, gaps=()):
             *(("Made", f"{row['path']}  {row['sha256'][:12]}") for row in data["made"][:10]), ("SPT", data["spt"]["version"]), ("Results", data["results"]), ("Record", f"{about['folder']}/{records.FILE}")]
     for name, value in rows:
         if value:
-            print(f"    {name:<17} {value}")
-    for gap in gaps:
-        ui.note("warn", gap["message"])
+            print(fold(f"    {name:<18} ", 23, str(value)))
 
 
 # The commands
@@ -453,18 +557,18 @@ def job(kind, argv, project=None, again=None):
                                     same_images=not getattr(args, "new_image", False))
         except (Problem, OSError) as problem:
             if (made := getattr(problem, "job", None)) and made.run:
-                problem.data, problem.gaps = described(made.run), made.gaps
+                problem.data, problem.gaps = described(made.run), lacking(made.run)
             raise
-        about = described(done.run) if done.run else None
+        about, gaps = (described(done.run), lacking(done.run)) if done.run else (None, done.gaps)
         if args.json:
             if code == 130 and not about:
-                print(json.dumps(answer.failed(RUN, "STOPPED", "It was stopped before it began", gaps=done.gaps)))
+                print(json.dumps(answer.failed(RUN, "STOPPED", "It was stopped before it began", gaps=gaps)))
             elif about and about["state"] in ("failed", "stopped"):
-                print(json.dumps(answer.failed(RUN, about["state"].upper(), (about["record"]["ended"] or {}).get("message") or "", data=about, gaps=done.gaps)))
+                print(json.dumps(answer.failed(RUN, about["state"].upper(), (about["record"]["ended"] or {}).get("message") or "", data=about, gaps=gaps)))
             else:
-                print(json.dumps(answer.found(RUN, about, gaps=done.gaps)))
+                print(json.dumps(answer.found(RUN, about, gaps=gaps)))
         elif about:
-            page(about, done.gaps)
+            page(about, gaps)
         elif code == 130:
             print("Stopped before it began", file=sys.stderr)
         return code
@@ -511,9 +615,9 @@ def looked(name, about, argv, schema, work, words=None):
 
 def show_list(args):
     project = project_of(args)
-    found = records.every(project, progress(args))
+    found = records.every(project, progress("runs", args.json))
     alive = records.living() if any(not run.problem and not run.data["ended"] for run in found) else set()
-    rows = [described(run, alive) for run in found]
+    rows = records.together(lambda run: described(run, alive), found, progress("results", args.json))
     if args.json:
         print(json.dumps(answer.found(RUNS, {"project": str(project), "runs": rows}, anything=bool(rows))))
     elif rows:
@@ -523,19 +627,25 @@ def show_list(args):
     return 0
 
 
-def progress(args):
+def progress(what, quiet=False):
     """Say how far a slow drive is, but only for a person, and only if it takes long."""
-    began = records.time.monotonic()
+    began = last = records.time.monotonic()
 
-    def tell(done):
-        if not args.json and done % 50 == 0 and records.time.monotonic() - began > 1 and sys.stderr.isatty():
-            print(f"\r  {done} runs read", end="", file=sys.stderr, flush=True)
+    def tell(done, of):
+        nonlocal last
+        now = records.time.monotonic()
+        if last > began and done == of:
+            print(f"\r{'':60}\r", end="", file=sys.stderr, flush=True)
+        elif now - began > 1 and now - last > 0.2 and not quiet and sys.stderr.isatty():
+            last = now
+            print(f"\r  {done:,} of {of:,} {what} read", end="", file=sys.stderr, flush=True)
     return tell
 
 
 def show_one(args):
-    about = described(records.find(args.words, project_of(args)))
-    print(json.dumps(answer.found(RUN, about))) if args.json else page(about)
+    run = records.find(args.words, project_of(args))
+    about, gaps = described(run), lacking(run)
+    print(json.dumps(answer.found(RUN, about, gaps=gaps))) if args.json else page(about, gaps)
     return 0
 
 
@@ -555,13 +665,13 @@ def stop(args):
             raise Problem("WHICH_RUN", f"More than one runs: {', '.join(names)}. Name one, such as: spt run stop {names[-1]}", choices=names)
         run = now[names.index(name.partition(",")[0])]
     was = jobs.stop(run, say)
-    about = described(records.read(run.folder))
+    about, gaps = described(records.read(run.folder)), lacking(run)
     if args.json:
-        print(json.dumps(answer.found(RUN, about)))
+        print(json.dumps(answer.found(RUN, about, gaps=gaps)))
     else:
         if not was:
             say(f"{run.name.capitalize()} did not run any more")
-        page(about)
+        page(about, gaps)
     return 0
 
 
@@ -580,7 +690,7 @@ def ticket(args):
         raise Problem("NO_BUGS", f"{run.name.capitalize() if run else f'No campaign of {project}'} found a bug with an input that shows it, so there is nothing to write.")
     gaps = []
     if len(found) > 1 and not args.json:
-        names = [bug["what"] + f" in {bug['file'] or 'an unknown file'}:{bug['line'] or '?'}" for bug in map(named, (one[0] for one in found))]
+        names = ["Inputs that take too long" if kind == "hang" else f"{bug['what']} in {bug['file'] or 'an unknown file'}:{bug['line'] or '?'}" for bug, kind in ((named(one[0]), one[2]) for one in found)]
         names = [f"{name} ({number})" if names.count(name) > 1 else name for number, name in enumerate(names, 1)]
         if can_answer():
             chosen = pick("Which bug?", ["All of them", *names])
@@ -622,8 +732,10 @@ def compare(args):
     half = len(words) // 2
     one, other = (records.find(part, project) for part in (words[:half], words[half:]))
     found, doubt = records.differences(one, other), records.doubt(one, other)
+    unseen = None if doubt else records.unseen(one, other)
     if args.json:
-        print(json.dumps(answer.found(COMPARISON, {"first": described(one), "second": described(other), "differences": found}, gaps=[answer.gap("SOURCE_UNKNOWN", doubt)] if doubt else [])))
+        gaps = [answer.gap(code, text) for code, text in (("SOURCE_UNKNOWN", doubt), ("IGNORED_UNKNOWN", unseen)) if text]
+        print(json.dumps(answer.found(COMPARISON, {"first": described(one), "second": described(other), "differences": found}, gaps=gaps)))
         return 0
     print(f"\n{line(described(one))}\n{line(described(other))}\n")
     for row in found:
@@ -632,6 +744,8 @@ def compare(args):
             print(textwrap.indent(f"{name:<12} {plain(row[side])}", "      "))
     if doubt:
         ui.note("warn", f"Nobody can say whether the source was the same. {doubt}")
+    elif not found and unseen:
+        ui.note("warn", f"Both were done with the same files of Git, image, options and inputs. {unseen}")
     elif not found:
         print("    Both were done with the same source, image, options and inputs.")
     return 0

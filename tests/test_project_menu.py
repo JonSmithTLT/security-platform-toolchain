@@ -1,7 +1,10 @@
 """The jobs of a project in the menu, without Docker. tests/containers/qualify_runs.py presses its keys for real."""
 
+import contextlib
+import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -30,9 +33,20 @@ def project(tmp_path, monkeypatch):
 
 
 def made(project, kind, options=None, ended="finished", **facts):
-    one = records.begin(kind, project, options={"compiler": "gcc", **(options or {})}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": []}, **facts)
+    one = records.begin(kind, project, options={"compiler": "gcc", **(options or {})}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": [], "ignored": None, "ignored_total": 0, "ignored_rest": None}, **facts)
     one.end(ended, 0)
     return one
+
+
+def test_the_menu_says_how_far_a_slow_drive_is(project, monkeypatch):
+    for _ in range(2):
+        made(project, "build")
+    told = []
+    monkeypatch.setattr(run, "progress", lambda what: lambda done, of: told.append((what, done, of)))
+    assert project_menu.items(ALL) and told == [("runs", 1, 2), ("runs", 2, 2)]
+    Keys(monkeypatch, [])
+    project_menu.past(project)
+    assert told[2:] == told[:2]
 
 
 def titles(shown):
@@ -156,10 +170,12 @@ def test_after_a_run_it_offers_what_fits(project, monkeypatch):
         keys = Keys(monkeypatch, "b")
         project_menu.after(project, one)
         assert "".join(offered(keys)) == expected
-    monkeypatch.setitem(run.RESULTS, "fuzz", lambda _: ({"bugs": []}, "no bug found"))
-    keys = Keys(monkeypatch, "b")
-    project_menu.after(project, records.find(["fuzz"], project))
-    assert "".join(offered(keys)) == "gaob"
+    # An endless loop can be replayed and gets a ticket like a crash.
+    for hangs, expected in ((2, "rtgaob"), (0, "gaob")):
+        monkeypatch.setitem(run.RESULTS, "fuzz", lambda _, hangs=hangs: ({"bugs": [], "hangs": hangs}, "no bug found"))
+        keys = Keys(monkeypatch, "b")
+        project_menu.after(project, records.find(["fuzz"], project))
+        assert "".join(offered(keys)) == expected
 
 
 def test_the_programs_say_what_an_export_would_do(project, tmp_path, monkeypatch):
@@ -241,7 +257,7 @@ def test_a_live_page_has_a_line_of_its_own(project, monkeypatch):
     line = next(row for row in project_menu.items(ALL) if row[0] == project_menu.LIVE)
     line[2]()
     assert started == [(project, "web", ["web", "--live"])]
-    one = records.begin("web", project, options={"live": True}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": []})
+    one = records.begin("web", project, options={"live": True}, images=[], source={"commit": None, "files": None, "unknown": "x", "edits": [], "edits_total": 0, "left_out": [], "ignored": None, "ignored_total": 0, "ignored_rest": None})
     keys, ends = Keys(monkeypatch, "eb"), []
     monkeypatch.setattr(project_menu, "alone", lambda words: ends.append(words[4:]) or one.end("finished", 0))
     next(row for row in project_menu.items(ALL) if row[0] == project_menu.LIVE)[2]()
@@ -356,6 +372,57 @@ def test_an_export_keeps_its_program_and_back_leads_to_the_list(project, monkeyp
     assert started == [["export", str(project / "reader")]]
 
 
+@pytest.mark.parametrize("columns", [200, 80, 50])
+def test_a_narrow_window_cuts_nothing_of_a_run(project, monkeypatch, columns):
+    """The second of two bugs was not in the menu: the second screen of a terminal does not wrap a long line."""
+    program, bugs = f"build-spt/{'x' * 90}/weather", "2 bugs: out-of-bounds in report.c:40, out-of-bounds in report.c:15"
+    about = {**run.described(made(project, "fuzz", {"program": program})), "result": {"text": bugs}}
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(run.ui, "size", lambda *_: os.terminal_size((columns, 40)))
+
+    def shown(screen):
+        with contextlib.redirect_stdout(screen):
+            run.page(about)
+        return re.sub(r"\x1b\[[\d;]*m", "", screen.getvalue())
+    menu_shows = shown(run.ui.Page())
+    assert max(map(len, menu_shows.splitlines())) < columns
+    assert all("".join(text.split()) in "".join(menu_shows.split()) for text in (bugs, program, about["record"]["results"]))
+    first = type("Terminal", (io.StringIO,), {"isatty": lambda self: True})()
+    assert program in shown(first) and about["record"]["results"] in first.getvalue()   # To copy.
+    assert any(line.endswith(bugs) for line in shown(io.StringIO()).splitlines())   # A program reads whole lines.
+
+
+def test_a_window_of_80_columns_shows_all_words_of_the_menu(project, monkeypatch):
+    """A new terminal has 80 columns. Half of the notes were cut there, and the results with them."""
+    ui, choose = project_menu.ui, project_menu.ui.choose
+    (project / "index.html").write_text("")
+    made(project, "fuzz", {"program": "build-spt/fuzz/weather"})
+    campaign = made(project, "fuzz", {"program": "build-spt/fuzz/weather"})
+    made(project, "build")
+    monkeypatch.setattr(run, "described", lambda one, described=run.described: {**described(one), "result": {"text": "2 programs made, 6 tests passed", "counts": {"bugs": [1]}}})
+    monkeypatch.setattr(menu.first_run, "docker_problem", lambda: None)
+    monkeypatch.setattr(menu.first_run, "image_id", lambda name: "sha256:1")
+    lists = []
+    for allowed in (None, {"folder": "x"}):
+        monkeypatch.setattr(menu.run_guard, "allowed", lambda allowed=allowed: allowed)
+        lists.append([item if isinstance(item, str) else ("1", *item[:2]) for item in menu.home_items()])
+    keys = Keys(monkeypatch, "")
+    for kind in project_menu.JOBS:
+        project_menu.page(project, kind)
+    project_menu.after(project, campaign)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(ui, "size", lambda *_: os.terminal_size((80, 40)))
+    monkeypatch.setattr(ui, "keys", contextlib.nullcontext)
+    monkeypatch.setattr(ui, "other_screen", contextlib.nullcontext)
+    monkeypatch.setattr(ui, "key", lambda: "q")
+    monkeypatch.setattr(ui.select, "select", lambda *_: [True])
+    monkeypatch.setattr(sys, "stdin", type("Keyboard", (), {"isatty": lambda self: True})())
+    for rows in [*lists, *keys.pages]:
+        with contextlib.redirect_stdout(ui.Page()) as screen:
+            choose(rows)
+        assert all(word in screen.getvalue() for row in rows if not isinstance(row, str) for word in row[1:]), screen.getvalue()
+
+
 @pytest.mark.parametrize("number_is_used_again", [False, True])
 def test_only_the_run_that_was_started_is_shown(project, monkeypatch, number_is_used_again):
     old, shown = made(project, "build"), []
@@ -369,6 +436,17 @@ def test_only_the_run_that_was_started_is_shown(project, monkeypatch, number_is_
     monkeypatch.setattr(project_menu, "alone", alone)
     project_menu.start(project, "build", ["build"])
     assert shown == ([] if number_is_used_again else ["build 2"])
+
+
+def test_the_menu_goes_on_where_a_job_put_spts_folder(project, monkeypatch):
+    """A job can ask for another place. The menu looked for its servers and settings in the old one, and had no line that led out."""
+    folder = [project.parent / "old"]
+    monkeypatch.setattr(project_menu.first_run, "FOLDER", folder[0])
+    monkeypatch.setattr(project_menu.first_run.spt_folder, "current", lambda: folder[0])
+    monkeypatch.setattr(project_menu, "ask", lambda _: "")
+    monkeypatch.setattr(project_menu, "alone", lambda _: folder.__setitem__(0, project.parent / "new") or (2, 0))
+    project_menu.start(project, "build", ["build"])
+    assert project_menu.first_run.FOLDER == project.parent / "new"
 
 
 def test_the_end_of_the_menu_ends_a_question(monkeypatch):

@@ -99,6 +99,7 @@ on:
       - tests/test_reader_verbose_export.py
       - scripts/browser_tests.py
       - scripts/project_image.py
+      - scripts/live_api.py
       - scripts/run.py
       - scripts/allow_agents.py
       - scripts/run_guard.py

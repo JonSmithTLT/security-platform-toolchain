@@ -9,6 +9,8 @@
     "schema_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
     "status": { "type": "string", "enum": ["not_reproduced", "fixed", "still_repro", "flaky", "environment_error", "mixed"], "description": "not_reproduced: no input crashed this time, which is no proof that a bug is fixed. Older jobs called it fixed." },
     "cancelled": { "type": "boolean", "description": "The job was stopped before it ran every input." },
+    "timeout_seconds": { "type": "integer", "description": "After this time the program was ended." },
+    "slow_after_seconds": { "type": ["number", "null"], "description": "An input that took longer than this counts in timeout_count too, unless it was saved for a crash. null without --slow-after." },
     "max_allocation_mb": { "type": ["integer", "null"], "description": "The most memory that the target could ask for at once. null without a limit, also if the target has no AddressSanitizer." },
     "max_output_mb": {
       "type": ["integer", "null"],
@@ -130,7 +132,8 @@
           "command": { "type": "string" },
           "exit_code": { "type": "integer" },
           "signal": { "type": "string" },
-          "timeout": { "type": "boolean" },
+          "timeout": { "type": "boolean", "description": "Whether the program was ended because its time was over." },
+          "took_seconds": { "type": ["number", "null"], "description": "Of an input that ended, but later than slow_after_seconds: after how long. It ran once more then, and was ended after slow_after_seconds. null for each other one." },
           "stdout": { "type": "string" },
           "stderr": { "type": "string" },
           "crash_key": { "type": ["object", "null"], "required": ["version", "value", "basis", "kind"], "description": "The crash key of this run, or null if it did not crash. See crash_key in crash-triage.schema.json." },

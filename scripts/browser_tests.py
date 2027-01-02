@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / part) for part in ("common", "commands", "scripts")]
 import answer  # noqa: E402
+import run_repairs  # noqa: E402
 import spt_version  # noqa: E402
 import terminal_ui as ui  # noqa: E402
 
@@ -476,7 +477,7 @@ def mount(folder):
 def written(folder, named, begin):
     """Where this run wrote, and not an earlier one. The project's own code says the name, and can name what is not in the project."""
     place = Path(os.path.normpath(folder / named))
-    return str(place) if place.exists() and place.resolve().is_relative_to(folder.resolve()) and place.stat().st_mtime >= begin else None
+    return str(place) if place.resolve().is_relative_to(folder.resolve()) and place.exists() and place.stat().st_mtime >= begin else None
 
 
 # What can go wrong with a report that the tests of the project changed.
@@ -716,6 +717,8 @@ def main():
             raise Problem("NO_FOLDER", f"{folder} is no folder.")
         if not any((folder / name).is_file() for name in ("package.json", "index.html", *CONFIGS)):
             raise Problem("NO_PROJECT", f"{folder} has no package.json, no index.html and no settings for Playwright. Name the folder of the web project.")
+        if run_repairs.refused([folder]):
+            raise Problem("PROJECT_CLOSED", run_repairs.why_closed(folder))
         data, code = tested(folder, args.address, more, lambda text: print(ui.paint(f"  {text}", "accent"), file=sys.stderr, flush=True), ask, gaps)
     except KeyboardInterrupt:
         print("\nStopped", file=sys.stderr)

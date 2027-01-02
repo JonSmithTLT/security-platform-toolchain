@@ -5,10 +5,13 @@ tests/containers/qualify_runs.py does this with every job in the real images."""
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import jsonschema
 import pytest
@@ -181,6 +184,187 @@ def test_a_file_that_may_hold_a_password_is_named_without_its_checksum(place):
     assert source["edits"] == [] and [row["path"] for row in source["left_out"]] == [".env"] and "1234" not in json.dumps(source)
 
 
+def write(folder, **files):
+    for name, text in files.items():
+        path = folder / name.replace("__", "/").replace("_dot_", ".")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+@pytest.fixture(params=["app", "app/part"])
+def ignoring(place, request):
+    """A project, or a part of a checkout, with files of each kind that Git ignores, and how SPT builds it: in a copy, where the build writes some of them."""
+    checkout(place / "app")
+    (place / "app/.gitignore").write_text("*\n!*.c\n!.gitignore\n")
+    git(place / "app", "add", ".")
+    git(place / "app", "commit", "-qm", "all")
+    project = place / request.param
+    write(project, config_dot_h="1", local_dot_mk="1", version_dot_h="1", notes_dot_log="1", data_dot_xml="1", _dot_env="PIN=1234", _dot_vscode__settings_dot_json="1", _dot_libs__libown_dot_a="1", third__party_dot_h="1", third__ready_dot_a="1",
+          third__ready_dot_so_dot_1_dot_2="1", main_dot_o="1", build__CMakeCache_dot_txt="", build__made_dot_h="1", venv__pyvenv_dot_cfg="", venv__site_dot_py="1", node_modules__x__binding_dot_h="1", **{"build-spt__gcc__x_dot_h": "1"}, program="1")
+    (project / "key.h").write_text("-----BEGIN PRIVATE KEY-----")
+    (project / "link.h").symlink_to("config.h")
+
+    def build(meanwhile=lambda: None):
+        run, copy, listed = begin(place, "fuzz", request.param), place / "copy", records.beside_git(project)
+        shutil.copytree(project, copy, symlinks=True, ignore=lambda folder, names: {"build", *(name for name in names if stat.S_ISFIFO(os.lstat(Path(folder, name)).st_mode))})   # As SPT does.
+        for path in filter(Path.exists, (copy / ".env", copy / "third/ready.a")):   # SPT gives an old date to what a compiler made, and a drive can keep only whole seconds.
+            os.utime(path, (1, 1))
+        read = records.read_beside_git(project, copy, listed)
+        meanwhile()
+        write(copy, version_dot_h="2", made_dot_h="1", new_dot_a="1", obj__x_dot_o="1")   # Written again, and three new ones.
+        (copy / "local.mk").unlink(missing_ok=True)
+        run.data["source"].update(records.noted_beside_git(project, copy, read))
+        shutil.rmtree(copy)
+        run.save()
+        return right(run)
+    return SimpleNamespace(project=project, build=build, name=lambda path: str((project / path).relative_to(place / "app")))
+
+
+def test_a_file_that_git_ignores_and_a_build_reads_is_known(ignoring):
+    source = ignoring.build().data["source"]
+    read = {row["path"]: row["sha256"] for row in source["ignored"]}
+    one = records.hashlib.sha256(b"1").hexdigest()
+    # Also those that the build changed or took away after it had read them.
+    plain = {ignoring.name(path): one for path in ("config.h", "third/party.h", "third/ready.a", "third/ready.so.1.2", ".libs/libown.a", "version.h", "local.mk")}
+    written = dict.fromkeys(map(ignoring.name, ("made.h", "new.a")))
+    assert read.items() >= {**plain, **written}.items() and (source["ignored_total"], source["ignored_rest"]) == (len(read), None)
+    assert {row["path"]: row["made_sha256"] for row in source["ignored"] if "made_sha256" in row} == {ignoring.name("made.h"): one}
+    others = {ignoring.name(path) for path in (".env", "key.h", "link.h")}
+    assert read.keys() - plain.keys() - written.keys() == others | ({"part/main.o"} if "part" in ignoring.name("x") else set())
+    # A checksum of a short password is the password.
+    assert not {records.hashlib.sha256(text).hexdigest() for text in (b"PIN=1234", b"-----BEGIN PRIVATE KEY-----")} & set(read.values())
+
+
+def test_it_says_which_file_that_git_ignores_has_changed(ignoring, place):
+    project, run = ignoring.project, ignoring.build()
+    other = begin(place, "fuzz", str(project.relative_to(place)))
+    # What another compiler makes in its own way, what no build reads, and a file as the build made it change nothing.
+    write(project, made_dot_h="1", notes_dot_log="2", data_dot_xml="2", new_dot_a="2", newer_dot_o="1", obj__x_dot_o="2", obj__y_dot_lo="1", _dot_vscode__settings_dot_json="2", build__made_dot_h="2", venv__site_dot_py="2",
+          node_modules__x__binding_dot_h="2", **{"build-spt__gcc__x_dot_h": "2", "compile_commands.json": "[]"})
+    os.utime(project / "config.h")   # Written again with the same text.
+    assert records.changed_since(run) == [] == records.changed_since(other)
+    for path, act in (("config.h", lambda path: path.write_text("2")), ("third/party.h", Path.unlink), ("third/ready.a", Path.unlink), (".env", lambda path: path.write_text("PIN=9876")), ("link.h", lambda path: (path.unlink(), path.symlink_to("other.h"))),
+                      ("third/new.h", lambda path: path.write_text("1")), ("local.cmake", lambda path: path.write_text("1")), (".config", lambda path: path.write_text("1")),
+                      ("version.h", lambda path: path.write_text("3")), ("local.mk", Path.unlink), ("third/newer.so", lambda path: path.write_text("1"))):
+        run = ignoring.build()
+        act(project / path)
+        assert records.changed_since(run) == [ignoring.name(path)], path
+        assert records.changed_since(run, build=False) == [] == records.changed_since(other), path
+    (project / "config.h").write_text("3")
+    (place / "app/main.c").write_text("int main(void) { return 2; }\n")
+    assert records.changed_since(run) == sorted([ignoring.name("third/newer.so"), ignoring.name("config.h"), "main.c"])
+
+
+def test_an_edit_of_a_file_that_the_build_made_itself_counts(ignoring, place):
+    """The config.h of a fresh checkout came from ./configure in the copy. The person ran that too and edited theirs, and the campaign went on with the old program."""
+    project, run = ignoring.project, ignoring.build()
+    write(project, made_dot_h="1")
+    assert records.changed_since(run) == []
+    for text in "23":
+        write(project, made_dot_h=text)
+        assert records.changed_since(run) == [ignoring.name("made.h")]
+        # The next build finds it, and then it is as every other one.
+        run = ignoring.build()
+        assert records.changed_since(run) == []
+    (project / "made.h").unlink()
+    assert records.changed_since(run) == [ignoring.name("made.h")]
+    assert records.changed_since(ignoring.build()) == []
+
+
+def test_what_no_later_build_would_find_is_no_edit_of_what_one_made(ignoring, place):
+    """Else each job would begin a new campaign. The copy has no folder of CMake, so there the build makes a file that is another one than in the project."""
+    run = ignoring.build(lambda: write(place / "copy", build__made_dot_h="7"))
+    assert ignoring.name("build/made.h") in {row["path"] for row in run.data["source"]["ignored"] if "made_sha256" in row} and records.changed_since(run) == []
+    (ignoring.project / "made.h").write_text("2")
+    (ignoring.project / "made.h").chmod(0)
+    assert os.access(ignoring.project / "made.h", os.R_OK) or records.changed_since(run) == [], "nobody can build with it"
+
+
+def test_two_builds_for_the_fuzzer_differ_by_what_git_ignores_too(ignoring, place):
+    first = ignoring.build()
+    (ignoring.project / "config.h").write_text("2")
+    second, plain = ignoring.build(), begin(place, "fuzz", str(ignoring.project.relative_to(place)))
+    row, = records.differences(first, second)
+    assert row["what"] == "edits" and row["first"].keys() == row["second"].keys() == {ignoring.name("config.h")}
+    assert records.differences(first, plain) == [], "of the other run nobody knows it"
+
+
+def test_what_has_another_place_or_kind_in_the_copy_is_no_edit(ignoring):
+    """Each job began a new campaign, and named a file that nobody had changed: a link for clangd into the folder of CMake, which no copy has."""
+    project = ignoring.project
+    (project / "build/compile_flags.json").write_text("[]")
+    (project / "flags.json").symlink_to("build/compile_flags.json")
+    (project / "out.h").symlink_to("../elsewhere/out.h")
+    os.mkfifo(project / "ctl.conf")
+    (project / "late.json").symlink_to("build/late.json")
+    run = ignoring.build()
+    assert records.changed_since(run) == []
+    (project / "build/late.json").write_text("[]")
+    (project / "build/compile_flags.json").write_text("[1]")
+    assert records.changed_since(run) == []
+    (project / "flags.json").unlink()
+    (project / "flags.json").symlink_to("build/other.json")
+    assert records.changed_since(run) == [ignoring.name("flags.json")]
+
+
+def test_a_library_beside_its_source_is_part_of_the_build(ignoring):
+    """A build that makes plugin.a only if it is missing takes the one that is there. SPT said so, and after the person had taken it away it built nothing."""
+    project = ignoring.project
+    write(project, plugin_dot_a="1", plugin_dot_c="int plugin;", lone_dot_o="1")
+    run = ignoring.build()
+    assert records.changed_since(run) == []
+    (project / "plugin.a").unlink()
+    assert records.changed_since(run) == [ignoring.name("plugin.a")]
+    assert records.stays_behind("main.o", ["main.o", "main.cc"]) and not any(records.stays_behind(name, [name, "main.c"]) for name in ("main.a", "main.so", "other.o", "main.d"))
+
+
+def test_of_many_files_that_git_ignores_the_rest_counts_as_one(ignoring, monkeypatch):
+    monkeypatch.setattr(records, "MAX_EDITS", 3)
+    project, run = ignoring.project, ignoring.build()
+    source = run.data["source"]
+    assert source["ignored_total"] > 3 == len(source["ignored"]) and source["ignored_rest"] and not [row for row in source["ignored"] if "third" in row["path"] or not row["sha256"]], "those deep down or made by the build came first"
+    write(project, obj__y_dot_o="1")
+    assert records.changed_since(run) == []
+    (project / "config.h").write_text("2")
+    assert records.changed_since(run) == [ignoring.name("config.h")]
+    (project / "config.h").write_text("1")
+    for path in ("third/party.h", "brand/new.h"):
+        run = ignoring.build()
+        write(project, **{path.replace("/", "__").replace(".", "_dot_"): "2"})
+        assert records.changed_since(run) == ["more files than a record names"]
+        row, = records.differences(run, ignoring.build())
+        assert row["what"] == "edits" and row["first"] != row["second"]
+    assert records.changed_since(ignoring.build()) == [] == records.differences(ignoring.build(), ignoring.build())
+
+
+def test_a_large_library_is_not_read_and_an_edit_while_it_builds_counts(ignoring, monkeypatch):
+    """Some projects have libraries of gigabytes beside Git, and each start of a campaign would read them all."""
+    library, secret = ignoring.project / "third/ready.a", ignoring.project / ".env"
+    library.write_text("12345678")
+    monkeypatch.setattr(records.source_version, "MAX_FILE", 5)
+    checksum = records.checksum
+    monkeypatch.setattr(records, "checksum", lambda path: pytest.fail("read") if path.name == library.name else checksum(path))
+    run = ignoring.build()
+    assert records.changed_since(run) == []
+    library.write_text("87654321")
+    assert records.changed_since(run) == [ignoring.name("third/ready.a")]
+    for path, text in ((library, "11111111"), (secret, "PIN=1111"), (ignoring.project / "config.h", "3")):
+        run = ignoring.build(lambda path=path, text=text: (time.sleep(0.01), path.write_text(text)))
+        assert records.changed_since(run) == [ignoring.name(str(path.relative_to(ignoring.project)))], "the program is older than this edit"
+        assert records.changed_since(ignoring.build()) == []
+
+
+def test_what_nobody_could_read_counts_once_somebody_can(ignoring, place):
+    """Root of a container is not stopped by this, but the person who builds is."""
+    run = ignoring.build()
+    run.data["gaps"] = [{"code": "NOT_COPIED", "message": "x", "at": ["closed.xml", "gone.xml"]}, {"code": "LOG_CUT", "message": "x", "at": ["config.h"]}]
+    (ignoring.project / "closed.xml").write_text("x")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(records, "unreadable", lambda path: True)
+        assert records.changed_since(run) == []
+    assert records.changed_since(run) == [ignoring.name("closed.xml")]
+
+
 # ---------------------------------------------------------------- secrets
 
 P = "planted-9f3"
@@ -277,6 +461,8 @@ def test_the_checksum_of_a_folder_follows_names_and_bytes(tmp_path):
         (tmp_path / name / "sub/y").write_bytes(b"2")
     one, two = (records.contents(tmp_path / name) for name in ("one", "two"))
     assert (one["sha256"], one["files"], one["bytes"]) == (two["sha256"], 2, 2)
+    (tmp_path / "two/way").symlink_to("x" * 300)   # Nobody can follow this link, as if it led into a closed folder.
+    assert records.contents(tmp_path / "two") == two
     (tmp_path / "two/sub/y").rename(tmp_path / "two/sub/z")
     renamed = records.contents(tmp_path / "two")["sha256"]
     (tmp_path / "one/x").write_bytes(b"3")
@@ -418,6 +604,30 @@ def test_a_folder_that_cannot_be_read_is_not_left_out_in_silence(place, monkeypa
     assert records.every(place / "other") == []
 
 
+def test_a_run_that_somebody_removes_meanwhile_hides_no_other(place, monkeypatch):
+    runs, read = [begin(place) for _ in range(4)], records.read
+
+    def removed(folder):
+        if folder == runs[1].folder:
+            shutil.rmtree(folder)
+        return read(folder)
+    monkeypatch.setattr(records, "read", removed)
+    assert [run.name for run in records.every()] == ["build 1", "build 3", "build 4"]
+
+
+def test_a_slow_drive_is_asked_for_many_runs_at_once(place, monkeypatch):
+    """One after the other, a thousand of them took a minute on a network drive, and the menu showed nothing all the time."""
+    runs, read, said = [begin(place) for _ in range(16)], records.read, []
+    others = threading.Barrier(8)
+
+    def waits_for_the_others(folder):
+        others.wait(20)
+        return read(folder)
+    monkeypatch.setattr(records, "read", waits_for_the_others)
+    found = records.every(place / "app", lambda done, of: said.append((done, of)))
+    assert [run.name for run in found] == [run.name for run in runs] and said == [(number, 16) for number in range(1, 17)]
+
+
 def test_a_run_that_ends_while_the_list_is_made_was_not_killed(place):
     run = begin(place)
     listed, = records.every()
@@ -457,6 +667,33 @@ def test_an_edit_in_a_submodule_and_in_a_large_file_counts(place, monkeypatch):
     assert records.changed_since(later) == []
     (place / "app/.env").write_text("PIN=4321\n")
     assert records.changed_since(later) == [".env"]
+
+
+@pytest.mark.parametrize("mark", ["--skip-worktree", "--assume-unchanged"])
+def test_an_edit_that_git_was_told_to_overlook_counts_also_in_a_submodule(place, mark):
+    checkout(place / "lib")
+    checkout(place / "app")
+    git(place / "app", "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(place / "lib"), "lib")
+    git(place / "app", "commit", "-qm", "with lib")
+    git(place / "app", "update-index", mark, "main.c", "lib")
+    git(place / "app/lib", "update-index", mark, "main.c", "gone.c")
+    run = right(begin(place))
+    assert records.changed_since(run) == [] and run.data["source"]["edits"] == []
+    (place / "app/main.c").write_text("int main(void) { return 50; }\n")
+    (place / "app/lib/main.c").write_text("int main(void) { return 60; }\n")
+    (place / "app/lib/gone.c").unlink()
+    edited = right(begin(place))
+    assert records.changed_since(run) == sorted(row["path"] for row in edited.data["source"]["edits"]) == ["lib/gone.c", "lib/main.c", "main.c"]
+    git(place / "app/lib", "commit", "-q", "--allow-empty", "-m", "second")
+    assert records.changed_since(edited) == ["lib"]
+
+
+def test_a_submodule_in_a_closed_folder_ends_no_run(place):
+    checkout(place / "app")
+    (place / "app/.gitmodules").write_text("[submodule \"lib\"]\n\tpath = lib\n")
+    (place / "app/lib").symlink_to("x" * 300)   # Nobody can look into it, also not root.
+    source = right(begin(place)).data["source"]
+    assert source["unknown"] is None and [row["path"] for row in source["edits"]] == [".gitmodules", "lib"]
 
 
 def test_a_checkout_inside_that_git_cannot_read_hides_no_other_edit(place):

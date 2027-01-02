@@ -237,6 +237,7 @@ def create(target: Path, output: Path, extra: list[Path], variants: dict[str, Pa
                 copy.parent.mkdir(exist_ok=True)
                 shutil.copyfile(source, copy)
                 copy.chmod(0o755)
+                let_package_win(copy)
                 entry: dict[str, Any] = {"path": relative, "size_bytes": copy.stat().st_size, "sha256": sha256(copy)}
                 if relative.startswith("lib"):
                     entry["covered"] = b"__afl_area_ptr" in copy.read_bytes()
@@ -309,15 +310,39 @@ def add_library(libraries: dict[str, Path], name: str, path: Path) -> None:
         raise PackageError("LIBRARY_CONFLICT", f"Two different files are called {name}: {known} and {path}")
 
 
+def let_package_win(path: Path) -> None:
+    """Turn the old form of a run path (DT_RPATH), which wins over LD_LIBRARY_PATH, into the newer one (DT_RUNPATH), which doesn't.
+
+    CMake writes a run path into a program for each of its own shared libraries, and for those outside of the system's folders. The linker
+    that comes with GCC 8 takes the old form. Only the number of its kind changes, so nothing moves in the file. What is no whole program or
+    library stays as it is, because the loader can't use it either."""
+    if not path.stat().st_size:
+        return
+    with contextlib.suppress(struct.error), path.open("r+b") as stream, mmap.mmap(stream.fileno(), 0) as data:
+        if data[:6] != b"\x7fELF\x02\x01":
+            return
+        table, = struct.unpack_from("<Q", data, 32)
+        size, count = struct.unpack_from("<HH", data, 54)
+        for header in range(table, table + size * count, size or 1):
+            kind, _flags, start, _address, _physical, length = struct.unpack_from("<IIQQQQ", data, header)
+            if kind != 2:  # PT_DYNAMIC
+                continue
+            for place in range(start, start + length, 16):
+                name, = struct.unpack_from("<Q", data, place)
+                if name == 0:
+                    break
+                if name == 15:
+                    struct.pack_into("<Q", data, place, 29)
+
+
 def check_libraries(target: Path, library_dir: Path) -> None:
-    """Every library must come from the package, except glibc. A library path inside the program can win over it."""
+    """Every library must come from the package, except glibc."""
     for name, path in loaded_libraries(target, str(library_dir)).items():
         if not path:
             raise PackageError("LIBRARY_MISSING", f"The target needs {name}, which is not in the package")
         if not is_glibc(name) and Path(path).parent.resolve() != library_dir.resolve():
             raise PackageError("LIBRARY_OUTSIDE",
-                               f"The target loads {name} from {path}, not from the package. A run path (RPATH) in the "
-                               "program does that: link with -Wl,--enable-new-dtags or without a run path")
+                               f"The target loads {name} from {path}, not from the package")
 
 
 def verify(folder: Path) -> Package:

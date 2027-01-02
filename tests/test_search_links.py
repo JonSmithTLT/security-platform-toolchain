@@ -259,7 +259,8 @@ def test_a_version_that_reads_html_in_another_way_reads_those_files_again(world,
     page = {"docs/states.html": every_tool.STATES}
     (world.documents / "states.html").write_text(every_tool.STATES, encoding="utf-8")
     commit(world.projects / "meter", page)
-    monkeypatch.setattr(search_text, "READING", 1)
+    for name in ("READING", "READING_HTML"):
+        monkeypatch.setattr(search_text, name, 1)
     world.look()
     monkeypatch.undo()
     world.look()
@@ -367,17 +368,43 @@ def test_one_odd_file_does_not_keep_out_the_others(world, monkeypatch):
             signal.setitimer(signal.ITIMER_PROF, 0.2)
             while True:
                 pass
-        return real(path, raw, **options)
+        for count, record in enumerate(real(path, raw, **options)):
+            if path == "own.md" and count:
+                raise IndexError("list index out of range")   # Somewhere in the middle.
+            yield record
 
     monkeypatch.setattr(search_index.search_text, "records", records)
+    (world.documents / "own.md").write_text("# Ostrich\n\ntext\n\n# Second\n\ntext\n")
     (world.documents / "slow.md").write_text("# Slow\n")
     (world.documents / "many.md").write_text("# a\n" * 30_000)
     (world.documents / "z.md").write_text("# Zebra\n")
     (world.documents / "nul.txt").write_bytes(b"a\0b")
     world.look()
     (row,) = [row for row in search_index.collections(world.index) if row["type"] == "documents"]
-    assert row["missing"]["not_understood"] == ["many.md: too many parts", "nul.txt: not readable as text", "slow.md: too slow to read"]
-    assert search_index.search(world.index, "zebra")["hits"] and world.links("station_report", kind="function")["document", "Alarms"]
+    assert row["missing"]["not_understood"] == ["many.md: too many parts", "nul.txt: not readable as text", "own.md: SPT failed to cut it into parts", "slow.md: too slow to read"]
+    assert search_index.search(world.index, "zebra")["hits"] and not search_index.search(world.index, "ostrich")["hits"] and world.links("station_report", kind="function")["document", "Alarms"]
+
+
+def test_a_class_that_stopped_the_import_is_read_after_the_update(world, monkeypatch):
+    """`cells[{a, b}]` in one class kept a whole project out of the search, and after three tries nothing tried it again."""
+    commit(world.projects / "meter", {"src/table.hpp": "struct table { int find(int a, int b) { int v = cells[{a, b}]; return v; } };\n"})
+    real, state = search_index._add_file, lambda: next(job["state"] for job in search_jobs.jobs(world.index) if job["type"] == "repository")
+
+    def before(*args, **options):
+        if args[3] == "src/table.hpp":
+            raise IndexError("list index out of range")
+        return real(*args, **options)
+    monkeypatch.setattr(search_index, "_add_file", before)
+    monkeypatch.setattr(search_text, "READING", 2)
+    monkeypatch.setattr(search_jobs, "RETRY_SECONDS", -2)
+    for _ in range(4):
+        world.look()
+    assert state() == "failed"
+    monkeypatch.undo()
+    world.look()
+    row = next(row for row in search_index.collections(world.index) if row["collection"] == "meter")
+    assert state() == "done" and not row["missing"].get("not_understood_count")
+    assert [hit["path"] for hit in search_index.search(world.index, "find table", kind="source_type")["hits"]] == ["src/table.hpp"]
 
 
 def test_a_projects_folder_that_is_empty_or_unreadable_removes_nothing(world, tmp_path, monkeypatch):
