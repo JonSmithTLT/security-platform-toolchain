@@ -1,0 +1,252 @@
+"""Run the text check with a stand-in for the reader of C, so the texts that it gets are known."""
+
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import jobs
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux" or not shutil.which("jq"), reason="runs the wrapper with Linux bash and jq")
+STAND_IN = Path(__file__).resolve().parent / "fixtures/repository-checks/stand_in_reader.py"
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"]
+
+
+class Check:
+    def __init__(self, installed, tmp_path):
+        self.installed, self.tmp_path = installed, tmp_path
+        self.project, self.out = tmp_path / "project", tmp_path / "out"
+        self.project.mkdir()
+        shutil.copy(STAND_IN, tmp_path / "runtime/text_c.py")
+
+    def write(self, **files):
+        """Each name is a path with __ for / and _ for a dot before the ending."""
+        for name, text in files.items():
+            self.file("/".join(name.split("__")).replace("_", "."), text)
+
+    def file(self, path, text):
+        place = Path(os.fsdecode(os.path.join(os.fsencode(self.project), os.fsencode(path))))
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.write_bytes(text if isinstance(text, bytes) else text.encode())
+
+    def git(self, *words, folder=None):
+        subprocess.run([*GIT, *words], cwd=folder or self.project, check=True, capture_output=True)
+
+    def raw(self, *words, **settings):
+        return self.installed("run-text", self.out, "text-test", *words, check=False, **{"TARGET_REPO": str(self.project), **settings})
+
+    def run(self, code=0, **settings):
+        """(the report of the job, the data of text.json, the lines of text.txt)"""
+        proc = self.raw(**settings)
+        assert proc.returncode == code, proc.stdout + proc.stderr
+        job = jobs.scanned(proc, self.out / "job-report.json")
+        if code == 20:
+            assert not list(self.out.glob("*text*")) and not list(self.out.glob(".*text*"))
+            return job, None, None
+        told = jobs.told(self.out / "text.json")
+        assert told["gaps"] == job["gaps"] and told["data"]["count"] == len(told["data"]["items"]) == job["text_count"]
+        assert job["file_count"] == told["data"]["files"]["read"]
+        return job, told["data"], (self.out / "text.txt").read_bytes().decode("utf-8").split("\n")
+
+    def read(self, **settings):
+        """The files with a text, when each file has the text of its own name."""
+        return [item["file"] for item in self.run(**settings)[1]["items"]]
+
+
+@pytest.fixture
+def check(installed, tmp_path):
+    return Check(installed, tmp_path)
+
+
+def test_both_files_lead_to_each_other_and_to_the_source(check):
+    written, lines = [], ['#include "box.h"', "/* no text */"]
+    picked = random.Random(3)
+    for number in range(200):
+        # Some have empty lines in them, or begin or end with one
+        text = picked.choice(["Parcel {}", "first {}\n\nthird", "\nafter a line {}", "{} and two at the end\n\n", "tab\t{} é 箱", "\r{} of windows", "{}\u2028{}"]).replace("{}", str(number))
+        lines += [""] * picked.randrange(3)
+        written.append((len(lines) + 1, text))
+        lines.append('say("' + text.replace("\n", "\\n").replace("\t", "\\t") + '");' if "\r" not in text else f'say("{text}");')
+    check.write(depot__a_c="\n".join(lines) + "\n", b_c='say("last");\nsay("  ");\n')
+    job, data, txt = check.run()
+    assert [(item["line"], item["text"]) for item in data["items"] if item["file"] == "depot/a.c"] == written
+    assert [item["file"] for item in data["items"]][-201:-200] + [data["items"][0]["file"]] == ["b.c", "b.c"]
+    after = 1
+    for item in data["items"]:
+        assert item["txt_line"] == after and "\n".join(txt[item["txt_line"] - 1:item["txt_end_line"]]) == item["text"]
+        assert txt[item["txt_end_line"]] == ""
+        after = item["txt_end_line"] + 2
+        assert (item["language"], item["kind"], item["used_in"], item["words"]) == ("c", "string", "say", [])
+    assert txt[after - 1:] == [""]
+    assert data["left_out"] == {"comment": 1, "import": 1, "syntax": 0, "empty": 1}
+    assert job["message"] == "201 texts in 2 files" and job["marked_count"] == 0 and job["tool"] == "text"
+
+
+def test_a_project_without_a_text_is_no_error(check):
+    check.write(notes_xyz="nothing")
+    _, data, txt = check.run()
+    assert data["items"] == [] and txt == [""] and data["files"]["unknown"] == {".xyz": 1}
+    assert json.loads((check.out / "text.json").read_text())["status"] == "empty"
+
+
+def test_each_file_is_read_as_its_bytes_say(check):
+    check.file("bom.c", b'\xef\xbb\xbfsay("bom");')
+    check.file("crlf.c", b'\r\nsay("line");\r\nsay("next");\r\n')
+    check.file("old.c", b'say("Stra\xdfe \x80 \xe2\x82 \xc3\xa9");')
+    check.file("half.c", 'say("half \\ud800");')
+    check.file("broken.c", 'say("text"); BROKEN')
+    for name, text in (("wide.c", 'say("a");'.encode("utf-16")), ("wide-le.c", 'say("a");'.encode("utf-16-le")), ("program.c", b"\x7fELF\0\0")):
+        check.file(name, text)
+    check.file("fails.c", "RAISE")
+    job, data, _ = check.run(30)
+    assert {(item["file"], item["line"]): item["text"] for item in data["items"]} == {
+        ("bom.c", 1): "bom", ("crlf.c", 2): "line", ("crlf.c", 3): "next", ("old.c", 1): "Straße € â‚ é", ("half.c", 1): "half \\ud800", ("broken.c", 1): "text"}
+    assert data["files"] == {"read": 5, "parse_errors": 1, "not_utf8": 1, "unknown": {}, "git_ignored": None}
+    assert jobs.lacks(job) == [("FILE_NOT_READ", 4)] and job["gaps"][0]["at"] == ["fails.c", "program.c", "wide-le.c", "wide.c"]
+    assert "RecursionError" in (check.out / "results/text/not-scanned.jsonl").read_text()
+
+
+def test_an_unknown_language_is_counted_by_its_ending(check):
+    check.write(a_c='say("a");', b_H='say("b");')
+    for name in ("x.YML", "y.yml", "LICENSE", ".profile", "later.py"):
+        check.file(name, "x")
+    check.file("tool", "#!/usr/bin/env python3\n")
+    check.file(b"name.\xff", "x")
+    assert check.run()[1]["files"]["unknown"] == {"": 3, ".py": 1, ".yml": 2, ".\ufffd": 1}
+
+
+def test_a_file_without_an_ending_goes_by_its_first_line(check, monkeypatch):
+    monkeypatch.syspath_prepend(check.tmp_path / "runtime")
+    import text_files
+    for line, reader in {b"#!/bin/bash": "text_shell", b"#! /bin/sh -e\n": "text_shell", b"#!/usr/bin/env -S python3.12 -u": "text_python", b"#!/usr/bin/env A=b node": "text_web",
+                         b"#!/usr/bin/perl": None, b"#!/opt/bash/perl": None, b"#!": None, b"": None, b"plain": None, b"\n#!/bin/sh": None, b"#!/bin/shutdown": None}.items():
+        assert text_files.reader_of("bin/tool", line) == reader, line
+        assert text_files.reader_of("notes.txt", line) is None
+    sys.modules.pop("text_files")
+
+
+# ---- Which files
+
+def own_names(check, *names):
+    for name in names:
+        check.file(name, 'say("x");')
+
+
+def test_tracked_and_new_files_are_read_and_ignored_ones_counted(check):
+    check.git("init", "-q")
+    own_names(check, "tracked.c", "kept/forced.c", "kept/made.c", "made/a.c", "made/deep/b.c", "new.c", "gone.c", "private.c")
+    check.file(".gitignore", "made/\nkept/*\n")
+    check.git("add", "tracked.c", "gone.c", ".gitignore")
+    check.git("add", "-f", "kept/forced.c")
+    (check.project / "gone.c").unlink()
+    (check.project / ".git/info/exclude").write_text("private.c\n")
+    _, data, _ = check.run()
+    assert [item["file"] for item in data["items"]] == ["kept/forced.c", "new.c", "tracked.c"]
+    assert data["files"]["git_ignored"] == 3 and data["files"]["unknown"] == {"": 1}
+
+
+@pytest.mark.parametrize("kind", ["sha256", "damaged", "away"])
+def test_the_list_of_tracked_files(check, kind):
+    """In another form it is read. If it can't be read, that is a gap, because an ignored file can be a tracked one."""
+    check.git("init", "-q", "--object-format", "sha256" if kind == "sha256" else "sha1")
+    own_names(check, "a.c", "forced.c")
+    check.file(".gitignore", "forced.c\n")
+    check.git("add", "-f", ".")
+    if kind == "damaged":
+        (check.project / ".git/index").write_bytes(b"DIRC damaged")
+    if kind == "away":  # as in a worktree, whose .git names a folder that isn't mounted
+        (check.project / ".git").rename(check.tmp_path / "elsewhere")
+        (check.project / ".git").write_text(f"gitdir: {check.tmp_path / 'elsewhere'}\n")
+    if kind == "sha256":
+        assert check.read() == ["a.c", "forced.c"]
+        return
+    job, data, _ = check.run(30)
+    assert [item["file"] for item in data["items"]] == ["a.c"] and job["gaps"][0]["at"] == [".git"]
+    (check.project / ".gitignore").write_text("")  # Then nothing can be missing
+    assert check.read() == ["a.c", "forced.c"]
+
+
+def test_a_link_is_not_followed(check):
+    outside = check.tmp_path / "outside"
+    outside.mkdir()
+    (outside / "b.c").write_text('say("outside");')
+    check.git("init", "-q")
+    own_names(check, "a.c", "sub/b.c")
+    check.git("add", ".")
+    shutil.rmtree(check.project / "sub")
+    (check.project / "sub").symlink_to(outside)  # Git still lists sub/b.c
+    (check.project / "link.c").symlink_to(outside / "b.c")
+    os.mkfifo(check.project / "pipe.c")
+    assert check.read() == ["a.c"]
+
+
+def test_a_setting_of_the_project_starts_nothing_and_points_nowhere(check):
+    """Settings that git takes from .git/config, where a copied project can have anything."""
+    check.git("init", "-q")
+    own_names(check, "a.c", "b.c")
+    check.git("add", ".")
+    trap = check.tmp_path / "trap"
+    trap.write_text(f"#!/bin/sh\necho ran >> {check.tmp_path}/ran\n")
+    trap.chmod(0o755)
+    (check.tmp_path / "hide").write_text("b.c\n")
+    for name, value in {"core.fsmonitor": trap, "core.hooksPath": check.tmp_path, "core.worktree": "/etc", "core.excludesFile": check.tmp_path / "hide",
+                        "filter.x.clean": trap, "filter.x.process": trap, "include.path": check.tmp_path / "hide"}.items():
+        with (check.project / ".git/config").open("a") as config:
+            section, _, key = name.rpartition(".")
+            first, _, second = section.partition(".")
+            config.write(f'[{first}{f" {json.dumps(second)}" if second else ""}]\n\t{key} = {value}\n')
+    check.file(".gitattributes", "*.c filter=x\n")
+    assert check.read() == ["a.c", "b.c"] and not (check.tmp_path / "ran").exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs paths the test user cannot read")
+def test_what_this_user_cannot_read_is_a_gap(check):
+    own_names(check, "a.c", "closed.c", "closed/b.c")
+    for name in ("closed.c", "closed"):
+        (check.project / name).chmod(0)
+    try:
+        job, data, _ = check.run(30)
+    finally:
+        (check.project / "closed").chmod(0o700)
+    assert [item["file"] for item in data["items"]] == ["a.c"] and jobs.lacks(job) == [("NOT_READABLE", 2)]
+
+
+# ---- How it ends
+
+def test_only_this_user_can_read_the_texts(check):
+    own_names(check, "a.c")
+    before = os.umask(0)
+    try:
+        check.run()
+    finally:
+        os.umask(before)
+    assert [(check.out / name).stat().st_mode & 0o777 for name in ("text.txt", "text.json")] == [0o600, 0o600]
+    assert sorted(path.name for path in check.out.iterdir()) == ["job-report.json", "logs", "results", "text.json", "text.txt"]
+
+
+@pytest.mark.parametrize("kind, said", [("none", "there is no folder"), ("empty", "target folder is empty"), ("option", "unknown word"), ("reader", "could not be collected"),
+                                        ("no-temp", "mount a tmpfs")])
+def test_what_it_cannot_do_is_an_error(check, kind, said):
+    own_names(check, "a.c")
+    check.run()  # Its texts must not stand in for the next run
+    settings = {"none": {"TARGET_REPO": "/nonexistent"}, "no-temp": {"TMPDIR": "/nonexistent"}}.get(kind, {})
+    if kind == "empty":
+        (check.project / "a.c").unlink()
+    if kind == "reader":  # It is there, but what it needs is not
+        (check.tmp_path / "runtime/text_c.py").write_text("import no_such_parser\n")
+    if kind == "option":
+        proc = check.raw("--fast")
+        assert proc.returncode == 20 and said in jobs.scanned(proc, check.out / "job-report.json")["reason"]
+    else:
+        assert said in check.run(20, **settings)[0]["reason"]
+
+
+def test_a_stopped_run_leaves_no_text(check):
+    own_names(check, "a.c")
+    (check.tmp_path / "runtime/text_c.py").write_text("import os, signal, time\nos.killpg(0, signal.SIGTERM)\ntime.sleep(20)\n")
+    job, _, _ = check.run(20)
+    assert "was stopped" in job["reason"] and job["error_code"] == "STOPPED"
