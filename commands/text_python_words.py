@@ -6,7 +6,7 @@ A part of a text is what `meaning` gives for the characters between two quotes. 
 import re
 import unicodedata
 
-ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|([0-7]{1,3})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|N\{([^}]*)\}|([\s\S]))")
+ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|([0-7]{1,3})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|N\{([^{}\\]*)\}|([\s\S]))")
 SIMPLE = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "\\": "\\", "'": "'", '"': '"', "\n": ""}
 
 
@@ -35,7 +35,7 @@ def meaning(text, is_bytes=False, formatted=False):
         return chr(number & 0x7F if is_bytes else number)
 
     if formatted:
-        pieces = re.split(r"(\\N\{[^}]*\}|\\[^{}]|\{\{|\}\})", text)
+        pieces = re.split(r"(\\N\{[^{}\\]*\}|\\[^{}]|\{\{|\}\})", text)
         pieces[1::2] = [piece[0] if piece in ("{{", "}}") else piece for piece in pieces[1::2]]
         text = "".join(pieces)
     return ESCAPE.sub(meant, text) if "\\" in text else text, written

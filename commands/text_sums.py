@@ -13,12 +13,14 @@ from typing import Any
 
 class Chain(list):
     """Terms with + between them."""
+    __slots__ = ()
 
 
 class Term:
     """One part of a sum. `holds` is None for a value, the parts of strings that stand one after another, or a Chain in
     brackets. In -a and a % b the term begins at `start`, and what `holds` is only its last piece, which begins at `own`.
-    `name` is how it is called if it is a function: log.error, open().log, table[] or ()."""
+    `name` is how it is called if it is a function: log.error, open().log, table[] or (). Of more than 200 characters only the
+    last names are kept, so that a long chain of calls does not take long."""
     __slots__ = ("start", "end", "holds", "own", "name")
 
     def __init__(self, start, end, holds, own, name):
@@ -28,15 +30,17 @@ class Term:
         """What follows a name belongs to it. Of a very long one, the last part is enough."""
         self.name, self.end = self.name + more, end
         if len(self.name) > longest:
-            self.name = self.name[-longest:].partition(".")[2]
+            self.name = self.name[-longest:].partition(".")[2] or self.name.rpartition(".")[2]
 
 
 class Open:
     """An open bracket, or whatever else holds a text of its own. The first one is the file itself."""
+    __slots__ = ("kind", "start", "user", "chain", "term", "value", "alone")
 
     def __init__(self, kind, start, user):
         self.kind, self.start, self.user = kind, start, user  # `user` is what the texts in it are given to
-        self.chain, self.term = Chain(), None
+        self.chain: Chain | tuple = ()  # A list only once something is in it, because a file can have millions of brackets
+        self.term = None
         self.value = None   # Where a value began that waits for its next piece, as after a %. There is no term then
         self.alone = True   # Nothing but one sum stood in it until now
 
@@ -75,7 +79,7 @@ class Sums:
         if minus:  # a + "b" - c ends the text, and is a value in front of what follows
             top.value = top.chain[0].start
             self.tell(top.chain, top.user)
-            top.chain = Chain()
+            top.chain = ()
 
     def times(self, top):
         """A sign that binds closer than +, behind a term."""
@@ -93,6 +97,7 @@ class Sums:
     def finish(self, top):
         if top.term.own != top.term.start:
             self.release(top)
+        top.chain = top.chain or Chain()
         top.chain.append(top.term)
         top.term = None
 
@@ -102,7 +107,7 @@ class Sums:
             self.finish(top)
         if top.chain:
             self.tell(top.chain, top.user, kind)
-            top.chain = Chain()
+            top.chain = ()
         top.value, top.alone = None, False
 
     def tell(self, chain, user, kind="string"):
